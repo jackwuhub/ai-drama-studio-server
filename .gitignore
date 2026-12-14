@@ -1,0 +1,11 @@
+.DS_Store
+**/.DS_Store
+# All application build outputs and local credentials live under project/.
+/project/.local/
+/project/bin/
+/project/web/node_modules/
+/project/web/dist/
+**/*.tsbuildinfo
+**/.env
+**/.env.*
+!**/.env.example
