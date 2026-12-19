@@ -287,6 +287,10 @@ func activationConfiguration(capability, scope string, source PriceSource, rule 
 			params["resolution"] = pricing.ParameterSpec{Values: []string{resolution}}
 			params["aspect_ratio"] = pricing.ParameterSpec{Values: []string{"16:9"}}
 			public["resolution"], public["aspect_ratio"] = resolution, "16:9"
+			if rule.Unit == pricing.Second {
+				params["count"] = pricing.ParameterSpec{Minimum: videoduration.MinimumSeconds, Maximum: videoduration.MaximumSeconds}
+				public["count"] = map[string]any{"minimum": videoduration.MinimumSeconds, "maximum": videoduration.MaximumSeconds, "required": true}
+			}
 			if documentedSeedanceReferenceImage(spec.ID) {
 				contract["video_reference_image"] = true
 				contract["video_image_field"] = "images"
@@ -390,7 +394,7 @@ func activationConfiguration(capability, scope string, source PriceSource, rule 
 			if requestSeconds {
 				quote["request_seconds"] = true
 			}
-			if capability == "video_generation" && spec.verifiedVideoWire() {
+			if capability == "video_generation" && spec.verifiedVideoWire() && rule.Unit == pricing.Request {
 				_, resolution := verifiedVideoSpec(spec.ID)
 				quote["fixed_maximum"], quote["platform_maximum"] = 1, 1
 				quote["parameters"] = map[string]any{

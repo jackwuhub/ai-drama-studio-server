@@ -26,6 +26,7 @@ import (
 	"ai-drama-studio-server/internal/httpapi"
 	"ai-drama-studio-server/internal/jobs"
 	"ai-drama-studio-server/internal/models"
+	"ai-drama-studio-server/internal/modeltemplate"
 	"ai-drama-studio-server/internal/operatortest"
 	"ai-drama-studio-server/internal/opsruntime"
 	"ai-drama-studio-server/internal/opsstats"
@@ -123,9 +124,10 @@ func main() {
 			Invitations: authentication.Invitations(), Wallet: wallet.NewService(pool),
 			Activation: activationService, Keys: keyService,
 			AdminViews: adminview.New(pool), Skills: skills.NewPostgresService(pool), Manuals: &manualStore,
-			SkillPreviews: skillPreviews,
-			Catalog:       catalogStore,
-			Upstream:      generationService.Media, UpstreamExits: catalogExits, Jobs: jobs.New(pool),
+			SkillPreviews:  skillPreviews,
+			Catalog:        catalogStore,
+			ModelTemplates: modeltemplate.New(pool),
+			Upstream:       generationService.Media, UpstreamExits: catalogExits, Jobs: jobs.New(pool),
 			PublicModels: models.NewPublicStore(pool), ModelMetrics: modelMetrics, Generation: generationService,
 			OperatorTests: operatorTests,
 			Overview:      overview, HostMetrics: host, OverviewRuntime: opsruntime.New(pool), WorkerMetrics: worker, WorkerControl: workerControl,

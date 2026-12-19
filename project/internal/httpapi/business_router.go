@@ -18,6 +18,7 @@ import (
 	"ai-drama-studio-server/internal/invitation"
 	"ai-drama-studio-server/internal/jobs"
 	"ai-drama-studio-server/internal/models"
+	"ai-drama-studio-server/internal/modeltemplate"
 	"ai-drama-studio-server/internal/operatortest"
 	"ai-drama-studio-server/internal/servererrorlog"
 	"ai-drama-studio-server/internal/skills"
@@ -27,6 +28,7 @@ import (
 )
 
 type BusinessServices struct {
+	ModelTemplates  *modeltemplate.Service
 	Invitations     *invitation.Service
 	Wallet          wallet.Service
 	Activation      *activation.Service
@@ -131,6 +133,9 @@ func RegisterUserAdminDomainRoutes(router *gin.Engine, authentication *auth.Serv
 	admin := router.Group("/api/v1/admin")
 	admin.Use(func(c *gin.Context) { c.Header("Cache-Control", "no-store") }, RequireOperator(authentication))
 	RegisterAdminViewRoutes(admin, services.AdminViews, services.Wallet)
+	if services.ModelTemplates != nil {
+		registerModelTemplateRoutes(admin, services.ModelTemplates)
+	}
 	registerOperatorAPIKeyRoutes(admin, services.Keys, authentication)
 	registerOverviewRoutes(admin, services.Overview, services.HostMetrics, services.OverviewRuntime, services.WorkerMetrics, services.WorkerControl)
 	registerServerErrorLogRoutes(admin, services.ServerErrorLogs)

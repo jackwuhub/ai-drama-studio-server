@@ -1,3 +1,4 @@
+import type { CapabilityDraft, CapabilityTemplate, CapabilityValues, CapabilityCheck, ModelCapability } from './model-templates'
 import type {
   ActivationCode, AdminGeneration, AdminGenerationFilters, AdminOverview, AdminOverviewTask, AdminOverviewTaskFilter, AdminRecharge, AdminRedemption,
   AdminReferral, AdminReferralFilters, AdminUser, AdminUserKeys, BoundActivation, ConsumptionPage,
@@ -513,6 +514,14 @@ export class ApiClient {
     return data
   }
   upstreamModelVisibility() { return this.request<{ model_ids: string[] }>('/admin/upstream/models/visibility') }
+  capabilityPresets() { return this.request<{ schema_version: number; items: ModelCapability[] }>('/admin/model-capability-templates/presets') }
+  capabilityDraft(model: string) { return this.request<CapabilityDraft>('/admin/model-capability-templates/' + encodeURIComponent(model)) }
+  saveCapabilityDraft(model: string, expectedVersion: number, template: CapabilityTemplate) {
+    return this.request<CapabilityDraft>('/admin/model-capability-templates/' + encodeURIComponent(model), 'PUT', { expected_version: expectedVersion, template })
+  }
+  validateCapabilityDraft(model: string, template: CapabilityTemplate, values: CapabilityValues) {
+    return this.request<CapabilityCheck>('/admin/model-capability-templates/' + encodeURIComponent(model) + '/validate', 'POST', { template, values })
+  }
   upstreamOfferings() { return this.request<{ items: UpstreamOffering[] }>('/admin/upstream/models/offerings') }
   saveUpstreamPriceDraft(id: string, input: PriceDraftInput) {
     return this.request<PriceDraftResult>(`/admin/upstream/models/price-drafts/${encodeURIComponent(id)}`, 'PUT', input)

@@ -128,7 +128,7 @@ test('mocked submit, status, and download each carry the platform Key only on pi
     assert.fail(`Unexpected fetch: ${path}`)
   })
   const key = 'mock-platform-key'
-  const request = await buildMediaRequest(videos, option, { prompt: 'pan', seconds: 3, files: { images: [image] } })
+  const request = await buildMediaRequest(videos, option, { prompt: 'pan', seconds: 5, files: { images: [image] } })
   const queued = await parseMediaResult(option, await gatewayRequest(request.path, key, { method: 'POST', body: request.body, headers: { 'Idempotency-Key': 'mock-media-1' } }))
   const completed = await parseMediaResult(option, await gatewayRequest(mediaTaskPath(option, queued.id), key), queued.id)
   assert.equal((await readMediaBlob(option, await gatewayRequest(completed.contentPath, key))).type, 'video/mp4')

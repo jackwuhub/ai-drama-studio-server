@@ -6,6 +6,7 @@ import type { WorkspaceState } from '../../workspace/use-workspace'
 import { modelModeLabels as modeLabels, modeSummary, protocolLabels, protocolSummary } from '../../shared/model-catalog'
 import { channelRate, compareChannelPrices, lowestPricedChannel, modelTestBlocker, priceEditBlocker, priceFields, pricedChannels, publicationBlocker, validMarkup, type PriceField } from './pricing'
 import OperatorModelTestModal from './OperatorModelTestModal.vue'
+import CapabilityTemplateModal from './CapabilityTemplateModal.vue'
 import TieredPricePreview from './TieredPricePreview.vue'
 import ModelIcon from '../../components/ModelIcon.vue'
 
@@ -35,6 +36,7 @@ function displayCatalogValue(value: unknown) {
   if (value == null) return '—'
   return typeof value === 'string' ? value : JSON.stringify(value)
 }
+const capabilityEditor = ref<string | null>(null)
 const search = ref('')
 const typeFilter = ref<ModelCategory>('text')
 const listingFilter = ref<'all' | 'published' | 'unpublished'>('all')
@@ -558,6 +560,7 @@ function openImageTest(row: ModelRow) {
             <div v-if="hasCatalogImageTest(record)" class="offering-item">
               <a-button size="small" :disabled="state.busy" @click="openImageTest(record)">连通性测试</a-button>
             </div>
+            <a-button size="small" style="margin-bottom:8px" :disabled="state.busy || state.mockMode" @click="capabilityEditor = record.model_id">能力配置</a-button>
             <div v-for="item in (record.offerings as UpstreamOffering[]).filter(item => item.public_model_id === record.model_id)" :key="item.offering_id" class="offering-item" role="group" :aria-label="`${item.public_model_id} 操作`">
               <a-space wrap :size="4">
                 <a-button size="small" :disabled="state.busy" @click="openEditor(record, item)">
@@ -613,6 +616,7 @@ function openImageTest(row: ModelRow) {
       </template>
     </a-drawer>
 
+    <CapabilityTemplateModal v-if="capabilityEditor" :key="capabilityEditor" :api="state.api" :model-id="capabilityEditor" @close="capabilityEditor = null" />
     <a-modal :open="!!priceEditor" title="配置平台售价" width="min(760px, calc(100vw - 32px))" ok-text="保存草稿" cancel-text="取消"
       :confirm-loading="state.busy" :closable="!state.busy" :mask-closable="!state.busy" :keyboard="!state.busy"
       :ok-button-props="{ disabled: state.busy || !editorMarkupValid || cnyPerUSD !== 1 }" :cancel-button-props="{ disabled: state.busy }" @ok="savePrice" @cancel="priceEditor = null">
