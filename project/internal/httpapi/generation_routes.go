@@ -16,6 +16,7 @@ import (
 	"ai-drama-studio-server/internal/jobs"
 	"ai-drama-studio-server/internal/models"
 	"ai-drama-studio-server/internal/skills"
+	"ai-drama-studio-server/internal/tempassets"
 	"ai-drama-studio-server/internal/textstream"
 	"ai-drama-studio-server/internal/wallet"
 	"github.com/gin-gonic/gin"
@@ -256,6 +257,10 @@ func generationError(c *gin.Context, err error) {
 
 func generationErrorDetails(err error) (int, string, string) {
 	switch {
+	case errors.Is(err, generation.ErrTemporaryHosting), errors.Is(err, tempassets.ErrUnavailable):
+		return http.StatusServiceUnavailable, "INPUT_HOSTING_UNAVAILABLE", "模型需要临时素材 HTTPS 托管，请联系运营配置资源地址"
+	case errors.Is(err, tempassets.ErrQuota):
+		return http.StatusTooManyRequests, "INPUT_STORAGE_QUOTA", "临时素材空间已达限额，请稍后重试"
 	case errors.Is(err, generation.ErrStoreInput), errors.Is(err, jobs.ErrInvalid), errors.Is(err, models.ErrCatalogInput),
 		errors.Is(err, aicost.ErrVideoInput), errors.Is(err, aicost.ErrImageInput), errors.Is(err, textstream.ErrRequest):
 		return http.StatusUnprocessableEntity, "INVALID_INPUT", "输入不符合要求"

@@ -60,6 +60,24 @@ func (c *Client) CreateImage(ctx context.Context, payload json.RawMessage) (Imag
 	return c.submitImage(ctx, "/v1/images/generations", "application/json", payload)
 }
 
+// EditImageByURL submits an internally hosted HTTPS image to the same edits
+// endpoint. Do not retry as multipart if this paid submission fails.
+func (c *Client) EditImageByURL(ctx context.Context, fields map[string]json.RawMessage) (ImageResult, error) {
+	var reference string
+	if json.Unmarshal(fields["image"], &reference) != nil {
+		return ImageResult{}, ErrImageInput
+	}
+	u, err := url.Parse(reference)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
+		return ImageResult{}, ErrImageInput
+	}
+	payload, err := json.Marshal(fields)
+	if err != nil || len(payload) > maxImageRequestBytes || ctx == nil {
+		return ImageResult{}, ErrImageInput
+	}
+	return c.submitImage(ctx, "/v1/images/edits", "application/json", payload)
+}
+
 // EditImage submits a reference image to the fixed image edits endpoint.
 func (c *Client) EditImage(ctx context.Context, fields map[string]json.RawMessage, image []byte, extension string) (ImageResult, error) {
 	if ctx == nil || len(image) == 0 || len(image) > maxImageRequestBytes {

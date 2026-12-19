@@ -226,20 +226,22 @@ func (s CatalogStore) operatorCatalogData(ctx context.Context, operatorID, snaps
 }
 
 type PriceDraftInput struct {
-	SnapshotID       string         `json:"snapshot_id"`
-	ModelID          string         `json:"model_id"`
-	Group            string         `json:"group"`
-	DisplayName      string         `json:"display_name"`
-	Capability       string         `json:"capability"`
-	ExpectedVersion  int            `json:"expected_version"`
-	Rule             pricing.Rule   `json:"pricing_rule"`
-	AICostBilling    *AICostBilling `json:"aicost_billing,omitempty"`
-	MarkupPercent    *string        `json:"markup_percent,omitempty"`
-	LedgerOnly       bool           `json:"ledger_only,omitempty"`
-	TextWireProtocol string         `json:"text_wire_protocol,omitempty"`
+	MediaInputTransport string         `json:"media_input_transport,omitempty"`
+	SnapshotID          string         `json:"snapshot_id"`
+	ModelID             string         `json:"model_id"`
+	Group               string         `json:"group"`
+	DisplayName         string         `json:"display_name"`
+	Capability          string         `json:"capability"`
+	ExpectedVersion     int            `json:"expected_version"`
+	Rule                pricing.Rule   `json:"pricing_rule"`
+	AICostBilling       *AICostBilling `json:"aicost_billing,omitempty"`
+	MarkupPercent       *string        `json:"markup_percent,omitempty"`
+	LedgerOnly          bool           `json:"ledger_only,omitempty"`
+	TextWireProtocol    string         `json:"text_wire_protocol,omitempty"`
 }
 
 type PriceSource struct {
+	MediaInputTransport string          `json:"media_input_transport,omitempty"`
 	Provider            string          `json:"provider"`
 	SnapshotID          string          `json:"snapshot_id"`
 	CatalogVersion      string          `json:"catalog_version"`
@@ -278,6 +280,9 @@ func (s CatalogStore) SaveOperatorPriceDraft(ctx context.Context, operatorID, pu
 			return PriceDraft{}, err
 		}
 		input.MarkupPercent = &markup.Percent
+	}
+	if input.MediaInputTransport != "" && input.MediaInputTransport != "multipart" && input.MediaInputTransport != "url" {
+		return PriceDraft{}, ErrCatalogInput
 	}
 	uniform := input.MarkupPercent != nil
 	if input.TextWireProtocol != "" && (!uniform || input.Capability != "text") {
@@ -410,6 +415,13 @@ func (s CatalogStore) SaveOperatorPriceDraft(ctx context.Context, operatorID, pu
 		source := PriceSource{Provider: "aicost", SnapshotID: strings.ToLower(input.SnapshotID),
 			CatalogVersion: data.CatalogVersion, ModelID: spec.ID, Group: input.Group, Specification: raw,
 			AICostBilling: input.AICostBilling, PriceMultiplier: multiplier, LedgerOnly: input.LedgerOnly, TextWireProtocol: input.TextWireProtocol}
+		source.MediaInputTransport = input.MediaInputTransport
+		if source.MediaInputTransport == "" && previous.Source.MediaInputTransport != "" {
+			source.MediaInputTransport = previous.Source.MediaInputTransport
+		}
+		if source.MediaInputTransport != "" && input.Capability != "video_generation" && input.Capability != "image_edit" {
+			return PriceDraft{}, ErrCatalogInput
+		}
 		if input.Capability == "video_generation" {
 			// Policy changes must produce a new immutable price/activation version.
 			source.VideoDurationPolicy = videoduration.PolicyVersion

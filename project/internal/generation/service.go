@@ -21,6 +21,7 @@ import (
 	"ai-drama-studio-server/internal/models"
 	"ai-drama-studio-server/internal/pricing"
 	"ai-drama-studio-server/internal/skills"
+	"ai-drama-studio-server/internal/tempassets"
 	"ai-drama-studio-server/internal/textstream"
 	"github.com/jackc/pgx/v5"
 )
@@ -32,7 +33,8 @@ var (
 )
 
 type Service struct {
-	DB interface {
+	TemporaryAssets *tempassets.Store
+	DB              interface {
 		Begin(context.Context) (pgx.Tx, error)
 	}
 	Media           *aicost.Client
@@ -123,7 +125,8 @@ type SubmitResult struct {
 }
 
 type dispatchContract struct {
-	Billing struct {
+	MediaInputTransport string `json:"media_input_transport"`
+	Billing             struct {
 		Group       string `json:"group"`
 		QuotaPerUSD uint64 `json:"quota_per_usd"`
 		LedgerOnly  bool   `json:"ledger_only"`
@@ -548,6 +551,24 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 			return SubmitResult{}, err
 		}
 	}
+	var stagedInputIDs []string
+	keepStagedInputs := false
+	defer func() {
+		if len(stagedInputIDs) > 0 && !keepStagedInputs {
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			if e := s.TemporaryAssets.Discard(cleanup, stagedInputIDs); e != nil {
+				slog.WarnContext(cleanup, "temporary staged input cleanup deferred")
+			}
+		}
+	}()
+	if contract.MediaInputTransport == "url" && d.Capability != "text" {
+		stagedInputIDs, err = stageHostedInputs(ctx, s.TemporaryAssets, req.UserID, job.JobID, d.Capability, body, req.videoFiles, reference, extension)
+		if err != nil {
+			return SubmitResult{}, err
+		}
+		req.videoFiles = nil
+	}
 	payload, _ := json.Marshal(body)
 	if len(payload) > 1<<20 {
 		return SubmitResult{}, ErrStoreInput
@@ -576,8 +597,12 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
+		// The commit result may be unknown. Retain inputs until the normal
+		// lifecycle check can determine whether the durable task exists.
+		keepStagedInputs = true
 		return SubmitResult{}, err
 	}
+	keepStagedInputs = true
 	if req.TextProtocol != "" && req.TextProtocolJob != nil {
 		req.TextProtocolJob(d.JobID)
 	}
@@ -640,6 +665,8 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 			} else {
 				img, err = clients.Media.CreateGeminiImage(work, job.UpstreamModel, prompt)
 			}
+		} else if d.Capability == "image_edit" && contract.MediaInputTransport == "url" {
+			img, err = clients.Media.EditImageByURL(work, body)
 		} else if d.Capability == "image_edit" {
 			img, err = clients.Media.EditImage(work, body, reference, extension)
 		} else {

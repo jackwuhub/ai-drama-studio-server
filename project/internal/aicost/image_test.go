@@ -297,3 +297,24 @@ func TestCreateImageDoesNotFollowRedirectsOrReplay(t *testing.T) {
 		t.Fatalf("unexpected result after interrupted submission: %v, %v (calls=%d)", result, err, calls.Load())
 	}
 }
+
+func TestImageEditHostedURLUsesJSONEditsWithoutPaidRetry(t *testing.T) {
+	var calls atomic.Int32
+	c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.URL.Path != "/v1/images/edits" || r.Header.Get("Content-Type") != "application/json" {
+			t.Error("wrong edit protocol")
+		}
+		var body map[string]json.RawMessage
+		if json.NewDecoder(r.Body).Decode(&body) != nil || string(body["image"]) != `"https://assets.example.com/input?signature=secret"` {
+			t.Error("hosted reference changed")
+		}
+		w.WriteHeader(http.StatusBadRequest)
+		io.WriteString(w, `{"error":{"message":"unsupported upstream input"}}`)
+	})
+	body := map[string]json.RawMessage{"model": json.RawMessage(`"reviewed-model"`), "image": json.RawMessage(`"https://assets.example.com/input?signature=secret"`)}
+	_, err := c.EditImageByURL(context.Background(), body)
+	if err == nil || calls.Load() != 1 {
+		t.Fatalf("paid retry or missing error: calls=%d", calls.Load())
+	}
+}

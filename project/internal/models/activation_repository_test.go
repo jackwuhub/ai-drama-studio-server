@@ -228,3 +228,30 @@ func TestSeedanceDurationQuoteUsesCommonFiveToFifteenSecondRange(t *testing.T) {
 		}
 	}
 }
+
+func TestTemporaryInputTransportIsFrozenAndCannotBeAppliedToTextOrGemini(t *testing.T) {
+	raw := json.RawMessage(`{"model_name":"test","model_type":"video","quota_type":1,"model_price":0.02,"enable_groups":["g"],"group_ratios":{"g":1},"video_billing_unit":"second","supported_endpoint_types":["openai-video"]}`)
+	source := PriceSource{Provider: "aicost", ModelID: "test", PriceMultiplier: "1", Specification: raw, MediaInputTransport: "url", AICostBilling: &AICostBilling{Group: "g", QuotaPerUSD: 500000, PointsPerUSD: "7.2", MarkupPercent: "0"}}
+	rule := pricing.Rule{Unit: pricing.Second, PerSecond: "0.144"}
+	_, frozen, _, _, _, err := activationConfiguration("video_generation", AICostPrimaryScope, source, rule)
+	var config map[string]json.RawMessage
+	_ = json.Unmarshal(frozen, &config)
+	if err != nil || string(config["media_input_transport"]) != `"url"` {
+		t.Fatalf("missing frozen transport: %s %v", frozen, err)
+	}
+	source.MediaInputTransport = "automatic-paid-retry"
+	if _, _, _, _, _, err = activationConfiguration("video_generation", AICostPrimaryScope, source, rule); !errors.Is(err, ErrActivationConfiguration) {
+		t.Fatal("unknown transport accepted")
+	}
+	source.MediaInputTransport = "url"
+	source.ModelID = "gemini-3-pro-image-preview"
+	source.Specification = json.RawMessage(`{"model_name":"gemini-3-pro-image-preview","model_type":"language","quota_type":1,"model_price":0.01,"enable_groups":["g"],"group_ratios":{"g":1},"supported_endpoint_types":["gemini"]}`)
+	if _, _, _, _, _, err = activationConfiguration("image_edit", AICostPrimaryScope, source, pricing.Rule{Unit: pricing.Request, PerRequest: "0.072"}); !errors.Is(err, ErrActivationConfiguration) {
+		t.Fatal("Gemini URL mode accepted")
+	}
+	source.ModelID = "test"
+	source.Specification = json.RawMessage(aicostTextPricingSpec + `,"supported_endpoint_types":["openai"]}`)
+	if _, _, _, _, _, err = activationConfiguration("text", AICostPrimaryScope, source, pricing.Rule{Unit: pricing.Token, Per1000UncachedInput: "1", Per1000Output: "2"}); !errors.Is(err, ErrActivationConfiguration) {
+		t.Fatal("text URL mode accepted")
+	}
+}

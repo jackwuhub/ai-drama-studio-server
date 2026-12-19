@@ -412,6 +412,18 @@ func activationConfiguration(capability, scope string, source PriceSource, rule 
 	default:
 		return invalid()
 	}
+	if source.MediaInputTransport != "" {
+		if source.MediaInputTransport != "multipart" && source.MediaInputTransport != "url" {
+			return invalid()
+		}
+		if capability != "video_generation" && capability != "image_edit" {
+			return invalid()
+		}
+		if source.MediaInputTransport == "url" && contract["image_wire_protocol"] == "gemini_generate_content" {
+			return invalid()
+		}
+		contract["media_input_transport"] = source.MediaInputTransport
+	}
 	constraintJSON, err := json.Marshal(contract)
 	if err != nil {
 		return invalid()

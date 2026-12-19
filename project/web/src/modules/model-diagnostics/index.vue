@@ -67,6 +67,7 @@ const priceEditor = ref<{
   previousUnit?: PricingUnit
   unit: PricingUnit
   markupPercent: string
+  mediaInputTransport: '' | 'multipart' | 'url'
 } | null>(null)
 const savedPrice = ref<{ offering: UpstreamOffering; reason: string } | null>(null)
 const editorMarkup = computed(() => priceEditor.value?.markupPercent.trim() ?? '')
@@ -300,6 +301,7 @@ function openEditor(row: ModelRow, offering?: UpstreamOffering) {
     previousUnit: savedUnit !== unit ? savedUnit : undefined,
     unit,
     markupPercent: offering?.aicost_billing?.markup_percent ?? '',
+    mediaInputTransport: '',
   }
 }
 const closedChanges = reactive(new Set<string>())
@@ -366,6 +368,7 @@ async function savePrice() {
   await props.state.saveUpstreamPriceDraft(editor.publicId, {
     snapshot_id: editor.snapshotId, model_id: editor.row.model_id, expected_version: editor.expectedVersion,
     capability: editor.capability, markup_percent: editorMarkup.value, ledger_only: editor.row.catalog?.ledger_only_available || undefined,
+    media_input_transport: editor.mediaInputTransport || undefined,
   })
   priceEditor.value = null
 }
@@ -645,6 +648,14 @@ function openImageTest(row: ModelRow) {
             :validate-status="editorMarkup && !editorMarkupValid ? 'error' : undefined"
             :help="editorMarkup && !editorMarkupValid ? '请输入非负十进制数。' : undefined">
             <a-input v-model:value="priceEditor.markupPercent" inputmode="decimal" maxlength="60" suffix="%" aria-label="加价百分比" />
+          </a-form-item>
+          <a-form-item v-if="['image_edit', 'video_generation'].includes(priceEditor.capability)" label="上游素材传输方式"
+            extra="只配置已核实的模型接口。临时 URL 需要部署公网 HTTPS 素材服务；保存后重新上架生效，在途任务使用原合同。Gemini 图片接口不支持此 URL 模式。">
+            <a-select v-model:value="priceEditor.mediaInputTransport" aria-label="上游素材传输方式" :options="[
+              { value: '', label: '保留当前配置（首次使用现有适配方式）' },
+              { value: 'multipart', label: '文件直传（multipart）' },
+              { value: 'url', label: '服务器临时 HTTPS URL' },
+            ]" />
           </a-form-item>
           <TieredPricePreview v-if="priceEditor.unit === 'tiered' && priceEditor.row.catalog && !priceEditor.row.catalog.ledger_only_available" :model="priceEditor.row.catalog" :markup="editorMarkup" />
           <p v-else-if="priceEditor.row.catalog?.ledger_only_available">没有固定参考价。按核对后的上游实际账单加价结算，账单未到前不会显示为免费。</p>

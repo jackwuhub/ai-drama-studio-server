@@ -461,6 +461,7 @@ export interface UpstreamOffering {
   user_invocation_verified?: boolean
 }
 export interface PriceDraftInput {
+  media_input_transport?: 'multipart' | 'url'
   snapshot_id: string
   model_id: string
   group?: string

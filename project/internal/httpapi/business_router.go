@@ -22,12 +22,14 @@ import (
 	"ai-drama-studio-server/internal/operatortest"
 	"ai-drama-studio-server/internal/servererrorlog"
 	"ai-drama-studio-server/internal/skills"
+	"ai-drama-studio-server/internal/tempassets"
 	"ai-drama-studio-server/internal/wallet"
 	"ai-drama-studio-server/internal/workermetrics"
 	"github.com/gin-gonic/gin"
 )
 
 type BusinessServices struct {
+	TemporaryAssets *tempassets.Store
 	ModelTemplates  *modeltemplate.Service
 	Invitations     *invitation.Service
 	Wallet          wallet.Service
@@ -80,6 +82,7 @@ func NewBusinessRouter(logger *slog.Logger, ping func(context.Context) error, au
 		c.Header("Cache-Control", "no-store")
 		c.JSON(http.StatusOK, gin.H{"status": "ready"})
 	})
+	registerTemporaryAssetRoutes(router, services.TemporaryAssets)
 	RegisterCapabilityRoutes(router)
 	RegisterModelTestFixtureRoutes(router)
 	RegisterAuthRoutes(router, authentication)

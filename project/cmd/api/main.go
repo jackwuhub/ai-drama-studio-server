@@ -32,6 +32,7 @@ import (
 	"ai-drama-studio-server/internal/opsstats"
 	"ai-drama-studio-server/internal/servererrorlog"
 	"ai-drama-studio-server/internal/skills"
+	"ai-drama-studio-server/internal/tempassets"
 	"ai-drama-studio-server/internal/textstream"
 	"ai-drama-studio-server/internal/wallet"
 	"ai-drama-studio-server/internal/workermetrics"
@@ -70,7 +71,13 @@ func main() {
 		logger.Error("API Key service startup failed")
 		os.Exit(1)
 	}
+	temporaryAssets, err := tempassets.FromEnv(os.Getenv)
+	if err != nil {
+		logger.Error("temporary input hosting configuration invalid")
+		os.Exit(1)
+	}
 	generationService := &generation.Service{DB: pool, CredentialScope: generation.PrimaryCredentialScope}
+	generationService.TemporaryAssets = temporaryAssets
 	if token := os.Getenv("AICOST_TOKEN"); token != "" {
 		clients, err := newUpstreamClients(token)
 		if err != nil {
@@ -124,10 +131,11 @@ func main() {
 			Invitations: authentication.Invitations(), Wallet: wallet.NewService(pool),
 			Activation: activationService, Keys: keyService,
 			AdminViews: adminview.New(pool), Skills: skills.NewPostgresService(pool), Manuals: &manualStore,
-			SkillPreviews:  skillPreviews,
-			Catalog:        catalogStore,
-			ModelTemplates: modeltemplate.New(pool),
-			Upstream:       generationService.Media, UpstreamExits: catalogExits, Jobs: jobs.New(pool),
+			SkillPreviews:   skillPreviews,
+			Catalog:         catalogStore,
+			ModelTemplates:  modeltemplate.New(pool),
+			TemporaryAssets: temporaryAssets,
+			Upstream:        generationService.Media, UpstreamExits: catalogExits, Jobs: jobs.New(pool),
 			PublicModels: models.NewPublicStore(pool), ModelMetrics: modelMetrics, Generation: generationService,
 			OperatorTests: operatorTests,
 			Overview:      overview, HostMetrics: host, OverviewRuntime: opsruntime.New(pool), WorkerMetrics: worker, WorkerControl: workerControl,
@@ -148,6 +156,9 @@ func main() {
 		go modelMetrics.Run(ctx)
 	}
 	go workerControl.Run(ctx)
+	if temporaryAssets != nil {
+		go temporaryAssets.Run(ctx, logger, tempassets.JobStates(pool))
+	}
 	go httpapi.RunPrimaryCatalogSync(ctx, logger, generationService.Media, catalogStore)
 	serverErr := make(chan error, 1)
 	go func() {
