@@ -1,0 +1,201 @@
+package generation
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net"
+	"testing"
+	"time"
+
+	"ai-drama-studio-server/internal/jobs"
+	"ai-drama-studio-server/internal/pricing"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+)
+
+func rawMediaObject(t *testing.T, s string) map[string]json.RawMessage {
+	t.Helper()
+	m, err := DecodeRawMediaObject([]byte(s))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+func TestRawMediaRejectsDuplicateAndTrailingInput(t *testing.T) {
+	for _, raw := range []string{`{"model":"m","model":"other"}`, `{"model":"m","\u006dodel":"other"}`, `{} {}`, `[]`, `null`} {
+		if _, err := DecodeRawMediaObject([]byte(raw)); !errors.Is(err, ErrStoreInput) {
+			t.Fatalf("accepted %q: %v", raw, err)
+		}
+	}
+}
+
+func TestRawVideoQuoteSeparatesSecretsAndBindsDuration(t *testing.T) {
+	const raw = `{"prompt":"move","seconds":5,"aspect_ratio":"16:9","images":["https://cdn.example.com/foo.png?ticket=secret"]}`
+	request := SubmitRequest{UserID: testUser, KeyID: testKey, ModelID: "public", Capability: "video_generation", Body: json.RawMessage(raw), rawMedia: RawVideo, autoQuote: true}
+	body, intent, err := prepareGeneration(request)
+	if err != nil || string(body["seconds"]) != "5" || string(intent.RequestParameters) != `{"aspect_ratio":"16:9","count":5}` {
+		t.Fatalf("body/persisted parameters not separated: %#v %#v %v", body, intent, err)
+	}
+	params, err := rawMediaQuoteParameters(request.Capability, intent.RequestParameters, map[string]pricing.ParameterSpec{
+		"count": {Minimum: 3, Maximum: 6}, "resolution": {Values: []string{"720p"}},
+	})
+	if err != nil || string(params) != `{"count":5,"resolution":"720p"}` {
+		t.Fatalf("normalized parameters %q: %v", params, err)
+	}
+	for _, rawCount := range []string{`1`, `4`, `16`, `31`, `5.0`} {
+		input := json.RawMessage(`{"count":` + rawCount + `}`)
+		if _, err := rawMediaQuoteParameters("video_generation", input, map[string]pricing.ParameterSpec{"count": {Minimum: 5, Maximum: 15}}); err == nil {
+			t.Errorf("accepted video duration %s outside 5–15s policy", rawCount)
+		}
+	}
+	request.Body = json.RawMessage(`{"prompt":"move","seconds":5,"aspect_ratio":"16:9","images":["https://cdn.example.com/foo.png?ticket=other"]}`)
+	_, differing, err := prepareGeneration(request)
+	if err != nil || differing.RequestFingerprint == intent.RequestFingerprint {
+		t.Fatalf("source not bound to idempotency: %#v %v", differing, err)
+	}
+}
+
+func TestRawVideoFrozenSourceLimitsAndExternalURL(t *testing.T) {
+	contract := dispatchContract{VideoReferenceImage: true, VideoImageField: "images"}
+	valid := rawMediaObject(t, `{"image":"https://cdn.example.com/ref.jpg?sig=a%2Bb"}`)
+	if err := validateRawVideoSources(valid, contract); err != nil || string(valid["images"]) != `["https://cdn.example.com/ref.jpg?sig=a%2Bb"]` || valid["image"] != nil {
+		t.Fatalf("valid external source was rejected or changed: %#v %v", valid, err)
+	}
+	for _, raw := range []string{
+		`{"image":"https://127.0.0.1/ref.jpg"}`,
+		`{"image":"https://cdn.example.com@metadata.google.internal/ref.jpg"}`,
+		`{"image":"file:///etc/passwd"}`,
+		`{"image":"https://cdn.example.com:8443/ref.jpg"}`,
+		`{"image":"https://cdn.example.com/ref.jpg#"}`,
+		`{"image":"https://cdn.example.com/a.jpg","images":["https://cdn.example.com/b.jpg"]}`,
+		`{"videos":["https://cdn.example.com/ref.mp4"]}`,
+		`{"images":["https://cdn.example.com/a.jpg","https://cdn.example.com/b.jpg"]}`,
+	} {
+		if err := validateRawVideoSources(rawMediaObject(t, raw), contract); err == nil {
+			t.Fatalf("unexpected acceptance of %s", raw)
+		}
+	}
+	contract.RawVideoSources = map[string]int{"videos": 1, "images": 2}
+	if err := validateRawVideoSources(rawMediaObject(t, `{"videos":["https://cdn.example.com/ref.mp4"],"images":["https://cdn.example.com/a.jpg","https://cdn.example.com/b.jpg"]}`), contract); err != nil {
+		t.Fatalf("frozen mixed references: %v", err)
+	}
+	if err := checkRawSourceDNS(t.Context(), valid, func(_ context.Context, host string) ([]net.IPAddr, error) {
+		if host != "cdn.example.com." {
+			t.Fatalf("unexpected DNS host %q", host)
+		}
+		return []net.IPAddr{{IP: net.ParseIP("8.8.8.8")}}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkRawSourceDNS(t.Context(), valid, func(context.Context, string) ([]net.IPAddr, error) {
+		return []net.IPAddr{{IP: net.ParseIP("8.8.8.8")}, {IP: net.ParseIP("169.254.169.254")}}, nil
+	}); !errors.Is(err, ErrStoreInput) {
+		t.Fatalf("mixed private/public DNS was not rejected: %v", err)
+	}
+}
+
+func TestRawMediaAutoQuoteReplayUsesSameKeyAndSourceFingerprint(t *testing.T) {
+	for _, mismatch := range []bool{false, true} {
+		req := PostpayRequest{ReserveRequest: storeRequest(), Capability: "video_generation", ModelID: "video", Endpoint: "video_generation", autoQuote: true, rawMedia: true}
+		req.KeyID, req.QuoteID = testKey, ""
+		oldKey := testKey
+		if mismatch {
+			oldKey = testOffering
+		}
+		steps := []storeStep{rowStep("FOR NO KEY UPDATE", true), rowStep("COALESCE(j.quote_id", testJob, "", testCall,
+			req.RequestFingerprint, testQuote, oldKey, false)}
+		tx := &storeTx{t: t, steps: steps}
+		got, err := (Store{}).AdmitPostpayTx(t.Context(), tx, req)
+		if len(tx.steps) != 0 || mismatch && !errors.Is(err, ErrStoreConflict) || !mismatch && (err != nil || !got.Replayed || got.JobID != testJob) {
+			t.Fatalf("mismatch=%v got=%#v err=%v remaining=%d", mismatch, got, err, len(tx.steps))
+		}
+	}
+}
+
+func TestRawMediaCreatesKeyBoundQuoteAndWalletHold(t *testing.T) {
+	now := time.Now().UTC()
+	const maximum = "2.000000"
+	const params = `{"n":1}`
+	rule := []byte(`{"unit":"request","per_request":"2"}`)
+	constraints := []byte(`{"quote_contract":{"fixed_maximum":1,"platform_maximum":1,"parameters":{"n":{"minimum":1,"maximum":1}}}}`)
+	contract := pricing.Contract{ID: testActivation, Configured: true, Unit: pricing.Request,
+		FixedMaximum: 1, PlatformMaximum: 1, ReviewMaxPoints: maximum, AllowedParameters: map[string]pricing.ParameterSpec{"n": {Minimum: 1, Maximum: 1}}}
+	price := pricing.Version{ID: testPrice, OfferingID: testOffering, Rule: pricing.Rule{Unit: pricing.Request, PerRequest: "2"}}
+	bounds, err := pricing.DeriveBounds(contract, price, []byte(params))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := PostpayRequest{ReserveRequest: storeRequest(), ModelID: "image", Capability: "image_generation", Endpoint: "image_generation", autoQuote: true, rawMedia: true}
+	req.QuoteID, req.KeyID = "", testKey
+	activation := activationStep(now, req.Capability, req.Endpoint, maximum, constraints, rule)
+	var generatedQuoteID string
+	quote := storeStep{sql: "INSERT INTO public.quotes", exec: func(args []any) (pgconn.CommandTag, error) {
+		generatedQuoteID = args[0].(string)
+		if args[1] != testUser || args[3] != testPrice || string(args[4].(json.RawMessage)) != params || args[9] != testKey {
+			t.Fatalf("raw auto-quote failed to bind actor and normalized params: %v", args)
+		}
+		return pgconn.NewCommandTag("INSERT 0 1"), nil
+	}}
+	lock := rowStep("FROM public.quotes", testOffering, testPrice, maximum, maximum, now.Add(time.Minute), false)
+	lock.queryArgs = func(args []any) {
+		if generatedQuoteID == "" || args[0] != generatedQuoteID || args[2] != testKey {
+			t.Fatalf("auto-quote could not be locked with Key ownership: %v", args)
+		}
+	}
+	keyCheck := rowStep("j.due_points,q.max_points,r.max_points,ac.max_points", true)
+	keyCheck.queryArgs = func(args []any) {
+		if args[0] != testKey || args[3] != maximum {
+			t.Fatalf("Key quota missing frozen upper bound: %v", args)
+		}
+	}
+	steps := append(initialStoreSteps(), rowStep("public.schema_migrations", true), rowStep("public.model_offerings", testOffering),
+		rowStep("user_activation_entitlements", now), activationSchemaStep(true), activation,
+		activationSchemaStep(true), activation, activationSchemaStep(true), activation,
+		quote, writeStep("INSERT INTO public.quote_usage_evidence"), lock,
+		activationSchemaStep(true), activation,
+		rowStep("e.activation_id=$2::uuid AND e.publication_review_id IS NULL", []byte(`{"requests":1}`), []byte(`{"requests":1}`), []byte(params), bounds.Fingerprint),
+		activationSchemaStep(true), keyCheck, rowStep("SELECT available_points>0", true), writeStep("UPDATE public.quotes"),
+		rowStep("INSERT INTO public.generation_jobs", testJob), rowStep("dispatch_activation_id", testCall))
+	steps = append(steps, postpayWalletSteps(maximum)...)
+	steps = append(steps, writeStep("UPDATE public.wallets"), writeStep("INSERT INTO public.wallet_ledger"))
+	tx := &storeTx{t: t, steps: steps}
+	got, err := (Store{}).AdmitPostpayTx(t.Context(), tx, req)
+	if err != nil || got.JobID != testJob || string(got.rawParameters) != params || len(tx.steps) != 0 {
+		t.Fatalf("got=%#v err=%v remaining=%d", got, err, len(tx.steps))
+	}
+}
+
+func TestRawGeminiFrozenOptions(t *testing.T) {
+	for _, config := range []string{`"1K"`, `"2K"`} {
+		payload := `{"contents":[{"role":"user","parts":[{"text":"image"}]}],"generationConfig":{"responseModalities":["TEXT","IMAGE"],"imageConfig":{"imageSize":` + config + `,"aspectRatio":"1:1"}}}`
+		mode, body, err := geminiRawMedia(rawMediaObject(t, payload))
+		if config == `"1K"` && (err != nil || mode != "image_generation" || string(body["prompt"]) != `"image"`) || config == `"2K"` && err == nil {
+			t.Fatalf("config %s: %s %#v %v", config, mode, body, err)
+		}
+	}
+}
+
+type rawMediaMockDB struct{ tx pgx.Tx }
+
+func (db rawMediaMockDB) Begin(context.Context) (pgx.Tx, error) { return db.tx, nil }
+
+type rawMediaLookupTx struct{ *storeTx }
+
+func (rawMediaLookupTx) Rollback(context.Context) error { return nil }
+
+func TestRawMediaDirectDownloadRejectsUnsettledResult(t *testing.T) {
+	lookup := rowStep("j.api_key_id=NULLIF", testCall, "video_generation", "upstream-model", "settlement_pending", "req-id", "task-id", "scope",
+		json.RawMessage(nil), json.RawMessage(nil), json.RawMessage(`{"count":5}`), json.RawMessage(nil), []byte(nil), "0", "0", true, true)
+	lookup.queryArgs = func(args []any) {
+		if args[0] != testJob || args[1] != testUser || args[2] != testKey {
+			t.Fatalf("missing owner and originating Key in content lookup: %v", args)
+		}
+	}
+	tx := &storeTx{t: t, steps: []storeStep{activationSchemaStep(true), lookup}}
+	s := Service{DB: rawMediaMockDB{tx: rawMediaLookupTx{tx}}}
+	if _, _, err := s.RawMediaContent(t.Context(), testUser, testKey, testJob, RawVideo); !errors.Is(err, jobs.ErrNotFound) || len(tx.steps) != 0 {
+		t.Fatalf("unsettled content was not rejected: %v", err)
+	}
+}

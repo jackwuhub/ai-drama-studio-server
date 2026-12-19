@@ -1,0 +1,67 @@
+import type { PublicModel } from '../../api/types'
+import { billingUnitLabels, modelModeLabels, protocolLabels } from '../../shared/model-catalog'
+import { formatPoints } from '../../shared/points.ts'
+
+export const supplierCopy = /a[\s_.-]*i[\s_.-]*c[\s_.-]*o[\s_.-]*s[\s_.-]*t|上游|供应商|渠道(?:价|倍率|账单|计费)|实际账单|\bupstream\b|\b(?:supplier|provider|channel)\s+(?:billing|invoic\w*|costs?|rates?|prices?)\b|\b(?:billing_expr|group_ratios|group_model_prices|quota_per_usd|points_per_usd)\b/i
+
+const capabilityModes = { text: '文本生成', image_generation: '文生图', image_edit: '图生图', video_generation: '视频生成' }
+export function publicModes(model: Pick<PublicModel, 'capability' | 'modes'>) {
+  const labels = [...new Set(model.modes ?? [])].filter(mode => Object.hasOwn(modelModeLabels, mode)).map(mode => modelModeLabels[mode])
+  return labels.length ? labels : [capabilityModes[model.capability as keyof typeof capabilityModes] ?? '能力待确认']
+}
+
+export function publicProtocols(api: PublicModel['api']) {
+  const grouped = new Map<string, { label: string; streaming: boolean; async: boolean }>()
+  for (const route of api ?? []) {
+    if (!Object.hasOwn(protocolLabels, route.protocol)) continue
+    const entry = grouped.get(route.protocol)
+    grouped.set(route.protocol, {
+      label: protocolLabels[route.protocol], streaming: !!(entry?.streaming || route.streaming), async: !!(entry?.async || route.async),
+    })
+  }
+  return [...grouped.values()]
+}
+
+const noEstimate = '按实际用量结算；暂无法提供价格预估'
+const fixedUnits: Readonly<Record<string, string>> = { request: '次', image: '张', second: '秒' }
+const tokenDimensions = ['未缓存输入', '输出', '缓存读取', '缓存写入']
+const decimal = '\\d+(?:\\.\\d{1,6})?'
+const tokenRatePattern = new RegExp(`^(${tokenDimensions.join('|')}) (${decimal})$`)
+const fixedRatePattern = new RegExp(`^(?:约 )?(${decimal}) 积分 / (次|张|秒)(?:；按实际用量结算)?$`)
+
+export function publicPriceView(price?: PublicModel['price']) {
+  const unit = price?.unit ?? ''
+  const billing = Object.hasOwn(billingUnitLabels, unit) ? billingUnitLabels[unit] : '计费方式待确认'
+  const rule = typeof price?.rule === 'string' ? price.rule.trim() : ''
+  const view = { billing, unitLabel: '', rates: [] as { label: string; points: string }[], note: '' }
+  if (unit === 'tiered' || (rule && (supplierCopy.test(rule) || /https?:\/\/|\bbearer\b|ads_sk_|\bsk-|[¥￥$]|\b(?:usd|cny)\b/i.test(rule)))) return { ...view, note: noEstimate }
+  if (!rule) return { ...view, note: '暂无公开售价' }
+  if (unit === 'token') {
+    const match = /^每 100 万 Token 参考积分：(.+)；按实际用量结算$/.exec(rule)
+    if (match) {
+      const rates = new Map<string, string>()
+      for (const part of match[1].split('，')) {
+        const rate = tokenRatePattern.exec(part)
+        if (!rate || rates.has(rate[1])) return { ...view, note: noEstimate }
+        rates.set(rate[1], formatPoints(rate[2]))
+      }
+      return { ...view, unitLabel: '积分 / 百万 Token', rates: tokenDimensions.flatMap(label => rates.has(label) ? [{ label, points: rates.get(label)! }] : []) }
+    }
+  }
+  const fixed = fixedRatePattern.exec(rule)
+  if (fixed) return fixed[2] === fixedUnits[unit]
+    ? { ...view, unitLabel: `积分 / ${fixed[2]}`, rates: [{ label: '参考价', points: formatPoints(fixed[1]) }] }
+    : { ...view, note: noEstimate }
+  // Older deployments may return a plain-text public rule. Keep it as copy,
+  // never infer rates from it or from the internal preauthorization ceiling.
+  return { ...view, note: rule.replace(/-?\d+\.\d+(?=\s*(?:模拟)?积分)/g, formatPoints).slice(0, 240) }
+}
+
+export function publicConnectivity(model: Pick<PublicModel, 'connectivity_rate' | 'connectivity_window_minutes'>) {
+  const rate = model.connectivity_rate
+  if (typeof rate !== 'number' || !Number.isFinite(rate) || rate < 0 || rate > 100) return null
+  const minutes = model.connectivity_window_minutes
+  const window = minutes && Number.isInteger(minutes) && minutes > 0
+    ? (minutes % 60 === 0 ? `近 ${minutes / 60} 小时` : `近 ${minutes} 分钟`) : ''
+  return { rate, label: `${Number(rate.toFixed(1))}%`, window, color: rate >= 95 ? 'var(--pro-good)' : rate >= 75 ? 'var(--pro-warning-text)' : 'var(--pro-danger)' }
+}

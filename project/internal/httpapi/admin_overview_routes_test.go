@@ -1,0 +1,172 @@
+package httpapi
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"ai-drama-studio-server/internal/auth"
+	"ai-drama-studio-server/internal/opsruntime"
+	"ai-drama-studio-server/internal/opsstats"
+	"ai-drama-studio-server/internal/workermetrics"
+	"github.com/gin-gonic/gin"
+)
+
+type overviewReaderFunc func(context.Context, int) (opsstats.Report, error)
+
+func (f overviewReaderFunc) Read(ctx context.Context, days int) (opsstats.Report, error) {
+	return f(ctx, days)
+}
+
+type runtimeFixture struct{ got string }
+
+type workerControllerFixture struct{ run, restart string }
+
+func (f *workerControllerFixture) TriggerReconciliation(key string) bool { f.run = key; return true }
+func (f *workerControllerFixture) RestartReconciliation(key string) bool {
+	f.restart = key
+	return true
+}
+
+func (*runtimeFixture) Timing(context.Context) (opsruntime.QueueTiming, error) {
+	return opsruntime.QueueTiming{SubmitSamples: 8}, nil
+}
+
+func (*runtimeFixture) Stability(context.Context, time.Time) (opsruntime.ModelStability, error) {
+	return opsruntime.ModelStability{Finished: 3}, nil
+}
+
+func (f *runtimeFixture) Recent(_ context.Context, status string) ([]opsruntime.RecentTask, error) {
+	f.got = status
+	return []opsruntime.RecentTask{{ID: "task", Status: status, Settlement: "pending"}}, nil
+}
+
+func TestRecentOpsTasksFilterAndRuntime(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	protected := gin.New()
+	RegisterUserAdminDomainRoutes(protected, &auth.Service{}, BusinessServices{})
+	req := func(r *gin.Engine, path string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest("GET", "/api/v1/admin/overview"+path, nil))
+		return w
+	}
+	if w := req(protected, "/recent-tasks"); w.Code != 401 {
+		t.Fatalf("unprotected recent endpoint: %v", w.Code)
+	}
+	router := gin.New()
+	live := &runtimeFixture{}
+	registerOverviewRoutes(router.Group("/api/v1/admin"), nil, nil, live, nil, nil)
+	if w := req(router, "/recent-tasks?status=failed&status=all"); w.Code != 400 || live.got != "" {
+		t.Fatalf("unexpected bad filter result: %v / %s", w.Code, live.got)
+	}
+	if w := req(router, "/recent-tasks?status=settlement_pending"); w.Code != 200 || live.got != "settlement_pending" || !strings.Contains(w.Body.String(), `"settlement_status":"pending"`) {
+		t.Fatalf("recent tasks not projected: %v %s", w.Code, w.Body)
+	}
+	if w := req(router, ""); !strings.Contains(w.Body.String(), `"submit_samples":8`) || !strings.Contains(w.Body.String(), `"kind":"reconciliation"`) {
+		t.Fatalf("runtime missing without history: %s", w.Body)
+	}
+}
+func (overviewReaderFunc) ReadQueue(context.Context) (opsstats.Queue, error) {
+	return opsstats.Queue{Running: 4}, nil
+}
+
+func TestAdminOverviewRequiresOperatorAndScopesFailures(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	protected := gin.New()
+	RegisterUserAdminDomainRoutes(protected, &auth.Service{}, BusinessServices{})
+	request := func(r *gin.Engine, query string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest("GET", "/api/v1/admin/overview"+query, nil))
+		return w
+	}
+	if w := request(protected, ""); w.Code != 401 || w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("overview auth not enforced: %d %s", w.Code, w.Body)
+	}
+	router := gin.New()
+	calls := 0
+	registerOverviewRoutes(router.Group("/api/v1/admin"), overviewReaderFunc(func(_ context.Context, days int) (opsstats.Report, error) {
+		calls++
+		if days != 30 {
+			t.Fatalf("unexpected range: %d", days)
+		}
+		return opsstats.Report{}, errors.New("private database details")
+	}), nil, nil, nil, nil)
+	for _, query := range []string{"?days=0", "?days=-1", "?days=91", "?days=bad", "?days=1&days=2"} {
+		if w := request(router, query); w.Code != 400 {
+			t.Fatalf("bad range %s accepted: %d", query, w.Code)
+		}
+	}
+	w := request(router, "?days=30")
+	body := w.Body.String()
+	if w.Code != 200 || calls != 1 || !strings.Contains(body, `"stats_unavailable":true`) || !strings.Contains(body, `"scope":"local_host"`) || !strings.Contains(body, `"running":4`) || strings.Contains(body, "private database") || strings.Contains(body, "cpu_percent") {
+		t.Fatalf("bad degraded result: %d %s", w.Code, body)
+	}
+}
+
+func TestWorkerControlsRequireOperatorAndAcceptIdempotentActions(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	worker := new(workermetrics.Reconciliation)
+	worker.SetControlState(true, false)
+	controller := &workerControllerFixture{}
+	protected := gin.New()
+	RegisterUserAdminDomainRoutes(protected, &auth.Service{}, BusinessServices{WorkerMetrics: worker, WorkerControl: controller})
+	request := func(router *gin.Engine, path, key string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("POST", path, nil)
+		if key != "" {
+			req.Header.Set("Idempotency-Key", key)
+		}
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, req)
+		return response
+	}
+	path := "/api/v1/admin/overview/worker/run"
+	if response := request(protected, path, "1234567890123456"); response.Code != 401 || controller.run != "" {
+		t.Fatalf("unauthenticated worker control: %d %s", response.Code, response.Body)
+	}
+	router := gin.New()
+	registerOverviewRoutes(router.Group("/api/v1/admin"), nil, nil, nil, worker, controller)
+	if response := request(router, "/api/v1/admin/overview/worker/run", ""); response.Code != 400 {
+		t.Fatalf("missing idempotency key accepted: %d", response.Code)
+	}
+	if response := request(router, "/api/v1/admin/overview/worker/run", "run-key-12345678"); response.Code != 202 || controller.run != "POST:run-key-12345678:" || !strings.Contains(response.Body.String(), `"status":"accepted"`) {
+		t.Fatalf("run not accepted: %d %s key=%q", response.Code, response.Body, controller.run)
+	}
+	if response := request(router, "/api/v1/admin/overview/worker/restart", "restart-key-123456"); response.Code != 202 || controller.restart != "POST:restart-key-123456:" {
+		t.Fatalf("restart not accepted: %d %s key=%q", response.Code, response.Body, controller.restart)
+	}
+	worker.SetControlState(false, false)
+	if response := request(router, "/api/v1/admin/overview/worker/run", "another-key-123456"); response.Code != 503 {
+		t.Fatalf("disabled worker accepted control: %d %s", response.Code, response.Body)
+	}
+}
+
+func TestWorkerControlMethodRejectsUnknownActionPath(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	worker := new(workermetrics.Reconciliation)
+	worker.SetControlState(true, false)
+	controller := &workerControllerFixture{}
+	router := gin.New()
+	registerOverviewRoutes(router.Group("/api/v1/admin"), nil, nil, nil, worker, controller)
+	req := httptest.NewRequest("POST", "/api/v1/admin/overview/worker/stop", nil)
+	req.Header.Set("Idempotency-Key", "stop-key-1234567")
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, req)
+	if response.Code != http.StatusNotFound || controller.run != "" || controller.restart != "" {
+		t.Fatalf("unknown worker action accepted: %d %s", response.Code, response.Body)
+	}
+}
+
+func TestWorkerControlAuditUsesOnlyFixedResourceType(t *testing.T) {
+	run, ok := operationRoutes["POST /api/v1/admin/overview/worker/run"]
+	if !ok || run.resource != "reconciliation_worker" || run.parameter != "" || run.needsResult {
+		t.Fatalf("worker action audit route: %+v", run)
+	}
+	restart, ok := operationRoutes["POST /api/v1/admin/overview/worker/restart"]
+	if !ok || restart.resource != "reconciliation_worker" || restart.parameter != "" || restart.needsResult {
+		t.Fatalf("worker restart audit route: %+v", restart)
+	}
+}

@@ -1,0 +1,274 @@
+package httpapi
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"net/textproto"
+	"strings"
+	"testing"
+
+	"ai-drama-studio-server/internal/apikey"
+	"ai-drama-studio-server/internal/generation"
+	"ai-drama-studio-server/internal/jobs"
+	"github.com/gin-gonic/gin"
+)
+
+const testRawMediaJob = "be3ad16c-7720-40dc-833d-11d8c1f8d934"
+
+type rawMediaRoutesFake struct {
+	submission []generation.RawMediaRequest
+	queries    int
+}
+
+func (f *rawMediaRoutesFake) SubmitRawMedia(_ context.Context, r generation.RawMediaRequest) (generation.SubmitResult, error) {
+	f.submission = append(f.submission, r)
+	return generation.SubmitResult{JobID: testRawMediaJob, Status: "running"}, nil
+}
+
+func (f *rawMediaRoutesFake) ReadRawMedia(_ context.Context, user, key, id string, protocol generation.RawMediaProtocol) (generation.SubmitResult, error) {
+	f.queries++
+	if user != "owner-user" || key != "owner-key" || id != testRawMediaJob || protocol != generation.RawVideo {
+		return generation.SubmitResult{}, jobs.ErrNotFound
+	}
+	return generation.SubmitResult{JobID: id, Status: "succeeded", Output: []byte(`{"download_available":true}`)}, nil
+}
+
+func (*rawMediaRoutesFake) RawMediaContent(_ context.Context, user, key, id string, protocol generation.RawMediaProtocol) ([]byte, string, error) {
+	if user != "owner-user" || key != "owner-key" || id != testRawMediaJob || protocol != generation.RawVideo {
+		return nil, "", jobs.ErrNotFound
+	}
+	return []byte("test video bytes"), "video/mp4", nil
+}
+
+func TestRawMediaRoutesActorWireIdempotencyAndFixedPaths(t *testing.T) {
+	router := gin.New()
+	service := &rawMediaRoutesFake{}
+	keyMiddleware := func(c *gin.Context) {
+		if key := c.GetHeader("X-Test-Key"); key != "" {
+			c.Set(generationKeyContext, apikey.Key{UserID: "owner-user", ID: key})
+		}
+	}
+	RegisterKeyRawMediaRoutes(router.Group("/v1", keyMiddleware), service)
+	RegisterKeyRawGeminiImageRoute(router.Group("/v1beta", keyMiddleware), service)
+
+	call := func(method, path, key, contentType, body string, headers map[string]string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("X-Test-Key", key)
+		req.Header.Set("Content-Type", contentType)
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		return w
+	}
+	const video = `{"model":"model","prompt":"motion","seconds":5,"images":["https://example.com/signed.png?q=secret"]}`
+	if w := call("POST", "/v1/videos", "", "application/json", video, nil); w.Code != 401 || len(service.submission) != 0 {
+		t.Fatalf("anonymous submission: %d %s", w.Code, w.Body)
+	}
+	if w := call("POST", "/v1/videos", "owner-key", "application/json", video, nil); w.Code != 202 || !strings.HasPrefix(w.Header().Get("Idempotency-Key"), "media_") || !strings.Contains(w.Body.String(), testRawMediaJob) || strings.Contains(w.Body.String(), "secret") {
+		t.Fatalf("video response: %d %s", w.Code, w.Body)
+	}
+	if len(service.submission) != 1 || service.submission[0].KeyID != "owner-key" || string(service.submission[0].Body) != video {
+		t.Fatalf("video staged wrong input: %#v", service.submission)
+	}
+	if w := call("POST", "/v1/videos", "owner-key", "multipart/form-data; boundary=test", "", nil); w.Code != 422 || len(service.submission) != 1 {
+		t.Fatalf("empty multipart body: %d %s", w.Code, w.Body)
+	}
+	if w := call("POST", "/v1/images/generations", "owner-key", "multipart/form-data; boundary=test", "", nil); w.Code != 415 || len(service.submission) != 1 {
+		t.Fatalf("unexpected multipart protocol support: %d %s", w.Code, w.Body)
+	}
+	if w := call("POST", "/v1beta/models/model:streamGenerateContent", "owner-key", "application/json", `{}`, nil); w.Code != 404 {
+		t.Fatalf("unverified Gemini method: %d %s", w.Code, w.Body)
+	}
+	if w := call("POST", "/v1beta/models/model:generateContent", "owner-key", "application/json", `{}`, map[string]string{"Idempotency-Key": "same"}); w.Code != 202 || w.Header().Get("Idempotency-Key") != "same" || service.submission[1].ModelID != "model" {
+		t.Fatalf("native Gemini routing: %d %s", w.Code, w.Body)
+	}
+	if w := call("GET", "/v1/videos/"+testRawMediaJob, "cross-key", "", "", nil); w.Code != 404 {
+		t.Fatalf("cross-Key status: %d %s", w.Code, w.Body)
+	}
+	if w := call("GET", "/v1/videos/"+testRawMediaJob, "owner-key", "", "", nil); w.Code != 200 || !strings.Contains(w.Body.String(), "/v1/videos/"+testRawMediaJob+"/content") {
+		t.Fatalf("owner status: %d %s", w.Code, w.Body)
+	}
+	if w := call("GET", "/v1/videos/"+testRawMediaJob+"/content", "owner-key", "", "", map[string]string{"Range": "bytes=0-3"}); w.Code != 206 || w.Body.String() != "test" {
+		t.Fatalf("authenticated byte range: %d %s", w.Code, w.Body)
+	}
+	if w := call("GET", "/v1/videos/upstream_id", "owner-key", "", "", nil); w.Code != 422 || service.queries != 2 {
+		t.Fatalf("caller-selected upstream ID reached service: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestRawMediaMultipartUsesOneFileNoSilentLoss(t *testing.T) {
+	for _, dup := range []bool{false, true} {
+		var body bytes.Buffer
+		w := multipart.NewWriter(&body)
+		part, err := w.CreateFormFile("image[]", "client-filename.png")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = part.Write([]byte("PNG data"))
+		_ = w.WriteField("model", "model")
+		_ = w.WriteField("n", "1")
+		if dup {
+			part, _ = w.CreateFormFile("image", "second.png")
+			_, _ = part.Write([]byte("PNG data"))
+		}
+		_ = w.Close()
+		raw, err := readRawImageEdit(&body, w.Boundary())
+		if dup && err == nil || !dup && (err != nil || string(raw) != `{"image":"UE5HIGRhdGE=","model":"model","n":1}`) {
+			t.Fatalf("dup=%v result %q, %v", dup, raw, err)
+		}
+	}
+}
+
+func TestRawVideoMultipartCarriesCanonicalFieldsAndPrivateFiles(t *testing.T) {
+	var body bytes.Buffer
+	w := multipart.NewWriter(&body)
+	writeVideoTestField(t, w, "model", "model")
+	writeVideoTestField(t, w, "prompt", "make this move")
+	writeVideoTestField(t, w, "duration", "8")
+	writeVideoTestField(t, w, "aspect_ratio", "16:9")
+	writeVideoTestField(t, w, "reference_images[]", "https://cdn.example/a.png?token=private")
+	writeVideoTestField(t, w, "reference_images", "https://cdn.example/b.png")
+	writeVideoTestFile(t, w, "audio_reference[]", "one.wav", "audio/wav", "private upload one")
+	writeVideoTestFile(t, w, "audio_reference", "two.wav", "audio/wav", "private upload two")
+	closeVideoTestForm(t, w)
+
+	service := &rawMediaRoutesFake{}
+	router := rawVideoTestRouter(service)
+	req := httptest.NewRequest(http.MethodPost, "/v1/videos", &body)
+	req.Header.Set("Content-Type", w.FormDataContentType())
+	rr := httptest.NewRecorder()
+	router.ServeHTTP(rr, req)
+	if rr.Code != 202 || len(service.submission) != 1 || strings.Contains(rr.Body.String(), "private") || strings.Contains(rr.Body.String(), "one.wav") {
+		t.Fatalf("submission: %d %s", rr.Code, rr.Body)
+	}
+	got := service.submission[0]
+	wantBody := `{"aspect_ratio":"16:9","duration":8,"model":"model","prompt":"make this move","reference_images":["https://cdn.example/a.png?token=private","https://cdn.example/b.png"]}`
+	if got.Protocol != generation.RawVideo || string(got.Body) != wantBody || len(got.VideoFiles) != 2 {
+		t.Fatalf("canonical request: protocol=%q fields=%s files=%d", got.Protocol, got.Body, len(got.VideoFiles))
+	}
+	for i, want := range [][2]string{{"one.wav", "private upload one"}, {"two.wav", "private upload two"}} {
+		file := got.VideoFiles[i]
+		if file.Field != "audio_reference" || file.Filename != want[0] || file.ContentType != "audio/wav" || string(file.Data) != want[1] {
+			t.Fatalf("wrong file at position %d", i)
+		}
+	}
+}
+
+func TestRawVideoMultipartRejectsMalformedAndOverLimitForms(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		form   func(*testing.T, *multipart.Writer)
+	}{
+		{"unknown text field", 422, func(t *testing.T, w *multipart.Writer) {
+			writeVideoTestField(t, w, "endpoint", "https://other.example/")
+		}},
+		{"non-integer duration", 422, func(t *testing.T, w *multipart.Writer) { writeVideoTestField(t, w, "duration", "5.0") }},
+		{"file in scalar setting", 422, func(t *testing.T, w *multipart.Writer) {
+			writeVideoTestFile(t, w, "model", "input.mp4", "video/mp4", "test")
+		}},
+		{"empty filename", 422, func(t *testing.T, w *multipart.Writer) { writeVideoTestFile(t, w, "image", "", "image/png", "test") }},
+		{"non-HTTPS reference", 422, func(t *testing.T, w *multipart.Writer) {
+			writeVideoTestField(t, w, "image", "http://example.com/a.png")
+		}},
+		{"duplicate text setting", 422, func(t *testing.T, w *multipart.Writer) { writeVideoTestField(t, w, "model", "duplicate") }},
+		{"duplicate single reference", 422, func(t *testing.T, w *multipart.Writer) {
+			writeVideoTestFile(t, w, "start_frame", "one.png", "image/png", "test")
+			writeVideoTestFile(t, w, "start_frame", "two.png", "image/png", "test")
+		}},
+		{"mixed reference list", 422, func(t *testing.T, w *multipart.Writer) {
+			writeVideoTestField(t, w, "videos", "https://example.com/one.mp4")
+			writeVideoTestFile(t, w, "videos[]", "two.mp4", "video/mp4", "test")
+		}},
+		{"too many parts", 422, func(t *testing.T, w *multipart.Writer) {
+			for range rawVideoMultipartParts {
+				writeVideoTestField(t, w, "images", "https://example.com/a.png")
+			}
+		}},
+		{"oversized text part", 413, func(t *testing.T, w *multipart.Writer) {
+			writeVideoTestField(t, w, "prompt", strings.Repeat("a", rawVideoTextPartMax+1))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var body bytes.Buffer
+			w := multipart.NewWriter(&body)
+			writeVideoTestField(t, w, "model", "model")
+			tc.form(t, w)
+			closeVideoTestForm(t, w)
+			assertRawVideoRejected(t, &body, w.FormDataContentType(), tc.status)
+		})
+	}
+}
+
+func TestRawVideoLimitsJSONAndMultipartWireBody(t *testing.T) {
+	assertRawVideoRejected(t, strings.NewReader(strings.Repeat("x", rawMediaBodyLimit+1)), "application/json", 413)
+
+	var body bytes.Buffer
+	w := multipart.NewWriter(&body)
+	writeVideoTestField(t, w, "model", "model")
+	writeVideoTestFile(t, w, "videos", "one.mp4", "video/mp4", strings.Repeat("a", rawVideoMultipartMax/2))
+	writeVideoTestFile(t, w, "videos", "two.mp4", "video/mp4", strings.Repeat("b", rawVideoMultipartMax/2))
+	closeVideoTestForm(t, w)
+	assertRawVideoRejected(t, &body, w.FormDataContentType(), 413)                                         // known Content-Length
+	assertRawVideoRejected(t, io.MultiReader(bytes.NewReader(body.Bytes())), w.FormDataContentType(), 413) // streaming inside a part
+
+	var closedForm bytes.Buffer
+	epilogueForm := multipart.NewWriter(&closedForm)
+	writeVideoTestField(t, epilogueForm, "model", "model")
+	closeVideoTestForm(t, epilogueForm)
+	assertRawVideoRejected(t, io.MultiReader(&closedForm, strings.NewReader(strings.Repeat("x", rawVideoMultipartMax))), epilogueForm.FormDataContentType(), 413)
+}
+
+func rawVideoTestRouter(service *rawMediaRoutesFake) *gin.Engine {
+	router := gin.New()
+	RegisterKeyRawMediaRoutes(router.Group("/v1", func(c *gin.Context) {
+		c.Set(generationKeyContext, apikey.Key{UserID: "owner-user", ID: "owner-key"})
+	}), service)
+	return router
+}
+
+func assertRawVideoRejected(t *testing.T, body io.Reader, contentType string, status int) {
+	t.Helper()
+	service := &rawMediaRoutesFake{}
+	req := httptest.NewRequest(http.MethodPost, "/v1/videos", body)
+	req.Header.Set("Content-Type", contentType)
+	rr := httptest.NewRecorder()
+	rawVideoTestRouter(service).ServeHTTP(rr, req)
+	if rr.Code != status || len(service.submission) != 0 {
+		t.Fatalf("want status %d, got %d %s (submissions=%d)", status, rr.Code, rr.Body, len(service.submission))
+	}
+}
+
+func writeVideoTestField(t *testing.T, w *multipart.Writer, field, value string) {
+	t.Helper()
+	if err := w.WriteField(field, value); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func writeVideoTestFile(t *testing.T, w *multipart.Writer, field, filename, contentType, data string) {
+	t.Helper()
+	h := make(textproto.MIMEHeader)
+	h.Set("Content-Disposition", `form-data; name="`+field+`"; filename="`+filename+`"`)
+	h.Set("Content-Type", contentType)
+	p, err := w.CreatePart(h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(p, data); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func closeVideoTestForm(t *testing.T, w *multipart.Writer) {
+	t.Helper()
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+}

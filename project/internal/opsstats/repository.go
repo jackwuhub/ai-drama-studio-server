@@ -1,0 +1,188 @@
+// Package opsstats maintains and reads the operational reporting projection.
+package opsstats
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+type Report struct {
+	GeneratedAt   *time.Time    `json:"generated_at"`
+	Days          int           `json:"days"`
+	Timezone      string        `json:"timezone"`
+	Trend         []Day         `json:"trend"`
+	Models        []Model       `json:"models"`
+	ModelRankings ModelRankings `json:"model_rankings"`
+	Finance       Finance       `json:"finance"`
+	Queue         *Queue        `json:"queue"`
+}
+
+type Day struct {
+	Date              string           `json:"date"`
+	Jobs              int64            `json:"jobs"`
+	Calls             int64            `json:"calls"`
+	Succeeded         int64            `json:"succeeded"`
+	Failed            int64            `json:"failed"`
+	SubmitUnknown     int64            `json:"submit_unknown"`
+	SettlementPending int64            `json:"settlement_pending"`
+	ActiveUsers       int64            `json:"active_users"`
+	CallsByType       map[string]int64 `json:"calls_by_type"`
+	Finance
+}
+
+type ModelRankings struct {
+	Calls     []Model `json:"calls"`
+	Failed    []Model `json:"failed"`
+	NetPoints []Model `json:"net_points"`
+}
+
+type Model struct {
+	ModelID    string `json:"model_id"`
+	ModelName  string `json:"model_name"`
+	Capability string `json:"capability"`
+	Calls      int64  `json:"calls"`
+	Jobs       int64  `json:"jobs"`
+	Succeeded  int64  `json:"succeeded"`
+	Failed     int64  `json:"failed"`
+	NetPoints  string `json:"net_points"`
+}
+
+type Finance struct {
+	ChargedPoints         string   `json:"charged_points"`
+	RefundedPoints        string   `json:"refunded_points"`
+	NetPoints             string   `json:"net_points"`
+	MatchedNetPoints      string   `json:"matched_net_points"`
+	UnknownNetPoints      string   `json:"unknown_net_points"`
+	MatchedUpstreamUSD    *string  `json:"matched_upstream_usd"`
+	MatchedPointsUSD      *string  `json:"matched_points_usd"`
+	VerifiedDifferenceUSD *string  `json:"verified_difference_usd"`
+	MatchedJobs           int64    `json:"matched_jobs"`
+	UnknownJobs           int64    `json:"unknown_jobs"`
+	CoverageRatio         *float64 `json:"coverage_ratio"`
+}
+
+type Queue struct {
+	Reserved                  int64      `json:"reserved"`
+	Submitting                int64      `json:"submitting"`
+	Queued                    int64      `json:"queued"`
+	Running                   int64      `json:"running"`
+	SubmitUnknown             int64      `json:"submit_unknown"`
+	SettlementPending         int64      `json:"settlement_pending"`
+	SubmitUnknownStale        int64      `json:"submit_unknown_stale"`
+	SettlementPendingStale    int64      `json:"settlement_pending_stale"`
+	OldestSubmitUnknownAt     *time.Time `json:"oldest_submit_unknown_at"`
+	OldestSettlementPendingAt *time.Time `json:"oldest_settlement_pending_at"`
+}
+
+func (s *Service) refresh(ctx context.Context, asOf *time.Time) error {
+	tx, err := s.db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return fmt.Errorf("begin statistics refresh: %w", err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+	var acquired bool
+	if err := tx.QueryRow(ctx, lockRefreshSQL, refreshLockID).Scan(&acquired); err != nil {
+		return fmt.Errorf("lock statistics refresh: %w", err)
+	}
+	if !acquired {
+		return nil // Another replica owns this refresh.
+	}
+	var stamp time.Time
+	if err := tx.QueryRow(ctx, cutoffSQL, asOf).Scan(&stamp); err != nil {
+		return fmt.Errorf("get statistics cutoff: %w", err)
+	}
+	for _, stmt := range []string{clearStatsSQL, clearModelsSQL, clearActiveUsersSQL} {
+		if _, err := tx.Exec(ctx, stmt); err != nil {
+			return fmt.Errorf("reset statistics buckets: %w", err)
+		}
+	}
+	// All projections are rebuilt in one SQL statement to share a source
+	// snapshot. Never partially show the new generation in Read either.
+	if _, err := tx.Exec(ctx, refreshSQL, stamp, maxDays); err != nil {
+		return fmt.Errorf("rebuild statistics buckets: %w", err)
+	}
+	if _, err := tx.Exec(ctx, writeCutoffSQL, stamp); err != nil {
+		return fmt.Errorf("record statistics cutoff: %w", err)
+	}
+	return tx.Commit(ctx)
+}
+
+// ReadQueue does not depend on the reporting migration or the aggregation job.
+func (s *Service) ReadQueue(ctx context.Context) (Queue, error) {
+	var q Queue
+	if err := s.db.QueryRow(ctx, queueSQL).Scan(&q.Reserved, &q.Submitting, &q.Queued, &q.Running, &q.SubmitUnknown, &q.SettlementPending,
+		&q.SubmitUnknownStale, &q.SettlementPendingStale, &q.OldestSubmitUnknownAt, &q.OldestSettlementPendingAt); err != nil {
+		return Queue{}, fmt.Errorf("read current job queue: %w", err)
+	}
+	return q, nil
+}
+
+func (s *Service) readHistory(ctx context.Context, days int) (Report, error) {
+	days = normalizeDays(days)
+	tx, err := s.db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return Report{}, fmt.Errorf("begin read statistics: %w", err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+	result := Report{Days: days, Timezone: timezone, Trend: make([]Day, 0, days),
+		ModelRankings: ModelRankings{Calls: []Model{}, Failed: []Model{}, NetPoints: []Model{}}}
+	if err := tx.QueryRow(ctx, readCutoffSQL).Scan(&result.GeneratedAt); err != nil {
+		return Report{}, fmt.Errorf("read statistics cutoff: %w", err)
+	}
+	result.Trend, err = selectRows(ctx, tx, trendSQL, func(row pgx.CollectableRow) (Day, error) {
+		var day Day
+		dest := []any{&day.Date, &day.Jobs, &day.Calls, &day.Succeeded, &day.Failed, &day.SubmitUnknown, &day.SettlementPending,
+			&day.ActiveUsers, &day.CallsByType}
+		err := row.Scan(append(dest, day.Finance.scanDestinations()...)...)
+		return day, err
+	}, days, result.GeneratedAt)
+	if err != nil {
+		return Report{}, fmt.Errorf("read statistics trend: %w", err)
+	}
+	type rankedModel struct {
+		Model
+		metric string
+	}
+	models, err := selectRows(ctx, tx, modelsSQL, func(row pgx.CollectableRow) (rankedModel, error) {
+		var m rankedModel
+		err := row.Scan(&m.ModelID, &m.ModelName, &m.Capability, &m.Calls, &m.Jobs, &m.Succeeded, &m.Failed, &m.NetPoints, &m.metric)
+		return m, err
+	}, days)
+	if err != nil {
+		return Report{}, fmt.Errorf("read statistics model ranking: %w", err)
+	}
+	for _, m := range models {
+		switch m.metric {
+		case "calls":
+			result.ModelRankings.Calls = append(result.ModelRankings.Calls, m.Model)
+		case "failed":
+			result.ModelRankings.Failed = append(result.ModelRankings.Failed, m.Model)
+		case "net_points":
+			result.ModelRankings.NetPoints = append(result.ModelRankings.NetPoints, m.Model)
+		}
+	}
+	result.Models = result.ModelRankings.Calls
+	if err := tx.QueryRow(ctx, financeSQL, days).Scan(result.Finance.scanDestinations()...); err != nil {
+		return Report{}, fmt.Errorf("read statistics finance: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return Report{}, err
+	}
+	return result, nil
+}
+
+func (f *Finance) scanDestinations() []any {
+	return []any{&f.ChargedPoints, &f.RefundedPoints, &f.NetPoints, &f.MatchedNetPoints, &f.UnknownNetPoints,
+		&f.MatchedUpstreamUSD, &f.MatchedPointsUSD, &f.VerifiedDifferenceUSD, &f.MatchedJobs, &f.UnknownJobs, &f.CoverageRatio}
+}
+
+func selectRows[T any](ctx context.Context, tx pgx.Tx, sql string, scan pgx.RowToFunc[T], args ...any) ([]T, error) {
+	rows, err := tx.Query(ctx, sql, args...)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.AppendRows([]T{}, rows, scan)
+}

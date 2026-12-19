@@ -1,19 +1,22 @@
 package httpapi
 
 import (
+	"context"
 	"io"
 	"log/slog"
 	"net/http"
 	"time"
 
+	"ai-drama-studio-server/internal/auth"
 	"github.com/gin-gonic/gin"
 )
 
 // NewRouter configures only the public liveness endpoint. Business routes
 // are added after their authentication and authorization contracts are ready.
-func NewRouter(logger *slog.Logger) http.Handler {
+func NewRouter(logger *slog.Logger, databasePing func(context.Context) error, authentication ...*auth.Service) http.Handler {
 	gin.SetMode(gin.ReleaseMode)
 	router := gin.New()
+	_ = router.SetTrustedProxies(nil)
 	router.Use(gin.CustomRecoveryWithWriter(io.Discard, func(c *gin.Context, _ any) {
 		logger.Error("request panic recovered", "route", safeRoute(c))
 		c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{"error": gin.H{"code": "INTERNAL_ERROR", "message": "服务暂时不可用"}})
@@ -25,6 +28,20 @@ func NewRouter(logger *slog.Logger) http.Handler {
 		c.Header("Cache-Control", "no-store")
 		c.JSON(http.StatusOK, gin.H{"status": "ok"})
 	})
+	router.GET("/readyz", func(c *gin.Context) {
+		ctx, cancel := context.WithTimeout(c.Request.Context(), 2*time.Second)
+		defer cancel()
+		if err := databasePing(ctx); err != nil {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"status": "not_ready", "dependency": "database"})
+			return
+		}
+		c.Header("Cache-Control", "no-store")
+		c.JSON(http.StatusOK, gin.H{"status": "ready"})
+	})
+	if len(authentication) > 0 && authentication[0] != nil {
+		router.Use(operationAudit(authentication[0], logger))
+		RegisterAuthRoutes(router, authentication[0])
+	}
 	return router
 }
 

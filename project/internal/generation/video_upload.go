@@ -1,0 +1,198 @@
+package generation
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"sort"
+
+	"ai-drama-studio-server/internal/aicost"
+	"ai-drama-studio-server/internal/media"
+)
+
+type videoUploadFingerprint struct{ Field, Type, SHA256 string }
+
+func fingerprintVideoUploads(files []aicost.VideoUpload) []videoUploadFingerprint {
+	var out []videoUploadFingerprint
+	for _, file := range files {
+		h := sha256.Sum256(file.Data)
+		out = append(out, videoUploadFingerprint{file.Field, file.ContentType, hex.EncodeToString(h[:])})
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Field < out[j].Field })
+	return out
+}
+
+func validateVideoMultipartFields(body map[string]json.RawMessage) error {
+	for _, value := range body {
+		if len(value) == 0 || bytes.Equal(value, []byte("null")) || value[0] == '{' {
+			return ErrStoreInput
+		}
+		if value[0] == '[' {
+			var ss []string
+			if json.Unmarshal(value, &ss) != nil {
+				return ErrStoreInput
+			}
+		}
+	}
+	return nil
+}
+
+// Do not trust the client's filename or MIME declaration. All bytes are
+// bounded, validated before the durable intent, and sent only to the pinned upstream.
+func validateVideoUploads(files []aicost.VideoUpload) error {
+	if len(files) > 52 {
+		return ErrStoreInput
+	}
+	total := 0
+	for i := range files {
+		f := &files[i]
+		if rawVideoSourceMaximum[f.Field] == 0 || len(f.Data) == 0 || len(f.Data) > 20<<20 {
+			return ErrStoreInput
+		}
+		total += len(f.Data)
+		if total > 24<<20 {
+			return ErrStoreInput
+		}
+		var name, typ string
+		switch f.Field {
+		case "videos":
+			if media.ValidateVideo(f.Data) != nil {
+				return ErrStoreInput
+			}
+			name, typ = "reference.mp4", "video/mp4"
+		case "audios", "audio_reference":
+			if validUploadedWAV(f.Data) {
+				name, typ = "reference.wav", "audio/wav"
+			} else if validUploadedMP3(f.Data) {
+				name, typ = "reference.mp3", "audio/mpeg"
+			} else {
+				return ErrStoreInput
+			}
+		default:
+			kind, err := media.ValidateImage(f.Data)
+			if err != nil {
+				return ErrStoreInput
+			}
+			switch kind {
+			case "image/png":
+				name = "reference.png"
+			case "image/jpeg":
+				name = "reference.jpg"
+			case "image/webp":
+				name = "reference.webp"
+			default:
+				return ErrStoreInput
+			}
+			typ = kind
+		}
+		f.Filename, f.ContentType = name, typ
+	}
+	return nil
+}
+
+func validUploadedMP3(data []byte) bool {
+	if len(data) >= 10 && bytes.Equal(data[:3], []byte("ID3")) {
+		offset := 10
+		for _, x := range data[6:10] {
+			if x >= 128 {
+				return false
+			}
+		}
+		offset += int(data[6])<<21 | int(data[7])<<14 | int(data[8])<<7 | int(data[9])
+		if data[3] == 4 && data[5]&16 != 0 {
+			offset += 10
+		}
+		if offset >= len(data) {
+			return false
+		}
+		data = data[offset:]
+	}
+	return len(data) >= 24 && data[0] == 0xff && data[1]&0xe0 == 0xe0 && data[1]&0x18 != 0x08 && data[1]&0x06 == 0x02 && data[2]&0xf0 != 0 && data[2]&0xf0 != 0xf0 && data[2]&0x0c != 0x0c
+}
+
+func validUploadedWAV(data []byte) bool {
+	if len(data) < 44 || string(data[:4]) != "RIFF" || string(data[8:12]) != "WAVE" || uint64(binary.LittleEndian.Uint32(data[4:8]))+8 != uint64(len(data)) {
+		return false
+	}
+	var format, samples bool
+	for i := 12; i+8 <= len(data); {
+		n := uint64(binary.LittleEndian.Uint32(data[i+4 : i+8]))
+		if n+(n&1) > uint64(len(data)-i-8) {
+			return false
+		}
+		switch string(data[i : i+4]) {
+		case "fmt ":
+			format = n >= 16
+		case "data":
+			samples = n > 0
+		}
+		i += 8 + int(n+(n&1))
+	}
+	return format && samples
+}
+
+// Check files and URLs together against the same frozen model contract.
+// Sentinels are validation-only: never stored, resolved, or sent upstream.
+func validateVideoWithFiles(body map[string]json.RawMessage, files []aicost.VideoUpload, contract dispatchContract) error {
+	if len(files) == 0 {
+		return validateRawVideoSources(body, contract)
+	}
+	combined := make(map[string]json.RawMessage, len(body)+len(files))
+	for key, value := range body {
+		combined[key] = value
+	}
+	const sentinel = "https://example.com/reference"
+	byField := map[string][]string{}
+	for _, file := range files {
+		if body[file.Field] != nil {
+			return ErrStoreInput
+		}
+		byField[file.Field] = append(byField[file.Field], sentinel)
+	}
+	for field, values := range byField {
+		switch field {
+		case "image", "start_frame", "end_frame":
+			if len(values) != 1 {
+				return ErrStoreInput
+			}
+			combined[field], _ = json.Marshal(values[0])
+		default:
+			combined[field], _ = json.Marshal(values)
+		}
+	}
+	if err := validateRawVideoSources(combined, contract); err != nil {
+		return err
+	}
+	normalizeVideoUploadFields(files, contract)
+	for key := range body {
+		if rawVideoSourceMaximum[key] != 0 {
+			delete(body, key)
+		}
+	}
+	for _, file := range files {
+		delete(combined, file.Field)
+	}
+	for key, value := range combined {
+		if rawVideoSourceMaximum[key] != 0 {
+			body[key] = value
+		}
+	}
+	return nil
+}
+
+func normalizeVideoUploadFields(files []aicost.VideoUpload, contract dispatchContract) {
+	if !contract.VideoReferenceImage || contract.RawVideoSources["image"] != 0 || contract.RawVideoSources["images"] != 0 {
+		return
+	}
+	for i := range files {
+		if files[i].Field == "image" || files[i].Field == "images" {
+			if contract.VideoImageField == "images" {
+				files[i].Field = "images"
+			} else {
+				files[i].Field = "image"
+			}
+		}
+	}
+}

@@ -1,0 +1,56 @@
+import assert from 'node:assert/strict'
+import { existsSync, readFileSync } from 'node:fs'
+import { test } from 'node:test'
+import ts from 'typescript'
+import { createSSRApp, h } from 'vue'
+import { compileScript, parse } from 'vue/compiler-sfc'
+import { renderToString } from 'vue/server-renderer'
+import { aicostModelIcon, modelBrandIcon } from '../src/shared/model-icon.ts'
+
+test('model IDs resolve to downloaded assets without adding any model', () => {
+  const icons = new URL('../src/assets/model-icons/', import.meta.url)
+  for (const id of ['gpt-image-2', 'gpt-image-mj', 'claude-opus-5', 'deepseek-v4-pro', 'gemini-nano-banana-2.1', 'glm-5.3-flash', 'kimi-k3', 'grok-4.7', 'kling-4.5-480p', 'minimax-h3-768p-930-8-22', 'Seedance2.6-mm-720p', 'seedream-5.5', 'wan3.0-1080p-4', 'VT-Happywan-Prime-480p', 'KL-magi-2-1080p-2', '火山-超分-720p']) {
+    const icon = modelBrandIcon(id)
+    assert.notEqual(icon, 'model-generic', id)
+    assert.ok(['svg', 'png'].some(ext => existsSync(new URL(`${icon}.${ext}`, icons))), `${id}: ${icon}`)
+  }
+  assert.equal(modelBrandIcon('gpt-image-mj'), 'midjourney')
+  assert.equal(modelBrandIcon('unknown-fixture'), 'model-generic')
+})
+
+test('upstream icons only use explicit mapped tokens or public AiCost image assets', () => {
+  assert.deepEqual(aicostModelIcon('Moonshot'), { local: 'moonshot' })
+  assert.deepEqual(aicostModelIcon('DeepSeek.Color'), { local: 'deepseek-color' })
+  assert.deepEqual(aicostModelIcon('/public/logo.png'), { remote: 'https://www.aicost.me/public/logo.png' })
+  for (const icon of ['unmapped', 'constructor', '//www.aicost.me/icon.svg', '/\\outside.test/icon.svg', 'https://else.test/icon.svg', 'https://www.aicost.me/private.svg?secret=x', '/api/private']) {
+    assert.deepEqual(aicostModelIcon(icon), {}, icon)
+  }
+})
+
+test('compact icons use a local decorative image without exposing model identifiers as URLs', async () => {
+  const source = readFileSync(new URL('../src/components/ModelIcon.vue', import.meta.url), 'utf8')
+  const { content } = compileScript(parse(source, { filename: 'ModelIcon.vue' }).descriptor, { id: 'model-icon', inlineTemplate: true })
+  const assets = Object.fromEntries(['openai', 'model-generic'].map(icon => [`../assets/model-icons/${icon}.svg`, `/assets/${icon}.svg`]))
+  const shared = new URL('../src/shared/model-icon.ts', import.meta.url).href
+  const linked = content.replace(/from ['"]vue['"]/g, `from ${JSON.stringify(import.meta.resolve('vue'))}`)
+    .replace(/from ['"]\.\.\/shared\/model-icon['"]/, `from ${JSON.stringify(shared)}`)
+    .replace(/import\.meta\.glob\([^\n]+?\) as Record<string, string>/, JSON.stringify(assets))
+  const js = ts.transpileModule(linked, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText
+  const { default: ModelIcon } = await import(`data:text/javascript,${encodeURIComponent(js)}`)
+  const render = props => renderToString(createSSRApp({ render: () => h(ModelIcon, props) }))
+  const compact = await render({ modelId: 'gpt-image-2', upstream: 'https://untrusted.invalid/private.svg', size: 'small' })
+  assert.match(compact, /class="model-icon model-icon-small" aria-hidden="true"/)
+  assert.match(compact, /<img src="\/assets\/openai\.svg" alt(?:="")? width="14" height="14"[^>]*referrerpolicy="no-referrer"/)
+  assert.doesNotMatch(compact, /gpt-image-2|untrusted/)
+  assert.match(await render({ modelId: 'https://untrusted.invalid/id' }), /<img src="\/assets\/model-generic\.svg" alt(?:="")? width="19" height="19"/)
+})
+
+test('overview and task drawers use model IDs rather than branded display copy for icon lookup', () => {
+  const readModule = path => readFileSync(new URL(`../src/modules/${path}.vue`, import.meta.url), 'utf8')
+  const overview = readModule('overview/index')
+  assert.match(overview, /<a-tag v-if="details\.model_id">\s*<span[^>]*>\s*<ModelIcon :model-id="details\.model_id" size="small" \/>/)
+  assert.match(overview, /<ModelIcon v-if="item\.model_id" :model-id="item\.model_id" size="small" \/>/)
+  assert.match(overview, /<ModelIcon :model-id="record\.model_id \|\| record\.model" :upstream="record\.icon" \/>/)
+  const adminTasks = readModule('admin-generations/index')
+  assert.match(adminTasks, /<a-drawer[^>]*>[^]*?<ModelIcon :model-id="inspectedTask\.model_id \|\| inspectedTask\.model" :upstream="inspectedTask\.icon" \/>/)
+})

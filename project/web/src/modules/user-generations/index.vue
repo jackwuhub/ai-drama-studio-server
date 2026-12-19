@@ -1,0 +1,281 @@
+<script setup lang="ts">
+import { computed, onScopeDispose, shallowRef, watch } from 'vue'
+import { DownloadOutlined, EyeOutlined, ReloadOutlined } from '@ant-design/icons-vue'
+import { formatActualCharge } from '../../api/client'
+import type { Generation, GenerationDetails } from '../../api/types'
+import ModelIcon from '../../components/ModelIcon.vue'
+import type { WorkspaceState } from '../../workspace/use-workspace'
+import { generationStatusLabel } from '../generations/status'
+import GenerationParameters from '../generations/GenerationParameters.vue'
+import GenerationProgress from '../generations/GenerationProgress.vue'
+
+const props = defineProps<{ state: WorkspaceState }>()
+const filters = [
+  { key: 'all', label: '全部', countKey: 'all' },
+  { key: 'running', label: '生成中', countKey: 'in_progress' },
+  { key: 'downloadable', label: '可下载', countKey: 'download_available' },
+  { key: 'unfinished', label: '未完成', countKey: 'unfinished' },
+] as const
+type FilterKey = typeof filters[number]['key']
+type CountKey = typeof filters[number]['countKey']
+const activeFilter = computed<FilterKey>(() => props.state.generationDownloadable ? 'downloadable'
+  : props.state.generationUnfinished ? 'unfinished' : props.state.generationStatus === 'in_progress' ? 'running' : 'all')
+const countFormat = new Intl.NumberFormat('zh-CN')
+
+function filterCount(key: CountKey) {
+  const count = props.state.generationSummary?.[key]
+  return count == null ? '—' : countFormat.format(count)
+}
+
+function selectFilter(key: FilterKey) {
+  if (key === activeFilter.value) return
+  const { state } = props
+  if (key === 'downloadable') return state.selectGenerationDownloadable(true)
+  if (key === 'unfinished') return state.selectGenerationUnfinished(true)
+  return state.selectGenerationStatus(key === 'running' ? 'in_progress' : '')
+}
+
+const processingStatuses = new Set(['reserved', 'submitting', 'pending', 'queued', 'running', 'processing', 'in_progress', 'settlement_pending'])
+function canSave(task: Generation) {
+  return task.type !== 'text' && task.download_available && (!task.result_state || task.result_state === 'available')
+}
+function canRefresh(task: Generation) { return processingStatuses.has(task.status) || task.status === 'submit_unknown' }
+function typeLabel(type: Generation['type']) { return ({ text: '文字', image: '图片', video: '视频' })[type] }
+function statusLabel(status: string) {
+  const label = generationStatusLabel(status)
+  if (label !== status) return label
+  if (processingStatuses.has(status)) return '生成中'
+  return '状态暂不可用'
+}
+function statusColor(status: string) {
+  if (status === 'succeeded') return 'green'
+  if (status === 'failed') return 'red'
+  if (processingStatuses.has(status) || status === 'submit_unknown') return 'orange'
+  return 'default'
+}
+function resultLabel(task: Generation) {
+  if (canSave(task)) return '可下载'
+  if (task.result_state === 'expired') return '结果已过期'
+  if (task.status === 'submit_unknown') return '结果待确认'
+  if (task.status === 'failed' || task.status === 'expired') return '暂无可下载结果'
+  if (task.result_state === 'pending' || (!task.result_state && processingStatuses.has(task.status))) return '等待结果'
+  return '暂无可下载结果'
+}
+
+const preview = shallowRef<{ url: string; blob: Blob } | null>(null)
+const previewMetadata = shallowRef<GenerationDetails>()
+const previewState = shallowRef<'idle' | 'loading' | 'ready' | 'error'>('idle')
+const generationDetails = computed(() => ({ ...previewMetadata.value, ...props.state.selectedGeneration?.details }))
+let previewRequest: AbortController | null = null
+function clearPreview() {
+  previewRequest?.abort()
+  previewRequest = null
+  if (preview.value) URL.revokeObjectURL(preview.value.url)
+  preview.value = null
+  previewMetadata.value = undefined
+  previewState.value = 'idle'
+}
+async function loadPreview() {
+  const { state } = props
+  const task = state.selectedGeneration
+  if (!task || !canSave(task) || previewRequest || preview.value) return
+  const request = new AbortController()
+  previewRequest = request
+  previewState.value = 'loading'
+  try {
+    const blob = await (task.type === 'image'
+      ? state.api.generationImage(task.id, request.signal)
+      : state.api.generationVideo(task.id, request.signal))
+    if (previewRequest !== request) return
+    preview.value = { blob, url: URL.createObjectURL(blob) }
+    previewState.value = 'ready'
+  } catch {
+    if (previewRequest === request) previewState.value = 'error'
+  } finally {
+    if (previewRequest === request) previewRequest = null
+  }
+}
+function previewFailed(event: Event) {
+  const url = (event.currentTarget as HTMLImageElement | HTMLVideoElement).getAttribute('src')
+  if (!preview.value || preview.value.url !== url) return
+  clearPreview()
+  previewState.value = 'error'
+}
+function readPreviewMetadata(event: Event) {
+  const el = event.currentTarget as HTMLImageElement | HTMLVideoElement
+  if (!preview.value || el.getAttribute('src') !== preview.value.url) return
+  if (el instanceof HTMLImageElement && el.naturalWidth > 0 && el.naturalHeight > 0) {
+    previewMetadata.value = { image_size: { width: el.naturalWidth, height: el.naturalHeight } }
+  } else if (el instanceof HTMLVideoElement) {
+    previewMetadata.value = {
+      ...(Number.isFinite(el.duration) && el.duration > 0 ? { actual_seconds: el.duration } : {}),
+      ...(el.videoWidth > 0 && el.videoHeight > 0 ? { video_resolution: { width: el.videoWidth, height: el.videoHeight } } : {}),
+    }
+  }
+}
+// Comparing individual fields means a status poll cannot discard a ready preview for the same result.
+watch([
+  () => props.state.selectedGeneration?.id,
+  () => props.state.selectedGeneration?.type,
+  () => !!props.state.selectedGeneration && canSave(props.state.selectedGeneration),
+], ([id, type, available]) => {
+  clearPreview()
+  if (id && available && type === 'image') void loadPreview()
+}, { immediate: true, flush: 'sync' })
+onScopeDispose(clearPreview)
+</script>
+
+<template>
+  <div class="generations-page">
+    <div class="task-filters" role="group" aria-label="按任务结果筛选" :aria-busy="state.busy">
+      <button v-for="filter in filters" :key="filter.key" type="button" class="filter-button"
+        :aria-pressed="activeFilter === filter.key" :disabled="state.busy" @click="selectFilter(filter.key)">
+        <span class="filter-label">{{ filter.label }}</span>
+        <strong class="filter-count">{{ filterCount(filter.countKey) }}</strong>
+      </button>
+    </div>
+    <a-card class="task-card" title="任务记录">
+      <div class="task-toolbar">
+        <div class="task-toolbar-filters">
+          <div class="task-field">
+            <label class="muted" for="generation-type-filter">任务类型</label>
+            <a-select id="generation-type-filter" class="generation-type-select" :value="state.generationType" :disabled="state.busy" @change="state.selectGenerationType">
+              <a-select-option value="">全部</a-select-option>
+              <a-select-option value="image">图片</a-select-option>
+              <a-select-option value="video">视频</a-select-option>
+            </a-select>
+          </div>
+        </div>
+        <span class="muted">页面可见时每 5 秒更新<template v-if="state.generationLastChecked"> · 最近检查：{{ state.formatTime(state.generationLastChecked) }}</template></span>
+      </div>
+      <a-table class="user-task-table" table-layout="fixed" :data-source="state.generations" :loading="state.busy" :pagination="false" row-key="id" :scroll="{ x: 760 }">
+        <template #emptyText>暂无匹配任务</template>
+        <a-table-column key="model" title="模型与类型" :width="236">
+          <template #default="{ record }">
+            <strong class="model-label row-model"><ModelIcon :model-id="record.model_id || record.model" :upstream="record.icon" /><span class="task-cell-ellipsis" :title="state.publicText(record.model, 120)">{{ state.publicText(record.model, 120) }}</span></strong>
+            <div class="row-secondary"><a-tag>{{ typeLabel(record.type) }}</a-tag></div>
+          </template>
+        </a-table-column>
+        <a-table-column key="created" title="创建时间" :width="146"><template #default="{ record }"><span class="task-cell-ellipsis" :title="state.formatTime(record.created_at)">{{ state.formatTime(record.created_at) }}</span></template></a-table-column>
+        <a-table-column key="status" title="进度 / 最后更新" :width="190">
+          <template #default="{ record }">
+            <GenerationProgress :task="record" />
+            <div class="muted row-secondary task-cell-ellipsis" :title="state.formatTime(record.updated_at)">{{ state.formatTime(record.updated_at) }}</div>
+          </template>
+        </a-table-column>
+        <a-table-column key="actions" title="结果操作" :width="220">
+          <template #default="{ record }">
+            <div class="row-actions">
+              <a-button type="link" :disabled="state.busy" @click="state.viewGeneration(record.id)">{{ canSave(record) ? '查看预览' : '查看详情' }}</a-button>
+              <a-button v-if="canSave(record)" type="link" :disabled="state.busy" @click="state.downloadGeneration(record)">下载</a-button>
+              <a-button v-else-if="canRefresh(record)" type="link" :disabled="state.busy" @click="state.refreshGenerationProgress(record)">刷新状态</a-button>
+            </div>
+            <div class="muted row-secondary result-note">{{ resultLabel(record) }}</div>
+          </template>
+        </a-table-column>
+      </a-table>
+      <a-button v-if="state.generationCursor" class="more" :disabled="state.busy" @click="state.nextGenerations">加载更多</a-button>
+    </a-card>
+
+    <a-modal :open="!!state.selectedGeneration" title="任务详情" :footer="null" :width="640" @cancel="state.selectedGeneration = null">
+      <template v-if="state.selectedGeneration">
+        <section class="result-panel" aria-labelledby="generation-result-title">
+          <div class="result-heading">
+            <h3 id="generation-result-title">生成结果</h3>
+            <a-tag :color="canSave(state.selectedGeneration) ? 'green' : 'default'">{{ resultLabel(state.selectedGeneration) }}</a-tag>
+          </div>
+          <GenerationProgress class="detail-progress" :task="state.selectedGeneration" />
+          <p v-if="state.selectedGeneration.result_expires_at && (canSave(state.selectedGeneration) || state.selectedGeneration.result_state === 'expired')" class="muted result-expiry">
+            {{ state.selectedGeneration.result_state === 'expired' ? '过期时间' : '可下载至' }}：{{ state.formatTime(state.selectedGeneration.result_expires_at) }}
+          </p>
+          <div v-if="canSave(state.selectedGeneration)" class="preview-frame">
+            <template v-if="preview">
+              <video v-if="state.selectedGeneration.type === 'video'" :key="preview.url" :src="preview.url" controls playsinline preload="metadata" aria-label="生成视频预览" @loadedmetadata="readPreviewMetadata" @error="previewFailed" />
+              <img v-else :key="preview.url" :src="preview.url" alt="生成图片预览" @load="readPreviewMetadata" @error="previewFailed" />
+            </template>
+            <div v-else class="preview-placeholder" role="status">
+              <template v-if="previewState === 'loading'"><a-spin size="small" /> 正在加载预览</template>
+              <template v-else-if="previewState === 'error'">暂时无法加载预览，你可以重试或下载结果。</template>
+              <template v-else>视频不会自动加载。点击下方按钮后加载，可能消耗较多流量。</template>
+            </div>
+          </div>
+          <p v-else-if="state.selectedGeneration.result_state === 'expired'" class="muted result-expiry">结果已超过下载有效期，无法预览或下载。</p>
+          <div v-if="canSave(state.selectedGeneration) || canRefresh(state.selectedGeneration)" class="detail-actions">
+            <a-button v-if="canSave(state.selectedGeneration)" type="primary" :disabled="state.busy || previewState === 'loading'" @click="state.downloadGeneration(state.selectedGeneration, preview?.blob)"><template #icon><DownloadOutlined /></template>下载结果</a-button>
+            <a-button v-if="canSave(state.selectedGeneration) && (previewState === 'error' || (state.selectedGeneration.type === 'video' && previewState === 'idle'))" @click="loadPreview"><template #icon><EyeOutlined /></template>{{ previewState === 'error' ? '重试预览' : '加载视频预览' }}</a-button>
+            <a-button v-if="canRefresh(state.selectedGeneration)" :disabled="state.busy" @click="state.refreshGenerationProgress(state.selectedGeneration)"><template #icon><ReloadOutlined /></template>刷新状态</a-button>
+          </div>
+        </section>
+        <a-descriptions bordered size="small" :column="1">
+          <a-descriptions-item label="类型 / 模型">
+            {{ typeLabel(state.selectedGeneration.type) }} /
+            <span class="model-label"><ModelIcon :model-id="state.selectedGeneration.model_id || state.selectedGeneration.model" :upstream="state.selectedGeneration.icon" />{{ state.publicText(state.selectedGeneration.model, 120) }}</span>
+          </a-descriptions-item>
+          <a-descriptions-item label="当前阶段"><a-tag :color="statusColor(state.selectedGeneration.status)">{{ statusLabel(state.selectedGeneration.status) }}</a-tag></a-descriptions-item>
+          <a-descriptions-item label="创建时间">{{ state.formatTime(state.selectedGeneration.created_at) }}</a-descriptions-item>
+          <a-descriptions-item label="最后更新">{{ state.formatTime(state.selectedGeneration.updated_at) }}</a-descriptions-item>
+          <a-descriptions-item label="任务 ID"><code class="task-id">{{ state.publicText(state.selectedGeneration.id, 120) }}</code></a-descriptions-item>
+        </a-descriptions>
+        <section class="task-parameters" aria-labelledby="generation-parameters-title">
+          <h3 id="generation-parameters-title">生成参数与用量</h3>
+          <GenerationParameters :type="state.selectedGeneration.type" :details="generationDetails" />
+        </section>
+        <details :key="state.selectedGeneration.id" class="billing-details">
+          <summary>积分明细</summary>
+          <a-descriptions size="small" :column="2">
+            <a-descriptions-item label="实扣积分">{{ formatActualCharge(state.selectedGeneration) }}</a-descriptions-item>
+            <a-descriptions-item label="已退积分">{{ state.formatPoints(state.selectedGeneration.refunded_points) }}</a-descriptions-item>
+            <a-descriptions-item label="预占积分">{{ state.formatPoints(state.selectedGeneration.reserved_points) }}</a-descriptions-item>
+            <a-descriptions-item v-if="state.selectedGeneration.status === 'settlement_pending'" label="待扣积分">{{ state.formatPoints(state.selectedGeneration.due_points) }}</a-descriptions-item>
+          </a-descriptions>
+        </details>
+      </template>
+    </a-modal>
+  </div>
+</template>
+
+<style scoped>
+.task-filters { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-bottom: var(--pro-section-gap, 20px); }
+.filter-button { display: grid; grid-template-columns: minmax(0, 1fr); align-content: center; justify-items: start; gap: 4px; min-height: 88px; padding: 12px 16px; border: 1px solid var(--pro-line); border-radius: 10px; background: var(--pro-surface); color: var(--pro-text); font: inherit; text-align: start; overflow-wrap: anywhere; cursor: pointer; }
+.filter-count { font-size: 24px; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.filter-button:hover:not(:disabled), .filter-button[aria-pressed='true'] { border-color: var(--pro-primary); background: var(--pro-tint); color: var(--pro-primary); }
+.filter-button[aria-pressed='true'] { font-weight: 600; }
+.filter-button:focus-visible { outline: 2px solid var(--pro-primary); outline-offset: 2px; }
+.filter-button:disabled { cursor: wait; }
+.task-card { border-radius: 15px; }
+.task-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-bottom: 16px; }
+.task-toolbar-filters { display: flex; flex-wrap: wrap; min-width: 0; max-width: 100%; gap: 10px 16px; }
+.task-field, .result-heading { display: flex; align-items: center; gap: 8px; }
+.task-field { min-width: 0; max-width: 100%; }
+.task-field label { flex: none; }
+.generation-type-select { width: 115px; }
+.task-id { overflow-wrap: anywhere; }
+.model-label { display: inline-flex; align-items: center; gap: 6px; margin-inline-end: 6px; vertical-align: middle; overflow-wrap: anywhere; }
+.user-task-table :deep(.ant-table-thead > tr > th) { white-space: nowrap; }
+.row-model { display: flex; min-width: 0; margin-inline-end: 0; }
+.task-cell-ellipsis { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row-secondary { margin-top: 4px; font-size: 13px; }
+.row-actions { display: flex; gap: 12px; }
+.row-actions :deep(.ant-btn-link) { height: auto; padding: 0; }
+.more { margin-top: 16px; }
+.result-panel { margin-bottom: 16px; padding: 14px; border: 1px solid var(--pro-line); border-radius: 12px; background: var(--pro-subtle); }
+.result-heading h3 { margin: 0; font-size: 16px; }
+.detail-progress { margin-top: 12px; }
+.result-expiry { margin: 8px 0 0; }
+.preview-frame { margin-top: 12px; overflow: hidden; border: 1px solid var(--pro-line); border-radius: 8px; background: var(--pro-surface); }
+.preview-frame img, .preview-frame video { display: block; width: 100%; max-height: min(45vh, 420px); object-fit: contain; }
+.preview-frame video { background: var(--pro-media-bg); }
+.preview-placeholder { padding: 20px 12px; text-align: center; }
+.detail-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
+.task-parameters { margin-top: 16px; }
+.task-parameters h3 { margin: 0 0 8px; font-size: 14px; }
+.billing-details { margin-top: 14px; }
+.billing-details summary { color: var(--pro-muted); cursor: pointer; }
+.billing-details :deep(.ant-descriptions) { margin-top: 8px; }
+@media (max-width: 600px) {
+  .task-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .task-toolbar-filters, .task-field { width: 100%; }
+  .task-field label { min-width: 64px; }
+  .task-field .ant-select { flex: 1; }
+}
+</style>

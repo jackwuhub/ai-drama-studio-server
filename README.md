@@ -1,6 +1,6 @@
 # AI Drama Studio Server
 
-AI Drama Studio 的服务端及两个网页后台工程。本仓库目前处于**开发准备阶段**：已有 Go/Gin API 基础设施和 Vue 双入口骨架，尚未实现登录、积分、会员、模型调用等业务接口；不能直接部署生产环境。
+AI Drama Studio 的服务端及两个网页后台工程。已建立 Go/Gin、pgx、PostgreSQL 首版迁移和 Vue 双入口，并实现身份会话与部分邀请码、人工积分、激活码、平台 Key、私有 Skill、运营用户管理能力；**创作调用、真实计费结算、逐型模型付费实测与完整网页流程尚未交付，不能部署生产环境**。
 
 ## 项目结构
 
@@ -8,13 +8,13 @@ AI Drama Studio 的服务端及两个网页后台工程。本仓库目前处于*
 | --- | --- |
 | `project/cmd/api/`、`project/internal/` | Go API 入口、配置、HTTP 路由与基础设施测试 |
 | `project/web/` | Vue 3 + TypeScript + Vite + Element Plus 用户端和运营端入口 |
-| `project/Dockerfile`、`project/Makefile` | API 镜像模板与本地构建目标；镜像尚未运行验证 |
+| `project/config/`、`project/scripts/`、`project/Makefile` | 私有配置模板及 SSH 一键上传、启停与回滚脚本；无需 Docker |
 | `doc/` | 项目范围、前端契约草案、部署方案、工作计划和验收日志 |
 | `agent/` | AI 开发协议及当前项目状态 |
 
 应用代码和工程配置统一放在 `project/`；根目录保留 README、开发入口和项目管理文档。
 
-原规划中的用户端、运营端静态 HTML 演示原型目前不在此工作区，**本次首次提交不包含这两份原型**；待从原始备份找回后再单独纳入仓库。两个 Vue 开发入口仅是页面骨架，不等同于演示原型。
+原规划中的用户端、运营端静态 HTML 演示原型目前不在此工作区；待从原始备份找回。现有 Vue 页面已接账户 API，其他模块逐步接入，不等同于演示原型。
 
 ## 本地启动
 
@@ -31,7 +31,7 @@ pnpm install --frozen-lockfile
 pnpm dev
 ```
 
-API 默认只监听 `127.0.0.1:8080`，`GET /healthz` 返回进程存活状态。网页开发入口为 `/` 和 `/admin/`；网页目前还没有接入真实业务 API。可从 `project/.env.example` 查看当前配置样例，**不要提交真实密钥**。
+API 默认只监听 `127.0.0.1:8080`。先复制 `project/config/app.env.example` 为 `project/config/app.env`，配置 PostgreSQL 的 `DATABASE_URL` 及独立高熵 `APP_AUTH_SECRET`（至少 32 字节），执行 `chmod 600 project/config/app.env` 并在当前 shell 加载它，未提供数据库或认证密钥时 API 会拒绝启动。`GET /healthz` 检查进程，`GET /readyz` 检查数据库。首次管理员须在可信终端运行 `go run ./cmd/bootstrap-operator <账号>` 并交互输入密码；仅空管理员表允许执行，禁止公开初始化路由。网页入口为 `/` 和 `/admin/`，开发代理转发 `/api/v1` 至 Go；上线填写可连通的 RDS 地址，当前实例使用 `DB_TLS_MODE=disable`。本机近期对已配 RDS 地址的 TCP 连接超时，真实服务尚未启动成功。
 
 ## 构建与测试
 
@@ -41,9 +41,12 @@ go test ./...
 go vet ./...
 make build
 pnpm --dir web build
+pnpm --dir web test
 ```
 
-生产部署必须先实现并验证身份鉴权、PostgreSQL 数据层与迁移、AICost 联调、Worker、安全配置、备份及回滚。当前 Dockerfile 仅构建 API，既不包含两个网页，也不代表已完成生产部署。更多细节参见 [开发文档](DEVELOPMENT.md)和[服务端部署文档](doc/服务端部署文档.md)。
+部署前复制 `project/config/deploy.example.json` 为被忽略的 `project/config/deploy.json` 并填写 SSH 目标。首次部署需按[服务端部署文档](doc/服务端部署文档.md)准备 SSH、systemd、HTTPS/Nginx 和服务器到 PostgreSQL 的网络；随后在 `project/` 运行 **`make deploy`**，会自动构建、上传、重启并检查数据库就绪状态，失败时恢复上一版本。尚未在真实远程服务器验证。
+
+当前已实现版本化迁移和身份、邀请码、会员、人工充值、平台 Key、Skill、运营用户详情、积分消费/任务只读查询等局部服务与路由；AICost 只读目录探针已实际连接。第 3 版模型审核迁移**仅写入文件、尚未执行**，没有付费实测和审核售价时公开模型目录为空，Key 不可授权未审核型号，`POST /quotes` 拒绝而不预占/调用上游。用户模型调用、完整账务闭环及其他业务不可用。接口当前能测什么及各业务完成边界见[当前可测试范围](doc/当前可测试范围.md)；完整证据参见[工作计划](doc/工作计划.md)和[测试验收日志](doc/测试验收日志.md)。
 
 ## 本期业务范围
 

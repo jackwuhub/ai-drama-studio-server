@@ -1,0 +1,215 @@
+package pricing
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"strconv"
+	"time"
+
+	"ai-drama-studio-server/internal/wallet"
+)
+
+var ErrBounds = errors.New("unreviewed or unbounded pricing contract or parameters")
+
+// ParameterSpec is a server-side, reviewed specification. A numeric parameter
+// has Maximum > 0 and defaults to a minimum of one. Every listed parameter
+// is required. Only count determines the units of image and second pricing.
+type ParameterSpec struct {
+	Minimum uint64   `json:"minimum,omitempty"`
+	Maximum uint64   `json:"maximum,omitempty"`
+	Values  []string `json:"values,omitempty"`
+}
+
+// Contract must be loaded from a trusted server-side review or immutable
+// activation, never decoded from client JSON. Its FixedMaximum is a proved upper
+// bound across EVERY permitted parameter combination (including sizes/quality);
+// PlatformMaximum is the separately established hard platform limit.
+// Token pricing is intentionally unsupported until a trusted exact tokenizer
+// and a proved output bound are supplied; string length is not token usage.
+type Contract struct {
+	ID                  string
+	Reviewed            bool
+	TestPassed          bool
+	Configured          bool `json:",omitempty"` // Omit for legacy review fingerprints.
+	RequestSeconds      bool `json:",omitempty"` // Each request binds its own reservation, not a model-wide duration.
+	Unit                Unit
+	AllowedParameters   map[string]ParameterSpec
+	FixedMaximum        uint64
+	PlatformMaximum     uint64
+	ReviewMaxPoints     string
+	VideoReferenceImage bool
+}
+
+type Bounds struct {
+	Expected    Usage
+	Maximum     Usage
+	Fingerprint string // SHA-256 binds the contract, offering, price rule and parameters
+}
+
+// DeriveBounds rejects unknown dimensions, missing parameters, duplicate JSON
+// keys, noninteger/negative/overflowing counts, and any unsupported unit. Its
+// input is the server-normalized request JSON, NOT an upstream usage estimate.
+// The JSON contains only approved parameter keys; review flags and maxima have
+// no client-side representation. Enum effects on billable units MUST be proved
+// by a per-model reviewer before setting FixedMaximum: this function cannot
+// infer an upstream size/quality multiplier from labels.
+func DeriveBounds(c Contract, v Version, normalizedJSON []byte) (Bounds, error) {
+	var failure Bounds
+	if c.ID == "" || v.ID == "" || v.OfferingID == "" || !(c.Configured || c.Reviewed && c.TestPassed) || c.Unit != v.Rule.Unit ||
+		c.FixedMaximum == 0 || c.PlatformMaximum == 0 || c.FixedMaximum > c.PlatformMaximum ||
+		c.ReviewMaxPoints == "" || c.AllowedParameters == nil {
+		return failure, ErrBounds
+	}
+	if c.Unit != Request && c.Unit != Image && c.Unit != Second {
+		return failure, ErrBounds
+	}
+	if c.RequestSeconds && (!c.Configured || c.Unit != Second) {
+		return failure, ErrBounds
+	}
+	if c.Unit == Request && c.FixedMaximum != 1 {
+		return failure, ErrBounds
+	}
+	for name, spec := range c.AllowedParameters {
+		if name == "" || name == "reviewed" || name == "test_passed" || name == "fixed_maximum" || name == "platform_maximum" || name == "review_max_points" || name == "usage" || name == "expected_usage" || name == "maximum_usage" || name == "price" || name == "unit" || name == "contract_id" || name == "version_id" ||
+			c.Configured && name == "configured" ||
+			name == "count" && c.Unit != Request && spec.Maximum == 0 ||
+			spec.Minimum > spec.Maximum || (spec.Maximum == 0) == (len(spec.Values) == 0) {
+			return failure, ErrBounds
+		}
+		seen := make(map[string]bool, len(spec.Values))
+		for _, value := range spec.Values {
+			if value == "" || seen[value] {
+				return failure, ErrBounds
+			}
+			seen[value] = true
+		}
+	}
+	if c.Unit != Request {
+		count, ok := c.AllowedParameters["count"]
+		if !ok || count.Maximum != c.FixedMaximum {
+			return failure, ErrBounds
+		}
+	}
+	if len(normalizedJSON) == 0 || len(normalizedJSON) > 64<<10 {
+		return failure, ErrBounds
+	}
+	dec := json.NewDecoder(bytes.NewReader(normalizedJSON))
+	dec.UseNumber()
+	tok, err := dec.Token()
+	if err != nil || tok != json.Delim('{') {
+		return failure, ErrBounds
+	}
+	values := make(map[string]any, len(c.AllowedParameters))
+	var units uint64 = 1
+	for dec.More() {
+		keyToken, err := dec.Token()
+		if err != nil {
+			return failure, ErrBounds
+		}
+		key, ok := keyToken.(string)
+		if !ok {
+			return failure, ErrBounds
+		}
+		spec, allowed := c.AllowedParameters[key]
+		if !allowed || values[key] != nil {
+			return failure, ErrBounds
+		}
+		value, err := dec.Token()
+		if err != nil {
+			return failure, ErrBounds
+		}
+		if spec.Maximum > 0 {
+			n, isNumber := value.(json.Number)
+			if !isNumber {
+				return failure, ErrBounds
+			}
+			parsed, err := strconv.ParseUint(string(n), 10, 64)
+			if err != nil || parsed == 0 || parsed < spec.Minimum || parsed > spec.Maximum {
+				return failure, ErrBounds
+			}
+			if key == "count" {
+				units = parsed
+			}
+			values[key] = parsed
+		} else {
+			s, isString := value.(string)
+			if !isString {
+				return failure, ErrBounds
+			}
+			valid := false
+			for _, allowedValue := range spec.Values {
+				valid = valid || s == allowedValue
+			}
+			if !valid {
+				return failure, ErrBounds
+			}
+			values[key] = s
+		}
+	}
+	if len(values) != len(c.AllowedParameters) {
+		return failure, ErrBounds
+	}
+	if tok, err = dec.Token(); err != nil || tok != json.Delim('}') {
+		return failure, ErrBounds
+	}
+	if _, err = dec.Token(); err != io.EOF {
+		return failure, ErrBounds
+	}
+	var expected, maximum Usage
+	switch c.Unit {
+	case Request:
+		expected.Requests, maximum.Requests = 1, 1
+	case Image:
+		expected.Images, maximum.Images = units, c.FixedMaximum
+	case Second:
+		expected.Seconds, maximum.Seconds = units, c.FixedMaximum
+		if c.RequestSeconds {
+			maximum.Seconds = units
+		}
+	}
+	cap, err := wallet.ParseAmount(c.ReviewMaxPoints)
+	if err != nil || cap.Sign() < 0 {
+		return failure, ErrBounds
+	}
+	maximumPoints, err := Calculate(v.Rule, maximum)
+	if err != nil || maximumPoints.Cmp(cap) > 0 {
+		return failure, ErrBounds
+	}
+	canonical, err := json.Marshal(struct {
+		Contract   Contract       `json:"contract"`
+		VersionID  string         `json:"version_id"`
+		OfferingID string         `json:"offering_id"`
+		Rule       Rule           `json:"rule"`
+		Expected   Usage          `json:"expected"`
+		Maximum    Usage          `json:"maximum"`
+		Parameters map[string]any `json:"parameters"`
+	}{c, v.ID, v.OfferingID, v.Rule, expected, maximum, values})
+	if err != nil {
+		return failure, ErrBounds
+	}
+	digest := sha256.Sum256(canonical)
+	return Bounds{expected, maximum, hex.EncodeToString(digest[:])}, nil
+}
+
+// NewBoundedQuote integrates the reviewed specification with NewQuote's exact
+// fixed-point pricing and version/expiry validation. Persist the fingerprint
+// with the quote to bind execution to these same normalized parameters.
+func NewBoundedQuote(c Contract, v Version, normalizedJSON []byte, now, expires time.Time) (Quote, string, error) {
+	b, err := DeriveBounds(c, v, normalizedJSON)
+	if err != nil {
+		return Quote{}, "", err
+	}
+	q, err := NewQuote(v, b.Expected, b.Maximum, now, expires)
+	if err != nil {
+		return Quote{}, "", err
+	}
+	cap, err := wallet.ParseAmount(c.ReviewMaxPoints)
+	if err != nil || q.MaxPoints.Cmp(cap) > 0 {
+		return Quote{}, "", ErrBounds
+	}
+	return q, b.Fingerprint, nil
+}

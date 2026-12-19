@@ -7,32 +7,149 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
+	"ai-drama-studio-server/internal/activation"
+	"ai-drama-studio-server/internal/adminview"
+	"ai-drama-studio-server/internal/aicost"
+	"ai-drama-studio-server/internal/aicosttest"
+	"ai-drama-studio-server/internal/apikey"
+	"ai-drama-studio-server/internal/auth"
 	"ai-drama-studio-server/internal/config"
+	"ai-drama-studio-server/internal/creatorinsights"
+	"ai-drama-studio-server/internal/creatorstats"
+	"ai-drama-studio-server/internal/database"
+	"ai-drama-studio-server/internal/generation"
+	"ai-drama-studio-server/internal/hostmetrics"
 	"ai-drama-studio-server/internal/httpapi"
+	"ai-drama-studio-server/internal/jobs"
+	"ai-drama-studio-server/internal/models"
+	"ai-drama-studio-server/internal/operatortest"
+	"ai-drama-studio-server/internal/opsruntime"
+	"ai-drama-studio-server/internal/opsstats"
+	"ai-drama-studio-server/internal/servererrorlog"
+	"ai-drama-studio-server/internal/skills"
+	"ai-drama-studio-server/internal/textstream"
+	"ai-drama-studio-server/internal/wallet"
+	"ai-drama-studio-server/internal/workermetrics"
 )
 
 func main() {
-	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	errorLogs := servererrorlog.New(servererrorlog.DefaultCapacity)
+	logger := slog.New(servererrorlog.NewHandler(slog.NewJSONHandler(os.Stdout, nil), errorLogs))
+	slog.SetDefault(logger)
 	cfg, err := config.Load(os.Getenv)
 	if err != nil {
 		logger.Error("configuration invalid", "error", err)
 		os.Exit(1)
 	}
 
+	startupCtx, startupCancel := context.WithTimeout(context.Background(), cfg.DatabaseTimeout)
+	pool, err := database.Open(startupCtx, cfg)
+	startupCancel()
+	if err != nil {
+		logger.Error("database startup failed", "error", err)
+		os.Exit(1)
+	}
+	defer pool.Close()
+	authentication, err := auth.New(pool, os.Getenv("APP_AUTH_SECRET"))
+	if err != nil {
+		logger.Error("authentication startup failed", "error", err)
+		os.Exit(1)
+	}
+	activationService, err := activation.NewWithSecret(pool, os.Getenv("APP_ACTIVATION_CODE_SECRET"))
+	if err != nil {
+		logger.Error("activation/key secret configuration invalid; APP_ACTIVATION_CODE_SECRET must be standard Base64 encoding of 32 random bytes")
+		os.Exit(1)
+	}
+	keyService, err := apikey.NewWithRecovery(pool, os.Getenv("APP_ACTIVATION_CODE_SECRET"))
+	if err != nil {
+		logger.Error("API Key service startup failed")
+		os.Exit(1)
+	}
+	generationService := &generation.Service{DB: pool, CredentialScope: generation.PrimaryCredentialScope}
+	if token := os.Getenv("AICOST_TOKEN"); token != "" {
+		clients, err := newUpstreamClients(token)
+		if err != nil {
+			logger.Error("upstream configuration invalid")
+			os.Exit(1)
+		}
+		generationService.Media = clients.Media
+		generationService.Exits = map[string]generation.UpstreamClients{generation.PrimaryCredentialScope: clients}
+	}
+	exits, catalogExits, err := loadUpstreamExits(os.Getenv)
+	if err != nil {
+		logger.Error("AICost exit configuration invalid", "error", err)
+		os.Exit(1)
+	}
+	for scope, clients := range exits {
+		if generationService.Exits == nil {
+			generationService.Exits = make(map[string]generation.UpstreamClients)
+		}
+		generationService.Exits[scope] = clients
+	}
+
+	manualStore := skills.NewManualStore(pool)
+	generationService.Manuals = &manualStore
+	skillPreviews, err := skills.LoadWailsPreviews(os.Getenv("APP_SKILL_PREVIEW_DIR"))
+	if err != nil {
+		logger.Error("Skill previews unavailable", "error", err)
+		os.Exit(1)
+	}
+	catalogStore := models.NewCatalogStore(pool).WithAICostPriceMultiplier(cfg.AICostPriceMultiplier).
+		WithAICostBillingDefaults(cfg.AICostPointsPerUSD, cfg.AICostQuotaPerUSD, cfg.AICostCNYPerUSD)
+	var operatorTests *operatortest.Service
+	dir := os.Getenv("APP_OPERATOR_TEST_DIR")
+	if dir == "" && strings.HasPrefix(cfg.HTTPAddr, "127.0.0.1:") {
+		dir = ".local/operator-model-tests"
+	}
+	if dir != "" {
+		operatorTests, err = operatortest.New(dir, generationService)
+		if err != nil {
+			logger.Error("operator test journal unavailable")
+			os.Exit(1)
+		}
+	}
+	modelMetrics := &httpapi.PublicModelMetrics{}
+	overview, host := opsstats.New(pool), &hostmetrics.Sampler{}
+	creator := creatorstats.New(pool)
+	worker := &workermetrics.Reconciliation{}
+	workerControl := generation.NewReconciliationController(generationService, logger, worker)
 	server := &http.Server{
-		Addr:              cfg.HTTPAddr,
-		Handler:           httpapi.NewRouter(logger),
+		Addr: cfg.HTTPAddr,
+		Handler: httpapi.NewBusinessRouter(logger, pool.Ping, authentication, httpapi.BusinessServices{
+			Invitations: authentication.Invitations(), Wallet: wallet.NewService(pool),
+			Activation: activationService, Keys: keyService,
+			AdminViews: adminview.New(pool), Skills: skills.NewPostgresService(pool), Manuals: &manualStore,
+			SkillPreviews: skillPreviews,
+			Catalog:       catalogStore,
+			Upstream:      generationService.Media, UpstreamExits: catalogExits, Jobs: jobs.New(pool),
+			PublicModels: models.NewPublicStore(pool), ModelMetrics: modelMetrics, Generation: generationService,
+			OperatorTests: operatorTests,
+			Overview:      overview, HostMetrics: host, OverviewRuntime: opsruntime.New(pool), WorkerMetrics: worker, WorkerControl: workerControl,
+			ServerErrorLogs: errorLogs,
+			CreatorStats:    creator, CreatorInsights: creatorinsights.New(pool),
+			DraftProbe: &httpapi.DraftImageProbe{DB: pool, Media: generationService.Media, Ledger: generationService.Exits[generation.PrimaryCredentialScope].Ledger,
+				Enabled: os.Getenv("AICOST_DRAFT_IMAGE_PROBE_ENABLED") == "1" && generationService.Media != nil && generationService.Exits[generation.PrimaryCredentialScope].Ledger != nil},
+		}),
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	go overview.Run(ctx)
+	go creator.Run(ctx, logger)
+	go host.Run(ctx)
+	if generationService.Media != nil {
+		go modelMetrics.Run(ctx)
+	}
+	go workerControl.Run(ctx)
+	go httpapi.RunPrimaryCatalogSync(ctx, logger, generationService.Media, catalogStore)
 	serverErr := make(chan error, 1)
 	go func() {
-		logger.Info("api starting", "addr", cfg.HTTPAddr)
+		logger.Info("api starting", "addr", cfg.HTTPAddr, "database", "postgresql-connected")
 		serverErr <- server.ListenAndServe()
 	}()
 
@@ -44,7 +161,13 @@ func main() {
 		}
 	case <-ctx.Done():
 		stop()
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		grace := 10 * time.Second
+		if os.Getenv("APP_DEV_DRAIN_GENERATIONS") == "1" {
+			// A development reload must let in-flight upstream calls finish
+			// and persist their dispatch outcome before replacing this process.
+			grace = 200 * time.Second
+		}
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), grace)
 		defer cancel()
 		if err := server.Shutdown(shutdownCtx); err != nil {
 			logger.Error("api shutdown failed", "error", err)
@@ -52,4 +175,48 @@ func main() {
 		}
 		logger.Info("api stopped")
 	}
+}
+
+func loadUpstreamExits(getenv func(string) string) (map[string]generation.UpstreamClients, map[string]httpapi.CatalogExit, error) {
+	exits := make(map[string]generation.UpstreamClients, 3)
+	catalog := make(map[string]httpapi.CatalogExit, 3)
+	seen := make(map[string]bool, 3)
+	for name, capability := range map[string]string{"text": "text", "image": "image_generation", "video": "video_generation"} {
+		prefix := "AICOST_" + strings.ToUpper(name)
+		token, group := getenv(prefix+"_TOKEN"), getenv(prefix+"_GROUP")
+		if token == "" && group == "" {
+			continue
+		}
+		if token == "" || group == "" || strings.TrimSpace(group) != group || strings.ContainsAny(group, "\x00\r\n") || seen[token] {
+			return nil, nil, errors.New("invalid " + name + " exit token or group")
+		}
+		scope := models.AICostExitScope(capability, group)
+		if len([]rune(scope)) > 120 {
+			return nil, nil, errors.New("group name too long for " + name + " exit")
+		}
+		clients, err := newUpstreamClients(token)
+		if err != nil {
+			return nil, nil, errors.New("invalid " + name + " exit token")
+		}
+		seen[token] = true
+		exits[scope] = clients
+		catalog[name] = httpapi.CatalogExit{Client: clients.Media, Scope: scope}
+	}
+	return exits, catalog, nil
+}
+
+func newUpstreamClients(token string) (generation.UpstreamClients, error) {
+	media, err := aicost.NewClient(token)
+	if err != nil {
+		return generation.UpstreamClients{}, err
+	}
+	text, err := textstream.NewClient(token)
+	if err != nil {
+		return generation.UpstreamClients{}, err
+	}
+	ledger, err := aicosttest.NewClient(token)
+	if err != nil {
+		return generation.UpstreamClients{}, err
+	}
+	return generation.UpstreamClients{Media: media, Text: text, Ledger: ledger}, nil
 }

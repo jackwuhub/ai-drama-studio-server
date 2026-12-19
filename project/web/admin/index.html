@@ -3,10 +3,18 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+    <script>
+      // Resolve appearance before the application and stylesheet load.
+      let appearance;
+      try { appearance = localStorage.getItem('drama-studio:appearance'); } catch {}
+      document.documentElement.dataset.theme = appearance === 'light' || appearance === 'dark'
+        ? appearance : (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+    </script>
     <title>AI Drama Studio · 运营后台</title>
   </head>
   <body>
     <div id="app"></div>
-    <script type="module" src="/src/admin.ts"></script>
+    <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

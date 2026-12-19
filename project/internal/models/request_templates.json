@@ -1,0 +1,269 @@
+{
+  "chat": {
+    "path": "/v1/chat/completions",
+    "required": [
+      "model",
+      "messages"
+    ],
+    "optional": [
+      "stream",
+      "max_completion_tokens",
+      "max_tokens",
+      "temperature",
+      "stream_options",
+      "tools",
+      "tool_choice"
+    ],
+    "mode": "text",
+    "docs": "chat-completions",
+    "method": "POST",
+    "origin": "https://www.aicost.me",
+    "content_types": [
+      "application/json"
+    ],
+    "field_scope": "协议字段集合；可选字段需按型号限制收窄"
+  },
+  "responses": {
+    "path": "/v1/responses",
+    "required": [
+      "model",
+      "input"
+    ],
+    "optional": [
+      "instructions",
+      "max_output_tokens",
+      "stream",
+      "store",
+      "reasoning",
+      "tools",
+      "tool_choice"
+    ],
+    "mode": "text",
+    "docs": "gpt-responses",
+    "method": "POST",
+    "origin": "https://www.aicost.me",
+    "content_types": [
+      "application/json"
+    ],
+    "field_scope": "协议字段集合；可选字段需按型号限制收窄"
+  },
+  "claude": {
+    "path": "/v1/messages",
+    "required": [
+      "model",
+      "messages",
+      "max_tokens"
+    ],
+    "optional": [
+      "system",
+      "stream",
+      "stop_sequences",
+      "tools",
+      "tool_choice"
+    ],
+    "mode": "text",
+    "docs": "claude-messages",
+    "headers": {
+      "anthropic-version": "2023-06-01"
+    },
+    "method": "POST",
+    "origin": "https://www.aicost.me",
+    "content_types": [
+      "application/json"
+    ],
+    "field_scope": "协议字段集合；可选字段需按型号限制收窄"
+  },
+  "gemini": {
+    "path": "/v1beta/models/{model}:generateContent",
+    "required": [
+      "contents"
+    ],
+    "optional": [
+      "systemInstruction",
+      "generationConfig",
+      "tools"
+    ],
+    "mode": "native_multimodal",
+    "docs": "gemini-native",
+    "method": "POST",
+    "origin": "https://www.aicost.me",
+    "content_types": [
+      "application/json"
+    ],
+    "field_scope": "协议字段集合；可选字段需按型号限制收窄"
+  },
+  "gemini_image": {
+    "path": "/v1beta/models/{model}:generateContent",
+    "required": [
+      "contents",
+      "generationConfig.responseModalities"
+    ],
+    "optional": [
+      "contents[].parts[].inlineData",
+      "generationConfig.imageConfig.imageSize",
+      "generationConfig.imageConfig.aspectRatio"
+    ],
+    "mode": "image_generation_or_edit",
+    "docs": "image",
+    "method": "POST",
+    "origin": "https://www.aicost.me",
+    "content_types": [
+      "application/json"
+    ],
+    "field_scope": "协议字段集合；可选字段需按型号限制收窄"
+  },
+  "image_generate": {
+    "path": "/v1/images/generations",
+    "required": [
+      "model",
+      "prompt"
+    ],
+    "optional": [
+      "n",
+      "size",
+      "quality",
+      "output_format",
+      "moderation",
+      "response_format"
+    ],
+    "mode": "image_generation",
+    "docs": "image",
+    "method": "POST",
+    "origin": "https://www.aicost.me",
+    "content_types": [
+      "application/json"
+    ],
+    "field_scope": "协议字段集合；可选字段需按型号限制收窄"
+  },
+  "image_edit": {
+    "path": "/v1/images/edits",
+    "required": [
+      "model",
+      "prompt",
+      "image"
+    ],
+    "optional": [
+      "n",
+      "size",
+      "quality",
+      "output_format",
+      "moderation",
+      "response_format"
+    ],
+    "mode": "image_edit",
+    "docs": "image",
+    "content_types": [
+      "application/json",
+      "multipart/form-data"
+    ],
+    "method": "POST",
+    "origin": "https://www.aicost.me",
+    "field_scope": "协议字段集合；可选字段需按型号限制收窄"
+  },
+  "video": {
+    "path": "/v1/videos",
+    "required": [
+      "model",
+      "prompt"
+    ],
+    "optional": [
+      "seconds",
+      "duration",
+      "aspect_ratio",
+      "resolution",
+      "size",
+      "images",
+      "videos",
+      "audios",
+      "start_frame",
+      "end_frame"
+    ],
+    "mode": "video_generation",
+    "docs": "seedance",
+    "content_types": [
+      "application/json",
+      "multipart/form-data"
+    ],
+    "method": "POST",
+    "origin": "https://www.aicost.me",
+    "field_scope": "协议字段集合；可选字段需按型号限制收窄"
+  },
+  "upscale": {
+    "path": "/v1/videos",
+    "required": [
+      "model",
+      "videos"
+    ],
+    "optional": [
+      "resolution",
+      "fps"
+    ],
+    "mode": "video_upscale",
+    "docs": "video-upscale",
+    "constraints": {
+      "source_video_count": 1,
+      "fps": {
+        "enum": [
+          30,
+          60,
+          120,
+          240
+        ],
+        "default": 30
+      },
+      "input": "HTTP(S) URL"
+    },
+    "method": "POST",
+    "origin": "https://www.aicost.me",
+    "content_types": [
+      "application/json"
+    ],
+    "field_scope": "协议字段集合；可选字段需按型号限制收窄"
+  },
+  "mj_generate": {
+    "path": "/v1/images/generations",
+    "required": [
+      "model",
+      "prompt"
+    ],
+    "optional": [
+      "n",
+      "response_format",
+      "size",
+      "quality",
+      "stream",
+      "mj",
+      "mj_operation"
+    ],
+    "mode": "image_generation_and_actions",
+    "docs": "gpt-image-mj",
+    "method": "POST",
+    "origin": "https://www.aicost.me",
+    "content_types": [
+      "application/json"
+    ],
+    "field_scope": "协议字段集合；可选字段需按型号限制收窄"
+  },
+  "mj_edit": {
+    "path": "/v1/images/edits",
+    "required": [
+      "model",
+      "prompt",
+      "image"
+    ],
+    "optional": [
+      "mj",
+      "mj_operation",
+      "response_format"
+    ],
+    "mode": "image_edit_or_blend",
+    "docs": "gpt-image-mj",
+    "content_types": [
+      "application/json",
+      "multipart/form-data"
+    ],
+    "method": "POST",
+    "origin": "https://www.aicost.me",
+    "field_scope": "协议字段集合；可选字段需按型号限制收窄"
+  }
+}

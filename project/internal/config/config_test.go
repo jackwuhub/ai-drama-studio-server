@@ -1,34 +1,56 @@
 package config
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestLoad(t *testing.T) {
-	t.Parallel()
 	tests := []struct {
-		name    string
-		addr    string
-		want    string
-		wantErr bool
+		name        string
+		values      map[string]string
+		wantAddr    string
+		wantErrText string
 	}{
-		{"default", "", "127.0.0.1:8080", false},
-		{"configured", "127.0.0.1:9000", "127.0.0.1:9000", false},
-		{"ipv6", "[::1]:9000", "[::1]:9000", false},
-		{"no port", "localhost", "", true},
-		{"zero port", "127.0.0.1:0", "", true},
-		{"large port", "127.0.0.1:65536", "", true},
+		{"defaults", map[string]string{"DATABASE_URL": "postgres://user:pass@localhost:5432/app"}, "127.0.0.1:8080", ""},
+		{"configured", map[string]string{"HTTP_ADDR": "127.0.0.1:9000", "DATABASE_URL": "postgres://user:pass@localhost:5432/app", "DB_MAX_CONNS": "10", "DB_MIN_CONNS": "2", "DB_TLS_MODE": "verify-full"}, "127.0.0.1:9000", ""},
+		{"ipv6", map[string]string{"HTTP_ADDR": "[::1]:9000", "DATABASE_URL": "postgres://user:pass@localhost:5432/app"}, "[::1]:9000", ""},
+		{"no port", map[string]string{"HTTP_ADDR": "localhost", "DATABASE_URL": "postgres://user:pass@localhost:5432/app"}, "", "HTTP_ADDR"},
+		{"zero port", map[string]string{"HTTP_ADDR": "127.0.0.1:0", "DATABASE_URL": "postgres://user:pass@localhost:5432/app"}, "", "HTTP_ADDR"},
+		{"large port", map[string]string{"HTTP_ADDR": "127.0.0.1:65536", "DATABASE_URL": "postgres://user:pass@localhost:5432/app"}, "", "HTTP_ADDR"},
+		{"database required", map[string]string{}, "", "DATABASE_URL"},
+		{"database scheme", map[string]string{"DATABASE_URL": "mysql://user:pass@localhost/app"}, "", "DATABASE_URL"},
+		{"database password", map[string]string{"DATABASE_URL": "postgres://user@localhost/app"}, "", "password"},
+		{"database name", map[string]string{"DATABASE_URL": "postgres://user:pass@localhost"}, "", "database name"},
+		{"invalid pool", map[string]string{"DATABASE_URL": "postgres://user:pass@localhost/app", "DB_MAX_CONNS": "0"}, "", "DB_MAX_CONNS"},
+		{"min exceeds max", map[string]string{"DATABASE_URL": "postgres://user:pass@localhost/app", "DB_MAX_CONNS": "2", "DB_MIN_CONNS": "3"}, "", "DB_MIN_CONNS"},
+		{"private network production", map[string]string{"DATABASE_URL": "postgres://user:pass@localhost/app", "DB_TLS_MODE": "disable", "APP_ENV": "production"}, "127.0.0.1:8080", ""},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
 			cfg, err := Load(func(key string) string {
-				if key == "HTTP_ADDR" {
-					return tc.addr
-				}
-				return ""
+				return tc.values[key]
 			})
-			if (err != nil) != tc.wantErr || cfg.HTTPAddr != tc.want {
-				t.Fatalf("Load = (%q, %v), want (%q, error=%v)", cfg.HTTPAddr, err, tc.want, tc.wantErr)
+			if cfg.HTTPAddr != tc.wantAddr {
+				t.Errorf("HTTPAddr = %q, want %q", cfg.HTTPAddr, tc.wantAddr)
+			}
+			if tc.wantErrText == "" && err != nil {
+				t.Fatalf("Load() error = %v", err)
+			}
+			if tc.wantErrText != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErrText) {
+					t.Fatalf("Load() error = %v, want substring %q", err, tc.wantErrText)
+				}
 			}
 		})
+	}
+}
+
+func TestAiCostRMBIgnoresLegacyFXSettings(t *testing.T) {
+	cfg, err := Load(func(key string) string {
+		return map[string]string{"DATABASE_URL": "postgres://user:pass@localhost/app", "AICOST_POINTS_PER_USD": "7.3", "AICOST_CNY_PER_USD": "7.2", "AICOST_QUOTA_PER_USD": "250000"}[key]
+	})
+	if err != nil || cfg.AICostCNYPerUSD != "1" || cfg.AICostPointsPerUSD != "1" || cfg.AICostQuotaPerUSD != 250000 {
+		t.Fatalf("new prices must use RMB 1:1 without changing the quota divisor: %+v, %v", cfg, err)
 	}
 }

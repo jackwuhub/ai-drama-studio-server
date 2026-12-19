@@ -1,0 +1,813 @@
+package generation
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"ai-drama-studio-server/internal/aicost"
+	"ai-drama-studio-server/internal/aicosttest"
+	"ai-drama-studio-server/internal/jobs"
+	"ai-drama-studio-server/internal/media"
+	"ai-drama-studio-server/internal/models"
+	"ai-drama-studio-server/internal/pricing"
+	"ai-drama-studio-server/internal/skills"
+	"ai-drama-studio-server/internal/textstream"
+	"github.com/jackc/pgx/v5"
+)
+
+var (
+	ErrServiceUnavailable = errors.New("generation service unavailable")
+	ErrReconciliation     = errors.New("generation awaits reconciliation")
+	ErrValidationSkill    = errors.New("validation skill unavailable")
+)
+
+type Service struct {
+	DB interface {
+		Begin(context.Context) (pgx.Tx, error)
+	}
+	Media           *aicost.Client
+	Text            *textstream.Client
+	Ledger          *aicosttest.Client
+	Manuals         *skills.ManualStore
+	CredentialScope string
+	Exits           map[string]UpstreamClients
+	refreshes       sync.Map // task IDs currently being refreshed by this API process
+}
+
+const PrimaryCredentialScope = "primary-token"
+
+type UpstreamClients struct {
+	Media  *aicost.Client
+	Text   TextUpstream
+	Ledger UsageLedger
+}
+
+// TextUpstream and UsageLedger are capability-based ports, separate from
+// public HTTP protocols. A new supplier can provide adapters without changing
+// API-Key auth or the client-facing request handlers.
+type TextUpstream interface {
+	Stream(context.Context, []byte, func([]byte) error) (textstream.Result, error)
+	StreamMessages(context.Context, []byte, func([]byte) error) (textstream.Result, error)
+	Native(context.Context, []byte, bool, bool, func([]byte) error) (textstream.Result, error)
+	Responses(context.Context, []byte, bool, func([]byte) error) (textstream.Result, error)
+	Gemini(context.Context, []byte, bool, func([]byte) error) (textstream.Result, error)
+}
+
+type UsageLedger interface {
+	ReconcileUsage(context.Context, string, string) (aicosttest.UsageSummary, error)
+}
+
+func (s *Service) upstreamClients(scope string) (UpstreamClients, bool) {
+	if clients, ok := s.Exits[scope]; ok && scope != "" {
+		return clients, true
+	}
+	if scope != "" && scope == s.CredentialScope {
+		clients := UpstreamClients{Media: s.Media}
+		if s.Text != nil {
+			clients.Text = s.Text
+		}
+		if s.Ledger != nil {
+			clients.Ledger = s.Ledger
+		}
+		return clients, true
+	}
+	return UpstreamClients{}, false
+}
+
+type SkillContext struct {
+	Stage       string   `json:"stage"`
+	SourceMode  string   `json:"source_mode,omitempty"`
+	StoryStyle  string   `json:"story_style,omitempty"`
+	CinemaStyle string   `json:"cinema_style,omitempty"`
+	OptionIDs   []string `json:"option_ids,omitempty"`
+	AssetKind   string   `json:"asset_kind,omitempty"`
+}
+
+type SubmitRequest struct {
+	UserID, KeyID, ModelID, Capability, QuoteID, IdempotencyKey string
+	Body                                                        json.RawMessage
+	Skill                                                       *SkillContext
+	// TextProtocol selects the standard API Gateway input/output; empty keeps the platform API unchanged.
+	TextProtocol TextProtocol
+	// TextProtocolJob runs after committing admission and before dispatch.
+	TextProtocolJob func(jobID string)
+	// TextOutputCapped reports the applied Chat limit after admission commits.
+	TextOutputCapped func(limit uint64)
+	// ValidationSkill resolves a selected Skill only for a new operator validation job.
+	ValidationSkillID string
+	ValidationSkill   func(context.Context) (string, error)
+	autoQuote         bool
+	rawMedia          RawMediaProtocol
+	videoFiles        []aicost.VideoUpload
+	validationDigest  string
+}
+
+type SubmitResult struct {
+	JobID    string          `json:"job_id"`
+	Replayed bool            `json:"replayed"`
+	Status   string          `json:"status"`
+	Output   json.RawMessage `json:"output,omitempty"`
+	// TextProtocolComplete means the native result is complete and observation
+	// persisted. Ledger reconciliation may still be pending.
+	TextProtocolComplete bool `json:"-"`
+}
+
+type dispatchContract struct {
+	Billing struct {
+		Group       string `json:"group"`
+		QuotaPerUSD uint64 `json:"quota_per_usd"`
+		LedgerOnly  bool   `json:"ledger_only"`
+	} `json:"aicost_billing"`
+	ResultHosts         []string       `json:"result_hosts"`
+	VideoReferenceImage bool           `json:"video_reference_image"`
+	VideoImageField     string         `json:"video_image_field"`
+	VideoDurationAs     string         `json:"video_duration_as"`
+	MaxOutputTokens     uint64         `json:"activation_max_output_tokens"`
+	TextWireProtocol    string         `json:"text_wire_protocol"`
+	TextWireProtocols   []string       `json:"text_wire_protocols"`
+	ImageWireProtocol   string         `json:"image_wire_protocol"`
+	RawVideoSources     map[string]int `json:"raw_video_sources"`
+}
+
+func readContract(d dispatchRecord) (dispatchContract, models.AICostUSDPricing, error) {
+	var contract dispatchContract
+	if json.Unmarshal(d.Constraints, &contract) != nil || contract.Billing.Group == "" || contract.Billing.QuotaPerUSD == 0 {
+		return contract, models.AICostUSDPricing{}, ErrAdmission
+	}
+	if !models.MatchesAICostExitScope(d.Scope, d.Capability, contract.Billing.Group) {
+		return contract, models.AICostUSDPricing{}, ErrAdmission
+	}
+	if contract.TextWireProtocol != "" && (d.Capability != "text" || !validTextWire(contract.TextWireProtocol)) {
+		return contract, models.AICostUSDPricing{}, ErrAdmission
+	}
+	if contract.TextWireProtocols != nil {
+		if d.Capability != "text" || contract.TextWireProtocol != "" || len(contract.TextWireProtocols) == 0 || len(contract.TextWireProtocols) > 4 {
+			return contract, models.AICostUSDPricing{}, ErrAdmission
+		}
+		seen := make(map[string]bool)
+		for _, wire := range contract.TextWireProtocols {
+			if seen[wire] || (wire != wireOpenAIChat && !validTextWire(wire)) {
+				return contract, models.AICostUSDPricing{}, ErrAdmission
+			}
+			seen[wire] = true
+		}
+	}
+	if contract.ImageWireProtocol != "" && (d.Capability != "image_generation" && d.Capability != "image_edit" || contract.ImageWireProtocol != "gemini_generate_content") {
+		return contract, models.AICostUSDPricing{}, ErrAdmission
+	}
+	if contract.VideoImageField != "" && (d.Capability != "video_generation" || !contract.VideoReferenceImage || contract.VideoImageField != "images") {
+		return contract, models.AICostUSDPricing{}, ErrAdmission
+	}
+	if contract.VideoDurationAs != "" && (d.Capability != "video_generation" || contract.VideoDurationAs != "duration") {
+		return contract, models.AICostUSDPricing{}, ErrAdmission
+	}
+	for field, limit := range contract.RawVideoSources {
+		if d.Capability != "video_generation" || limit < 1 || limit > rawVideoSourceMaximum[field] {
+			return contract, models.AICostUSDPricing{}, ErrAdmission
+		}
+	}
+	if contract.Billing.LedgerOnly && (!d.LedgerPriced || d.Capability != "text") {
+		return contract, models.AICostUSDPricing{}, ErrAdmission
+	}
+	p, err := models.DecodeAICostDispatchPricing(d.Catalog, contract.Billing.Group, contract.Billing.QuotaPerUSD, contract.Billing.LedgerOnly)
+	if err != nil {
+		return contract, p, ErrAdmission
+	}
+	return contract, p, nil
+}
+
+func applyActivationTextLimit(body map[string]json.RawMessage, limit uint64) error {
+	_, err := constrainChatOutput(body, limit, false)
+	return err
+}
+
+func constrainChatOutput(body map[string]json.RawMessage, limit uint64, clamp bool) (bool, error) {
+	if limit == 0 {
+		return false, ErrAdmission
+	}
+	var selected string
+	var tokens uint64
+	for _, field := range []string{"max_tokens", "max_completion_tokens"} {
+		if raw, ok := body[field]; ok {
+			if selected != "" || json.Unmarshal(raw, &tokens) != nil || tokens == 0 {
+				return false, &TextParameterError{field, "Specify one positive integer output token limit."}
+			}
+			selected = field
+		}
+	}
+	if selected == "" {
+		body["max_tokens"], _ = json.Marshal(limit)
+	} else if tokens > limit {
+		if !clamp {
+			return false, &TextParameterError{selected, "Output token limit must be no greater than " + strconv.FormatUint(limit, 10) + " for this model."}
+		}
+		body[selected], _ = json.Marshal(limit)
+		return true, nil
+	}
+	return false, nil
+}
+
+func prepareGeneration(req SubmitRequest) (map[string]json.RawMessage, PostpayRequest, error) {
+	var body map[string]json.RawMessage
+	if req.Skill != nil && !skillStageMatchesCapability(req.Capability, req.Skill.Stage) {
+		return nil, PostpayRequest{}, ErrStoreInput
+	}
+	if req.Skill != nil && req.Capability != "text" && (req.Skill.SourceMode != "" || req.Skill.StoryStyle != "" || req.Skill.CinemaStyle != "") {
+		return nil, PostpayRequest{}, ErrStoreInput // media uses option IDs, not legacy text overrides
+	}
+	if req.TextProtocol != "" && (req.Capability != "text" || req.KeyID == "" || req.Skill != nil || req.ValidationSkillID != "" || req.ValidationSkill != nil ||
+		!validTextProtocol(req.TextProtocol)) {
+		return nil, PostpayRequest{}, ErrStoreInput
+	}
+	if len(req.Body) > 1<<20 || json.Unmarshal(req.Body, &body) != nil || body == nil || body["model"] != nil {
+		return nil, PostpayRequest{}, ErrStoreInput
+	}
+	params := make(map[string]json.RawMessage)
+	endpoint := req.Capability
+	switch req.Capability {
+	case "text":
+		endpoint = "chat"
+		if req.TextProtocol == TextResponses {
+			if validateResponsesInput(body) != nil {
+				return nil, PostpayRequest{}, ErrStoreInput
+			}
+			break
+		}
+		if req.TextProtocol == TextGemini {
+			if validateGeminiInput(body) != nil {
+				return nil, PostpayRequest{}, ErrStoreInput
+			}
+			break
+		}
+		var stream bool
+		var messages []json.RawMessage
+		if json.Unmarshal(body["stream"], &stream) != nil || (req.TextProtocol == "" && !stream) || json.Unmarshal(body["messages"], &messages) != nil || len(messages) == 0 || len(messages) > 256 {
+			return nil, PostpayRequest{}, ErrStoreInput
+		}
+		if req.TextProtocol == "" {
+			body["stream_options"] = json.RawMessage(`{"include_usage":true}`)
+		}
+	case "image_generation", "image_edit", "video_generation":
+		var prompt string
+		if json.Unmarshal(body["prompt"], &prompt) != nil || strings.TrimSpace(prompt) == "" {
+			return nil, PostpayRequest{}, ErrStoreInput
+		}
+		for name, value := range body {
+			if req.rawMedia != "" && rawMediaNonQuoteField(req.rawMedia, name) {
+				continue
+			}
+			if name == "prompt" || ((req.Capability == "image_edit" || req.Capability == "video_generation") && name == "image") {
+				continue
+			}
+			if req.Capability == "video_generation" && (name == "seconds" || name == "duration") {
+				name = "count"
+			}
+			if params[name] != nil {
+				return nil, PostpayRequest{}, ErrStoreInput
+			}
+			params[name] = value
+		}
+		if req.rawMedia == "" && req.Capability == "video_generation" && params["count"] != nil {
+			delete(body, "seconds")
+			delete(body, "count")
+			body["duration"] = params["count"]
+		}
+	default:
+		return nil, PostpayRequest{}, ErrAdmission
+	}
+	canonical, _ := json.Marshal(struct {
+		Model, Capability string
+		Body              map[string]json.RawMessage
+		Skill             *SkillContext            `json:"skill,omitempty"`
+		ValidationSkillID string                   `json:"validation_skill_id,omitempty"`
+		TextProtocol      TextProtocol             `json:"text_protocol,omitempty"`
+		RawMedia          RawMediaProtocol         `json:"raw_media_protocol,omitempty"`
+		VideoFiles        []videoUploadFingerprint `json:"video_files,omitempty"`
+	}{Model: req.ModelID, Capability: req.Capability, Body: body, Skill: req.Skill, ValidationSkillID: req.ValidationSkillID, TextProtocol: req.TextProtocol, RawMedia: req.rawMedia, VideoFiles: fingerprintVideoUploads(req.videoFiles)})
+	digest := sha256.Sum256(canonical)
+	fingerprint := hex.EncodeToString(digest[:])
+	if req.validationDigest != "" {
+		fingerprint = req.validationDigest
+	}
+	parameters, _ := json.Marshal(params)
+	return body, PostpayRequest{ModelID: req.ModelID, Capability: req.Capability, Endpoint: endpoint, autoQuote: req.autoQuote, rawMedia: req.rawMedia != "", ReserveRequest: ReserveRequest{
+		UserID: req.UserID, KeyID: req.KeyID, QuoteID: req.QuoteID, IdempotencyKey: req.IdempotencyKey,
+		RequestFingerprint: fingerprint, RequestParameters: parameters,
+	}}, nil
+}
+
+func putVideoReference(body map[string]json.RawMessage, contract dispatchContract, reference []byte, extension string) {
+	uri := "data:image/" + extension + ";base64," + base64.StdEncoding.EncodeToString(reference)
+	if contract.VideoImageField == "images" {
+		body["images"], _ = json.Marshal([]string{uri})
+		return
+	}
+	body["image"], _ = json.Marshal(uri)
+}
+
+func decodeEditImage(raw json.RawMessage) ([]byte, string, error) {
+	var encoded string
+	if json.Unmarshal(raw, &encoded) != nil || strings.ContainsAny(encoded, "\r\n") {
+		return nil, "", ErrStoreInput
+	}
+	image, err := base64.StdEncoding.Strict().DecodeString(encoded)
+	if err != nil {
+		return nil, "", ErrStoreInput
+	}
+	kind, err := media.ValidateImage(image)
+	if err != nil {
+		return nil, "", ErrStoreInput
+	}
+	switch kind {
+	case "image/png", "image/jpeg", "image/webp":
+		return image, strings.TrimPrefix(kind, "image/"), nil
+	}
+	return nil, "", ErrStoreInput
+}
+
+func skillStageMatchesCapability(capability, stage string) bool {
+	switch capability {
+	case "text":
+		return stage != "" // The text assembler validates the complete stage contract.
+	case "image_generation", "image_edit":
+		return stage == "asset_prompt"
+	case "video_generation":
+		return stage == "video_prompt"
+	}
+	return false
+}
+
+func applyMediaSkill(ctx context.Context, manuals skills.ManualStore, body map[string]json.RawMessage, skill SkillContext, trace *skills.SkillTrace) error {
+	var original string
+	if json.Unmarshal(body["prompt"], &original) != nil || strings.TrimSpace(original) == "" {
+		return ErrStoreInput
+	}
+	// Media gateways have no system-message role. Use the same validated stage
+	// and versioned documents, but send their composition only to the model.
+	assembled, err := manuals.AssembleTextSystem(ctx, skills.StageRequest{
+		Stage: skill.Stage, OptionIDs: skill.OptionIDs, AssetKind: skill.AssetKind, Trace: trace,
+		HardRules: "\n\n本次任务直接生成媒体。以下是实际生成描述；只参考与此任务相关的风格和规则，不输出文档或解释。\n\n" + original,
+	})
+	if errors.Is(err, skills.ErrInvalidManual) {
+		return ErrStoreInput
+	}
+	if errors.Is(err, skills.ErrWailsOptionUnavailable) {
+		return err
+	}
+	if err != nil || strings.TrimSpace(assembled) == "" {
+		return ErrServiceUnavailable
+	}
+	body["prompt"], _ = json.Marshal(assembled)
+	return nil
+}
+
+func applySkill(ctx context.Context, manuals skills.ManualStore, body map[string]json.RawMessage, skill SkillContext, trace *skills.SkillTrace) error {
+	var messages []json.RawMessage
+	if json.Unmarshal(body["messages"], &messages) != nil || skill.Stage == "" || len(messages) >= 256 {
+		return ErrStoreInput
+	}
+	var story strings.Builder
+	for _, raw := range messages {
+		var message struct {
+			Role    string          `json:"role"`
+			Content json.RawMessage `json:"content"`
+		}
+		if json.Unmarshal(raw, &message) != nil || message.Role == "" {
+			return ErrStoreInput
+		}
+		if message.Role == "user" {
+			var text string
+			if json.Unmarshal(message.Content, &text) == nil {
+				story.WriteString(text)
+				story.WriteByte('\n')
+			}
+		}
+	}
+	prompt, err := manuals.AssembleTextSystem(ctx, skills.StageRequest{
+		Stage: skill.Stage, SourceMode: skill.SourceMode, StoryStyle: skill.StoryStyle,
+		CinemaStyle: skill.CinemaStyle, StoryText: story.String(),
+		OptionIDs: skill.OptionIDs, AssetKind: skill.AssetKind, Trace: trace,
+	})
+	if errors.Is(err, skills.ErrInvalidManual) {
+		return ErrStoreInput
+	}
+	if errors.Is(err, skills.ErrWailsOptionUnavailable) {
+		return err
+	}
+	if err != nil || strings.TrimSpace(prompt) == "" {
+		return ErrServiceUnavailable
+	}
+	system, _ := json.Marshal(map[string]string{"role": "system", "content": prompt})
+	body["messages"], _ = json.Marshal(append([]json.RawMessage{system}, messages...))
+	return nil
+}
+
+func (s *Service) Submit(ctx context.Context, req SubmitRequest, emit func([]byte) error) (SubmitResult, error) {
+	return s.submit(ctx, nil, req, emit)
+}
+
+func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit func([]byte) error) (SubmitResult, error) {
+	if s == nil || s.DB == nil || (req.Capability == "text" && emit == nil) {
+		return SubmitResult{}, ErrServiceUnavailable
+	}
+	body, admission, err := prepareGeneration(req)
+	if err != nil {
+		return SubmitResult{}, err
+	}
+	var reference []byte
+	var extension string
+	if req.Capability == "image_edit" || (req.rawMedia == "" && req.Capability == "video_generation" && body["image"] != nil) {
+		reference, extension, err = decodeEditImage(body["image"])
+		if err != nil {
+			return SubmitResult{}, err
+		}
+		delete(body, "image")
+	}
+	var validationPrompt string
+	var validationErr error
+	if req.ValidationSkill != nil {
+		validationPrompt, validationErr = req.ValidationSkill(ctx)
+	}
+	if tx == nil {
+		tx, err = s.DB.Begin(ctx)
+		if err != nil {
+			return SubmitResult{}, err
+		}
+		defer tx.Rollback(context.WithoutCancel(ctx))
+	}
+	job, err := (Store{}).AdmitPostpayTx(ctx, tx, admission)
+	if err != nil {
+		return SubmitResult{}, err
+	}
+	r := repository{tx: tx}
+	if job.Replayed {
+		d, err := r.readDispatch(ctx, req.UserID, req.KeyID, job.JobID, false)
+		if err != nil {
+			return SubmitResult{}, err
+		}
+		return d.result(true), nil
+	}
+	d := dispatchRecord{JobID: job.JobID, CallID: job.CallID, Capability: req.Capability, Model: job.UpstreamModel,
+		Scope: job.CredentialScope, Catalog: job.catalogModel, Constraints: job.constraints, Status: "submitting",
+		LedgerPriced: job.priceSource.PriceMultiplier != ""}
+	contract, upstreamPrice, err := readContract(d)
+	if err != nil || upstreamPrice.Unit() != job.Price.Rule.Unit || !models.SupportsDispatchBilling(req.Capability, upstreamPrice.Unit(), d.LedgerPriced) {
+		return SubmitResult{}, ErrAdmission
+	}
+	if req.rawMedia != "" {
+		if err := bindRawMediaContract(ctx, req, body, job.rawParameters, contract); err != nil {
+			return SubmitResult{}, err
+		}
+	}
+	var outputCapped bool
+	if job.activationID != "" && req.Capability == "text" {
+		limit := applyActivationTextLimit
+		if req.TextProtocol == TextOpenAI {
+			limit = func(body map[string]json.RawMessage, cap uint64) error {
+				var err error
+				outputCapped, err = constrainChatOutput(body, cap, true)
+				return err
+			}
+		}
+		if req.TextProtocol == TextResponses {
+			limit = applyResponsesLimit
+		}
+		if req.TextProtocol == TextGemini {
+			limit = applyGeminiLimit
+		}
+		if err := limit(body, contract.MaxOutputTokens); err != nil {
+			return SubmitResult{}, err
+		}
+	}
+	if req.Capability == "video_generation" && len(reference) > 0 {
+		if !contract.VideoReferenceImage {
+			return SubmitResult{}, ErrAdmission
+		}
+		putVideoReference(body, contract, reference, extension)
+	}
+	clients, ok := s.upstreamClients(d.Scope)
+	if !ok || clients.Ledger == nil || (d.Capability == "text" && clients.Text == nil) ||
+		(d.Capability != "text" && clients.Media == nil) {
+		return SubmitResult{}, ErrServiceUnavailable
+	}
+	var skillTrace skills.SkillTrace
+	if req.Skill != nil {
+		if s.Manuals == nil {
+			return SubmitResult{}, ErrServiceUnavailable
+		}
+		apply := applySkill
+		if req.Capability != "text" {
+			apply = applyMediaSkill
+		}
+		if err := apply(ctx, skills.ManualStore{DB: tx}, body, *req.Skill, &skillTrace); err != nil {
+			return SubmitResult{}, err
+		}
+	}
+	if req.ValidationSkill != nil {
+		if validationErr != nil {
+			return SubmitResult{}, validationErr
+		}
+		if req.Capability == "text" {
+			var messages []json.RawMessage
+			if json.Unmarshal(body["messages"], &messages) != nil || len(messages) >= 256 {
+				return SubmitResult{}, ErrStoreInput
+			}
+			system, _ := json.Marshal(map[string]string{"role": "system", "content": validationPrompt})
+			body["messages"], _ = json.Marshal(append([]json.RawMessage{system}, messages...))
+		} else {
+			var userPrompt string
+			_ = json.Unmarshal(body["prompt"], &userPrompt)
+			body["prompt"], _ = json.Marshal(validationPrompt + "\n\n" + userPrompt)
+		}
+	}
+	body["model"], _ = json.Marshal(job.UpstreamModel)
+	var textWire textProtocolDispatch
+	upstreamWire, err := contract.textWire(req.TextProtocol)
+	if err != nil {
+		return SubmitResult{}, err
+	}
+	if upstreamWire == wireOpenAIResponses && ((req.TextProtocol != TextResponses && req.TextProtocol != TextOpenAI) || !d.LedgerPriced) {
+		return SubmitResult{}, ErrAdmission
+	}
+	if upstreamWire == wireGeminiText && ((req.TextProtocol != TextGemini && req.TextProtocol != TextOpenAI) || !d.LedgerPriced || !textstream.ValidGeminiModel(job.UpstreamModel)) {
+		return SubmitResult{}, ErrAdmission
+	}
+	if req.TextProtocol != "" {
+		textWire, body, err = prepareTextProtocol(req.TextProtocol, upstreamWire, body)
+		if err != nil {
+			return SubmitResult{}, err
+		}
+	}
+	payload, _ := json.Marshal(body)
+	if len(payload) > 1<<20 {
+		return SubmitResult{}, ErrStoreInput
+	}
+	if len(req.videoFiles) > 0 {
+		if err := validateVideoMultipartFields(body); err != nil {
+			return SubmitResult{}, err
+		}
+	}
+	if upstreamWire == wireAnthropic {
+		if !d.LedgerPriced {
+			return SubmitResult{}, ErrStoreInput
+		}
+		if !textWire.nativeAnthropic && textstream.ValidateMessages(payload) != nil {
+			if req.TextProtocol == TextOpenAI {
+				return SubmitResult{}, &TextParameterError{"messages", "This model's Chat adapter expects plain text messages using system, user or assistant roles; put system instructions first. If supplied, stop must be a nonempty string or up to four nonempty strings."}
+			}
+			return SubmitResult{}, ErrStoreInput
+		}
+	}
+	if req.Skill != nil {
+		if err := skills.SaveSkillRun(ctx, tx, skills.SkillRun{
+			JobID: job.JobID, Stage: req.Skill.Stage, OptionIDs: req.Skill.OptionIDs, AssetKind: req.Skill.AssetKind, SkillTrace: skillTrace,
+		}); err != nil {
+			return SubmitResult{}, err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return SubmitResult{}, err
+	}
+	if req.TextProtocol != "" && req.TextProtocolJob != nil {
+		req.TextProtocolJob(d.JobID)
+	}
+	if outputCapped && req.TextOutputCapped != nil {
+		req.TextOutputCapped(contract.MaxOutputTokens)
+	}
+
+	// Keep collecting upstream evidence when the browser or desktop disconnects.
+	work, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Minute)
+	defer cancel()
+	var img aicost.ImageResult
+	var text textstream.Result
+	var textOutputErr error
+	var upstreamStatus string
+	var requestVideoSeconds uint64
+	switch d.Capability {
+	case "text":
+		var deliveryFailed bool
+		stream := clients.Text.Stream
+		if upstreamWire == wireAnthropic {
+			stream = clients.Text.StreamMessages
+		}
+		if req.TextProtocol != "" {
+			stream = textWire.stream(clients.Text, stream)
+		}
+		text, err = stream(work, payload, func(frame []byte) error {
+			if !deliveryFailed && ctx.Err() == nil {
+				deliveryFailed = emit(frame) != nil
+			}
+			return nil
+		})
+		if errors.Is(err, ErrTextProtocolOutput) && text.Complete {
+			// A projection error does not erase completed upstream evidence.
+			// Continue persisting observation and reconciling as for native text.
+			textOutputErr, err = err, nil
+		}
+		d.RequestID = text.RequestID
+		if err != nil {
+			kind := "unclassified"
+			switch {
+			case errors.Is(err, textstream.ErrTransport):
+				kind = "transport"
+			case errors.Is(err, textstream.ErrStatus):
+				kind = "upstream_http_status"
+			case errors.Is(err, textstream.ErrResponse):
+				kind = "invalid_or_incomplete_response"
+			case errors.Is(err, textstream.ErrRequest):
+				kind = "local_request_validation"
+			case errors.Is(err, textstream.ErrCredential):
+				kind = "upstream_client_configuration"
+			}
+			slog.WarnContext(work, "text dispatch outcome unconfirmed", "job_id", d.JobID, "cause", kind, "has_upstream_request_id", d.RequestID != "")
+		}
+	case "image_generation", "image_edit":
+		if contract.ImageWireProtocol == "gemini_generate_content" {
+			var prompt string
+			_ = json.Unmarshal(body["prompt"], &prompt)
+			if d.Capability == "image_edit" {
+				img, err = clients.Media.CreateGeminiImageWithReference(work, job.UpstreamModel, prompt, reference)
+			} else {
+				img, err = clients.Media.CreateGeminiImage(work, job.UpstreamModel, prompt)
+			}
+		} else if d.Capability == "image_edit" {
+			img, err = clients.Media.EditImage(work, body, reference, extension)
+		} else {
+			img, err = clients.Media.CreateImage(work, payload)
+		}
+		d.RequestID, d.TaskID, upstreamStatus = img.RequestID, img.TaskID, img.Status
+		if err != nil {
+			slog.WarnContext(work, "image upstream submission failed", "job_id", d.JobID, "upstream_request_id", d.RequestID, "error", err)
+		}
+	case "video_generation":
+		for _, raw := range [][]byte{body["seconds"], body["duration"], body["count"]} {
+			if len(raw) != 0 {
+				_ = json.Unmarshal(raw, &requestVideoSeconds)
+				break
+			}
+		}
+		var video aicost.VideoResult
+		if len(req.videoFiles) > 0 {
+			video, err = clients.Media.CreateVideoMultipartTracked(work, payload, req.videoFiles)
+		} else {
+			video, err = clients.Media.CreateVideoTracked(work, payload)
+		}
+		d.RequestID, d.TaskID, upstreamStatus = video.RequestID, video.TaskID, video.Status
+	}
+	callStatus := "accepted"
+	d.Status = "running"
+	if err != nil {
+		d.Status, callStatus = "submit_unknown", "unknown"
+	}
+	persistDispatch, stopDispatch := context.WithTimeout(context.WithoutCancel(work), 10*time.Second)
+	saveErr := s.updateDispatch(persistDispatch, func(r repository) error { return r.recordDispatch(persistDispatch, d, callStatus, d.Status) })
+	stopDispatch()
+	if saveErr != nil {
+		// A lost acknowledgement must not be mistaken for a ledger outage.
+		// Do not log SQL values or provider payloads.
+		slog.WarnContext(work, "generation dispatch acknowledgement not persisted", "job_id", d.JobID, "capability", d.Capability)
+		d.Status = "submitting"
+		return d.result(false), ErrReconciliation
+	}
+	if err != nil {
+		return d.result(false), ErrReconciliation
+	}
+	if failedUpstream(upstreamStatus) {
+		d, err = s.recordUpstreamFailure(work, d)
+		return d.result(false), err
+	}
+	var observation observedGeneration
+	switch d.Capability {
+	case "text":
+		// The optional user-facing totals are independent of the billing unit.
+		// Persist only counts from a complete, internally consistent response.
+		if u := text.Usage; text.Complete && u != nil && u.PromptTokens >= 0 && u.CompletionTokens >= 0 &&
+			u.TotalTokens >= u.CompletionTokens && u.TotalTokens-u.CompletionTokens == u.PromptTokens {
+			observation.InputTokens, observation.OutputTokens = &u.PromptTokens, &u.CompletionTokens
+		}
+		if d.LedgerPriced && text.Complete {
+			if upstreamPrice.Unit() == pricing.Request {
+				observation.Usage = pricing.Usage{Requests: 1}
+			} else if usage, usageErr := textUsage(text); usageErr == nil {
+				observation.Usage = usage
+			}
+		} else {
+			observation.Usage, err = textUsage(text)
+		}
+	case "image_generation", "image_edit":
+		if img.ResultReference() == "" && len(img.ImageBytes()) == 0 {
+			return d.result(false), nil
+		}
+		observation, err = imageObservation(d, contract, img)
+		if err == nil && d.TaskID == "" && observation.Reference == "inline-image" {
+			// Without a queryable upstream task, a synchronous inline-only image
+			// cannot be served later without retaining its bytes. Do not retain it.
+			observation.Reference = ""
+		}
+	case "video_generation":
+		observation = observedGeneration{RequestedSeconds: requestVideoSeconds}
+		return d.result(false), nil
+	}
+	if err != nil {
+		return d.result(false), ErrReconciliation
+	}
+	persist, stop := context.WithTimeout(context.WithoutCancel(work), 10*time.Second)
+	defer stop()
+	if err = s.saveObservation(persist, d, observation); err != nil {
+		return d.result(false), err
+	}
+	d, err = s.lookup(persist, req.UserID, req.KeyID, d.JobID, false)
+	if err != nil {
+		return SubmitResult{JobID: job.JobID, Status: "running"}, ErrReconciliation
+	}
+	if json.Unmarshal(d.Observation, &observation) != nil {
+		return d.result(false), ErrReconciliation
+	}
+	d, err = s.reconcile(work, req.UserID, d, observation, contract, upstreamPrice, clients.Ledger)
+	result := d.result(false)
+	if textOutputErr != nil {
+		return result, textOutputErr
+	}
+	result.TextProtocolComplete = req.TextProtocol != "" && text.Complete
+	return result, err
+}
+
+func (s *Service) updateDispatch(ctx context.Context, update func(repository) error) error {
+	tx, err := s.DB.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(context.WithoutCancel(ctx))
+	if err := update(repository{tx: tx}); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func (s *Service) lookup(ctx context.Context, userID, keyID, jobID string, content bool) (dispatchRecord, error) {
+	if s == nil || s.DB == nil {
+		return dispatchRecord{}, ErrServiceUnavailable
+	}
+	if !storeUUID.MatchString(userID) || !storeUUID.MatchString(jobID) || (keyID != "" && !storeUUID.MatchString(keyID)) {
+		return dispatchRecord{}, jobs.ErrInvalid
+	}
+	tx, err := s.DB.Begin(ctx)
+	if err != nil {
+		return dispatchRecord{}, err
+	}
+	defer tx.Rollback(context.WithoutCancel(ctx))
+	return (repository{tx: tx}).readDispatch(ctx, userID, keyID, jobID, content)
+}
+
+func (d dispatchRecord) result(replayed bool) SubmitResult {
+	result := SubmitResult{JobID: d.JobID, Status: d.Status, Replayed: replayed}
+	if d.Downloadable {
+		result.Output = json.RawMessage(`{"download_available":true}`)
+	}
+	return result
+}
+
+func textUsage(result textstream.Result) (pricing.Usage, error) {
+	if !result.Complete || result.Usage == nil {
+		return pricing.Usage{}, ErrEvidence
+	}
+	var details struct {
+		Prompt struct {
+			Cached        uint64  `json:"cached_tokens"`
+			CacheWrite    *uint64 `json:"cache_write_tokens"`
+			CacheCreation *uint64 `json:"cached_creation_tokens"`
+		} `json:"prompt_tokens_details"`
+	}
+	u := result.Usage
+	if json.Unmarshal(u.Raw, &details) != nil || u.PromptTokens < 0 || u.CompletionTokens < 0 || u.TotalTokens < u.CompletionTokens ||
+		u.TotalTokens-u.CompletionTokens != u.PromptTokens || details.Prompt.Cached > uint64(u.PromptTokens) ||
+		bytes.Equal(bytes.TrimSpace(u.Raw), []byte("null")) {
+		return pricing.Usage{}, ErrEvidence
+	}
+	var cacheWrite uint64
+	if details.Prompt.CacheCreation != nil {
+		cacheWrite = *details.Prompt.CacheCreation
+	}
+	if details.Prompt.CacheWrite != nil {
+		if details.Prompt.CacheCreation != nil && *details.Prompt.CacheWrite != cacheWrite {
+			return pricing.Usage{}, ErrEvidence
+		}
+		cacheWrite = *details.Prompt.CacheWrite
+	}
+	uncached := uint64(u.PromptTokens) - details.Prompt.Cached
+	if cacheWrite > uncached {
+		return pricing.Usage{}, ErrEvidence
+	}
+	return pricing.Usage{UncachedInput: uncached - cacheWrite,
+		Output: uint64(u.CompletionTokens), CacheRead: details.Prompt.Cached, CacheWrite: cacheWrite}, nil
+}

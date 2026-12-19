@@ -1,0 +1,358 @@
+package generation
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"math/big"
+	"strings"
+	"time"
+
+	"ai-drama-studio-server/internal/aicost"
+	"ai-drama-studio-server/internal/jobs"
+	"ai-drama-studio-server/internal/media"
+	"ai-drama-studio-server/internal/models"
+	"ai-drama-studio-server/internal/pricing"
+)
+
+type observedGeneration struct {
+	Usage            pricing.Usage
+	Reference        string
+	Expires          *time.Time
+	RequestedSeconds uint64  `json:"requested_seconds,omitempty"`
+	ActualSeconds    float64 `json:"actual_seconds,omitempty"`
+	InputTokens      *int64  `json:"input_tokens,omitempty"`
+	OutputTokens     *int64  `json:"output_tokens,omitempty"`
+	ResultWidth      uint32  `json:"result_width,omitempty"`
+	ResultHeight     uint32  `json:"result_height,omitempty"`
+}
+
+func imageObservation(d dispatchRecord, contract dispatchContract, img aicost.ImageResult) (observedGeneration, error) {
+	o := observedGeneration{Usage: pricing.Usage{Requests: 1}, Reference: img.ResultReference()}
+	if inline := img.ImageBytes(); len(inline) > 0 {
+		mime, err := media.ValidateImage(inline)
+		if err != nil {
+			return o, err
+		}
+		o.ResultWidth, o.ResultHeight = media.ImageSize(inline, mime)
+		o.Reference = "inline-image"
+	} else {
+		if o.Reference == "" {
+			return o, ErrEvidence
+		}
+		registry, err := media.NewRegistry([]media.Contract{{ModelID: d.Model, Endpoint: media.ImageGeneration,
+			Reviewed: true, ContractPassed: true, Fields: map[string]media.Field{"prompt": {Values: []string{"unused"}}}, ResultHosts: contract.ResultHosts}})
+		if err != nil || registry.ValidateResultURL(d.Model, media.ImageGeneration, o.Reference) != nil {
+			return o, ErrEvidence
+		}
+	}
+	return o, nil
+}
+
+func downloadImage(ctx context.Context, model, reference string, hosts []string) ([]byte, string, error) {
+	registry, err := media.NewRegistry([]media.Contract{{ModelID: model, Endpoint: media.ImageGeneration,
+		Reviewed: true, ContractPassed: true, Fields: map[string]media.Field{"prompt": {Values: []string{"unused"}}}, ResultHosts: hosts}})
+	if err != nil {
+		return nil, "", err
+	}
+	data, _, err := media.NewDownloader(registry).DownloadResult(ctx, model, media.ImageGeneration, func(context.Context) (string, error) { return reference, nil })
+	if err != nil {
+		return nil, "", err
+	}
+	mime, err := media.ValidateImage(data)
+	return data, mime, err
+}
+
+func (s *Service) saveObservation(ctx context.Context, d dispatchRecord, o observedGeneration) error {
+	return s.updateDispatch(ctx, func(r repository) error {
+		if o.Reference != "" {
+			expiry, err := r.dispatchExpiry(ctx)
+			if err != nil {
+				return err
+			}
+			expiry = expiry.UTC().Truncate(time.Microsecond)
+			o.Expires = &expiry
+		}
+		raw, err := json.Marshal(o)
+		if err != nil {
+			return err
+		}
+		return r.recordObservation(ctx, d, raw)
+	})
+}
+
+func (s *Service) reconcile(ctx context.Context, userID string, d dispatchRecord, o observedGeneration, contract dispatchContract, p models.AICostUSDPricing, ledger UsageLedger) (dispatchRecord, error) {
+	evidence := PostpayEvidence{Source: "upstream_log", ResultReference: o.Reference, ResultExpiresAt: o.Expires, UpstreamEventID: d.RequestID,
+		ConsumeRaw: d.Consume, RefundRaw: d.Refund}
+	if d.Status != "settlement_pending" && d.Status != "succeeded" {
+		if ledger == nil || d.RequestID == "" {
+			return d, ErrReconciliation
+		}
+		actual, err := ledger.ReconcileUsage(ctx, d.RequestID, d.Model)
+		if err != nil {
+			return d, errors.Join(ErrReconciliation, err)
+		}
+		mismatch := actual.QuotaPerUSD.Cmp(new(big.Int).SetUint64(contract.Billing.QuotaPerUSD)) != 0
+		if !d.LedgerPriced {
+			expected, err := p.CalculateUSD(o.Usage)
+			if err != nil {
+				return d, ErrReconciliation
+			}
+			mismatch = mismatch || expected.Cmp(actual.USD) != 0
+		}
+		if mismatch {
+			if err := s.updateDispatch(ctx, func(r repository) error { return r.markMismatch(ctx, d.CallID) }); err != nil {
+				return d, err
+			}
+			return d, ErrReconciliation
+		}
+		consume, refund := actual.ConsumeUSD.FloatString(12), actual.RefundUSD.FloatString(12)
+		storedConsume, _ := new(big.Rat).SetString(consume)
+		storedRefund, _ := new(big.Rat).SetString(refund)
+		if storedConsume.Cmp(actual.ConsumeUSD) != 0 || storedRefund.Cmp(actual.RefundUSD) != 0 {
+			return d, ErrReconciliation
+		}
+		evidence.ConsumeRaw, evidence.RefundRaw = consume, refund
+	}
+	var status Phase
+	err := s.updateDispatch(ctx, func(r repository) error {
+		result, err := (Store{}).SettlePostpayTx(ctx, r.tx, PostpaySettlementRequest{UserID: userID, JobID: d.JobID, CallID: d.CallID, Usage: o.Usage, Evidence: &evidence})
+		status = result.Status
+		return err
+	})
+	if err == nil {
+		d.Status = string(status)
+		d.Downloadable = o.Expires != nil && o.Expires.After(time.Now())
+	}
+	return d, err
+}
+
+func (s *Service) Refresh(ctx context.Context, userID, keyID, jobID string) error {
+	d, err := s.lookup(ctx, userID, keyID, jobID, false)
+	if err != nil {
+		return err
+	}
+	_, err = s.refreshDispatch(ctx, userID, keyID, d)
+	return err
+}
+
+func (s *Service) refreshDispatch(ctx context.Context, userID, keyID string, d dispatchRecord) (dispatchRecord, error) {
+	if _, loaded := s.refreshes.LoadOrStore(d.JobID, struct{}{}); loaded {
+		return d, nil
+	}
+	defer s.refreshes.Delete(d.JobID)
+	// The authorization read may predate another completed refresh. Re-read
+	// after acquiring the local claim before making any upstream request.
+	var err error
+	d, err = s.lookup(ctx, userID, keyID, d.JobID, false)
+	if err != nil {
+		return d, err
+	}
+	if d.Status == "succeeded" || d.Status == "failed" || d.Status == "expired" || d.Status == "submitting" {
+		return d, nil
+	}
+	contract, p, err := readContract(d)
+	if err != nil {
+		return d, err
+	}
+	clients, ok := s.upstreamClients(d.Scope)
+	if !ok {
+		return d, ErrServiceUnavailable
+	}
+	var o observedGeneration
+	if len(d.Observation) == 0 {
+		if clients.Media == nil || d.TaskID == "" {
+			return d, ErrReconciliation
+		}
+		var state string
+		switch d.Capability {
+		case "image_generation", "image_edit":
+			var image aicost.ImageResult
+			image, err = clients.Media.GetImageStatus(ctx, d.TaskID)
+			if err != nil {
+				return d, ErrReconciliation
+			}
+			state = image.Status
+			s.recordProgress(ctx, d.JobID, state, image.Progress)
+			if completedUpstream(state) {
+				o = observedGeneration{Usage: pricing.Usage{Requests: 1}, Reference: "aicost-image:" + d.TaskID}
+				if _, err = media.NewRegistry([]media.Contract{{ModelID: d.Model, Endpoint: media.ImageGeneration,
+					Reviewed: true, ContractPassed: true, Fields: map[string]media.Field{"prompt": {Values: []string{"unused"}}}, ResultHosts: contract.ResultHosts}}); err != nil {
+					return d, ErrReconciliation
+				}
+				// Validate that the fixed status path kept the intended task ID.
+				if image.TaskID != d.TaskID {
+					return d, ErrReconciliation
+				}
+			}
+		case "video_generation":
+			video, err := clients.Media.GetVideoStatus(ctx, d.TaskID)
+			if err != nil {
+				return d, ErrReconciliation
+			}
+			state = video.Status
+			s.recordProgress(ctx, d.JobID, state, video.Progress)
+			if completedUpstream(state) {
+				o.Reference = "aicost-video:" + d.TaskID
+				seconds, ok := requestedVideoSeconds(d.RequestParameters)
+				if !ok {
+					return d, ErrReconciliation
+				}
+				o.RequestedSeconds = seconds
+				if p.Unit() == pricing.Second {
+					o.Usage.Seconds = seconds
+				}
+				if p.Unit() == pricing.Request {
+					o.Usage.Requests = 1
+				}
+			}
+		default:
+			return d, ErrReconciliation
+		}
+		if failedUpstream(state) {
+			return s.recordUpstreamFailure(ctx, d)
+		}
+		if !completedUpstream(state) {
+			return d, nil
+		}
+		if err := s.saveObservation(ctx, d, o); err != nil {
+			return d, err
+		}
+		d, err = s.lookup(ctx, userID, keyID, d.JobID, false)
+		if err != nil {
+			return d, err
+		}
+	}
+	if json.Unmarshal(d.Observation, &o) != nil || (!d.LedgerPriced && p.Unit() == pricing.Second && o.Usage.Seconds == 0) {
+		return d, ErrReconciliation
+	}
+	if d.Capability != "text" {
+		s.recordProgress(ctx, d.JobID, "reconciling", nil)
+	}
+	return s.reconcile(ctx, userID, d, o, contract, p, clients.Ledger)
+}
+
+func (s *Service) recordUpstreamFailure(ctx context.Context, d dispatchRecord) (dispatchRecord, error) {
+	var failed bool
+	err := s.updateDispatch(ctx, func(r repository) error {
+		var err error
+		failed, err = r.markDispatchFailed(ctx, d)
+		return err
+	})
+	if err == nil && failed {
+		d.Status = "failed"
+	}
+	return d, err
+}
+
+func completedUpstream(status string) bool {
+	switch strings.ToLower(status) {
+	case "completed", "succeeded", "success":
+		return true
+	}
+	return false
+}
+
+func requestedVideoSeconds(parameters json.RawMessage) (uint64, bool) {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(parameters, &fields) != nil || fields == nil {
+		return 0, false
+	}
+	for _, field := range []string{"count", "duration", "seconds"} {
+		if raw := fields[field]; len(raw) != 0 {
+			var seconds uint64
+			if json.Unmarshal(raw, &seconds) != nil || seconds == 0 {
+				return 0, false
+			}
+			return seconds, true
+		}
+	}
+	return 0, false
+}
+
+func failedUpstream(status string) bool {
+	switch strings.ToLower(status) {
+	case "failed", "failure", "cancelled", "canceled", "error", "rejected", "content_filter":
+		return true
+	}
+	return false
+}
+
+func (s *Service) Content(ctx context.Context, userID, keyID, jobID string) ([]byte, string, error) {
+	d, err := s.lookup(ctx, userID, keyID, jobID, true)
+	if err != nil {
+		return nil, "", err
+	}
+	if !d.Downloadable {
+		return nil, "", jobs.ErrNotFound
+	}
+	var o observedGeneration
+	if json.Unmarshal(d.Observation, &o) != nil || o.Expires == nil || !o.Expires.After(time.Now()) {
+		return nil, "", jobs.ErrNotFound
+	}
+	switch d.Capability {
+	case "image_generation", "image_edit":
+		contract, _, err := readContract(d)
+		if err != nil {
+			return nil, "", err
+		}
+		clients, ok := s.upstreamClients(d.Scope)
+		if !ok || clients.Media == nil || d.TaskID == "" {
+			return nil, "", ErrServiceUnavailable
+		}
+		image, err := clients.Media.GetImageResult(ctx, d.TaskID)
+		if err != nil || !completedUpstream(image.Status) || image.TaskID != d.TaskID {
+			return nil, "", jobs.ErrNotFound
+		}
+		if data := image.ImageBytes(); len(data) > 0 {
+			mime, err := media.ValidateImage(data)
+			return data, mime, err
+		}
+		reference := image.ResultReference()
+		registry, err := media.NewRegistry([]media.Contract{{ModelID: d.Model, Endpoint: media.ImageGeneration,
+			Reviewed: true, ContractPassed: true, Fields: map[string]media.Field{"prompt": {Values: []string{"unused"}}}, ResultHosts: contract.ResultHosts}})
+		if err != nil || registry.ValidateResultURL(d.Model, media.ImageGeneration, reference) != nil {
+			return nil, "", jobs.ErrNotFound
+		}
+		return downloadImage(ctx, d.Model, reference, contract.ResultHosts)
+	case "video_generation":
+		_, p, err := readContract(d)
+		if err != nil {
+			return nil, "", err
+		}
+		clients, ok := s.upstreamClients(d.Scope)
+		if !ok || clients.Media == nil || d.TaskID == "" {
+			return nil, "", ErrServiceUnavailable
+		}
+		state, err := clients.Media.GetVideoStatus(ctx, d.TaskID)
+		if err != nil || !completedUpstream(state.Status) {
+			return nil, "", jobs.ErrNotFound
+		}
+		seconds, ok := requestedVideoSeconds(d.RequestParameters)
+		if !ok {
+			return nil, "", jobs.ErrNotFound
+		}
+		if !d.LedgerPriced && p.Unit() == pricing.Second && seconds != o.Usage.Seconds {
+			return nil, "", jobs.ErrNotFound
+		}
+		// The user explicitly requested the media bytes: stream the upstream
+		// task content through memory and the response, but never persist it.
+		data, err := clients.Media.GetVideoContent(ctx, d.TaskID)
+		if err != nil {
+			return nil, "", err
+		}
+		if err := media.ValidateVideo(data); err != nil {
+			return nil, "", err
+		}
+		return data, "video/mp4", nil
+	}
+	return nil, "", jobs.ErrNotFound
+}
+
+func (s *Service) VideoContent(ctx context.Context, userID, keyID, jobID string) ([]byte, error) {
+	data, mime, err := s.Content(ctx, userID, keyID, jobID)
+	if err == nil && mime != "video/mp4" {
+		return nil, jobs.ErrNotFound
+	}
+	return data, err
+}

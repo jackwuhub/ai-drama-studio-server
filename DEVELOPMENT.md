@@ -21,7 +21,7 @@ pnpm install --frozen-lockfile
 pnpm dev
 ```
 
-API 的进程探针为 `GET /healthz`。网页目前为独立的开发入口，暂未接入身份接口。本地运行这三个入口无需数据库凭据或 AICost 令牌；**当前只验证框架基础，不代表生产就绪**。环境变量样例参见 `project/.env.example`，配置错误时拒绝启动。HTTP 日志输出标准输出、仅包含路由模板/方法/状态/耗时，不记录路径、查询串、请求头或请求体；部署时由容器平台采集和轮转。
+API 的 `GET /healthz` 检查进程，`GET /readyz` 同时检查 PostgreSQL 可用性。**配置 `DATABASE_URL`、`APP_AUTH_SECRET`（至少 32 字节的独立随机密钥）及 `APP_ACTIVATION_CODE_SECRET`（标准 Base64 编码的 32 个随机字节）后才能启动 API**；数据库连接失败会阻止启动。环境文件须显式加载到进程环境，复制文件本身不会被程序自动读取。开发自动重载器可能使用本地临时密钥兜底，这不适用于 systemd 或生产部署；请在受控环境中显式配置，且不要提交密钥。`project/config/app.env.example` 列有连接串、密钥、TLS、连接池及超时参数；上线使用可连通内网地址并显式配置 `DB_TLS_MODE=disable`。执行迁移用 `make migrate`；首个管理员用可信交互终端运行 `go run ./cmd/bootstrap-operator <账号>`，输入不回显密码；后续管理员由运营后台创建。HTTP 日志仅包含路由模板、方法、状态和耗时；systemd journal 收集远端日志。
 
 ```sh
 cd project
@@ -29,9 +29,10 @@ go test ./...
 go vet ./...
 make build
 pnpm --dir web build
+pnpm --dir web test
 ```
 
-构建 Linux API 二进制：`cd project && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o bin/api-linux-amd64 ./cmd/api`。容器环境可在 `project/` 运行 `docker build -t ai-drama-api:dev .`，镜像仅包含 API 二进制，不含网页、Worker 或数据库迁移；本机未装 Docker，镜像构建/运行尚未验证，禁止直接作为生产部署证明。
+部署预检、构建、上传并切换 systemd 后会检查含数据库的 `GET /readyz`，失败自动恢复上一版；详见[服务端部署文档](doc/服务端部署文档.md)。首版 PostgreSQL 业务表和迁移已写并曾执行；发布命令不会执行数据库迁移，也不会安装数据库、Nginx 或 HTTPS。当前开发机访问现有 RDS 5432 超时，真实身份、充值、激活与 Key 数据库操作仍须独立测试库/恢复网络后联调。
 
 ## 业务文档
 
@@ -42,4 +43,4 @@ pnpm --dir web build
 - `doc/工作计划.md`：任务拆解与进度。
 - `agent/AGENTS.md`、`agent/STATE.md`：AI 开发协议与当前状态。
 
-正式业务开发从 S01 身份、运营管理员和用户会话开始。
+S01 身份、运营管理员和用户会话代码与账户页面已实现；其他模块处于局部开发状态，见工作计划与验收日志。

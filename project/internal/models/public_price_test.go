@@ -1,0 +1,119 @@
+package models
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+func TestHistoricAliasIsHiddenFromDiscoveryButRemainsAvailableByExplicitID(t *testing.T) {
+	const realID, alias = "example", "example-gemini"
+	makeRow := func(id string, hidden bool) []any {
+		return []any{reviewedOfferingUUID, id, id, "", "text", []byte(`{"stream":true}`), "token", "按实际用量结算", "", []byte(`{}`), time.Now(), []byte(`{"text_wire_protocol":"gemini_generate_content","activation_max_output_tokens":4096}`), hidden, ""}
+	}
+	db := &publicPriceDB{activated: true}
+	store := NewPublicStore(db)
+	allowed := map[string]bool{reviewedOfferingUUID: true}
+	db.rows = &reviewTestRows{rows: [][]any{makeRow(realID, false), makeRow(alias, true)}}
+	items, err := store.ListPublic(t.Context(), "key", allowed, time.Now())
+	if err != nil || len(items) != 1 || items[0].ID != realID || items[0].MaxOutputTokens != 4096 {
+		t.Fatalf("discovery includes alias: %+v, %v", items, err)
+	}
+	db.rows = &reviewTestRows{rows: [][]any{makeRow(alias, true)}}
+	item, err := store.FindPublic(t.Context(), "key", allowed, time.Now(), alias)
+	if err != nil || item.ID != alias || len(item.API) != 3 || item.API[0].Mode != "text_subset" {
+		t.Fatalf("explicit authorized lookup lost alias: %+v, %v", item, err)
+	}
+	if _, err := store.FindPublic(t.Context(), "key", nil, time.Now(), alias); !errors.Is(err, ErrPublicModelNotFound) {
+		t.Fatalf("alias found without permission: %v", err)
+	}
+}
+
+type publicPriceDB struct {
+	activated bool
+	rows      *reviewTestRows
+	query     string
+}
+
+func (db *publicPriceDB) QueryRow(_ context.Context, query string, _ ...any) pgx.Row {
+	return availabilityRow{available: query != activationAvailabilityQuery || db.activated}
+}
+
+func (db *publicPriceDB) Query(_ context.Context, query string, _ ...any) (pgx.Rows, error) {
+	db.query = query
+	return db.rows, nil
+}
+
+func TestPublicCatalogProjectsPinnedPriceWithoutSupplierDetails(t *testing.T) {
+	for _, activated := range []bool{false, true} {
+		db := &publicPriceDB{activated: activated, rows: &reviewTestRows{rows: [][]any{{
+			reviewedOfferingUUID, "public-text", "a.i.cost Text", "来自 AICOST 渠道，支持长文摘要；成本 0.3 元\n说明 https://example.test/private", "text",
+			[]byte(`{"details":{"notice":"supplier billing rates"}}`), "token", "上游账单公式：group_ratios", "9.999999",
+			[]byte(`{"unit":"token","per_1000_uncached_input":"0.000001","per_1000_output":"123.450678","per_1000_cache_read":"0"}`),
+			time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC), []byte(`{"text_wire_protocol":"anthropic_messages"}`), false, "Claude.Color",
+		}}}}
+		items, err := NewPublicStore(db).ListPublic(context.Background(), "platform-key", map[string]bool{reviewedOfferingUUID: true}, time.Now())
+		if err != nil || len(items) != 1 {
+			t.Fatalf("activated=%v models=%+v err=%v", activated, items, err)
+		}
+		wantPrice := "每 100 万 Token 参考积分：未缓存输入 0.001，输出 123450.678，缓存读取 0；按实际用量结算"
+		if items[0].ID != "public-text" || items[0].OfferingID != reviewedOfferingUUID || items[0].Description != "支持长文摘要" || items[0].Price.Rule != wantPrice || items[0].Price.MaxPoints != "9.999999" {
+			t.Fatalf("unexpected public identity or price: %+v", items[0])
+		}
+		if items[0].PublishedAt.IsZero() || items[0].Icon != "Claude.Color" || len(items[0].API) != 2 || items[0].API[1].Mode != "native" {
+			t.Fatalf("did not project locked protocol and creation time: %+v", items[0])
+		}
+		encoded, err := json.Marshal(items[0])
+		if err != nil || hasSupplierCopy(string(encoded)) || strings.Contains(string(encoded), "pricing_rule") || strings.Contains(string(encoded), "缓存写入") {
+			t.Fatalf("unexpected public JSON: %s (%v)", encoded, err)
+		}
+		if !strings.Contains(db.query, "p.upstream_reference->'upstream_spec'->>'description'") || strings.Contains(db.query, "s.payload") ||
+			!strings.Contains(db.query, "r.max_points::text, p.pricing_rule") ||
+			activated != strings.Contains(db.query, "COALESCE(a.max_points::text,''), p.pricing_rule") {
+			t.Fatalf("public read used unexpected price source: %s", db.query)
+		}
+	}
+}
+
+func TestUnsafeDescriptionDoesNotHideOtherwiseCallableModel(t *testing.T) {
+	for _, raw := range []string{strings.Repeat("说明", 1000), "Bearer secret-token", "https://private.example"} {
+		model, ok := reviewedPublicModel(reviewedOfferingUUID, "model", "Model", raw, "text", []byte(`{"stream":true}`), "token", "按实际用量结算", "")
+		if !ok || model.Description != "" {
+			t.Fatalf("optional description changed catalog eligibility or exposed unsafe text: %+v", model)
+		}
+	}
+}
+
+func TestPublicModesRequireExplicitReferenceImageCapability(t *testing.T) {
+	for _, tc := range []struct{ params, expected string }{
+		{`{"reference_image":true}`, "text_to_video,image_to_video"},
+		{`{"reference_image":"true"}`, "text_to_video"},
+		{`{"reference_image":false}`, "text_to_video"},
+	} {
+		model, ok := reviewedPublicModel(reviewedOfferingUUID, "model", "Model", "", "video_generation", []byte(tc.params), "second", "按秒计费", "10")
+		if !ok || strings.Join(model.Modes, ",") != tc.expected {
+			t.Fatalf("expected %s for %s, got %+v", tc.expected, tc.params, model)
+		}
+	}
+}
+
+func TestPublicCatalogPriceDoesNotGuessAmounts(t *testing.T) {
+	for _, tc := range []struct{ unit, rule, expected string }{
+		{"tiered", `{"unit":"tiered","billing_expr":"tier(large, p*0.4)"}`, TieredPublicRule},
+		{"token", `{"unit":"token","per_1000_output":"2","per_1000_output":"1"}`, TieredPublicRule},
+		{"token", `{"unit":"token","per_1000_uncached_input":"","per_1000_cache_read":"-1"}`, TieredPublicRule},
+		{"token", `{"unit":"token","per_1000_cache_write":"0.000003"}`, "每 100 万 Token 参考积分：缓存写入 0.003；按实际用量结算"},
+		{"second", `{"unit":"second","per_second":"0.010101"}`, "约 0.010101 积分 / 秒；按实际用量结算"},
+		{"request", `{"unit":"request","per_request":"x*3"}`, TieredPublicRule},
+	} {
+		got := publicCatalogPrice(PublicPrice{Unit: tc.unit, Rule: "private tier formula"}, []byte(tc.rule))
+		if got.Rule != tc.expected {
+			t.Errorf("rule=%s: got %q; want %q", tc.rule, got.Rule, tc.expected)
+		}
+	}
+}

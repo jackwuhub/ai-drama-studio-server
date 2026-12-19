@@ -1,0 +1,94 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { test } from 'node:test'
+import ts from 'typescript'
+import { createRenderer, reactive } from 'vue'
+import { compileScript, parse } from 'vue/compiler-sfc'
+
+const source = readFileSync(new URL('../src/modules/generations/GenerationProgress.vue', import.meta.url), 'utf8')
+const { descriptor } = parse(source)
+const script = compileScript(descriptor, { id: 'generation-progress-test' }).content
+const js = ts.transpileModule(script, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText
+const { default: component } = await import(`data:text/javascript,${encodeURIComponent(js.replaceAll('from \'vue\'', `from '${import.meta.resolve('vue')}'`))}`)
+const renderer = createRenderer({ createComment: () => ({}), insert() {}, remove() {} })
+function mount(options = {}) {
+  const task = reactive({ status: 'running', created_at: new Date(Date.now() - 65000).toISOString(), ...options })
+  const app = renderer.createApp({ ...component, render: () => null }, { task })
+  return { task, app, view: app.mount({}).$.setupState }
+}
+
+test('only supplied valid percentages produce determinate generation progress', () => {
+  const { app, task, view } = mount()
+  try {
+    assert.equal(view.percent, undefined)
+    assert.equal(view.label, '生成中')
+    assert.equal(view.showBar, true)
+    assert.match(view.elapsed, /^已等待 1 分 \d+ 秒$/)
+    for (const value of [0, 45, 99.5, 100]) {
+      task.progress = { percent: value }
+      assert.equal(view.percent, value)
+    }
+    for (const value of [-1, 101, NaN, Infinity, '45', null]) {
+      task.progress = { percent: value }
+      assert.equal(view.percent, undefined)
+    }
+    assert.match(descriptor.template.content, /<progress[^>]*:value="percent"[^>]*max="100"[^>]*:aria-label="label"/)
+  } finally { app.unmount() }
+})
+
+test('phases and terminal states take precedence over stale upstream percentages', () => {
+  const { app, task, view } = mount({ progress: { percent: 42, stage: 'queued' } })
+  try {
+    assert.equal(view.label, '排队中')
+    task.progress.stage = 'fetching_result'
+    assert.equal(view.label, '正在获取结果')
+    task.progress = { stage: 'reconciling', percent: 100 }
+    assert.equal(view.label, '结果已获取，正在确认结算')
+    assert.equal(view.resultReady, false)
+    assert.equal(view.percent, undefined)
+    assert.equal(view.showBar, true)
+    assert.match(view.elapsed, /^已等待 /)
+    task.status = 'submit_unknown'
+    assert.equal(view.label, '提交待确认')
+    task.status = 'settlement_pending'
+    assert.equal(view.label, '生成完成，结算确认中')
+    assert.equal(view.percent, 100)
+    assert.equal(view.elapsed, '')
+    task.status = 'succeeded'
+    assert.equal(view.label, '生成完成')
+    assert.equal(view.percent, 100)
+    task.status = 'failed'
+    task.result_state = 'available'
+    assert.equal(view.label, '生成失败')
+    assert.equal(view.showBar, false)
+    assert.equal(view.percent, undefined)
+    assert.equal(view.elapsed, '')
+    task.status = 'expired'
+    assert.equal(view.label, '任务已过期')
+    assert.equal(view.showBar, false)
+    task.status = 'unknown-future-status'
+    task.result_state = 'pending'
+    assert.equal(view.label, '进度暂不可用')
+    assert.equal(view.showBar, false)
+  } finally { app.unmount() }
+})
+
+test('waiting time uses creation time, hides invalid dates and releases its timer', t => {
+  let tick, cleared
+  t.mock.method(globalThis, 'setInterval', (callback, delay) => { tick = callback; assert.equal(delay, 1000); return 321 })
+  t.mock.method(globalThis, 'clearInterval', id => { cleared = id })
+  t.mock.method(Date, 'now', () => Date.parse('2026-12-19T00:00:00Z'))
+  const { app, task, view } = mount({ created_at: '2026-12-18T22:58:00Z' })
+  try {
+    assert.equal(view.elapsed, '已等待 1 小时 2 分')
+    task.created_at = 'invalid'
+    assert.equal(view.elapsed, '')
+    task.created_at = '2026-12-20T00:00:00Z'
+    assert.equal(view.elapsed, '')
+    task.created_at = '2026-12-19T00:00:00Z'
+    t.mock.method(Date, 'now', () => Date.parse('2026-12-19T00:00:10Z'))
+    tick()
+    assert.equal(view.elapsed, '已等待 10 秒')
+  } finally { app.unmount() }
+  assert.equal(cleared, 321)
+})

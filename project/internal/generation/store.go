@@ -1,0 +1,331 @@
+package generation
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"reflect"
+	"regexp"
+	"strings"
+
+	"ai-drama-studio-server/internal/apikey"
+	"ai-drama-studio-server/internal/models"
+	"ai-drama-studio-server/internal/pricing"
+	"ai-drama-studio-server/internal/wallet"
+	"github.com/jackc/pgx/v5"
+)
+
+var (
+	ErrQuoteUsageUnavailable = errors.New("quote has no independently verified, persisted expected and maximum billable usage")
+	ErrStoreInput            = errors.New("invalid generation reservation input")
+	ErrStoreConflict         = errors.New("generation idempotency key or quote already used")
+)
+
+var storeUUID = regexp.MustCompile(`^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$`)
+var storeDigest = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// ReserveRequest contains authenticated identifiers, actual normalized request
+// parameters and the service-computed canonical request fingerprint.
+type ReserveRequest struct {
+	UserID, KeyID, QuoteID, IdempotencyKey, RequestFingerprint string
+	RequestParameters                                          json.RawMessage
+}
+
+type ReservedJob struct {
+	JobID, CallID, ReservationID string
+	Replayed                     bool
+}
+
+type PostpayRequest struct {
+	ReserveRequest
+	ModelID, Capability, Endpoint, CredentialScope string
+	autoQuote                                      bool
+	rawMedia                                       bool
+}
+
+type PostpayJob struct {
+	ReservedJob
+	UpstreamModel   string
+	CredentialScope string
+	Price           pricing.Version
+	QuotedUsage     pricing.Usage
+	reviewID        string
+	activationID    string
+	catalogModel    json.RawMessage
+	constraints     json.RawMessage
+	priceSource     models.PriceSource
+	rawParameters   json.RawMessage
+}
+
+// Store persists admission and accounting.
+type Store struct {
+	Wallet wallet.ReservationService
+}
+
+// AdmitPostpayTx records the job and its only dispatch intent before a paid request.
+func (s Store) AdmitPostpayTx(ctx context.Context, tx pgx.Tx, req PostpayRequest) (PostpayJob, error) {
+	var job PostpayJob
+	parameters := strings.TrimSpace(string(req.RequestParameters))
+	if tx == nil || !storeUUID.MatchString(req.UserID) || (req.KeyID != "" && !storeUUID.MatchString(req.KeyID)) ||
+		(req.autoQuote && (req.QuoteID != "" || req.Capability == "text" || (req.KeyID != "") != req.rawMedia)) ||
+		(req.rawMedia && !req.autoQuote) ||
+		(req.Capability == "text" && req.QuoteID != "") || (req.Capability != "text" && !req.autoQuote && !storeUUID.MatchString(req.QuoteID)) ||
+		len(req.IdempotencyKey) == 0 || len(req.IdempotencyKey) > 128 || strings.ContainsRune(req.IdempotencyKey, 0) ||
+		!storeDigest.MatchString(req.RequestFingerprint) || len(req.RequestParameters) > 64<<10 ||
+		!strings.HasPrefix(parameters, "{") || !json.Valid(req.RequestParameters) || req.ModelID == "" {
+		return job, ErrStoreInput
+	}
+	req.UserID, req.KeyID, req.QuoteID = strings.ToLower(req.UserID), strings.ToLower(req.KeyID), strings.ToLower(req.QuoteID)
+	r := repository{tx: tx}
+	if err := r.lockUser(ctx, req.UserID); err != nil {
+		return job, err
+	}
+	old, err := r.findReplay(ctx, req.ReserveRequest)
+	if err == nil {
+		quoteMatches := old.QuoteID == req.QuoteID && old.ParametersMatch
+		// The gateway creates its quote inside this transaction; only the full
+		// protocol-tagged request fingerprint exists on both sides of a retry.
+		if req.rawMedia {
+			quoteMatches = old.QuoteID != ""
+		}
+		if old.ReservationID != "" || old.CallID == "" || old.RequestFingerprint != req.RequestFingerprint || old.KeyID != req.KeyID || !quoteMatches {
+			return job, ErrStoreConflict
+		}
+		job.ReservedJob = ReservedJob{JobID: old.JobID, CallID: old.CallID, Replayed: true}
+		return job, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return job, err
+	}
+	if err = models.CheckQuoteAvailability(ctx, tx); err != nil {
+		return job, err
+	}
+	offeringID, err := r.postpayOffering(ctx, req.ModelID, req.Capability)
+	if err != nil {
+		return job, err
+	}
+	now, err := r.admissionTime(ctx, req.UserID)
+	if err != nil {
+		return job, err
+	}
+	quoted := "0"
+	maximum := ""
+	activation, err := models.ReadActivation(ctx, tx, req.ModelID, now)
+	configured := err == nil
+	if err != nil && !errors.Is(err, models.ErrReviewUnavailable) {
+		return job, err
+	}
+	if configured {
+		if err := job.useActivation(req, activation, offeringID); err != nil {
+			return job, err
+		}
+	}
+	if req.Capability == "text" {
+		if !configured {
+			job.Price, _, err = models.ReadTextPrice(ctx, tx, req.ModelID, now)
+			if err != nil {
+				return job, err
+			}
+		}
+	} else {
+		if req.autoQuote {
+			if req.rawMedia {
+				contract, _, _, err := models.ReadReservationQuoteModel(ctx, tx, req.ModelID, now)
+				if err != nil {
+					return job, err
+				}
+				req.RequestParameters, err = rawMediaQuoteParameters(req.Capability, req.RequestParameters, contract.AllowedParameters)
+				if err != nil {
+					return job, err
+				}
+				job.rawParameters = req.RequestParameters
+			}
+			quote, err := models.CreateReviewedQuoteTx(ctx, tx, req.UserID, req.KeyID, offeringID, req.ModelID, req.RequestParameters, now)
+			if err != nil {
+				return job, err
+			}
+			req.QuoteID = quote.ID
+		}
+		quote, err := r.lockQuote(ctx, req.ReserveRequest)
+		if err != nil {
+			return job, err
+		}
+		if quote.consumed {
+			return job, ErrStoreConflict
+		}
+		if quote.OfferingID != offeringID || !now.Before(quote.ExpiresAt) {
+			return job, ErrAdmission
+		}
+		verified, err := r.verifyQuote(ctx, req.ReserveRequest, quote, req.ModelID, now, true, job.activationID)
+		if err != nil {
+			return job, err
+		}
+		if configured && verified.Price != job.Price {
+			return job, ErrQuoteEvidence
+		}
+		job.Price, job.QuotedUsage = verified.Price, verified.StoredExpected
+		quoted = verified.Quote.QuotedPoints.String()
+		maximum = verified.Quote.MaxPoints.String()
+	}
+	if job.Price.OfferingID != offeringID {
+		return job, ErrAdmission
+	}
+	targetMaximum := activation.MaxPoints
+	if !configured {
+		if err = r.postpayTarget(ctx, req, &job, now, &targetMaximum); err != nil {
+			return job, err
+		}
+	}
+	if req.KeyID != "" {
+		if maximum == "" {
+			maximum = targetMaximum
+		}
+		if err := r.checkPostpayKey(ctx, req.KeyID, req.UserID, offeringID, maximum); err != nil {
+			return job, err
+		}
+	}
+	// A positive balance is required even for calls with no wallet hold.
+	// Replays returned above do not dispatch or incur another charge.
+	if err = r.requirePositiveWallet(ctx, req.UserID); err != nil {
+		return job, err
+	}
+	if req.QuoteID != "" {
+		if err = r.consumeQuote(ctx, req.ReserveRequest, job.Price.RetiredAt); err != nil {
+			return job, err
+		}
+	}
+	var hold wallet.Amount
+	prepay := job.priceSource.PriceMultiplier != "" && holdsWalletFunds(job.Price.Rule.Unit)
+	if prepay {
+		if req.Capability == "text" && job.Price.Rule.Unit == pricing.Request {
+			job.QuotedUsage = pricing.Usage{Requests: 1}
+			points, err := pricing.Calculate(job.Price.Rule, job.QuotedUsage)
+			if err != nil {
+				return PostpayJob{}, err
+			}
+			quoted = points.String()
+		}
+		hold, err = wallet.ParseAmount(quoted)
+		if err != nil {
+			return PostpayJob{}, err
+		}
+	}
+	if err = r.insertPostpayIntent(ctx, req, &job, quoted, hold); err != nil {
+		return PostpayJob{}, err
+	}
+	if prepay {
+		if err = wallet.HoldPostpayTx(ctx, tx, req.UserID, job.JobID, hold); err != nil {
+			return PostpayJob{}, err
+		}
+	}
+	return job, nil
+}
+
+func (job *PostpayJob) useActivation(req PostpayRequest, a models.Activation, offeringID string) error {
+	// Direct contracts always settle against the ledger. Media dispatch only
+	// supports request- and second-priced quote contracts.
+	if a.ID == "" || a.Price.ID == "" || a.Price.OfferingID != offeringID || a.Capability != req.Capability || a.Endpoint != req.Endpoint ||
+		a.CredentialScope == "" || a.UpstreamModel == "" || len(a.Catalog) == 0 || len(a.Constraints) == 0 ||
+		(req.CredentialScope != "" && req.CredentialScope != a.CredentialScope) || a.PriceSource.PriceMultiplier == "" ||
+		!models.SupportsDispatchBilling(req.Capability, a.Price.Rule.Unit, true) {
+		return ErrAdmission
+	}
+	job.activationID, job.UpstreamModel, job.CredentialScope = a.ID, a.UpstreamModel, a.CredentialScope
+	job.catalogModel, job.constraints, job.priceSource, job.Price = a.Catalog, a.Constraints, a.PriceSource, a.Price
+	return nil
+}
+
+func holdsWalletFunds(unit pricing.Unit) bool {
+	return unit == pricing.Request || unit == pricing.Second
+}
+
+// ReserveTx runs in a caller-owned transaction. Any error requires rollback.
+// A successful new job stays queued until dispatch claims it and persists
+// the first upstream call. Replays return the committed job and any first call.
+func (s Store) ReserveTx(ctx context.Context, tx pgx.Tx, req ReserveRequest) (ReservedJob, error) {
+	parameters := strings.TrimSpace(string(req.RequestParameters))
+	if tx == nil || (reflect.ValueOf(tx).Kind() == reflect.Pointer && reflect.ValueOf(tx).IsNil()) || !storeUUID.MatchString(req.UserID) || !storeUUID.MatchString(req.QuoteID) ||
+		(req.KeyID != "" && !storeUUID.MatchString(req.KeyID)) ||
+		len(req.IdempotencyKey) == 0 || len(req.IdempotencyKey) > 128 || strings.ContainsRune(req.IdempotencyKey, 0) ||
+		!storeDigest.MatchString(req.RequestFingerprint) || len(req.RequestParameters) > 64<<10 ||
+		!strings.HasPrefix(parameters, "{") || !json.Valid(req.RequestParameters) {
+		return ReservedJob{}, ErrStoreInput
+	}
+	req.UserID = strings.ToLower(req.UserID)
+	req.QuoteID = strings.ToLower(req.QuoteID)
+	req.KeyID = strings.ToLower(req.KeyID)
+	r := repository{tx: tx}
+	if err := r.lockUser(ctx, req.UserID); err != nil {
+		return ReservedJob{}, err
+	}
+	old, err := r.findReplay(ctx, req)
+	if err == nil {
+		if old.RequestFingerprint != req.RequestFingerprint || old.QuoteID != req.QuoteID || old.KeyID != req.KeyID || !old.ParametersMatch {
+			return ReservedJob{}, ErrStoreConflict
+		}
+		return ReservedJob{JobID: old.JobID, CallID: old.CallID, ReservationID: old.ReservationID, Replayed: true}, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return ReservedJob{}, err
+	}
+	if err = models.CheckQuoteAvailability(ctx, tx); errors.Is(err, models.ErrReviewUnavailable) {
+		return ReservedJob{}, ErrQuoteUsageUnavailable
+	} else if err != nil {
+		return ReservedJob{}, err
+	}
+	quote, err := r.lockQuote(ctx, req)
+	if err != nil {
+		return ReservedJob{}, err
+	}
+	if quote.consumed {
+		return ReservedJob{}, ErrStoreConflict
+	}
+	modelID, capability, err := r.lockOffering(ctx, quote.OfferingID)
+	if err != nil {
+		return ReservedJob{}, err
+	}
+	now, err := r.admissionTime(ctx, req.UserID)
+	if err != nil {
+		return ReservedJob{}, err
+	}
+	if !now.Before(quote.ExpiresAt) {
+		return ReservedJob{}, ErrAdmission
+	}
+	verified, err := r.verifyQuote(ctx, req, quote, modelID, now, false, "")
+	if err != nil {
+		return ReservedJob{}, err
+	}
+	if req.KeyID != "" {
+		available, err := r.activationAvailable(ctx)
+		if err != nil {
+			return ReservedJob{}, err
+		}
+		if available {
+			if err := r.checkKeyLiabilities(ctx, req.KeyID, req.UserID, quote.OfferingID, verified.Quote.MaxPoints.String(), available); err != nil {
+				return ReservedJob{}, err
+			}
+		}
+	}
+	jobID, reservationID, err := r.reservationIDs(ctx)
+	if err != nil {
+		return ReservedJob{}, err
+	}
+	service := s.Wallet
+	if service.Key.Reserve == nil {
+		service.Key.Reserve = apikey.ReserveTx
+	}
+	if _, err = service.ReserveTx(ctx, tx, wallet.ReserveInput{
+		ID: reservationID, UserID: req.UserID, KeyID: req.KeyID, QuoteID: req.QuoteID,
+		OfferingID: quote.OfferingID, Points: verified.Quote.MaxPoints.String(),
+	}); err != nil {
+		return ReservedJob{}, err
+	}
+	if err = r.consumeQuote(ctx, req, verified.Price.RetiredAt); err != nil {
+		return ReservedJob{}, err
+	}
+	job := ReservedJob{JobID: jobID, ReservationID: reservationID}
+	if err = r.insertJob(ctx, req, job, verified, capability); err != nil {
+		return ReservedJob{}, err
+	}
+	return job, nil
+}

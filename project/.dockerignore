@@ -1,8 +1,0 @@
-.local/
-bin/
-web/node_modules/
-web/dist/
-.env
-.env.*
-!.env.example
-*.html

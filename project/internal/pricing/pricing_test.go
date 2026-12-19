@@ -1,0 +1,105 @@
+package pricing
+
+import (
+	"errors"
+	"testing"
+	"time"
+
+	"ai-drama-studio-server/internal/wallet"
+)
+
+func TestCalculateUnitsAndTruncationOnce(t *testing.T) {
+	for _, tc := range []struct {
+		rule  Rule
+		usage Usage
+		want  string
+	}{
+		{Rule{Unit: Request, PerRequest: "0.000001"}, Usage{Requests: 2}, "0.000002"},
+		{Rule{Unit: Image, PerImage: "1.234567"}, Usage{Images: 3}, "3.703701"},
+		{Rule{Unit: Second, PerSecond: "0.000001"}, Usage{Seconds: 2}, "0.000002"},
+		{Rule{Unit: Token, Per1000UncachedInput: "0.000001", Per1000Output: "0.000001", Per1000CacheRead: "0", Per1000CacheWrite: "0"}, Usage{UncachedInput: 500, Output: 500}, "0.000001"},
+		{Rule{Unit: Token, Per1000UncachedInput: "0.000001", Per1000Output: "0", Per1000CacheRead: "0", Per1000CacheWrite: "0"}, Usage{UncachedInput: 999}, "0.000000"},
+		{Rule{Unit: Token, Per1000UncachedInput: "2", Per1000Output: "3", Per1000CacheRead: "0.5", Per1000CacheWrite: "1"}, Usage{UncachedInput: 100, Output: 200, CacheRead: 300, CacheWrite: 400}, "1.350000"},
+	} {
+		got, err := Calculate(tc.rule, tc.usage)
+		if err != nil || got.String() != tc.want {
+			t.Errorf("%+v %+v => %s (%v), want %s", tc.rule, tc.usage, got.String(), err, tc.want)
+		}
+	}
+}
+
+func TestFailClosedUnknownRulesAndOverflow(t *testing.T) {
+	for _, rule := range []Rule{
+		{Unit: Tiered}, {Unit: Tiered, PerRequest: "1"}, {Unit: "", PerRequest: "1"},
+		{Unit: Request, PerRequest: ""}, {Unit: Request, PerRequest: "-1"},
+		{Unit: Request, PerRequest: "0.0000001"}, {Unit: Request, PerRequest: "1", PerImage: "1"},
+		{Unit: Token, Per1000UncachedInput: "1", Per1000Output: "1"},
+	} {
+		if _, err := Calculate(rule, Usage{Requests: 1}); !errors.Is(err, ErrRule) {
+			t.Errorf("rule %+v got %v", rule, err)
+		}
+	}
+	if _, err := Calculate(Rule{Unit: Request, PerRequest: "1"}, Usage{Requests: 1, Images: 1}); !errors.Is(err, ErrUsage) {
+		t.Fatal(err)
+	}
+	if _, err := Calculate(Rule{Unit: Request, PerRequest: "99999999999999.999999"}, Usage{Requests: 2}); !errors.Is(err, wallet.ErrAmount) {
+		t.Fatal(err)
+	}
+}
+
+func TestTieredMarkerCannotProduceLocalQuote(t *testing.T) {
+	rule := Rule{Unit: Tiered}
+	if !rule.IsTiered() || (Rule{Unit: Tiered, Per1000Output: "0"}).IsTiered() {
+		t.Fatal("tiered rule must not contain local rates")
+	}
+	if _, err := Calculate(rule, Usage{}); !errors.Is(err, ErrRule) {
+		t.Fatalf("ledger-only pricing must not be mistaken for a free local price: %v", err)
+	}
+	now := time.Now()
+	v := Version{ID: "v", OfferingID: "model", Number: 1, EffectiveAt: now, Rule: rule}
+	usage := Usage{UncachedInput: 100}
+	if _, err := NewQuote(v, usage, usage, now, now.Add(time.Minute)); err == nil {
+		t.Fatal("ledger-only pricing must not generate a reservation quote")
+	}
+}
+
+func TestQuoteVersionAndSpecificationBound(t *testing.T) {
+	now := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
+	v := Version{ID: "version-1", OfferingID: "offering-1", Number: 1, EffectiveAt: now.Add(-time.Hour), Rule: Rule{Unit: Image, PerImage: "2"}}
+	q, err := NewQuote(v, Usage{Images: 1}, Usage{Images: 3}, now, now.Add(time.Minute))
+	if err != nil || q.QuotedPoints.String() != "2.000000" || q.MaxPoints.String() != "6.000000" {
+		t.Fatalf("quote=%+v err=%v", q, err)
+	}
+	if err := ValidateQuoteUse(q, v, v.OfferingID, now.Add(time.Minute), false); !errors.Is(err, ErrQuote) {
+		t.Fatal(err)
+	}
+	if err := ValidateQuoteUse(q, v, "other", now, false); !errors.Is(err, ErrQuote) {
+		t.Fatal(err)
+	}
+	if err := ValidateQuoteUse(q, v, v.OfferingID, now, true); !errors.Is(err, ErrQuote) {
+		t.Fatal(err)
+	}
+	if result, err := Settle(q, v, Usage{Images: 2}); err != nil || result.String() != "4.000000" {
+		t.Fatalf("settle=%s err=%v", result, err)
+	}
+	if _, err := Settle(q, v, Usage{Images: 4}); !errors.Is(err, ErrUsage) {
+		t.Fatal(err)
+	}
+	v.RetiredAt = now.Add(time.Second)
+	if err := ValidateQuoteUse(q, v, v.OfferingID, now.Add(2*time.Second), false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewQuote(v, Usage{Images: 1}, Usage{Images: 3}, now.Add(time.Second), now.Add(time.Hour)); !errors.Is(err, ErrVersion) {
+		t.Fatal(err)
+	}
+	v.ID = "version-2"
+	if _, err := Settle(q, v, Usage{Images: 1}); !errors.Is(err, ErrVersion) {
+		t.Fatal(err)
+	}
+	if _, err := NewQuote(v, Usage{Images: 4}, Usage{Images: 3}, now, now.Add(time.Minute)); !errors.Is(err, ErrUsage) {
+		t.Fatal(err)
+	}
+	if _, err := NewQuote(v, Usage{Images: 1}, Usage{}, now, now.Add(time.Minute)); !errors.Is(err, ErrUsage) {
+		t.Fatal(err)
+	}
+}

@@ -1,0 +1,174 @@
+package generation
+
+import (
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"ai-drama-studio-server/internal/apikey"
+	"ai-drama-studio-server/internal/models"
+	"ai-drama-studio-server/internal/pricing"
+	"github.com/jackc/pgx/v5/pgconn"
+)
+
+const testActivation = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+
+func activationStep(now time.Time, capability, endpoint, maximum string, constraints, rule []byte) storeStep {
+	return rowStep("public.current_model_activation_id", testActivation, capability, endpoint, "scope", "upstream", maximum,
+		constraints, []byte(`{"model_name":"upstream"}`), rule, testPrice, testOffering, 1,
+		now.Add(-time.Minute), (*time.Time)(nil), models.PriceSource{PriceMultiplier: "1"})
+}
+
+func TestActivationTieredIntentHasNoQuoteOrWalletHold(t *testing.T) {
+	now := time.Now().UTC()
+	for _, fits := range []bool{true, false} {
+		req := PostpayRequest{ReserveRequest: storeRequest(), ModelID: "configured-text", Capability: "text", Endpoint: "chat"}
+		req.QuoteID, req.KeyID = "", testKey
+		keyCheck := rowStep("j.due_points,q.max_points,r.max_points,ac.max_points", fits)
+		keyCheck.queryArgs = func(args []any) {
+			if args[3] != "" {
+				t.Fatalf("unbounded calls must not invent a Key ceiling: %v", args[3])
+			}
+		}
+		steps := append(initialStoreSteps(), rowStep("public.schema_migrations", true), rowStep("public.model_offerings", testOffering),
+			rowStep("user_activation_entitlements", now), activationSchemaStep(true),
+			activationStep(now, "text", "chat", "", []byte(`{"activation_max_output_tokens":4096}`), []byte(`{"unit":"tiered"}`)),
+			activationSchemaStep(true), keyCheck)
+		if fits {
+			intent := rowStep("INSERT INTO public.generation_jobs", testJob)
+			intent.queryArgs = func(args []any) {
+				if args[2] != "" || args[9] != "0" || args[10] != "0.000000" {
+					t.Fatalf("unexpected quote/hold for ledger-only intent: %v", args)
+				}
+			}
+			call := rowStep("dispatch_activation_id", testCall)
+			call.queryArgs = func(args []any) {
+				if args[4] != testActivation || args[2] != "upstream" {
+					t.Fatalf("unexpected dispatch provenance: %v", args)
+				}
+			}
+			steps = append(steps, rowStep("SELECT available_points>0", true), intent, call)
+		}
+		tx := &storeTx{t: t, steps: steps}
+		job, err := (Store{}).AdmitPostpayTx(t.Context(), tx, req)
+		if fits && (err != nil || job.CallID != testCall || job.reviewID != "" || job.Price.Rule.Unit != pricing.Tiered) ||
+			!fits && !errors.Is(err, apikey.ErrLimit) || len(tx.steps) != 0 {
+			t.Fatalf("fits=%v job=%+v err=%v remaining=%d", fits, job, err, len(tx.steps))
+		}
+	}
+}
+
+func TestActivationMediaRequiresEvidenceFromSameContract(t *testing.T) {
+	now := time.Now().UTC()
+	const maximum = "2.000000"
+	rule := []byte(`{"unit":"request","per_request":"2"}`)
+	constraints := []byte(`{"quote_contract":{"fixed_maximum":1,"platform_maximum":1,"parameters":{}}}`)
+	contract := pricing.Contract{ID: testActivation, Configured: true, Unit: pricing.Request,
+		FixedMaximum: 1, PlatformMaximum: 1, ReviewMaxPoints: maximum, AllowedParameters: map[string]pricing.ParameterSpec{}}
+	price := pricing.Version{ID: testPrice, OfferingID: testOffering, Rule: pricing.Rule{Unit: pricing.Request, PerRequest: "2"}}
+	req := PostpayRequest{ReserveRequest: storeRequest(), ModelID: "configured-image", Capability: "image_generation", Endpoint: "image_generation"}
+	bounds, err := pricing.DeriveBounds(contract, price, req.RequestParameters)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, matching := range []bool{true, false} {
+		activation := activationStep(now, req.Capability, req.Endpoint, maximum, constraints, rule)
+		quoteActivation := activationStep(now, req.Capability, req.Endpoint, maximum, constraints, rule)
+		if !matching {
+			quoteActivation.row.values[0] = testReview
+		}
+		steps := append(initialStoreSteps(), rowStep("public.schema_migrations", true), rowStep("public.model_offerings", testOffering),
+			rowStep("user_activation_entitlements", now), activationSchemaStep(true), activation,
+			rowStep("FROM public.quotes", testOffering, testPrice, maximum, maximum, now.Add(time.Minute), false),
+			activationSchemaStep(true), quoteActivation)
+		if matching {
+			evidence := rowStep("e.activation_id=$2::uuid AND e.publication_review_id IS NULL", []byte(`{"requests":1}`),
+				[]byte(`{"requests":1}`), []byte(req.RequestParameters), bounds.Fingerprint)
+			evidence.queryArgs = func(args []any) {
+				if args[1] != testActivation {
+					t.Fatalf("unexpected evidence provenance: %v", args)
+				}
+			}
+			steps = append(steps, evidence, rowStep("SELECT available_points>0", true), writeStep("UPDATE public.quotes"),
+				rowStep("INSERT INTO public.generation_jobs", testJob), rowStep("dispatch_activation_id", testCall))
+			steps = append(steps, postpayWalletSteps(maximum)...)
+			steps = append(steps, writeStep("UPDATE public.wallets"), writeStep("INSERT INTO public.wallet_ledger"))
+		}
+		tx := &storeTx{t: t, steps: steps}
+		job, err := (Store{}).AdmitPostpayTx(t.Context(), tx, req)
+		if matching && (err != nil || job.QuotedUsage.Requests != 1 || job.CallID != testCall) ||
+			!matching && !errors.Is(err, ErrQuoteEvidence) || len(tx.steps) != 0 {
+			t.Fatalf("matching=%v job=%+v error=%v remaining=%d", matching, job, err, len(tx.steps))
+		}
+	}
+}
+
+func TestActivatedTextOutputLimit(t *testing.T) {
+	for _, raw := range []string{`{}`, `{"max_completion_tokens":1}`, `{"max_tokens":4097}`, `{"max_tokens":null}`, `{"max_tokens":1,"max_completion_tokens":1}`} {
+		var body map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(raw), &body); err != nil {
+			t.Fatal(err)
+		}
+		err := applyActivationTextLimit(body, 4096)
+		switch raw {
+		case `{}`:
+			if err != nil || string(body["max_tokens"]) != "4096" {
+				t.Fatalf("default max_tokens: %q, %v", body["max_tokens"], err)
+			}
+		case `{"max_completion_tokens":1}`:
+			if err != nil || body["max_tokens"] != nil {
+				t.Fatalf("valid max_completion_tokens: %+v, %v", body, err)
+			}
+		default:
+			if !errors.Is(err, ErrStoreInput) {
+				t.Fatalf("invalid limit %s: %v", raw, err)
+			}
+		}
+	}
+}
+
+func TestTieredLedgerSettlementCanOverdrawWithoutWalletHold(t *testing.T) {
+	const charge = "4.500004"
+	const zero = "0.000000"
+	charged := zero
+	source := models.PriceSource{PriceMultiplier: "2.5", AICostBilling: &models.AICostBilling{PointsPerUSD: "2"}}
+	steps := []storeStep{
+		rowStep("FOR NO KEY UPDATE", testUser),
+		rowStep("FOR UPDATE OF j,c", "running", "running", "", "upstream-request", "tiered", []byte(`{"unit":"tiered"}`),
+			(*string)(nil), &charged, source, zero, "execution"),
+		writeStep("UPDATE public.upstream_calls"), writeStep("INSERT INTO public.usage_records"),
+	}
+	steps = append(steps, postpayWalletSteps("0.100000")...)
+	steps = append(steps, writeStep("UPDATE public.wallets"), storeStep{sql: "INSERT INTO public.wallet_ledger", exec: func(args []any) (pgconn.CommandTag, error) {
+		if args[2] != "generation_charge" || args[4] != "-"+charge || args[5] != zero || args[6] != "-4.400004" {
+			t.Fatalf("tiered charge or wallet delta incorrect: %v", args)
+		}
+		return pgconn.NewCommandTag("INSERT 0 1"), nil
+	}}, writeStep("UPDATE public.usage_records"), writeStep("UPDATE public.generation_jobs"))
+	tx := &storeTx{t: t, steps: steps}
+	got, err := (Store{}).SettlePostpayTx(t.Context(), tx, PostpaySettlementRequest{UserID: testUser, JobID: testJob, CallID: testCall,
+		Evidence: &PostpayEvidence{Source: "upstream_log", UpstreamEventID: "upstream-request", ConsumeRaw: "1.0000009", RefundRaw: "0.1"}})
+	if err != nil || got.Status != Succeeded || got.ChargedPoints.String() != charge || len(tx.steps) != 0 {
+		t.Fatalf("ledger-only settlement got %+v, err %v, remaining %d", got, err, len(tx.steps))
+	}
+}
+
+func TestPendingDispatchIncludesBothProvenancesAfterMigration(t *testing.T) {
+	for _, available := range []bool{false, true} {
+		predicate := `AND c.dispatch_review_id IS NOT NULL`
+		if available {
+			predicate = `AND (c.dispatch_review_id IS NOT NULL OR c.dispatch_activation_id IS NOT NULL)`
+		}
+		tx := &storeTx{t: t, steps: []storeStep{activationSchemaStep(available), rowStep(predicate, testJob, testUser)}}
+		got, err := (repository{tx: tx}).pendingDispatches(t.Context(), "")
+		if err != nil || len(got) != 1 || got[0].JobID != testJob || len(tx.steps) != 0 {
+			t.Fatalf("migration available=%v pending=%v error=%v remaining=%d", available, got, err, len(tx.steps))
+		}
+		query := strings.Join(tx.queries, " ")
+		if strings.Contains(query, "OR (j.status='submit_unknown'") {
+			t.Fatal("response-incomplete text tasks must not be treated as output-bearing reconciliations")
+		}
+	}
+}

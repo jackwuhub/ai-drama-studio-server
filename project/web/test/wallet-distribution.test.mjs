@@ -1,0 +1,18 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { test } from 'node:test'
+import { ApiClient } from '../src/api/client.ts'
+
+test('wallet distribution uses server totals, not current history rows', async () => {
+  const usage = { text: '0.123456', image: '21.000001', video: '5' }
+  const api = new ApiClient('user', async () => Response.json({ items: [], available_points: '4.000001', reserved_points: '2.500001', usage_by_type: usage }))
+  api.setToken('test-session')
+  const page = await api.consumption('', 'video')
+  assert.deepEqual(page.usage_by_type, usage)
+  assert.equal(page.reserved_points, '2.500001')
+  const view = readFileSync(new URL('../src/modules/wallet/index.vue', import.meta.url), 'utf8')
+  assert.match(view, /points: page\.available_points/)
+  assert.match(view, /key: 'reserved', label: '预占', points: page\.reserved_points/)
+  for (const key of Object.keys(usage)) assert.ok(view.includes(`page.usage_by_type.${key}`))
+  assert.doesNotMatch(view, /title="(?:可用积分|预占积分)"/)
+})

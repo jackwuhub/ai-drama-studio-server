@@ -9,3 +9,16 @@
 **/.env
 **/.env.*
 !**/.env.example
+/project/config/deploy.json
+/project/config/app.env
+# Local package caches, editor state and debugging transcripts
+/.pnpm-store/
+/.trae-html-share-packages/
+/.vscode/
+/.screenshots/
+*.log
+# Operator-only account-scoped catalog exports
+/aicost-*.json
+/aicost-*.jsonc
+/doc/AICost*.json
+/doc/AICost*.csv

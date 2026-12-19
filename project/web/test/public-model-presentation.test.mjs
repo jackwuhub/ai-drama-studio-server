@@ -1,0 +1,39 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { test } from 'node:test'
+import ts from 'typescript'
+
+const shared = new URL('../src/shared/model-catalog.ts', import.meta.url)
+const points = new URL('../src/shared/points.ts', import.meta.url)
+const source = readFileSync(new URL('../src/modules/public-models/presentation.ts', import.meta.url), 'utf8')
+const js = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText
+  .replace(/from ['"]\.\.\/\.\.\/shared\/model-catalog['"]/, `from ${JSON.stringify(shared.href)}`)
+  .replace(/from ['"]\.\.\/\.\.\/shared\/points\.ts['"]/, `from ${JSON.stringify(points.href)}`)
+const { publicConnectivity, publicModes, publicProtocols, publicPriceView } = await import(`data:text/javascript,${encodeURIComponent(js)}`)
+
+test('public token pricing keeps exact available dimensions and distinguishes zero from unknown', () => {
+  const result = publicPriceView({ unit: 'token', rule: '每 100 万 Token 参考积分：未缓存输入 0.001，输出 123450.678，缓存读取 0；按实际用量结算' })
+  assert.equal(result.unitLabel, '积分 / 百万 Token')
+  assert.deepEqual(result.rates, [{ label: '未缓存输入', points: '0.001' }, { label: '输出', points: '123450.678' }, { label: '缓存读取', points: '0' }])
+})
+
+test('public fixed and dynamic prices never display private rules or the preauthorization ceiling', () => {
+  assert.deepEqual(publicPriceView({ unit: 'second', rule: '约 12.340000 积分 / 秒；按实际用量结算', max_points: '1000' }).rates, [{ label: '参考价', points: '12.34' }])
+  assert.deepEqual(publicPriceView({ unit: 'second', rule: '约 9 积分 / 次' }).rates, [])
+  assert.equal(publicPriceView({ unit: 'token', rule: '示例扣费 10.000000 积分，最低 0.000100 积分' }).note, '示例扣费 10 积分，最低 0.0001 积分')
+  for (const price of [{ unit: 'tiered', rule: '模拟价格', max_points: '0' }, { unit: 'token', rule: '渠道价 0.1 USD' }]) {
+    assert.equal(publicPriceView(price).note, '按实际用量结算；暂无法提供价格预估')
+    assert.deepEqual(publicPriceView(price).rates, [])
+  }
+})
+
+test('capabilities and protocols come from the public contract and match operator wording', () => {
+  assert.deepEqual(publicModes({ capability: 'video_generation', modes: ['text_to_video', 'image_to_video', 'image_to_video', 'unknown'] }), ['文生视频', '图生视频'])
+  assert.deepEqual(publicModes({ capability: 'image_edit' }), ['图生图'])
+  assert.deepEqual(publicModes({ capability: 'video_generation' }), ['视频生成'])
+  assert.deepEqual(publicProtocols([{ protocol: 'gemini_generate_content' }, { protocol: 'gemini_generate_content', streaming: true }, { protocol: 'private_protocol' }]),
+    [{ label: 'Gemini GenerateContent', streaming: true, async: false }])
+  assert.deepEqual(publicConnectivity({ connectivity_rate: 97.349, connectivity_window_minutes: 1440 }), { rate: 97.349, label: '97.3%', window: '近 24 小时', color: 'var(--pro-good)' })
+  assert.equal(publicConnectivity({ connectivity_rate: 0 }).label, '0%')
+  assert.equal(publicConnectivity({ connectivity_window_minutes: 1440 }), null)
+})

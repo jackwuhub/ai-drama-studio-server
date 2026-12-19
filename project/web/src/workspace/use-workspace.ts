@@ -1,0 +1,1115 @@
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import type { UnwrapNestedRefs } from 'vue'
+import { ApiClient, ApiError, validAccount, validPassword, validPoints, formatPoints } from '../api'
+import { createMockApi } from '../api/mock'
+import { AICOST_PRIMARY_SCOPE, SKILL_CUSTOM_KINDS, SKILL_RUN_PAGE_SIZE } from '../api/types'
+import { SensitiveAttempt } from '../shared/sensitive-attempt'
+import { groupLoadedReferrals } from '../utils/referral-groups'
+import type { Domain, Profile, InviteCode, Referral, AdminReferral, AdminReferralFilters, Wallet, Consumption, ConsumptionPage, Membership, Redemption, OperatorCode, KeySummary, Model, PublicModel, ModelUsage, KeyJob, AdminUser, AdminRecharge, AdminRedemption, RechargeFilters, SkillCatalog, SkillRunPage, Generation, AdminGeneration, AdminGenerationFilters, PriceDraftInput, PriceDraftResult, UpstreamCatalog, UpstreamModelSnapshot, UpstreamModelStatistics, UpstreamOffering, UpstreamSyncExit } from '../api'
+import type { CreatedInviteCode, CreatedKey, GenerationSummary, SkillCatalogUpdate, SkillCatalogUpload, SkillManualUpdate } from '../api/types'
+
+/** Shared session/workspace state; feature view components only render and dispatch actions. */
+export function useWorkspace(domain: Domain) {
+const props = { domain }
+const mockMode = import.meta.env.VITE_API_MODE === 'mock'
+const api = mockMode ? createMockApi(domain) : new ApiClient(domain, fetch, import.meta.env.VITE_API_BASE_URL || '', undefined, false, true)
+const environmentLabel = import.meta.env.VITE_API_MODE === 'mock' && import.meta.env.VITE_BROWSER_FLOW === '1'
+  ? '隔离验收 · 模拟账单' : mockMode ? '开发模拟数据' : '连接服务端'
+const rechargeAttempt = new SensitiveAttempt()
+const activationAttempt = new SensitiveAttempt()
+const bindingAttempt = new SensitiveAttempt()
+const reversalAttempt = new SensitiveAttempt()
+const admin = props.domain === 'admin'
+const title = admin ? '运营后台' : '用户后台'
+const account = ref('')
+const password = ref('')
+const inviteCode = ref('')
+const confirmPassword = ref('')
+const mode = ref<'login' | 'register'>('login')
+const profile = ref<Profile | null>(null)
+let credentialSessionEpoch = 0
+const restoringSession = ref(!mockMode || api.hasSession())
+const currentTab = ref('概览')
+const busy = ref(false)
+const alert = ref('')
+const success = ref('')
+const currentPassword = ref('')
+const newPassword = ref('')
+const newPasswordAgain = ref('')
+const newAccount = ref('')
+const inviteCodes = ref<InviteCode[]>([])
+const inviteCursor = ref('')
+const inviteNote = ref('')
+const freshInvite = ref<CreatedInviteCode | null>(null)
+const referrals = ref<Referral[]>([])
+const referralCursor = ref('')
+const adminReferrals = ref<AdminReferral[]>([])
+const adminReferralCursor = ref('')
+const groupedAdminReferrals = computed(() => groupLoadedReferrals(adminReferrals.value))
+const expandedReferralUpstreams = ref<Set<string>>(new Set())
+function toggleReferralUpstream(id: string) {
+  const next = new Set(expandedReferralUpstreams.value)
+  if (next.has(id)) next.delete(id)
+  else next.add(id)
+  expandedReferralUpstreams.value = next
+}
+const adminReferralFilters = ref<AdminReferralFilters>({ upstream_username: '', from: '', to: '' })
+let submittedReferralFilters: AdminReferralFilters = {}
+const wallet = ref<Wallet | null>(null)
+const consumption = ref<ConsumptionPage | null>(null)
+const consumptionItems = ref<Consumption[]>([])
+const consumptionCursor = ref('')
+const consumptionType = ref('')
+const consumptionFrom = ref('')
+const consumptionTo = ref('')
+const membership = ref<Membership | null>(null)
+const redemptions = ref<Redemption[]>([])
+const redemptionOffset = ref(0)
+const redemptionCursor = ref('')
+const redemptionHasMore = ref(false)
+let redemptionEpoch = 0
+const activationCode = ref('')
+const operatorCodes = ref<OperatorCode[]>([])
+const operatorCodeOffset = ref(0)
+const operatorCodeCursor = ref('')
+const operatorCodeHasMore = ref(false)
+let operatorCodeEpoch = 0
+const activationDuration = ref('1d')
+const freshActivation = ref('')
+const userSearch = ref('')
+const userSearchSubmitted = ref('')
+const users = ref<AdminUser[]>([])
+const userCursor = ref('')
+const selectedUser = ref<AdminUser | null>(null)
+const userActivations = ref<AdminRedemption[]>([])
+const userActivationOffset = ref(0)
+const userActivationCursor = ref('')
+const userActivationHasMore = ref(false)
+const userActivationDuration = ref('1d')
+const boundActivationCode = ref('')
+const rechargeUsername = ref('')
+const rechargeOpen = ref(false)
+const rechargeRows = ref<AdminRecharge[]>([])
+const rechargeCursor = ref('')
+const userRecharges = ref<AdminRecharge[]>([])
+const userRechargeCursor = ref('')
+const userRechargeError = ref('')
+const rechargeFilters = ref<RechargeFilters>({ username: '', from: '', to: '', amount_min: '', amount_max: '', source: '' })
+const rechargeSubmittedFilters = ref<RechargeFilters>({})
+const skillTab = ref<'catalog' | 'runs'>('catalog')
+const skillCatalog = ref<SkillCatalog | null>(null)
+const skillCatalogError = ref('')
+const skillRunPage = ref<SkillRunPage | null>(null)
+const skillRunOffset = ref(0)
+const skillRunStage = ref('')
+function resetSkillWorkbench() {
+  skillTab.value = 'catalog'
+  skillCatalog.value = null
+  skillCatalogError.value = ''
+  skillRunPage.value = null
+  skillRunOffset.value = 0
+  skillRunStage.value = ''
+}
+const rechargePoints = ref('')
+const rechargeReason = ref('')
+const rechargeResult = ref('')
+const reverseId = ref('')
+const reverseReason = ref('')
+const keys = ref<KeySummary[]>([])
+const models = ref<Model[]>([])
+const modelCatalogLoaded = ref(false)
+const publicModels = ref<PublicModel[]>([])
+const publicModelsLoading = ref(false)
+const publicModelsLoaded = ref(false)
+const publicModelsError = ref('')
+let publicModelsEpoch = 0
+// Review JSON values may contain arbitrary nested data: only display known public input names.
+const publicParameterNames = new Set(['prompt', 'negative_prompt', 'width', 'height', 'size', 'aspect_ratio', 'duration', 'resolution', 'fps', 'seed', 'steps', 'style', 'quality', 'n', 'count', 'image', 'video', 'audio', 'text', 'reference_image'])
+function visibleParameterNames(parameters: unknown): string[] {
+  if (!parameters || typeof parameters !== 'object' || Array.isArray(parameters)) return []
+  return Object.keys(parameters).filter(name => publicParameterNames.has(name)).slice(0, 12)
+}
+function publicText(value: unknown, limit = 160): string {
+  return typeof value === 'string' ? value.slice(0, limit) : '—'
+}
+const freshKey = ref<CreatedKey | null>(null)
+const keyAlias = ref('')
+const keyLimit = ref('')
+const keyExpiry = ref('')
+const selectedModels = ref<string[]>([])
+const selectedKey = ref<KeySummary | null>(null)
+const keyUsage = ref<ModelUsage[]>([])
+const keyJobs = ref<KeyJob[]>([])
+const keyJobsCursor = ref('')
+const keyJobsLoaded = ref(false)
+const keyJobsError = ref('')
+const keyUsageLoaded = ref(false)
+const keyUsageError = ref('')
+let keyDetailEpoch = 0
+function closeKey() {
+  keyDetailEpoch++
+  selectedKey.value = null
+  keyUsage.value = []; keyUsageLoaded.value = false; keyUsageError.value = ''
+  keyJobs.value = []; keyJobsCursor.value = ''; keyJobsLoaded.value = false; keyJobsError.value = ''
+}
+const generations = ref<Generation[]>([])
+const generationCursor = ref('')
+ const generationType = ref<'image' | 'video' | ''>('')
+ const generationStatus = ref('')
+ const generationUnfinished = computed(() => generationStatus.value === 'unfinished')
+ const generationLastChecked = ref('')
+ let generationPoll: AbortController | undefined
+ let generationTimer: number | undefined
+const generationDownloadable = ref(false)
+ const generationCounts = ref<Record<string, number> | null>(null)
+ const generationSummary = ref<GenerationSummary | null>(null)
+const selectedGeneration = ref<Generation | null>(null)
+const adminGenerations = ref<AdminGeneration[]>([])
+const adminGenerationCursor = ref('')
+const adminGenerationStatus = ref('')
+const adminGenerationCounts = ref<Record<string, number> | null>(null)
+const emptyAdminGenerationFilters = (): AdminGenerationFilters => ({ username: '', model_id: '', type: '', from: '', to: '' })
+const adminGenerationFilters = ref(emptyAdminGenerationFilters())
+let submittedAdminGenerationFilters = emptyAdminGenerationFilters()
+const upstreamSnapshot = ref<UpstreamModelSnapshot | null>(null)
+const upstreamSnapshots = ref<UpstreamModelSnapshot[]>([])
+const upstreamConfiguredExits = ref<UpstreamSyncExit[]>([])
+const upstreamHasPrimary = ref(true)
+const upstreamCatalog = ref<UpstreamCatalog | null>(null)
+const upstreamModelStatistics = ref<UpstreamModelStatistics | null>(null)
+const upstreamOfferings = ref<UpstreamOffering[] | null>(null)
+const modelCatalogWarnings = ref<string[]>([])
+const upstreamChanges = ref<Awaited<ReturnType<typeof api.upstreamModelChanges>> | null>(null)
+let upstreamCatalogEpoch = 0
+const tabs = admin
+  ? ['我的账户', '用户管理', '充值记录', '激活码', '邀请关系', 'Skill 工作台', '生成任务', '模型配置']
+  : ['我的账户', '积分钱包', '邀请码', '激活码', '模型目录', 'API Key', '生成任务']
+const displayName = computed(() => String(profile.value?.account ?? profile.value?.username ?? account.value))
+
+function clearMessages() { alert.value = ''; success.value = '' }
+function explain(error: unknown) {
+  if (error instanceof ApiError) {
+    if (error.status === 401 && profile.value && !api.hasSession()) clearSession()
+    if (error.code === 'REVIEW_UNAVAILABLE') return '模型实测或上架数据暂不可用，请检查服务端迁移和服务状态。'
+    if (error.code === 'UPSTREAM_UNCONFIGURED') return '尚未配置上游目录凭据，不能同步；请由部署负责人检查服务端受控配置。'
+    return `${error.message}${error.requestId ? `（请求编号：${error.requestId}）` : ''}`
+  }
+  if (error instanceof Error) return error.message
+  return '操作失败，请稍后重试'
+}
+async function run(task: () => Promise<void>) {
+  if (busy.value) return
+  clearMessages()
+  busy.value = true
+  try { await task() } catch (error) { alert.value = explain(error) } finally { busy.value = false }
+}
+function clearCredentialReceipts() {
+  credentialSessionEpoch++
+  freshInvite.value = null
+  freshKey.value = null
+}
+watch(() => profile.value?.id, clearCredentialReceipts, { flush: 'sync' })
+function credentialSessionGuard() {
+  const epoch = credentialSessionEpoch, owner = profile.value?.id
+  return () => {
+    if (!owner || profile.value?.id !== owner || credentialSessionEpoch !== epoch) return false
+    if (api.hasSession()) return true
+    clearCredentialReceipts()
+    return false
+  }
+}
+function clearSession() {
+  clearCredentialReceipts()
+  publicModelsEpoch++
+  resetSkillWorkbench()
+  redemptionEpoch++; operatorCodeEpoch++
+  redemptions.value = []; redemptionOffset.value = 0; redemptionCursor.value = ''; redemptionHasMore.value = false; membership.value = null
+  operatorCodes.value = []; operatorCodeOffset.value = 0; operatorCodeCursor.value = ''; operatorCodeHasMore.value = false
+  publicModels.value = []; publicModelsLoaded.value = false; publicModelsLoading.value = false; publicModelsError.value = ''
+  api.clearToken()
+  profile.value = null
+  password.value = ''
+  currentPassword.value = ''
+  newPassword.value = ''
+  newPasswordAgain.value = ''
+  currentTab.value = '概览'
+  freshActivation.value = ''
+  resetUserDetail()
+  adminReferrals.value = []; adminReferralCursor.value = ''; expandedReferralUpstreams.value = new Set()
+  closeKey()
+  generations.value = []; generationCursor.value = ''; selectedGeneration.value = null
+  adminGenerations.value = []; adminGenerationCursor.value = ''
+  stopGenerationPoll(); generationLastChecked.value = ''
+  generationStatus.value = ''; generationType.value = ''; generationDownloadable.value = false; generationCounts.value = null
+  generationSummary.value = null
+  adminGenerationStatus.value = ''; adminGenerationCounts.value = null
+  adminGenerationFilters.value = emptyAdminGenerationFilters(); submittedAdminGenerationFilters = emptyAdminGenerationFilters()
+  resetUpstreamCatalog()
+  models.value = []; modelCatalogLoaded.value = false
+  keyAlias.value = ''; keyLimit.value = ''; keyExpiry.value = ''; selectedModels.value = []
+}
+async function logout() {
+  await run(async () => {
+    clearCredentialReceipts()
+    const revoked = await api.logout()
+    clearSession()
+    success.value = revoked ? '已退出并撤销服务端会话' : '本地已退出；服务端撤销结果未知，请勿在共享设备上继续使用，必要时重新登录并修改密码'
+  })
+}
+function checkAccount(value: string) {
+  if (!validAccount(value)) throw new Error('账号须为 3–32 位英文字母、数字或下划线')
+}
+function checkPassword(value: string) {
+  if (!validPassword(value)) throw new Error('密码须为 12–128 个字符，且不能含控制字符')
+}
+function formError(error: unknown) {
+  if (error instanceof Error && !(error instanceof ApiError)) return error.message
+  return explain(error)
+}
+async function authenticate() {
+  await run(async () => {
+    try { checkAccount(account.value); checkPassword(password.value) } catch (error) { throw new Error(formError(error)) }
+    if (mode.value === 'register') {
+      if (password.value !== confirmPassword.value) throw new Error('两次密码不一致')
+      await api.register(account.value, password.value, inviteCode.value.trim())
+    }
+    clearCredentialReceipts()
+    const result = await api.login(account.value, password.value)
+    if (!result.access_token) throw new Error('登录响应缺少会话令牌')
+    if (mockMode) api.setToken(result.access_token, result.refresh_token, result.expires_in)
+    try {
+      profile.value = await api.me()
+    } catch (error) {
+      clearSession()
+      throw error
+    }
+    password.value = ''
+    confirmPassword.value = ''
+    inviteCode.value = ''
+    success.value = mode.value === 'register' ? '注册成功，已登录' : '登录成功'
+    mode.value = 'login'
+  })
+}
+onMounted(async () => {
+  if (!restoringSession.value) return
+  try {
+    profile.value = await api.me()
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 401) clearSession()
+    else alert.value = explain(error)
+  } finally {
+    restoringSession.value = false
+  }
+})
+let browserSessionTimer: number | undefined
+async function maintainBrowserSession() {
+  if (mockMode || !(api instanceof ApiClient) || !profile.value || document.visibilityState !== 'visible') return
+  try { await api.maintainBrowserSession() } catch (error) {
+    if (error instanceof ApiError && error.status === 401 && !api.hasSession()) {
+      clearSession()
+      alert.value = '登录会话已失效，请重新登录。'
+    }
+  }
+}
+onMounted(() => {
+  if (!admin && typeof window !== 'undefined') generationTimer = window.setInterval(pollGenerationProgress, 5_000)
+  if (!admin && typeof document !== 'undefined') document.addEventListener('visibilitychange', syncGenerationVisibility)
+  if (mockMode) return
+  browserSessionTimer = window.setInterval(maintainBrowserSession, 15_000)
+  document.addEventListener('visibilitychange', maintainBrowserSession)
+})
+onUnmounted(() => {
+  clearCredentialReceipts()
+  stopGenerationPoll()
+  if (generationTimer !== undefined) window.clearInterval(generationTimer)
+  if (!admin && typeof document !== 'undefined') document.removeEventListener('visibilitychange', syncGenerationVisibility)
+  if (browserSessionTimer !== undefined) window.clearInterval(browserSessionTimer)
+  document.removeEventListener('visibilitychange', maintainBrowserSession)
+})
+async function refreshProfile() {
+  await run(async () => { profile.value = await api.me(); success.value = '资料已更新' })
+}
+async function changePassword() {
+  await run(async () => {
+    checkPassword(newPassword.value)
+    if (newPassword.value !== newPasswordAgain.value) throw new Error('两次新密码不一致')
+    await api.changePassword(currentPassword.value, newPassword.value)
+    currentPassword.value = ''; newPassword.value = ''; newPasswordAgain.value = ''
+    clearSession()
+    success.value = '密码已修改，请重新登录'
+  })
+}
+async function rename() {
+  await run(async () => {
+    checkAccount(newAccount.value)
+    await api.rename(newAccount.value)
+    profile.value = await api.me()
+    newAccount.value = ''
+    success.value = '用户名已更新'
+  })
+}
+async function chooseTab(tab: string, taskFilter?: { status?: string; downloadable?: boolean }) {
+  if (busy.value || tab === currentTab.value) return
+  stopGenerationPoll(); generationLastChecked.value = ''
+  publicModelsEpoch++
+  resetSkillWorkbench()
+  redemptionEpoch++; operatorCodeEpoch++
+  publicModels.value = []; publicModelsLoaded.value = false; publicModelsLoading.value = false; publicModelsError.value = ''
+  closeKey()
+  currentTab.value = tab
+  clearMessages()
+  inviteCodes.value = []; referrals.value = []; adminReferrals.value = []
+  adminReferralCursor.value = ''; expandedReferralUpstreams.value = new Set()
+  wallet.value = null; consumption.value = null; consumptionItems.value = []; consumptionCursor.value = ''; membership.value = null; redemptions.value = []; redemptionOffset.value = 0; redemptionCursor.value = ''; redemptionHasMore.value = false
+  operatorCodes.value = []; operatorCodeOffset.value = 0; operatorCodeCursor.value = ''; operatorCodeHasMore.value = false; keys.value = []; models.value = []; modelCatalogLoaded.value = false
+  resetUserDetail()
+  selectedGeneration.value = null; generations.value = []; generationCursor.value = ''
+  adminGenerations.value = []; adminGenerationCursor.value = ''
+  generationCounts.value = null; adminGenerationCounts.value = null
+  generationSummary.value = null
+  if (!admin && tab === '生成任务' && taskFilter) {
+    generationType.value = ''
+    generationStatus.value = taskFilter.status ?? ''
+    generationDownloadable.value = taskFilter.downloadable ?? false
+  }
+  resetUpstreamCatalog()
+  freshActivation.value = ''
+  if (!admin && tab === '模型目录') await loadPublicModels()
+  else await loadTab()
+}
+async function loadPublicModels() {
+  const epoch = ++publicModelsEpoch
+  publicModelsLoading.value = true
+  publicModelsLoaded.value = false
+  publicModelsError.value = ''
+  publicModels.value = []
+  try {
+    const page = await api.publicModels()
+    if (epoch !== publicModelsEpoch || currentTab.value !== '模型目录' || !profile.value) return
+    publicModels.value = Array.isArray(page.items) ? page.items : []
+    publicModelsLoaded.value = true
+  } catch (error) {
+    if (epoch !== publicModelsEpoch || currentTab.value !== '模型目录') return
+    publicModelsError.value = explain(error)
+  } finally {
+    if (epoch === publicModelsEpoch) publicModelsLoading.value = false
+  }
+}
+async function loadTab() {
+  const tab = currentTab.value
+  if (tab === '概览') return
+  if (!admin && tab === '模型目录') return loadPublicModels()
+  if (tab === '我的账户') return
+  if (tab === '生成任务') return run(async () => {
+    if (admin) await loadAdminGenerationPage()
+    else { selectedGeneration.value = null; await loadGenerationPage() }
+  })
+  if (admin && tab === '邀请关系') return queryAdminReferrals()
+  if (admin && tab === 'Skill 工作台') {
+    if (skillTab.value === 'runs') return loadSkillRuns(skillRunStage.value, skillRunOffset.value)
+    return loadSkillCatalog()
+  }
+  await run(async () => {
+    if (admin) {
+      if (tab === '模型配置') await loadUpstreamCatalog()
+       if (tab === '激活码') await loadOperatorCodes()
+       if (tab === '用户管理') { userSearchSubmitted.value = userSearch.value.trim(); const page = await api.adminUsers(userSearchSubmitted.value); users.value = page.items; userCursor.value = page.next_cursor || '' }
+      if (tab === '充值记录') { rechargeSubmittedFilters.value = { ...rechargeFilters.value }; const page = await api.adminRecharges(rechargeSubmittedFilters.value); rechargeRows.value = page.items; rechargeCursor.value = page.next_cursor || '' }
+    } else {
+      if (tab === '邀请码') {
+        const [codes, linked] = await Promise.all([api.inviteCodes(), api.referrals()])
+        inviteCodes.value = codes.items; inviteCursor.value = codes.next_cursor || ''
+        referrals.value = linked.items; referralCursor.value = linked.next_cursor || ''
+      }
+      if (tab === '积分钱包') { const history = await api.consumption('', consumptionType.value, consumptionFrom.value, consumptionTo.value); consumption.value = history; consumptionItems.value = history.items; consumptionCursor.value = history.next_cursor || '' }
+       if (tab === '激活码') {
+         const epoch = ++redemptionEpoch
+          redemptions.value = []; redemptionOffset.value = 0; redemptionCursor.value = ''; redemptionHasMore.value = false
+            const [status, history] = await Promise.all([api.membership(), api.redemptions()])
+         if (epoch === redemptionEpoch && currentTab.value === tab && profile.value) {
+           membership.value = status
+            redemptions.value = history.items
+            redemptionOffset.value = history.items.length
+            redemptionCursor.value = history.next_cursor || ''
+           redemptionHasMore.value = history.items.length === 20
+         }
+       }
+      if (tab === 'API Key') {
+        modelCatalogLoaded.value = false
+        const owner = profile.value?.id
+        const [keyPage, modelPage] = await Promise.all([api.keys(), api.models()])
+        if (!owner || profile.value?.id !== owner || currentTab.value !== tab) return
+        keys.value = keyPage.items
+        models.value = modelPage.items.filter(model => !!model.offering_id)
+        const availableIds = new Set(models.value.map(model => model.offering_id))
+        selectedModels.value = selectedModels.value.filter(id => availableIds.has(id))
+        modelCatalogLoaded.value = true
+      }
+    }
+  })
+}
+async function loadOperatorCodes() {
+  const epoch = ++operatorCodeEpoch
+  operatorCodes.value = []; operatorCodeOffset.value = 0; operatorCodeCursor.value = ''; operatorCodeHasMore.value = false
+  const page = await api.operatorCodes()
+  if (epoch !== operatorCodeEpoch || currentTab.value !== '激活码' || !profile.value) return
+  operatorCodes.value = page.items
+  operatorCodeOffset.value = page.items.length
+  operatorCodeCursor.value = page.next_cursor || ''
+  operatorCodeHasMore.value = !!page.next_cursor
+}
+async function moreRedemptions() {
+  if (!redemptionHasMore.value || currentTab.value !== '激活码' || !profile.value) return
+  const epoch = redemptionEpoch, cursor = redemptionCursor.value
+  await run(async () => {
+    const page = await api.redemptions(cursor)
+    if (epoch !== redemptionEpoch || currentTab.value !== '激活码' || !profile.value) return
+    redemptions.value.push(...page.items)
+    redemptionOffset.value += page.items.length
+    redemptionCursor.value = page.next_cursor || ''
+    redemptionHasMore.value = page.items.length === 20
+  })
+}
+async function moreOperatorCodes() {
+  if (!operatorCodeHasMore.value || currentTab.value !== '激活码' || !profile.value) return
+  const epoch = operatorCodeEpoch, cursor = operatorCodeCursor.value
+  await run(async () => {
+    const page = await api.operatorCodes(cursor)
+    if (epoch !== operatorCodeEpoch || currentTab.value !== '激活码' || !profile.value) return
+    operatorCodes.value.push(...page.items)
+    operatorCodeOffset.value += page.items.length
+    operatorCodeCursor.value = page.next_cursor || ''
+    operatorCodeHasMore.value = !!page.next_cursor
+  })
+}
+function referralLocalTime(value: string, label: string): number | null {
+  if (!value) return null
+  const parts = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(value)
+  if (!parts) throw new Error(`${label}格式无效，请重新选择`)
+  const [, year, month, day, hour, minute, second = '00'] = parts
+  const date = new Date(value)
+  if (!Number.isFinite(date.getTime()) || date.getFullYear() !== Number(year) || date.getMonth() + 1 !== Number(month) || date.getDate() !== Number(day) || date.getHours() !== Number(hour) || date.getMinutes() !== Number(minute) || date.getSeconds() !== Number(second)) {
+    throw new Error(`${label}无效，请重新选择`)
+  }
+  return date.getTime()
+}
+async function queryAdminReferrals() {
+  await run(async () => {
+    adminReferrals.value = []; adminReferralCursor.value = ''; expandedReferralUpstreams.value = new Set()
+    const filters = { ...adminReferralFilters.value }
+    const from = referralLocalTime(filters.from || '', '绑定开始时间')
+    const to = referralLocalTime(filters.to || '', '绑定结束时间')
+    if (from !== null && to !== null && from >= to) throw new Error('绑定结束时间必须晚于开始时间')
+    submittedReferralFilters = filters
+    const page = await api.adminReferrals(submittedReferralFilters)
+    adminReferrals.value = page.items; adminReferralCursor.value = page.next_cursor || ''
+  })
+}
+async function applyRechargeFilters() {
+  await run(async () => {
+    const from = referralLocalTime(rechargeFilters.value.from || '', '开始时间')
+    const to = referralLocalTime(rechargeFilters.value.to || '', '结束时间')
+    if (from !== null && to !== null && from >= to) throw new Error('结束时间必须晚于开始时间')
+    if (rechargeFilters.value.amount_min && !validPoints(rechargeFilters.value.amount_min)) throw new Error('最低积分金额格式无效')
+    if (rechargeFilters.value.amount_max && !validPoints(rechargeFilters.value.amount_max)) throw new Error('最高积分金额格式无效')
+    if (rechargeFilters.value.amount_min && rechargeFilters.value.amount_max && Number(rechargeFilters.value.amount_min) > Number(rechargeFilters.value.amount_max)) throw new Error('最低积分不能大于最高积分')
+    rechargeSubmittedFilters.value = { ...rechargeFilters.value }
+    rechargeRows.value = []; rechargeCursor.value = ''
+    const result = await api.adminRecharges(rechargeSubmittedFilters.value)
+    rechargeRows.value = result.items; rechargeCursor.value = result.next_cursor || ''
+  })
+}
+async function loadAdminGenerationPage(status = adminGenerationStatus.value, filters = submittedAdminGenerationFilters, append = false) {
+  const operator = profile.value
+  const page = await api.adminGenerations({ ...filters, status }, append ? adminGenerationCursor.value : '')
+  if (profile.value !== operator || currentTab.value !== '生成任务') return
+  adminGenerationStatus.value = status
+  submittedAdminGenerationFilters = filters
+  adminGenerations.value = append ? [...adminGenerations.value, ...page.items] : page.items
+  adminGenerationCursor.value = page.next_cursor || ''
+  adminGenerationCounts.value = page.status_counts ?? null
+}
+function generationFilterLocalTime(value: string) {
+  const date = new Date(value)
+  const pad = (part: number) => String(part).padStart(2, '0')
+  return `${String(date.getFullYear()).padStart(4, '0')}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
+}
+function openModelFailureTasks(modelId: string, fromISO: string, toISO: string): void {
+  if (!admin || !profile.value || busy.value) return
+  if (!modelId || !(Date.parse(fromISO) < Date.parse(toISO))) return
+  const next = { ...emptyAdminGenerationFilters(), model_id: modelId, from: fromISO, to: toISO }
+  submittedAdminGenerationFilters = next
+  adminGenerationFilters.value = { ...next, from: generationFilterLocalTime(fromISO), to: generationFilterLocalTime(toISO) }
+  adminGenerationStatus.value = 'failed'
+  if (currentTab.value === '生成任务') {
+    adminGenerations.value = []; adminGenerationCursor.value = ''; adminGenerationCounts.value = null
+    void loadTab()
+  } else {
+    void chooseTab('生成任务')
+  }
+}
+async function selectAdminGenerationStatus(status: string) {
+  if (adminGenerationStatus.value !== status) await run(() => loadAdminGenerationPage(status))
+}
+async function refundAdminGeneration(id: string, reason: string) {
+  let done = false
+  await run(async () => {
+    const result = await api.refundGeneration(id, reason)
+    adminGenerations.value = adminGenerations.value.map(task => task.id === id
+      ? { ...task, refunded_points: result.refunded_points, refundable: false }
+      : task)
+    success.value = result.replayed ? '该任务已退还积分，未重复入账' : `已退还 ${formatPoints(result.refund_amount)} 积分`
+    done = true
+  })
+  return done
+}
+async function applyAdminGenerationFilters() {
+  await run(async () => {
+    const draft = adminGenerationFilters.value
+    // Keep the exact overview bounds unless the operator edits a picker.
+    const originalFrom = submittedAdminGenerationFilters.from
+    const originalTo = submittedAdminGenerationFilters.to
+    const fromValue = originalFrom && generationFilterLocalTime(originalFrom) === draft.from ? originalFrom : draft.from
+    const toValue = originalTo && generationFilterLocalTime(originalTo) === draft.to ? originalTo : draft.to
+    const from = fromValue && fromValue !== draft.from ? Date.parse(fromValue) : referralLocalTime(draft.from || '', '开始时间')
+    const to = toValue && toValue !== draft.to ? Date.parse(toValue) : referralLocalTime(draft.to || '', '结束时间')
+    if (from !== null && to !== null && from >= to) throw new Error('结束时间必须晚于开始时间')
+    await loadAdminGenerationPage(adminGenerationStatus.value, { ...draft, username: draft.username?.trim(), model_id: draft.model_id?.trim(), from: fromValue, to: toValue })
+  })
+}
+function resetUpstreamCatalog() {
+  upstreamCatalogEpoch++
+  upstreamSnapshot.value = null
+  upstreamSnapshots.value = []
+  upstreamConfiguredExits.value = []
+  upstreamHasPrimary.value = true
+  upstreamCatalog.value = null
+  upstreamModelStatistics.value = null
+  upstreamOfferings.value = null
+  upstreamChanges.value = null
+  modelCatalogWarnings.value = []
+}
+async function selectUpstreamSnapshot(id: string) {
+  await run(async () => loadUpstreamCatalog(id))
+}
+async function loadUpstreamCatalog(snapshotID?: string) {
+  const epoch = ++upstreamCatalogEpoch
+  const changesRequest = api.upstreamModelChanges()
+  const catalogRequest = Promise.all([api.upstreamModels(), changesRequest.catch(() => null)]).then(async ([page, changes]) => {
+    const candidates = page.items.filter(item => item.source_scope === AICOST_PRIMARY_SCOPE)
+    const snapshot = candidates.find(item => item.id === (snapshotID ?? changes?.current_snapshot_id)) ?? candidates[0] ?? null
+    const catalog = snapshot ? await api.upstreamModelCatalog(snapshot.id) : null
+    const exits = page.configured_exits?.filter(exit => exit === 'text' || exit === 'image' || exit === 'video') ?? []
+    return { snapshot, catalog, snapshots: page.items, exits, hasPrimary: page.has_primary ?? true }
+  })
+  const [catalog, offerings, statistics, changes] = await Promise.allSettled([
+    catalogRequest, api.upstreamOfferings(), api.upstreamModelStatistics(), changesRequest,
+  ])
+  if (epoch !== upstreamCatalogEpoch) return
+  upstreamSnapshot.value = catalog.status === 'fulfilled' ? catalog.value.snapshot : null
+  upstreamSnapshots.value = catalog.status === 'fulfilled' ? catalog.value.snapshots : []
+  upstreamConfiguredExits.value = catalog.status === 'fulfilled' ? catalog.value.exits : []
+  upstreamHasPrimary.value = catalog.status === 'fulfilled' ? catalog.value.hasPrimary : true
+  upstreamCatalog.value = catalog.status === 'fulfilled' ? catalog.value.catalog : null
+  upstreamOfferings.value = offerings.status === 'fulfilled' ? offerings.value.items : null
+  upstreamModelStatistics.value = statistics.status === 'fulfilled' ? statistics.value : null
+  upstreamChanges.value = changes.status === 'fulfilled' ? changes.value : null
+  const warnings: string[] = []
+  if (statistics.status === 'rejected') warnings.push('AICost 连通率加载失败，请刷新重试。')
+  if (catalog.status === 'rejected') warnings.push(`上游目录加载失败（${explain(catalog.reason)}）`)
+  if (offerings.status === 'rejected') warnings.push(`平台售价与上下架状态加载失败（${explain(offerings.reason)}）`)
+  if (epoch === upstreamCatalogEpoch) modelCatalogWarnings.value = warnings
+}
+async function refreshUpstreamOfferings() {
+  const epoch = upstreamCatalogEpoch
+  try {
+    const page = await api.upstreamOfferings()
+    if (epoch !== upstreamCatalogEpoch || currentTab.value !== '模型配置') return
+    upstreamOfferings.value = page.items
+    modelCatalogWarnings.value = modelCatalogWarnings.value.filter(warning => !warning.startsWith('平台售价与上下架状态加载失败'))
+  } catch (error) {
+    if (epoch !== upstreamCatalogEpoch || currentTab.value !== '模型配置') return
+    modelCatalogWarnings.value = [
+      ...modelCatalogWarnings.value.filter(warning => !warning.startsWith('平台售价与上下架状态加载失败')),
+      `平台售价与上下架状态加载失败（${explain(error)}）`,
+    ]
+  }
+}
+async function saveUpstreamPriceDraft(id: string, input: PriceDraftInput) {
+  let saved: PriceDraftResult | null = null
+  await run(async () => {
+    const epoch = upstreamCatalogEpoch
+    try {
+      saved = await api.saveUpstreamPriceDraft(id, input)
+    } catch (error) {
+      if (error instanceof ApiError && error.code === 'CATALOG_SNAPSHOT_STALE' && epoch === upstreamCatalogEpoch) {
+        await loadUpstreamCatalog()
+        throw new Error('目录已更新，请按最新报价重新配置售价。')
+      }
+      throw error
+    }
+    if (epoch !== upstreamCatalogEpoch) return
+    success.value = '售价已保存。'
+    await refreshUpstreamOfferings()
+  })
+  return saved
+}
+async function setUpstreamOfferingEnabled(id: string, enabled: boolean) {
+  let updated = false
+  await run(async () => {
+    const epoch = upstreamCatalogEpoch
+    await api.setUpstreamOfferingEnabled(id, enabled)
+    if (epoch !== upstreamCatalogEpoch) return
+    updated = true
+    await refreshUpstreamOfferings()
+    const offering = upstreamOfferings.value?.find(item => item.offering_id === id)
+    success.value = !enabled ? '已下架。' : '已上架。'
+    if (enabled && offering && !offering.available) alert.value = '服务端报告模型暂不可调用，请刷新后核对。'
+  })
+  return updated
+}
+async function syncUpstream(exit?: UpstreamSyncExit) {
+  await run(async () => {
+    const epoch = upstreamCatalogEpoch
+    let result
+    try { result = await api.syncUpstreamModels(exit) }
+    catch (error) {
+      if (error instanceof ApiError && error.status === 0) throw new Error('同步结果未知，请先刷新目录核对。')
+      throw error
+    }
+    if (epoch !== upstreamCatalogEpoch) return
+    success.value = `已保存上游目录快照（${result.model_count} 个型号）。`
+    await loadUpstreamCatalog(result.snapshot_id)
+  })
+}
+async function nextInvites() { await run(async () => { const page = await api.inviteCodes(inviteCursor.value); inviteCodes.value.push(...page.items); inviteCursor.value = page.next_cursor || '' }) }
+async function nextConsumption() { await run(async () => { const page = await api.consumption(consumptionCursor.value, consumptionType.value, consumptionFrom.value, consumptionTo.value); consumptionItems.value.push(...page.items); consumptionCursor.value = page.next_cursor || ''; if (consumption.value) consumption.value = { ...page, items: consumptionItems.value } }) }
+async function loadGenerationPage(status = generationStatus.value, type = generationType.value, downloadable = generationDownloadable.value, append = false) {
+  stopGenerationPoll()
+  const owner = profile.value?.id
+  const page = await api.generations(type || 'media', append ? generationCursor.value : '', status, downloadable, undefined, undefined, { includeSummary: true })
+  if (profile.value?.id !== owner || currentTab.value !== '生成任务') return
+  generationStatus.value = status; generationType.value = type; generationDownloadable.value = downloadable
+  generationSummary.value = page.summary ?? null
+  generations.value = append ? [...generations.value, ...page.items] : page.items
+  generationCursor.value = page.next_cursor || ''
+  generationCounts.value = page.status_counts ?? null
+  generationLastChecked.value = new Date().toISOString()
+}
+async function selectGenerationStatus(status: string) {
+  if (generationStatus.value !== status || generationDownloadable.value) await run(() => loadGenerationPage(status, generationType.value, false))
+}
+async function selectGenerationType(type: typeof generationType.value) { await run(() => loadGenerationPage(generationStatus.value, type)) }
+async function selectGenerationDownloadable(downloadable: boolean) { await run(() => loadGenerationPage('', generationType.value, downloadable)) }
+async function selectGenerationUnfinished(value: boolean) { await selectGenerationStatus(value ? 'unfinished' : '') }
+function stopGenerationPoll() { generationPoll?.abort(); generationPoll = undefined }
+function syncGenerationVisibility() {
+  if (document.visibilityState === 'visible') void pollGenerationProgress()
+  else if (!busy.value) stopGenerationPoll()
+}
+async function readGenerationProgress(signal: AbortSignal, owner: string) {
+  const status = generationStatus.value, type = generationType.value, available = generationDownloadable.value
+  const taskID = selectedGeneration.value?.id
+  const stillCurrent = () => !signal.aborted && profile.value?.id === owner && currentTab.value === '生成任务' &&
+    generationStatus.value === status && generationType.value === type && generationDownloadable.value === available
+  // Preserve the current viewing depth and recompute the cursor for that slice.
+  const page = await api.generations(type || 'media', '', status, available, Math.min(100, Math.max(20, generations.value.length)), signal, { includeSummary: true })
+  if (!stillCurrent()) return
+  if (generations.value.length <= 100) {
+    generations.value = page.items
+    generationCursor.value = page.next_cursor || ''
+  } else {
+    const updates = new Map(page.items.map(item => [item.id, item]))
+    generations.value = generations.value.map(item => updates.get(item.id) ?? item)
+  }
+  generationCounts.value = page.status_counts ?? null
+  generationSummary.value = page.summary ?? null
+  generationLastChecked.value = new Date().toISOString()
+  if (taskID && selectedGeneration.value?.id === taskID) {
+    // The list is a summary; it does not carry verified detail evidence.
+    const task = await api.generation(taskID, signal)
+    if (stillCurrent() && selectedGeneration.value?.id === taskID) selectedGeneration.value = task
+  }
+}
+async function pollGenerationProgress() {
+  const owner = profile.value?.id
+  if (!owner || busy.value || generationPoll || currentTab.value !== '生成任务' || document.visibilityState !== 'visible') return
+  const request = generationPoll = new AbortController()
+  const timeout = window.setTimeout(() => request.abort(), 30_000)
+  try {
+    // The server reconciliation worker already visits pending upstream jobs.
+    // Read its results here instead of multiplying upstream calls by browser tabs.
+    if (!request.signal.aborted && !busy.value) await readGenerationProgress(request.signal, owner)
+  } catch { /* Keep last confirmed state; the next foreground tick can retry. */ }
+  finally { window.clearTimeout(timeout); if (generationPoll === request) generationPoll = undefined }
+}
+async function refreshGenerationProgress(task: Generation) {
+  const owner = profile.value?.id
+  if (!owner) return
+  stopGenerationPoll()
+  await run(async () => {
+    const request = generationPoll = new AbortController()
+    const timeout = window.setTimeout(() => request.abort(), 30_000)
+    try {
+      let failure: unknown
+      try { await api.refreshGeneration(task.id, request.signal) } catch (err) { failure = err }
+      if (!request.signal.aborted) await readGenerationProgress(request.signal, owner)
+      if (failure && !request.signal.aborted) throw failure
+    } finally { window.clearTimeout(timeout); if (generationPoll === request) generationPoll = undefined }
+  })
+}
+async function nextGenerations() { if (generationCursor.value) await run(() => loadGenerationPage(undefined, undefined, undefined, true)) }
+async function viewGeneration(id: string) {
+  const owner = profile.value?.id, tab = currentTab.value
+  await run(async () => {
+    selectedGeneration.value = null
+    const task = await api.generation(id)
+    if (owner && profile.value?.id === owner && currentTab.value === tab) selectedGeneration.value = task
+  })
+}
+async function openRecentGeneration(id: string) {
+  if (admin || busy.value) return
+  await chooseTab('生成任务', {})
+  if (currentTab.value === '生成任务' && profile.value) await viewGeneration(id)
+}
+async function downloadGeneration(task: Generation, cachedContent?: Blob) {
+  if (task.type === 'text' || !task.download_available) return
+  await run(async () => {
+    const cached = task.result_expires_at && Date.parse(task.result_expires_at) > Date.now() ? cachedContent : undefined
+    const content = cached ?? await (task.type === 'image' ? api.generationImage(task.id) : api.generationVideo(task.id))
+    const extension = content.type === 'image/jpeg' ? 'jpg' : content.type.split('/')[1]
+    const url = URL.createObjectURL(content)
+    try {
+      const link = document.createElement('a')
+      link.href = url
+      link.download = `${task.id}.${extension}`
+      document.body.append(link)
+      try { link.click() } finally { link.remove() }
+    } finally {
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+    }
+  })
+}
+async function nextAdminGenerations() { if (adminGenerationCursor.value) await run(() => loadAdminGenerationPage(undefined, undefined, true)) }
+async function nextReferrals() { await run(async () => { const page = await api.referrals(referralCursor.value); referrals.value.push(...page.items); referralCursor.value = page.next_cursor || '' }) }
+async function nextAdminReferrals() { if (!adminReferralCursor.value) return; await run(async () => { const page = await api.adminReferrals(submittedReferralFilters, adminReferralCursor.value); adminReferrals.value.push(...page.items); adminReferralCursor.value = page.next_cursor || '' }) }
+async function makeInvite() {
+  await run(async () => {
+    const sameSession = credentialSessionGuard()
+    const isCurrent = () => sameSession() && currentTab.value === '邀请码'
+    if (!isCurrent()) return
+    const code = await api.createInviteCode(inviteNote.value)
+    if (!sameSession()) return
+    freshInvite.value = code
+    inviteNote.value = ''
+    if (!isCurrent()) return
+    const { secret: _secret, ...summary } = code
+    inviteCodes.value = [summary, ...inviteCodes.value.filter(item => item.id !== code.id)]
+    success.value = '邀请码已创建'
+    try {
+      const page = await api.inviteCodes()
+      if (isCurrent()) { inviteCodes.value = page.items; inviteCursor.value = page.next_cursor || '' }
+    } catch { sameSession() /* creation succeeded; list can be refreshed later */ }
+  })
+}
+async function redeem() { await run(async () => { const epoch = redemptionEpoch; await api.redeem(activationCode.value.trim()); if (epoch !== redemptionEpoch || !profile.value || currentTab.value !== '激活码') return; activationCode.value = ''; success.value = '激活码兑换成功'; try { const status = await api.membership(); if (epoch !== redemptionEpoch || !profile.value || currentTab.value !== '激活码') return; membership.value = status; await loadRedemptions() } catch { /* committed redemption remains; refresh later */ } }) }
+async function loadRedemptions() {
+  const epoch = ++redemptionEpoch
+  redemptions.value = []; redemptionOffset.value = 0; redemptionCursor.value = ''; redemptionHasMore.value = false
+  const page = await api.redemptions()
+  if (epoch !== redemptionEpoch || currentTab.value !== '激活码' || !profile.value) return
+  redemptions.value = page.items
+  redemptionOffset.value = page.items.length
+  redemptionCursor.value = page.next_cursor || ''
+  redemptionHasMore.value = page.items.length === 20
+}
+async function makeActivation() { await run(async () => { const epoch = operatorCodeEpoch; const key = activationAttempt.keyFor({ duration: activationDuration.value }); try { const result = await api.createActivationCode(activationDuration.value, key); if (epoch !== operatorCodeEpoch || !profile.value || currentTab.value !== '激活码') return; freshActivation.value = result.code; activationAttempt.clear(); success.value = '激活码已创建'; try { await loadOperatorCodes() } catch { /* preserve creation result if inventory refresh fails */ } } catch (error) { if (error instanceof ApiError && error.code === 'ALREADY_COMMITTED') { activationAttempt.clear(); await loadOperatorCodes(); throw new Error('该操作已完成，请在激活码列表中查看，不要重复创建') }; throw error } }) }
+async function nextUsers() { await run(async () => { const page = await api.adminUsers(userSearchSubmitted.value, userCursor.value); users.value.push(...page.items); userCursor.value = page.next_cursor || '' }) }
+async function nextRecharges() { await run(async () => { const page = await api.adminRecharges(rechargeSubmittedFilters.value, rechargeCursor.value); rechargeRows.value.push(...page.items); rechargeCursor.value = page.next_cursor || '' }) }
+function resetUserDetail() {
+  selectedUser.value = null
+  boundActivationCode.value = ''
+  rechargeOpen.value = false
+  rechargeUsername.value = ''; rechargePoints.value = ''; rechargeReason.value = ''; rechargeResult.value = ''
+  userRecharges.value = []; userRechargeCursor.value = ''; userRechargeError.value = ''
+}
+function closeUser() {
+  if (!busy.value) resetUserDetail()
+}
+async function loadUserRecharges(user: AdminUser, cursor = '') {
+  if (!cursor) { userRecharges.value = []; userRechargeCursor.value = '' }
+  userRechargeError.value = ''
+  try {
+    const page = await api.adminRecharges({ username: user.username }, cursor)
+    if (selectedUser.value?.id !== user.id) return
+    userRecharges.value.push(...page.items.filter(record => record.user_id === user.id))
+    userRechargeCursor.value = page.next_cursor || ''
+  } catch (error) {
+    const message = explain(error)
+    if (selectedUser.value?.id === user.id) userRechargeError.value = message
+  }
+}
+async function refreshUserRecharges() {
+  const user = selectedUser.value
+  if (user) await run(() => loadUserRecharges(user))
+}
+async function moreUserRecharges() {
+  const user = selectedUser.value, cursor = userRechargeCursor.value
+  if (user && cursor) await run(() => loadUserRecharges(user, cursor))
+}
+async function viewUser(user: AdminUser) {
+  await run(async () => {
+    resetUserDetail()
+    const [detail, history] = await Promise.all([api.adminUser(user.id), api.adminUserActivations(user.id)])
+    selectedUser.value = detail
+    userActivations.value = history.items
+    userActivationOffset.value = history.items.length
+    userActivationCursor.value = history.next_cursor || ''
+    userActivationHasMore.value = !!history.next_cursor
+    await loadUserRecharges(detail)
+  })
+}
+async function moreUserActivations() { if (!selectedUser.value) return; await run(async () => { const page = await api.adminUserActivations(selectedUser.value!.id, userActivationCursor.value); userActivations.value.push(...page.items); userActivationOffset.value += page.items.length; userActivationCursor.value = page.next_cursor || ''; userActivationHasMore.value = !!page.next_cursor }) }
+async function bindUserActivation() { if (!selectedUser.value) return; await run(async () => { const user = selectedUser.value!; const key = bindingAttempt.keyFor({ user: user.id, duration: userActivationDuration.value }); try { const result = await api.bindActivation(user.id, userActivationDuration.value, key); boundActivationCode.value = result.code.code; bindingAttempt.clear(); success.value = '新激活码已绑定用户；完整码仅本次展示'; try { selectedUser.value = await api.adminUser(user.id); users.value = users.value.map(item => item.id === user.id ? selectedUser.value! : item); const userHistory = await api.adminUserActivations(user.id); userActivations.value = userHistory.items; userActivationOffset.value = userHistory.items.length; userActivationCursor.value = userHistory.next_cursor || ''; userActivationHasMore.value = !!userHistory.next_cursor } catch { /* preserve one-time code; refresh details later */ } } catch (error) { if (error instanceof ApiError && error.code === 'ALREADY_COMMITTED') throw new Error('续期已提交但完整码不可恢复；请查看该用户激活记录'); throw error } }) }
+function openRecharge() {
+  clearMessages()
+  rechargeResult.value = ''
+  rechargeOpen.value = true
+}
+function closeRecharge() {
+  if (!busy.value) {
+    clearMessages()
+    rechargeOpen.value = false
+  }
+}
+async function recharge() {
+  const user = selectedUser.value
+  if (!user || !rechargeOpen.value) return
+  await run(async () => {
+    const username = rechargeUsername.value.trim(), points = formatPoints(rechargePoints.value.trim()), reason = rechargeReason.value.trim()
+    if (username.toLowerCase() !== user.username.toLowerCase()) throw new Error('输入的用户名与当前用户不一致')
+    if (!validPoints(points)) throw new Error('请输入有效的正数积分')
+    if (!reason) throw new Error('请填写备注')
+    if (new TextEncoder().encode(reason).length > 240) throw new Error('备注不能超过 240 字节')
+    if (/[\u0000-\u001f\u007f]/.test(reason)) throw new Error('备注不能包含换行或其他控制字符')
+    const key = rechargeAttempt.keyFor({ user: user.id, username, points, reason })
+    const result = await api.rechargeUser(user.id, username, points, reason, key)
+    rechargeAttempt.clear()
+    rechargeResult.value = `充值记录 ${result.id}，入账 ${formatPoints(result.points)} 积分，余额 ${formatPoints(result.available_after)}${result.replayed ? '（幂等重放）' : ''}`
+    rechargePoints.value = ''; rechargeReason.value = ''; rechargeUsername.value = ''; rechargeOpen.value = false
+    success.value = `人工积分充值已提交，不代表实际收款。${rechargeResult.value}`
+    let detail = user
+    try {
+      detail = await api.adminUser(user.id)
+      selectedUser.value = detail
+      users.value = users.value.map(item => item.id === user.id ? detail : item)
+    } catch { /* preserve the confirmed recharge result if account refresh fails */ }
+    await loadUserRecharges(detail)
+  })
+}
+function currentSkillCatalogOperator() {
+  const operator = profile.value
+  return () => admin && !!operator && currentTab.value === 'Skill 工作台' && skillTab.value === 'catalog' && profile.value === operator
+}
+async function refreshSkillCatalog(isCurrent: () => boolean) {
+  skillCatalogError.value = ''
+  try {
+    const catalog = await api.skillCatalog()
+    if (!isCurrent()) return
+    if (!Array.isArray(catalog?.categories)) throw new Error('服务器返回了无效的 Skill 目录')
+    skillCatalog.value = catalog
+  } catch (error) {
+    if (!isCurrent()) return
+    const message = explain(error)
+    if (isCurrent()) skillCatalogError.value = message
+  }
+}
+async function loadSkillCatalog() {
+  const isCurrent = currentSkillCatalogOperator()
+  if (isCurrent()) await run(() => refreshSkillCatalog(isCurrent))
+}
+async function viewSkillManuals(id: string, signal: AbortSignal) {
+  const isCurrent = currentSkillCatalogOperator()
+  if (!isCurrent()) throw new Error('请先登录运营账号')
+  try {
+    const detail = await api.skillCatalogDetail(id, signal)
+    if (!Array.isArray(detail?.items)) throw new Error('服务器返回了无效的 Skill 手册详情')
+    return detail.items
+  } catch (error) {
+    if (signal.aborted || !isCurrent()) throw error
+    throw new Error(explain(error))
+  }
+}
+async function updateSkillManual(id: string, input: SkillManualUpdate, signal: AbortSignal) {
+  const isCurrent = currentSkillCatalogOperator()
+  if (!isCurrent()) throw new Error('请先登录运营账号')
+  try { await api.updateSkillManual(id, input, signal) }
+  catch (error) {
+    if (signal.aborted || !isCurrent()) throw error
+    if (error instanceof ApiError && error.status === 409) throw error
+    throw new Error(explain(error))
+  }
+}
+async function uploadSkillCatalogItem(input: SkillCatalogUpload) {
+  const isCurrent = currentSkillCatalogOperator()
+  if (!isCurrent()) return false
+  let uploaded = false
+  let failure: Error | undefined
+  await run(async () => {
+    try { await api.createSkillCatalogItem(input) }
+    catch (error) {
+      if (isCurrent()) failure = new Error(explain(error))
+      return
+    }
+    if (!isCurrent()) return
+    uploaded = true
+    success.value = '自定义 Skill 已上传'
+    await refreshSkillCatalog(isCurrent)
+  })
+  if (failure) throw failure
+  return uploaded
+}
+async function updateSkillCatalogItem(id: string, input: SkillCatalogUpdate) {
+  const isCurrent = currentSkillCatalogOperator()
+  if (!isCurrent() || !skillCatalog.value?.categories.some(category =>
+    SKILL_CUSTOM_KINDS.some(kind => kind === category.id) && category.items.some(item => item.id === id && item.editable === true))) return false
+  let updated = false
+  let failure: Error | undefined
+  await run(async () => {
+    try { await api.updateSkillCatalogItem(id, input) }
+    catch (error) {
+      if (isCurrent()) failure = new Error(explain(error))
+      return
+    }
+    if (!isCurrent()) return
+    updated = true
+    success.value = 'Skill 已保存'
+    await refreshSkillCatalog(isCurrent)
+  })
+  if (failure) throw failure
+  return updated
+}
+async function removeSkillCatalogItem(id: string) {
+  const isCurrent = currentSkillCatalogOperator()
+  if (!isCurrent() || !skillCatalog.value?.categories.some(category => category.items.some(item => item.id === id && item.custom === true))) return
+  await run(async () => {
+    await api.deleteSkillCatalogItem(id)
+    if (!isCurrent()) return
+    if (skillCatalog.value) {
+      skillCatalog.value = { categories: skillCatalog.value.categories.map(category => ({ ...category, items: category.items.filter(item => item.id !== id) })) }
+    }
+    success.value = '自定义 Skill 已删除；历史调用记录保留'
+    await refreshSkillCatalog(isCurrent)
+  })
+}
+async function chooseSkillTab(tab: unknown) {
+  if ((tab !== 'catalog' && tab !== 'runs') || tab === skillTab.value || busy.value) return
+  skillTab.value = tab
+  clearMessages()
+  if (tab === 'catalog' ? !skillCatalog.value : !skillRunPage.value) await loadTab()
+}
+async function loadSkillRuns(stage: string, offset = 0) {
+  const operator = profile.value
+  if (!admin || currentTab.value !== 'Skill 工作台' || !operator) return
+  await run(async () => {
+    const page = await api.skillRuns(offset, stage)
+    if (currentTab.value !== 'Skill 工作台' || profile.value !== operator) return
+    skillRunPage.value = page
+    skillRunStage.value = stage
+    skillRunOffset.value = offset
+  })
+}
+async function turnSkillRunPage(direction: -1 | 1) {
+  if (direction === -1 ? skillRunOffset.value === 0 : !skillRunPage.value?.has_more) return
+  await loadSkillRuns(skillRunStage.value, skillRunOffset.value + direction * SKILL_RUN_PAGE_SIZE)
+}
+async function reverse() { await run(async () => { const id = reverseId.value.trim(), reason = reverseReason.value.trim(); const key = reversalAttempt.keyFor({ id, reason }); const result = await api.reverseRecharge(id, reason, key); reversalAttempt.clear(); rechargeResult.value = `冲正记录 ${result.ID}，实际扣回 ${formatPoints(result.RecoveredPoints)}，未追回 ${formatPoints(result.UnrecoveredPoints)}，余额 ${formatPoints(result.AvailableAfter)}`; reverseId.value = ''; reverseReason.value = ''; const page = await api.adminRecharges(rechargeFilters.value); rechargeRows.value = page.items; rechargeCursor.value = page.next_cursor || ''; success.value = '冲正已提交' }) }
+async function makeKey() {
+  await run(async () => {
+    const sameSession = credentialSessionGuard()
+    const isCurrent = () => sameSession() && currentTab.value === 'API Key'
+    if (!isCurrent()) return
+    const alias = keyAlias.value.trim()
+    if (!alias || new TextEncoder().encode(alias).length > 80 || /[\u0000\r\n]/.test(alias)) throw new Error('请输入有效的 API Key 别名（最多 80 字节）')
+    const limit = keyLimit.value.trim()
+    if (limit && !validPoints(limit)) throw new Error('积分上限须为有效正数；留空表示不限额')
+    if (!selectedModels.value.length || selectedModels.value.some(id => !models.value.some(model => model.offering_id === id))) throw new Error('至少选择一个经服务端确认的可用 offering；公开模型 ID 不可代替 offering ID')
+    const expiry = keyExpiry.value ? new Date(keyExpiry.value) : null
+    if (expiry && (!Number.isFinite(expiry.getTime()) || expiry.getTime() <= Date.now())) throw new Error('到期时间必须是未来的有效时间')
+    const result = await api.createKey(alias, selectedModels.value, limit || null, expiry?.toISOString() ?? null).catch((error: unknown) => {
+      // The previous release rejects an omitted points_limit with a generic 422.
+      if (!limit && error instanceof ApiError && error.code === 'INVALID_INPUT' && ['输入不符合要求', '输入不符合规则'].includes(error.message)) {
+        throw new ApiError('当前服务可能尚未支持不限额创建。请暂时填写积分上限，或升级服务端并应用数据库迁移 26 后再留空。', error.status, error.code, error.requestId)
+      }
+      throw error
+    })
+    if (!sameSession()) return
+    freshKey.value = result
+    keyAlias.value = ''; keyLimit.value = ''; keyExpiry.value = ''; selectedModels.value = []
+    if (!isCurrent()) return
+    const { secret: _secret, ...summary } = result
+    keys.value = [summary, ...keys.value.filter(item => item.key_id !== result.key_id)]
+    success.value = 'API Key 已创建'
+    try {
+      const page = await api.keys()
+      if (isCurrent()) keys.value = page.items
+    } catch { sameSession() /* preserve secret unless authentication was lost */ }
+  })
+}
+async function updateKey(key: KeySummary, action: 'pause' | 'resume' | 'delete') {
+  await run(async () => {
+    const sameSession = credentialSessionGuard()
+    if (!sameSession()) return
+    if (action === 'delete') await api.deleteKey(key.key_id)
+    else await api.keyStatus(key.key_id, action)
+    if (!sameSession()) return
+    if (action === 'delete' && freshKey.value?.key_id === key.key_id) freshKey.value = null
+    if (currentTab.value !== 'API Key') return
+    const status = action === 'delete' ? 'revoked' : action === 'pause' ? 'paused' : 'active'
+    keys.value = keys.value.map(item => item.key_id === key.key_id ? { ...item, status } : item)
+    if (selectedKey.value?.key_id === key.key_id) selectedKey.value = { ...selectedKey.value, status }
+    success.value = action === 'delete' ? 'API Key 已删除，历史任务和用量统计仍保留' : '状态已更新'
+  })
+}
+async function viewKey(key: KeySummary) {
+  closeKey()
+  selectedKey.value = key
+  const epoch = keyDetailEpoch
+  await run(async () => {
+    const [usage, jobs] = await Promise.allSettled([api.keyUsage(key.key_id), api.keyJobs(key.key_id)])
+    if (epoch !== keyDetailEpoch || selectedKey.value?.key_id !== key.key_id) return
+    if (usage.status === 'fulfilled') { keyUsage.value = usage.value.items; keyUsageLoaded.value = true }
+    else { const message = explain(usage.reason); if (epoch === keyDetailEpoch) keyUsageError.value = message }
+    if (jobs.status === 'fulfilled') { keyJobs.value = jobs.value.items; keyJobsCursor.value = jobs.value.next_cursor || ''; keyJobsLoaded.value = true }
+    else { const message = explain(jobs.reason); if (epoch === keyDetailEpoch) keyJobsError.value = message }
+  })
+}
+async function moreKeyJobs() {
+  const key = selectedKey.value, cursor = keyJobsCursor.value, epoch = keyDetailEpoch
+  if (!key || !cursor) return
+  await run(async () => {
+    try {
+      const page = await api.keyJobs(key.key_id, cursor)
+      if (epoch !== keyDetailEpoch || selectedKey.value?.key_id !== key.key_id) return
+      keyJobs.value.push(...page.items)
+      keyJobsCursor.value = page.next_cursor || ''
+      keyJobsError.value = ''
+    } catch (error) {
+      if (epoch === keyDetailEpoch && selectedKey.value?.key_id === key.key_id) {
+        const message = explain(error)
+        if (epoch === keyDetailEpoch) keyJobsError.value = message
+      }
+    }
+  })
+}
+function modelId(model: Model) { return model.offering_id || '' }
+function formatTime(value: string | null | undefined) { return value ? new Date(value).toLocaleString('zh-CN') : '—' }
+
+return { userRecharges, userRechargeCursor, userRechargeError, refreshUserRecharges, moreUserRecharges, closeUser, openRecharge, closeRecharge,
+   generationCounts, generationSummary, generationStatus, generationDownloadable, generationUnfinished, generationLastChecked, selectGenerationStatus, selectGenerationType, selectGenerationDownloadable, selectGenerationUnfinished, refreshGenerationProgress, loadGenerationPage, openRecentGeneration, downloadGeneration,
+  adminGenerationCounts, adminGenerationStatus, selectAdminGenerationStatus, refundAdminGeneration, openModelFailureTasks,
+  skillTab, skillCatalog, skillCatalogError, chooseSkillTab, viewSkillManuals, updateSkillManual, uploadSkillCatalogItem, updateSkillCatalogItem, removeSkillCatalogItem,
+  skillRunPage, skillRunOffset, skillRunStage, loadSkillRuns, turnSkillRunPage, upstreamSnapshots, upstreamConfiguredExits, upstreamHasPrimary, selectUpstreamSnapshot, refreshUpstreamOfferings, props, api, environmentLabel, mockMode, consumptionFrom, consumptionTo, rechargeSubmittedFilters, rechargeAttempt, activationAttempt, bindingAttempt, reversalAttempt, admin, title, account, password, inviteCode, confirmPassword, mode, profile, restoringSession, currentTab, busy, alert, success, currentPassword, newPassword, newPasswordAgain, newAccount, inviteCodes, inviteCursor, referralCursor, inviteNote, freshInvite, referrals, adminReferrals, adminReferralCursor, groupedAdminReferrals, expandedReferralUpstreams, toggleReferralUpstream, adminReferralFilters, submittedReferralFilters, wallet, consumption, consumptionItems, consumptionCursor, consumptionType, membership, redemptions, redemptionOffset, redemptionCursor, redemptionHasMore, redemptionEpoch, activationCode, operatorCodes, operatorCodeOffset, operatorCodeCursor, operatorCodeHasMore, operatorCodeEpoch, activationDuration, freshActivation, userSearch, userSearchSubmitted, users, userCursor, selectedUser, userActivations, userActivationOffset, userActivationCursor, userActivationHasMore, userActivationDuration, boundActivationCode, rechargeUsername, rechargeOpen, rechargeRows, rechargeCursor, rechargeFilters, rechargePoints, rechargeReason, rechargeResult, reverseId, reverseReason, keys, models, modelCatalogLoaded, publicModels, publicModelsLoading, publicModelsLoaded, publicModelsError, publicModelsEpoch, publicParameterNames, visibleParameterNames, publicText, freshKey, keyAlias, keyLimit, keyExpiry, selectedModels, selectedKey, keyUsage, keyJobs, keyJobsCursor, keyJobsLoaded, keyJobsError, keyUsageLoaded, keyUsageError, keyDetailEpoch, closeKey, generations, generationCursor, generationType, selectedGeneration, adminGenerations, adminGenerationCursor, adminGenerationFilters, upstreamSnapshot, upstreamCatalog, upstreamModelStatistics, upstreamOfferings, upstreamChanges, modelCatalogWarnings, tabs, displayName, clearMessages, explain, run, clearSession, logout, checkAccount, checkPassword, formError, authenticate, refreshProfile, changePassword, rename, chooseTab, loadPublicModels, loadTab, loadOperatorCodes, moreRedemptions, moreOperatorCodes, referralLocalTime, queryAdminReferrals, applyRechargeFilters, applyAdminGenerationFilters, loadUpstreamCatalog, saveUpstreamPriceDraft, setUpstreamOfferingEnabled, syncUpstream, nextInvites, nextConsumption, nextGenerations, viewGeneration, nextAdminGenerations, nextReferrals, nextAdminReferrals, makeInvite, redeem, loadRedemptions, makeActivation, nextUsers, nextRecharges, viewUser, moreUserActivations, bindUserActivation, recharge, reverse, makeKey, updateKey, viewKey, moreKeyJobs, modelId, formatTime, formatPoints }
+}
+
+export type WorkspaceState = UnwrapNestedRefs<ReturnType<typeof useWorkspace>>

@@ -1,0 +1,117 @@
+package models
+
+import (
+	"math/big"
+	"regexp"
+	"strings"
+
+	"ai-drama-studio-server/internal/pricing"
+)
+
+// Public catalogue copy may name a model's creator, but must not name a
+// supplier or describe how the platform buys the service. Screen historical
+// copy as a whole rather than trying to redact individual words in a formula.
+var supplierCopyPattern = regexp.MustCompile(`(?i)a[\s_.-]*i[\s_.-]*c[\s_.-]*o[\s_.-]*s[\s_.-]*t|上游|供应商|渠道(?:价|倍率|账单|计费)|实际账单|\bupstream\b|\b(?:supplier|provider|channel)\s+(?:billing|invoic\w*|costs?|rates?|prices?)\b|\b(?:billing_expr|group_ratios|group_model_prices|quota_per_usd|points_per_usd)\b`)
+var privatePriceCopyPattern = regexp.MustCompile(`(?i)价格|收费|计费|折扣|渠道|分组|\b(?:usd|cny)\b|[¥￥$]|\d\s*元|https?://`)
+
+func hasSupplierCopy(value string) bool { return supplierCopyPattern.MatchString(value) }
+
+// PublicModelDisplayName screens historical display copy for user views. It
+// is never applied to contractual IDs or to operator-facing data.
+func PublicModelDisplayName(name string) string {
+	if !validPublicText(name, 256, true) || hasSupplierCopy(name) {
+		return "平台模型"
+	}
+	return name
+}
+
+func publicCatalogCopy(name, description string) (string, string) {
+	clauses := strings.FieldsFunc(description, func(r rune) bool {
+		return strings.ContainsRune("\r\n。；;，,！!", r)
+	})
+	safe := make([]string, 0, len(clauses))
+	for _, clause := range clauses {
+		clause = strings.TrimSpace(clause)
+		if clause != "" && !hasSupplierCopy(clause) && !privatePriceCopyPattern.MatchString(clause) && validPublicText(clause, 4096, false) {
+			safe = append(safe, clause)
+		}
+	}
+	return PublicModelDisplayName(name), strings.Join(safe, "；")
+}
+
+// Omit a tainted parameter document rather than rewriting its contract values
+// (for example the choices of an enum). This does not change Key eligibility.
+func publicCatalogParameters(parameters map[string]any) map[string]any {
+	if hasSupplierParameter(parameters) {
+		return map[string]any{}
+	}
+	return parameters
+}
+
+func hasSupplierParameter(value any) bool {
+	switch v := value.(type) {
+	case map[string]any:
+		for key, item := range v {
+			if hasSupplierCopy(key) || hasSupplierParameter(item) {
+				return true
+			}
+		}
+	case []any:
+		for _, item := range v {
+			if hasSupplierParameter(item) {
+				return true
+			}
+		}
+	case string:
+		return hasSupplierCopy(v)
+	}
+	return false
+}
+
+// Only the pinned, published platform rates are used here. Tiered rules have
+// no platform rates, and no supplier expression or sample is interpreted.
+func publicCatalogPrice(price PublicPrice, rawRule []byte) PublicPrice {
+	price.Rule = TieredPublicRule
+	if price.Unit == string(pricing.Tiered) {
+		return price
+	}
+	var rule pricing.Rule
+	if len(rawRule) > 4096 || strictJSON(rawRule, &rule) != nil || hasDuplicateJSONKeys(rawRule) || string(rule.Unit) != price.Unit {
+		return price
+	}
+	var rate, label string
+	switch rule.Unit {
+	case pricing.Token:
+		price.Rule = publicTokenRateRule(rule)
+	case pricing.Request:
+		rate, label = rule.PerRequest, "次"
+	case pricing.Image:
+		rate, label = rule.PerImage, "张"
+	case pricing.Second:
+		rate, label = rule.PerSecond, "秒"
+	}
+	if validPoints(rate) {
+		price.Rule = "约 " + rate + " 积分 / " + label + "；按实际用量结算"
+	}
+	return price
+}
+
+func publicTokenRateRule(rule pricing.Rule) string {
+	parts := make([]string, 0, 4)
+	for _, dim := range []struct{ label, value string }{
+		{"未缓存输入", rule.Per1000UncachedInput}, {"输出", rule.Per1000Output},
+		{"缓存读取", rule.Per1000CacheRead}, {"缓存写入", rule.Per1000CacheWrite},
+	} {
+		if !validPoints(dim.value) {
+			continue // Missing or invalid rate is unknown, not zero.
+		}
+		rate, _ := new(big.Rat).SetString(dim.value) // validPoints accepts only decimals.
+		rate.Mul(rate, big.NewRat(1000, 1))
+		exact := strings.TrimRight(strings.TrimRight(rate.FloatString(6), "0"), ".")
+		parts = append(parts, dim.label+" "+exact)
+	}
+	if len(parts) == 0 {
+		return TieredPublicRule
+	}
+	return "每 100 万 Token 参考积分：" + strings.Join(parts, "，") + "；按实际用量结算"
+}

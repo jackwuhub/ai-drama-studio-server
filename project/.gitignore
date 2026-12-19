@@ -1,5 +1,6 @@
 .DS_Store
 .local/
+.wallet-go-cache/
 /bin/
 node_modules/
 dist/
@@ -7,3 +8,7 @@ dist/
 .env
 .env.*
 !.env.example
+/config/deploy.json
+/config/app.env
+/web/.env.local
+/web/.env.*.local

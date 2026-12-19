@@ -1,0 +1,173 @@
+package opsstats
+
+const lockRefreshSQL = `SELECT pg_try_advisory_xact_lock($1)`
+const cutoffSQL = `SELECT COALESCE($1::timestamptz,clock_timestamp())`
+const clearStatsSQL = `DELETE FROM public.ops_stats_half_hour`
+const clearModelsSQL = `DELETE FROM public.ops_stats_model_half_hour`
+const clearActiveUsersSQL = `DELETE FROM public.ops_stats_active_users_daily`
+const writeCutoffSQL = `INSERT INTO public.ops_stats_refresh (generated_at) VALUES ($1)
+  ON CONFLICT (singleton) DO UPDATE SET generated_at=EXCLUDED.generated_at`
+const readCutoffSQL = `SELECT (SELECT generated_at FROM public.ops_stats_refresh WHERE singleton)`
+
+// Epoch bucketing has no session time zone dependence; modern Shanghai
+// calendar midnight is on a half-hour boundary.
+// Financial eligibility is a whole-job decision. Matching just one of several
+// provider calls would mix the full wallet charge with a partial supplier cost.
+// Cost is net of the supplier's refund; points are independently net of actual
+// wallet refund entries (including partial credits), not release of holds.
+// Frozen AICost price-version conversion excludes markup from the rate itself.
+const refreshSQL = `WITH bounds AS (
+  SELECT (($1::timestamptz AT TIME ZONE 'Asia/Shanghai')::date - ($2::integer - 1))::timestamp
+      AT TIME ZONE 'Asia/Shanghai' AS start_at, $1::timestamptz AS end_at
+), evidence AS (
+  SELECT to_timestamp(floor(extract(epoch FROM j.created_at) / 1800) * 1800) AS bucket_start,
+    j.offering_id, j.capability, j.status, j.charged_points, j.refunded_points, charge.points AS charge_points,
+    COALESCE(credit.points, 0) AS refund_points, upstream.n AS call_count,
+    upstream.matched_cost, upstream.net_usd, CASE
+      WHEN (p.upstream_reference #>> '{aicost_billing,points_per_usd}') ~ '^[0-9]{1,30}(\.[0-9]{1,30})?$'
+      THEN (p.upstream_reference #>> '{aicost_billing,points_per_usd}')::numeric
+    END AS rate
+  FROM bounds b
+  JOIN public.generation_jobs j ON j.created_at >= b.start_at AND j.created_at < b.end_at
+  LEFT JOIN public.price_versions p ON p.id=j.price_version_id AND p.offering_id=j.offering_id
+  LEFT JOIN LATERAL (
+    SELECT -(l.delta_available + l.delta_reserved) AS points
+    FROM public.wallet_ledger l WHERE l.entry_type='generation_charge'
+      AND l.source_id=COALESCE(j.reservation_id,j.id) AND l.user_id=j.user_id
+  ) charge ON true
+  LEFT JOIN LATERAL (
+    SELECT sum(l.delta_available + l.delta_reserved) AS points
+    FROM public.audit_events a JOIN public.wallet_ledger l ON l.source_id=a.id
+      AND l.entry_type='generation_refund' AND l.user_id=j.user_id
+    WHERE a.action='generation.refunded' AND a.resource_type='generation_job'
+      AND a.resource_id=j.id AND a.outcome='succeeded'
+  ) credit ON true
+  LEFT JOIN LATERAL (
+    SELECT count(*) AS n, sum(c.consume_raw - c.refund_raw) AS net_usd,
+      bool_and(c.provider='aicost' AND c.reconciliation_status='matched'
+        AND c.consume_raw >= c.refund_raw AND c.refund_raw >= 0
+        AND c.consume_raw < 'NaN'::numeric AND c.refund_raw < 'NaN'::numeric AND EXISTS (
+          SELECT 1 FROM public.usage_records u
+          WHERE u.upstream_call_id=c.id AND u.job_id=j.id
+          AND u.source='upstream_log' AND u.reconciliation_status='matched'
+        )) AS matched_cost
+    FROM public.upstream_calls c WHERE c.job_id=j.id
+  ) upstream ON true
+), amounts AS (
+  SELECT bucket_start, offering_id, capability, status, net_usd, rate,
+    COALESCE(charge_points, 0) AS charged_points, refund_points,
+    COALESCE(charge_points, 0) - refund_points AS net_points,
+    (call_count > 0 OR status IN ('succeeded','settlement_pending','submit_unknown')
+      OR charge_points IS NOT NULL OR charged_points <> 0 OR refunded_points <> 0 OR refund_points <> 0) AS candidate,
+    COALESCE(status='succeeded' AND matched_cost AND rate>0
+      AND charge_points=charged_points AND refund_points=refunded_points
+      AND refund_points>=0 AND refund_points<=charge_points, false) AS matched
+  FROM evidence
+), inserted AS (
+  INSERT INTO public.ops_stats_half_hour (bucket_start,jobs,succeeded,failed,submit_unknown,settlement_pending,
+    charged_points,refunded_points,net_points,matched_net_points,unknown_net_points,
+    matched_jobs,unknown_jobs,matched_upstream_usd,matched_points_usd)
+  SELECT bucket_start, count(*), count(*) FILTER (WHERE status='succeeded'), count(*) FILTER (WHERE status='failed'),
+    count(*) FILTER (WHERE status='submit_unknown'), count(*) FILTER (WHERE status='settlement_pending'),
+    sum(charged_points), sum(refund_points), sum(net_points),
+    COALESCE(sum(net_points) FILTER (WHERE matched),0), COALESCE(sum(net_points) FILTER (WHERE NOT matched),0),
+    count(*) FILTER (WHERE matched), count(*) FILTER (WHERE candidate AND NOT matched),
+    sum(net_usd) FILTER (WHERE matched), sum(net_points::numeric(50,24) / NULLIF(rate,0)) FILTER (WHERE matched)
+  FROM amounts GROUP BY bucket_start
+), active_users AS (
+  INSERT INTO public.ops_stats_active_users_daily (day,active_users)
+  SELECT (COALESCE(c.submitted_at,c.created_at) AT TIME ZONE 'Asia/Shanghai')::date, count(DISTINCT j.user_id)
+  FROM bounds b
+  JOIN public.upstream_calls c ON COALESCE(c.submitted_at,c.created_at) >= b.start_at
+    AND COALESCE(c.submitted_at,c.created_at) < b.end_at
+  JOIN public.generation_jobs j ON j.id=c.job_id
+  WHERE c.status IN ('accepted','running','succeeded') OR c.upstream_request_id IS NOT NULL OR c.upstream_task_id IS NOT NULL
+  GROUP BY 1
+), model_activity AS (
+  SELECT to_timestamp(floor(extract(epoch FROM c.created_at) / 1800) * 1800) AS bucket_start,
+    j.offering_id,j.capability,count(*) AS calls,0::bigint AS jobs,0::bigint AS succeeded,0::bigint AS failed,0::numeric AS net_points
+  FROM bounds b
+  JOIN public.upstream_calls c ON c.created_at >= b.start_at AND c.created_at < b.end_at
+  JOIN public.generation_jobs j ON j.id=c.job_id
+  GROUP BY 1,2,3
+  UNION ALL
+  SELECT bucket_start,offering_id,capability,0::bigint,count(*),count(*) FILTER (WHERE status='succeeded'),
+    count(*) FILTER (WHERE status='failed'),sum(net_points)
+  FROM amounts GROUP BY 1,2,3
+)
+INSERT INTO public.ops_stats_model_half_hour (bucket_start,offering_id,capability,calls,jobs,succeeded,failed,net_points)
+SELECT bucket_start,offering_id,capability,sum(calls),sum(jobs),sum(succeeded),sum(failed),sum(net_points)
+FROM model_activity GROUP BY 1,2,3`
+
+const readBounds = `WITH bounds AS (
+  SELECT day - ($1::integer - 1) AS first_date,
+    (day - ($1::integer - 1))::timestamp AT TIME ZONE 'Asia/Shanghai' AS start_at,
+    (day + 1)::timestamp AT TIME ZONE 'Asia/Shanghai' AS end_at
+  FROM (SELECT (transaction_timestamp() AT TIME ZONE 'Asia/Shanghai')::date AS day) t
+)`
+
+// Use the same finance expressions for the period and each day: same
+// job-creation cohort. Legacy *_usd response names are retained, but AiCost
+// net amounts and matched wallet points are both RMB, independent of the
+// price version's old charge multiplier. Read matched_net_points so even a
+// cached rollup from the previous release uses the correct reporting basis.
+const financeColumns = `
+  COALESCE(round(sum(charged_points),6),0.000000)::text, COALESCE(round(sum(refunded_points),6),0.000000)::text,
+  COALESCE(round(sum(net_points),6),0.000000)::text, COALESCE(round(sum(matched_net_points),6),0.000000)::text,
+  COALESCE(round(sum(unknown_net_points),6),0.000000)::text, round(sum(matched_upstream_usd),12)::text,
+   CASE WHEN sum(matched_jobs)>0 THEN round(sum(matched_net_points),12)::text END,
+   round(sum(matched_net_points)-sum(matched_upstream_usd),12)::text,
+  COALESCE(sum(matched_jobs),0)::bigint, COALESCE(sum(unknown_jobs),0)::bigint,
+  sum(matched_jobs)::double precision / NULLIF(sum(matched_jobs)+sum(unknown_jobs),0)::double precision`
+
+const trendSQL = readBounds + `, days AS (
+  SELECT b.first_date + n AS day FROM bounds b CROSS JOIN generate_series(0,$1::integer-1) n
+  WHERE b.first_date + n <= ($2::timestamptz AT TIME ZONE 'Asia/Shanghai')::date
+), calls_by_type AS (
+  SELECT (a.bucket_start AT TIME ZONE 'Asia/Shanghai')::date AS day, capability, sum(a.calls)::bigint AS calls
+  FROM bounds b JOIN public.ops_stats_model_half_hour a ON a.bucket_start >= b.start_at AND a.bucket_start < b.end_at
+  WHERE a.calls > 0 GROUP BY 1,2
+), calls AS (
+  SELECT day,sum(calls)::bigint AS calls,jsonb_object_agg(capability,calls) AS calls_by_type FROM calls_by_type
+  GROUP BY 1
+)
+SELECT to_char(d.day,'YYYY-MM-DD'), COALESCE(sum(a.jobs),0)::bigint, COALESCE(c.calls,0),
+  COALESCE(sum(a.succeeded),0)::bigint, COALESCE(sum(a.failed),0)::bigint,
+  COALESCE(sum(a.submit_unknown),0)::bigint, COALESCE(sum(a.settlement_pending),0)::bigint,
+  COALESCE(u.active_users,0), COALESCE(c.calls_by_type,'{}'::jsonb),` + financeColumns + `
+FROM days d LEFT JOIN public.ops_stats_half_hour a
+  ON a.bucket_start >= d.day::timestamp AT TIME ZONE 'Asia/Shanghai'
+  AND a.bucket_start < (d.day + 1)::timestamp AT TIME ZONE 'Asia/Shanghai'
+LEFT JOIN calls c USING (day) LEFT JOIN public.ops_stats_active_users_daily u USING (day)
+GROUP BY d.day,c.calls,c.calls_by_type,u.active_users ORDER BY d.day`
+
+const modelsSQL = readBounds + `, totals AS (
+  SELECT o.public_model_id, o.display_name, a.capability, sum(a.calls)::bigint AS calls,
+    sum(a.jobs)::bigint AS jobs,sum(a.succeeded)::bigint AS succeeded,sum(a.failed)::bigint AS failed,
+    round(sum(a.net_points),6) AS net_points
+  FROM bounds b JOIN public.ops_stats_model_half_hour a ON a.bucket_start >= b.start_at AND a.bucket_start < b.end_at
+  JOIN public.model_offerings o ON o.id=a.offering_id
+  GROUP BY 1,2,3
+)
+SELECT t.public_model_id,t.display_name,t.capability,t.calls,t.jobs,t.succeeded,t.failed,t.net_points::text, ranking.metric
+FROM (VALUES ('calls'),('failed'),('net_points')) ranking(metric)
+CROSS JOIN LATERAL (
+  SELECT * FROM totals
+  WHERE CASE ranking.metric WHEN 'calls' THEN calls > 0 WHEN 'failed' THEN failed > 0 ELSE jobs > 0 END
+  ORDER BY CASE ranking.metric WHEN 'calls' THEN calls WHEN 'failed' THEN failed ELSE net_points END DESC,
+    public_model_id,capability LIMIT 20
+) t
+ORDER BY ranking.metric,
+  CASE ranking.metric WHEN 'calls' THEN t.calls WHEN 'failed' THEN t.failed ELSE t.net_points END DESC,
+  t.public_model_id,t.capability`
+
+const financeSQL = readBounds + ` SELECT ` + financeColumns + `
+FROM bounds b JOIN public.ops_stats_half_hour a ON a.bucket_start >= b.start_at AND a.bucket_start < b.end_at`
+
+const queueSQL = `SELECT count(*) FILTER (WHERE status='reserved'), count(*) FILTER (WHERE status='submitting'),
+  count(*) FILTER (WHERE status='queued'), count(*) FILTER (WHERE status='running'),
+  count(*) FILTER (WHERE status='submit_unknown'), count(*) FILTER (WHERE status='settlement_pending'),
+  count(*) FILTER (WHERE status='submit_unknown' AND updated_at < transaction_timestamp() - interval '15 minutes'),
+  count(*) FILTER (WHERE status='settlement_pending' AND updated_at < transaction_timestamp() - interval '30 minutes'),
+  min(created_at) FILTER (WHERE status='submit_unknown'), min(created_at) FILTER (WHERE status='settlement_pending')
+FROM public.generation_jobs WHERE status IN ('reserved','submitting','queued','running','submit_unknown','settlement_pending')`
