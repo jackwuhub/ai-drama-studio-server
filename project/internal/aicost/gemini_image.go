@@ -35,17 +35,29 @@ func (c *Client) CreateGeminiImageWithReference(ctx context.Context, model, prom
 	return c.createGeminiImage(ctx, model, prompt, reference)
 }
 
-func (c *Client) createGeminiImage(ctx context.Context, model, prompt string, reference []byte) (ImageResult, error) {
+func ValidGeminiImageModel(model string, hasReference bool) bool {
 	switch model {
 	case "gemini-3-pro-image-preview", "gemini-3.1-flash-image-preview":
+		return true
 	case "gemini-nano-banana-2.1":
-		if len(reference) != 0 {
-			return ImageResult{}, ErrImageInput
-		}
+		return !hasReference
 	default:
+		return false
+	}
+}
+
+// CreateGeminiImageNative sends the generation service's validated native
+// request without dropping provider extensions. It shares the same fixed route
+// and verified single-output response/reconciliation as the standard adapter.
+func (c *Client) CreateGeminiImageNative(ctx context.Context, model string, payload json.RawMessage, hasReference bool) (ImageResult, error) {
+	if ctx == nil || !ValidGeminiImageModel(model, hasReference) || len(payload) > maxImageRequestBytes || !utf8.Valid(payload) || !json.Valid(payload) || bytes.TrimSpace(payload)[0] != '{' {
 		return ImageResult{}, ErrImageInput
 	}
-	if ctx == nil || len(prompt) > maxImageRequestBytes || !utf8.ValidString(prompt) || strings.TrimSpace(prompt) == "" && len(reference) == 0 {
+	return c.submitGeminiImage(ctx, "/v1beta/models/"+model+":generateContent", payload)
+}
+
+func (c *Client) createGeminiImage(ctx context.Context, model, prompt string, reference []byte) (ImageResult, error) {
+	if !ValidGeminiImageModel(model, len(reference) > 0) || ctx == nil || len(prompt) > maxImageRequestBytes || !utf8.ValidString(prompt) || strings.TrimSpace(prompt) == "" && len(reference) == 0 {
 		return ImageResult{}, ErrImageInput
 	}
 	parts := make([]map[string]any, 0, 2)
@@ -80,7 +92,7 @@ func (c *Client) createGeminiImage(ctx context.Context, model, prompt string, re
 	if err != nil || len(payload) > maxImageRequestBytes {
 		return ImageResult{}, ErrImageInput
 	}
-	return c.submitGeminiImage(ctx, "/v1beta/models/"+model+":generateContent", payload)
+	return c.CreateGeminiImageNative(ctx, model, payload, len(reference) > 0)
 }
 
 func (c *Client) submitGeminiImage(ctx context.Context, path string, payload []byte) (ImageResult, error) {

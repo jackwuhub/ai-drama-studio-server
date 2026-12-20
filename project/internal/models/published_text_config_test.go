@@ -127,6 +127,18 @@ func TestPublishedTextConfigurationRejectsNonExecutableChanges(t *testing.T) {
 	}
 }
 
+func TestPublishedTextConfigurationProjectsTemperatureOnlyForSelectedWire(t *testing.T) {
+	base := []byte(`{"activation_max_output_tokens":4096}`)
+	config := []byte(`{"schema_version":1,"capabilities":[{"id":"text_chat","adapter":"openai_chat","parameters":[{"name":"temperature","type":"number","minimum":0.2,"maximum":0.8}]},{"id":"text_responses","adapter":"openai_responses"}]}`)
+	frozen, err := freezeTextConfiguration(base, 1, config)
+	var result struct {
+		Rules map[string]TextTemperatureRule `json:"platform_text_temperature"`
+	}
+	if err != nil || json.Unmarshal(frozen, &result) != nil || len(result.Rules) != 1 || !result.Rules["openai_chat"].Accepts(.5) || result.Rules["openai_chat"].Accepts(.9) {
+		t.Fatalf("configured temperature missing or invalid: %s (%v)", frozen, err)
+	}
+}
+
 func TestPublishedTextConfigurationProjectsPerProtocolImages(t *testing.T) {
 	base := []byte(`{"text_wire_protocols":["openai_responses"],"activation_max_output_tokens":4096}`)
 	config := []byte(`{"schema_version":1,"capabilities":[{"id":"text_chat","adapter":"openai_chat","inputs":[{"name":"images","max_count":2,"max_bytes":4096,"mime_types":["image/png"]}]},{"id":"text_responses","adapter":"openai_responses"}]}`)

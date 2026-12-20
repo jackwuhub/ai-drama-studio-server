@@ -133,12 +133,14 @@ type SubmitRequest struct {
 	// TextOutputCapped reports the applied Chat limit after admission commits.
 	TextOutputCapped func(limit uint64)
 	// ValidationSkill resolves a selected Skill only for a new operator validation job.
-	ValidationSkillID string
-	ValidationSkill   func(context.Context) (string, error)
-	autoQuote         bool
-	rawMedia          RawMediaProtocol
-	videoFiles        []aicost.VideoUpload
-	validationDigest  string
+	ValidationSkillID      string
+	ValidationSkill        func(context.Context) (string, error)
+	autoQuote              bool
+	rawMedia               RawMediaProtocol
+	videoFiles             []aicost.VideoUpload
+	rawVideoFormExtensions bool
+	rawGeminiImageBody     json.RawMessage
+	validationDigest       string
 }
 
 type SubmitResult struct {
@@ -158,24 +160,25 @@ type dispatchContract struct {
 		QuotaPerUSD uint64 `json:"quota_per_usd"`
 		LedgerOnly  bool   `json:"ledger_only"`
 	} `json:"aicost_billing"`
-	ResultHosts                []string                           `json:"result_hosts"`
-	VideoReferenceImage        bool                               `json:"video_reference_image"`
-	VideoImageField            string                             `json:"video_image_field"`
-	VideoDurationAs            string                             `json:"video_duration_as"`
-	VideoUpscale               string                             `json:"video_upscale"`
-	PlatformUpscaleFPS         []int                              `json:"platform_upscale_fps"`
-	MaxOutputTokens            uint64                             `json:"activation_max_output_tokens"`
-	DefaultOutputTokens        uint64                             `json:"platform_text_default_output_tokens"`
-	TextWireProtocol           string                             `json:"text_wire_protocol"`
-	TextWireProtocols          []string                           `json:"text_wire_protocols"`
-	PlatformTextVersion        int64                              `json:"platform_text_config_version"`
-	PlatformTextImages         map[string]models.TextImageInput   `json:"platform_text_images"`
-	ImageWireProtocol          string                             `json:"image_wire_protocol"`
-	RawVideoSources            map[string]int                     `json:"raw_video_sources"`
-	PlatformVideoUploads       map[string]models.VideoUploadInput `json:"platform_video_uploads"`
-	PlatformVideoPrompt        string                             `json:"platform_video_prompt"`
-	PlatformVideoPromptDefault string                             `json:"platform_video_prompt_default"`
-	PlatformImageUpload        *models.VideoUploadInput           `json:"platform_image_upload"`
+	ResultHosts                []string                              `json:"result_hosts"`
+	VideoReferenceImage        bool                                  `json:"video_reference_image"`
+	VideoImageField            string                                `json:"video_image_field"`
+	VideoDurationAs            string                                `json:"video_duration_as"`
+	VideoUpscale               string                                `json:"video_upscale"`
+	PlatformUpscaleFPS         []int                                 `json:"platform_upscale_fps"`
+	MaxOutputTokens            uint64                                `json:"activation_max_output_tokens"`
+	DefaultOutputTokens        uint64                                `json:"platform_text_default_output_tokens"`
+	TextWireProtocol           string                                `json:"text_wire_protocol"`
+	TextWireProtocols          []string                              `json:"text_wire_protocols"`
+	PlatformTextVersion        int64                                 `json:"platform_text_config_version"`
+	PlatformTextImages         map[string]models.TextImageInput      `json:"platform_text_images"`
+	PlatformTextTemperature    map[string]models.TextTemperatureRule `json:"platform_text_temperature"`
+	ImageWireProtocol          string                                `json:"image_wire_protocol"`
+	RawVideoSources            map[string]int                        `json:"raw_video_sources"`
+	PlatformVideoUploads       map[string]models.VideoUploadInput    `json:"platform_video_uploads"`
+	PlatformVideoPrompt        string                                `json:"platform_video_prompt"`
+	PlatformVideoPromptDefault string                                `json:"platform_video_prompt_default"`
+	PlatformImageUpload        *models.VideoUploadInput              `json:"platform_image_upload"`
 }
 
 func readContract(d dispatchRecord) (dispatchContract, models.AICostUSDPricing, error) {
@@ -374,7 +377,9 @@ func prepareGeneration(req SubmitRequest) (map[string]json.RawMessage, PostpayRe
 		TextProtocol      TextProtocol             `json:"text_protocol,omitempty"`
 		RawMedia          RawMediaProtocol         `json:"raw_media_protocol,omitempty"`
 		VideoFiles        []videoUploadFingerprint `json:"video_files,omitempty"`
-	}{Model: req.ModelID, Capability: req.Capability, Body: body, Skill: req.Skill, ValidationSkillID: req.ValidationSkillID, TextProtocol: req.TextProtocol, RawMedia: req.rawMedia, VideoFiles: fingerprintVideoUploads(req.videoFiles)})
+		RawGeminiImage    json.RawMessage          `json:"raw_gemini_image,omitempty"`
+		RawVideoForm      bool                     `json:"raw_video_form,omitempty"`
+	}{Model: req.ModelID, Capability: req.Capability, Body: body, Skill: req.Skill, ValidationSkillID: req.ValidationSkillID, TextProtocol: req.TextProtocol, RawMedia: req.rawMedia, VideoFiles: fingerprintVideoUploads(req.videoFiles), RawGeminiImage: req.rawGeminiImageBody, RawVideoForm: req.rawVideoFormExtensions && len(req.videoFiles) == 0})
 	digest := sha256.Sum256(canonical)
 	fingerprint := hex.EncodeToString(digest[:])
 	if req.validationDigest != "" {
@@ -570,11 +575,6 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 	if err := validatePublishedImageUpload(reference, extension, contract.PlatformImageUpload); err != nil {
 		return SubmitResult{}, err
 	}
-	if d.Capability == "text" && contract.PlatformTextVersion > 0 {
-		if err := validatePublishedTextImages(req.TextProtocol, body, contract.PlatformTextImages); err != nil {
-			return SubmitResult{}, err
-		}
-	}
 	if req.rawMedia != "" {
 		if err := bindRawMediaContract(ctx, req, body, job.rawParameters, contract); err != nil {
 			return SubmitResult{}, err
@@ -585,6 +585,9 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 	}
 	var outputCapped bool
 	if job.activationID != "" && req.Capability == "text" {
+		if err := validateTextTemperature(req.TextProtocol, body, contract.PlatformTextTemperature); err != nil {
+			return SubmitResult{}, err
+		}
 		if err := applyPublishedTextDefault(req.TextProtocol, body, contract.DefaultOutputTokens); err != nil {
 			return SubmitResult{}, err
 		}
@@ -649,6 +652,11 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 	if err != nil {
 		return SubmitResult{}, err
 	}
+	if d.Capability == "text" && nativeTextImageWire(req.TextProtocol, upstreamWire) {
+		if err := validatePublishedTextImages(req.TextProtocol, body, contract.PlatformTextImages); err != nil {
+			return SubmitResult{}, err
+		}
+	}
 	if upstreamWire == wireOpenAIResponses && ((req.TextProtocol != TextResponses && req.TextProtocol != TextOpenAI) || !d.LedgerPriced) {
 		return SubmitResult{}, ErrAdmission
 	}
@@ -689,7 +697,20 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 	if len(payload) > 1<<20 {
 		return SubmitResult{}, ErrStoreInput
 	}
-	if len(req.videoFiles) > 0 {
+	var nativeGemini geminiImageNativeUpstream
+	var geminiPayload json.RawMessage
+	if req.rawGeminiImageBody != nil {
+		nativeGemini, _ = clients.Media.(geminiImageNativeUpstream)
+		if nativeGemini == nil || !aicost.ValidGeminiImageModel(job.UpstreamModel, len(reference) > 0) {
+			return SubmitResult{}, ErrAdmission
+		}
+		geminiPayload, err = nativeGeminiImagePayload(req.rawGeminiImageBody, body["prompt"])
+		if err != nil {
+			return SubmitResult{}, err
+		}
+	}
+	submitVideoForm := len(req.videoFiles) > 0 || req.rawVideoFormExtensions && contract.MediaInputTransport != "url"
+	if submitVideoForm {
 		if err := validateVideoMultipartFields(body); err != nil {
 			return SubmitResult{}, err
 		}
@@ -775,7 +796,9 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 			slog.WarnContext(work, "text dispatch outcome unconfirmed", "job_id", d.JobID, "cause", kind, "wire", upstreamWire, "protocol", req.TextProtocol, "diagnostic", text.Diagnostic, "frames", text.Frames, "has_upstream_request_id", d.RequestID != "")
 		}
 	case "image_generation", "image_edit":
-		if contract.ImageWireProtocol == "gemini_generate_content" {
+		if nativeGemini != nil {
+			img, err = nativeGemini.CreateGeminiImageNative(work, job.UpstreamModel, geminiPayload, len(reference) > 0)
+		} else if contract.ImageWireProtocol == "gemini_generate_content" {
 			var prompt string
 			_ = json.Unmarshal(body["prompt"], &prompt)
 			if d.Capability == "image_edit" {
@@ -802,7 +825,7 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 			}
 		}
 		var video aicost.VideoResult
-		if len(req.videoFiles) > 0 {
+		if submitVideoForm {
 			video, err = clients.Media.CreateVideoMultipartTracked(work, payload, req.videoFiles)
 		} else {
 			video, err = clients.Media.CreateVideoTracked(work, payload)

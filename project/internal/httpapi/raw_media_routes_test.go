@@ -132,6 +132,8 @@ func TestRawVideoMultipartCarriesCanonicalFieldsAndPrivateFiles(t *testing.T) {
 	writeVideoTestField(t, w, "prompt", "make this move")
 	writeVideoTestField(t, w, "duration", "8")
 	writeVideoTestField(t, w, "aspect_ratio", "16:9")
+	writeVideoTestField(t, w, "motion_strength", "0.8")
+	writeVideoTestField(t, w, "negative_prompt", "cuts")
 	writeVideoTestField(t, w, "reference_images[]", "https://cdn.example/a.png?token=private")
 	writeVideoTestField(t, w, "reference_images", "https://cdn.example/b.png")
 	writeVideoTestFile(t, w, "audio_reference[]", "one.wav", "audio/wav", "private upload one")
@@ -148,8 +150,8 @@ func TestRawVideoMultipartCarriesCanonicalFieldsAndPrivateFiles(t *testing.T) {
 		t.Fatalf("submission: %d %s", rr.Code, rr.Body)
 	}
 	got := service.submission[0]
-	wantBody := `{"aspect_ratio":"16:9","duration":8,"model":"model","prompt":"make this move","reference_images":["https://cdn.example/a.png?token=private","https://cdn.example/b.png"]}`
-	if got.Protocol != generation.RawVideo || string(got.Body) != wantBody || len(got.VideoFiles) != 2 {
+	wantBody := `{"aspect_ratio":"16:9","duration":8,"model":"model","motion_strength":"0.8","negative_prompt":"cuts","prompt":"make this move","reference_images":["https://cdn.example/a.png?token=private","https://cdn.example/b.png"]}`
+	if got.Protocol != generation.RawVideo || !got.VideoMultipart || string(got.Body) != wantBody || len(got.VideoFiles) != 2 {
 		t.Fatalf("canonical request: protocol=%q fields=%s files=%d", got.Protocol, got.Body, len(got.VideoFiles))
 	}
 	for i, want := range [][2]string{{"one.wav", "private upload one"}, {"two.wav", "private upload two"}} {
@@ -166,8 +168,14 @@ func TestRawVideoMultipartRejectsMalformedAndOverLimitForms(t *testing.T) {
 		status int
 		form   func(*testing.T, *multipart.Writer)
 	}{
-		{"unknown text field", 422, func(t *testing.T, w *multipart.Writer) {
+		{"reserved endpoint", 422, func(t *testing.T, w *multipart.Writer) {
 			writeVideoTestField(t, w, "endpoint", "https://other.example/")
+		}},
+		{"unsafe nested URL in extension", 422, func(t *testing.T, w *multipart.Writer) {
+			writeVideoTestField(t, w, "options", `{"value":"https://example.test/file"}`)
+		}},
+		{"unknown file field", 422, func(t *testing.T, w *multipart.Writer) {
+			writeVideoTestFile(t, w, "extra", "input.mp4", "video/mp4", "test")
 		}},
 		{"non-integer duration", 422, func(t *testing.T, w *multipart.Writer) { writeVideoTestField(t, w, "duration", "5.0") }},
 		{"file in scalar setting", 422, func(t *testing.T, w *multipart.Writer) {
@@ -242,7 +250,9 @@ func TestRawVideoUpscaleMultipartUsesExactModelAndOneLocalFile(t *testing.T) {
 		}, 422},
 		{"missing source", model, "", "30", nil, 422},
 		{"non-integer FPS", model, "videos", "60.0", nil, 422},
-		{"ordinary FPS unchanged", "regular-model", "videos", "60", nil, 422},
+		{"upscale still rejects extension", model, "videos", "30", func(t *testing.T, w *multipart.Writer) {
+			writeVideoTestField(t, w, "motion_strength", "0.8")
+		}, 422},
 		{"wrong file field", model, "images", "30", nil, 422},
 		{"two files", model, "videos", "30", func(t *testing.T, w *multipart.Writer) {
 			writeVideoTestFile(t, w, "videos", "another.mp4", "video/mp4", "data")

@@ -3,18 +3,30 @@ package generation
 import (
 	"bytes"
 	"encoding/json"
+	"strings"
 )
 
 func validateResponsesInput(body map[string]json.RawMessage) error {
 	for field, value := range body {
-		switch field {
-		case "input", "instructions", "max_output_tokens", "stream", "store", "reasoning", "tools", "tool_choice", "parallel_tool_calls", "text", "temperature", "top_p", "truncation", "include", "stream_options", "metadata", "service_tier", "safety_identifier", "prompt_cache_key", "prompt_cache_retention", "top_logprobs", "model":
-		case "background":
-			if !bytes.Equal(value, []byte("false")) {
+		switch semanticParameterName(field) {
+		case "previousresponseid", "conversation", "prompt", "toolresources", "vectorstoreids", "fileids", "fileid":
+			return ErrStoreInput
+		case "background", "store":
+			if field != "background" && field != "store" || !bytes.Equal(value, []byte("false")) {
+				return ErrStoreInput
+			}
+		case "model", "stream", "tools", "input", "maxoutputtokens":
+			if field != "model" && field != "stream" && field != "tools" && field != "input" && field != "max_output_tokens" {
 				return ErrStoreInput
 			}
 		default:
-			return ErrStoreInput
+			switch field {
+			case "instructions", "reasoning", "tool_choice", "parallel_tool_calls", "text", "temperature", "top_p", "truncation", "include", "stream_options", "metadata", "service_tier", "safety_identifier", "prompt_cache_key", "prompt_cache_retention", "top_logprobs":
+			default:
+				if !validRawMediaExtension(field, value) {
+					return ErrStoreInput
+				}
+			}
 		}
 	}
 	if raw := body["store"]; raw != nil && !bytes.Equal(raw, []byte("false")) {
@@ -70,6 +82,10 @@ func validateResponsesInput(body map[string]json.RawMessage) error {
 		}
 	}
 	return nil
+}
+
+func semanticParameterName(key string) string {
+	return strings.ToLower(strings.NewReplacer("_", "", "-", "").Replace(key))
 }
 
 func statelessResponseContent(raw json.RawMessage) bool {

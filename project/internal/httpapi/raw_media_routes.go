@@ -206,7 +206,7 @@ func rawMediaSubmitForModel(service RawMediaService, protocol generation.RawMedi
 		_ = json.Unmarshal(fields["response_format"], &responseFormat)
 		c.Header("Idempotency-Key", idem)
 		res, err := service.SubmitRawMedia(c.Request.Context(), generation.RawMediaRequest{UserID: userID,
-			KeyID: keyID, IdempotencyKey: idem, ModelID: modelID, Protocol: protocol, Body: payload, VideoFiles: videoFiles, Skill: skill})
+			KeyID: keyID, IdempotencyKey: idem, ModelID: modelID, Protocol: protocol, Body: payload, VideoFiles: videoFiles, VideoMultipart: videoMultipart, Skill: skill})
 		if res.JobID != "" && !res.Replayed {
 			c.Set(operationResource, res.JobID)
 		}
@@ -292,6 +292,9 @@ func readRawVideoMultipart(input io.Reader, boundary string, contentLength int64
 			return nil, nil, generation.ErrStoreInput
 		}
 		field := params["name"]
+		if !generation.ValidRawMediaFieldName(field) {
+			return nil, nil, generation.ErrStoreInput
+		}
 		if name, suffix := strings.CutSuffix(field, "[]"); suffix {
 			if _, list := rawVideoMultipartReference(name); list {
 				field = name
@@ -371,28 +374,36 @@ func readRawVideoMultipart(input io.Reader, boundary string, contentLength int64
 			} else if contentLength > rawVideoMultipartMax {
 				return nil, nil, &http.MaxBytesError{Limit: rawVideoMultipartMax}
 			}
-		case "prompt", "size", "aspect_ratio", "resolution", "response_format":
+		case "prompt", "size", "aspect_ratio", "resolution", "response_format", "fps":
 			fields[field] = value
 		case "skill":
 			if !json.Valid(data) {
 				return nil, nil, generation.ErrStoreInput
 			}
 			fields[field] = json.RawMessage(data)
-		case "seconds", "duration", "fps":
+		case "seconds", "duration":
 			n, err := strconv.ParseInt(value, 10, 64)
 			if err != nil {
 				return nil, nil, generation.ErrStoreInput
 			}
 			fields[field] = n
 		default:
-			return nil, nil, generation.ErrStoreInput
+			raw, _ := json.Marshal(value)
+			if !generation.ValidRawMediaExtension(field, raw) {
+				return nil, nil, generation.ErrStoreInput
+			}
+			fields[field] = value
 		}
-	}
-	if _, hasFPS := fields["fps"]; hasFPS && !upscale {
-		return nil, nil, generation.ErrStoreInput
 	}
 	if upscale && len(files) != 1 {
 		return nil, nil, generation.ErrStoreInput
+	}
+	if value, ok := fields["fps"].(string); upscale && ok {
+		fps, err := strconv.ParseInt(value, 10, 64)
+		if err != nil {
+			return nil, nil, generation.ErrStoreInput
+		}
+		fields["fps"] = fps
 	}
 	// Count any epilogue in the wire-size limit. Bytes buffered by reader have
 	// already been counted by bounded, and need not be visited again.
@@ -414,14 +425,19 @@ func readRawImageEdit(input io.Reader, boundary string) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		if len(fields) >= 24 || p.Header.Get("Content-Transfer-Encoding") != "" {
+		if len(fields) >= 24 || len(p.Header.Values("Content-Transfer-Encoding")) != 0 || len(p.Header.Values("Content-Disposition")) != 1 {
 			return nil, generation.ErrStoreInput
 		}
-		field := p.FormName()
+		disposition, params, err := mime.ParseMediaType(p.Header.Get("Content-Disposition"))
+		if err != nil || disposition != "form-data" {
+			return nil, generation.ErrStoreInput
+		}
+		field := params["name"]
+		filename, file := params["filename"]
 		if field == "image[]" {
 			field = "image"
 		}
-		if field == "" || len(field) > 64 || fields[field] != nil {
+		if !generation.ValidRawMediaFieldName(field) || fields[field] != nil {
 			return nil, generation.ErrStoreInput
 		}
 		limit := int64(64 << 10)
@@ -435,10 +451,10 @@ func readRawImageEdit(input io.Reader, boundary string) ([]byte, error) {
 		if len(data) == 0 || int64(len(data)) > limit {
 			return nil, generation.ErrStoreInput
 		}
-		if field == "image" && p.FileName() != "" {
+		if field == "image" && file && filename != "" {
 			// The service validates bytes and chooses its own outgoing filename.
 			fields[field], _ = json.Marshal(base64.StdEncoding.EncodeToString(data))
-		} else if p.FileName() == "" && field != "image" {
+		} else if !file && field != "image" && utf8.Valid(data) {
 			if field == "skill" {
 				if !json.Valid(data) {
 					return nil, generation.ErrStoreInput

@@ -33,7 +33,7 @@ func TestPublishedLocalVideoUploadLimits(t *testing.T) {
 	}
 }
 
-func TestConfiguredVideoAdmissionUsesDefaultsAndRejectsDisabledParameters(t *testing.T) {
+func TestConfiguredVideoAdmissionUsesDefaultsWithoutQuotingExtensions(t *testing.T) {
 	params := map[string]pricing.ParameterSpec{
 		"count":      {Minimum: 5, Maximum: 10, Numbers: []uint64{5, 10}, Default: "5"},
 		"resolution": {Values: []string{"480p", "540p"}, Default: "480p"},
@@ -42,8 +42,8 @@ func TestConfiguredVideoAdmissionUsesDefaultsAndRejectsDisabledParameters(t *tes
 	if err != nil || string(normalized) != `{"count":5,"resolution":"480p"}` {
 		t.Fatalf("defaults: %s %v", normalized, err)
 	}
-	if _, err := normalizeRawMediaQuoteParameters("video_generation", []byte(`{"aspect_ratio":"16:9"}`), params, true); err == nil {
-		t.Fatal("disabled aspect_ratio was accepted")
+	if normalized, err := normalizeRawMediaQuoteParameters("video_generation", []byte(`{"aspect_ratio":"16:9"}`), params, true); err != nil || string(normalized) != `{"count":5,"resolution":"480p"}` {
+		t.Fatalf("unconfigured aspect_ratio altered quote: %s %v", normalized, err)
 	}
 	for _, tc := range []struct {
 		policy                   string

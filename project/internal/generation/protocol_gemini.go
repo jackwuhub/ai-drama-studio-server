@@ -7,11 +7,18 @@ import (
 )
 
 func validateGeminiInput(body map[string]json.RawMessage) error {
-	for key := range body {
-		switch key {
-		case "stream", "contents", "systemInstruction", "generationConfig", "safetySettings", "tools", "toolConfig", "labels":
-		default:
+	for key, value := range body {
+		switch semanticParameterName(key) {
+		case "cachedcontent", "filedata", "toolsconfig", "toolresources", "model", "fileids", "fileid":
 			return ErrStoreInput
+		case "stream", "contents", "systeminstruction", "generationconfig", "tools", "toolconfig":
+			if key != "stream" && key != "contents" && key != "systemInstruction" && key != "generationConfig" && key != "tools" && key != "toolConfig" {
+				return ErrStoreInput
+			}
+		default:
+			if key != "safetySettings" && key != "labels" && !validRawMediaExtension(key, value) {
+				return ErrStoreInput
+			}
 		}
 	}
 	if stream := body["stream"]; !bytes.Equal(stream, []byte("true")) && !bytes.Equal(stream, []byte("false")) {

@@ -2,6 +2,7 @@ package models
 
 import (
 	"encoding/json"
+	"math"
 	"slices"
 	"strconv"
 
@@ -93,6 +94,12 @@ type TextImageInput struct {
 	MIMETypes []string `json:"mime_types"`
 }
 
+type TextTemperatureRule struct {
+	Minimum  *float64 `json:"minimum,omitempty"`
+	Maximum  *float64 `json:"maximum,omitempty"`
+	Required bool     `json:"required,omitempty"`
+}
+
 // The full text request is capped at 1 MiB after JSON and base64 encoding.
 const MaxTextImageBytes = 512 << 10
 
@@ -123,9 +130,9 @@ func freezeTextConfiguration(frozen []byte, version int64, raw []byte) ([]byte, 
 			Parameters []struct {
 				Name          string            `json:"name"`
 				Type          string            `json:"type"`
-				Maximum       *uint64           `json:"maximum"`
-				Minimum       *uint64           `json:"minimum"`
-				Step          *uint64           `json:"step"`
+				Maximum       json.RawMessage   `json:"maximum"`
+				Minimum       json.RawMessage   `json:"minimum"`
+				Step          json.RawMessage   `json:"step"`
 				Required      bool              `json:"required"`
 				Default       json.RawMessage   `json:"default"`
 				AllowedValues []json.RawMessage `json:"allowed_values"`
@@ -135,7 +142,7 @@ func freezeTextConfiguration(frozen []byte, version int64, raw []byte) ([]byte, 
 			Rules  []json.RawMessage `json:"rules"`
 		} `json:"capabilities"`
 	}
-	unsupported := &ActivationBlocker{Reason: "当前文本发布支持已适配协议、统一最大输出 Token，以及 Chat / Responses 的受限内联图片；其他字段约束尚未接入执行。"}
+	unsupported := &ActivationBlocker{Reason: "当前文本配置支持原生协议、输出 Token、采样温度及 Chat / Responses 内联图片规则。请核对配置的类型和范围。"}
 	if version <= 0 || json.Unmarshal(frozen, &contract) != nil || contract == nil || json.Unmarshal(raw, &desired) != nil || desired.SchemaVersion != 1 || len(desired.Capabilities) == 0 || len(desired.Capabilities) > 4 {
 		return nil, unsupported
 	}
@@ -152,6 +159,7 @@ func freezeTextConfiguration(frozen []byte, version int64, raw []byte) ([]byte, 
 	}
 	var selected [len(routes)]bool
 	images := map[string]TextImageInput{}
+	temperatures := map[string]TextTemperatureRule{}
 	var common uint64
 	var commonDefault uint64
 	for _, c := range desired.Capabilities {
@@ -171,28 +179,38 @@ func freezeTextConfiguration(frozen []byte, version int64, raw []byte) ([]byte, 
 		var defaultTokens uint64
 		seen := map[string]bool{}
 		for _, f := range c.Parameters {
-			if seen[f.Name] || f.Minimum != nil || f.Step != nil || len(f.AllowedValues) > 0 || len(f.Options) > 0 {
+			if seen[f.Name] || f.Step != nil || len(f.AllowedValues) > 0 || len(f.Options) > 0 {
 				return nil, unsupported
 			}
 			seen[f.Name] = true
 			switch f.Name {
 			case "prompt":
-				if f.Type != "text" || f.Maximum != nil || len(f.Default) > 0 {
+				if f.Type != "text" || f.Minimum != nil || f.Maximum != nil || len(f.Default) > 0 {
 					return nil, unsupported
 				}
 			case "max_output_tokens":
-				if f.Type != "integer" || f.Required {
+				if f.Type != "integer" || f.Minimum != nil || f.Required {
 					return nil, unsupported
 				}
 				if f.Maximum != nil {
-					if *f.Maximum == 0 || *f.Maximum > capTokens {
+					if json.Unmarshal(f.Maximum, &limit) != nil || limit == 0 || limit > capTokens || string(f.Maximum) == "null" {
 						return nil, unsupported
 					}
-					limit = *f.Maximum
 				}
 				if len(f.Default) > 0 && (json.Unmarshal(f.Default, &defaultTokens) != nil || defaultTokens == 0 || defaultTokens > limit) {
 					return nil, unsupported
 				}
+			case "temperature":
+				rule := TextTemperatureRule{Required: f.Required}
+				if f.Type != "number" || !readTemperatureValue(f.Minimum, &rule.Minimum) || !readTemperatureValue(f.Maximum, &rule.Maximum) ||
+					rule.Minimum != nil && rule.Maximum != nil && *rule.Minimum > *rule.Maximum {
+					return nil, unsupported
+				}
+				var defaultValue *float64
+				if !readTemperatureValue(f.Default, &defaultValue) || defaultValue != nil && !rule.Accepts(*defaultValue) {
+					return nil, unsupported
+				}
+				temperatures[wire] = rule
 			default:
 				return nil, unsupported
 			}
@@ -210,6 +228,9 @@ func freezeTextConfiguration(frozen []byte, version int64, raw []byte) ([]byte, 
 		}
 	}
 	delete(contract, "text_wire_protocol")
+	delete(contract, "platform_text_images")
+	delete(contract, "platform_text_temperature")
+	delete(contract, "platform_text_default_output_tokens")
 	contract["text_wire_protocols"], _ = json.Marshal(wires)
 	contract["activation_max_output_tokens"], _ = json.Marshal(common)
 	if commonDefault != 0 {
@@ -219,5 +240,19 @@ func freezeTextConfiguration(frozen []byte, version int64, raw []byte) ([]byte, 
 	if len(images) > 0 {
 		contract["platform_text_images"], _ = json.Marshal(images)
 	}
+	if len(temperatures) > 0 {
+		contract["platform_text_temperature"], _ = json.Marshal(temperatures)
+	}
 	return json.Marshal(contract)
+}
+
+func readTemperatureValue(raw json.RawMessage, dest **float64) bool {
+	if raw == nil {
+		return true
+	}
+	return json.Unmarshal(raw, dest) == nil && *dest != nil && !math.IsNaN(**dest) && !math.IsInf(**dest, 0)
+}
+
+func (r TextTemperatureRule) Accepts(value float64) bool {
+	return (r.Minimum == nil || value >= *r.Minimum) && (r.Maximum == nil || value <= *r.Maximum)
 }

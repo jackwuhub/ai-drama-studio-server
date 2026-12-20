@@ -88,7 +88,7 @@ func TestTextProtocolDispatchUsesFrozenTransport(t *testing.T) {
 }
 
 func TestResponsesInputAndFrozenWire(t *testing.T) {
-	valid := `{"input":[{"role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,AA=="}]},{"type":"function_call_output","call_id":"call_test","output":"sunny"}],"tools":[{"type":"function","name":"weather"}],"stream":true,"store":false}`
+	valid := `{"input":[{"role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,AA=="}]},{"type":"function_call_output","call_id":"call_test","output":"sunny"}],"tools":[{"type":"function","name":"weather"}],"stream":true,"store":false,"new_sampling_option":0.1}`
 	var body map[string]json.RawMessage
 	_ = json.Unmarshal([]byte(valid), &body)
 	if err := validateResponsesInput(body); err != nil {
@@ -103,6 +103,9 @@ func TestResponsesInputAndFrozenWire(t *testing.T) {
 	if dispatch, _, err := prepareTextProtocol(TextResponses, wireOpenAIResponses, body); err != nil || !dispatch.nativeResponses || !dispatch.streaming {
 		t.Fatalf("native Responses not selected: %+v %v", dispatch, err)
 	}
+	if got := string(body["new_sampling_option"]); got != "0.1" {
+		t.Fatalf("native extension was not preserved: %s", got)
+	}
 	for _, tc := range []struct {
 		p TextProtocol
 		w string
@@ -115,6 +118,8 @@ func TestResponsesInputAndFrozenWire(t *testing.T) {
 		`{"input":"x","stream":false,"store":true}`,
 		`{"input":"x","stream":false,"background":true}`,
 		`{"input":"x","stream":false,"previous_response_id":"resp_other"}`,
+		`{"input":"x","stream":false,"previousResponseId":"resp_other"}`,
+		`{"input":"x","stream":false,"Tools":[{"type":"file_search"}]}`,
 		`{"input":[{"type":"item_reference","id":"msg_other"}],"stream":false}`,
 		`{"input":[{"role":"user","content":[{"type":"input_file","file_id":"file_other"}]}],"stream":false}`,
 		`{"input":"x","stream":false,"tools":[{"type":"file_search","vector_store_ids":["vs_other"]}]}`,
@@ -162,6 +167,23 @@ func TestGeminiInputAndFrozenWire(t *testing.T) {
 		_ = json.Unmarshal([]byte(raw), &body)
 		if err := validateGeminiInput(body); !errors.Is(err, ErrStoreInput) {
 			t.Fatalf("accepted unintended Gemini request: %s (%v)", raw, err)
+		}
+	}
+}
+
+func TestGeminiTopLevelNativeExtensionsKeepResourceBoundary(t *testing.T) {
+	for _, tc := range []struct {
+		extension string
+		ok        bool
+	}{
+		{`"newStatelessOption":{"level":"medium"}`, true},
+		{`"cached_content":"cachedContents/shared"`, false},
+		{`"Tools":[{"googleSearch":{}}]`, false},
+	} {
+		var body map[string]json.RawMessage
+		err := json.Unmarshal([]byte(`{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"stream":false,`+tc.extension+`}`), &body)
+		if err != nil || (validateGeminiInput(body) == nil) != tc.ok {
+			t.Fatalf("unexpected validation for %s", tc.extension)
 		}
 	}
 }

@@ -177,6 +177,89 @@ func TestRawGeminiFrozenOptions(t *testing.T) {
 	}
 }
 
+func TestRawGeminiPreservesNativeImageOptionsAndBindsFingerprint(t *testing.T) {
+	const input = `{"contents":[{"role":"user","parts":[{"text":"image"}]}],"generationConfig":{"responseModalities":["IMAGE","TEXT"],"imageConfig":{"imageSize":"1K","aspectRatio":"1:1","outputMimeType":"image/png"},"temperature":0.8},"safetySettings":[{"category":"HARM_CATEGORY_HARASSMENT","threshold":"BLOCK_ONLY_HIGH"}]}`
+	mode, body, err := geminiRawMedia(rawMediaObject(t, input))
+	if err != nil || mode != "image_generation" || string(body["prompt"]) != `"image"` {
+		t.Fatalf("native extensions rejected: %s %v", mode, err)
+	}
+	output, err := nativeGeminiImagePayload(json.RawMessage(input), json.RawMessage(`"composed"`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields := rawMediaObject(t, string(output))
+	if string(fields["contents"]) != `[{"parts":[{"text":"composed"}],"role":"user"}]` || string(fields["generationConfig"]) != string(rawMediaObject(t, input)["generationConfig"]) || fields["safetySettings"] == nil {
+		t.Fatalf("native settings lost: %s", output)
+	}
+	req := SubmitRequest{Capability: mode, Body: []byte(`{"prompt":"image"}`), rawMedia: RawGeminiImage, rawGeminiImageBody: []byte(input)}
+	_, a, err := prepareGeneration(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.rawGeminiImageBody = output
+	_, b, err := prepareGeneration(req)
+	if err != nil || a.RequestFingerprint == b.RequestFingerprint || string(b.RequestParameters) != `{}` {
+		t.Fatalf("native settings must affect only the dispatch fingerprint: %v", err)
+	}
+}
+
+func TestRawMediaQuoteProjectsConfiguredFieldsAndRejectsUnsafeExtensions(t *testing.T) {
+	params := map[string]pricing.ParameterSpec{"quality": {Values: []string{"high"}}}
+	const safe = `{"quality":"high","background":"transparent","options":{"seed":7,"effects":["soft",true]}}`
+	for _, capability := range []string{"image_generation", "image_edit", "video_generation"} {
+		out, err := normalizeRawMediaQuoteParameters(capability, []byte(safe), params, true)
+		if err != nil || string(out) != `{"quality":"high"}` {
+			t.Fatalf("%s quote must not include extensions: %s %v", capability, out, err)
+		}
+	}
+	for _, raw := range []string{
+		`{"options":{"uri":"secret"}}`, `{"options":{"seed":"https://localhost/a"}}`,
+		`{"options":{"seed":"/tmp/image.png"}}`, `{"options":{"fileData":{"opaque":true}}}`,
+		`{"options":{"seed":1,"seed":2}}`, `{"n":2}`, `{"numOutputs":2}`, `{"options":{"candidateCount":3}}`, `{"QUALITY":"low"}`,
+	} {
+		if _, err := normalizeRawMediaQuoteParameters("image_generation", []byte(raw), params, true); !errors.Is(err, ErrStoreInput) {
+			t.Errorf("unsafe extension %s passed: %v", raw, err)
+		}
+	}
+	for _, extension := range []string{`"candidateCount":2`, `"options":{"fileUri":"https://private.example/file"}`, `"image_size":"2K"`} {
+		const prefix = `{"contents":[{"role":"user","parts":[{"text":"image"}]}],"generationConfig":{"responseModalities":["TEXT","IMAGE"],"imageConfig":{"imageSize":"1K","aspectRatio":"1:1"},`
+		if _, _, err := geminiRawMedia(rawMediaObject(t, prefix+extension+`}}`)); !errors.Is(err, ErrStoreInput) {
+			t.Errorf("unsafe Gemini options %s passed: %v", extension, err)
+		}
+	}
+}
+
+func TestRawMediaDispatchRetainsNativeExtensionsAndRejectsUnmappedConversions(t *testing.T) {
+	const image = `{"prompt":"draw","background":"transparent"}`
+	for _, protocol := range []RawMediaProtocol{RawImageGeneration, RawImageEdit} {
+		body := rawMediaObject(t, image)
+		req := SubmitRequest{rawMedia: protocol}
+		if err := bindRawMediaContract(t.Context(), req, body, []byte(`{"n":1}`), dispatchContract{}); err != nil || string(body["background"]) != `"transparent"` {
+			t.Fatalf("image field was not retained for %s: %v", protocol, err)
+		}
+		if protocol == RawImageEdit {
+			if err := bindRawMediaContract(t.Context(), req, body, []byte(`{"n":1}`), dispatchContract{MediaInputTransport: "url"}); !errors.Is(err, ErrStoreInput) {
+				t.Fatalf("image form converted unchecked: %v", err)
+			}
+		}
+	}
+	const video = `{"prompt":"move","seconds":7,"motion_strength":"0.8"}`
+	req := SubmitRequest{rawMedia: RawVideo, rawVideoFormExtensions: true}
+	contract := dispatchContract{VideoDurationAs: "duration", PlatformVideoPrompt: "required"}
+	body := rawMediaObject(t, video)
+	if err := bindRawMediaContract(t.Context(), req, body, []byte(`{}`), contract); err != nil || body["seconds"] != nil || string(body["duration"]) != `7` || string(body["motion_strength"]) != `"0.8"` {
+		t.Fatalf("video settings lost or duration misbound: %#v %v", body, err)
+	}
+	contract.MediaInputTransport = "url"
+	if err := bindRawMediaContract(t.Context(), req, rawMediaObject(t, video), []byte(`{}`), contract); !errors.Is(err, ErrStoreInput) {
+		t.Fatalf("video form converted unchecked: %v", err)
+	}
+	req.rawVideoFormExtensions = false // Native JSON remains expressible.
+	if err := bindRawMediaContract(t.Context(), req, rawMediaObject(t, video), []byte(`{}`), contract); err != nil {
+		t.Fatalf("native JSON extension rejected: %v", err)
+	}
+}
+
 type rawMediaMockDB struct{ tx pgx.Tx }
 
 func (db rawMediaMockDB) Begin(context.Context) (pgx.Tx, error) { return db.tx, nil }

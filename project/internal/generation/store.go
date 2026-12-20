@@ -79,7 +79,8 @@ func (s Store) AdmitPostpayTx(ctx context.Context, tx pgx.Tx, req PostpayRequest
 		(req.rawMedia && !req.autoQuote && !upscale) ||
 		(req.Capability == "text" && req.QuoteID != "") || (req.Capability != "text" && !req.autoQuote && !upscale && !storeUUID.MatchString(req.QuoteID)) ||
 		len(req.IdempotencyKey) == 0 || len(req.IdempotencyKey) > 128 || strings.ContainsRune(req.IdempotencyKey, 0) ||
-		!storeDigest.MatchString(req.RequestFingerprint) || len(req.RequestParameters) > 64<<10 ||
+		!storeDigest.MatchString(req.RequestFingerprint) ||
+		len(req.RequestParameters) > 64<<10 && (!req.rawMedia || len(req.RequestParameters) > 1<<20) ||
 		!strings.HasPrefix(parameters, "{") || !json.Valid(req.RequestParameters) || req.ModelID == "" {
 		return job, ErrStoreInput
 	}
