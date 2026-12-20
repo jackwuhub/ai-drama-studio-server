@@ -36,7 +36,7 @@ func (c *Client) nativePost(ctx context.Context, body []byte, path string, strea
 	}
 	if emit == nil || len(body) > maxRequestBytes || !utf8.Valid(body) || json.Unmarshal(body, &input) != nil ||
 		input.Model == "" || len(input.Model) > 200 || input.Stream == nil || *input.Stream != stream ||
-		(path != responsesPath && (len(input.Messages) == 0 || len(input.Messages) > 256)) {
+		(path != responsesPath && len(input.Messages) == 0) {
 		return result, ErrRequest
 	}
 	return c.postText(ctx, body, path, stream, path == messagesPath, emit, func(r io.Reader, emit func([]byte) error) (*Usage, int, error) {

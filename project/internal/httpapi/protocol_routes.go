@@ -255,8 +255,8 @@ func parseTextProtocolInput(raw []byte, protocol generation.TextProtocol) (proto
 		return input, err
 	}
 	var messages []json.RawMessage
-	if json.Unmarshal(body["messages"], &messages) != nil || len(messages) == 0 || len(messages) > 256 {
-		return input, errors.New("messages must contain 1 to 256 messages.")
+	if json.Unmarshal(body["messages"], &messages) != nil || len(messages) == 0 {
+		return input, errors.New("messages must be a non-empty array.")
 	}
 	for _, message := range messages {
 		if _, err := protocolObject(message); err != nil {

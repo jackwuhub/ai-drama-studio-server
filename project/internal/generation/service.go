@@ -332,7 +332,7 @@ func prepareGeneration(req SubmitRequest) (map[string]json.RawMessage, PostpayRe
 		}
 		var stream bool
 		var messages []json.RawMessage
-		if json.Unmarshal(body["stream"], &stream) != nil || (req.TextProtocol == "" && !stream) || json.Unmarshal(body["messages"], &messages) != nil || len(messages) == 0 || len(messages) > 256 {
+		if json.Unmarshal(body["stream"], &stream) != nil || (req.TextProtocol == "" && !stream) || json.Unmarshal(body["messages"], &messages) != nil || len(messages) == 0 {
 			return nil, PostpayRequest{}, ErrStoreInput
 		}
 		if req.TextProtocol == "" {
@@ -464,7 +464,7 @@ func applyMediaSkill(ctx context.Context, manuals stageAssembler, body map[strin
 
 func applySkill(ctx context.Context, manuals stageAssembler, body map[string]json.RawMessage, skill SkillContext, trace *skills.SkillTrace) error {
 	var messages []json.RawMessage
-	if json.Unmarshal(body["messages"], &messages) != nil || skill.Stage == "" || len(messages) >= 256 {
+	if json.Unmarshal(body["messages"], &messages) != nil || skill.Stage == "" {
 		return ErrStoreInput
 	}
 	var story strings.Builder
@@ -640,7 +640,7 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 		}
 		if req.Capability == "text" {
 			var messages []json.RawMessage
-			if json.Unmarshal(body["messages"], &messages) != nil || len(messages) >= 256 {
+			if json.Unmarshal(body["messages"], &messages) != nil {
 				return SubmitResult{}, ErrStoreInput
 			}
 			system, _ := json.Marshal(map[string]string{"role": "system", "content": validationPrompt})

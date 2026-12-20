@@ -47,7 +47,7 @@ func validatePublishedTextImages(protocol TextProtocol, body map[string]json.Raw
 		}
 	}
 	var messages []json.RawMessage
-	if json.Unmarshal(body[field], &messages) != nil || len(messages) == 0 || len(messages) > 256 {
+	if json.Unmarshal(body[field], &messages) != nil || len(messages) == 0 {
 		return ErrStoreInput
 	}
 	for _, raw := range messages {

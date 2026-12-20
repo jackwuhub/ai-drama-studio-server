@@ -82,7 +82,7 @@ func assembleMessages(body []byte) ([]byte, string, error) {
 		}
 	}
 	var turns []json.RawMessage
-	if json.Unmarshal(fields["messages"], &turns) != nil || len(turns) == 0 || len(turns) > 256 {
+	if json.Unmarshal(fields["messages"], &turns) != nil || len(turns) == 0 {
 		return nil, "", ErrRequest
 	}
 	var system []messagesText

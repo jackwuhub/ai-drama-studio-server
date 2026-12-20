@@ -24,7 +24,7 @@ func (c *Client) Gemini(ctx context.Context, body []byte, stream bool, emit func
 	if emit == nil || len(body) > maxRequestBytes || !utf8.Valid(body) || json.Unmarshal(body, &fields) != nil ||
 		json.Unmarshal(fields["model"], &model) != nil || !ValidGeminiModel(model) ||
 		json.Unmarshal(fields["stream"], &flag) != nil || flag == nil || *flag != stream ||
-		json.Unmarshal(fields["contents"], &contents) != nil || len(contents) == 0 || len(contents) > 256 {
+		json.Unmarshal(fields["contents"], &contents) != nil || len(contents) == 0 {
 		return Result{}, ErrRequest
 	}
 	delete(fields, "model")

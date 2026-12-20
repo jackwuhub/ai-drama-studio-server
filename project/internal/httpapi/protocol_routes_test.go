@@ -299,3 +299,17 @@ func TestTextProtocolPassesJSONLargerThanOneMiB(t *testing.T) {
 		t.Fatalf("large request did not reach generation: %d %s", response.Code, response.Body)
 	}
 }
+
+func TestChatAcceptsMoreThan256Messages(t *testing.T) {
+	const message = `{"role":"user","content":"hello"}`
+	called := false
+	r := protocolTestRouter(t, func(_ context.Context, req generation.SubmitRequest, _ func([]byte) error) (generation.SubmitResult, error) {
+		called = strings.Count(string(req.Body), `"content":"hello"`) == 300
+		return generation.SubmitResult{JobID: "prior-job", Replayed: true}, nil
+	})
+	response := httptest.NewRecorder()
+	r.ServeHTTP(response, protocolTestRequest("/v1/chat/completions", `{"model":"public-model","messages":[`+strings.Repeat(message+`,`, 299)+message+`]}`))
+	if !called || response.Code != http.StatusConflict {
+		t.Fatalf("long history did not reach generation intact: %d %s", response.Code, response.Body)
+	}
+}

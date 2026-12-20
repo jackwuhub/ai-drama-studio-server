@@ -73,8 +73,8 @@ func bridgeChatInput(body map[string]json.RawMessage, wire string, streaming boo
 		}
 	}
 	var rawMessages []json.RawMessage
-	if json.Unmarshal(body["messages"], &rawMessages) != nil || len(rawMessages) == 0 || len(rawMessages) > 256 {
-		return nil, &TextParameterError{"messages", "Provide 1 to 256 text messages."}
+	if json.Unmarshal(body["messages"], &rawMessages) != nil || len(rawMessages) == 0 {
+		return nil, &TextParameterError{"messages", "Provide a non-empty array of text messages."}
 	}
 	messages := make([]bridgeChatMessage, 0, len(rawMessages))
 	for _, raw := range rawMessages {

@@ -23,7 +23,7 @@ func applyGenerationSkill(ctx context.Context, manuals stageAssembler, body map[
 	switch req.TextProtocol {
 	case TextOpenAI:
 		var messages []json.RawMessage
-		if json.Unmarshal(body["messages"], &messages) != nil || len(messages) == 0 || len(messages) >= 256 {
+		if json.Unmarshal(body["messages"], &messages) != nil || len(messages) == 0 {
 			return ErrStoreInput
 		}
 		instruction, _ := json.Marshal(map[string]string{"role": "system", "content": prompt})

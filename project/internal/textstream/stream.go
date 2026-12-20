@@ -126,7 +126,7 @@ func (c *Client) Stream(ctx context.Context, body []byte, emit func([]byte) erro
 		Stream   bool              `json:"stream"`
 		Messages []json.RawMessage `json:"messages"`
 	}
-	if json.Unmarshal(body, &request) != nil || request.Model == "" || len(request.Model) > 200 || !request.Stream || len(request.Messages) == 0 || len(request.Messages) > 256 {
+	if json.Unmarshal(body, &request) != nil || request.Model == "" || len(request.Model) > 200 || !request.Stream || len(request.Messages) == 0 {
 		return unknown, ErrRequest
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint+chatPath, bytes.NewReader(body))

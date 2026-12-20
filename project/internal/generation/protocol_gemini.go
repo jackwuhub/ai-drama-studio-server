@@ -25,7 +25,7 @@ func validateGeminiInput(body map[string]json.RawMessage) error {
 		return ErrStoreInput
 	}
 	var contents []geminiInputContent
-	if json.Unmarshal(body["contents"], &contents) != nil || len(contents) == 0 || len(contents) > 256 {
+	if json.Unmarshal(body["contents"], &contents) != nil || len(contents) == 0 {
 		return ErrStoreInput
 	}
 	for _, content := range contents {

@@ -59,7 +59,7 @@ func validateResponsesInput(body map[string]json.RawMessage) error {
 		return nil
 	}
 	var items []json.RawMessage
-	if json.Unmarshal(body["input"], &items) != nil || len(items) == 0 || len(items) > 256 {
+	if json.Unmarshal(body["input"], &items) != nil || len(items) == 0 {
 		return ErrStoreInput
 	}
 	for _, raw := range items {
