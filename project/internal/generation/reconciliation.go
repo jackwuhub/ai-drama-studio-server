@@ -24,6 +24,17 @@ func (s *Service) runMonitoredReconciliation(ctx context.Context, logger *slog.L
 	if s == nil || s.DB == nil {
 		return
 	}
+	var auditRequests chan struct{}
+	if s.Ledger != nil || len(s.Exits) != 0 {
+		auditRequests = make(chan struct{}, 1)
+		auditCtx, cancelAudit := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			s.runUnconfirmedLedgerChecks(auditCtx, logger, auditRequests)
+		}()
+		defer func() { cancelAudit(); <-done }()
+	}
 	ticker := time.NewTicker(reconciliationInterval)
 	defer ticker.Stop()
 	monitor.Heartbeat(time.Now())
@@ -35,6 +46,14 @@ func (s *Service) runMonitoredReconciliation(ctx context.Context, logger *slog.L
 		concurrency: reconciliationConcurrency, capacity: reconciliationBatchSize,
 		timeout: 15 * time.Second, monitor: monitor,
 		manual: manual,
+		onManual: func() {
+			if auditRequests != nil {
+				select {
+				case auditRequests <- struct{}{}:
+				default: // Coalesce triggers while an audit is already queued.
+				}
+			}
+		},
 		scan: func(ctx context.Context, cursor string) ([]pendingDispatch, error) {
 			if s.Ledger == nil && len(s.Exits) == 0 {
 				return nil, nil

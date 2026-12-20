@@ -30,14 +30,16 @@ func (r repository) lockPostpayJob(ctx context.Context, req PostpaySettlementReq
 	}
 	var j postpayJob
 	err = r.tx.QueryRow(ctx, `SELECT j.status,c.status,COALESCE(j.api_key_id::text,''),
-		COALESCE(c.upstream_request_id,j.upstream_request_id,''),p.billing_unit,p.pricing_rule,j.due_points::text,j.charged_points::text,
-		p.upstream_reference,j.reserved_points::text,
+		COALESCE(c.upstream_request_id,j.upstream_request_id,''),
+		COALESCE(`+jobBillingSnapshotSQL+`->>'billing_unit',p.billing_unit),
+		COALESCE(`+jobBillingSnapshotSQL+`->'pricing_rule',p.pricing_rule),j.due_points::text,j.charged_points::text,
+		`+dispatchPriceSourceSQL+`,j.reserved_points::text,
 		COALESCE(c.dispatch_constraints #>> '{aicost_billing,group}','')
 		FROM public.generation_jobs j
 		JOIN public.upstream_calls c ON c.job_id=j.id AND c.sequence_no=1
-		JOIN public.price_versions p ON p.id=j.price_version_id AND p.offering_id=j.offering_id
+		LEFT JOIN public.price_versions p ON `+legacyDispatchPriceSQL+` AND p.offering_id=j.offering_id
 		WHERE j.id=$1 AND j.user_id=$2 AND c.id=$3 AND j.reservation_id IS NULL
-		AND (j.reserved_points=0 OR COALESCE(p.upstream_reference->>'price_multiplier','') <> '')
+		AND `+dispatchPriceAvailableSQL+` AND (j.reserved_points=0 OR `+dispatchLedgerPricedSQL+`)
 		AND (j.status='succeeded' OR j.refunded_points=0) AND c.request_fingerprint=j.request_fingerprint
 		AND (c.upstream_request_id IS NULL OR j.upstream_request_id IS NULL OR c.upstream_request_id=j.upstream_request_id)
 		AND (c.upstream_task_id IS NULL OR j.upstream_task_id IS NULL OR c.upstream_task_id=j.upstream_task_id)

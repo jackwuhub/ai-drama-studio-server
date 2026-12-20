@@ -192,9 +192,17 @@ test('change password preserves whitespace and account rules exclude script synt
   await client.changePassword('  old password  ', '  new password  ')
   assert.equal(JSON.parse(calls[0].body).new_password, '  new password  ')
   assert.ok(validPassword('  new password  '))
+  assert.ok(validPassword('密码1234'))
+  assert.ok(validPassword('😀'.repeat(16)))
+  assert.ok(!validPassword('😀'.repeat(17)))
   assert.ok(!validPassword('short'))
   assert.ok(!validPassword('twelve\nletters'))
   assert.ok(validAccount('Alice_123'))
+  assert.ok(validAccount('A_12'))
+  assert.ok(validAccount('a'.repeat(10)))
+  assert.ok(!validAccount('abc'))
+  assert.ok(!validAccount('a'.repeat(11)))
+  assert.ok(!validAccount('abcd\n'))
   assert.ok(!validAccount('<script>'))
 })
 
@@ -225,24 +233,26 @@ test('business paths and exact request body agree with registered Go routes', as
   assert.equal(calls[8].headers.Authorization, 'Bearer user-session')
 })
 
-test('Key creation omits the points cap by default and accepts a null returned cap', async () => {
-  const { client, calls } = mockClient('user', [{ body: { points_limit: null } }])
+test('Key creation defaults to all models and omits the points cap', async () => {
+  const { client, calls } = mockClient('user', [{ body: { points_limit: null, model_access_mode: 'all' } }])
   client.setToken('user-session')
-  const key = await client.createKey('unlimited', ['model-uuid'])
-  assert.deepEqual(JSON.parse(calls[0].body), { alias: 'unlimited', allowed_offering_ids: ['model-uuid'], expiration_mode: 'permanent' })
+  const key = await client.createKey('unlimited')
+  assert.deepEqual(JSON.parse(calls[0].body), { alias: 'unlimited', allowed_offering_ids: [], expiration_mode: 'permanent' })
   assert.equal(key.points_limit, null)
+  assert.equal(key.model_access_mode, 'all')
 })
 
-test('Key whitelist uses authenticated GET and PATCH with offering ids and an empty success response', async () => {
+test('Key model access GET returns mode, PATCH distinguishes omitted and empty offering ids', async () => {
   const body = { allowed_offering_ids: ['offering-old', 'offering-new'] }
-  const { client, calls } = mockClient('user', [{ body }, { status: 204 }, { status: 204 }, { status: 204 }])
+  const keyModels = { ...body, model_access_mode: 'allowlist' }
+  const { client, calls } = mockClient('user', [{ body: keyModels }, { status: 204 }, { status: 204 }, { status: 204 }])
   await assert.rejects(client.keyModels('private/key'), { status: 401 })
   client.setToken('user-session')
   const { signal } = new AbortController()
-  assert.deepEqual(await client.keyModels('private/key', signal), body)
+  assert.deepEqual(await client.keyModels('private/key', signal), keyModels)
   assert.equal(await client.updateKeyModels('private/key', body.allowed_offering_ids, signal), undefined)
-  assert.equal(await client.updateKeyModels('private/key', body.allowed_offering_ids, signal, '75.123456'), undefined)
-  assert.equal(await client.updateKeyModels('private/key', body.allowed_offering_ids, signal, ''), undefined)
+  assert.equal(await client.updateKeyModels('private/key', undefined, signal, '75.123456'), undefined)
+  assert.equal(await client.updateKeyModels('private/key', [], signal, ''), undefined)
   assert.deepEqual(calls.map(call => [call.method, call.url, call.headers.Authorization]), [
     ['GET', '/api/v1/api-keys/private%2Fkey/models', 'Bearer user-session'],
     ['PATCH', '/api/v1/api-keys/private%2Fkey/models', 'Bearer user-session'],
@@ -252,8 +262,8 @@ test('Key whitelist uses authenticated GET and PATCH with offering ids and an em
   assert.equal(calls[0].cache, 'no-store')
   assert.equal(calls[0].body, undefined)
   assert.deepEqual(JSON.parse(calls[1].body), body)
-  assert.deepEqual(JSON.parse(calls[2].body), { ...body, points_limit: '75.123456' })
-  assert.deepEqual(JSON.parse(calls[3].body), { ...body, points_limit: '' })
+  assert.deepEqual(JSON.parse(calls[2].body), { points_limit: '75.123456' })
+  assert.deepEqual(JSON.parse(calls[3].body), { allowed_offering_ids: [], points_limit: '' })
   assert.ok(calls[1].headers['Idempotency-Key'])
   assert.ok(calls.every(call => call.signal === signal))
 })
@@ -270,7 +280,21 @@ test('public catalog uses authenticated read-only endpoint and preserves only se
     assert.equal(call.headers.Authorization, 'Bearer user-session')
     assert.equal(call.headers['Idempotency-Key'], undefined)
     assert.equal(call.body, undefined)
+    assert.equal(call.cache, 'no-store')
   }
+})
+
+test('model guide detail reads the current published model and bypasses cache', async () => {
+  const model = { id: 'test model', capability: 'text', parameters: { max_output_tokens: { maximum: 234, default: 123 } } }
+  const { client, calls } = mockClient('user', [{ body: model }])
+  client.setToken('user-session')
+  const signal = new AbortController().signal
+  assert.deepEqual(await client.publicModel(model.id, signal), model)
+  assert.equal(calls[0].url, '/api/v1/models/test%20model')
+  assert.equal(calls[0].method, 'GET')
+  assert.equal(calls[0].headers.Authorization, 'Bearer user-session')
+  assert.equal(calls[0].signal, signal)
+  assert.equal(calls[0].cache, 'no-store')
 })
 
 test('public catalog UI is separate from Key offerings and never renders review JSON or markup', () => {
@@ -290,12 +314,12 @@ test('public catalog UI is separate from Key offerings and never renders review 
 
 test('public catalog cards show approved model copy, platform rates and measured connectivity', () => {
   const catalog = readFileSync(new URL('../src/modules/public-models/index.vue', import.meta.url), 'utf8')
-  const card = catalog.match(/<article[\s\S]*?<\/article>/)?.[0] ?? ''
-  assert.match(card, /v-for="\{ model, modes, protocols, connectivity \} in cards"/)
-  assert.match(card, /publicDescription\(model\.description\)/)
+  const card = readFileSync(new URL('../src/modules/public-models/PublicModelCard.vue', import.meta.url), 'utf8')
+  assert.match(catalog, /<PublicModelCard v-for="model in cards"[^>]*@details="openModel"/)
+  assert.match(card, /props\.model\.description/)
   assert.match(card, /<ModelPrice :price="model.price"/)
   assert.match(card, /:value="connectivity.rate"[\s\S]*暂无统计/)
-  assert.match(card, /@click="selectedId = model.id">查看详情/)
+  assert.match(card, /@click="emit\('details', model\.id\)">查看详情/)
   assert.match(catalog, /售价仅供参考/)
   assert.doesNotMatch(card, /quoteFields|<a-form|公开参数名/)
 })
@@ -392,6 +416,18 @@ test('wallet consumption and membership responses retain their public fields', a
   assert.deepEqual(calls.map(call => call.url), ['/api/v1/wallet/consumption?limit=20&cursor=cursor-uuid&type=image', '/api/v1/me/activation'])
 })
 
+test('Key model consumption filters its read and subsequent cursor', async () => {
+  const { client, calls } = mockClient('user', [{ body: { items: [] } }, { body: { items: [] } }])
+  client.setToken('user-session')
+  await client.consumption('', '', '', '', 'key-id', 'offering-id')
+  await client.consumption('last-job', 'text', '', '', 'key-id', 'offering-id')
+  assert.deepEqual(calls.map(call => call.url), [
+    '/api/v1/wallet/consumption?limit=20&api_key_id=key-id&offering_id=offering-id',
+    '/api/v1/wallet/consumption?limit=20&cursor=last-job&type=text&api_key_id=key-id&offering_id=offering-id',
+  ])
+  assert.ok(calls.every(call => call.method === 'GET' && call.cache === 'no-store'))
+})
+
 test('activation history pages use scoped bearer GETs and opaque cursors', async () => {
   for (const [domain, method, path, token] of [
     ['user', 'redemptions', '/api/v1/me/activation-codes', 'owner-session'],
@@ -416,33 +452,29 @@ test('activation history pages use scoped bearer GETs and opaque cursors', async
   }
 })
 
-test('activation list UI pages with scoped cursors and guards stale tab/session responses', () => {
+test('operator activation list UI pages with scoped cursors and guards stale tab/session responses', () => {
   const source = readFileSync(new URL('../src/workspace/use-workspace.ts', import.meta.url), 'utf8')
-  const views = readFileSync(new URL('../src/modules/user-activations/index.vue', import.meta.url), 'utf8') + readFileSync(new URL('../src/modules/admin-activations/index.vue', import.meta.url), 'utf8')
-  for (const [list, offset, hasMore, epoch, load, more, method, label] of [
-    ['redemptions', 'redemptionOffset', 'redemptionHasMore', 'redemptionEpoch', 'loadRedemptions', 'moreRedemptions', 'redemptions', '加载更多激活记录'],
-    ['operatorCodes', 'operatorCodeOffset', 'operatorCodeHasMore', 'operatorCodeEpoch', 'loadOperatorCodes', 'moreOperatorCodes', 'operatorCodes', '加载更多激活码'],
-  ]) {
-    assert.match(source, new RegExp(`const ${offset} = ref\\(0\\)`))
-    assert.match(source, new RegExp(`const ${hasMore} = ref\\(false\\)`))
-    assert.match(source, new RegExp(`async function ${load}\\(\\)`))
-    const next = source.split(`async function ${more}()`)[1]?.split('\n}')[0]
-    assert.ok(next, `${more} exists`)
-    assert.match(next, new RegExp(`api\\.${method}\\(cursor\\)`))
-    assert.match(next, new RegExp(`${list}\\.value\\.push\\(\\.\\.\\.page\\.items\\)`))
-    assert.match(next, new RegExp(`${offset}\\.value \\+= page\\.items\\.length`))
-    assert.match(next, new RegExp(`${list === 'redemptions' ? 'redemptionCursor' : 'operatorCodeCursor'}\\.value = page\\.next_cursor \\|\\| ''`))
-    assert.match(next, new RegExp(`epoch !== ${epoch} \\|\\| currentTab\\.value !== '激活码' \\|\\| !profile\\.value`))
-    assert.match(source, new RegExp(`${epoch}\\+\\+`))
-    assert.match(views, new RegExp(`state\\.${hasMore}[^>]*state\\.${more}[^>]*>${label}`))
-  }
-  assert.match(source, /redemptions\.value = \[\]; redemptionOffset\.value = 0; redemptionCursor\.value = ''/)
+  const inventory = readFileSync(new URL('../src/modules/admin-activations/index.vue', import.meta.url), 'utf8')
+  const users = readFileSync(new URL('../src/modules/users/index.vue', import.meta.url), 'utf8')
+  assert.match(source, /const operatorCodeOffset = ref\(0\)/)
+  assert.match(source, /const operatorCodeHasMore = ref\(false\)/)
+  assert.match(source, /async function loadOperatorCodes\(\)/)
+  const next = source.split('async function moreOperatorCodes()')[1]?.split('\n}')[0]
+  assert.ok(next, 'moreOperatorCodes exists')
+  assert.match(next, /api\.operatorCodes\(cursor\)/)
+  assert.match(next, /operatorCodes\.value\.push\(\.\.\.page\.items\)/)
+  assert.match(next, /operatorCodeOffset\.value \+= page\.items\.length/)
+  assert.match(next, /operatorCodeCursor\.value = page\.next_cursor \|\| ''/)
+  assert.match(next, /epoch !== operatorCodeEpoch \|\| currentTab\.value !== '激活码' \|\| !profile\.value/)
+  assert.match(source, /operatorCodeEpoch\+\+/)
+  assert.match(inventory, /state\.operatorCodeHasMore[^>]*state\.moreOperatorCodes[^>]*>加载更多激活码/)
   assert.match(source, /operatorCodes\.value = \[\]; operatorCodeOffset\.value = 0; operatorCodeCursor\.value = ''/)
   assert.doesNotMatch(source, /更多记录功能待开发/)
-  assert.match(views, /data-index="CodePrefix" title="码前缀"/)
-  assert.match(views, /<code v-if="record\.Code">\{\{ record\.Code \}\}<\/code><span[^>]*>\{\{ record\.Prefix \}\}（仅前缀）/)
+  assert.match(users, /data-index="CodePrefix" title="码前缀"/)
+  assert.match(users, /state\.userActivationHasMore[^>]*state\.moreUserActivations[^>]*>加载更多激活记录/)
+  assert.match(inventory, /<code v-if="record\.Code">\{\{ record\.Code \}\}<\/code><span[^>]*>\{\{ record\.Prefix \}\}（仅前缀）/)
   assert.doesNotMatch(source, /\{\{ code\.code \}\}/)
-  assert.match(views, /v-if="state\.freshActivation"/)
+  assert.match(inventory, /v-if="state\.freshActivation"/)
   assert.match(source, /userActivationHasMore.*moreUserActivations/)
 })
 
@@ -592,6 +624,23 @@ test('user status and download filters pass through without altering global coun
   assert.equal(query.get('cursor'), userGenerationCursor)
 })
 
+test('operator media detail is a cancellable operator-only read', async () => {
+  const detail = { id: 'job/one', type: 'video', details: { requested_fps: 60, reference_video_count: 1 } }
+  const operator = mockClient('admin', [{ body: detail }])
+  const user = mockClient('user', [])
+  operator.client.setToken('operator-session')
+  user.client.setToken('owner-session')
+  const { signal } = new AbortController()
+  assert.deepEqual(await operator.client.adminMediaDetail(detail.id, signal), detail)
+  assert.equal(operator.calls[0].url, '/api/v1/admin/generations/job%2Fone')
+  assert.equal(operator.calls[0].method, 'GET')
+  assert.equal(operator.calls[0].headers.Authorization, 'Bearer operator-session')
+  assert.equal(operator.calls[0].body, undefined)
+  assert.equal(operator.calls[0].signal, signal)
+  await assert.rejects(user.client.adminMediaDetail(detail.id), error => error.status === 404)
+  assert.equal(user.calls.length, 0)
+})
+
 test('operator refund sends only a reason and retains exact decimal strings', async () => {
   const result = { id: 'job/one', refund_amount: '10.000100', refunded_points: '11.000100', replayed: false }
   const { client, calls } = mockClient('admin', [{ body: result }])
@@ -606,6 +655,20 @@ test('operator refund sends only a reason and retains exact decimal strings', as
   assert.equal(formatActualCharge({ actual_charged_points: '10.100000', status: 'succeeded' }), '10.1')
   assert.equal(formatActualCharge({ actual_charged_points: null, status: 'failed' }), '未扣费')
   assert.equal(formatActualCharge({ actual_charged_points: null, status: 'running' }), '待结算')
+})
+
+test('operator close encodes the task ID and sends only a reason, preserving the close receipt', async () => {
+  const receipt = { id: 'job/one', status: 'expired', status_reason: 'operator_closed', replayed: true }
+  const operator = mockClient('admin', [{ body: receipt }])
+  const user = mockClient('user', [])
+  operator.client.setToken('operator-session')
+  assert.deepEqual(await operator.client.closeGeneration(receipt.id, '上游无回执'), receipt)
+  assert.equal(operator.calls[0].url, '/api/v1/admin/generations/job%2Fone/close')
+  assert.equal(operator.calls[0].method, 'POST')
+  assert.deepEqual(JSON.parse(operator.calls[0].body), { reason: '上游无回执' })
+  assert.equal(operator.calls[0].headers.Authorization, 'Bearer operator-session')
+  await assert.rejects(user.client.closeGeneration(receipt.id, '不允许'), { status: 404 })
+  assert.equal(user.calls.length, 0)
 })
 
 test('operator generation filters pass RFC3339 dates and server pagination cursor without mutation', async () => {
@@ -787,6 +850,14 @@ test('operator upstream sync sends no payload, price, or publish request', async
   assert.equal(calls[0].body, undefined)
   assert.equal(calls[0].headers.Authorization, 'Bearer operator-session')
   assert.ok(calls[0].headers['Idempotency-Key'])
+})
+
+test('operator can read the selected channel visibility', async () => {
+  const { client, calls } = mockClient('admin', [{ status: 200, body: { model_ids: ['candidate'] } }])
+  client.setToken('operator-session')
+  assert.deepEqual(await client.upstreamModelVisibility('aicost-v2'), { model_ids: ['candidate'] })
+  assert.deepEqual(calls.map(call => [call.method, call.url]), [['GET', '/api/v1/admin/upstream/models/visibility?exit=aicost-v2']])
+  assert.equal(calls[0].headers.Authorization, 'Bearer operator-session')
 })
 
 test('review migration and upstream configuration errors retain safe diagnostic codes', async () => {

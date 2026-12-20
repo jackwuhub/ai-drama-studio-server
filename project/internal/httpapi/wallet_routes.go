@@ -1,17 +1,24 @@
 package httpapi
 
 import (
+	"context"
+	"fmt"
+	"math/big"
 	"net/http"
+	"regexp"
+	"strings"
 	"time"
 
+	"ai-drama-studio-server/internal/models"
 	"ai-drama-studio-server/internal/wallet"
 	"github.com/gin-gonic/gin"
 )
 
-func RegisterWalletRoutes(user, admin *gin.RouterGroup, service wallet.Service) {
+func RegisterWalletRoutes(user, admin *gin.RouterGroup, service wallet.Service, catalogs ...userModelNameCatalog) {
 	if !service.Available() {
 		return
 	}
+	catalog := activeUserModelCatalog(catalogs)
 	user.GET("/wallet", func(c *gin.Context) {
 		value, err := service.GetBalance(c.Request.Context(), UserID(c))
 		if err != nil {
@@ -25,25 +32,14 @@ func RegisterWalletRoutes(user, admin *gin.RouterGroup, service wallet.Service) 
 		if !ok {
 			return
 		}
-		var dates wallet.ConsumptionDates
-		for _, filter := range []struct {
-			name string
-			date **time.Time
-		}{{"from", &dates.From}, {"to", &dates.To}} {
-			if values, present := c.GetQueryArray(filter.name); present {
-				if len(values) != 1 {
-					businessError(c, wallet.ErrInput)
-					return
-				}
-				value, err := time.Parse(time.RFC3339, values[0])
-				if err != nil {
-					businessError(c, wallet.ErrInput)
-					return
-				}
-				*filter.date = &value
-			}
+		filter, ok := walletConsumptionFilter(c)
+		if !ok {
+			return
 		}
-		page, err := service.ConsumptionHistory(c.Request.Context(), UserID(c), c.Query("type"), c.Query("cursor"), limit, dates)
+		page, err := service.ConsumptionHistory(c.Request.Context(), UserID(c), filter, c.Query("cursor"), limit)
+		if err == nil {
+			err = projectWalletConsumption(c.Request.Context(), catalog, &page)
+		}
 		if err != nil {
 			businessError(c, err)
 			return
@@ -76,4 +72,110 @@ func RegisterWalletRoutes(user, admin *gin.RouterGroup, service wallet.Service) 
 		}
 		c.JSON(http.StatusOK, result)
 	})
+}
+
+func walletConsumptionFilter(c *gin.Context) (wallet.ConsumptionFilter, bool) {
+	filter := wallet.ConsumptionFilter{Category: c.Query("type")}
+	for _, param := range []struct {
+		name string
+		id   *string
+	}{{"api_key_id", &filter.APIKeyID}, {"offering_id", &filter.OfferingID}} {
+		if values, present := c.GetQueryArray(param.name); present {
+			if len(values) != 1 {
+				businessError(c, wallet.ErrInput)
+				return wallet.ConsumptionFilter{}, false
+			}
+			if !requiredID(c, values[0]) {
+				return wallet.ConsumptionFilter{}, false
+			}
+			*param.id = values[0]
+		}
+	}
+	for _, param := range []struct {
+		name string
+		date **time.Time
+	}{{"from", &filter.From}, {"to", &filter.To}} {
+		if values, present := c.GetQueryArray(param.name); present {
+			if len(values) != 1 {
+				businessError(c, wallet.ErrInput)
+				return wallet.ConsumptionFilter{}, false
+			}
+			value, err := time.Parse(time.RFC3339, values[0])
+			if err != nil {
+				businessError(c, wallet.ErrInput)
+				return wallet.ConsumptionFilter{}, false
+			}
+			*param.date = &value
+		}
+	}
+	return filter, true
+}
+
+func projectWalletConsumption(ctx context.Context, catalog userModelNameCatalog, page *wallet.ConsumptionPage) error {
+	fields := make([]*string, 0, len(page.Items)+len(page.UsageByModel)+len(page.ModelFilters))
+	for i := range page.Items {
+		fields = append(fields, &page.Items[i].Model)
+	}
+	for i := range page.UsageByModel {
+		fields = append(fields, &page.UsageByModel[i].Model)
+	}
+	callNames := make([]string, len(page.ModelFilters))
+	for i := range page.ModelFilters {
+		callNames[i] = page.ModelFilters[i].PublicModelID
+		fields = append(fields, &callNames[i])
+	}
+	if err := projectUserModelRows(ctx, catalog, fields, func(value **string) (*string, *string) { return *value, nil }); err != nil {
+		return err
+	}
+	for i := range page.ModelFilters {
+		option := &page.ModelFilters[i]
+		label := safeWalletModelFilterLabel(option.Model, option.PublicModelID)
+		// The catalog can return the original ID when there is no public alias.
+		if label == "" && callNames[i] != option.PublicModelID {
+			label = safeWalletModelFilterLabel(callNames[i], option.PublicModelID)
+		}
+		if label == "" {
+			label = "平台模型"
+		}
+		option.Model = label
+	}
+	// Missing names belong to the existing Other row, not a duplicate row
+	// or a fake ID that would be mistaken for the name of another model.
+	if catalog == nil || len(page.UsageByModel) == 0 {
+		return nil
+	}
+	usage := make([]wallet.ModelConsumption, 0, len(page.UsageByModel))
+	other := make(map[string]*big.Rat)
+	var kinds []string
+	for _, row := range page.UsageByModel {
+		if row.Model != "" {
+			usage = append(usage, row)
+			continue
+		}
+		points, ok := new(big.Rat).SetString(row.Points)
+		if !ok {
+			return fmt.Errorf("invalid wallet model point total")
+		}
+		if other[row.Type] == nil {
+			other[row.Type] = new(big.Rat)
+			kinds = append(kinds, row.Type)
+		}
+		other[row.Type].Add(other[row.Type], points)
+	}
+	for _, kind := range kinds {
+		usage = append(usage, wallet.ModelConsumption{Type: kind, Points: other[kind].FloatString(6)})
+	}
+	page.UsageByModel = usage
+	return nil
+}
+
+var walletModelUUID = regexp.MustCompile(`(?i)\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b`)
+
+func safeWalletModelFilterLabel(label, modelID string) string {
+	label = strings.TrimSpace(label)
+	if internalUserModelToken.MatchString(label) || walletModelUUID.MatchString(label) ||
+		(modelID != "" && strings.EqualFold(label, modelID)) || models.PublicModelDisplayName(label) != label {
+		return ""
+	}
+	return label
 }

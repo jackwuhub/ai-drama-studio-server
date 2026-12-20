@@ -5,6 +5,8 @@ import (
 	"errors"
 	"sort"
 	"time"
+
+	"ai-drama-studio-server/internal/pricing"
 )
 
 // Pricing is an explicitly approved public POINTS tariff, not an upstream cost.
@@ -137,18 +139,20 @@ func validPoints(s string) bool {
 }
 
 type PublicModel struct {
-	MaxOutputTokens uint64          `json:"max_output_tokens,omitempty"`
-	ID              string          `json:"id"`
-	OfferingID      string          `json:"offering_id"`
-	Name            string          `json:"name"`
-	Description     string          `json:"description,omitempty"`
-	Icon            string          `json:"icon,omitempty"`
-	Capability      string          `json:"capability"`
-	Modes           []string        `json:"modes"`
-	Parameters      map[string]any  `json:"parameters"`
-	Price           PublicPrice     `json:"price"`
-	API             []APICapability `json:"api"`
-	PublishedAt     time.Time       `json:"-"`
+	ParameterPairs  []pricing.ParameterPairRule `json:"parameter_pairs,omitempty"`
+	MaxOutputTokens uint64                      `json:"max_output_tokens,omitempty"`
+	ID              string                      `json:"id"`
+	OfferingID      string                      `json:"offering_id"`
+	Name            string                      `json:"name"`
+	Description     string                      `json:"description,omitempty"`
+	Icon            string                      `json:"icon,omitempty"`
+	Capability      string                      `json:"capability"`
+	Modes           []string                    `json:"modes"`
+	Parameters      map[string]any              `json:"parameters"`
+	Price           PublicPrice                 `json:"price"`
+	API             []APICapability             `json:"api"`
+	PublishedAt     time.Time                   `json:"-"`
+	MetricsModelID  string                      `json:"-"` // Internal lookup key, never a public calling name.
 }
 
 // PublicModes describes the request shapes, independently of billing units.
@@ -171,9 +175,19 @@ func PublicModes(capability string, videoReferenceImage bool) []string {
 }
 
 type PublicPrice struct {
-	Unit      string `json:"unit"`
-	Rule      string `json:"rule"`
-	MaxPoints string `json:"max_points,omitempty"`
+	Unit           string                     `json:"unit"`
+	Rule           string                     `json:"rule"`
+	MaxPoints      string                     `json:"max_points,omitempty"`
+	TieredEstimate *PublicTieredPriceEstimate `json:"tiered_estimate,omitempty"`
+}
+
+// PublicTieredPriceEstimate is a display-only reference for a specified
+// short-context request mix, not a quote or billing input.
+type PublicTieredPriceEstimate struct {
+	Points                 string `json:"points"`
+	InputTokensPerRequest  uint64 `json:"input_tokens_per_request"`
+	OutputTokensPerRequest uint64 `json:"output_tokens_per_request"`
+	Requests               uint64 `json:"requests"`
 }
 
 // TieredPublicRule describes ledger pricing without exposing upstream terms.

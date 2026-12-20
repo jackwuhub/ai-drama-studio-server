@@ -1,3 +1,5 @@
+import type { ManualAICostModelInput, PriceDraftInput, PricingRule, PricingUnit, UpstreamCatalogModel, UpstreamChannel, UpstreamModelType } from './types'
+
 export interface CapabilityField {
   name: string; label: string; type: 'text' | 'integer' | 'number' | 'enum' | 'boolean'; required: boolean
   default?: string | number | boolean
@@ -8,12 +10,75 @@ export interface CapabilityInput {
 }
 export interface CapabilityRule { type: 'exclusive' | 'requires' | 'allowed_pairs'; fields: string[]; pairs?: string[][] }
 export interface ModelCapability {
-  id: 'image_generation' | 'image_edit' | 'video_generation' | 'video_upscale'; label: string
-  adapter: 'openai_image' | 'gemini_image' | 'aicost_video'
+  id: 'text_chat' | 'text_responses' | 'text_claude' | 'text_gemini' | 'image_generation' | 'image_edit' | 'video_generation' | 'video_image_to_video' | 'video_to_video' | 'video_upscale'; label: string
+  adapter: 'openai_chat' | 'openai_responses' | 'claude_messages' | 'gemini_text' | 'openai_image' | 'gemini_image' | 'aicost_video'
+  media_input_transport?: 'multipart' | 'url'
+  field_order?: string[]
   parameters: CapabilityField[]; inputs: CapabilityInput[]; rules: CapabilityRule[]
 }
 export interface CapabilityTemplate { schema_version: number; model_id: string; capabilities: ModelCapability[] }
-export interface CapabilityDraft { version: number; status: 'draft'; template: CapabilityTemplate; updated_at: string }
+export type CapabilitySaveStatus = 'draft' | 'published'
+export interface CapabilityDraft {
+  version: number; status: CapabilitySaveStatus; model_type?: UpstreamModelType; template: CapabilityTemplate; updated_at: string
+  source: 'saved' | 'catalog' | 'empty'; catalog_default?: CapabilitySuggestion; public_description?: string
+}
+export type OperatorModelStatus = CapabilitySaveStatus | 'unpublished'
+export interface OperatorPricePreview {
+  upstream_rates?: PricingRule
+  tiered_sample?: { points: string; input_tokens_per_request: number; output_tokens_per_request: number; requests: number }
+  points_per_yuan: string
+}
+export interface OperatorModelConfiguration {
+  public_model_id: string
+  offering_id: string
+  upstream_model_id: string
+  model_type: UpstreamModelType
+  status: OperatorModelStatus
+  revision: number
+  template: CapabilityTemplate
+  public_description: string
+  billing_unit?: PricingUnit
+  pricing_rule?: PricingRule
+  price_preview?: OperatorPricePreview
+  markup_percent?: string
+  supports_markup_edit: boolean
+  legacy_price_version_id?: string
+  updated_at?: string
+}
+export interface UpdateOperatorModelInput {
+  expected_revision: number
+  expected_status: OperatorModelStatus
+  legacy_price_version_id?: string
+  template: CapabilityTemplate
+  markup_percent?: string
+  public_description?: string
+}
+export type OperatorModelPriceInput = { catalog_price: PriceDraftInput; operator_declared?: never } |
+  { operator_declared: ManualAICostModelInput; catalog_price?: never }
+export type CreateOperatorModelInput = OperatorModelPriceInput & { template: CapabilityTemplate; public_description?: string }
+export type CreateOperatorModelResult = OperatorModelConfiguration & { status: 'draft' }
+export interface NewOperatorModelSelection {
+  channel: UpstreamChannel
+  price: OperatorModelPriceInput
+  catalogModel?: UpstreamCatalogModel
+  modelId: string
+  modelType: UpstreamModelType
+  snapshotId?: string
+  displayName?: string
+  upstreamDescription?: string
+  icon?: unknown
+}
+export interface CapabilitySuggestionBinding {
+  template_id: string; source: string; status: string; path: string
+  required: string[]; optional: string[]; content_types: string[]; capability_ids: ModelCapability['id'][]
+}
+export interface CapabilitySuggestion {
+  snapshot_id: string; catalog_version: string; parser_version: string
+  model_type?: UpstreamModelType
+  capabilities: ModelCapability[]; bindings: CapabilitySuggestionBinding[]; issues: string[]
+  description?: string; parameter_hints?: Record<string, string[]>
+  official_specs?: { source: string; scope: string; detail: string }[]
+}
 export interface CapabilityValues {
   capability: string; parameters: Record<string, unknown>; files: { field: string; mime: string; bytes: number }[]
 }

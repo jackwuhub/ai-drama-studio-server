@@ -2,7 +2,9 @@ package creatorstats
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 )
@@ -100,5 +102,61 @@ func TestReportSeriesAndExactTotals(t *testing.T) {
 	}
 	if missing.Trend[1].Metrics.NetPoints != "0.000000" || missing.Trend[1].Source != "snapshot" {
 		t.Fatal("marked empty day should be zero")
+	}
+}
+
+func TestReportPublicModelNamesKeepUnnamedUsageInOther(t *testing.T) {
+	now := time.Date(2026, 12, 19, 0, 30, 0, 0, reportingLocation)
+	p := planWindow(now, "7d")
+	days := map[int64]bool{}
+	for day := p.start; day.Before(p.today); day = day.AddDate(0, 0, 1) {
+		days[day.Unix()] = true
+	}
+	const known = "mdl-0123456789abcdef0123456789abcdef"
+	const hidden = "mdl-abcdef0123456789abcdef0123456789"
+	const hiddenToo = "mdl-11111111111111111111111111111111"
+	slots := map[int64][]*reportRow{}
+	add := func(at time.Time, id, amount string, calls int64) {
+		t.Helper()
+		r := &reportRow{bucket: at, modelID: id, modelName: "Model " + id}
+		r.value.calls = calls
+		if err := r.setPoints(amount, "0.000000"); err != nil {
+			t.Fatal(err)
+		}
+		slots[at.Unix()] = append(slots[at.Unix()], r)
+	}
+	add(p.today, known, "1.250000", 1)
+	add(p.today, hidden, "2.100000", 5)
+	add(p.today, hidden, "3.000000", 3) // same model may have multiple keys
+	add(p.today, hiddenToo, "4.100001", 2)
+	add(p.start, known, "2.500000", 1)
+	add(p.start, hidden, "0.250000", 1)
+	add(p.start, "legacy", "3.000000", 1)
+	const callName = "image-preview"
+	err := projectReportModels(context.Background(), slots, func(_ context.Context, ids []string) (map[string]string, error) {
+		if len(ids) != 4 {
+			t.Fatalf("expected distinct IDs across both periods: %v", ids)
+		}
+		return map[string]string{known: callName, hidden: "", hiddenToo: "", "legacy": "legacy"}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	report := (reportData{plan: p, days: days, bySlot: slots}).report("7d", now)
+	body, err := json.Marshal(report)
+	if err != nil || strings.Contains(string(body), "mdl-") {
+		t.Fatalf("internal ID escaped into report: %v %s", err, body)
+	}
+	if len(report.Series) != 3 || *report.Series[0].ModelID != callName || report.Series[0].ModelName != callName || !report.Series[2].Other || report.Series[2].ModelID != nil {
+		t.Fatalf("invalid public series: %+v", report.Series)
+	}
+	if len(report.Current.Models) != 1 || report.Current.Models[0].ModelID != callName || len(report.Previous.Models) != 2 || *report.Current.ModelCount != 3 || report.Current.Totals.NetPoints != "10.450001" {
+		t.Fatalf("invalid rankings or totals: models=%+v previous=%+v totals=%+v", report.Current.Models, report.Previous.Models, report.Current.Totals)
+	}
+	if other := report.Current.Trend[6].Series[2]; other.ModelID != nil || other.Metrics.Calls != 10 || other.Metrics.ChargedPoints != "9.200001" {
+		t.Fatalf("unresolved model totals lost or selectable: %+v", other)
+	}
+	if other := report.Previous.Trend[0].Series[2]; other.ModelID != nil || other.Metrics.Calls != 1 || other.Metrics.ChargedPoints != "0.250000" {
+		t.Fatalf("previous period unresolved model totals lost: %+v", other)
 	}
 }

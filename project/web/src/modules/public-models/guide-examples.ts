@@ -1,40 +1,28 @@
-import type { PublicModel } from '../../api/types.ts'
+import type { ModelProtocol, PublicModel, PublishedModelInput } from '../../api/types.ts'
 import { protocolLabels, publicModelParameters } from '../../shared/model-catalog.ts'
 
-export const PLACEHOLDER_GATEWAY = 'https://www.baidu.com'
+export const PUBLIC_GATEWAY = 'http://api.yuchuangworks.com'
 
-export function guideGateway(configured: string | undefined, origin: string | undefined) {
-  try {
-    const url = new URL(configured?.trim() || origin || '')
-    const host = url.hostname.replace(/\.$/, '')
-    if (['http:', 'https:'].includes(url.protocol) && !url.username && !url.password && !url.search && !url.hash && url.pathname === '/' && host !== 'baidu.com' && !host.endsWith('.baidu.com')) {
-      return { root: url.origin, placeholder: false }
-    }
-  } catch { /* No usable deployment address. */ }
-  return { root: PLACEHOLDER_GATEWAY, placeholder: true }
+export function guideBaseURL(protocol: string, root: string) {
+  // OpenAI clients append resource paths to /v1; Anthropic and Gemini
+  // clients append paths that already include the API version.
+  return protocol.startsWith('openai_') ? `${root}/v1` : root
 }
 
-const text = {
-  label: '文字', request: '默认使用 OpenAI Chat：POST /v1/chat/completions。换模型只改 model，网关负责协议转换。',
-  options: '文字对话和公开标注的流式输出可统一接入；工具、多模态和结构化输出不属于跨协议文本适配范围。',
-}
-const image = {
-  label: '图片', request: '文生图传提示词；图生图用对应接口并附原图。',
-  options: '尺寸、张数、格式等选项，仅在模型公布了相应规格时填写。',
-}
-const video = {
-  label: '视频', request: '提交视频提示词；收到任务 ID 后，先查状态，再取结果。',
-  options: '时长、画幅等按公开规格填写；仅在接口公布素材字段时传参考素材。',
-}
+const text = { label: '文字' }
+const image = { label: '图片' }
+const video = { label: '视频' }
 
-export const guideCategories = [text, image, video]
-
-type GuideField = { key: string; example: string; purpose: string; condition?: string }
+type GuideField = { key: string; example?: string; purpose: string; condition?: string }
+type GuidePair = { fields: string[]; pairs: string[][] }
+type GuideRoute = { endpoint: string; protocol: string; label: string; auth: string; body: string; mode?: string; streaming: boolean; async: boolean; media: string; fields: GuideField[]; pairs?: GuidePair[]; notes?: string[]; files?: GuideFile[]; inlineImage?: string }
+type GuideFile = { field: string; filename: string; required: boolean }
+type Parameter = ReturnType<typeof publicModelParameters>[number]
 
 const videoFields: Record<string, GuideField> = {
   model: { key: 'model', example: '"模型公开 ID"', purpose: '选择执行任务的视频模型。' },
   prompt: { key: 'prompt', example: '"镜头缓慢推进，人物转身看向街道"', purpose: '描述主体、动作、场景和镜头；做参考图转视频时可用来指定静态画面如何动。' },
-  seconds: { key: 'seconds', example: '5', purpose: '设置目标视频时长，单位为秒；当前平台规则为 5–15 秒。', condition: '5–15 的整数；seconds 与 duration 二选一。仅对上架后的新视频配置生效，固定参数模型可能另有规格限制。' },
+  seconds: { key: 'seconds', example: '5', purpose: '设置目标视频时长，单位为秒。', condition: '填写模型公布的整数秒数；seconds 与 duration 二选一。' },
   aspect_ratio: { key: 'aspect_ratio', example: '"9:16"', purpose: '设置画幅；例如 9:16 是竖屏，16:9 是横屏。', condition: '以该模型支持的画幅为准。' },
   resolution: { key: 'resolution', example: '"720p"', purpose: '设置输出分辨率，不会改变画幅。', condition: '以该模型支持的分辨率为准，有些型号固定分辨率。' },
   size: { key: 'size', example: '"2560x1440"', purpose: '直接指定宽×高像素尺寸。', condition: '只有该模型明确公布 size 才传。' },
@@ -48,80 +36,309 @@ const videoFields: Record<string, GuideField> = {
   audio_reference: { key: 'audio_reference', example: '["https://example.com/voice.mp3"]', purpose: '提供参考音频。', condition: '须同时传 reference_images。' },
 }
 
-export const guideVideoParams = [videoFields.model, videoFields.prompt, videoFields.seconds, videoFields.aspect_ratio, videoFields.resolution,
-  { ...videoFields.image, condition: '只有接口公布该字段才可传；其他素材字段见具体模型。' }]
-
-export const guideRequestParams: Record<string, GuideField[]> = {
-  视频: guideVideoParams,
-  图片: [
-    { key: 'prompt', example: '"改成水彩画风"', purpose: '描述要生成的画面，或对原图做哪些修改。' },
-    { key: 'image', example: 'input.png', purpose: '提供原图；OpenAI 兼容编辑接口上传文件，Gemini 按协议传 inlineData。', condition: '仅图生图或编辑接口。' },
-    { key: 'size', example: '"1024x1024"', purpose: '控制输出尺寸。', condition: '只按该模型及接口公布的规格填写。' },
-  ],
-  文字: [
-    { key: 'messages', example: '[{"role":"user","content":"介绍故事背景"}]', purpose: '使用 OpenAI Chat 消息格式，不必按模型改用 input 或 contents。' },
-    { key: 'stream', example: 'true', purpose: '用 OpenAI Chat SSE 接收逐段输出。', condition: '只在该模型公布支持流式时使用。' },
-    { key: 'max_tokens', example: '128', purpose: '限制最多生成多少 Token。', condition: '请勿同时填写 max_completion_tokens。' },
-  ],
+type GuideModel = Pick<PublicModel, 'capability' | 'max_output_tokens' | 'parameter_pairs'> & {
+  parameters?: PublicModel['parameters']; api?: (Pick<ModelProtocol, 'protocol' | 'endpoint'> & Partial<ModelProtocol>)[]
 }
-
-type GuideModel = Pick<PublicModel, 'api' | 'parameters' | 'capability'>
 
 const bearer = 'Authorization: Bearer（加平台 Key）'
 const geminiEndpoint = /^\/v1beta\/models\/\{(?:id|model)\}:(?:generateContent|streamGenerateContent\?alt=sse)$/
 const mediaFields = new Set(['image', 'images', 'videos', 'audios', 'reference_images', 'start_frame', 'end_frame', 'audio_reference'])
+const singleVideoFields = new Set(['image', 'start_frame', 'end_frame'])
+const imageMimes = ['image/png', 'image/jpeg', 'image/webp']
+const audioMimes = ['audio/mpeg', 'audio/wav']
+const fileExtensions: Readonly<Record<string, string>> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'video/mp4': 'mp4', 'audio/mpeg': 'mp3', 'audio/wav': 'wav' }
+const positiveInt = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value > 0
+
+function uploadSlot(slot: PublishedModelInput | undefined, name: string, mimes: string[], maxCount: number, maxBytes: number) {
+  if (!slot || slot.name !== name || typeof slot.required !== 'boolean' || !positiveInt(slot.max_count) || slot.max_count > maxCount || !positiveInt(slot.max_bytes) || slot.max_bytes > maxBytes ||
+      !Array.isArray(slot.mime_types) || !slot.mime_types.length || new Set(slot.mime_types).size !== slot.mime_types.length || !slot.mime_types.every(mime => mimes.includes(mime))) return undefined
+  return slot
+}
+
+function byteLimit(bytes: number) {
+  const mib = 1024 * 1024
+  return bytes % mib === 0 ? `${bytes / mib} MiB` : bytes % 1024 === 0 ? `${bytes / 1024} KiB` : `${bytes} 字节`
+}
+
+function slotLimit(slot: PublishedModelInput, item: string) {
+  return `${slot.required ? '必填' : '可选'} · 最多 ${slot.max_count} ${item} · 每个不超过 ${byteLimit(slot.max_bytes)} · ${slot.mime_types.join('、')}。`
+}
+
+function tokenParameters(model: GuideModel, parameters: Parameter[]) {
+  const cap = parameters.find(row => row.key === 'max_output_tokens')
+  const spec = model.parameters?.max_output_tokens as { maximum?: unknown; default?: unknown; gateway_only?: unknown } | undefined
+  if (!cap || !spec || spec.gateway_only === true || spec.maximum !== model.max_output_tokens || !positiveInt(spec.default) || spec.default > Number(cap.value)) return cap
+  cap.defaultValue = String(spec.default)
+  return cap
+}
+
+function publicSetting(key: string, parameter: Parameter, purpose: string, numeric = false, note = ''): GuideField {
+  const value = parameter.defaultValue || parameter.value.split(numeric ? /–|、/ : '、')[0]
+  return { key, example: numeric ? value : JSON.stringify(value), purpose,
+    condition: `公布规格：${parameter.value}。${parameter.required ? '必填。' : ''}${parameter.defaultValue ? `默认 ${parameter.defaultValue}。` : ''}${note}` }
+}
+
+function publicPairs(model: GuideModel, fields: GuideField[], find: (key: string) => Parameter | undefined, sanitize: (text: string) => string): GuidePair[] {
+  if (!Array.isArray(model.parameter_pairs)) return []
+  return model.parameter_pairs.slice(0, 8).flatMap(rule => {
+    if (!Array.isArray(rule?.fields) || rule.fields.length !== 2 || !Array.isArray(rule.pairs)) return []
+    const wireNames = rule.fields.map(name => model.capability === 'video_generation' && ['count', 'seconds', 'duration'].includes(name) ? 'seconds' : name)
+    if (wireNames[0] === wireNames[1] || !wireNames.every(key => fields.some(field => field.key === key))) return []
+    const specs = rule.fields.map(name => find(name))
+    if (!specs.every(spec => spec !== undefined)) return []
+    const pairs = rule.pairs.slice(0, 64).flatMap(pair => {
+      if (!Array.isArray(pair) || pair.length !== 2) return []
+      const values = pair.map((value, idx) => {
+        if (typeof value !== 'string' && !positiveInt(value)) return ''
+        const text = String(value)
+        if (sanitize(text) !== text) return ''
+        const spec = specs[idx].value
+        const range = /^(\d+)–(\d+)$/.exec(spec)
+        return spec.split('、').includes(text) || range && /^[1-9]\d*$/.test(text) && Number(text) >= Number(range[1]) && Number(text) <= Number(range[2]) ? text : ''
+      })
+      return values.every(Boolean) ? [values] : []
+    })
+    return pairs.length ? [{ fields: wireNames, pairs }] : []
+  })
+}
 
 function requestFormat(protocol: string, endpoint: string, capability: string, hasDuration: boolean) {
-  if (protocol === 'openai_chat' && endpoint === '/v1/chat/completions') {
+  if (capability === 'text' && protocol === 'openai_chat' && endpoint === '/v1/chat/completions') {
     return { auth: bearer, body: '用 JSON 提交 model 和 messages。' }
   }
-  if (protocol === 'openai_responses' && endpoint === '/v1/responses') {
+  if (capability === 'text' && protocol === 'openai_responses' && endpoint === '/v1/responses') {
     return { auth: bearer, body: '用 JSON 提交 model 和 input。' }
   }
-  if (protocol === 'anthropic_messages' && endpoint === '/v1/messages') {
+  if (capability === 'text' && protocol === 'anthropic_messages' && endpoint === '/v1/messages') {
     return { auth: 'x-api-key；anthropic-version: 2023-06-01', body: '用 JSON 提交 model、messages 和 max_tokens。' }
   }
   if (protocol === 'gemini_generate_content' && geminiEndpoint.test(endpoint)) {
+    if (capability !== 'text' && (capability !== 'image_edit' && capability !== 'image_generation' || !endpoint.endsWith(':generateContent'))) return undefined
     const input = '用公开模型 ID 替换路径中的占位符；用 JSON 在 contents[].parts[].text 传输入。'
-    const imageConfig = '按图片接口要求填写 generationConfig 中的输出模态及图片规格。'
+    const imageConfig = '必须传 generationConfig.responseModalities: ["TEXT","IMAGE"] 和 generationConfig.imageConfig: {"imageSize":"1K","aspectRatio":"1:1"}。'
     const body = capability === 'image_edit' ? `${input}原图放在同一条消息的 inlineData part。${imageConfig}`
       : capability === 'image_generation' ? `${input}${imageConfig}` : input
     return { auth: 'x-goog-api-key', body }
   }
-  if (protocol === 'openai_images' && endpoint === '/v1/images/generations') {
+  if (capability === 'image_generation' && protocol === 'openai_images' && endpoint === '/v1/images/generations') {
     return { auth: bearer, body: '用 JSON 提交 model 和 prompt。' }
   }
-  if (protocol === 'openai_images' && endpoint === '/v1/images/edits') {
+  if (capability === 'image_edit' && protocol === 'openai_images' && endpoint === '/v1/images/edits') {
     return { auth: bearer, body: '用 multipart/form-data 提交 model、prompt 和 image 原图文件。' }
   }
-  if (protocol === 'openai_videos' && endpoint === '/v1/videos') {
+  if (capability === 'video_generation' && protocol === 'openai_videos' && endpoint === '/v1/videos') {
     return { auth: bearer, body: `用 JSON 提交 model 和 prompt。${hasDuration ? '按公开时长规格填写 seconds。' : ''}` }
   }
-  return { auth: '', body: '请按已公布协议构造请求，不要猜测字段。' }
+  return undefined
+}
+
+function textFields(protocol: string, streaming: boolean, cap: Parameter | undefined, slot: PublishedModelInput | undefined) {
+  const outputKey = protocol === 'openai_responses' ? 'max_output_tokens' : protocol === 'gemini_generate_content' ? 'generationConfig.maxOutputTokens' : 'max_tokens'
+  const messages = '[{"role":"user","content":"介绍故事背景"}]'
+  const input: GuideField = protocol === 'openai_responses'
+    ? { key: 'input', example: slot?.required ? undefined : '"介绍故事背景"', purpose: '传入文字；带图片时使用消息数组。' }
+    : protocol === 'gemini_generate_content'
+      ? { key: 'contents', example: '[{"role":"user","parts":[{"text":"介绍故事背景"}]}]', purpose: '按 Gemini 原生结构提交文字。' }
+      : { key: 'messages', example: slot?.required ? undefined : messages, purpose: '提交对话消息。' }
+  if (protocol === 'openai_responses' && !slot) input.purpose = '传入文字提示。'
+  const fields = [input]
+  if (cap || protocol === 'anthropic_messages') {
+    const alias = protocol === 'openai_chat' ? '也可用 max_completion_tokens，但不能同时填写两者。' : ''
+    const limit = cap ? `公布上限 ${cap.value}。` : ''
+    const omission = protocol === 'anthropic_messages' ? `必填。${cap?.defaultValue ? `可显式填写公布的默认值 ${cap.defaultValue}。` : ''}`
+      : cap?.defaultValue ? `省略时使用默认值 ${cap.defaultValue}。` : ''
+    fields.push({ key: outputKey, example: cap?.defaultValue || cap?.value, purpose: '限制输出 Token 数量，不是上下文窗口。', condition: `${limit}${omission}${alias}` })
+  }
+  if (streaming && protocol !== 'gemini_generate_content') fields.push({ key: 'stream', example: 'true', purpose: '设置为 true 接收 SSE。' })
+  if (slot) {
+    const uri = `data:${slot.mime_types[0]};base64,…`
+    const responses = protocol === 'openai_responses'
+    fields.push({ key: responses ? 'input[].content[].image_url' : 'messages[].content[].image_url.url',
+      example: JSON.stringify(responses ? { type: 'input_image', image_url: uri } : { type: 'image_url', image_url: { url: uri } }),
+      purpose: `在 ${responses ? 'input[].content' : 'messages[].content'} 里添加 type 为 ${responses ? 'input_image' : 'image_url'} 的图片项。只接受 Base64 Data URI，不接受远程 URL 或 file_id。`,
+      condition: `${slotLimit(slot, '张')}整份 JSON（含编码后素材）不超过 1 MiB。` })
+  }
+  return fields
+}
+
+const imageSettings: Readonly<Record<string, string>> = { size: '设置输出尺寸。', resolution: '设置输出分辨率。', quality: '选择输出质量。', output_format: '选择输出文件格式。', moderation: '设置内容审核模式。', n: '设置输出张数。' }
+
+function imageFields(protocol: string, edit: boolean, parameters: Parameter[], slot: PublishedModelInput | undefined) {
+  const gemini = protocol === 'gemini_generate_content'
+  const fields: GuideField[] = [{ key: gemini ? 'contents[].parts[].text' : 'prompt', example: `"${edit ? '改成水彩画风' : '绘制水彩风格的古镇'}"`, purpose: '描述画面或希望怎样修改原图。' }]
+  if (edit) {
+    const mime = slot?.mime_types[0] ?? 'image/png'
+    fields.push({ key: gemini ? 'contents[].parts[].inlineData' : 'image',
+      example: gemini ? JSON.stringify({ inlineData: { mimeType: mime, data: '…' } }) : `input.${fileExtensions[mime]}`,
+      purpose: gemini ? '在文字之后添加一个 inlineData part；mimeType 填实际 MIME，data 传原始 Base64（不带 Data URI 前缀）。'
+        : '在 multipart/form-data 的 image 文件字段上传一张本地原图。',
+      condition: slot ? slotLimit(slot, '张') : '必填一张原图。' })
+  }
+  if (!gemini) for (const [key, purpose] of Object.entries(imageSettings)) {
+    const spec = parameters.find(row => row.key === key)
+    if (spec) fields.push(publicSetting(key, spec, purpose, key === 'n'))
+  }
+  return fields
+}
+
+function publishedVideoSlots(uploads: ModelProtocol['video_uploads']) {
+  return Object.entries(uploads ?? {}).flatMap(([field, raw]) => {
+    if (!mediaFields.has(field)) return []
+    const audio = field === 'audios' || field === 'audio_reference'
+    const count = singleVideoFields.has(field) ? 1 : field === 'audio_reference' ? 3 : audio || field === 'videos' ? 10 : 30
+    const slot = uploadSlot(raw, field, audio ? audioMimes : field === 'videos' ? ['video/mp4'] : imageMimes, count, 20 * 1024 * 1024)
+    return slot ? [slot] : []
+  })
+}
+
+function videoMediaFields(uploads: PublishedModelInput[], legacy: [string, number][]) {
+  if (!uploads.length) return legacy.map(([field, count]) => ({ ...videoFields[field], condition: `最多 ${count} 个。${videoFields[field].condition ?? ''}` }))
+  return uploads.map(slot => {
+    const field = videoFields[slot.name]
+    const purpose = field.purpose.replace('以数组传入参考图片；即使只有一张也使用数组。', '上传参考图片。')
+    return { key: slot.name, example: `input.${fileExtensions[slot.mime_types[0]]}`, purpose,
+      condition: `${slotLimit(slot, '个文件')}${singleVideoFields.has(slot.name) ? '' : '多文件重复同名表单字段。'}${field.condition ?? ''}` }
+  })
 }
 
 export function guideModel(model: GuideModel, sanitize: (text: string) => string) {
   const isImage = model.capability === 'image_generation' || model.capability === 'image_edit'
   const category = isImage ? image : model.capability === 'video_generation' ? video : model.capability === 'text' ? text : undefined
-  const parameters = publicModelParameters(model.parameters, sanitize)
-  const routes = (model.api ?? []).flatMap(route => {
+  const parameters = publicModelParameters(model.parameters, sanitize, model.max_output_tokens)
+  const cap = model.capability === 'text' ? tokenParameters(model, parameters) : undefined
+  const find = (key: string) => parameters.find(parameter => parameter.key === key)
+  const routes = (model.api ?? []).flatMap<GuideRoute>(route => {
     if (!/^\/v1(?:beta)?(?:\/[\w{}:-]+)+(?:\?alt=sse)?$/.test(route.endpoint)) return []
     const mediaSpec = Object.entries(route.media_inputs ?? {})
       .filter(([field, count]) => mediaFields.has(field) && Number.isSafeInteger(count) && count > 0)
-    const isVideo = route.protocol === 'openai_videos' && route.endpoint === '/v1/videos'
-    const fields = isVideo ? [videoFields.model, videoFields.prompt, ...['seconds', 'aspect_ratio', 'resolution'].map(key => {
-      const spec = parameters.find(parameter => parameter.key === (key === 'seconds' ? 'count' : key))
-      return { ...videoFields[key], condition: spec ? `公布规格：${spec.value}。${key === 'seconds' ? 'seconds 与 duration 二选一。' : ''}`
-        : `${videoFields[key].condition} 此型号未公布具体取值。` }
-    }), ...parameters.filter(parameter => parameter.key === 'size').map(parameter => ({ ...videoFields.size, condition: `公布规格：${parameter.value}。` })),
-    ...mediaSpec.map(([field, count]) => ({ ...videoFields[field], condition: `最多 ${count} 个。${videoFields[field].condition ?? ''}` }))] : []
+    const isVideo = model.capability === 'video_generation' && route.protocol === 'openai_videos' && route.endpoint === '/v1/videos'
+    if (isVideo && route.mode === 'video_upscale' && route.async === true && mediaSpec.some(([field, count]) => field === 'videos' && count === 1)) {
+      const resolution = parameters.find(parameter => parameter.key === 'resolution')?.value
+      const fps = parameters.find(parameter => parameter.key === 'fps')
+      return [{
+        endpoint: route.endpoint, protocol: route.protocol, label: '视频超分', auth: bearer,
+        files: [{ field: 'videos', filename: 'input.mp4', required: true }],
+        body: '仅支持 multipart/form-data。先传 model，再上传 videos 本地文件；不接受远程 URL，仅按实际用量后付。',
+        mode: route.mode, streaming: false, async: true, media: 'videos（必传一个本地 MP4 / MOV）', fields: [
+          { ...videoFields.model, condition: '必须放在文件之前。' },
+          { key: 'videos', example: 'input.mp4', purpose: '必传一个不超过 80 MB 的本地 MP4 或 MOV 文件。' },
+          ...(resolution ? [{ key: 'resolution', example: resolution, purpose: `可选；只能使用固定分辨率 ${resolution}。` }] : []),
+          ...(fps ? [{ key: 'fps', example: fps.defaultValue || fps.value.split('、')[0], purpose: `${fps.required ? '必填' : '可选'}；取值为 ${fps.value}${fps.defaultValue ? `，默认 ${fps.defaultValue}` : ''}。` }] : []),
+        ],
+      }]
+    }
+    if (route.mode === 'video_upscale') return []
+    const duration = parameters.find(parameter => ['count', 'seconds', 'duration'].includes(parameter.key))
+    const format = requestFormat(route.protocol, route.endpoint, model.capability, !!duration)
+    if (!format) return []
+    const streaming = route.streaming === true
+    let fields: GuideField[] = []
+    let media = mediaSpec.map(([field, count]) => `${field}（最多 ${count} 个）`).join('、')
+    const notes: string[] = []
+    let files: GuideFile[] = []
+    let inlineImage: string | undefined
+    if (model.capability === 'text') {
+      const slot = route.mode === 'native' && ['openai_chat', 'openai_responses'].includes(route.protocol) ? uploadSlot(route.text_image_input, 'images', imageMimes, 8, 512 * 1024) : undefined
+      fields = textFields(route.protocol, streaming, cap, slot)
+      if (slot?.required) inlineImage = slot.mime_types[0]
+    } else if (isImage) {
+      const slot = uploadSlot(route.image_upload, 'image', imageMimes, 1, 764 * 1024)
+      fields = imageFields(route.protocol, model.capability === 'image_edit', parameters, slot?.required ? slot : undefined)
+      if (model.capability === 'image_edit') {
+        const mime = slot?.mime_types[0] ?? 'image/png'
+        if (route.protocol === 'gemini_generate_content') inlineImage = mime
+        else files = [{ field: 'image', filename: `input.${fileExtensions[mime]}`, required: true }]
+      }
+    } else if (isVideo) {
+      // Do not apply the older URL/count guide to a configured local-only route.
+      const hasUploadSpec = route.video_uploads != null
+      const uploads = publishedVideoSlots(route.video_uploads)
+      files = uploads.map(slot => ({ field: slot.name, filename: `input.${fileExtensions[slot.mime_types[0]]}`, required: slot.required }))
+      if (hasUploadSpec) media = uploads.map(slot => `${slot.name}（最多 ${slot.max_count} 个）`).join('、')
+      fields = [videoFields.model, videoFields.prompt, ...['seconds', 'aspect_ratio', 'resolution', 'size'].flatMap(key => {
+        const spec = key === 'seconds' ? duration : find(key)
+        return spec ? [publicSetting(key, spec, videoFields[key].purpose, key === 'seconds', key === 'seconds' ? 'seconds 与 duration 二选一。' : '')] : []
+      }), ...videoMediaFields(uploads, hasUploadSpec ? [] : mediaSpec)]
+      if (uploads.length) {
+        format.body = `用 multipart/form-data 提交 model、prompt 和本地素材文件；素材不接受 URL 或内联 Base64。让客户端生成 boundary，整表单不超过 24 MiB。${duration ? '按公开时长规格填写 seconds。' : ''}${uploads.some(slot => slot.required) ? '' : '不传素材时可用 JSON。'}`
+      } else if (!hasUploadSpec && mediaSpec.length) {
+        format.body += '旧版素材字段仅公布数量。可使用 JSON 提交公网 HTTPS 素材 URL；如使用本地文件，改用 multipart/form-data，具体文件限制以接口为准。'
+      }
+      if (fields.some(field => field.key === 'start_frame' || field.key === 'end_frame')) notes.push('使用首帧／尾帧时，不要同时传其他图片、视频或音频素材。')
+      const referenceImages = fields.filter(field => ['image', 'images', 'reference_images'].includes(field.key)).map(field => field.key)
+      if (referenceImages.length > 1) notes.push(`${referenceImages.join('、')} 不可混用。`)
+      if (fields.some(field => field.key === 'audios') && fields.some(field => field.key === 'audio_reference')) notes.push('audios 与 audio_reference 不可混用。')
+    }
     return [{
-      endpoint: route.endpoint,
+      endpoint: route.endpoint, protocol: route.protocol,
       label: route.protocol === 'openai_chat' ? 'OpenAI Chat（推荐）' : Object.hasOwn(protocolLabels, route.protocol) ? protocolLabels[route.protocol] : '平台接口',
-      ...requestFormat(route.protocol, route.endpoint, model.capability, parameters.some(parameter => parameter.key === 'count')),
-      streaming: route.streaming === true, async: route.async === true, fields,
-      media: mediaSpec.map(([field, count]) => `${field}（最多 ${count} 个）`).join('、'),
+      ...format, mode: route.mode, streaming, async: route.async === true, fields, notes, pairs: publicPairs(model, fields, find, sanitize), media, files, inlineImage,
     }]
   })
   return { category, parameters, routes }
+}
+
+// Pick jointly valid examples: per-field first choices need not satisfy all
+// published allowed-pairs rules. Fail closed if there is no bounded solution.
+function exampleSettings(route: GuideRoute) {
+  const keys = new Set(['max_tokens', 'max_output_tokens', 'generationConfig.maxOutputTokens', 'size', 'resolution', 'quality', 'output_format', 'moderation', 'n', 'seconds', 'aspect_ratio', 'fps'])
+  const numeric = new Set(['max_tokens', 'max_output_tokens', 'generationConfig.maxOutputTokens', 'n', 'seconds', 'fps'])
+  const entries = route.fields.filter(field => keys.has(field.key) && field.example).map(({ key, example }) => {
+    const raw = example!
+    const value = raw.startsWith('"') ? JSON.parse(raw) as string : raw
+    return [key, numeric.has(key) ? Number(value) : value] as const
+  }).filter(([, value]) => typeof value === 'string' || positiveInt(value))
+  const rules = route.pairs ?? []
+  let budget = 8192
+  function choose(index: number, picked: Record<string, string>) : Record<string, string> | undefined {
+    if (--budget < 0) return undefined
+    const rule = rules[index]
+    if (!rule) return picked
+    for (const pair of rule.pairs) {
+      if (rule.fields.some((field, i) => picked[field] !== undefined && picked[field] !== pair[i])) continue
+      const next = Object.assign({}, picked, Object.fromEntries(rule.fields.map((field, i) => [field, pair[i]])))
+      const result = choose(index + 1, next)
+      if (result) return result
+    }
+  }
+  const picked = choose(0, {})
+  if (!picked) return undefined
+  return { ...Object.fromEntries(entries), ...Object.fromEntries(Object.entries(picked).map(([key, value]) => [key, numeric.has(key) ? Number(value) : value])) }
+}
+
+export function guideConnection(route: GuideRoute, modelID: string, root: string) {
+  if (!modelID) return undefined
+  const path = route.endpoint.replace(/\{(?:id|model)\}/, encodeURIComponent(modelID))
+  const url = root + path
+  const gemini = route.protocol === 'gemini_generate_content'
+  const claude = route.protocol === 'anthropic_messages'
+  const settings = exampleSettings(route)
+  if (!settings) return { url }
+  const prompt = '请帮我写一段关于海边小镇的故事。'
+  const mediaPrompt = '水彩风格的海边小镇，柔和的晨光。'
+  const image = route.inlineImage
+  const inlineData = image ? `data:${image};base64,REPLACE_WITH_IMAGE_BASE64` : ''
+  const outputLimit = settings['generationConfig.maxOutputTokens']
+  delete settings['generationConfig.maxOutputTokens']
+  let body: Record<string, unknown> = { model: modelID, ...settings }
+  if (route.protocol === 'openai_chat') {
+    body.messages = [{ role: 'user', content: image ? [{ type: 'text', text: prompt }, { type: 'image_url', image_url: { url: inlineData } }] : prompt }]
+  } else if (claude) {
+    body.messages = [{ role: 'user', content: prompt }]
+    if (body.max_tokens === undefined) body.max_tokens = 128
+  } else if (route.protocol === 'openai_responses') {
+    body.input = image ? [{ role: 'user', content: [{ type: 'input_text', text: prompt }, { type: 'input_image', image_url: inlineData }] }] : prompt
+  } else if (gemini) {
+    const isImage = route.mode === 'adapted'
+    body = { contents: [{ role: 'user', parts: [{ text: isImage ? mediaPrompt : prompt }, ...(image ? [{ inlineData: { mimeType: image, data: 'REPLACE_WITH_IMAGE_BASE64' } }] : [])] }] }
+    if (isImage) body.generationConfig = { responseModalities: ['TEXT', 'IMAGE'], imageConfig: { imageSize: '1K', aspectRatio: '1:1' } }
+    else if (outputLimit !== undefined) body.generationConfig = { maxOutputTokens: outputLimit }
+  } else if (route.mode !== 'video_upscale') {
+    body.prompt = mediaPrompt
+  }
+  if (route.streaming && !gemini && !route.async) body.stream = true
+  const requiredFiles = (route.files ?? []).filter(file => file.required)
+  const optionalReference = route.files?.find(file => file.field === 'reference_images')
+  if (requiredFiles.some(file => file.field === 'audio_reference') && optionalReference && !requiredFiles.includes(optionalReference)) requiredFiles.push(optionalReference)
+  return { url, json: JSON.stringify(body, null, 2), requiredFiles, inlineImage: image }
 }

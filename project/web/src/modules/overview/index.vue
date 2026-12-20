@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { AppstoreOutlined, FundOutlined, SafetyCertificateOutlined, ThunderboltOutlined, WalletOutlined } from '@ant-design/icons-vue'
+import { AppstoreOutlined, FundOutlined, ThunderboltOutlined, WalletOutlined } from '@ant-design/icons-vue'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ApiError, formatActualCharge } from '../../api/client'
-import type { Generation, Membership, UsageAlert, UsageAlerts, UsageDashboard, UsageDetailFilter, UsageDetailItem, UsageWindow, Wallet } from '../../api/types'
+import type { Generation, UsageAlert, UsageAlerts, UsageDashboard, UsageDetailFilter, UsageDetailItem, UsageWindow, Wallet } from '../../api/types'
 import ModelIcon from '../../components/ModelIcon.vue'
 import type { WorkspaceState } from '../../workspace/use-workspace'
 import { generationStatusLabel, inProgressStatuses } from '../generations/status'
@@ -14,7 +14,6 @@ const props = defineProps<{ state: WorkspaceState }>()
 const loading = ref(false)
 const errors = ref<Record<string, string>>({})
 const wallet = ref<Wallet | null>(null)
-const membership = ref<Membership | null>(null)
 const tasks = ref<Generation[]>([])
 const loadedAt = ref('')
 let epoch = 0
@@ -86,14 +85,6 @@ const comparison = computed(() => {
     calls: periodChange(comparable.reduce((n, [a]) => n + (a.api_calls ?? 0), 0), comparable.reduce((n, [, b]) => n + (b.api_calls ?? 0), 0)),
     points: periodChange(sumPointValues(comparable.map(([a]) => a.metrics!.net_points)), sumPointValues(comparable.map(([, b]) => b.metrics!.net_points))),
   }
-})
-const membershipLabel = computed(() => {
-  if (!membership.value) return '—'
-  if (!membership.value.active) return membership.value.redeemed_count ? '已到期' : '未激活'
-  const remaining = Date.parse(membership.value.expires_at ?? '') - Date.now()
-  if (!Number.isFinite(remaining)) return '有效使用中'
-  if (remaining <= 0) return '已到期'
-  return remaining < 86_400_000 ? '不足 1 天' : `剩余 ${Math.floor(remaining / 86_400_000)} 天`
 })
 const cards = computed(() => [
   { key: 'calls', icon: ThunderboltOutlined, title: 'API Key 调用', value: report.value?.current.api?.calls?.toLocaleString('zh-CN') ?? '—', note: '所有 API Key', compare: comparison.value.calls },
@@ -208,7 +199,6 @@ async function load() {
   const trends = loadTrends()
   await Promise.all([
     capture('wallet', () => api.wallet(), value => { wallet.value = value }),
-    capture('membership', () => api.membership(), value => { membership.value = value }),
     capture('tasks', () => api.generations('media', '', '', false, 5), page => { tasks.value = page.items }),
     capture('alerts', () => api.usageAlerts(), value => { alerts.value = value }),
     trends,
@@ -231,10 +221,7 @@ onBeforeUnmount(() => { epoch++; trendRequest?.abort(); detailRequest?.abort() }
         <h1>创作用量概览</h1>
         <p>查看模型调用、积分消耗和近期生成任务。</p>
       </div>
-      <div class="overview-actions">
-        <a-button class="hero-action" :disabled="state.busy" @click="state.chooseTab('激活码')"><template #icon><SafetyCertificateOutlined /></template>会员：{{ membershipLabel }}</a-button>
-        <span v-if="loadedAt" class="updated-at">更新于 {{ loadedAt }}</span>
-      </div>
+      <span v-if="loadedAt" class="updated-at">更新于 {{ loadedAt }}</span>
     </header>
 
     <a-alert v-if="alerts?.items.length" type="warning" show-icon message="待处理提醒">
@@ -347,9 +334,6 @@ onBeforeUnmount(() => { epoch++; trendRequest?.abort(); detailRequest?.abort() }
 .overview-heading h1 { margin: 7px 0 5px; font-size: clamp(25px, 4vw, 34px); line-height: 1.2; }
 .overview-heading p { margin: 0; color: var(--pro-on-hero-muted); font-size: 14px; }
 .eyebrow { width: fit-content; padding: 3px 9px; border: 1px solid var(--pro-hero-line); border-radius: 999px; color: var(--pro-hero-highlight); font-size: 12px; font-weight: 650; }
-.overview-actions { display: grid; justify-items: end; gap: 16px; }
-.hero-action:not(:disabled) { background: var(--pro-hero-panel); border-color: var(--pro-hero-line); color: var(--pro-on-hero); }
-.hero-action:not(:disabled):hover { background: var(--pro-hero-panel); border-color: var(--pro-hero-highlight); color: var(--pro-hero-highlight); }
 .updated-at { color: var(--pro-on-hero-muted); font-size: 12px; }
 .section-heading h2 { margin: 0; font-size: 19px; }
 .section-heading p { margin: 4px 0 0; }
@@ -376,6 +360,5 @@ onBeforeUnmount(() => { epoch++; trendRequest?.abort(); detailRequest?.abort() }
 .recent-section { min-width: 0; box-shadow: var(--pro-shadow); }
 .model-identity { display: flex; align-items: center; gap: 8px; overflow-wrap: anywhere; }
 @media (max-width: 1100px) { .summary-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-@media (max-width: 600px) { .overview-actions { justify-items: start; } }
 @media (max-width: 400px) { .summary-grid { grid-template-columns: minmax(0, 1fr); } }
 </style>

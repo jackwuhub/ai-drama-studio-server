@@ -1,7 +1,10 @@
-.PHONY: test vet build web-build check migrate deploy dev-api
+.PHONY: test test-deploy vet build web-build check migrate package deploy deploy-api deploy-web smoke dev-api
 
 test:
 	go test ./...
+
+test-deploy:
+	python3 -B -m unittest discover -s scripts -p test_deploy.py
 
 vet:
 	go vet ./...
@@ -13,7 +16,7 @@ build:
 web-build:
 	cd web && pnpm install --frozen-lockfile && pnpm build
 
-check: test vet build
+check: test test-deploy vet build
 
 migrate:
 	go run ./cmd/migrate
@@ -22,6 +25,13 @@ migrate:
 dev-api:
 	@set -a; . ./config/app.env || exit $$?; set +a; exec python3 scripts/dev_api.py
 
-# 从项目根目录执行：make deploy（首次部署需先完成服务器准备）。
-deploy:
-	python3 scripts/deploy.py
+# 本地生成 Linux 发布包，不连接服务器。
+package:
+	python3 scripts/deploy.py package
+
+# 先推送同名 Git 标签，详见发布与运维手册。
+deploy deploy-api deploy-web:
+	python3 scripts/deploy.py $@ --version "$(VERSION)"
+
+smoke:
+	python3 scripts/deploy.py smoke

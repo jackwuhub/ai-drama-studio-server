@@ -1,34 +1,65 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { guideCategories, guideGateway, guideModel } from '../src/modules/public-models/guide-examples.ts'
+import { guideBaseURL, guideConnection, guideModel, PUBLIC_GATEWAY } from '../src/modules/public-models/guide-examples.ts'
 
 const module = name => readFileSync(new URL(`../src/modules/public-models/${name}.vue`, import.meta.url), 'utf8')
 
-test('guide is available both in the catalog and in model detail, without invoking a live API', () => {
+test('guide is only in model detail and copying never invokes the API', () => {
   const view = module('index')
   const guide = module('ModelGuide')
-  assert.match(view, /<ModelGuide\s*\/>/)
+  assert.doesNotMatch(view, /<ModelGuide\s*\/>/)
   assert.match(view, /<ModelGuide[^>]+:model="selectedModel" :public-id="publicId\(selectedModel\)"/)
-  assert.deepEqual(guideCategories.map(category => category.label), ['文字', '图片', '视频'])
-  assert.ok(guideCategories.every(category => category.request && category.options))
-  assert.match(guide, /GET \/v1\/models/)
-  assert.match(guide, /<a-modal[^>]+title="API 使用文档"/)
-  assert.match(guide, /<section v-else-if="detail"[^>]*>\s*<h3>支持的功能与字段/)
+  assert.doesNotMatch(guide, /<a-modal/)
+  assert.match(guide, /<section[^>]*>\s*<h3>API 使用文档/)
+  assert.match(guide, /navigator\.clipboard\.writeText\(value\)/)
+  assert.match(guide, /Base URL（接口基础地址）[\s\S]*完整请求地址[\s\S]*支持字段[\s\S]*JSON 请求示例/)
+  assert.match(guide, /v-if="routes.length > 1"/)
   assert.doesNotMatch(view, /<h3>API Key 调用|<h3>调用规格/)
-  assert.doesNotMatch(guide, /fetch\(|localStorage|sessionStorage|clipboard|curl|<input|sk-[a-zA-Z0-9]/)
+  assert.doesNotMatch(guide, /fetch\(|localStorage|sessionStorage|<input|sk-[a-zA-Z0-9]/)
 })
 
-test('guide uses configured gateway or current origin, and marks Baidu as non-callable', () => {
-  assert.deepEqual(guideGateway(undefined, 'http://127.0.0.1:5173'), { root: 'http://127.0.0.1:5173', placeholder: false })
-  assert.deepEqual(guideGateway('https://api.example.test/', 'http://127.0.0.1:5173'), { root: 'https://api.example.test', placeholder: false })
-  for (const url of [undefined, 'https://www.baidu.com', 'https://www.baidu.com.', 'https://api.example.test/v1']) {
-    assert.deepEqual(guideGateway(url, undefined), { root: 'https://www.baidu.com', placeholder: true })
-  }
+test('guide separates protocol-specific Base URLs from the complete public HTTP request address', () => {
+  const [chat] = show('text', [route('openai_chat', '/v1/chat/completions')]).routes
+  const example = guideConnection(chat, 'published-model', PUBLIC_GATEWAY)
+  assert.equal(example.url, 'http://api.yuchuangworks.com/v1/chat/completions')
   const guide = module('ModelGuide')
-  assert.match(guide, /gateway\.placeholder[^>]*role="note"[^>]*>[\s\S]*?百度域名仅为占位，不能调用。.*切勿向占位地址发送真实 Key/)
-  assert.match(guide, /VITE_MODEL_GATEWAY_URL[^\n]*VITE_API_MODE === 'mock'[^\n]*window\.location\.origin/)
-  assert.doesNotMatch(guide, /href|writeText/)
+  for (const protocol of ['openai_chat', 'openai_responses', 'openai_images', 'openai_videos']) {
+    assert.equal(guideBaseURL(protocol, PUBLIC_GATEWAY), `${PUBLIC_GATEWAY}/v1`)
+  }
+  for (const protocol of ['anthropic_messages', 'gemini_generate_content']) {
+    assert.equal(guideBaseURL(protocol, PUBLIC_GATEWAY), PUBLIC_GATEWAY)
+  }
+  assert.match(guide, /guideBaseURL\(route\.protocol, PUBLIC_GATEWAY\)/)
+  assert.match(guide, /copy\('Base URL', selected\.baseURL\)/)
+  assert.match(guide, /当前使用 HTTP，不加密/)
+  assert.match(guide, /已授权该模型的<strong>平台 API Key/)
+  assert.match(guide, /guideConnection\([^\n]*PUBLIC_GATEWAY\)/)
+  assert.doesNotMatch(guide, /产品官网|cURL|window\.location|127\.0\.0\.1|localhost/)
+})
+
+test('request JSON uses the selected protocol body and no embedded credential', () => {
+  const root = 'https://api.example.test'
+  const text = show('text', [route('openai_chat', '/v1/chat/completions', { streaming: true }), route('anthropic_messages', '/v1/messages'), route('gemini_generate_content', '/v1beta/models/{id}:generateContent')])
+  const [chat, claude, gemini] = text.routes.map(route => guideConnection(route, 'published-model', root))
+  assert.equal(JSON.parse(chat.json).model, 'published-model')
+  assert.equal(JSON.parse(chat.json).stream, true)
+  assert.equal(JSON.parse(claude.json).max_tokens, 128)
+  assert.equal(gemini.url, root + '/v1beta/models/published-model:generateContent')
+  assert.equal(JSON.parse(gemini.json).contents[0].role, 'user')
+  assert.doesNotMatch(gemini.json, /"model"|API_KEY/)
+})
+
+test('media requests match valid paired settings and upload required local files', () => {
+  const root = 'https://api.example.test'
+  const video = guideModel({ capability: 'video_generation', parameters: { count: { minimum: 5, maximum: 15 }, resolution: { values: ['720p', '1080p'] } },
+    parameter_pairs: [{ fields: ['count', 'resolution'], pairs: [['10', '1080p']] }], api: [route('openai_videos', '/v1/videos', { async: true,
+      video_uploads: { videos: { name: 'videos', max_count: 1, max_bytes: 4096, mime_types: ['video/mp4'], required: true } } })] }, value => value)
+  const example = guideConnection(video.routes[0], 'published-model', root)
+  assert.equal(JSON.parse(example.json).seconds, 10)
+  assert.equal(JSON.parse(example.json).resolution, '1080p')
+  assert.deepEqual(example.requiredFiles.map(file => file.field), ['videos'])
+  assert.match(module('ModelGuide'), /multipart\/form-data[\s\S]*不是直接发送 JSON/)
 })
 
 const show = (capability, api, parameters = {}) => guideModel({ capability, api, parameters }, value => value)
@@ -74,6 +105,83 @@ test('video instructions show only published media and duration; unpublished API
   assert.equal(video.routes[0].fields.some(field => field.key === 'videos' || field.key === 'bad'), false)
   const minimal = show('video_generation', [route('openai_videos', '/v1/videos')])
   assert.doesNotMatch(minimal.routes[0].body, /seconds|画幅|参考素材/)
+  assert.deepEqual(minimal.routes[0].fields.map(item => item.key), ['model', 'prompt'])
   assert.deepEqual(minimal.parameters, [])
   assert.deepEqual(show('video_generation', undefined).routes, [])
+})
+
+test('upscale instructions advertise only local video, fixed resolution and FPS', () => {
+  const video = show('video_generation', [route('openai_videos', '/v1/videos', { async: true, mode: 'video_upscale', media_inputs: { videos: 1 } })],
+    { resolution: '1080p', fps: { values: [30, 60, 120, 240], default: 30 } })
+  assert.match(video.routes[0].body, /multipart\/form-data.*先传 model.*不接受远程 URL.*后付/)
+  assert.deepEqual(video.routes[0].fields.map(field => field.key), ['model', 'videos', 'resolution', 'fps'])
+  assert.match(video.routes[0].fields[1].purpose, /80 MB.*MP4 或 MOV/)
+  assert.match(video.routes[0].fields[2].purpose, /固定分辨率 1080p/)
+  assert.equal(video.parameters.find(item => item.key === 'fps').defaultValue, '30')
+  const required = show('video_generation', [route('openai_videos', '/v1/videos', { async: true, mode: 'video_upscale', media_inputs: { videos: 1 } })],
+    { resolution: '1080p', fps: { values: [60, 120], required: true } })
+  assert.match(required.routes[0].fields.find(item => item.key === 'fps').purpose, /^必填/)
+})
+
+const field = (route, key) => route.fields.find(field => field.key === key)
+const slot = (name, mime_types, max_count, max_bytes, required = false) => ({ name, mime_types, max_count, max_bytes, required })
+
+test('published text routes show the real image wire fields and token defaults', () => {
+  const text = guideModel({ capability: 'text', max_output_tokens: 256,
+    parameters: { max_output_tokens: { maximum: 256, default: 128 }, stream: true }, api: [
+      route('openai_chat', '/v1/chat/completions', { streaming: true, text_image_input: slot('images', ['image/webp'], 2, 128 * 1024, true) }),
+      route('openai_responses', '/v1/responses', { text_image_input: slot('images', ['image/png'], 1, 512 * 1024) }),
+      route('anthropic_messages', '/v1/messages', { text_image_input: slot('images', ['image/png'], 1, 1024) }),
+      route('gemini_generate_content', '/v1beta/models/{id}:streamGenerateContent?alt=sse', { streaming: true }),
+    ] }, value => value)
+  const [chat, responses, claude, gemini] = text.routes
+  assert.equal(text.parameters.find(row => row.key === 'max_output_tokens').defaultValue, '128')
+  assert.equal(field(chat, 'messages').example, undefined, 'Do not suggest a text-only example when images are required')
+  assert.match(field(chat, 'messages[].content[].image_url.url').example, /"image_url":\{"url":"data:image\/webp;base64,/)
+  assert.match(field(chat, 'messages[].content[].image_url.url').condition, /必填.*2 张.*128 KiB.*image\/webp.*1 MiB/)
+  assert.match(field(responses, 'input[].content[].image_url').example, /"type":"input_image","image_url":"data:image\/png;base64,/)
+  assert.match(field(responses, 'input[].content[].image_url').condition, /可选.*1 张.*512 KiB.*image\/png/)
+  assert.match(field(responses, 'max_output_tokens').condition, /上限 256.*省略时使用默认值 128/)
+  assert.match(field(chat, 'max_tokens').condition, /max_completion_tokens.*不能同时/)
+  assert.match(field(claude, 'max_tokens').condition, /必填.*默认值 128/)
+  assert.doesNotMatch(field(claude, 'max_tokens').condition, /省略/)
+  assert.equal(field(gemini, 'generationConfig.maxOutputTokens').example, '128')
+  assert.ok(field(chat, 'stream'))
+  for (const other of [responses, claude, gemini]) assert.equal(field(other, 'stream'), undefined)
+  for (const other of [claude, gemini]) assert.doesNotMatch(JSON.stringify(other), /image_url|inlineData/)
+})
+
+test('published image edit uses the same restrictions on distinct wire formats', () => {
+  const image_upload = slot('image', ['image/jpeg'], 1, 80 * 1024, true)
+  const result = show('image_edit', [route('openai_images', '/v1/images/edits', { image_upload }),
+    route('gemini_generate_content', '/v1beta/models/{id}:generateContent', { image_upload })],
+  { quality: { values: ['high'], required: true }, size: ['1024x1024'], internal_cost: 'secret' })
+  const [edit, gemini] = result.routes
+  assert.equal(field(edit, 'image').example, 'input.jpg')
+  assert.match(field(edit, 'image').condition, /必填.*1 张.*80 KiB.*image\/jpeg/)
+  assert.equal(field(edit, 'quality').example, '"high"')
+  assert.match(field(gemini, 'contents[].parts[].inlineData').example, /"mimeType":"image\/jpeg"/)
+  assert.match(gemini.body, /responseModalities.*imageSize.*1K.*aspectRatio.*1:1/)
+  assert.equal(field(gemini, 'size'), undefined, 'Gemini image size uses nested wire fields, not OpenAI size')
+  assert.doesNotMatch(JSON.stringify(result), /internal_cost|secret/)
+  assert.doesNotMatch(field(show('image_edit', [route('openai_images', '/v1/images/edits')]).routes[0], 'image').condition, /KiB|MiB|image\//)
+})
+
+test('published video local slots and allowed pairs override the count-only legacy guide', () => {
+  const api = [route('openai_videos', '/v1/videos', { async: true, media_inputs: { reference_images: 3, audio_reference: 1, image: 1 }, video_uploads: {
+    reference_images: slot('reference_images', ['image/jpeg'], 3, 2 * 1024 * 1024, true),
+    audio_reference: slot('audio_reference', ['audio/mpeg'], 1, 1024),
+  } })]
+  const model = { capability: 'video_generation', parameters: { count: { minimum: 5, maximum: 8, required: true }, resolution: ['720p', '1080p'], fps: { values: [30], gateway_only: true }, internal_cost: 'secret' },
+    parameter_pairs: [{ fields: ['count', 'resolution'], pairs: [['5', '720p'], [8, '1080p'], ['4', '1080p'], [7, 'https://example.invalid']] },
+      { fields: ['fps', 'resolution'], pairs: [['30', '720p']] }], api }
+  const [video] = guideModel(model, value => value.includes('https://') ? '' : value).routes
+  assert.match(video.body, /multipart\/form-data.*本地素材.*不接受 URL 或内联 Base64.*24 MiB/)
+  assert.doesNotMatch(video.body, /不传素材时可用 JSON/)
+  assert.match(field(video, 'reference_images').condition, /必填.*3 个文件.*2 MiB.*image\/jpeg.*重复同名/)
+  assert.match(field(video, 'audio_reference').condition, /可选.*1 个文件.*1 KiB.*audio\/mpeg.*同时传 reference_images/)
+  assert.equal(field(video, 'image'), undefined)
+  assert.deepEqual(video.pairs, [{ fields: ['seconds', 'resolution'], pairs: [['5', '720p'], ['8', '1080p']] }])
+  assert.doesNotMatch(JSON.stringify(video), /"count"|"fps"|secret|example.invalid/)
+  assert.match(module('ModelGuide'), /允许的参数组合.*pair\.fields/)
 })

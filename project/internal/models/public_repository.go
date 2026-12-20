@@ -24,10 +24,13 @@ type publicModelRow struct {
 	rule             string
 	maxPoints        string
 	priceVersionRule []byte
+	tieredSource     []byte
 	publishedAt      time.Time
 	constraints      []byte
 	legacyAlias      bool
 	icon             string
+	upstreamModel    string
+	publicOverride   *string
 }
 
 type publicReadDB interface {
@@ -36,6 +39,40 @@ type publicReadDB interface {
 }
 
 type readRepository struct{ db publicReadDB }
+
+const publicCallNamesAvailableSQL = `SELECT to_regprocedure('public.model_public_call_name(text)') IS NOT NULL AND to_regprocedure('public.resolve_model_public_call_name(text)') IS NOT NULL`
+
+func (r readRepository) publicCallNamesAvailable(ctx context.Context) (bool, error) {
+	if r.db == nil {
+		return false, nil
+	}
+	var enabled bool
+	err := r.db.QueryRow(ctx, publicCallNamesAvailableSQL).Scan(&enabled)
+	return enabled, err
+}
+
+func (r readRepository) resolveCallName(ctx context.Context, name string) (string, error) {
+	var result string
+	err := r.db.QueryRow(ctx, `SELECT public.resolve_model_public_call_name($1)`, name).Scan(&result)
+	return result, err
+}
+
+func (r readRepository) publicCallNames(ctx context.Context, ids []string) (map[string]string, error) {
+	rows, err := r.db.Query(ctx, `SELECT id, public.model_public_call_name(id) FROM (SELECT DISTINCT unnest($1::text[]) AS id) models`, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	result := make(map[string]string, len(ids))
+	for rows.Next() {
+		var id, name string
+		if err := rows.Scan(&id, &name); err != nil {
+			return nil, err
+		}
+		result[id] = name
+	}
+	return result, rows.Err()
+}
 
 func (r readRepository) publicReviewAvailable(ctx context.Context) (bool, error) {
 	var available bool
@@ -59,7 +96,7 @@ func (r readRepository) listPublic(ctx context.Context, now time.Time) ([]public
 	for rows.Next() {
 		var row publicModelRow
 		if err := rows.Scan(&row.offeringID, &row.modelID, &row.name, &row.description,
-			&row.capability, &row.rawParameters, &row.unit, &row.rule, &row.maxPoints, &row.priceVersionRule, &row.publishedAt, &row.constraints, &row.legacyAlias, &row.icon); err != nil {
+			&row.capability, &row.rawParameters, &row.unit, &row.rule, &row.maxPoints, &row.priceVersionRule, &row.publishedAt, &row.constraints, &row.legacyAlias, &row.icon, &row.upstreamModel, &row.tieredSource, &row.publicOverride); err != nil {
 			return nil, err
 		}
 		result = append(result, row)

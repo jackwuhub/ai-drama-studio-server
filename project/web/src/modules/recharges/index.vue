@@ -47,7 +47,6 @@ function closeReverse() {
     <a-descriptions v-if="detail" :column="1" bordered size="small">
       <a-descriptions-item label="记录 ID">{{ detail.id }}</a-descriptions-item>
       <a-descriptions-item label="用户">{{ detail.username }}</a-descriptions-item>
-      <a-descriptions-item label="用户 ID">{{ detail.user_id }}</a-descriptions-item>
       <a-descriptions-item label="积分">{{ state.formatPoints(detail.points) }}</a-descriptions-item>
       <a-descriptions-item label="换算参考金额">{{ state.formatPoints(detail.reference_amount) }}（非实收）</a-descriptions-item>
       <a-descriptions-item label="来源">{{ detail.source }}</a-descriptions-item>
@@ -67,7 +66,7 @@ function closeReverse() {
   <a-modal :open="!!state.reverseId" title="冲正充值记录" :footer="null" :mask-closable="!state.busy" :closable="!state.busy" @cancel="closeReverse">
     <a-descriptions v-if="reverseRecord" :column="1" bordered size="small" class="wallet-note">
       <a-descriptions-item label="记录 ID">{{ reverseRecord.id }}</a-descriptions-item>
-      <a-descriptions-item label="用户">{{ reverseRecord.username }}（{{ reverseRecord.user_id }}）</a-descriptions-item>
+      <a-descriptions-item label="用户">{{ reverseRecord.username }}</a-descriptions-item>
       <a-descriptions-item label="充值积分">{{ state.formatPoints(reverseRecord.points) }}</a-descriptions-item>
       <a-descriptions-item label="充值原因">{{ reverseRecord.reason || '—' }}</a-descriptions-item>
       <a-descriptions-item label="时间">{{ state.formatTime(reverseRecord.created_at) }}</a-descriptions-item>

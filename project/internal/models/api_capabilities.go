@@ -11,21 +11,39 @@ import (
 // supports every optional field in the protocol. Native means protocol fields
 // are relayed; translated endpoints support only the documented subset.
 type APICapability struct {
-	Protocol    string          `json:"protocol"`
-	Endpoint    string          `json:"endpoint"`
-	Mode        string          `json:"mode"`
-	Streaming   bool            `json:"streaming"`
-	Async       bool            `json:"async"`
-	MediaInputs map[string]uint `json:"media_inputs,omitempty"`
+	TextImageInput *TextImageInput             `json:"text_image_input,omitempty"`
+	Protocol       string                      `json:"protocol"`
+	Endpoint       string                      `json:"endpoint"`
+	Mode           string                      `json:"mode"`
+	Streaming      bool                        `json:"streaming"`
+	Async          bool                        `json:"async"`
+	MediaInputs    map[string]uint             `json:"media_inputs,omitempty"`
+	VideoUploads   map[string]VideoUploadInput `json:"video_uploads,omitempty"`
+	ImageUpload    *VideoUploadInput           `json:"image_upload,omitempty"`
+}
+
+func publicationOnly(frozen []byte) bool {
+	var flags struct {
+		Only bool `json:"publication_only"`
+	}
+	return json.Unmarshal(frozen, &flags) == nil && flags.Only
 }
 
 func apiCapabilities(capability string, frozen []byte) []APICapability {
+	if publicationOnly(frozen) {
+		return []APICapability{}
+	}
 	var contract struct {
-		TextWire       string          `json:"text_wire_protocol"`
-		TextWires      []string        `json:"text_wire_protocols"`
-		ImageWire      string          `json:"image_wire_protocol"`
-		VideoReference bool            `json:"video_reference_image"`
-		VideoSources   map[string]uint `json:"raw_video_sources"`
+		TextWire       string                      `json:"text_wire_protocol"`
+		TextWires      []string                    `json:"text_wire_protocols"`
+		TextVersion    int64                       `json:"platform_text_config_version"`
+		TextImages     map[string]TextImageInput   `json:"platform_text_images"`
+		ImageWire      string                      `json:"image_wire_protocol"`
+		ImageUpload    *VideoUploadInput           `json:"platform_image_upload"`
+		VideoReference bool                        `json:"video_reference_image"`
+		VideoSources   map[string]uint             `json:"raw_video_sources"`
+		VideoUploads   map[string]VideoUploadInput `json:"platform_video_uploads"`
+		VideoUpscale   string                      `json:"video_upscale"`
 	}
 	if len(frozen) != 0 && json.Unmarshal(frozen, &contract) != nil {
 		return []APICapability{}
@@ -37,6 +55,19 @@ func apiCapabilities(capability string, frozen []byte) []APICapability {
 		responses := APICapability{Protocol: "openai_responses", Endpoint: "/v1/responses", Mode: "native", Streaming: true}
 		gemini := []APICapability{{Protocol: "gemini_generate_content", Endpoint: "/v1beta/models/{id}:generateContent", Mode: "native"},
 			{Protocol: "gemini_generate_content", Endpoint: "/v1beta/models/{id}:streamGenerateContent?alt=sse", Mode: "native", Streaming: true}}
+		if contract.TextVersion > 0 {
+			messages.Mode, messages.Streaming = "native", true
+			var out = []APICapability{}
+			for _, route := range append([]APICapability{chat, messages, responses}, gemini...) {
+				if slices.Contains(contract.TextWires, route.Protocol) {
+					if input, ok := contract.TextImages[route.Protocol]; ok && input.Valid() {
+						route.TextImageInput = &input
+					}
+					out = append(out, route)
+				}
+			}
+			return out
+		}
 		if contract.TextWires != nil {
 			api := []APICapability{}
 			hasChat := slices.Contains(contract.TextWires, "openai_chat")
@@ -84,26 +115,50 @@ func apiCapabilities(capability string, frozen []byte) []APICapability {
 			endpoint = "/v1/images/edits"
 			inputs = map[string]uint{"image": 1}
 		}
+		if slot := contract.ImageUpload; slot != nil && (capability != "image_edit" || !slot.Valid() || slot.Name != "image" || !slot.Required || slot.MaxBytes > MaxImageEditBytes) {
+			return []APICapability{}
+		}
 		switch contract.ImageWire {
 		case "gemini_generate_content":
-			return []APICapability{{Protocol: "gemini_generate_content", Endpoint: "/v1beta/models/{id}:generateContent", Mode: "adapted", MediaInputs: inputs}}
+			return []APICapability{{Protocol: "gemini_generate_content", Endpoint: "/v1beta/models/{id}:generateContent", Mode: "adapted", MediaInputs: inputs, ImageUpload: contract.ImageUpload}}
 		case "":
-			return []APICapability{{Protocol: "openai_images", Endpoint: endpoint, Mode: "adapted", Async: true, MediaInputs: inputs}}
+			return []APICapability{{Protocol: "openai_images", Endpoint: endpoint, Mode: "adapted", Async: true, MediaInputs: inputs, ImageUpload: contract.ImageUpload}}
 		default:
 			return []APICapability{}
 		}
 	case "video_generation":
+		if (contract.VideoUpscale == "720p" || contract.VideoUpscale == "1080p") && !contract.VideoReference && len(contract.VideoSources) == 1 && contract.VideoSources["videos"] == 1 {
+			return []APICapability{{Protocol: "openai_videos", Endpoint: "/v1/videos", Mode: videoUpscaleMode, Async: true, MediaInputs: contract.VideoSources}}
+		}
+		if contract.VideoUpscale != "" {
+			return []APICapability{}
+		}
 		inputs := make(map[string]uint)
 		if contract.VideoReference {
 			inputs["image"] = 1
 			inputs["images"] = 1
 		}
-		for _, field := range []string{"image", "images", "videos", "audios", "reference_images", "start_frame", "end_frame", "audio_reference"} {
-			if count := contract.VideoSources[field]; count > 0 {
-				inputs[field] = count
+		maximum := map[string]uint{"image": 1, "images": 30, "videos": 10, "audios": 10, "reference_images": 30, "start_frame": 1, "end_frame": 1, "audio_reference": 3}
+		for field, count := range contract.VideoSources {
+			if count == 0 || count > maximum[field] {
+				return []APICapability{}
+			}
+			inputs[field] = count
+		}
+		if inputs["reference_images"] == 0 {
+			delete(inputs, "audio_reference") // This field requires reference_images.
+		}
+		if contract.VideoUploads != nil {
+			if len(contract.VideoUploads) != len(inputs) {
+				return []APICapability{}
+			}
+			for name, slot := range contract.VideoUploads {
+				if !slot.Valid() || slot.Name != name || uint(slot.MaxCount) != inputs[name] {
+					return []APICapability{}
+				}
 			}
 		}
-		return []APICapability{{Protocol: "openai_videos", Endpoint: "/v1/videos", Mode: "adapted", Async: true, MediaInputs: inputs}}
+		return []APICapability{{Protocol: "openai_videos", Endpoint: "/v1/videos", Mode: "adapted", Async: true, MediaInputs: inputs, VideoUploads: contract.VideoUploads}}
 	default:
 		return []APICapability{}
 	}
@@ -177,6 +232,9 @@ func (spec aicostModelSpec) advertisedProtocols() []string {
 	}
 	if spec.documentedOpenAIImageWire() {
 		set["openai_images"] = true
+	}
+	if spec.videoUpscaleWire() {
+		set["openai_videos"] = true
 	}
 	out := make([]string, 0, len(set))
 	for protocol := range set {

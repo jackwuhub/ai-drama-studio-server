@@ -174,6 +174,7 @@ JOIN LATERAL (SELECT model FROM jsonb_array_elements(CASE WHEN jsonb_typeof(s.pa
     THEN s.payload #> '{data,models}' ELSE '[]'::jsonb END) AS entry(model)
     WHERE model->>'model_name'=o.upstream_model_id) pinned ON true
 JOIN LATERAL (SELECT id,payload FROM public.upstream_catalog_snapshots WHERE source_scope=$2 AND fetch_status='succeeded'
+     AND catalog_version IS DISTINCT FROM '` + ManualCatalogVersion + `'
     ORDER BY fetched_at DESC,id DESC LIMIT 1) latest ON true
 JOIN LATERAL (SELECT model FROM jsonb_array_elements(CASE WHEN jsonb_typeof(latest.payload #> '{data,models}')='array'
     THEN latest.payload #> '{data,models}' ELSE '[]'::jsonb END) AS entry(model)
@@ -183,7 +184,7 @@ JOIN LATERAL (SELECT id,billing_unit,retired_at,pricing_rule,upstream_reference 
     ORDER BY effective_at DESC,version_no DESC LIMIT 1) p ON p.billing_unit='request' AND p.retired_at IS NULL
 LEFT JOIN LATERAL (SELECT id,endpoint_type,test_status,tested_at,request_schema,response_schema,constraints_json
     FROM public.model_capabilities WHERE offering_id=o.id ORDER BY id LIMIT 1) c ON true
-WHERE o.id=$1 AND o.status IN ('draft','unpublished') AND o.public_model_id=$3 AND o.upstream_model_id=$3 AND o.capability='image_generation'
+ WHERE o.id=$1 AND o.status IN ('draft','unpublished') AND o.public_model_id=$4 AND o.upstream_model_id=$3 AND o.capability='image_generation'
     AND p.upstream_reference->'upstream_spec'=pinned.model
     AND 1=(SELECT count(*) FROM jsonb_array_elements(CASE WHEN jsonb_typeof(s.payload #> '{data,models}')='array'
         THEN s.payload #> '{data,models}' ELSE '[]'::jsonb END) AS entry(model) WHERE model->>'model_name'=$3)
@@ -202,7 +203,7 @@ func readDraftImagePilot(ctx context.Context, db interface {
 }, offeringID string) (DraftImagePilotPlan, error) {
 	var row draftImagePilotRow
 	p := &row.plan
-	err := db.QueryRow(ctx, readDraftImagePilotQuery, offeringID, AICostPrimaryScope, draftImageModel).
+	err := db.QueryRow(ctx, readDraftImagePilotQuery, offeringID, AICostPrimaryScope, draftImageModel, ChannelModelID(AICostPrimaryScope, draftImageModel)).
 		Scan(&p.OfferingID, &p.PublicModelID, &p.UpstreamModelID, &p.SourceSnapshotID, &p.PriceVersionID, &p.CredentialScope,
 			&row.catalogVersion, &row.rule, &row.source, &row.spec, &p.capabilityID, &row.request, &row.response, &row.contract,
 			&row.passedCapability, &row.singleCapability, &p.loadedAt)
@@ -217,7 +218,7 @@ func readDraftImagePilot(ctx context.Context, db interface {
 
 func validateDraftImagePilotRow(row draftImagePilotRow) (DraftImagePilotPlan, error) {
 	p := row.plan
-	if !validCatalogUUID(p.OfferingID) || p.PublicModelID != draftImageModel || p.UpstreamModelID != draftImageModel ||
+	if !validCatalogUUID(p.OfferingID) || p.PublicModelID != ChannelModelID(AICostPrimaryScope, draftImageModel) || p.UpstreamModelID != draftImageModel ||
 		!validCatalogUUID(p.SourceSnapshotID) || !validCatalogUUID(p.PriceVersionID) || p.CredentialScope != AICostPrimaryScope || p.loadedAt.IsZero() || !row.singleCapability {
 		return DraftImagePilotPlan{}, ErrReviewConflict
 	}

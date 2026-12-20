@@ -1,6 +1,7 @@
 package creatorstats
 
 import (
+	"context"
 	"fmt"
 	"math/big"
 	"sort"
@@ -51,7 +52,45 @@ func points(n *big.Int) string {
 type reportRow struct {
 	bucket                           time.Time
 	modelID, modelName, keyID, alias string
+	unnamedModelID                   string
 	value                            aggregate
+}
+
+// Project before ranking so unnamed historical models go into the existing
+// non-selectable Other series without dropping their calls or wallet amounts.
+func projectReportModels(ctx context.Context, slots map[int64][]*reportRow, project modelNameProjection) error {
+	ids := make([]string, 0)
+	seen := make(map[string]bool)
+	for _, rows := range slots {
+		for _, row := range rows {
+			if row.modelID != "" && !seen[row.modelID] {
+				seen[row.modelID] = true
+				ids = append(ids, row.modelID)
+			}
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	names, err := project(ctx, ids)
+	if err != nil {
+		return err
+	}
+	for _, rows := range slots {
+		for _, row := range rows {
+			if name, ok := names[row.modelID]; ok {
+				if name == "" {
+					row.unnamedModelID = row.modelID
+				}
+				// The series label is itself user-facing and historically may have
+				// been initialized from the storage ID. Use the resolved call name.
+				if name != row.modelID {
+					row.modelID, row.modelName = name, name
+				}
+			}
+		}
+	}
+	return nil
 }
 
 func (r *reportRow) setPoints(charged, refunded string) error {
@@ -133,6 +172,7 @@ func buildPeriod(p windowPlan, start, end time.Time, days map[int64]bool, rows m
 		models: make(map[string]*dimension), keys: make(map[string]*dimension),
 		byBucket: make([]map[string]*dimension, 0, p.count),
 	}
+	unnamedWithCalls := make(map[string]bool)
 	for at := start; at.Before(end); at = p.next(at) {
 		row := Bucket{Start: at, End: p.next(at), Series: []SeriesPoint{}}
 		models := make(map[string]*dimension)
@@ -153,6 +193,9 @@ func buildPeriod(p windowPlan, start, end time.Time, days map[int64]bool, rows m
 				metrics.add(&r.value)
 				accumDimension(models, r.modelID, r.modelName, &r.value)
 				accumDimension(b.models, r.modelID, r.modelName, &r.value)
+				if r.unnamedModelID != "" && r.value.calls > 0 {
+					unnamedWithCalls[r.unnamedModelID] = true
+				}
 				if r.keyID != "" {
 					apiCalls += r.value.calls
 					if r.value.calls > 0 {
@@ -180,7 +223,7 @@ func buildPeriod(p windowPlan, start, end time.Time, days map[int64]bool, rows m
 	if b.period.Complete {
 		metrics, api := b.all.metrics(), b.api.metrics()
 		b.period.Totals, b.period.API = &metrics, &api
-		var modelCount int64
+		modelCount := int64(len(unnamedWithCalls))
 		for id, d := range b.models {
 			if id != "" && d.calls > 0 {
 				modelCount++

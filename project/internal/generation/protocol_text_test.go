@@ -34,6 +34,16 @@ func TestCanonicalTextDispatchPrefersNativeWireWithoutWideningSupport(t *testing
 	}
 }
 
+func TestPublishedTextProtocolDoesNotUseLegacyBridge(t *testing.T) {
+	contract := dispatchContract{TextWireProtocols: []string{wireOpenAIResponses}, PlatformTextVersion: 2}
+	if _, err := contract.textWire(TextOpenAI); !errors.Is(err, ErrAdmission) {
+		t.Fatalf("unadvertised Chat allowed: %v", err)
+	}
+	if wire, err := contract.textWire(TextResponses); err != nil || wire != wireOpenAIResponses {
+		t.Fatalf("advertised Responses = %s, %v", wire, err)
+	}
+}
+
 func TestTextProtocolDispatchUsesFrozenTransport(t *testing.T) {
 	for _, tc := range []struct {
 		name, upstream, body string

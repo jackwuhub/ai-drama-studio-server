@@ -19,10 +19,11 @@ var ErrVideoInput = errors.New("aicost video input invalid or too large")
 
 // VideoResult contains reconciliation metadata for a video submission.
 type VideoResult struct {
-	RequestID string
-	TaskID    string
-	Status    string
-	Progress  *float64
+	RequestID   string
+	TaskID      string
+	Status      string
+	Progress    *float64
+	FailureCode string
 }
 
 // VideoStatus contains the task ID and upstream status from a video poll.
@@ -30,7 +31,8 @@ type VideoStatus struct {
 	TaskID string
 	Status string
 	// Progress is the optional upstream percentage, never inferred from status.
-	Progress *float64
+	Progress    *float64
+	FailureCode string // fixed allowlist; no upstream error text
 }
 
 // CreateVideo submits a single JSON video task and returns the raw response.
@@ -54,6 +56,7 @@ func trackedVideoResult(body []byte, requestID string, err error) (VideoResult, 
 	}
 	status, err := parseVideoStatus(body)
 	result.TaskID, result.Status, result.Progress = status.TaskID, status.Status, status.Progress
+	result.FailureCode = status.FailureCode
 	if requestID == "" {
 		return result, ErrResponse
 	}
@@ -123,6 +126,7 @@ func parseVideoStatus(body []byte) (VideoStatus, error) {
 		if hasImageValue(response.Error) {
 			switch phase {
 			case "failed", "error", "failure", "rejected", "content_filter":
+				status.FailureCode = mediaFailureCode(response.Error)
 			default:
 				return status, ErrResponse
 			}
@@ -189,7 +193,7 @@ func (c *Client) videoRequest(ctx context.Context, method, path string, payload 
 		requestID = values[0]
 	}
 	if resp.StatusCode != http.StatusOK && !(method == http.MethodPost && resp.StatusCode == http.StatusAccepted) {
-		return nil, requestID, ErrStatus
+		return nil, requestID, HTTPStatusError(resp.StatusCode)
 	}
 	limit := maxVideoContentBytes
 	if jsonResponse {

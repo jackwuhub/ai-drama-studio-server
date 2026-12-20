@@ -163,7 +163,7 @@ button, input, textarea, select { font: inherit; }
 .pro-sider { position: fixed; inset: 0 auto 0 0; z-index: 30; display: flex; flex-direction: column; width: 248px; padding: 16px 0; color: var(--pro-text); background: var(--pro-sidebar); border-inline-end: 1px solid var(--pro-line); overflow-y: auto; }
 .pro-brand { display: flex; align-items: center; gap: 12px; min-height: 50px; padding: 0 22px; color: var(--pro-text); text-decoration: none; }
 .pro-brand:focus-visible { outline-offset: -3px; }
-.pro-logo { display: grid; place-items: center; flex: 0 0 36px; width: 36px; height: 36px; border-radius: 11px; color: var(--pro-logo-ink); background: var(--pro-logo-bg); font-size: 20px; }
+.pro-logo { display: block; flex: 0 0 36px; width: 36px; height: 36px; object-fit: contain; }
 .pro-brand > span:last-child { display: grid; gap: 4px; }
 .pro-brand strong { color: var(--pro-text); font-size: 14px; font-weight: 700; letter-spacing: .06em; }
 .pro-brand small { color: var(--pro-muted); font-size: 9px; letter-spacing: .12em; }

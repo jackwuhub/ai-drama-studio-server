@@ -87,6 +87,12 @@ func nativeResponseEvents(body io.Reader, emit func([]byte) error) (*Usage, int,
 				if terminal || kind == "error" || kind == "response.failed" || kind == "response.error" || kind == "response.cancelled" || kind == "response.canceled" {
 					return nil, frames, ErrResponse
 				}
+				if responseMetadataEvent(kind) {
+					// Observed AICost provider metadata is neither user output
+					// nor completion evidence; do not forward it downstream.
+					frame = nil
+					continue
+				}
 				switch kind {
 				case "response.completed", "response.incomplete", "response.done":
 					var usageErr error
@@ -146,7 +152,7 @@ func responseEvent(frame []byte) (kind string, response json.RawMessage, valid b
 }
 
 func validResponseEventType(event string) bool {
-	if event == "error" {
+	if event == "error" || responseMetadataEvent(event) {
 		return true
 	}
 	if !strings.HasPrefix(event, "response.") || len(event) <= 9 || len(event) > 160 {
@@ -158,4 +164,13 @@ func validResponseEventType(event string) bool {
 		}
 	}
 	return true
+}
+
+func responseMetadataEvent(kind string) bool {
+	switch kind {
+	case "codex.rate_limits", "codex.response.metadata", "response.metadata", "responsesapi.websocket_timing":
+		return true
+	default:
+		return false
+	}
 }

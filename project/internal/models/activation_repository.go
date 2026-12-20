@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 // Activation is the immutable server configuration selected when a model is
 // published. It records no review, test, or upstream usage claim.
 type Activation struct {
+	CurrentConfiguration                                                bool
 	ID, Capability, Endpoint, CredentialScope, UpstreamModel, MaxPoints string
 	Constraints, Catalog, RuleJSON                                      []byte
 	Price                                                               pricing.Version
@@ -35,7 +37,6 @@ func activationAvailable(ctx context.Context, db quoteReader) (bool, error) {
 const currentActivationFrom = ` FROM public.model_offerings o
 JOIN public.model_activation_contracts a ON a.id=public.current_model_activation_id(o.id,o.upstream_snapshot_id,o.upstream_model_id,o.published_at,$1)
 JOIN public.price_versions p ON p.id=a.price_version_id
-JOIN public.upstream_catalog_snapshots s ON s.id=a.source_snapshot_id
 WHERE o.status='published' AND o.published_at<=$1 `
 
 const activationPublicColumns = `SELECT o.id::text,o.public_model_id,o.display_name,COALESCE(o.public_description,''),o.capability,
@@ -45,6 +46,8 @@ const activationPublicQuery = activationPublicColumns + currentActivationFrom
 func publicCatalogQuery(ctx context.Context, db quoteReader) (string, error) {
 	return publicCatalogQueryWithPrice(ctx, db, false)
 }
+
+const missingCurrentConfigurationSQL = ` AND NOT EXISTS (SELECT 1 FROM public.model_current_configurations cfg WHERE cfg.offering_id=o.id)`
 
 // Only the public presentation read needs the pinned platform rule. Keep the
 // authorization and operator query shapes unchanged.
@@ -56,14 +59,34 @@ func publicCatalogQueryWithPrice(ctx context.Context, db quoteReader, includePri
 	activation, legacy := activationPublicQuery, publicModelColumns+publicModelEligibility
 	if includePrice {
 		const priceColumns = `, p.pricing_rule, o.published_at, `
-		const legacyAlias = `, COALESCE(p.upstream_reference->>'provider'='aicost' AND o.public_model_id<>o.upstream_model_id,false)`
-		const icon = `, COALESCE(left(p.upstream_reference->'upstream_spec'->>'icon',512),'')`
+		const legacyAlias = `, COALESCE(p.upstream_reference->>'provider'='aicost' AND o.public_model_id<>o.upstream_model_id AND o.public_model_id !~ '^mdl-[0-9a-f]{32}$',false)`
+		const activationAlias = legacyAlias + ` AND COALESCE(a.credential_scope NOT LIKE 'channel:%',true)`
+		const icon = `, COALESCE(p.upstream_reference->'upstream_spec'->>'icon',''),COALESCE(o.upstream_model_id,'')`
 		const fallbackDescription = `COALESCE(NULLIF(o.public_description,''),left(p.upstream_reference->'upstream_spec'->>'description',1000),'')`
-		activation = strings.Replace(activationPublicColumns, `COALESCE(o.public_description,'')`, fallbackDescription, 1) + priceColumns + `a.constraints_json` + legacyAlias + icon + currentActivationFrom
-		legacy = strings.Replace(publicModelColumns, `COALESCE(o.public_description,'')`, fallbackDescription, 1) + priceColumns + `r.reviewed_constraints` + legacyAlias + icon + publicModelEligibility
+		// The estimate can only use the same immutable price row that authorized
+		// the projection, and only when its pinned origin matches that contract.
+		// Looking the provenance field up as JSON preserves the fallback on pre-47 schemas.
+		tieredSource := func(contract string) string {
+			return `, CASE WHEN o.capability='text' AND p.billing_unit='tiered'
+				AND to_jsonb(p)->>'verified_channel_scope'=` + contract + `.credential_scope
+				AND p.upstream_reference->>'snapshot_id'=` + contract + `.source_snapshot_id::text
+				AND p.upstream_reference->>'model_id'=o.upstream_model_id
+				THEN jsonb_build_object('scope',` + contract + `.credential_scope,'reference',p.upstream_reference) END`
+		}
+		const publicOverride = `, to_jsonb(o)->>'operator_public_description'`
+		activation = strings.Replace(activationPublicColumns, `COALESCE(o.public_description,'')`, fallbackDescription, 1) + priceColumns + `a.constraints_json` + activationAlias + icon + tieredSource("a") + publicOverride + currentActivationFrom
+		legacy = strings.Replace(publicModelColumns, `COALESCE(o.public_description,'')`, fallbackDescription, 1) + priceColumns + `r.reviewed_constraints` + legacyAlias + icon + tieredSource("r") + publicOverride + publicModelEligibility
 	}
 	if !available {
 		return legacy + publicModelOrder, nil
+	}
+	current, err := currentConfigurationAvailable(ctx, db)
+	if err != nil {
+		return "", err
+	}
+	if current {
+		return currentConfigurationPublicQuery(includePrice) + ` UNION ALL ` + activation + missingCurrentConfigurationSQL + ` UNION ALL ` + legacy + missingCurrentConfigurationSQL + `
+			AND NOT EXISTS (SELECT 1 FROM public.model_activation_contracts a WHERE a.offering_id=o.id AND a.activated_at<=o.published_at)`, nil
 	}
 	return activation + ` UNION ALL ` + legacy + `
 		AND NOT EXISTS (SELECT 1 FROM public.model_activation_contracts a WHERE a.offering_id=o.id AND a.activated_at<=o.published_at)`, nil
@@ -89,17 +112,36 @@ func ReadActivation(ctx context.Context, db quoteReader, modelID string, now tim
 	if !available {
 		return a, ErrReviewUnavailable
 	}
+	current, err := currentConfigurationAvailable(ctx, db)
+	if err != nil {
+		return a, ErrCatalogStorage
+	}
+	if current {
+		cfg, err := readCurrentActivation(ctx, db, modelID, now)
+		if !errors.Is(err, ErrReviewUnavailable) {
+			return cfg, err
+		}
+	}
 	query := `SELECT a.id::text,o.capability,a.endpoint_type,a.credential_scope,a.upstream_model_id,
 		COALESCE(a.max_points::text,''),a.constraints_json,p.upstream_reference->'upstream_spec',p.pricing_rule,
 		p.id::text,o.id::text,p.version_no,p.effective_at,p.retired_at,p.upstream_reference` + currentActivationFrom + ` AND o.public_model_id=$2`
+	if current {
+		query += missingCurrentConfigurationSQL
+	}
 	if _, lock := db.(pgx.Tx); lock {
-		query += ` FOR SHARE OF p,s`
+		query += ` FOR SHARE OF p`
 	}
 	var retired *time.Time
 	err = db.QueryRow(ctx, query, now, modelID).Scan(&a.ID, &a.Capability, &a.Endpoint, &a.CredentialScope,
 		&a.UpstreamModel, &a.MaxPoints, &a.Constraints, &a.Catalog, &a.RuleJSON, &a.Price.ID, &a.Price.OfferingID,
 		&a.Price.Number, &a.Price.EffectiveAt, &retired, &a.PriceSource)
 	if errors.Is(err, pgx.ErrNoRows) {
+		if current {
+			cfg, err := readCurrentActivation(ctx, db, modelID, now)
+			if !errors.Is(err, ErrReviewUnavailable) {
+				return cfg, err
+			}
+		}
 		var activated bool
 		if e := db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM public.model_offerings o
 			JOIN public.model_activation_contracts a ON a.offering_id=o.id
@@ -114,45 +156,17 @@ func ReadActivation(ctx context.Context, db quoteReader, modelID string, now tim
 	if err != nil || strictJSON(a.RuleJSON, &a.Price.Rule) != nil || !validCatalogUUID(a.ID) {
 		return Activation{}, ErrCatalogStorage
 	}
+	if publicationOnly(a.Constraints) {
+		return Activation{}, ErrActivationConfiguration
+	}
 	if retired != nil {
 		a.Price.RetiredAt = *retired
 	}
 	return a, nil
 }
 
-func insertActivation(ctx context.Context, tx pgx.Tx, operatorID, offeringID, capability string) error {
-	var source PriceSource
-	var priceID, snapshotID, scope, upstreamModel, name, description, publicID, unit string
-	var rule pricing.Rule
-	err := tx.QueryRow(ctx, `SELECT p.id::text,p.billing_unit,p.pricing_rule,p.upstream_reference,
-		s.id::text,s.source_scope,o.upstream_model_id,o.display_name,COALESCE(o.public_description,''),o.public_model_id
-		FROM public.model_offerings o JOIN public.upstream_catalog_snapshots s ON s.id=o.upstream_snapshot_id
-		JOIN public.price_versions p ON p.offering_id=o.id
-		WHERE o.id=$1 AND s.fetch_status='succeeded' AND p.effective_at<=clock_timestamp() AND p.retired_at IS NULL
-		AND EXISTS (SELECT 1 FROM jsonb_array_elements(s.payload->'data'->'models') model
-			WHERE model=p.upstream_reference->'upstream_spec' AND model->>'model_name'=o.upstream_model_id)
-		ORDER BY p.effective_at DESC,p.version_no DESC LIMIT 1 FOR SHARE OF p,s`, offeringID).
-		Scan(&priceID, &unit, &rule, &source, &snapshotID, &scope, &upstreamModel, &name, &description, &publicID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return ErrOfferingUnavailable
-	}
-	if err != nil {
-		return err
-	}
-	if source.SnapshotID != snapshotID || source.ModelID != upstreamModel || string(rule.Unit) != unit {
-		return ErrOfferingUnavailable
-	}
-	endpoint, constraints, params, publicRule, maximum, err := activationConfiguration(capability, scope, source, rule)
-	if err != nil {
-		var spec aicostModelSpec
-		if json.Unmarshal(source.Specification, &spec) == nil {
-			return &ActivationBlocker{Reason: activationSupportIssue(spec, rule.Unit)}
-		}
-		return err
-	}
-	if !validIdentifier(publicID, 160) || !validPublicCopy(name, description, publicRule) || !safeReviewedParameters(params) {
-		return ErrActivationConfiguration
-	}
+func insertActivation(ctx context.Context, tx pgx.Tx, operatorID string, prepared preparedActivation) error {
+	a := prepared.Activation
 	id, err := catalogUUID()
 	if err != nil {
 		return err
@@ -160,9 +174,115 @@ func insertActivation(ctx context.Context, tx pgx.Tx, operatorID, offeringID, ca
 	_, err = tx.Exec(ctx, `INSERT INTO public.model_activation_contracts
 		(id,offering_id,price_version_id,source_snapshot_id,credential_scope,upstream_model_id,endpoint_type,
 		 constraints_json,public_parameters,public_price_rule,max_points,activated_by)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,NULLIF($11,'')::numeric,$12) ON CONFLICT (price_version_id) DO NOTHING`,
-		id, offeringID, priceID, snapshotID, scope, upstreamModel, endpoint, constraints, params, publicRule, maximum, operatorID)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,NULLIF($11,'')::numeric,$12) ON CONFLICT DO NOTHING`,
+		id, a.Price.OfferingID, a.Price.ID, prepared.SourceSnapshotID, a.CredentialScope, a.UpstreamModel, a.Endpoint,
+		a.Constraints, prepared.params, prepared.publicRule, a.MaxPoints, operatorID)
 	return err
+}
+
+type publishedPriceActivation struct {
+	preparedActivation
+}
+
+// Reprice the running contract, not the latest saved template. A template
+// saved for later use must not become live as a side effect of editing markup.
+func preparePublishedPriceActivation(ctx context.Context, tx pgx.Tx, offeringID, versionID string, currentVersion int, input PriceDraftInput, source PriceSource) (publishedPriceActivation, error) {
+	var live publishedPriceActivation
+	a := &live.Activation
+	err := tx.QueryRow(ctx, `SELECT a.id::text,o.capability,a.endpoint_type,a.credential_scope,a.upstream_model_id,
+		a.source_snapshot_id::text,a.constraints_json,a.public_parameters,a.public_price_rule,COALESCE(a.max_points::text,'')
+		FROM public.model_offerings o JOIN public.model_activation_contracts a
+		ON a.id=public.current_model_activation_id(o.id,o.upstream_snapshot_id,o.upstream_model_id,o.published_at,clock_timestamp())
+		JOIN public.price_versions p ON p.id=a.price_version_id WHERE o.id=$1 AND p.version_no=$2`, offeringID, currentVersion).
+		Scan(&a.ID, &a.Capability, &a.Endpoint, &a.CredentialScope, &a.UpstreamModel, &live.SourceSnapshotID,
+			&a.Constraints, &live.params, &live.publicRule, &a.MaxPoints)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return live, &ActivationBlocker{Reason: "没有可更新的当前上架合同，请先核对模型及已生效的售价。"}
+	}
+	if err != nil {
+		return live, err
+	}
+	a.Price = pricing.Version{ID: versionID, OfferingID: offeringID, Number: currentVersion + 1, Rule: input.Rule}
+	if !publicationOnly(a.Constraints) {
+		endpoint, _, _, publicRule, maximum, err := activationConfiguration(a.Capability, a.CredentialScope, source, input.Rule)
+		if err != nil || endpoint != a.Endpoint {
+			return live, &ActivationBlocker{Reason: "新售价与当前调用或计费配置不兼容，已保留原售价。"}
+		}
+		a.MaxPoints, live.publicRule = maximum, publicRule
+		if a.Capability != "text" && VideoUpscaleResolution(source.ModelID) == "" {
+			if _, err := activationValidationContract(*a); err != nil {
+				return live, &ActivationBlocker{Reason: "新售价无法用于当前报价参数，已保留原售价。"}
+			}
+		}
+	}
+	return live, nil
+}
+
+func (live publishedPriceActivation) apply(ctx context.Context, tx pgx.Tx, operatorID string) error {
+	offeringID, priceID := live.Activation.Price.OfferingID, live.Activation.Price.ID
+	if err := insertActivation(ctx, tx, operatorID, live.preparedActivation); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE public.model_offerings SET published_at=clock_timestamp(),updated_at=clock_timestamp(),updated_by=$2
+		WHERE id=$1 AND status='published'`, offeringID, operatorID); err != nil {
+		return err
+	}
+	var active bool
+	if err := tx.QueryRow(ctx, `SELECT a.price_version_id=$2::uuid FROM public.model_offerings o
+		JOIN public.model_activation_contracts a ON a.id=public.current_model_activation_id(o.id,o.upstream_snapshot_id,o.upstream_model_id,o.published_at,clock_timestamp())
+		WHERE o.id=$1`, offeringID, priceID).Scan(&active); err != nil || !active {
+		return ErrCatalogStorage
+	}
+	return nil
+}
+
+// ApplyPublishedConfiguration appends an immutable execution contract for
+// the same offering and price, then advances the public selector. The caller
+// holds the offering row lock and has saved the revision in this transaction.
+func ApplyPublishedConfiguration(ctx context.Context, tx pgx.Tx, operatorID, offeringID string, version int64, raw json.RawMessage) error {
+	var currentPrice string
+	err := tx.QueryRow(ctx, `SELECT a.price_version_id::text FROM public.model_offerings o
+		JOIN public.model_activation_contracts a ON a.id=public.current_model_activation_id(o.id,o.upstream_snapshot_id,o.upstream_model_id,o.published_at,clock_timestamp())
+		WHERE o.id=$1 AND o.status='published'`, offeringID).Scan(&currentPrice)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return &ActivationBlocker{Reason: "已上架模型没有可更新的执行合同，请先核对当前上架配置。"}
+	}
+	if err != nil {
+		return ErrCatalogStorage
+	}
+	candidate, err := loadActivationCandidate(ctx, tx, offeringID)
+	if errors.Is(err, ErrOfferingUnavailable) || err == nil && (candidate.PriceID != currentPrice || !candidate.PriceMatches) {
+		return &ActivationBlocker{Reason: "当前生效售价不可用，无法保存上架配置。"}
+	}
+	if err != nil {
+		return ErrCatalogStorage
+	}
+	prepared, err := candidate.prepare()
+	if errors.Is(err, ErrActivationConfiguration) {
+		return nil // Template is saved; no playable contract to replace.
+	}
+	if err != nil {
+		return err
+	}
+	config := textPublicationConfig{Required: true, Independent: true, MediaIndependent: true, Version: version, Spec: raw}
+	if !config.applyIfCompatible(&prepared) {
+		// Save the editable template without changing the active contract.
+		return nil
+	}
+	if err := insertActivation(ctx, tx, operatorID, prepared); err != nil {
+		return ErrCatalogStorage
+	}
+	if _, err := tx.Exec(ctx, `UPDATE public.model_offerings SET published_at=clock_timestamp(),updated_at=clock_timestamp(),updated_by=$2
+		WHERE id=$1 AND status='published'`, offeringID, operatorID); err != nil {
+		return ErrCatalogStorage
+	}
+	var active bool
+	if err := tx.QueryRow(ctx, `SELECT COALESCE(a.constraints_json->>'platform_text_config_version',a.constraints_json->>'platform_media_config_version','')=$2
+		FROM public.model_offerings o JOIN public.model_activation_contracts a ON a.id=public.current_model_activation_id(o.id,o.upstream_snapshot_id,o.upstream_model_id,o.published_at,clock_timestamp())
+		WHERE o.id=$1`, offeringID, strconv.FormatInt(version, 10)).Scan(&active); err != nil || !active {
+		return ErrCatalogStorage
+	}
+	return nil
 }
 
 var ErrActivationConfiguration = errors.New("model has no executable pricing and request configuration")
@@ -173,28 +293,63 @@ type ActivationBlocker struct{ Reason string }
 func (e *ActivationBlocker) Error() string { return e.Reason }
 func (e *ActivationBlocker) Unwrap() error { return ErrActivationConfiguration }
 
-var ErrActivationMigrationRequired = errors.New("direct model activation migration required")
+var ErrActivationMigrationRequired = errors.New("required model activation or diagnostics migration is missing")
+
+const publicationMigrationQuery = `SELECT EXISTS (SELECT 1 FROM public.schema_migrations WHERE version=40)`
 
 func setOfferingActivatedTx(ctx context.Context, tx pgx.Tx, operatorID, offeringID string, verify func(context.Context, string, string) error) error {
-	var status, capability, scope, upstreamModel string
-	err := tx.QueryRow(ctx, `SELECT o.status,o.capability,s.source_scope,o.upstream_model_id
-		FROM public.model_offerings o JOIN public.upstream_catalog_snapshots s ON s.id=o.upstream_snapshot_id
-		WHERE o.id=$1 FOR UPDATE OF o`, offeringID).Scan(&status, &capability, &scope, &upstreamModel)
+	var status string
+	err := tx.QueryRow(ctx, `SELECT status FROM public.model_offerings WHERE id=$1 FOR UPDATE`, offeringID).Scan(&status)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrCatalogNotFound
 	}
 	if err != nil {
 		return err
 	}
-	if status == "retired" {
+	if status == "published" {
+		return nil // Never rewrite the activation or timestamp of a historical listing.
+	}
+	if status != "draft" && status != "unpublished" {
 		return ErrOfferingUnavailable
 	}
+	// Older databases still require a probe in the publication trigger.
+	var available bool
+	if err := tx.QueryRow(ctx, publicationMigrationQuery).Scan(&available); err != nil {
+		return err
+	}
+	if !available {
+		return ErrActivationMigrationRequired
+	}
+	candidate, err := loadActivationCandidate(ctx, tx, offeringID)
+	if err != nil {
+		return err
+	}
+	prepared, err := candidate.preparePublication()
+	if err != nil {
+		return err
+	}
+	if candidate.Capability == "text" || candidate.Capability == "video_generation" || candidate.Capability == "image_generation" || candidate.Capability == "image_edit" {
+		var hasBinding bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM public.schema_migrations WHERE version=43)`).Scan(&hasBinding); err != nil {
+			return err
+		}
+		if hasBinding {
+			// One statement reads a completed immutable revision. Do not acquire
+			// the template advisory lock while holding the offering row: saves
+			// obtain those locks in the opposite order via the foreign key.
+			var config textPublicationConfig
+			if err := tx.QueryRow(ctx, textPublicationConfigSQL, offeringID, candidate.PriceID).Scan(&config); err != nil {
+				return err
+			}
+			config.applyIfCompatible(&prepared)
+		}
+	}
 	if verify != nil {
-		if err := verify(ctx, scope, upstreamModel); err != nil {
+		if err := verify(ctx, candidate.Scope, candidate.UpstreamModel); err != nil {
 			return &catalogVisibilityError{err: err}
 		}
 	}
-	if err := insertActivation(ctx, tx, operatorID, offeringID, capability); err != nil {
+	if err := insertActivation(ctx, tx, operatorID, prepared); err != nil {
 		return err
 	}
 	_, err = tx.Exec(ctx, `UPDATE public.model_offerings SET status='published',listed_at=NULL,
@@ -280,6 +435,23 @@ func activationConfiguration(capability, scope string, source PriceSource, rule 
 			contract[k] = v
 		}
 	case "video_generation":
+		if resolution := VideoUpscaleResolution(spec.ID); resolution != "" {
+			if source.ModelID != spec.ID || !spec.videoUpscaleWire() || source.MediaInputTransport != "" && source.MediaInputTransport != "url" {
+				return invalid()
+			}
+			// The source's duration is not a caller-controlled parameter. Preserve
+			// the Second billing rule but do not create a quote or reservation cap.
+			contract["video_upscale"] = resolution
+			contract["media_input_transport"] = "url"
+			contract["raw_video_sources"] = map[string]uint{"videos": 1}
+			contract["result_hosts"] = []string{"aicost.me"}
+			public["mode"] = videoUpscaleMode
+			public["resolution"] = resolution
+			public["fps"] = map[string]any{"values": []int{30, 60, 120, 240}, "default": 30}
+			public["videos"] = map[string]any{"required": true, "minimum": 1, "maximum": 1, "format": "MP4 / MOV", "transport": "multipart"}
+			ruleText = videoUpscalePublicRule
+			break
+		}
 		contract["video_duration_as"] = "duration"
 		if spec.verifiedVideoWire() {
 			_, resolution := verifiedVideoSpec(spec.ID)
@@ -367,7 +539,8 @@ func activationConfiguration(capability, scope string, source PriceSource, rule 
 	default:
 		return invalid()
 	}
-	requestSeconds := capability == "video_generation" && rule.Unit == pricing.Second
+	upscale := ruleText == videoUpscalePublicRule
+	requestSeconds := capability == "video_generation" && rule.Unit == pricing.Second && !upscale
 	if requestSeconds {
 		maxUnits = videoduration.MaximumSeconds
 		if _, err := pricing.Calculate(rule, pricing.Usage{Seconds: maxUnits}); err != nil {
@@ -377,6 +550,9 @@ func activationConfiguration(capability, scope string, source PriceSource, rule 
 	}
 	switch rule.Unit {
 	case pricing.Request, pricing.Second:
+		if upscale {
+			break
+		}
 		usage := pricing.Usage{Requests: 1}
 		rate, label := rule.PerRequest, " / 次"
 		if rule.Unit == pricing.Second {

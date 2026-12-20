@@ -11,7 +11,7 @@ const read = file => readFileSync(new URL(file, import.meta.url), 'utf8')
 const tsUrl = file => new URL(`../src/${file}.ts`, import.meta.url).href
 const toModule = source => `data:text/javascript,${encodeURIComponent(source)}`
 const transpile = source => ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText
-const mockUrl = toModule(transpile(read('../src/api/mock.ts')).replace(/from ['"]\.\/(client|types|mock-activation-export|mock-usage)(?:\.ts)?['"]/g, (_, name) => `from ${JSON.stringify(tsUrl(`api/${name}`))}`))
+const mockUrl = tsUrl('api/mock')
 const { createMockApi } = await import(mockUrl)
 const roots = ['art', 'era', 'cinema', 'story', 'video_profile', 'workflow']
 const preview = '/api/v1/admin/skill-catalog/previews/art.mock_landscape'

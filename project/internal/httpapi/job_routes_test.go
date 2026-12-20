@@ -29,7 +29,7 @@ func TestJobRoutesDenyAnonymousAndDoNotExposeDownloadProxy(t *testing.T) {
 	a := r.Group("/api/v1/admin")
 	a.Use(func(c *gin.Context) { c.Header("Cache-Control", "no-store") }, RequireOperator(&auth.Service{}))
 	RegisterJobRoutes(u, a, jobs.New(pool))
-	for _, path := range []string{"/api/v1/generations", "/api/v1/generations/00000000-0000-0000-0000-000000000001", "/api/v1/admin/generations"} {
+	for _, path := range []string{"/api/v1/generations", "/api/v1/generations/00000000-0000-0000-0000-000000000001", "/api/v1/admin/generations", "/api/v1/admin/generations/00000000-0000-0000-0000-000000000001"} {
 		for _, authorization := range []string{"", "Bearer platform_key_untrusted"} {
 			req := httptest.NewRequest("GET", path, nil)
 			if authorization != "" {
@@ -88,9 +88,10 @@ func TestJobRoutesRegisterOnlyScopedReadEndpoints(t *testing.T) {
 	// here; middleware contracts are exercised by the authenticated router test.
 
 	want := map[string]bool{
-		"GET /api/v1/generations":       false,
-		"GET /api/v1/generations/:id":   false,
-		"GET /api/v1/admin/generations": false,
+		"GET /api/v1/generations":           false,
+		"GET /api/v1/generations/:id":       false,
+		"GET /api/v1/admin/generations":     false,
+		"GET /api/v1/admin/generations/:id": false,
 	}
 	for _, route := range router.Routes() {
 		key := route.Method + " " + route.Path

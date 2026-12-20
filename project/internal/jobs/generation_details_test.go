@@ -22,8 +22,8 @@ func TestGenerationDetailsMissingAndUnsafeEvidence(t *testing.T) {
 	}{
 		{"text", detailEvidence{uncached: "0", historicalOutput: "0", cacheRead: "0", cacheWrite: "0"}},
 		{"text", detailEvidence{input: "2", output: private}},
-		{"image_edit", detailEvidence{requestedSize: private, width: "-1024", height: "10"}},
-		{"video_generation", detailEvidence{requestedSize: private, requestedResolution: `{"url":"private"}`, requestedSeconds: `"9"`, width: "99", height: "99999999"}},
+		{"image_edit", detailEvidence{mediaDetailEvidence: mediaDetailEvidence{requestedSize: private, width: "-1024", height: "10", requestedQuality: "SECRET", requestedAspectRatio: "SGVsbG8=", requestedImageFormat: "token", requestedImageCount: "31", referenceImageCount: "2"}}},
+		{"video_generation", detailEvidence{mediaDetailEvidence: mediaDetailEvidence{requestedResolution: `{"url":"private"}`, requestedSeconds: `"9"`, width: "99", height: "99999999", requestedFPS: "133", referenceVideoCount: "11", referenceAudioCount: "-7"}}},
 	} {
 		if d := generationDetails(tc.kind, tc.in); d != nil {
 			t.Errorf("accepted missing or private %s evidence: %+v", tc.kind, d)
@@ -34,7 +34,7 @@ func TestGenerationDetailsMissingAndUnsafeEvidence(t *testing.T) {
 		t.Fatalf("real reported zero lost: %+v", d)
 	}
 
-	d := generationDetails("video_generation", detailEvidence{requestedSeconds: "5", requestedResolution: "1440P", width: "720", height: "1280", input: "123"})
+	d := generationDetails("video_generation", detailEvidence{input: "123", mediaDetailEvidence: mediaDetailEvidence{requestedSeconds: "5", requestedResolution: "1440P", width: "720", height: "1280"}})
 	body, err := json.Marshal(d)
 	if err != nil {
 		t.Fatal(err)
@@ -42,6 +42,27 @@ func TestGenerationDetailsMissingAndUnsafeEvidence(t *testing.T) {
 	const want = `{"requested_seconds":5,"requested_resolution":"1440p","video_resolution":{"width":720,"height":1280}}`
 	if string(body) != want || strings.Contains(string(body), "input_tokens") {
 		t.Fatalf("public video detail = %s", body)
+	}
+}
+
+func TestAdminMediaDetailReadScopeAndProjection(t *testing.T) {
+	const id = "00000000-0000-0000-0000-000000000010"
+	q := &mockQueryer{detail: mockReadRow{id, "video_generation", "", "1080p", "16:9", "", "", "", "", "60", "", "1", "", "", "", ""}}
+	s := NewWithQueryer(&pgxpool.Pool{}, q)
+	detail, err := s.AdminMediaDetail(t.Context(), id)
+	if err != nil || q.calls != 1 || len(q.args) != 1 || q.args[0] != id || q.query != adminMediaDetailSQL {
+		t.Fatalf("admin detail query = %q, %v, %v", q.query, q.args, err)
+	}
+	body, err := json.Marshal(detail)
+	if err != nil || string(body) != `{"id":"00000000-0000-0000-0000-000000000010","type":"video","details":{"requested_resolution":"1080p","requested_aspect_ratio":"16:9","requested_fps":60,"reference_video_count":1}}` {
+		t.Fatalf("operator media projection: %s, %v", body, err)
+	}
+	if _, err := s.AdminMediaDetail(t.Context(), "unsafe id"); !errors.Is(err, ErrInvalid) || q.calls != 1 {
+		t.Fatalf("bad ID reached query: %v", err)
+	}
+	q.rowError = pgx.ErrNoRows
+	if _, err := s.AdminMediaDetail(t.Context(), id); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing task: %v", err)
 	}
 }
 
@@ -88,6 +109,9 @@ func TestUserDetailPostgres(t *testing.T) {
 		`INSERT INTO upstream_calls VALUES
 	 (10,'00000000-0000-0000-0000-000000000010',1,'succeeded',NULL,'{"Reference":"private-result","result_width":1280,"result_height":720}'),
 	 (11,'00000000-0000-0000-0000-000000000011',1,'succeeded',NULL,NULL)`,
+		`INSERT INTO price_versions VALUES (1,'{"upstream_spec":{"icon":"gemini"}}')`,
+		`UPDATE generation_jobs SET price_version_id=1,result_reference='aicost-video:task',result_expires_at=statement_timestamp()+interval '1 day' WHERE id='00000000-0000-0000-0000-000000000010'`,
+		`UPDATE upstream_calls SET dispatch_review_id='00000000-0000-0000-0000-000000000123' WHERE id=10`,
 		`INSERT INTO usage_records VALUES ('00000000-0000-0000-0000-000000000011',11,1,'upstream_log','{"uncached_input":6,"output":2,"cache_read":3,"cache_write":5,"private":"must not appear"}')`,
 	} {
 		if _, err := tx.Exec(ctx, sql); err != nil {
@@ -97,8 +121,15 @@ func TestUserDetailPostgres(t *testing.T) {
 	s := NewWithQueryer(pool, detailFixtureReader{tx})
 	const video = "00000000-0000-0000-0000-000000000010"
 	job, err := s.UserDetail(ctx, owner, video)
-	if err != nil || job.Details == nil || job.Details.RequestedSeconds == nil || *job.Details.RequestedSeconds != 5 || job.Details.VideoResolution == nil || *job.Details.VideoResolution != (PixelSize{1280, 720}) {
+	if err != nil || job.Details == nil || job.Details.RequestedSeconds != 5 || job.Details.VideoResolution == nil || *job.Details.VideoResolution != (PixelSize{1280, 720}) {
 		t.Fatalf("video detail: %+v, %v", job.Details, err)
+	}
+	if !job.DownloadAvailable || job.ResultState != "available" || job.Icon != "gemini" {
+		t.Fatalf("legacy result or icon changed before snapshot migration: %+v", job)
+	}
+	admin, err := s.AdminMediaDetail(ctx, video)
+	if err != nil || admin.ID != video || admin.Type != "video" || admin.Details == nil || admin.Details.RequestedSeconds != 5 {
+		t.Fatalf("admin media detail: %+v, %v", admin, err)
 	}
 	job, err = s.UserDetail(ctx, owner, "00000000-0000-0000-0000-000000000011")
 	if err != nil || job.Details == nil || *job.Details.InputTokens != 14 || *job.Details.OutputTokens != 2 {
@@ -110,5 +141,42 @@ func TestUserDetailPostgres(t *testing.T) {
 	}
 	if _, err := s.UserDetail(ctx, "00000000-0000-0000-0000-000000000002", video); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("foreign detail: %v", err)
+	}
+	if _, err := s.AdminMediaDetail(ctx, "00000000-0000-0000-0000-000000000011"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("admin media endpoint does not enrich text: %v", err)
+	}
+	if _, err = tx.Exec(ctx, `ALTER TABLE generation_jobs ADD COLUMN media_request_settings jsonb`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = tx.Exec(ctx, `UPDATE generation_jobs SET media_request_settings='{"requested_resolution":"1080p","requested_aspect_ratio":"16:9","requested_fps":60,"reference_video_count":1,"reference_audio_count":"1","prompt":"private prompt","url":"https://private.invalid"}' WHERE id=$1`, video); err != nil {
+		t.Fatal(err)
+	}
+	job, err = s.UserDetail(ctx, owner, video)
+	if err != nil || job.Details == nil || job.Details.RequestedSeconds != 0 || job.Details.RequestedResolution != "1080p" || job.Details.RequestedAspectRatio != "16:9" || job.Details.RequestedFPS != 60 || job.Details.ReferenceVideoCount != 1 || job.Details.ReferenceAudioCount != 0 {
+		t.Fatalf("snapshot detail: %+v, %v", job.Details, err)
+	}
+	if body, err := json.Marshal(job.Details); err != nil || strings.Contains(string(body), "private") {
+		t.Fatalf("snapshot includes private data: %s, %v", body, err)
+	}
+	if _, err = tx.Exec(ctx, `UPDATE generation_jobs SET media_request_settings='{}' WHERE id=$1`, video); err != nil {
+		t.Fatal(err)
+	}
+	job, err = s.UserDetail(ctx, owner, video)
+	if err != nil || job.Details == nil || job.Details.MediaRequestSettings != (MediaRequestSettings{}) || job.Details.VideoResolution == nil {
+		t.Fatalf("empty snapshot fell back to billing data or lost observation: %+v, %v", job.Details, err)
+	}
+	if _, err := tx.Exec(ctx, `ALTER TABLE generation_jobs ADD COLUMN model_billing_snapshot jsonb`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE generation_jobs SET price_version_id=NULL,
+		model_billing_snapshot='{"billing_unit":"request","upstream_reference":{"upstream_spec":{"icon":"openai"}}}' WHERE id=$1`, video); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE upstream_calls SET dispatch_review_id=NULL WHERE id=10`); err != nil {
+		t.Fatal(err)
+	}
+	job, err = s.UserDetail(ctx, owner, video)
+	if err != nil || !job.DownloadAvailable || job.ResultState != "available" || job.ResultExpiresAt == nil || job.Icon != "openai" {
+		t.Fatalf("current result without review, activation or price version: %+v, %v", job, err)
 	}
 }

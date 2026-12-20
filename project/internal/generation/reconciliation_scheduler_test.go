@@ -173,3 +173,25 @@ func TestReconciliationSchedulerTaskTimeoutReleasesWorker(t *testing.T) {
 	cancel()
 	receiveScheduler(t, done)
 }
+
+func TestManualReconciliationAlsoSignalsLedgerAudit(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	manual := make(chan time.Time, 1)
+	scanned := make(chan struct{}, 2)
+	audited := make(chan struct{}, 1)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runReconciliationScheduler(ctx, make(chan time.Time), reconciliationScheduler{
+			manual: manual, onManual: func() { audited <- struct{}{} },
+			scan: func(context.Context, string) ([]pendingDispatch, error) { scanned <- struct{}{}; return nil, nil },
+		})
+	}()
+	receiveScheduler(t, scanned)
+	manual <- time.Now()
+	receiveScheduler(t, audited)
+	receiveScheduler(t, scanned)
+	cancel()
+	receiveScheduler(t, done)
+}

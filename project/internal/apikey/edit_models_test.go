@@ -12,7 +12,10 @@ func TestNormalizeModelSelection(t *testing.T) {
 	if err != nil || len(got) != 1 || got[0] != id {
 		t.Fatalf("failed to normalize selection: %v %v", got, err)
 	}
-	for _, entries := range [][]string{nil, {"invalid"}, {id, strings.ToUpper(id)}, make([]string, 101)} {
+	if empty, err := normalizeModelSelection([]string{}); err != nil || empty == nil || modelAccessMode(empty) != ModelAccessAll {
+		t.Fatalf("explicit empty selection must be accepted: %#v %v", empty, err)
+	}
+	for _, entries := range [][]string{{"invalid"}, {id, strings.ToUpper(id)}, make([]string, 101)} {
 		if _, err := normalizeModelSelection(entries); !errors.Is(err, ErrInvalid) {
 			t.Fatalf("bad selection accepted: %v", err)
 		}

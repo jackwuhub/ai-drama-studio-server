@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -41,6 +42,20 @@ func TestUnknownValuesEncodeAsNull(t *testing.T) {
 	for _, key := range []string{"matched_upstream_usd", "matched_points_usd", "verified_difference_usd", "coverage_ratio"} {
 		if value, ok := finance[key]; !ok || value != nil {
 			t.Errorf("%s: want explicit null, got %v (present=%v)", key, value, ok)
+		}
+	}
+}
+
+func TestRefreshUsesFrozenConversionForCurrentAndLegacyJobs(t *testing.T) {
+	for _, required := range []string{
+		`LEFT JOIN public.price_versions p ON p.id=j.price_version_id AND p.offering_id=j.offering_id`,
+		`CASE WHEN to_jsonb(j)->>'model_billing_snapshot' IS NOT NULL`,
+		`THEN to_jsonb(j) #>> '{model_billing_snapshot,upstream_reference,aicost_billing,points_per_usd}'`,
+		`ELSE p.upstream_reference #>> '{aicost_billing,points_per_usd}'`,
+		`WHEN billing.rate ~ '^[0-9]{1,30}(\.[0-9]{1,30})?$'`,
+	} {
+		if !strings.Contains(refreshSQL, required) {
+			t.Errorf("refresh SQL missing %q", required)
 		}
 	}
 }

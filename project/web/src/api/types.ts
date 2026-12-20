@@ -72,13 +72,6 @@ export interface OperationLog {
   outcome: 'succeeded' | 'failed' | 'denied'
   occurred_at: string
 }
-export interface ServerErrorLog {
-  id: string
-  level: 'error'
-  message: string
-  occurred_at: string
-  attributes?: Record<string, string>
-}
 export interface InviteCode { id: string; prefix: string; note?: string; status: string; created_at: string; invited_count: number }
 export interface CreatedInviteCode extends InviteCode { secret: string }
 export interface Referral { user_id: string; account: string; bound_at: string }
@@ -87,17 +80,19 @@ export interface AdminReferralFilters { upstream_username?: string; from?: strin
 export interface Wallet { available_points: string; reserved_points: string; version: number }
 export interface TaskBilling { actual_charged_points: string | null; reserved_points: string; due_points: string | null }
 export interface Consumption extends TaskBilling { job_id: string; model: string; icon?: string; type: string; status: string; called_at: string; input_tokens?: number; output_tokens?: number; charged_points: string; refunded_points: string; billing_unit?: string; prepaid_points?: string }
-export interface ConsumptionPage extends Page<Consumption> { available_points: string; reserved_points?: string; total_recharged_points: string; total_consumed_points: string; usage_by_type?: { text: string; image: string; video: string }; usage_by_model?: { type: string; model: string; points: string }[] }
+export interface ConsumptionPage extends Page<Consumption> { available_points: string; reserved_points?: string; total_recharged_points: string; total_consumed_points: string; usage_by_type?: { text: string; image: string; video: string }; usage_by_model?: { type: string; model: string; points: string }[]; model_filters?: { offering_id: string; model: string }[] }
 export interface Membership { active: boolean; expires_at: string | null; redeemed_count: number }
 export interface Redemption { ID: string; CodeID: string; CodePrefix: string; Duration: string; QueuePosition: number; RedeemedAt: string; EffectiveAt: string; ExpiresAt: string }
 export interface ActivationCode { id: string; code: string; prefix: string; duration: string }
 export interface OperatorCode { ID: string; Prefix: string; Code?: string; Duration: string; Status: string; IntendedUserID: string | null; RedeemedUserID: string | null; RedeemedAt: string | null; CreatedAt: string }
-export interface KeySummary { key_id: string; alias: string; prefix: string; points_limit: string | null; consumed_points: string; reserved_points: string; consumed_this_month: string; status: string; expires_at: string | null; created_at: string; allowed_models_count: number }
+export type ModelAccessMode = 'all' | 'allowlist'
+export interface KeySummary { key_id: string; alias: string; prefix: string; points_limit: string | null; consumed_points: string; reserved_points: string; consumed_this_month: string; status: string; expires_at: string | null; created_at: string; allowed_models_count: number; model_access_mode: ModelAccessMode }
 export interface AdminUserKeys { items: KeySummary[]; can_reveal: boolean }
 export interface CreatedKey extends KeySummary { secret: string }
-export interface KeyModels { allowed_offering_ids: string[] }
+export interface KeyModels { allowed_offering_ids: string[]; model_access_mode: ModelAccessMode }
 export interface Model { id?: string; offering_id?: string; public_model_id?: string; name?: string; icon?: string; capability?: string; modes?: string[] }
-export interface PublicModel { id: string; name: string; description?: string; icon?: string; connectivity_rate?: number; connectivity_window_minutes?: number; capability: string; modes?: string[]; api?: ModelProtocol[]; parameters: Record<string, unknown>; price: { unit: string; rule: string; max_points?: string } }
+export interface TieredPriceEstimate { points: string; input_tokens_per_request: number; output_tokens_per_request: number; requests: number }
+export interface PublicModel { id: string; offering_id?: string; name: string; description?: string; icon?: string; connectivity_rate?: number; connectivity_window_minutes?: number; capability: string; modes?: string[]; api?: ModelProtocol[]; max_output_tokens?: number; parameters: Record<string, unknown>; parameter_pairs?: { fields: string[]; pairs: (string | number)[][] }[]; price: { unit: string; rule: string; max_points?: string; tiered_estimate?: TieredPriceEstimate } }
 export interface QuoteParameter { minimum?: number; maximum?: number; values?: string[] }
 export interface QuoteParameters { parameters: Record<string, QuoteParameter>; video_reference_image?: boolean }
 export interface QuoteInput { model_id: string; parameters: Record<string, number | string> }
@@ -189,13 +184,23 @@ export interface GenerationDetails {
   actual_seconds?: number
   requested_image_size?: string
   requested_resolution?: string
+  requested_aspect_ratio?: string
+  requested_image_count?: number
+  requested_quality?: string
+  requested_image_format?: string
+  requested_fps?: number
+  reference_image_count?: number
+  reference_video_count?: number
+  reference_audio_count?: number
   image_size?: PixelSize
   video_resolution?: PixelSize
 }
 export interface GenerationProgress { percent?: number; stage?: string; updated_at?: string }
 export interface Generation extends TaskBilling { id: string; type: 'text' | 'image' | 'video'; model: string; model_id?: string; icon?: string; status: string; charged_points: string; refunded_points?: string; created_at: string; updated_at: string; download_available: boolean; result_state?: 'pending' | 'available' | 'expired' | 'unavailable'; result_expires_at?: string; details?: GenerationDetails; progress?: GenerationProgress }
-export interface AdminGeneration extends TaskBilling { id: string; username: string; type: 'text' | 'image' | 'video'; model: string; model_id?: string; icon?: string; status: string; charged_points: string; refunded_points: string; refundable: boolean; created_at: string; upstream_consume_raw: string | null; upstream_refund_raw: string | null; upstream_net_usd?: string | null }
+export interface AdminGeneration extends TaskBilling { id: string; username: string; type: 'text' | 'image' | 'video'; model: string; model_id?: string; icon?: string; status: string; status_reason?: 'response_incomplete' | 'operator_closed'; charged_points: string; refunded_points: string; refundable: boolean; created_at: string; upstream_consume_raw: string | null; upstream_refund_raw: string | null; upstream_net_usd?: string | null }
+export interface AdminMediaDetail { id: string; type: 'image' | 'video'; details?: GenerationDetails }
 export interface GenerationRefund { id: string; refunded_points: string; refund_amount: string; replayed: boolean }
+export interface AdminGenerationClose { id: string; status: 'expired'; status_reason: 'operator_closed'; replayed: boolean }
 export interface AdminGenerationFilters { username?: string; model_id?: string; type?: 'text' | 'image' | 'video' | ''; status?: string; from?: string; to?: string }
 export interface AdminOverview {
   stats: AdminOverviewStats | null
@@ -307,6 +312,9 @@ export interface AdminOverviewHost {
   cpu_percent?: number | null
   memory_total_bytes?: number | null
   memory_used_bytes?: number | null
+  disk_percent?: number | null
+  disk_total_bytes?: number | null
+  disk_used_bytes?: number | null
   memory_percent?: number | null
 }
 export interface ModelReviewGap { offering_id: string; public_model_id: string; status: string; listed_only?: boolean; missing: string[]; price_version_id?: string; capability_ids?: string[]; test_ids?: string[] }
@@ -363,17 +371,53 @@ export interface PricingRule {
   per_1000_cache_write?: string
 }
 export type UpstreamModelType = 'text' | 'video' | 'image' | 'other'
-export type OperatorModelTestMode = 'text' | 'text_to_image' | 'image_to_image' | 'text_to_video' | 'image_to_video'
+export type OperatorConfiguredTestMode = import('./model-templates').ModelCapability['id']
+export type OperatorModelTestMode = OperatorConfiguredTestMode | 'text' | 'text_to_image' | 'image_to_image' | 'text_to_video' | 'image_to_video'
+export interface OperatorModelTestRoute { method: string; path: string }
+export interface OperatorModelTestOptions {
+  modes: OperatorConfiguredTestMode[]
+  template_version: number
+  capabilities: import('./model-templates').ModelCapability[]
+  routes?: Partial<Record<OperatorConfiguredTestMode, OperatorModelTestRoute>>
+}
+export interface OperatorModelTestSkill {
+  stage: string
+  option_ids?: string[]
+  asset_kind?: string
+  source_mode?: 'script'
+}
+export interface OperatorModelTestSkillOptions {
+  stages: { id: string; label: string; option_kinds: string[]; asset_kinds?: string[] }[]
+  options: { id: string; kind: string; label: string }[]
+}
+export type OperatorModelTestRequest = {
+  model_id: string
+  mode: OperatorConfiguredTestMode
+  parameters: Record<string, unknown>
+  stream?: boolean
+  skill?: OperatorModelTestSkill
+} & ({ template_version: number; template?: never; candidate_channel?: never } | { template: import('./model-templates').CapabilityTemplate; template_version?: never; candidate_channel?: string })
 export interface OperatorModelTest {
+  unsaved_configuration?: boolean
+  skill_applied?: boolean
   id: string
   model_id: string
   mode: OperatorModelTestMode
-  status: 'submitting' | 'running' | 'reconciling' | 'succeeded' | 'failed' | 'submit_unknown'
-  input?: { prompt: string; image?: boolean }
+  status: 'submitting' | 'running' | 'reconciling' | 'succeeded' | 'failed' | 'submit_unknown' | 'observation_pending'
+  // Retained for receipt recovery from tests submitted by older clients.
+  price_version_id?: string
+  template_version?: number
+  route?: OperatorModelTestRoute
+  stream?: boolean
+  connectivity_status?: 'pending' | 'passed' | 'failed' | 'unavailable'
+  input?: { prompt?: string; image?: boolean; video?: boolean }
   text?: string
   media_ready: boolean
   message?: string
   upstream_status?: string
+  media_stage?: 'submitting' | 'queued' | 'generating' | 'fetching_result'
+  progress_percent?: number
+  diagnostic?: { code: string; upstream_http_status?: number; upstream_code?: string }
   billing: { status: 'pending' | 'matched' | 'unavailable'; consume_usd?: string; refund_usd?: string; net_usd?: string }
 }
 export interface UpstreamChannelPrice {
@@ -400,11 +444,15 @@ export interface UpstreamCatalogModel {
 export interface ModelProtocol {
   protocol: string
   endpoint: string
-  mode: 'native' | 'text_subset' | 'adapted'
+  mode: 'native' | 'text_subset' | 'adapted' | 'video_upscale'
   streaming: boolean
   async: boolean
   media_inputs?: Record<string, number>
+  text_image_input?: { name: 'images'; required: boolean; max_count: number; max_bytes: number; mime_types: string[] }
+  image_upload?: PublishedModelInput
+  video_uploads?: Record<string, PublishedModelInput>
 }
+export interface PublishedModelInput { name: string; required: boolean; max_count: number; max_bytes: number; mime_types: string[] }
 export type NativeTextWire = 'openai_responses' | 'gemini_generate_content'
 export interface UpstreamCatalogChanges {
   current_snapshot_id: string | null
@@ -437,7 +485,16 @@ export interface UpstreamModelStatistics {
   models: { model_name: string; success_rate: number | null; success_rate_available: boolean }[]
 }
 export interface UpstreamOffering {
+  published_capability?: { modes: string[]; parameters: Record<string, unknown>; max_output_tokens?: number; parameter_pairs?: { fields: string[]; pairs: (string | number)[][] }[] }
+  public_description?: string
+  upstream_description?: string
+  configuration_version?: number
+  current_configuration_revision?: number
+  price_preview?: import('./model-templates').OperatorPricePreview
+  previously_published?: boolean
   offering_id: string
+  credential_scope?: string
+  manual_source?: boolean
   source_snapshot_id: string
   public_model_id: string
   model_id: string
@@ -448,6 +505,11 @@ export interface UpstreamOffering {
   listed_only?: boolean
   version: number
   pricing_rule?: PricingRule
+  price_version_id?: string
+  price_ready?: boolean
+  connectivity_status?: 'untested' | 'pending' | 'passed' | 'failed' | 'stale'
+  can_publish?: boolean
+  publication_issue?: string
   aicost_billing?: AICostBilling
   group?: string
   fixed_group?: string
@@ -460,7 +522,16 @@ export interface UpstreamOffering {
   test_total: number
   user_invocation_verified?: boolean
 }
+
+export interface UpstreamChannel {
+  id: string
+  name: string
+  adapter: string
+  credential_scope: string
+}
 export interface PriceDraftInput {
+  reuse_price_source?: boolean
+  apply_to_published?: boolean
   media_input_transport?: 'multipart' | 'url'
   snapshot_id: string
   model_id: string
@@ -472,6 +543,14 @@ export interface PriceDraftInput {
   text_wire_protocol?: NativeTextWire
   pricing_rule?: PricingRule
   aicost_billing?: AICostBilling
+}
+export interface ManualAICostModelInput {
+  model_id: string
+  protocol: string
+  billing_group: string
+  markup_percent: string
+  upstream_usd?: string
+  billing_unit?: 'request' | 'second'
 }
 export interface AICostBilling {
   group?: string

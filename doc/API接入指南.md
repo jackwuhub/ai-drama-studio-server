@@ -1,0 +1,312 @@
+# 客户端 API 接入指南
+
+本文只描述接口；操作步骤见[客户端使用说明书](客户端使用说明书.md)，环境与发布口径见[项目文档](项目文档.md)。仓库已实现的能力须以目标环境的实际发布版本为准。
+
+**当前线上地址：`http://api.yuchuangworks.com`。** 下文路径都拼接到这个地址。当前是 HTTP，公网联调请勿使用生产密码、Token 或 Key。示例中的 `<…>` 要替换为实际值。
+
+客户端有两种独立凭证：**登录 Token** 用于账户、积分、激活、任务和 Skill 列表；**用户手动填写的平台 API Key** 用于获取模型、获取模型配置和发起生成。注册和创建 API Key 都在用户网页平台完成，客户端不做这两件事。
+
+登录态 `GET /api/v1/wallet/consumption` 可按 `api_key_id`、`offering_id`、类型和时间筛选明细；模型筛选选项取响应中的 `model_filters`（`offering_id` 用于请求，`model` 用于展示）。选项来自当前账号的历史任务，不随明细筛选改变；余额与积分分布也仍为整个账号。分页应沿用同样的筛选。
+
+使用平台 API Key 发起生成不要求账号拥有激活权益；仍要求账号和 Key 启用、Key 已授权所选模型，且额度与钱包满足该次请求。仅用网页登录会话直接发起生成时，原有激活规则不变。
+
+**平台网页的 Key 模型授权：** 创建时不选模型，默认可调用所有当前及未来已发布且可调用的公开模型；选了模型则仅授权所选模型。下架后不能发起新调用；旧 Key 保持原授权不变。
+
+管理接口（使用登录凭证）：`POST /api/v1/api-keys` 省略 `allowed_offering_ids` 或传 `[]` 表示全部；`PATCH /api/v1/api-keys/:id/models` 省略该字段则不改变授权，显式传 `[]` 才切换为全部，非空数组按模型商品 ID（`offering_id`，不是公开调用名）限定授权。不接受 `null`。Key 列表、创建响应和 `GET /api/v1/api-keys/:id/models` 返回 `model_access_mode`：`all` 或 `allowlist`。`allowed_models_count` 是显式配置的数量，不是 `all` 模式下实时可用的模型数量。
+
+## 1. 模型获取
+
+用户登录态模型目录及详情可能返回 `price.tiered_estimate`，是已上架动态文本模型在短上下文、默认服务档、无缓存的样例下，按当前上架价目计算的最低参考积分。`points` 对应 100 万 Token，`input_tokens_per_request`、`output_tokens_per_request` 和 `requests` 描述示例组成。缺少可信参考时不返回；这不是固定售价、应扣金额或最低消费，不用于客户端计算扣费。
+
+用户在客户端填入平台 API Key 后，用 **OpenAI 兼容模型列表**加载该 Key 能看到的模型。自家客户端只需拉这一个列表，不必按模型协议分别查询。
+
+```http
+GET /v1/models
+Authorization: Bearer <平台 API Key>
+```
+
+响应为 `{"object":"list","data":[…]}`。`data[].id` 是 **API 调用名**，例如 `gpt-6.1-terra`，不是内部 `mdl-…` ID。用这个值查详情、填 `model`，或替换 Gemini 路径中的模型部分。`401` 表示 Key 无效或不可用；`200` 但列表为空，表示该 Key 没有可用模型。不要用登录 Token 重试。
+
+同名只有一个时默认不编号；有多个时目录显示 `-01`、`-02` 等稳定编号。首次发布时的无编号名称仍指向原模型，不会在下架后改指其他线路。已分配编号不因下架而重排；内部旧 ID 可用于旧请求兼容，不再在目录中展示。
+
+第三方 Anthropic SDK 也可请求 `GET /v1/models`，改用 `x-api-key` 加 `anthropic-version: 2023-06-01`，返回 Anthropic 分页格式，只列支持 Messages 的模型。Gemini 模型发现也使用上面的平台列表，不使用 `/v1beta/models` 列表。
+
+## 2. 模型配置获取
+
+用户选中某个模型时，读取该模型的公开配置，用于决定显示哪些协议、参数和素材输入框。下文 `<模型ID>` 指列表返回的 API 调用名（例如 `gpt-6.1-terra` 或 `gpt-6.1-terra-02`），不要使用可能重复的展示标题。
+
+```http
+GET /v1/models/<模型ID>
+Authorization: Bearer <平台 API Key>
+```
+
+| 返回字段 | 客户端怎么用 |
+|---|---|
+| `capability`、`modes` | 决定显示文本、文生图、图生图、视频等功能，不从型号名称推断。 |
+| `api[].protocol`、`endpoint` | 选一条支持的协议，用它的路径和请求格式；路径中的 `{id}` 替换为 URL 编码后的模型 ID。 |
+| `api[].mode`、`streaming`、`async` | `native` 按原协议，`text_subset` 只用基础文本，`adapted` 按公布的媒体映射。`streaming:false` 不开启流式；`async:true` 要处理任务回执。 |
+| `parameters`、`parameter_pairs`、`max_output_tokens` | 按返回的枚举、范围、默认值和允许组合渲染表单；未提供的字段不要猜。 |
+| `api[].media_inputs`、`image_upload`、`video_uploads`、`text_image_input` | 按当前协议的配置显示素材入口，限制类型、数量和大小。 |
+
+例如：同一个型号若公布 Chat 支持流式、Messages 只支持基础文本且不流式，选择 Chat 才能开流。不要因为两条协议都有入口就复用同一个请求体。
+
+## 3. 模型使用教学
+
+**用平台 API Key 调第 2 节返回的标准端点。** 无论是否使用 Skill，都走同一个端点，不先调用报价接口。以下为最小请求示例；实际参数以型号配置为准。新生成请求建议加 `Idempotency-Key: <本次请求UUID>`；超时先查任务，不换键自动重发。
+
+OpenAI SDK 的 `baseURL` 为 `http://api.yuchuangworks.com/v1`；Claude、Gemini SDK 的源地址为 `http://api.yuchuangworks.com`，由 SDK 拼接版本路径。
+
+| 用户要做什么 | 必要输入 | 选择的接口 |
+|---|---|---|
+| 文生文 | 用户消息或文本 | 模型公布的 Chat、Responses、Messages 或 Gemini 文本端点 |
+| 文生图 | 画面描述 | `/v1/images/generations`，或该模型公布的 Gemini 图片端点 |
+| 图生图 | 原图 + 修改描述 | `/v1/images/edits`，或该模型公布的 Gemini 图片端点 |
+| 图生视频 | 图片或首尾帧 + 动作描述 | `/v1/videos`，选择支持对应图片输入的模型 |
+| 文生视频 | 动作描述 + 模型要求的视频参数 | `/v1/videos`，不传参考素材 |
+| 视频生视频 | 源视频 + 修改描述 | `/v1/videos`，选择支持 `videos` 输入的生成模型；不是超分 |
+
+以下六种场景共享第 9 节的 Skill 模块：默认不带 Skill，需要时附加同一个 `skill` 对象，不换端点。
+
+### 文生文
+
+**OpenAI Chat**：非流式读 `choices[0].message.content`；允许流式时可将 `stream` 改为 `true`。
+
+```http
+POST /v1/chat/completions
+Authorization: Bearer <平台 API Key>
+Content-Type: application/json
+
+{"model":"<模型ID>","messages":[{"role":"user","content":"写一句开场白"}],"stream":false}
+```
+
+**OpenAI Responses**：按 `output[]` 解析，不依赖服务端保存历史响应。
+
+```http
+POST /v1/responses
+Authorization: Bearer <平台 API Key>
+Content-Type: application/json
+
+{"model":"<模型ID>","input":"写一句开场白","store":false,"stream":false}
+```
+
+**Anthropic Messages**：非流式按 `content[]` 读取，`max_tokens` 按配置填写。
+
+```http
+POST /v1/messages
+x-api-key: <平台 API Key>
+anthropic-version: 2023-06-01
+Content-Type: application/json
+
+{"model":"<模型ID>","max_tokens":128,"messages":[{"role":"user","content":"写一句开场白"}],"stream":false}
+```
+
+**Gemini**：模型 ID 放在路径中。下例是文本；图片用该型号公布的图片配置。
+
+```http
+POST /v1beta/models/<模型ID>:generateContent
+x-goog-api-key: <平台 API Key>
+Content-Type: application/json
+
+{"contents":[{"role":"user","parts":[{"text":"写一句开场白"}]}]}
+```
+
+如果目录提供 Gemini 流式端点，则用相同请求体请求：
+
+```http
+POST /v1beta/models/<模型ID>:streamGenerateContent?alt=sse
+x-goog-api-key: <平台 API Key>
+Content-Type: application/json
+
+{"contents":[{"role":"user","parts":[{"text":"写一句开场白"}]}]}
+```
+
+### 文生图
+
+只传画面描述，不上传源图。下面是 OpenAI Images 格式；有即时图片结果可直接保存，异步任务按第 5 节查询。
+
+```http
+POST /v1/images/generations
+Authorization: Bearer <平台 API Key>
+Content-Type: application/json
+
+{"model":"<文生图模型ID>","prompt":"一座雨中的老车站","n":1}
+```
+
+### 图生图
+
+上传原图并描述要改什么。下面是 OpenAI Images 格式的 multipart 请求，不把本机文件路径写进 JSON。若模型公布的是 Gemini 图片端点，文生图和图生图都用 `:generateContent`，按其配置提交 `contents` 和 `generationConfig`；图生图在文本之后附加合规的 `inlineData` 源图，不调用 OpenAI 的编辑路径。
+
+```bash
+curl 'http://api.yuchuangworks.com/v1/images/edits' \
+  -H "Authorization: Bearer $PLATFORM_KEY" \
+  -F "model=$MODEL_ID" -F 'prompt=改为黄昏光线' -F 'image=@./source.png'
+```
+
+### 图生视频
+
+上传一张参考图并描述画面怎样运动。下面假设模型允许 `video_uploads.images`，且允许 5 秒；如果模型配置要求 `start_frame` 或 `end_frame`，用对应字段，不要把参考图和首尾帧字段混用。素材类型、必填字段及组合限制以第 2 节返回值为准。
+
+```bash
+curl 'http://api.yuchuangworks.com/v1/videos' \
+  -H "Authorization: Bearer $PLATFORM_KEY" \
+  -F "model=$IMAGE_TO_VIDEO_MODEL_ID" -F 'prompt=镜头从全景缓慢推近' \
+  -F 'seconds=5' -F 'images=@./scene.png'
+```
+
+### 文生视频
+
+只描述画面和动作，不传图片或视频。示例为允许 5 秒的普通文生视频模型。
+
+```http
+POST /v1/videos
+Authorization: Bearer <平台 API Key>
+Content-Type: application/json
+
+{"model":"<视频模型ID>","prompt":"镜头缓慢推进","seconds":5}
+```
+
+### 视频生视频
+
+上传源视频并描述要调整的内容。下面假设模型允许 `video_uploads.videos`，并要求可配置的输出秒数；是否传 `seconds` 以及可用值以模型配置为准。若只想提升源视频分辨率，应选择目录中的 `video_upscale`，它不是此模式，不使用本示例的 `prompt` 或 `seconds`。
+
+```bash
+curl 'http://api.yuchuangworks.com/v1/videos' \
+  -H "Authorization: Bearer $PLATFORM_KEY" \
+  -F "model=$VIDEO_TO_VIDEO_MODEL_ID" -F 'prompt=保留运动轨迹，将场景改为夜景' \
+  -F 'seconds=5' -F 'videos=@./source.mp4'
+```
+
+图片和视频的异步回执可能为 `202`，记下 `task_id`；也可记录 `X-Generation-Job-Id`。这是平台任务 ID，后续统一查询。标准文本流按各自协议解析，不等待平台包装接口才有的 `result` 事件。
+
+## 4. 登录
+
+使用用户在网页平台已注册的账号。客户端不提供注册功能。
+
+登录、注册和修改凭据统一使用以下规则：账号为 4–10 位英文字母、数字或下划线；密码为 6–16 个 Unicode 字符，不含控制字符。不符合规则的账号或密码无法登录；不要自动截断或改写用户输入。
+
+```http
+POST /api/v1/auth/login
+Content-Type: application/json
+
+{"account":"<账号>","password":"<密码>"}
+```
+
+`200` 返回 `user`、`access_token`、`refresh_token`、`expires_in`。客户端用 `user` 显示账号，用 `access_token` 请求下面的账户类接口。**原生客户端的用户登录不因闲置或时间到期而退出**；`expires_in` 只是短期 access token 的有效秒数。启动、恢复使用或短期 Token 到期时，客户端在后台续期，不提示用户定时重登：
+
+```http
+POST /api/v1/auth/refresh
+Content-Type: application/json
+
+{"refresh_token":"<当前 refresh_token>"}
+```
+
+同一会话只发一个在途刷新请求，成功后同时替换两个 Token。主动退出、改密、账号停用或会话撤销后才需重新登录；断网或服务暂不可用不主动清除会话。已有但未到期的旧会话会在成功刷新时升级。凭证放系统安全存储，不写日志。
+
+用户主动退出时调用：
+
+```http
+POST /api/v1/auth/logout
+Authorization: Bearer <access_token>
+Content-Type: application/json
+
+{"refresh_token":"<当前 refresh_token>"}
+```
+
+成功返回 `204`。退出登录不等于吊销 API Key。
+
+## 5. 查询任务
+
+**任务中心只接一个列表接口，一次查图片和视频。** 用登录 Token 查询当前账号拥有的任务，不要求重新填写原提交 Key。用另一账号的 Key 提交的任务不会出现在当前账号下。
+
+```http
+GET /api/v1/generations?type=media&limit=20
+Authorization: Bearer <access_token>
+```
+
+`200` 返回 `items`、`next_cursor`、`status_counts`。每项用 `type`（`image` 或 `video`）区分，用 `status` 显示状态；存在 `progress` 时显示进度。只看图片可传 `type=image`，只看视频传 `type=video`。翻页时保留同样的筛选条件，传 `cursor=<next_cursor>`；游标为空即到末页。
+
+**点开某条任务**时，图片和视频共用详情路径。任务 ID 用列表的 `id` 或生成回执的 `task_id`；不是模型 ID 或上游任务号。
+
+```http
+GET /api/v1/generations/<任务ID>
+Authorization: Bearer <access_token>
+```
+
+**下载成品**时，只有 `download_available:true` 才请求；按 `Content-Type` 保存返回的二进制。图片和视频共用此路径：
+
+```http
+GET /api/v1/generations/<任务ID>/content
+Authorization: Bearer <access_token>
+```
+
+## 6. 查询积分
+
+用于客户端余额显示。使用登录 Token 查询当前登录账号的钱包，不用平台 Key。
+
+```http
+GET /api/v1/wallet
+Authorization: Bearer <access_token>
+```
+
+`available_points` 是可用积分，`reserved_points` 是预占积分，按十进制字符串处理。生成结果可用与最终扣费是两个状态。
+
+## 7. 激活
+
+先查当前登录账号的激活状态，客户端按 `active` 和 `expires_at` 显示，不自行计算期限。
+
+```http
+GET /api/v1/me/activation
+Authorization: Bearer <access_token>
+```
+
+用户手动输入激活码后兑换。新发的激活码为 10 位英文字母或数字，兑换时不区分大小写；已发的 6 位码和历史长码仍可按原规则兑换。客户端不应将输入限制为 10 位。
+
+```http
+POST /api/v1/activation-codes/redeem
+Authorization: Bearer <access_token>
+Content-Type: application/json
+
+{"code":"<激活码>"}
+```
+
+成功后刷新激活状态。激活状态与登录状态、API Key 是三件事；兑换结果不明时先查状态，不自动重兑。
+
+## 8. Skill 获取
+
+登录后即可展示 Skill 选择器，不用填 API Key。先取阶段，再按选中的阶段获取列表：
+
+```http
+GET /api/v1/skills/stages
+Authorization: Bearer <access_token>
+```
+
+```http
+GET /api/v1/skills/options?stage=script
+Authorization: Bearer <access_token>
+```
+
+例如列表可返回 `{"items":[{"id":"story.wuxia","kind":"story","label":"武侠","preview_url":"/api/v1/skills/previews/story.wuxia"}]}`。界面显示 `label`、按 `kind` 分组。**有 `preview_url` 就随列表自动加载封面，不用用户再点一次。** JSON 返回的是图片地址，不包含图片数据；实际图片请求如下，同样用登录 Token：
+
+```http
+GET /api/v1/skills/previews/story.wuxia
+Authorization: Bearer <access_token>
+```
+
+无图就只展示文字。封面只供展示，不作为生成素材。**客户端接口不提供 Skill 正文、私有提示词或手册下载。**
+
+## 9. Skill 使用：六种创作共用的可选模块
+
+客户端先从第 8 节的目录读取 Skill 选择项，再把**阶段 ID、选项 ID 和适用的阶段配置**组装到一个 `skill` 对象。不需要为六种创作重复实现 Skill，也不需要请求或上传手册正文。没选时直接用第 3 节的请求；选了时**路径、API Key 和响应协议不变，仅加 `skill`**。例如：
+
+```http
+POST /v1/chat/completions
+Authorization: Bearer <平台 API Key>
+Content-Type: application/json
+
+{"model":"<模型ID>","messages":[{"role":"user","content":"根据下面的大纲写一场戏：……"}],"stream":false,"skill":{"stage":"script","option_ids":["story.wuxia"]}}
+```
+
+- `stage` 用阶段 ID，`option_ids` 只传该阶段列表里的选项 ID，每种 `kind` 最多选一项。没有选项可省略 `option_ids`。整理已有剧本可传 `source_mode:"script"`。
+- 文生文选适用的文字创作阶段；文生图、图生图用 `stage:"asset_prompt"` 并传阶段允许的 `asset_kind`（如 `scene`）；图生视频、文生视频和视频生视频都用 `stage:"video_prompt"`。纯视频超分不带 Skill。
+- multipart 请求加一个名为 `skill` 的**文本字段**，例如 `--form-string 'skill={"stage":"asset_prompt","asset_kind":"scene"}'`，不上传 Skill 文件或封面。
+- 手册由服务端按 ID 装配。选项不可用时刷新列表让用户重新选，不静默去掉 Skill 后重发。

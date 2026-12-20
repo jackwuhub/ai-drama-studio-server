@@ -14,7 +14,9 @@ import (
 	"ai-drama-studio-server/internal/aicosttest"
 	"ai-drama-studio-server/internal/media"
 	"ai-drama-studio-server/internal/models"
+	"ai-drama-studio-server/internal/modeltemplate"
 	"ai-drama-studio-server/internal/textstream"
+	"ai-drama-studio-server/internal/videoduration"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -24,21 +26,36 @@ const (
 	ProbeImageToImage = "image_to_image"
 	ProbeTextToVideo  = "text_to_video"
 	ProbeImageToVideo = "image_to_video"
+	ProbeVideoUpscale = "video_upscale"
 
-	probeGenerationTimeout = 3 * time.Minute
-	probeBillingTimeout    = 25 * time.Second
-	probePollingInterval   = 2 * time.Second
-	maxProbeText           = 64 << 10
+	// ProbeObservationPending means an upstream task ID is known, but no
+	// definitive result was verified within the bounded observation window.
+	ProbeObservationPending = "observation_pending"
+
+	probeGenerationTimeout  = 3 * time.Minute
+	probeObservationTimeout = 10 * time.Minute
+	probeBillingTimeout     = 25 * time.Second
+	probePollingInterval    = 2 * time.Second
+	maxProbeText            = 64 << 10
+
+	// OperatorProbeRunTimeout gives the detached journal worker time for the
+	// one submission, subsequent read-only polling, ledger and checkpoints.
+	OperatorProbeRunTimeout = probeGenerationTimeout + probeObservationTimeout + probeBillingTimeout + 35*time.Second
 )
 
-var ErrOperatorProbeMode = errors.New("operator probe mode not supported by model configuration")
+var (
+	ErrOperatorProbeMode   = errors.New("operator probe mode not supported by model configuration")
+	ErrOperatorProbeSource = errors.New("operator probe requires configured hosting for its source files")
+)
 
 // OperatorProbePlan is a single-use in-process plan, not a public request type.
-// Public fields describe only the fixed test; dispatch uses the private snapshot.
+// Public fields describe the receipt; dispatch uses the private snapshot.
 type OperatorProbePlan struct {
-	Mode, Prompt   string
-	ReferenceImage bool
-	prepared       *operatorProbePrepared
+	Mode, Prompt                   string
+	ReferenceImage, ReferenceVideo bool
+	Route                          *modeltemplate.Route
+	RecordsConnectivity            bool
+	prepared                       *operatorProbePrepared
 }
 
 // OperatorProbeUpdate is a full snapshot. Text is cumulative. Only verified
@@ -47,21 +64,35 @@ type OperatorProbePlan struct {
 type OperatorProbeUpdate struct {
 	Stage, Text, MIME, BillingStatus, ConsumeUSD, RefundUSD, NetUSD string
 	Message, UpstreamStatus                                         string
+	MediaStage                                                      string
+	ProgressPercent                                                 *float64
+	Diagnostic                                                      *OperatorProbeDiagnostic
 	Media                                                           []byte
 	UpstreamRequestID, UpstreamTaskID                               string
 }
 
 type operatorProbePrepared struct {
-	used      atomic.Bool
-	owner     *Service
-	mode      string
-	target    dispatchRecord
-	contract  dispatchContract
-	body      map[string]json.RawMessage
-	payload   json.RawMessage
-	reference []byte
-	extension string
-	upstream  operatorProbeClients
+	used                       atomic.Bool
+	verified                   atomic.Bool
+	owner                      *Service
+	mode                       string
+	target                     dispatchRecord
+	contract                   dispatchContract
+	body                       map[string]json.RawMessage
+	payload                    json.RawMessage
+	reference                  []byte
+	extension                  string
+	videoFile                  []aicost.VideoUpload
+	textImages                 []aicost.VideoUpload // validated inline parts; not persisted in receipts
+	connectivity               *operatorProbeConnectivity
+	configuredEvidence         *models.ConfiguredConnectivityTarget
+	upstream                   operatorProbeClients
+	nativeClaude               bool
+	nonStreamingText           bool
+	sourceOwner, sourceReceipt string
+	expectedImageMIME          string
+	testedTextLimit            uint64
+	testedTextTemperature      json.RawMessage
 }
 
 type operatorProbeMedia interface {
@@ -69,12 +100,14 @@ type operatorProbeMedia interface {
 	EditImage(context.Context, map[string]json.RawMessage, []byte, string) (aicost.ImageResult, error)
 	GetImageResult(context.Context, string) (aicost.ImageResult, error)
 	CreateVideoTracked(context.Context, json.RawMessage) (aicost.VideoResult, error)
+	CreateVideoMultipartTracked(context.Context, json.RawMessage, []aicost.VideoUpload) (aicost.VideoResult, error)
 	GetVideoStatus(context.Context, string) (aicost.VideoStatus, error)
 	GetVideoContent(context.Context, string) ([]byte, error)
 }
 
 type operatorProbeClients struct {
 	media           operatorProbeMedia
+	editByURL       func(context.Context, map[string]json.RawMessage) (aicost.ImageResult, error)
 	gemini          func(context.Context, string, string) (aicost.ImageResult, error)
 	geminiReference func(context.Context, string, string, []byte) (aicost.ImageResult, error)
 	stream          func(context.Context, []byte, func([]byte) error) (textstream.Result, error)
@@ -82,10 +115,12 @@ type operatorProbeClients struct {
 }
 
 type operatorProbeConfig struct {
-	target     dispatchRecord
-	validation models.ValidationContract
-	contract   dispatchContract
-	clients    operatorProbeClients
+	target       dispatchRecord
+	validation   models.ValidationContract
+	contract     dispatchContract
+	clients      operatorProbeClients
+	text         TextUpstream
+	connectivity *operatorProbeConnectivity
 }
 
 // OperatorProbeModes returns only modes backed by a usable server-side
@@ -211,6 +246,7 @@ func probeClients(clients UpstreamClients) operatorProbeClients {
 	var upstream operatorProbeClients
 	if clients.Media != nil {
 		upstream.media = clients.Media
+		upstream.editByURL = clients.Media.EditImageByURL
 		upstream.gemini = clients.Media.CreateGeminiImage
 		upstream.geminiReference = clients.Media.CreateGeminiImageWithReference
 	}
@@ -242,6 +278,9 @@ func probeModes(spec models.ValidationContract) []string {
 }
 
 func newOperatorProbePlan(s *Service, config operatorProbeConfig, mode string) (OperatorProbePlan, error) {
+	if config.connectivity != nil && config.contract.VideoUpscale != "" {
+		return newOperatorUpscalePlan(s, config, mode)
+	}
 	var empty OperatorProbePlan
 	validation := config.validation
 	modes := probeModes(validation)
@@ -263,16 +302,39 @@ func newOperatorProbePlan(s *Service, config operatorProbeConfig, mode string) (
 	if err != nil {
 		return empty, models.ErrReviewUnavailable
 	}
+	if config.connectivity != nil && validation.Capability == "video_generation" {
+		var seconds int
+		if json.Unmarshal(body["duration"], &seconds) != nil || !videoduration.Valid(seconds) {
+			return empty, &models.ActivationBlocker{Reason: "该价格版本的视频配置无法使用平台支持的测试时长。"}
+		}
+	}
 	plan := OperatorProbePlan{Mode: mode, ReferenceImage: mode == ProbeImageToImage || mode == ProbeImageToVideo}
-	p := &operatorProbePrepared{owner: s, mode: mode, target: config.target, contract: config.contract, body: body, upstream: config.clients}
+	p := &operatorProbePrepared{owner: s, mode: mode, target: config.target, contract: config.contract, body: body, upstream: config.clients, connectivity: config.connectivity}
 	if plan.ReferenceImage {
+		if config.contract.MediaInputTransport == "url" && (s.TemporaryAssets == nil || config.connectivity == nil) {
+			return empty, ErrOperatorProbeSource
+		}
 		p.reference, p.extension, err = decodeEditImage(body["image"])
 		if err != nil {
 			return empty, models.ErrReviewUnavailable
 		}
 		delete(body, "image")
 		if mode == ProbeImageToVideo {
-			putVideoReference(body, config.contract, p.reference, p.extension)
+			if config.connectivity != nil && config.contract.MediaInputTransport == "multipart" {
+				field := config.contract.VideoImageField
+				if field == "" {
+					field = "image"
+				}
+				p.videoFile = []aicost.VideoUpload{{Field: field, Data: p.reference}}
+				if validateVideoUploads(p.videoFile) != nil || validateVideoWithFiles(body, p.videoFile, p.contract) != nil {
+					return empty, models.ErrActivationConfiguration
+				}
+			} else {
+				putVideoReference(body, config.contract, p.reference, p.extension)
+				if config.connectivity != nil && validateRawVideoSources(body, p.contract) != nil {
+					return empty, models.ErrActivationConfiguration
+				}
+			}
 		}
 	}
 	if mode == ProbeText {
@@ -285,7 +347,12 @@ func newOperatorProbePlan(s *Service, config operatorProbeConfig, mode string) (
 		return empty, models.ErrReviewUnavailable
 	}
 	body["model"], _ = json.Marshal(config.target.Model)
-	p.payload, err = json.Marshal(body)
+	if mode == ProbeText && config.connectivity != nil {
+		if err := p.configureConnectivityText(config.text); err != nil {
+			return empty, err
+		}
+	}
+	p.payload, err = json.Marshal(p.body)
 	if err != nil || len(p.payload) > 1<<20 {
 		return empty, models.ErrReviewUnavailable
 	}
@@ -300,26 +367,49 @@ func newOperatorProbePlan(s *Service, config operatorProbeConfig, mode string) (
 // durably claim its run before invoking this function and own the detached
 // context it supplies. Observe/refresh endpoints must never call this method.
 func (s *Service) RunOperatorProbe(ctx context.Context, plan OperatorProbePlan, report func(OperatorProbeUpdate)) {
-	s.runOperatorProbe(ctx, plan, probeGenerationTimeout, probeBillingTimeout, probePollingInterval, report)
+	s.runOperatorProbeWithObservation(ctx, plan, probeGenerationTimeout, probeObservationTimeout, probeBillingTimeout, probePollingInterval, report)
 }
 
-func (s *Service) runOperatorProbe(ctx context.Context, plan OperatorProbePlan, generateFor, reconcileFor, interval time.Duration, report func(OperatorProbeUpdate)) {
+func (s *Service) runOperatorProbeWithObservation(ctx context.Context, plan OperatorProbePlan, generateFor, observeFor, reconcileFor, interval time.Duration, report func(OperatorProbeUpdate)) {
 	if report == nil {
 		return
 	}
 	p := plan.prepared
-	if s == nil || p == nil || p.owner != s || ctx.Err() != nil {
-		report(OperatorProbeUpdate{Stage: "failed", BillingStatus: "unavailable", Message: "未提交：测试计划不可用。"})
+	if s == nil || p == nil || p.owner != s || ctx.Err() != nil || p.connectivity != nil && p.connectivity.receipt == "" ||
+		p.configuredEvidence != nil && p.sourceReceipt == "" {
+		report(OperatorProbeUpdate{Stage: "failed", BillingStatus: "unavailable", Message: "未提交：测试计划不可用。", Diagnostic: probeDiagnostic("TEST_PLAN_UNAVAILABLE")})
 		return
 	}
 	if !p.used.CompareAndSwap(false, true) {
 		return
 	}
 	update := OperatorProbeUpdate{Stage: "running", BillingStatus: "pending"}
+	if p.mode != ProbeText {
+		update.MediaStage = "submitting"
+	}
 	report(update)
 	work, cancel := context.WithTimeout(ctx, generateFor)
 	defer cancel()
-	stage, message := p.generate(work, interval, &update, report)
+	if p.contract.MediaInputTransport == "url" && (len(p.reference) != 0 || len(p.videoFile) != 0) {
+		ids, err := p.stageSource(work)
+		if err != nil {
+			update.Stage, update.BillingStatus, update.Message = "failed", "unavailable", "未提交：测试素材无法通过临时 HTTPS 托管。"
+			update.Diagnostic = probeDiagnostic("SOURCE_HOSTING_FAILED")
+			report(update)
+			return
+		}
+		// Once a POST may have been accepted, let asynchronous fetches finish.
+		// The temporary store's expiry worker handles failed/unknown attempts
+		// without replay; successful attempts can discard inputs immediately.
+		defer func() {
+			if update.Stage == "succeeded" {
+				cleanup, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+				defer stop()
+				_ = s.TemporaryAssets.Discard(cleanup, ids)
+			}
+		}()
+	}
+	stage, message := p.generate(ctx, work, observeFor, interval, &update, report)
 	cancel()
 	if update.UpstreamRequestID != "" && p.contract.Billing.QuotaPerUSD != 0 && p.upstream.ledger != nil {
 		update.Stage, update.Message = "reconciling", "正在核对上游账单。"
@@ -332,32 +422,55 @@ func (s *Service) runOperatorProbe(ctx context.Context, plan OperatorProbePlan, 
 		update.BillingStatus = "unavailable"
 	}
 	update.Stage, update.Message = stage, message
+	if stage == "succeeded" {
+		p.verified.Store(true)
+	}
 	report(update)
 }
 
-func (p *operatorProbePrepared) generate(ctx context.Context, interval time.Duration, u *OperatorProbeUpdate, report func(OperatorProbeUpdate)) (string, string) {
+func (p *operatorProbePrepared) generate(ctx, submit context.Context, observeFor, interval time.Duration, u *OperatorProbeUpdate, report func(OperatorProbeUpdate)) (string, string) {
 	const unknown = "无法确认上游提交结果；没有自动重新提交。"
 	if p.mode == ProbeText {
 		var text strings.Builder
-		result, err := p.upstream.stream(ctx, p.payload, func(frame []byte) error {
-			content := probeTextContent(frame)
+		result, err := p.upstream.stream(submit, p.payload, func(frame []byte) error {
+			var content string
+			switch {
+			case p.nonStreamingText:
+				content = probeJSONTextContent(frame, p.nativeClaude)
+			case p.nativeClaude:
+				content = probeClaudeContent(frame)
+			default:
+				content = probeTextContent(frame)
+			}
 			if len(content) > maxProbeText-text.Len() {
 				return ErrEvidence
 			}
 			if content != "" {
 				text.WriteString(content)
 				u.Text = text.String()
-				report(*u)
+				if !p.nonStreamingText {
+					report(*u)
+				}
 			}
 			return nil
 		})
 		u.UpstreamRequestID = result.RequestID
 		if err != nil {
+			if submit.Err() != nil && errors.Is(err, textstream.ErrTransport) {
+				err = submit.Err()
+			}
+			u.Diagnostic = probeRequestDiagnostic("submit", err, result.HTTPStatus)
+			if errors.Is(err, textstream.ErrProtocolConversion) {
+				u.UpstreamStatus = "protocol_conversion_not_implemented"
+				u.Diagnostic.Code = "PROTOCOL_CONVERSION_UNAVAILABLE"
+				return "failed", "当前上游渠道未实现此模型的协议转换。请改用已验证的协议；未自动重新提交。"
+			}
 			// A request with visible output was submitted and accepted, but
 			// the response was not fully validated. Keep the partial text and
 			// reconcile the original bill without replaying the POST.
 			if strings.TrimSpace(u.Text) != "" {
 				u.UpstreamStatus = "response_incomplete"
+				u.Diagnostic.Code = "TEXT_RESPONSE_INCOMPLETE"
 				return "failed", "已收到部分文本，但上游响应未完整结束或未通过校验；未自动重新提交。"
 			}
 			if result.RequestID != "" {
@@ -367,6 +480,7 @@ func (p *operatorProbePrepared) generate(ctx context.Context, interval time.Dura
 			return "submit_unknown", unknown
 		}
 		if !result.Complete || strings.TrimSpace(u.Text) == "" {
+			u.Diagnostic = probeDiagnostic("TEXT_RESPONSE_INCOMPLETE")
 			return "failed", "未收到可验证的完整文本。"
 		}
 		u.UpstreamStatus = "completed"
@@ -379,57 +493,109 @@ func (p *operatorProbePrepared) generate(ctx context.Context, interval time.Dura
 			var prompt string
 			_ = json.Unmarshal(p.body["prompt"], &prompt)
 			if p.mode == ProbeImageToImage {
-				img, err = p.upstream.geminiReference(ctx, p.target.Model, prompt, p.reference)
+				img, err = p.upstream.geminiReference(submit, p.target.Model, prompt, p.reference)
 			} else {
-				img, err = p.upstream.gemini(ctx, p.target.Model, prompt)
+				img, err = p.upstream.gemini(submit, p.target.Model, prompt)
 			}
+		} else if p.mode == ProbeImageToImage && p.contract.MediaInputTransport == "url" {
+			img, err = p.upstream.editByURL(submit, p.body)
 		} else if p.mode == ProbeImageToImage {
-			img, err = p.upstream.media.EditImage(ctx, p.body, p.reference, p.extension)
+			img, err = p.upstream.media.EditImage(submit, p.body, p.reference, p.extension)
 		} else {
-			img, err = p.upstream.media.CreateImage(ctx, p.payload)
+			img, err = p.upstream.media.CreateImage(submit, p.payload)
 		}
-		u.UpstreamRequestID, u.UpstreamTaskID, u.UpstreamStatus = img.RequestID, img.TaskID, probeStatus(img.Status)
+		p.releaseMediaInputs()
+		u.UpstreamRequestID, u.UpstreamTaskID = img.RequestID, img.TaskID
+		if err == nil {
+			setProbeMediaProgress(u, img.Status, img.Progress)
+			if img.TaskID == "" {
+				u.MediaStage = "fetching_result"
+			}
+		}
 		report(*u)
 		if err != nil && img.TaskID == "" {
+			u.Diagnostic = probeRequestDiagnostic("submit", err, 0)
 			return "submit_unknown", unknown
 		}
-		return p.readImage(ctx, interval, img, u, report)
+		if err != nil {
+			// A partial submit reply is not completion evidence. Re-observe the
+			// original task ID via the authenticated status endpoint only.
+			img = aicost.ImageResult{}
+		}
+		if u.UpstreamTaskID == "" {
+			return p.readImage(submit, interval, img, u, report)
+		}
+		observe, stop := context.WithTimeout(ctx, observeFor)
+		defer stop()
+		return p.readImage(observe, interval, img, u, report)
 	}
-	video, err := p.upstream.media.CreateVideoTracked(ctx, p.payload)
-	u.UpstreamRequestID, u.UpstreamTaskID, u.UpstreamStatus = video.RequestID, video.TaskID, probeStatus(video.Status)
+	var video aicost.VideoResult
+	var err error
+	if len(p.videoFile) != 0 && p.contract.MediaInputTransport != "url" {
+		video, err = p.upstream.media.CreateVideoMultipartTracked(submit, p.payload, p.videoFile)
+	} else {
+		video, err = p.upstream.media.CreateVideoTracked(submit, p.payload)
+	}
+	p.releaseMediaInputs()
+	u.UpstreamRequestID, u.UpstreamTaskID = video.RequestID, video.TaskID
+	if err == nil {
+		setProbeMediaProgress(u, video.Status, video.Progress)
+	}
 	report(*u)
-	if err != nil && video.TaskID == "" {
+	if video.TaskID == "" {
+		u.Diagnostic = probeRequestDiagnostic("submit", err, 0)
 		return "submit_unknown", unknown
 	}
-	return p.readVideo(ctx, interval, u, report)
+	if failedUpstream(u.UpstreamStatus) {
+		return probeMediaFailure(u, video.FailureCode)
+	}
+	observe, stop := context.WithTimeout(ctx, observeFor)
+	defer stop()
+	return p.readVideo(observe, interval, u, report)
+}
+
+func (p *operatorProbePrepared) releaseMediaInputs() {
+	// A long observation holds a plan but doesn't need the input files,
+	// payload (which can contain base64 media), or signed input URLs anymore.
+	p.reference, p.videoFile, p.textImages, p.body, p.payload = nil, nil, nil, nil, nil
 }
 
 func (p *operatorProbePrepared) readImage(ctx context.Context, interval time.Duration, img aicost.ImageResult, u *OperatorProbeUpdate, report func(OperatorProbeUpdate)) (string, string) {
+	var lastIssue *OperatorProbeDiagnostic
 	for {
 		if failedUpstream(u.UpstreamStatus) {
-			return "failed", "上游报告生成失败。"
+			return probeMediaFailure(u, img.FailureCode)
 		}
 		if completedUpstream(u.UpstreamStatus) || u.UpstreamTaskID == "" {
 			inline := img.ImageBytes()
 			data, mime, err := probeImageContent(ctx, p.target.Model, p.contract.ResultHosts, inline, img.ResultReference())
 			if err == nil {
+				if p.expectedImageMIME != "" && p.expectedImageMIME != mime {
+					u.Diagnostic = probeDiagnostic("IMAGE_FORMAT_MISMATCH")
+					return "failed", "上游已返回图片，但实际格式与本次请求不同。"
+				}
 				u.Media, u.MIME, u.UpstreamStatus = data, mime, "completed"
 				return "succeeded", "已验证上游图片。"
 			}
 			if u.UpstreamTaskID == "" || len(inline) != 0 {
-				break
+				u.Diagnostic = probeDiagnostic("IMAGE_RESULT_UNVERIFIED")
+				return "failed", "未取得可验证的上游图片。"
 			}
+			lastIssue = probeDiagnostic("IMAGE_RESULT_UNVERIFIED")
 		}
 		if !waitProbe(ctx, interval) {
 			break
 		}
 		next, err := p.upstream.media.GetImageResult(ctx, u.UpstreamTaskID)
-		if err == nil {
+		if err == nil && next.TaskID == u.UpstreamTaskID {
 			img = next
-			publishProbeStatus(u, img.Status, report)
+			lastIssue = nil
+			publishProbeProgress(u, img.Status, img.Progress, report)
+		} else if ctx.Err() == nil {
+			lastIssue = probeRequestDiagnostic("observe", err, 0)
 		}
 	}
-	return "failed", "未在限定时间内取得可验证的上游图片。"
+	return probeObservationTimedOut(u, lastIssue)
 }
 
 func probeImageContent(ctx context.Context, model string, hosts []string, inline []byte, ref string) ([]byte, string, error) {
@@ -447,9 +613,10 @@ func probeImageContent(ctx context.Context, model string, hosts []string, inline
 }
 
 func (p *operatorProbePrepared) readVideo(ctx context.Context, interval time.Duration, u *OperatorProbeUpdate, report func(OperatorProbeUpdate)) (string, string) {
+	var lastIssue *OperatorProbeDiagnostic
 	for u.UpstreamTaskID != "" {
 		if failedUpstream(u.UpstreamStatus) {
-			return "failed", "上游报告生成失败。"
+			return probeMediaFailure(u, "")
 		}
 		if completedUpstream(u.UpstreamStatus) {
 			data, err := p.upstream.media.GetVideoContent(ctx, u.UpstreamTaskID)
@@ -458,18 +625,28 @@ func (p *operatorProbePrepared) readVideo(ctx context.Context, interval time.Dur
 					u.Media, u.MIME = data, "video/mp4"
 					return "succeeded", "已验证上游视频。"
 				}
-				break
+				u.Diagnostic = probeDiagnostic("VIDEO_RESULT_INVALID")
+				return "failed", "上游已返回视频文件，但未通过内容校验。"
+			}
+			if ctx.Err() == nil {
+				lastIssue = probeRequestDiagnostic("result", err, 0)
 			}
 		}
 		if !waitProbe(ctx, interval) {
 			break
 		}
 		next, err := p.upstream.media.GetVideoStatus(ctx, u.UpstreamTaskID)
-		if err == nil {
-			publishProbeStatus(u, next.Status, report)
+		if err == nil && next.TaskID == u.UpstreamTaskID {
+			publishProbeProgress(u, next.Status, next.Progress, report)
+			if failedUpstream(u.UpstreamStatus) {
+				return probeMediaFailure(u, next.FailureCode)
+			}
+			lastIssue = nil
+		} else if ctx.Err() == nil {
+			lastIssue = probeRequestDiagnostic("observe", err, 0)
 		}
 	}
-	return "failed", "未在限定时间内取得可验证的上游视频。"
+	return probeObservationTimedOut(u, lastIssue)
 }
 
 func probeStatus(raw string) string {
@@ -479,13 +656,6 @@ func probeStatus(raw string) string {
 		return status
 	default:
 		return ""
-	}
-}
-
-func publishProbeStatus(u *OperatorProbeUpdate, raw string, report func(OperatorProbeUpdate)) {
-	if status := probeStatus(raw); status != "" && status != u.UpstreamStatus {
-		u.UpstreamStatus = status
-		report(*u)
 	}
 }
 
@@ -509,6 +679,55 @@ func probeTextContent(frame []byte) string {
 		for _, choice := range payload.Choices {
 			if choice.Index == 0 {
 				return choice.Delta.Content
+			}
+		}
+	}
+	return ""
+}
+
+func probeJSONTextContent(payload []byte, anthropic bool) string {
+	var reply struct {
+		Choices []struct {
+			Index   int
+			Message struct{ Content string }
+		}
+		Content []struct{ Type, Text string }
+	}
+	if json.Unmarshal(payload, &reply) != nil {
+		return ""
+	}
+	if anthropic {
+		var text strings.Builder
+		for _, block := range reply.Content {
+			if block.Type == "text" {
+				text.WriteString(block.Text)
+			}
+		}
+		return text.String()
+	}
+	for _, choice := range reply.Choices {
+		if choice.Index == 0 {
+			return choice.Message.Content
+		}
+	}
+	return ""
+}
+
+func probeClaudeContent(frame []byte) string {
+	for _, line := range bytes.Split(frame, []byte{'\n'}) {
+		if raw, ok := bytes.CutPrefix(line, []byte("data:")); ok {
+			var event struct {
+				Type  string                      `json:"type"`
+				Delta struct{ Type, Text string } `json:"delta"`
+				Block struct{ Type, Text string } `json:"content_block"`
+			}
+			if json.Unmarshal(raw, &event) == nil {
+				switch {
+				case event.Type == "content_block_delta" && event.Delta.Type == "text_delta":
+					return event.Delta.Text
+				case event.Type == "content_block_start" && event.Block.Type == "text":
+					return event.Block.Text
+				}
 			}
 		}
 	}

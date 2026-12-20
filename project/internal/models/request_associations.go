@@ -10,7 +10,7 @@ import (
 )
 
 // RequestAssociationVersion versions derived rules independently of upstream snapshots.
-const RequestAssociationVersion = "2026-12-19.1"
+const RequestAssociationVersion = "2026-12-20.1"
 
 //go:embed request_templates.json
 var requestTemplatesJSON []byte
@@ -45,9 +45,24 @@ type ModelRequestAssociation struct {
 	Bindings       []RequestBinding    `json:"bindings"`
 	Issues         []string            `json:"issues"`
 	Description    string              `json:"description,omitempty"`
+	VerifiedVideo  *VerifiedVideoShape `json:"verified_video,omitempty"`
+	VerifiedImage  *VerifiedImageShape `json:"verified_image,omitempty"`
 	// Preserve the source for audit. Prose constraints are never made executable.
 	BillingMode       string          `json:"billing_mode,omitempty"`
 	BillingExpression json.RawMessage `json:"billing_expr,omitempty"`
+}
+
+// Verified shapes describe previously successful requests, not complete ranges.
+// They are application evidence, never populated from catalog prose or JSON hints.
+type VerifiedVideoShape struct {
+	Resolution      string `json:"resolution"`
+	AspectRatio     string `json:"aspect_ratio"`
+	DurationSeconds int    `json:"duration_seconds"`
+}
+
+type VerifiedImageShape struct {
+	Size        string `json:"size"`
+	AspectRatio string `json:"aspect_ratio,omitempty"`
 }
 
 type RequestAssociationSummary struct {
@@ -109,6 +124,8 @@ func ParseAICostRequestAssociations(snapshot Snapshot) (RequestAssociationReport
 			item.CatalogType, item.Description = spec.Type, spec.Description
 			item.ParameterHints = descriptionParameterHints(spec.Description)
 			item.BillingMode, item.BillingExpression = spec.BillingMode, spec.BillingExpr
+			var wireSpec aicostModelSpec
+			wireSpecOK := json.Unmarshal(snapshot.Models[id], &wireSpec) == nil
 			add := func(template, source, status string) {
 				for _, b := range item.Bindings {
 					if b.TemplateID == template {
@@ -120,6 +137,25 @@ func ParseAICostRequestAssociations(snapshot Snapshot) (RequestAssociationReport
 					t.Origin + strings.ReplaceAll(t.Path, "{model}", url.PathEscape(id)), source, status})
 			}
 			switch {
+			case id == "kling-4.5-1080p":
+				add("video", "verified_request_failed", "candidate")
+				item.Issues = append(item.Issues, "video_resolution_verification_failed")
+			case wireSpecOK && wireSpec.verifiedVideoWire():
+				_, resolution := verifiedVideoSpec(id)
+				seconds := 5
+				if id == "KL-magi-2-1080p-2" {
+					seconds = 4
+				}
+				item.VerifiedVideo = &VerifiedVideoShape{Resolution: resolution, AspectRatio: "16:9", DurationSeconds: seconds}
+				add("video", "verified_prompt_only_request", "verified")
+			case wireSpecOK && wireSpec.verifiedImageWire():
+				if id == "gemini-nano-banana-2.1" {
+					item.VerifiedImage = &VerifiedImageShape{Size: "1K", AspectRatio: "1:1"}
+					add("gemini_image", "verified_prompt_only_request", "verified")
+				} else {
+					item.VerifiedImage = &VerifiedImageShape{Size: verifiedOpenAIImageSize(id)}
+					add("image_generate", "verified_prompt_only_request", "verified")
+				}
 			case strings.HasPrefix(id, "火山-超分-") && (id == "火山-超分-720p" || id == "火山-超分-1080p"):
 				add("upscale", "video-upscale", "documented")
 			case id == "gpt-image-mj":
@@ -167,6 +203,16 @@ func ParseAICostRequestAssociations(snapshot Snapshot) (RequestAssociationReport
 				}
 				if id == "KL-magi-2-1080p-2" {
 					add("video", "model_description", "candidate")
+				}
+			}
+			// A verified/documented generation route must not hide a separately
+			// declared edit route for the same OpenAI-compatible image model.
+			if (item.VerifiedImage != nil && id != "gemini-nano-banana-2.1") || id == "gpt-image-2.6-sunburst" {
+				for _, tag := range spec.Tags {
+					if tag == "image-edit" {
+						add("image_edit", "supported_endpoint_types", "declared")
+						break
+					}
 				}
 			}
 			// Check declared paths for changes, but never trust a new upstream path

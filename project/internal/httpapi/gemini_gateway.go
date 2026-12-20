@@ -34,7 +34,16 @@ func registerGeminiGateway(group *gin.RouterGroup, text protocolTextSubmitter, i
 			geminiGatewayError(c, 401, "UNAUTHENTICATED", "Invalid platform API key.")
 			return
 		}
-		item, err := lookup(c.Request.Context(), userID, keyID, model)
+		modelID, err := resolvePublicModelName(c, model)
+		if errors.Is(err, models.ErrPublicModelNotFound) {
+			geminiGatewayError(c, 404, "NOT_FOUND", "Model or method not found.")
+			return
+		}
+		if err != nil {
+			geminiGatewayError(c, 503, "UNAVAILABLE", "Model catalog unavailable.")
+			return
+		}
+		item, err := lookup(c.Request.Context(), userID, keyID, modelID)
 		if err != nil && !errors.Is(err, models.ErrPublicModelNotFound) {
 			geminiGatewayError(c, 503, "UNAVAILABLE", "Model catalog unavailable.")
 			return
@@ -45,11 +54,11 @@ func registerGeminiGateway(group *gin.RouterGroup, text protocolTextSubmitter, i
 				continue
 			}
 			if item.Capability == "text" {
-				submitGeminiText(c, text, model, streaming)
+				submitGeminiText(c, text, modelID, streaming)
 				return
 			}
 			if images != nil && !streaming && (item.Capability == "image_generation" || item.Capability == "image_edit") {
-				rawMediaSubmit(images, generation.RawGeminiImage)(c)
+				rawMediaSubmitForModel(images, generation.RawGeminiImage, modelID)(c)
 				return
 			}
 		}
@@ -88,6 +97,11 @@ func submitGeminiText(c *gin.Context, service protocolTextSubmitter, model strin
 		geminiGatewayError(c, 400, "INVALID_ARGUMENT", "Send a Gemini request object without model or stream fields.")
 		return
 	}
+	skill, err := takeGatewaySkill(body)
+	if err != nil {
+		geminiGatewayError(c, 400, "INVALID_ARGUMENT", err.Error())
+		return
+	}
 	body["stream"], _ = json.Marshal(streaming)
 	payload, _ := json.Marshal(body)
 	c.Header("Idempotency-Key", idem)
@@ -104,7 +118,7 @@ func submitGeminiText(c *gin.Context, service protocolTextSubmitter, model strin
 	}
 	result, err := service.Submit(c.Request.Context(), generation.SubmitRequest{
 		UserID: userID, KeyID: keyID, ModelID: model, Capability: "text", IdempotencyKey: idem,
-		TextProtocol: generation.TextGemini, Body: payload,
+		TextProtocol: generation.TextGemini, Body: payload, Skill: skill,
 		TextProtocolJob: func(id string) { c.Header("X-Generation-Job-Id", id) },
 	}, func(raw []byte) error {
 		frame := bytes.TrimSpace(raw)
@@ -129,6 +143,10 @@ func submitGeminiText(c *gin.Context, service protocolTextSubmitter, model strin
 		}
 		delete(object, "responseId")
 		delete(object, "modelVersion")
+		if skill != nil {
+			delete(object, "systemInstruction")
+			delete(object, "system_instruction")
+		}
 		reply, _ = json.Marshal(object)
 		frames++
 		if !streaming {

@@ -147,7 +147,6 @@ const iconStub = `data:text/javascript,${encodeURIComponent(`import { h } from $
 test('operator view renders independent live data and clears a replaced date range before reading it', async t => {
   const source = readFileSync(new URL('../src/modules/admin-overview/index.vue', import.meta.url), 'utf8')
   assert.match(source, /EChart v-if="queueOption"[^\n]*实时业务队列/)
-  assert.match(source, /wallet-reservation-meter/)
   const { content } = compileScript(parse(source, { filename: 'index.vue' }).descriptor, { id: 'admin-overview', inlineTemplate: true })
   const specifiers = { vue: import.meta.resolve('vue'), '../../api': new URL('../src/api/client.ts', import.meta.url).href,
     './presentation': new URL(`${feature}presentation.ts`, import.meta.url).href, './charts': new URL(`${feature}charts.ts`, import.meta.url).href,
@@ -181,12 +180,11 @@ test('operator view renders independent live data and clears a replaced date ran
     t.after(() => previous ? Object.defineProperty(globalThis, key, previous) : Reflect.deleteProperty(globalThis, key))
   }
   const reads = []
-  const taskReads = []
   const drilldowns = []
   const root = make('root')
   const app = renderer.createApp(component, { state: { openModelFailureTasks: (...args) => drilldowns.push(args), api: {
     adminOverview: (days, signal) => new Promise(resolve => reads.push({ days, signal, resolve })),
-    adminOverviewRecentTasks: (status, signal) => new Promise(resolve => taskReads.push({ status, signal, resolve })),
+    adminOverviewRecentTasks: () => assert.fail('the homepage should no longer request recent tasks'),
     triggerAdminWorker: async () => ({ status: 'accepted', action: 'run', worker: null }),
     restartAdminWorker: async () => ({ status: 'accepted', action: 'restart', worker: null }),
   } } })
@@ -201,42 +199,31 @@ test('operator view renders independent live data and clears a replaced date ran
   const flush = async () => { await Promise.resolve(); await nextTick() }
   const press = label => collect(root).find(node => node.type === 'button' && collect(node).some(item => item.text === label)).props.onClick()
   assert.equal(reads[0].days, 7)
-  assert.equal(taskReads[0].status, 'all')
   assert.equal(refreshDelay, 5_000)
   refreshInterval()
   refreshInterval()
   assert.equal(reads.length, 1, 'polls do not overlap an active overview request')
-  assert.equal(taskReads.length, 1, 'polls do not overlap an active tasks request')
   const from = '2026-12-18T00:00:00Z', to = '2026-12-19T00:00:00Z'
-  reads[0].resolve({ stats: null, queue: { reserved: 0, submitting: 0, queued: 2, running: 0, submit_unknown: 1, settlement_pending: 3, submit_unknown_stale: 1, settlement_pending_stale: 2 }, host: { sampled_at: '2026-12-19T00:00:00Z', memory_percent: 43 }, runtime: { worker: { state: 'busy', active: 1, control_available: true, last_error: { code: 'ledger_http_status', occurred_at: '2026-12-19T00:00:00Z' } }, queue_timing: { submit_p95_seconds: 0, submit_samples: 1, available_points: '100.000000', reserved_points: '0.050400', reserved_jobs: 1, observed_pending: 2 }, model_stability: { from, to, finished: 8, models: [{ model_id: 'real-id', model_name: 'Example failing model', failed: 2, finished: 8 }] } } })
+  reads[0].resolve({ stats: null, queue: { reserved: 0, submitting: 0, queued: 2, running: 0, submit_unknown: 1, settlement_pending: 3, submit_unknown_stale: 1, settlement_pending_stale: 2 }, host: { sampled_at: '2026-12-19T00:00:00Z', memory_percent: 43, disk_percent: 25, disk_used_bytes: 10 * 1024 ** 3, disk_total_bytes: 40 * 1024 ** 3 }, runtime: { worker: { state: 'busy', active: 1, control_available: true, last_error: { code: 'ledger_http_status', occurred_at: '2026-12-19T00:00:00Z' } }, queue_timing: { submit_p95_seconds: 0, submit_samples: 1, available_points: '100.000000', reserved_points: '0.050400', reserved_jobs: 1, observed_pending: 2 }, model_stability: { from, to, finished: 8, models: [{ model_id: 'real-id', model_name: 'Example failing model', failed: 2, finished: 8 }] } } })
   await flush()
   assert.match(text(), /43%/)
+  assert.match(text(), /磁盘使用率 25% 已用 10 GiB \/ 总量 40 GiB/)
+  assert.doesNotMatch(text(), /最近任务/)
   assert.match(text(), /未结束任务\s+6/)
   assert.match(text(), /排队中\s+2/)
   assert.match(text(), /处理中\s+0/)
   assert.match(text(), /提交超时（15 分钟）\s+1/)
   assert.match(text(), /结算超时（30 分钟）\s+2/)
-   assert.match(text(), /活跃对账循环\s+1\s+个/)
+  assert.match(text(), /活跃对账循环\s+1\s+个/)
   assert.match(text(), /最近错误：.*上游账单接口返回异常状态/)
-   assert.ok(collect(root).some(node => node.type === 'button' && collect(node).some(child => child.text === '立即执行') && node.props.disabled !== true))
-   assert.match(text(), /当前可用 100 积分 · 当前预占 0\.0504 积分（1 项任务）· 已有结果待核账 2 笔/)
-   assert.match(text(), /预占占钱包总额 0\.05% · 仅表示真实积分预占，不是任务进度/)
-   assert.doesNotMatch(text(), /项待结算|创建至提交 P95/)
+  assert.ok(collect(root).some(node => node.type === 'button' && collect(node).some(child => child.text === '立即执行') && node.props.disabled !== true))
+  assert.doesNotMatch(text(), /当前可用|当前预占|已有结果待核账|预占占钱包总额/)
+  assert.ok(!collect(root).some(node => node.props.class === 'wallet-reservation-meter'))
+  assert.doesNotMatch(text(), /项待结算|创建至提交 P95/)
   assert.match(text(), /模型稳定性.*Example failing model.*2 \/ 8.*成功率 75%/)
   assert.deepEqual(iconIds(), ['real-id'])
   press('Example failing model')
   assert.deepEqual(drilldowns, [['real-id', from, to]])
-  press('失败')
-  assert.equal(taskReads[0].signal.aborted, true)
-  assert.equal(taskReads[1].status, 'failed')
-  taskReads[0].resolve({ items: [{ id: 'old', model_name: 'Old model' }] })
-  taskReads[1].resolve({ items: [{ id: 'latest', model_id: 'latest-model-id', model_name: 'Latest model', status: 'running', settlement_status: 'awaiting_bill', reserved_points: '0.050400', prepaid_points: '0.050400' }, { id: 'no-model', status: 'submit_unknown', settlement_status: 'response_incomplete' }] })
-  await flush()
-  assert.match(text(), /Latest model.*结果已返回·待核账.*0\.0504 0\.0504/)
-  assert.match(text(), /响应不完整·待核对上游记录.*已有上游请求编号，但没有完整结果/)
-  assert.doesNotMatch(text(), /运行中/)
-  assert.doesNotMatch(text(), /Old model/)
-  assert.deepEqual(iconIds(), ['real-id', 'latest-model-id'])
   document.visibilityState = 'hidden'
   refreshInterval()
   assert.equal(reads.length, 1, 'hidden pages do not poll')
@@ -245,7 +232,6 @@ test('operator view renders independent live data and clears a replaced date ran
   press('近 30 天')
   assert.equal(reads[1].signal.aborted, true)
   assert.equal(reads[2].days, 30)
-  assert.equal(taskReads[2].signal.aborted, false)
   reads[1].resolve({ stats: null, queue: null, host: { memory_percent: 92 } })
   await flush()
   assert.doesNotMatch(text(), /43%|92%/)
@@ -260,7 +246,7 @@ test('operator view renders independent live data and clears a replaced date ran
   }, queue: null, host: null })
   await flush()
   assert.match(text(), /Calls model/)
-  assert.deepEqual(iconIds(), ['calls', 'calls', 'latest-model-id'])
+  assert.deepEqual(iconIds(), ['calls', 'calls'])
   press('去重用户')
   press('失败数')
   await flush()
@@ -274,8 +260,6 @@ test('operator view renders independent live data and clears a replaced date ran
   app.unmount()
   mountedApp = undefined
   reads[4].resolve({ stats: null, queue: null, host: null })
-  taskReads[2].resolve({ items: [] })
   await flush()
   assert.equal(reads[4].signal.aborted, true)
-  assert.equal(taskReads[2].signal.aborted, true)
 })

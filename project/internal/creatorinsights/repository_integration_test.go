@@ -3,6 +3,7 @@ package creatorinsights
 import (
 	"context"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -75,7 +76,7 @@ func TestCreatorInsightsPostgres(t *testing.T) {
 		  (gen_random_uuid(),'` + testOwner + `','revoked','revoked',NULL,100,100,0),
 		  (gen_random_uuid(),'` + testOwner + `','above threshold','active',NULL,100,89,0)`,
 		`INSERT INTO generation_jobs VALUES
-		  ('` + apiJob + `','` + testOwner + `','` + testKey + `','` + offer + `','` + price + `',NULL,'image_generation','settlement_pending','2024-12-01Z',transaction_timestamp(),'inline-image',transaction_timestamp()+interval '5 minutes'),
+		  ('` + apiJob + `','` + testOwner + `','` + testKey + `','` + offer + `','` + price + `',NULL,'image_generation','settlement_pending','2024-12-01Z',transaction_timestamp(),'https://example.invalid/image',transaction_timestamp()+interval '5 minutes'),
 		  ('` + webJob + `','` + testOwner + `',NULL,'` + offer + `','` + price + `','` + reservation + `','text','succeeded','2024-12-01Z',transaction_timestamp(),NULL,NULL),
 		  ('` + foreignJob + `','` + testForeign + `','` + foreignKey + `','` + offer + `','` + price + `',NULL,'image_generation','settlement_pending','2024-12-01Z',transaction_timestamp(),'inline-image',transaction_timestamp()+interval '5 minutes'),
 		  ('` + spoofJob + `','` + testOwner + `',NULL,'` + offer + `','` + price + `',NULL,'image_generation','succeeded','2024-12-02Z',transaction_timestamp(),'inline-image',transaction_timestamp()+interval '5 minutes')`,
@@ -150,5 +151,18 @@ func TestCreatorInsightsPostgres(t *testing.T) {
 		default:
 			t.Fatalf("unexpected alert: %+v", a)
 		}
+	}
+	for _, sql := range []string{
+		`ALTER TABLE generation_jobs ADD COLUMN model_billing_snapshot jsonb`,
+		`UPDATE generation_jobs SET price_version_id=NULL,model_billing_snapshot='{"billing_unit":"request"}' WHERE id='` + apiJob + `'`,
+		`UPDATE upstream_calls SET dispatch_activation_id=NULL WHERE job_id='` + apiJob + `'`,
+	} {
+		if _, err := tx.Exec(ctx, sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	current, err := s.Alerts(ctx, testOwner)
+	if err != nil || !reflect.DeepEqual(current, alerts) {
+		t.Fatalf("changing provenance removed valid alerts: current=%+v, legacy=%+v, error=%v", current, alerts, err)
 	}
 }

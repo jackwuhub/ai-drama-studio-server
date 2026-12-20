@@ -23,11 +23,11 @@ func ReadOperatorImageProbes(ctx context.Context, tx pgx.Tx, modelID string) ([]
 	}
 	const query = `WITH latest AS (
 		SELECT payload FROM public.upstream_catalog_snapshots
-		WHERE source_scope=$1 AND fetch_status='succeeded'
+		WHERE source_scope=$1 AND fetch_status='succeeded' AND catalog_version IS DISTINCT FROM $3
 		ORDER BY fetched_at DESC,id DESC LIMIT 1
 	) SELECT item FROM latest, jsonb_array_elements(latest.payload #> '{data,models}') AS models(item)
 	WHERE item->>'model_name'=$2 LIMIT 2`
-	rows, err := tx.Query(ctx, query, AICostPrimaryScope, modelID)
+	rows, err := tx.Query(ctx, query, AICostPrimaryScope, modelID, ManualCatalogVersion)
 	if err != nil {
 		return nil, ErrCatalogStorage
 	}

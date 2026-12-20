@@ -67,6 +67,9 @@ type eligibleDB struct {
 }
 
 func (d *eligibleDB) QueryRow(_ context.Context, sql string, args ...any) pgx.Row {
+	if sql == currentConfigurationAvailabilityQuery {
+		return availabilityRow{available: false}
+	}
 	d.rowSQL, d.rowArgs = sql, args
 	return d.availability
 }

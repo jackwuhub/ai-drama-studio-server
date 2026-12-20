@@ -11,18 +11,24 @@ import (
 const billingColumns = `,CASE WHEN j.status='succeeded' OR j.charged_points>0 THEN j.charged_points::text END,
  j.reserved_points::text,j.due_points::text,j.refunded_points::text`
 
+// A current-config job has no review or activation ID on its upstream call.
+// Whole-row JSON extraction returns SQL NULL for missing or unset columns.
+const jobBillingSnapshotSQL = `to_jsonb(j)->'model_billing_snapshot'`
+const hasJobBillingSnapshotSQL = `to_jsonb(j)->>'model_billing_snapshot' IS NOT NULL`
+
 // The owner condition is applied in SQL, before ordering and pagination; a
 // guessed foreign task ID is indistinguishable from a nonexistent ID.
 const publishedResultSQL = `(j.capability <> 'text' AND j.status IN ('succeeded','settlement_pending') AND NULLIF(j.result_reference,'') IS NOT NULL
  AND j.result_expires_at IS NOT NULL
    AND EXISTS (SELECT 1 FROM public.upstream_calls c WHERE c.job_id=j.id AND c.sequence_no=1
-     AND (c.dispatch_review_id IS NOT NULL OR to_jsonb(c)->>'dispatch_activation_id' IS NOT NULL)))`
+     AND (` + hasJobBillingSnapshotSQL + ` OR c.dispatch_review_id IS NOT NULL OR to_jsonb(c)->>'dispatch_activation_id' IS NOT NULL)))`
 const downloadAvailableSQL = `(` + publishedResultSQL + ` AND j.result_expires_at > statement_timestamp())`
 const resultColumns = `,CASE WHEN j.capability='text' THEN '' WHEN ` + downloadAvailableSQL + ` THEN 'available'
   WHEN ` + publishedResultSQL + ` THEN 'expired' WHEN j.status IN ('succeeded','failed','expired') THEN 'unavailable' ELSE 'pending' END,
   CASE WHEN ` + publishedResultSQL + ` THEN j.result_expires_at END`
 
-const modelIdentityColumns = `,o.public_model_id,COALESCE(left(p.upstream_reference->'upstream_spec'->>'icon',512),'')`
+const modelIdentityColumns = `,o.public_model_id,COALESCE(left(CASE WHEN ` + hasJobBillingSnapshotSQL + `
+ THEN ` + jobBillingSnapshotSQL + ` #>> '{upstream_reference,upstream_spec,icon}' ELSE p.upstream_reference->'upstream_spec'->>'icon' END,512),'')`
 
 // Whole-row JSON lookup also works before migration 31 has added the column.
 const generationColumns = `j.id::text,j.capability,o.display_name,j.status,j.charged_points::text,j.created_at,j.updated_at,` + downloadAvailableSQL + billingColumns + modelIdentityColumns + resultColumns + `,to_jsonb(j)->'progress'`
@@ -51,22 +57,50 @@ const detailOwnerScopeSQL = `
 const keyDetailSQL = baseDetailSQL + ` AND j.api_key_id=$3::uuid`
 
 // Project individual keys, never a whole parameter/observation/usage object.
-// JSON strings are accepted only for named request dimensions and subsequently
-// checked against the presentation allowlist. All other values must be numbers.
+// The whole-row lookup here allows rolling deployment before migration 35.
+// A present snapshot (including {}) takes precedence over old billing data.
+// A historical video count of 1 may describe a fixed-price billing unit, not
+// an actual duration. There is no historical evidence of reference counts.
+const mediaDetailJoins = `
+ LEFT JOIN public.upstream_calls d ON d.job_id=j.id AND d.sequence_no=1
+ LEFT JOIN LATERAL (SELECT CASE
+   WHEN j.capability='text' THEN '{}'::jsonb
+   WHEN jsonb_typeof(to_jsonb(j)->'media_request_settings')='object' THEN to_jsonb(j)->'media_request_settings'
+   WHEN j.capability='video_generation' THEN jsonb_build_object(
+     'requested_resolution',COALESCE(j.validated_parameters->'resolution',j.validated_parameters->'size'),
+     'requested_aspect_ratio',j.validated_parameters->'aspect_ratio',
+     'requested_seconds',COALESCE(j.validated_parameters->'duration',j.validated_parameters->'seconds',NULLIF(j.validated_parameters->'count','1'::jsonb)),
+     'requested_fps',j.validated_parameters->'fps')
+   ELSE jsonb_build_object(
+     'requested_image_size',COALESCE(j.validated_parameters->'size',j.validated_parameters->'resolution'),
+     'requested_aspect_ratio',j.validated_parameters->'aspect_ratio',
+	     'requested_quality',j.validated_parameters->'quality',
+     'requested_image_format',j.validated_parameters->'output_format')
+   END AS media_request) m ON true`
+
+const mediaDetailColumns = `,
+ COALESCE(CASE WHEN jsonb_typeof(m.media_request->'requested_image_size')='string' AND length(m.media_request->>'requested_image_size') <= 24 THEN m.media_request->>'requested_image_size' END,''),
+ COALESCE(CASE WHEN jsonb_typeof(m.media_request->'requested_resolution')='string' AND length(m.media_request->>'requested_resolution') <= 24 THEN m.media_request->>'requested_resolution' END,''),
+ COALESCE(CASE WHEN jsonb_typeof(m.media_request->'requested_aspect_ratio')='string' AND length(m.media_request->>'requested_aspect_ratio') <= 8 THEN m.media_request->>'requested_aspect_ratio' END,''),
+ COALESCE(CASE WHEN jsonb_typeof(m.media_request->'requested_seconds')='number' THEN m.media_request->>'requested_seconds' END,''),
+ COALESCE(CASE WHEN jsonb_typeof(m.media_request->'requested_image_count')='number' THEN m.media_request->>'requested_image_count' END,''),
+ COALESCE(CASE WHEN jsonb_typeof(m.media_request->'requested_quality')='string' AND length(m.media_request->>'requested_quality') <= 8 THEN m.media_request->>'requested_quality' END,''),
+ COALESCE(CASE WHEN jsonb_typeof(m.media_request->'requested_image_format')='string' AND length(m.media_request->>'requested_image_format') <= 8 THEN m.media_request->>'requested_image_format' END,''),
+ COALESCE(CASE WHEN jsonb_typeof(m.media_request->'requested_fps')='number' THEN m.media_request->>'requested_fps' END,''),
+ COALESCE(CASE WHEN jsonb_typeof(m.media_request->'reference_image_count')='number' THEN m.media_request->>'reference_image_count' END,''),
+ COALESCE(CASE WHEN jsonb_typeof(m.media_request->'reference_video_count')='number' THEN m.media_request->>'reference_video_count' END,''),
+ COALESCE(CASE WHEN jsonb_typeof(m.media_request->'reference_audio_count')='number' THEN m.media_request->>'reference_audio_count' END,''),
+ COALESCE(CASE WHEN jsonb_typeof(d.observed_result->'result_width')='number' THEN d.observed_result->>'result_width' END,''),
+ COALESCE(CASE WHEN jsonb_typeof(d.observed_result->'result_height')='number' THEN d.observed_result->>'result_height' END,''),
+ COALESCE(CASE WHEN jsonb_typeof(d.observed_result->'actual_seconds')='number' THEN d.observed_result->>'actual_seconds' END,'')`
+
 const userDetailSQL = `SELECT ` + generationColumns + `,
  COALESCE(CASE WHEN jsonb_typeof(d.observed_result->'input_tokens')='number' THEN d.observed_result->>'input_tokens' END,''),
  COALESCE(CASE WHEN jsonb_typeof(d.observed_result->'output_tokens')='number' THEN d.observed_result->>'output_tokens' END,''),
  COALESCE(CASE WHEN jsonb_typeof(t.uncached)='number' THEN t.uncached #>> '{}' END,''),
  COALESCE(CASE WHEN jsonb_typeof(t.output)='number' THEN t.output #>> '{}' END,''),
  COALESCE(CASE WHEN jsonb_typeof(t.cache_read)='number' THEN t.cache_read #>> '{}' END,''),
- COALESCE(CASE WHEN jsonb_typeof(t.cache_write)='number' THEN t.cache_write #>> '{}' END,''),
- COALESCE(CASE WHEN jsonb_typeof(j.validated_parameters->'size')='string' AND length(j.validated_parameters->>'size') <= 24 THEN j.validated_parameters->>'size' END,''),
- COALESCE(CASE WHEN jsonb_typeof(j.validated_parameters->'resolution')='string' AND length(j.validated_parameters->>'resolution') <= 24 THEN j.validated_parameters->>'resolution' END,''),
- COALESCE(CASE WHEN jsonb_typeof(d.observed_result->'result_width')='number' THEN d.observed_result->>'result_width' END,''),
-  COALESCE(CASE WHEN jsonb_typeof(d.observed_result->'result_height')='number' THEN d.observed_result->>'result_height' END,''),
-  COALESCE(CASE WHEN jsonb_typeof(j.validated_parameters->'count')='number' THEN j.validated_parameters->>'count' END,''),
-  COALESCE(CASE WHEN jsonb_typeof(d.observed_result->'actual_seconds')='number' THEN d.observed_result->>'actual_seconds' END,'')` + userJobsFromSQL + `
- LEFT JOIN public.upstream_calls d ON d.job_id=j.id AND d.sequence_no=1
+ COALESCE(CASE WHEN jsonb_typeof(t.cache_write)='number' THEN t.cache_write #>> '{}' END,'')` + mediaDetailColumns + userJobsFromSQL + mediaDetailJoins + `
  LEFT JOIN public.usage_records u ON j.capability='text' AND u.job_id=j.id AND u.upstream_call_id=d.id AND u.sequence_no=1
    AND u.source IN ('upstream_response','upstream_log') AND d.status='succeeded' AND j.status IN ('succeeded','settlement_pending')
  LEFT JOIN LATERAL (SELECT
@@ -76,6 +110,9 @@ const userDetailSQL = `SELECT ` + generationColumns + `,
    COALESCE(u.usage_dimensions->'cache_write',d.observed_result #> '{Usage,CacheWrite}') AS cache_write
  ) t ON true` + detailOwnerScopeSQL
 
+const adminMediaDetailSQL = `SELECT j.id::text,j.capability` + mediaDetailColumns + ` FROM public.generation_jobs j` + mediaDetailJoins + `
+ WHERE j.id=$1::uuid AND j.capability IN ('image_generation','image_edit','video_generation')`
+
 const adminJobsFromSQL = ` FROM public.generation_jobs j JOIN public.users u ON u.id=j.user_id
  JOIN public.model_offerings o ON o.id=j.offering_id LEFT JOIN public.price_versions p ON p.id=j.price_version_id`
 const adminListScopeSQL = ` WHERE ($1='' OR u.account_normalized=lower($1))` + typeFilterSQL + `
@@ -84,7 +121,9 @@ const adminListScopeSQL = ` WHERE ($1='' OR u.account_normalized=lower($1))` + t
   AND ($5='' OR o.public_model_id=$5)`
 
 const adminListSQL = `SELECT j.id::text,u.account,j.capability,o.display_name,j.status,j.charged_points::text,j.created_at` + billingColumns + `,
-  (j.refunded_points<j.charged_points AND ` + postedChargeSQL + `),upstream.consume_raw,upstream.refund_raw,upstream.net_usd` + modelIdentityColumns + `
+  (j.refunded_points<j.charged_points AND ` + postedChargeSQL + `),upstream.consume_raw,upstream.refund_raw,upstream.net_usd` + modelIdentityColumns + `,
+   CASE WHEN j.status='expired' AND j.error_code='OPERATOR_CLOSED' THEN 'operator_closed'
+        WHEN j.status='submit_unknown' AND j.error_code='UPSTREAM_RESPONSE_INCOMPLETE' THEN 'response_incomplete' ELSE '' END
 ` + adminJobsFromSQL + `
 LEFT JOIN LATERAL (
   SELECT (sum(c.consume_raw) FILTER (WHERE c.reconciliation_status='matched' OR c.consume_raw<>0 OR c.refund_raw<>0))::text AS consume_raw,
@@ -166,6 +205,16 @@ func (r readRepository) keyDetail(ctx context.Context, owner, key, id string) (G
 	return scanGeneration(r.q.QueryRow(ctx, keyDetailSQL, id, owner, key))
 }
 
+func (r readRepository) adminMediaDetail(ctx context.Context, id string) (AdminMediaDetail, error) {
+	var j AdminMediaDetail
+	var evidence detailEvidence
+	err := r.q.QueryRow(ctx, adminMediaDetailSQL, id).Scan(append([]any{&j.ID, &j.Type}, evidence.mediaDetailEvidence.scanTargets()...)...)
+	if err == nil {
+		j.Details = generationDetails(j.Type, evidence)
+	}
+	return j, err
+}
+
 func (r readRepository) adminList(ctx context.Context, f AdminFilter, anchor *pageAnchor, fetchLimit int) ([]AdminJob, error) {
 	afterTime, afterID := anchorArgs(anchor)
 	rows, err := r.q.Query(ctx, adminListSQL, f.Username, f.Type, f.From, f.To, f.ModelID, f.Status, fetchLimit, afterTime, afterID)
@@ -178,7 +227,7 @@ func (r readRepository) adminList(ctx context.Context, f AdminFilter, anchor *pa
 		var j AdminJob
 		if err := rows.Scan(&j.ID, &j.Username, &j.Type, &j.Model, &j.Status, &j.ChargedPoints, &j.CreatedAt,
 			&j.ActualChargedPoints, &j.ReservedPoints, &j.DuePoints, &j.RefundedPoints, &j.Refundable,
-			&j.UpstreamConsumeRaw, &j.UpstreamRefundRaw, &j.UpstreamNetUSD, &j.ModelID, &j.Icon); err != nil {
+			&j.UpstreamConsumeRaw, &j.UpstreamRefundRaw, &j.UpstreamNetUSD, &j.ModelID, &j.Icon, &j.StatusReason); err != nil {
 			return nil, err
 		}
 		j.Icon = modelicon.Public(j.Icon)

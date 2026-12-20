@@ -2,6 +2,7 @@ package models
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"reflect"
 	"strings"
@@ -38,8 +39,14 @@ func (r *publishedReviewRows) Scan(dest ...any) error {
 		switch p := dest[i].(type) {
 		case *string:
 			*p = v.(string)
+		case **string:
+			*p = v.(*string)
 		case *bool:
 			*p = v.(bool)
+		case *[]byte:
+			*p = v.([]byte)
+		case *time.Time:
+			*p = v.(time.Time)
 		default:
 			return errors.New("unsupported scan")
 		}
@@ -108,5 +115,33 @@ func TestPublicRepositoryReviewMigrationGuard(t *testing.T) {
 	_, err = (readRepository{db: db}).reviewMigrationAvailable(context.Background())
 	if err == nil {
 		t.Fatal("migration guard query error was ignored")
+	}
+}
+
+func TestPublicModelListAndDetailUseBrandIconForOpaqueID(t *testing.T) {
+	const id = "mdl-0123456789abcdef0123456789abcdef"
+	const upstream = "gpt-private-deployment-name"
+	now := time.Now()
+	for _, tc := range []struct{ rawIcon, want string }{
+		{"", "openai"}, {"https://example.test/unsafe.png", "openai"}, {"gemini.color", "gemini.color"},
+	} {
+		rows := func() pgx.Rows {
+			return &publishedReviewRows{values: [][]any{{reviewedOfferingUUID, id, "Public model", "", "text", []byte(`{"n":1}`), "request", "two points", "2.000000", []byte(`{}`), now, []byte(`{}`), false, tc.rawIcon, upstream, []byte(nil), (*string)(nil)}}}
+		}
+		db := &publishedReviewDB{row: publishedReviewRow{value: true}, rows: rows()}
+		store := PublicStore{repo: readRepository{db: db}}
+		items, err := store.ListPublic(t.Context(), "", nil, now)
+		if err != nil || len(items) != 1 || items[0].ID != id || items[0].Icon != tc.want {
+			t.Fatalf("list projection: %+v, %v", items, err)
+		}
+		db.rows = rows()
+		item, err := store.DetailPublic(t.Context(), id, now)
+		if err != nil || item.ID != id || item.Icon != tc.want {
+			t.Fatalf("detail projection: %+v, %v", item, err)
+		}
+		data, err := json.Marshal(item)
+		if err != nil || strings.Contains(string(data), upstream) || strings.Contains(string(data), "upstream_model_id") {
+			t.Fatalf("private identifier leaked: %s (%v)", data, err)
+		}
 	}
 }

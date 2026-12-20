@@ -76,19 +76,19 @@ func run() (result error) {
 		}
 	}()
 	stage = "random identities"
-	upSuffix, err := secretHex(12)
+	upSuffix, err := secretHex(3)
 	if err != nil {
 		return fail()
 	}
-	downSuffix, err := secretHex(12)
+	downSuffix, err := secretHex(3)
 	if err != nil {
 		return fail()
 	}
-	down2Suffix, err := secretHex(12)
+	down2Suffix, err := secretHex(3)
 	if err != nil {
 		return fail()
 	}
-	opSuffix, err := secretHex(12)
+	opSuffix, err := secretHex(3)
 	if err != nil {
 		return fail()
 	}
@@ -96,10 +96,10 @@ func run() (result error) {
 	down := identity{account: "dn_" + downSuffix}
 	down2 := identity{account: "dn_" + down2Suffix}
 	op := identity{account: "op_" + opSuffix}
-	if len(up.account) > 32 || len(down.account) > 32 || len(down2.account) > 32 || len(op.account) > 32 || up.account == down.account || up.account == down2.account || down.account == down2.account {
+	if !auth.ValidAccount(up.account) || !auth.ValidAccount(down.account) || !auth.ValidAccount(down2.account) || !auth.ValidAccount(op.account) || up.account == down.account || up.account == down2.account || down.account == down2.account {
 		return fail()
 	}
-	password, err := secretHex(24)
+	password, err := secretHex(8)
 	if err != nil {
 		return fail()
 	}

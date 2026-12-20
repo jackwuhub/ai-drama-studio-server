@@ -6,7 +6,7 @@ import ts from 'typescript'
 async function loadMock(env) {
   const source = readFileSync(new URL('../src/api/mock.ts', import.meta.url), 'utf8')
   const js = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText
-  const linked = js.replace(/from ['"]\.\/(client|types|mock-activation-export|mock-usage)(?:\.ts)?['"]/g, (_, name) => `from ${JSON.stringify(new URL(`../src/api/${name}.ts`, import.meta.url).href)}`)
+  const linked = js.replace(/from ['"](\.\.?\/[^'"]+\.ts)['"]/g, (_, name) => `from ${JSON.stringify(new URL(name, new URL('../src/api/mock.ts', import.meta.url)).href)}`)
   return (await import(`data:text/javascript,${encodeURIComponent(`import.meta.env = ${JSON.stringify(env)};\n${linked}`)}`)).createMockApi
 }
 
@@ -39,7 +39,7 @@ test('Key whitelist mock persists offering changes without changing the Key or i
   const { items: [text, image] } = await api.models()
   const { allowed_offering_ids: [legacyId] } = await api.keyModels(demoId)
   assert.notEqual(legacyId, text.offering_id)
-  await assert.rejects(api.updateKeyModels(demoId, []), { status: 422 })
+  await assert.rejects(api.updateKeyModels(demoId), { status: 422 })
   await assert.rejects(api.updateKeyModels(demoId, [text.id]), { status: 422 })
   await api.updateKeyModels(demoId, [legacyId, text.offering_id])
   assert.equal((await api.keys()).items.find(key => key.key_id === demoId).allowed_models_count, 2)
@@ -57,10 +57,11 @@ test('Key whitelist mock persists offering changes without changing the Key or i
   assert.equal((await summary()).points_limit, '20.125000')
   await api.updateKeyModels(created.key_id, [image.offering_id])
   assert.equal((await summary()).points_limit, '20.125000')
-  await api.updateKeyModels(created.key_id, [image.offering_id], undefined, '')
+  await api.updateKeyModels(created.key_id, undefined, undefined, '')
   assert.equal((await summary()).points_limit, null)
   const whitelist = await api.keyModels(created.key_id)
-  assert.deepEqual(whitelist, { allowed_offering_ids: [image.offering_id] })
+  assert.deepEqual(whitelist, { allowed_offering_ids: [image.offering_id], model_access_mode: 'allowlist' })
+  assert.equal((await summary()).model_access_mode, 'allowlist')
   assert.deepEqual(await api.keySecret(created.key_id), { secret: created.secret })
   assert.deepEqual(await api.keyUsage(created.key_id), usage)
   assert.deepEqual(await api.keyJobs(created.key_id), jobs)
@@ -70,13 +71,30 @@ test('Key whitelist mock persists offering changes without changing the Key or i
   assert.deepEqual(await api.keyModels(created.key_id), whitelist)
 })
 
+test('mock defaults to all models and clearing an explicit allowlist restores all models', async () => {
+  const api = (await loadMock(fixtureEnv))('user')
+  api.setToken('fixture-user')
+  const { items: [text] } = await api.models()
+  const created = await api.createKey('default all')
+  const id = created.key_id
+  const allModels = { allowed_offering_ids: [], model_access_mode: 'all' }
+  assert.equal(created.model_access_mode, 'all')
+  assert.deepEqual(await api.keyModels(id), allModels)
+  await api.updateKeyModels(id, [text.offering_id])
+  assert.deepEqual(await api.keyModels(id), { allowed_offering_ids: [text.offering_id], model_access_mode: 'allowlist' })
+  await api.updateKeyModels(id, [])
+  assert.deepEqual(await api.keyModels(id), allModels)
+  assert.equal((await api.keys()).items.find(key => key.key_id === id).model_access_mode, 'all')
+})
+
 test('browser fixtures produce settled jobs, same-origin downloads, and accumulating mock consumption', async t => {
   const requests = []
   t.mock.method(globalThis, 'fetch', async (path, options) => {
     requests.push({ path, options })
     const name = path.split('/').at(-1)
     assert.ok(name === 'image.png' || name === 'video.mp4')
-    const bytes = readFileSync(new URL(`../../internal/httpapi/fixtures/${name}`, import.meta.url))
+    const folder = name === 'image.png' ? 'httpapi/fixtures' : 'modeltestfixture'
+    const bytes = readFileSync(new URL(`../../internal/${folder}/${name}`, import.meta.url))
     return new Response(bytes, { headers: { 'Content-Type': name === 'image.png' ? 'image/png' : 'video/mp4' } })
   })
   const api = (await loadMock(fixtureEnv))('user')

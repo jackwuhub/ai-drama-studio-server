@@ -225,15 +225,20 @@ func (c *Client) StreamMessages(ctx context.Context, body []byte, emit func([]by
 		unknown.RequestID = values[0]
 	}
 	if resp.StatusCode != http.StatusOK {
+		unknown.Diagnostic = "messages_http_status"
+		unknown.HTTPStatus = resp.StatusCode
 		return unknown, ErrStatus
 	}
 	if !strings.EqualFold(strings.TrimSpace(strings.Split(resp.Header.Get("Content-Type"), ";")[0]), "text/event-stream") ||
 		resp.ContentLength > maxResponseBytes {
+		unknown.Diagnostic = "messages_unexpected_response_format"
 		return unknown, ErrResponse
 	}
 	s := messagesStream{model: model, emit: emit}
 	usage, err := s.read(resp.Body)
 	if err != nil {
+		unknown.Frames = s.frames
+		unknown.Diagnostic = s.diagnostic
 		return unknown, err
 	}
 	return Result{Complete: true, Usage: usage, Frames: s.frames, RequestID: unknown.RequestID}, nil
@@ -249,6 +254,8 @@ type messagesCounters struct {
 type messagesStream struct {
 	model, id, reason, finish      string
 	started, open, deltas, stopped bool
+	blockType                      string
+	diagnostic                     string
 	nextBlock, frames              int
 	counters                       messagesCounters
 	finalOutput                    *int64
@@ -262,13 +269,22 @@ func (s *messagesStream) read(body io.Reader) (*Usage, error) {
 	for {
 		line, readErr := reader.ReadBytes('\n')
 		total += len(line)
-		if total > maxResponseBytes || len(frame)+len(line) > maxFrameBytes || s.stopped && len(line) > 0 {
+		if total > maxResponseBytes || len(frame)+len(line) > maxFrameBytes {
+			s.diagnostic = "messages_size_limit"
 			return nil, ErrResponse
 		}
 		if len(line) > 0 {
 			frame = append(frame, line...)
 			if bytes.Equal(line, []byte("\n")) || bytes.Equal(line, []byte("\r\n")) {
-				if err := s.consume(frame); err != nil {
+				if s.stopped {
+					if !messagesTrailingKeepalive(frame) {
+						s.diagnostic = "messages_data_after_stop"
+						return nil, ErrResponse
+					}
+				} else if err := s.consume(frame); err != nil {
+					if s.diagnostic == "" {
+						s.diagnostic = "messages_invalid_event"
+					}
 					return nil, err
 				}
 				frame = frame[:0]
@@ -276,6 +292,7 @@ func (s *messagesStream) read(body io.Reader) (*Usage, error) {
 		}
 		if readErr != nil {
 			if readErr != io.EOF || len(frame) != 0 || !s.stopped {
+				s.diagnostic = "messages_incomplete_stream"
 				return nil, ErrResponse
 			}
 			break
@@ -283,6 +300,7 @@ func (s *messagesStream) read(body io.Reader) (*Usage, error) {
 	}
 	usage, err := s.usage()
 	if err != nil {
+		s.diagnostic = "messages_invalid_usage"
 		return nil, err
 	}
 	if err := s.chunk(nil, s.finish, nil); err != nil {
@@ -297,6 +315,16 @@ func (s *messagesStream) read(body io.Reader) (*Usage, error) {
 		return nil, err
 	}
 	return usage, nil
+}
+
+func messagesTrailingKeepalive(frame []byte) bool {
+	for _, line := range bytes.Split(frame, []byte{'\n'}) {
+		line = bytes.TrimSuffix(line, []byte{'\r'})
+		if len(line) != 0 && line[0] != ':' {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *messagesStream) consume(frame []byte) error {
@@ -361,13 +389,33 @@ func (s *messagesStream) consume(frame []byte) error {
 		s.started, s.id = true, payload.Message.ID
 		return s.chunk(map[string]string{"role": "assistant"}, "", nil)
 	case "content_block_start":
-		if !s.started || s.open || s.deltas || !indexMatches || payload.Block.Type != "text" || payload.Block.Text == nil {
+		if !s.started || s.open || s.deltas || !indexMatches {
 			return ErrResponse
 		}
+		switch payload.Block.Type {
+		case "text":
+			if payload.Block.Text == nil {
+				return ErrResponse
+			}
+		case "thinking", "redacted_thinking":
+			// Chat output is text-only; private reasoning is never projected.
+		default:
+			return ErrResponse
+		}
+		s.blockType = payload.Block.Type
 		s.open = true
+		if s.blockType != "text" {
+			return nil
+		}
 		return s.text(*payload.Block.Text)
 	case "content_block_delta":
-		if !s.open || !indexMatches || payload.Delta.Type != "text_delta" || payload.Delta.Text == nil {
+		if !s.open || !indexMatches {
+			return ErrResponse
+		}
+		if s.blockType == "thinking" && (payload.Delta.Type == "thinking_delta" || payload.Delta.Type == "signature_delta") && payload.Delta.Text == nil {
+			return nil
+		}
+		if s.blockType != "text" || payload.Delta.Type != "text_delta" || payload.Delta.Text == nil {
 			return ErrResponse
 		}
 		return s.text(*payload.Delta.Text)
@@ -376,6 +424,7 @@ func (s *messagesStream) consume(frame []byte) error {
 			return ErrResponse
 		}
 		s.open = false
+		s.blockType = ""
 		s.nextBlock++
 		return nil
 	case "message_delta":
@@ -395,7 +444,10 @@ func (s *messagesStream) consume(frame []byte) error {
 			s.finish = "stop"
 		case "max_tokens":
 			s.finish = "length"
+		case "refusal":
+			s.finish = "content_filter"
 		default:
+			s.diagnostic = "messages_unsupported_stop_reason"
 			return ErrResponse
 		}
 		s.reason = reason

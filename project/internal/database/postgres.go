@@ -15,7 +15,7 @@ import (
 func Open(ctx context.Context, cfg config.Config) (*pgxpool.Pool, error) {
 	poolCfg, err := pgxpool.ParseConfig(cfg.DatabaseURL)
 	if err != nil {
-		return nil, fmt.Errorf("parse PostgreSQL configuration: invalid DATABASE_URL")
+		return nil, fmt.Errorf("parse PostgreSQL configuration: invalid database settings")
 	}
 	poolCfg.MaxConns = cfg.DatabaseMaxConns
 	poolCfg.MinConns = cfg.DatabaseMinConns

@@ -41,6 +41,7 @@ type PostpayRequest struct {
 	ModelID, Capability, Endpoint, CredentialScope string
 	autoQuote                                      bool
 	rawMedia                                       bool
+	videoUpscale                                   string
 }
 
 type PostpayJob struct {
@@ -51,6 +52,7 @@ type PostpayJob struct {
 	QuotedUsage     pricing.Usage
 	reviewID        string
 	activationID    string
+	currentConfig   bool
 	catalogModel    json.RawMessage
 	constraints     json.RawMessage
 	priceSource     models.PriceSource
@@ -66,10 +68,16 @@ type Store struct {
 func (s Store) AdmitPostpayTx(ctx context.Context, tx pgx.Tx, req PostpayRequest) (PostpayJob, error) {
 	var job PostpayJob
 	parameters := strings.TrimSpace(string(req.RequestParameters))
+	upscale := req.videoUpscale != ""
+	if (models.VideoUpscaleResolution(req.ModelID) != "") != upscale || upscale &&
+		(req.videoUpscale != models.VideoUpscaleResolution(req.ModelID) || req.Capability != "video_generation" ||
+			req.Endpoint != "video_generation" || !req.rawMedia || req.KeyID == "" || req.autoQuote || req.QuoteID != "") {
+		return job, ErrStoreInput
+	}
 	if tx == nil || !storeUUID.MatchString(req.UserID) || (req.KeyID != "" && !storeUUID.MatchString(req.KeyID)) ||
 		(req.autoQuote && (req.QuoteID != "" || req.Capability == "text" || (req.KeyID != "") != req.rawMedia)) ||
-		(req.rawMedia && !req.autoQuote) ||
-		(req.Capability == "text" && req.QuoteID != "") || (req.Capability != "text" && !req.autoQuote && !storeUUID.MatchString(req.QuoteID)) ||
+		(req.rawMedia && !req.autoQuote && !upscale) ||
+		(req.Capability == "text" && req.QuoteID != "") || (req.Capability != "text" && !req.autoQuote && !upscale && !storeUUID.MatchString(req.QuoteID)) ||
 		len(req.IdempotencyKey) == 0 || len(req.IdempotencyKey) > 128 || strings.ContainsRune(req.IdempotencyKey, 0) ||
 		!storeDigest.MatchString(req.RequestFingerprint) || len(req.RequestParameters) > 64<<10 ||
 		!strings.HasPrefix(parameters, "{") || !json.Valid(req.RequestParameters) || req.ModelID == "" {
@@ -85,7 +93,7 @@ func (s Store) AdmitPostpayTx(ctx context.Context, tx pgx.Tx, req PostpayRequest
 		quoteMatches := old.QuoteID == req.QuoteID && old.ParametersMatch
 		// The gateway creates its quote inside this transaction; only the full
 		// protocol-tagged request fingerprint exists on both sides of a retry.
-		if req.rawMedia {
+		if req.rawMedia && !upscale {
 			quoteMatches = old.QuoteID != ""
 		}
 		if old.ReservationID != "" || old.CallID == "" || old.RequestFingerprint != req.RequestFingerprint || old.KeyID != req.KeyID || !quoteMatches {
@@ -104,7 +112,7 @@ func (s Store) AdmitPostpayTx(ctx context.Context, tx pgx.Tx, req PostpayRequest
 	if err != nil {
 		return job, err
 	}
-	now, err := r.admissionTime(ctx, req.UserID)
+	now, err := r.generationAdmissionTime(ctx, req.UserID, req.KeyID)
 	if err != nil {
 		return job, err
 	}
@@ -120,7 +128,12 @@ func (s Store) AdmitPostpayTx(ctx context.Context, tx pgx.Tx, req PostpayRequest
 			return job, err
 		}
 	}
-	if req.Capability == "text" {
+	if upscale {
+		if !configured {
+			return job, ErrAdmission
+		}
+		job.rawParameters = req.RequestParameters
+	} else if req.Capability == "text" {
 		if !configured {
 			job.Price, _, err = models.ReadTextPrice(ctx, tx, req.ModelID, now)
 			if err != nil {
@@ -195,7 +208,7 @@ func (s Store) AdmitPostpayTx(ctx context.Context, tx pgx.Tx, req PostpayRequest
 		}
 	}
 	var hold wallet.Amount
-	prepay := job.priceSource.PriceMultiplier != "" && holdsWalletFunds(job.Price.Rule.Unit)
+	prepay := !upscale && job.priceSource.PriceMultiplier != "" && holdsWalletFunds(job.Price.Rule.Unit)
 	if prepay {
 		if req.Capability == "text" && job.Price.Rule.Unit == pricing.Request {
 			job.QuotedUsage = pricing.Usage{Requests: 1}
@@ -222,15 +235,29 @@ func (s Store) AdmitPostpayTx(ctx context.Context, tx pgx.Tx, req PostpayRequest
 }
 
 func (job *PostpayJob) useActivation(req PostpayRequest, a models.Activation, offeringID string) error {
-	// Direct contracts always settle against the ledger. Media dispatch only
-	// supports request- and second-priced quote contracts.
+	// Direct contracts always settle against the ledger. Only the exact
+	// source-video upscale contract can bypass the media quote.
 	if a.ID == "" || a.Price.ID == "" || a.Price.OfferingID != offeringID || a.Capability != req.Capability || a.Endpoint != req.Endpoint ||
 		a.CredentialScope == "" || a.UpstreamModel == "" || len(a.Catalog) == 0 || len(a.Constraints) == 0 ||
 		(req.CredentialScope != "" && req.CredentialScope != a.CredentialScope) || a.PriceSource.PriceMultiplier == "" ||
 		!models.SupportsDispatchBilling(req.Capability, a.Price.Rule.Unit, true) {
 		return ErrAdmission
 	}
+	var kind struct {
+		Upscale string `json:"video_upscale"`
+	}
+	if json.Unmarshal(a.Constraints, &kind) != nil || kind.Upscale != req.videoUpscale || req.videoUpscale != "" &&
+		(a.UpstreamModel != req.ModelID || a.Price.Rule.Unit != pricing.Second || a.MaxPoints != "") {
+		return ErrAdmission
+	}
+	if kind.Upscale != "" {
+		if _, _, err := readContract(dispatchRecord{Capability: a.Capability, Model: a.UpstreamModel,
+			Scope: a.CredentialScope, Catalog: a.Catalog, Constraints: a.Constraints, LedgerPriced: true}); err != nil {
+			return err
+		}
+	}
 	job.activationID, job.UpstreamModel, job.CredentialScope = a.ID, a.UpstreamModel, a.CredentialScope
+	job.currentConfig = a.CurrentConfiguration
 	job.catalogModel, job.constraints, job.priceSource, job.Price = a.Catalog, a.Constraints, a.PriceSource, a.Price
 	return nil
 }
@@ -284,7 +311,7 @@ func (s Store) ReserveTx(ctx context.Context, tx pgx.Tx, req ReserveRequest) (Re
 	if err != nil {
 		return ReservedJob{}, err
 	}
-	now, err := r.admissionTime(ctx, req.UserID)
+	now, err := r.generationAdmissionTime(ctx, req.UserID, req.KeyID)
 	if err != nil {
 		return ReservedJob{}, err
 	}

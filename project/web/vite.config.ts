@@ -27,7 +27,6 @@ export default defineConfig(({ mode }) => ({
       input: {
         user: fileURLToPath(new URL('./index.html', import.meta.url)),
         admin: fileURLToPath(new URL('./admin/index.html', import.meta.url)),
-        playground: fileURLToPath(new URL('./api-playground/index.html', import.meta.url)),
       },
     },
   },

@@ -14,16 +14,22 @@ import (
 )
 
 func TestConsumptionHistoryRejectsUntrustedInputs(t *testing.T) {
+	const validUser = "00000000-0000-0000-0000-000000000001"
+	now := time.Now()
 	for _, tc := range []struct {
-		user, category, cursor string
-		limit                  int
+		user, cursor string
+		filter       ConsumptionFilter
+		limit        int
 	}{
-		{"", "", "", 20},
-		{"00000000-0000-0000-0000-000000000001", "other", "", 20},
-		{"00000000-0000-0000-0000-000000000001", "", "not-a-uuid", 20},
-		{"00000000-0000-0000-0000-000000000001", "", "", 101},
+		{"", "", ConsumptionFilter{}, 20},
+		{validUser, "", ConsumptionFilter{Category: "other"}, 20},
+		{validUser, "not-a-uuid", ConsumptionFilter{}, 20},
+		{validUser, "", ConsumptionFilter{}, 101},
+		{validUser, "", ConsumptionFilter{APIKeyID: "not-a-uuid"}, 20},
+		{validUser, "", ConsumptionFilter{OfferingID: "model-public-name"}, 20},
+		{validUser, "", ConsumptionFilter{From: &now, To: &now}, 20},
 	} {
-		if _, err := consumptionHistory(context.Background(), nil, tc.user, tc.category, tc.cursor, tc.limit); !errors.Is(err, ErrInput) {
+		if _, err := consumptionHistory(t.Context(), &struct{ consumptionDB }{}, tc.user, tc.filter, tc.cursor, tc.limit); !errors.Is(err, ErrInput) {
 			t.Fatalf("invalid input accepted: %+v: %v", tc, err)
 		}
 	}
@@ -42,7 +48,7 @@ func TestWalletServiceConsumptionFacadeFailsClosedWithoutPool(t *testing.T) {
 	if (&Service{}).Available() {
 		t.Fatal("unconfigured service advertised as available")
 	}
-	if _, err := (Service{}).ConsumptionHistory(context.Background(), "00000000-0000-0000-0000-000000000001", "", "", 20); !errors.Is(err, ErrInput) {
+	if _, err := (Service{}).ConsumptionHistory(context.Background(), "00000000-0000-0000-0000-000000000001", ConsumptionFilter{}, "", 20); !errors.Is(err, ErrInput) {
 		t.Fatalf("unconfigured wallet service error = %v", err)
 	}
 }
@@ -114,18 +120,23 @@ func (r *readRows) Close()     { r.closed = true }
 func TestReadRepositoryOwnerAndSafeFields(t *testing.T) {
 	const user = "00000000-0000-4000-8000-000000000001"
 	const cursor = "00000000-0000-4000-8000-000000000002"
+	const key = "00000000-0000-4000-8000-000000000004"
+	const offering = "00000000-0000-4000-8000-000000000005"
 	now := time.Date(2026, time.January, 2, 3, 4, 5, 0, time.UTC)
+	from, to := now.Add(-time.Hour), now.Add(time.Hour)
+	filter := ConsumptionFilter{Category: "image", APIKeyID: key, OfferingID: offering, From: &from, To: &to}
+	scopeArgs := []any{user, "image", &from, &to, key, offering}
 	m := &readMock{row: readRow{values: []any{now}}}
 	repo := readRepository{q: m}
-	at, err := repo.cursorCreatedAt(t.Context(), cursor, user)
+	at, err := repo.cursorCreatedAt(t.Context(), user, filter, cursor)
 	if err != nil || !at.Equal(now) {
 		t.Fatalf("cursor owner lookup: %v, %v", at, err)
 	}
-	if !strings.Contains(m.calls[0].sql, "WHERE id=$1 AND user_id=$2") || !reflect.DeepEqual(m.calls[0].args, []any{cursor, user}) {
-		t.Fatalf("cursor must be owner-bound: %+v", m.calls[0])
+	if !strings.Contains(m.calls[0].sql, "WHERE "+consumptionJobScope+" AND j.id=$7") || !reflect.DeepEqual(m.calls[0].args, append(scopeArgs, cursor)) {
+		t.Fatalf("cursor must be owner- and filter-bound: %+v", m.calls[0])
 	}
 	m.row = readRow{err: pgx.ErrNoRows}
-	if _, err := repo.cursorCreatedAt(t.Context(), cursor, user); !errors.Is(err, pgx.ErrNoRows) {
+	if _, err := repo.cursorCreatedAt(t.Context(), user, filter, cursor); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("foreign cursor must not reveal owner: %v", err)
 	}
 	charge, due := "0.000000", "1.000001"
@@ -134,8 +145,7 @@ func TestReadRepositoryOwnerAndSafeFields(t *testing.T) {
 		{cursor, "public-model", "image_edit", "succeeded", now, charge, "0.000000", &charge, "0.000000", &charge, "request", "0.500000", "openai"},
 		{pendingJob, "public-model", "image_edit", "settlement_pending", now, "0.000000", "0.000000", (*string)(nil), "0.500000", &due, "request", "0.500000", "https://invalid.example/icon.jpg"},
 	}}
-	from, to := now.Add(-time.Hour), now.Add(time.Hour)
-	items, err := repo.jobs(t.Context(), user, &now, cursor, "image", 21, ConsumptionDates{From: &from, To: &to})
+	items, err := repo.jobs(t.Context(), user, filter, &now, cursor, 21)
 	if err != nil || len(items) != 2 || !m.rows.closed {
 		t.Fatalf("jobs scan/close: %+v, %v", items, err)
 	}
@@ -149,11 +159,12 @@ func TestReadRepositoryOwnerAndSafeFields(t *testing.T) {
 		t.Fatalf("pending settlement and hold: %+v", pending)
 	}
 	jobCall := m.calls[len(m.calls)-1]
-	if !reflect.DeepEqual(jobCall.args, []any{user, &now, cursor, "image", 21, &from, &to}) ||
-		!strings.Contains(jobCall.sql, "WHERE j.user_id=$1") ||
-		!strings.Contains(jobCall.sql, "j.created_at >= $6") || !strings.Contains(jobCall.sql, "j.created_at < $7") ||
-		!strings.Contains(jobCall.sql, "(j.created_at,j.id)<($2,$3::uuid)") ||
-		!strings.Contains(jobCall.sql, "ORDER BY j.created_at DESC,j.id DESC LIMIT $5") ||
+	if !reflect.DeepEqual(jobCall.args, append(scopeArgs, &now, cursor, 21)) ||
+		!strings.Contains(jobCall.sql, "WHERE "+consumptionJobScope) || !strings.Contains(jobCall.sql, "j.user_id=$1") ||
+		!strings.Contains(jobCall.sql, "j.created_at >= $3") || !strings.Contains(jobCall.sql, "j.created_at < $4") ||
+		!strings.Contains(jobCall.sql, "j.api_key_id=$5") || !strings.Contains(jobCall.sql, "j.offering_id=$6") ||
+		!strings.Contains(jobCall.sql, "(j.created_at,j.id)<($7,$8::uuid)") ||
+		!strings.Contains(jobCall.sql, "ORDER BY j.created_at DESC,j.id DESC LIMIT $9") ||
 		strings.Contains(strings.ToLower(jobCall.sql), "prompt") || strings.Contains(jobCall.sql, "upstream_cost") ||
 		strings.Contains(jobCall.sql, "available_after") {
 		t.Fatalf("jobs query must be owner-scoped and contain only public fields: %+v", jobCall)

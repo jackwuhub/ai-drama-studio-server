@@ -102,8 +102,8 @@ func (spec aicostModelSpec) catalogModes() []string {
 		}
 		return modes
 	case "video":
-		if spec.ID == "火山-超分-720p" || spec.ID == "火山-超分-1080p" {
-			return nil
+		if VideoUpscaleResolution(spec.ID) != "" {
+			return []string{videoUpscaleMode}
 		}
 		return PublicModes("video_generation", documentedSeedanceReferenceImage(spec.ID) || documentedWanReferenceImage(spec.ID) || spec.ID == "seedance2.5-full-720p" || spec.ID == "seedance-2.0-lec-720p")
 	default:
@@ -128,7 +128,7 @@ func catalogAPIReadiness(spec aicostModelSpec, raw json.RawMessage, points strin
 	var api []APICapability
 	seen := make(map[string]bool)
 	for _, mode := range spec.catalogModes() {
-		capability := map[string]string{"text": "text", "text_to_image": "image_generation", "image_to_image": "image_edit", "text_to_video": "video_generation", "image_to_video": "video_generation"}[mode]
+		capability := map[string]string{"text": "text", "text_to_image": "image_generation", "image_to_image": "image_edit", "text_to_video": "video_generation", "image_to_video": "video_generation", videoUpscaleMode: "video_generation"}[mode]
 		_, constraints, _, _, _, err := activationConfiguration(capability, AICostPrimaryScope, source, rule)
 		if err == nil && (mode != "image_to_video" || reviewedVideoReference(constraints)) {
 			configured = append(configured, mode)
@@ -159,7 +159,7 @@ func activationSupportIssue(spec aicostModelSpec, unit pricing.Unit) string {
 		case "kling-4.5-1080p":
 			return "实测已进入视频任务接口，但上游拒绝该分辨率参数；未验证可用规格，暂不上架。"
 		case "火山-超分-720p", "火山-超分-1080p":
-			return "需要可公开访问的源视频并按原视频实际时长计费；平台尚无法核验输入时长并安全预占，不开放。"
+			return "当前目录或价格与该型号的视频超分接口不匹配；需按源视频实际时长后付结算。"
 		}
 		if unit == pricing.Second {
 			return "这款视频按秒收费，但尚未确认它使用的生成接口或请求参数。"

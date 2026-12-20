@@ -151,12 +151,12 @@ func TestRawMediaCreatesKeyBoundQuoteAndWalletHold(t *testing.T) {
 		}
 	}
 	steps := append(initialStoreSteps(), rowStep("public.schema_migrations", true), rowStep("public.model_offerings", testOffering),
-		rowStep("user_activation_entitlements", now), activationSchemaStep(true), activation,
+		admissionTimeStep(req.KeyID, now), activationSchemaStep(true), activation,
 		activationSchemaStep(true), activation, activationSchemaStep(true), activation,
 		quote, writeStep("INSERT INTO public.quote_usage_evidence"), lock,
 		activationSchemaStep(true), activation,
 		rowStep("e.activation_id=$2::uuid AND e.publication_review_id IS NULL", []byte(`{"requests":1}`), []byte(`{"requests":1}`), []byte(params), bounds.Fingerprint),
-		activationSchemaStep(true), keyCheck, rowStep("SELECT available_points>0", true), writeStep("UPDATE public.quotes"),
+		activationSchemaStep(true), lockKeyForAdmissionStep(), keyCheck, rowStep("SELECT available_points>0", true), writeStep("UPDATE public.quotes"),
 		rowStep("INSERT INTO public.generation_jobs", testJob), rowStep("dispatch_activation_id", testCall))
 	steps = append(steps, postpayWalletSteps(maximum)...)
 	steps = append(steps, writeStep("UPDATE public.wallets"), writeStep("INSERT INTO public.wallet_ledger"))
@@ -189,11 +189,11 @@ func TestRawMediaDirectDownloadRejectsUnsettledResult(t *testing.T) {
 	lookup := rowStep("j.api_key_id=NULLIF", testCall, "video_generation", "upstream-model", "settlement_pending", "req-id", "task-id", "scope",
 		json.RawMessage(nil), json.RawMessage(nil), json.RawMessage(`{"count":5}`), json.RawMessage(nil), []byte(nil), "0", "0", true, true)
 	lookup.queryArgs = func(args []any) {
-		if args[0] != testJob || args[1] != testUser || args[2] != testKey {
+		if len(args) != 3 || args[0] != testJob || args[1] != testUser || args[2] != testKey {
 			t.Fatalf("missing owner and originating Key in content lookup: %v", args)
 		}
 	}
-	tx := &storeTx{t: t, steps: []storeStep{activationSchemaStep(true), lookup}}
+	tx := &storeTx{t: t, steps: []storeStep{lookup}}
 	s := Service{DB: rawMediaMockDB{tx: rawMediaLookupTx{tx}}}
 	if _, _, err := s.RawMediaContent(t.Context(), testUser, testKey, testJob, RawVideo); !errors.Is(err, jobs.ErrNotFound) || len(tx.steps) != 0 {
 		t.Fatalf("unsettled content was not rejected: %v", err)

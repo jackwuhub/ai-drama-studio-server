@@ -14,7 +14,7 @@ import (
 )
 
 func normalizeModelSelection(input []string) ([]string, error) {
-	if len(input) < 1 || len(input) > 100 {
+	if len(input) > 100 {
 		return nil, ErrInvalid
 	}
 	ids := make([]string, 0, len(input))
@@ -30,21 +30,31 @@ func normalizeModelSelection(input []string) ([]string, error) {
 	return ids, nil
 }
 
-func (s *Service) AllowedModels(ctx context.Context, owner, key string) ([]string, error) {
+type ModelConfiguration struct {
+	ModelAccessMode    string   `json:"model_access_mode"`
+	AllowedOfferingIDs []string `json:"allowed_offering_ids"`
+}
+
+func (s *Service) AllowedModels(ctx context.Context, owner, key string) (ModelConfiguration, error) {
 	if s == nil || s.db == nil || !validUUID(owner) || !validUUID(key) {
-		return nil, ErrInvalid
+		return ModelConfiguration{}, ErrInvalid
 	}
-	v, err := (readRepository{q: s.db}).allowedModelIDs(ctx, owner, key)
+	v, err := (readRepository{q: s.db}).modelConfiguration(ctx, owner, key)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, ErrNotFound
+		return ModelConfiguration{}, ErrNotFound
+	}
+	if v.AllowedOfferingIDs == nil {
+		v.AllowedOfferingIDs = []string{}
 	}
 	return v, err
 }
 
 var ErrLimitBelowUsage = errors.New("API key limit below consumed and reserved points")
 
+// A nil input leaves the model configuration unchanged; an explicit empty
+// slice switches the key to all currently eligible models.
 func (s *Service) UpdateConfiguration(ctx context.Context, owner, key string, input []string, pointsLimit *string) error {
-	if s == nil || s.db == nil || !validUUID(owner) || !validUUID(key) {
+	if s == nil || s.db == nil || !validUUID(owner) || !validUUID(key) || (input == nil && pointsLimit == nil) {
 		return ErrInvalid
 	}
 	ids, err := normalizeModelSelection(input)
@@ -82,23 +92,25 @@ func (s *Service) UpdateConfiguration(ctx context.Context, owner, key string, in
 		if status == "revoked" {
 			return ErrInactive
 		}
-		current, err := (readRepository{q: tx}).allowedModelIDs(ctx, owner, key)
-		if err != nil {
-			return err
-		}
 		add := []string{}
-		for _, id := range ids {
-			if !slices.Contains(current, id) {
-				add = append(add, id)
-			}
-		}
-		if len(add) > 0 {
-			eligible, err := models.EligibleIDs(ctx, tx, add, time.Now().UTC())
+		if len(ids) > 0 {
+			current, err := (readRepository{q: tx}).modelConfiguration(ctx, owner, key)
 			if err != nil {
 				return err
 			}
-			if len(eligible) != len(add) {
-				return ErrModel
+			for _, id := range ids {
+				if current.ModelAccessMode != ModelAccessAllowlist || !slices.Contains(current.AllowedOfferingIDs, id) {
+					add = append(add, id)
+				}
+			}
+			if len(add) > 0 {
+				eligible, err := models.EligibleIDs(ctx, tx, add, time.Now().UTC())
+				if err != nil {
+					return err
+				}
+				if len(eligible) != len(add) {
+					return ErrModel
+				}
 			}
 		}
 		if pointsLimit != nil {
@@ -114,7 +126,13 @@ func (s *Service) UpdateConfiguration(ctx context.Context, owner, key string, in
 				return ErrLimitBelowUsage
 			}
 		}
+		if input == nil {
+			return nil
+		}
 		if err := repo.removeUnselectedModels(ctx, key, ids); err != nil {
+			return err
+		}
+		if err := repo.updateModelAccessMode(ctx, owner, key, modelAccessMode(ids)); err != nil {
 			return err
 		}
 		for _, id := range add {

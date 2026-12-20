@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"time"
 
+	"ai-drama-studio-server/internal/modeltestfixture"
 	"github.com/gin-gonic/gin"
 )
 
@@ -17,8 +18,7 @@ const (
 //go:embed fixtures/image.png
 var modelTestImageFixture []byte
 
-//go:embed fixtures/video.mp4
-var modelTestVideoFixture []byte
+var modelTestVideoFixture = modeltestfixture.Video()
 
 // RegisterModelTestFixtureRoutes serves the two synthetic fixtures anonymously
 // for provider-side fetches. No request path is ever resolved on disk.

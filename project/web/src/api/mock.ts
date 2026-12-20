@@ -1,10 +1,13 @@
 import type { Generation, GenerationListOptions, MediaGenerationInput, TextGenerationInput, Domain, AdminGenerationFilters, RechargeFilters, SkillCatalog, SkillRun, OperatorCode, KeySummary, AdminRecharge, Redemption, ReverseResult, UserRechargeResult, ModelReviewGap, ModelTestImport, PriceDraftInput, QuoteInput, QuoteParameters, UpstreamCatalog, UpstreamCatalogChanges, UpstreamOffering } from './types'
-import type { DraftModelProbePlan, DraftModelProbeResult, OperationLog, OperatorModelTest, OperatorModelTestMode, ServerErrorLog } from './types'
+import type { AdminGeneration, AdminGenerationClose, DraftModelProbePlan, DraftModelProbeResult, OperationLog, OperatorConfiguredTestMode, OperatorModelTest, OperatorModelTestOptions, OperatorModelTestRequest, OperatorModelTestSkillOptions } from './types'
+import type { CapabilityDraft, CapabilitySaveStatus, CapabilitySuggestion, CapabilityTemplate, ModelCapability } from './model-templates'
+import { randomUUID } from '../shared/uuid.ts'
 import type { Consumption, OverviewRange, PublicModel, Quote, SkillCatalogItem, SkillCatalogDetail, SkillCatalogUpdate, SkillCatalogUpload, SkillManualUpdate, UsageAlerts, UsageDetailFilter, UsageWindow, UserOverviewDay } from './types'
-import { ApiClient, ApiError } from './client'
-import { mockActivationExport } from './mock-activation-export'
+import { ApiClient, ApiError } from './client.ts'
+import { mockActivationExport } from './mock-activation-export.ts'
 import { mockUsageDetails, mockUsageReport } from './mock-usage.ts'
-import { AICOST_PRIMARY_SCOPE, SKILL_CUSTOM_KINDS, SKILL_LABEL_LIMIT, SKILL_MARKDOWN_LIMIT, SKILL_PREVIEW_LIMIT, SKILL_RUN_PAGE_SIZE, SKILL_SUGGESTION_LIMIT, skillCustomStageOptions } from './types'
+import { editingTestForms } from '../modules/model-diagnostics/operator-test.ts'
+import { AICOST_PRIMARY_SCOPE, SKILL_CUSTOM_KINDS, SKILL_LABEL_LIMIT, SKILL_MARKDOWN_LIMIT, SKILL_PREVIEW_LIMIT, SKILL_RUN_PAGE_SIZE, SKILL_SUGGESTION_LIMIT, skillCustomStageOptions } from './types.ts'
 
 const now = '2026-12-16T00:00:00Z'
 const page = <T>(items: T[], next_cursor = '') => ({ items, next_cursor })
@@ -125,6 +128,51 @@ export function createMockApi(domain: Domain, { canRevealAdminKeys = true } = {}
     { source_snapshot_id: snapshotId, offering_id: '00000000-0000-4000-8000-000000000102', public_model_id: 'demo-image', model_id: 'demo-image', display_name: '示例图片模型', capability: 'image_generation', status: 'draft', available: false, version: 1, group: 'standard', pricing_rule: { unit: 'request', per_request: '1' }, test_passed: 0, test_total: 0 },
     { source_snapshot_id: snapshotId, offering_id: '00000000-0000-4000-8000-000000000103', public_model_id: 'gpt-image-2', model_id: 'gpt-image-2', display_name: 'GPT Image 2', capability: 'image_generation', status: 'draft', available: false, version: 1, group: 'standard', pricing_rule: { unit: 'request', per_request: '0.6' }, test_passed: 0, test_total: 0 },
   ]
+  const capabilityDrafts = new Map<string, CapabilityDraft>()
+  const previouslyPublishedOfferings = new Set(offerings.filter(item => item.status === 'published' || item.status === 'unpublished').map(item => item.offering_id))
+  const liveTemplates = new Map<string, CapabilityTemplate>()
+  const capabilityPresets: ModelCapability[] = ([
+    { id: 'text_chat', label: 'OpenAI Chat Completions', adapter: 'openai_chat' },
+    { id: 'text_responses', label: 'OpenAI Responses', adapter: 'openai_responses' },
+    { id: 'text_claude', label: 'Claude Messages', adapter: 'claude_messages' },
+    { id: 'text_gemini', label: 'Gemini 文本', adapter: 'gemini_text' },
+    { id: 'image_generation', label: '图片生成', adapter: 'openai_image' },
+    { id: 'video_generation', label: '视频生成', adapter: 'aicost_video' },
+  ] satisfies Pick<ModelCapability, 'id' | 'label' | 'adapter'>[]).map(preset => ({
+    ...preset, parameters: [{ name: 'prompt', label: '提示词', type: 'text', required: true }], inputs: [], rules: [],
+  }))
+  function mockCapabilitySuggestion(model: string, snapshot: string): CapabilitySuggestion {
+    for (const type of ['text', 'image', 'video'] as const) {
+      if (!catalog[type].some(item => item.model_id === model)) continue
+      const id = { text: 'text_chat', image: 'image_generation', video: 'video_generation' }[type]
+      return { snapshot_id: snapshot, catalog_version: 'demo-v1', parser_version: 'demo-v1', model_type: type,
+        capabilities: capabilityPresets.filter(preset => preset.id === id), bindings: [], issues: [] }
+    }
+    throw new ApiError('模型尚未同步或不存在', 404, 'MODEL_NOT_FOUND')
+  }
+  function mockCapabilityDraft(model: string): CapabilityDraft {
+    requireOperator()
+    const offering = offerings.find(item => item.public_model_id === model)
+    if (offering?.status === 'retired') throw new ApiError('模型尚未同步或不存在', 404, 'MODEL_NOT_FOUND')
+    const catalogDefault = mockCapabilitySuggestion(offering?.model_id ?? model, offering?.source_snapshot_id ?? snapshotId)
+    const stored = capabilityDrafts.get(model)
+    return {
+      version: stored?.version ?? 0, status: offering?.status === 'published' ? 'published' : 'draft',
+      source: stored ? 'saved' : 'catalog', model_type: catalogDefault.model_type, updated_at: stored?.updated_at ?? now,
+      template: stored?.template ?? { schema_version: 1, model_id: model, capabilities: catalogDefault.capabilities }, catalog_default: catalogDefault,
+    }
+  }
+  function mockPublishedCapability(model: string): UpstreamOffering['published_capability'] {
+    const template = liveTemplates.get(model)
+    if (!template) return
+    return {
+      modes: [],
+      parameters: Object.fromEntries(template.capabilities.flatMap(capability => capability.parameters.map(field => [field.name, {
+        required: field.required, default: field.default, values: field.options ?? field.allowed_values,
+        minimum: field.minimum, maximum: field.maximum, step: field.step,
+      }]))),
+    }
+  }
   const demoImagePrices = catalog.image[0]?.channel_prices ?? []
   const catalogChanges: UpstreamCatalogChanges['changes'] = [
     {
@@ -147,7 +195,7 @@ export function createMockApi(domain: Domain, { canRevealAdminKeys = true } = {}
   }>()
   testEvidence.set(offerings[0].offering_id, { sourceSnapshotId: snapshotId, modelId: offerings[0].model_id, capability_id: 'capability-demo', test_id: 'test-demo', requestIds: new Set() })
   function hasSourceModel(offering: UpstreamOffering) {
-    return Object.values(catalog).some(models => models?.some(model => model.model_id === offering.model_id))
+    return !!offering.manual_source || Object.values(catalog).some(models => models?.some(model => model.model_id === offering.model_id))
   }
   function matchingEvidence(offering: UpstreamOffering) {
     const evidence = testEvidence.get(offering.offering_id)
@@ -155,13 +203,16 @@ export function createMockApi(domain: Domain, { canRevealAdminKeys = true } = {}
       (evidence.offeringVersion === undefined || evidence.offeringVersion === offering.version) ? evidence : undefined
   }
   function isAvailable(offering: UpstreamOffering) {
-    return offering.status === 'published' && !!offering.pricing_rule && hasSourceModel(offering)
+    return offering.status === 'published' && !!offering.pricing_rule && hasSourceModel(offering) && !offering.listed_only
+  }
+  function mockPriceVersionId(offering: UpstreamOffering) {
+    return offering.pricing_rule ? `price-${offering.offering_id}-${offering.version}` : undefined
   }
   function modelPreflight(id: string): ModelReviewGap {
     const offering = offerings.find(item => item.offering_id === id)
     if (!offering) throw new Error('模型报价不存在')
     const evidence = matchingEvidence(offering)
-    const priceVersionId = offering.pricing_rule ? `price-${id}-${offering.version}` : undefined
+    const priceVersionId = mockPriceVersionId(offering)
     const missing: string[] = []
     if (offering.status !== 'published') missing.push('publication_state')
     if (!hasSourceModel(offering)) missing.push('matching_source_snapshot')
@@ -211,7 +262,7 @@ export function createMockApi(domain: Domain, { canRevealAdminKeys = true } = {}
       rule: `${value} 积分 / ${unitLabel}`, unit: price.unit,
     }
   }
-  const keyList: KeySummary[] = [{ key_id: 'key-demo-001', alias: '桌面端示例', prefix: 'sk-demo', points_limit: '100.000000', consumed_points: '12.500000', reserved_points: '0.000000', consumed_this_month: '12.500000', status: 'active', expires_at: null, created_at: now, allowed_models_count: 1 }]
+  const keyList: KeySummary[] = [{ key_id: 'key-demo-001', alias: '桌面端示例', prefix: 'sk-demo', points_limit: '100.000000', consumed_points: '12.500000', reserved_points: '0.000000', consumed_this_month: '12.500000', status: 'active', expires_at: null, created_at: now, allowed_models_count: 1, model_access_mode: 'allowlist' }]
   const keySecrets = new Map<string, string>()
   const keyWhitelists = new Map<string, string[]>([[keyList[0].key_id, [offerings[0].offering_id]]])
   const inviteList = [{ id: 'invite-demo', prefix: 'INV-DEMO', note: '演示邀请', status: 'active', created_at: now, invited_count: 2 }]
@@ -265,23 +316,64 @@ export function createMockApi(domain: Domain, { canRevealAdminKeys = true } = {}
     return { ...redemption }
   }
   const job = { id: 'job-demo-001', type: 'image' as const, model: '示例图片模型', model_id: 'demo-image', status: 'succeeded', charged_points: '1.000000', actual_charged_points: '1.000000', refunded_points: zeroPoints, reserved_points: '0.000000', due_points: '1.000000', created_at: now, updated_at: now, download_available: false }
+  const unknownJob: AdminGeneration = { id: 'job-demo-unconfirmed', username: adminUser.username, type: 'text', model: '示例文字模型', model_id: 'demo-text', status: 'submit_unknown', charged_points: zeroPoints, actual_charged_points: null, refunded_points: zeroPoints, reserved_points: zeroPoints, due_points: zeroPoints, refundable: false, created_at: now, upstream_consume_raw: null, upstream_refund_raw: null }
   const userJobs: Generation[] = browserFlow ? [] : [job]
   const submittedJobs = new Map<string, string>()
   const fixtureConsumption: Consumption[] = []
   const fixtureQuotes = new Map<string, { quote: Quote; parameters: QuoteInput['parameters'] }>()
   const operatorTests = new Map<string, OperatorModelTest>()
-  function mockModelTestOptions(model: string): OperatorModelTestMode[] {
+  const operatorTestInputs = new Map<string, string>()
+  const operatorTestMappings = new Map<string, string>()
+  const offeringMediaTransports = new Map<string, PriceDraftInput['media_input_transport']>()
+  const mockTemplateVersion = 1
+  const templateExecutionScope = 'standard' // The fixture templates all use the standard channel.
+  const templateMediaTransport = 'multipart'
+  const mockExecutionMapping = (mode: string, scope: string, transport: string) => JSON.stringify([mockTemplateVersion, mode, scope, transport])
+  const standardModelBinding = (offering: UpstreamOffering) => !!offering.current_configuration_revision || offering.public_model_id === offering.model_id ||
+    offering.credential_scope === AICOST_PRIMARY_SCOPE && /^mdl-[0-9a-f]{32}$/.test(offering.public_model_id)
+  function mockReadiness(offering: UpstreamOffering): Pick<UpstreamOffering, 'price_version_id' | 'price_ready' | 'connectivity_status' | 'can_publish'> {
+    const price_version_id = mockPriceVersionId(offering)
+    const price_ready = !!price_version_id && (offering.current_configuration_revision ? true : hasSourceModel(offering) && standardModelBinding(offering))
+    const mode = offering.capability === 'text' ? 'text_chat' : offering.capability
+    const transport = mode === 'image_edit' ? offeringMediaTransports.get(offering.offering_id) ?? templateMediaTransport : ''
+    const mapping = mockExecutionMapping(mode, offering.group ?? templateExecutionScope, transport)
+    const tests = [...operatorTests.values()].filter(test => !test.unsaved_configuration && test.model_id === offering.public_model_id && test.mode === mode)
+    const passed = tests.some(test => operatorTestMappings.get(test.id) === mapping && test.connectivity_status === 'passed')
+    return { price_version_id, price_ready, connectivity_status: passed ? 'passed' : tests.length ? 'stale' : 'untested',
+       can_publish: price_ready && ['draft', 'unpublished'].includes(offering.status) }
+  }
+  function mockModelTestOptions(model: string): OperatorModelTestOptions {
     if (domain !== 'admin' || !session.hasSession()) throw new ApiError('请先登录运营后台', 401)
-    const image = catalog.image?.find(item => item.model_id === model)
-    if (image) return (image.configured_modes ?? []).filter(item => item === 'text_to_image' || item === 'image_to_image')
-    const offering = availableOfferings().find(item => item.public_model_id === model)
-    switch (offering?.capability) {
-      case 'text': return ['text']
-      case 'image_generation': return ['text_to_image']
-      case 'image_edit': return ['image_to_image']
-      case 'video_generation': return ['text_to_video', 'image_to_video']
-      default: return []
+    const offering = offerings.find(item => item.public_model_id === model)
+    const catalogModel = Object.values(catalog).flat().find(item => item.model_id === (offering?.model_id ?? model))
+    const modes: OperatorConfiguredTestMode[] = []
+    if (offering?.status !== 'retired') {
+      switch (catalogModel?.capability) {
+        case 'text': modes.push('text_chat'); break
+        case 'image_generation':
+          modes.push('image_generation')
+          if (catalogModel?.configured_modes?.includes('image_to_image')) modes.push('image_edit')
+          break
+        case 'image_edit': modes.push('image_edit'); break
+        case 'video_generation': modes.push('video_generation'); break
+      }
     }
+    const labels: Partial<Record<OperatorConfiguredTestMode, string>> = { text_chat: '文字生成 · Chat', image_generation: '文生图', image_edit: '图生图', video_generation: '视频生成' }
+    const capabilities = modes.map((id): ModelCapability => {
+      const video = id.startsWith('video_')
+      return {
+        id, label: labels[id] ?? id, adapter: video ? 'aicost_video' : id === 'text_chat' ? 'openai_chat' : 'openai_image',
+        parameters: [{ name: 'prompt', label: '提示词', type: 'text', required: true },
+          ...(video ? [{ name: 'duration_seconds', label: '时长（秒）', type: 'integer' as const, required: true, default: 5 }] : [])],
+        inputs: id === 'image_edit' || video ? [{ name: 'images', label: '参考图', required: id === 'image_edit', max_count: 2, max_bytes: 8 * 1024 * 1024, mime_types: ['image/png', 'image/jpeg'] }] : [], rules: [],
+      }
+    })
+    const paths: Partial<Record<OperatorConfiguredTestMode, string>> = {
+      text_chat: '/v1/chat/completions', image_generation: '/v1/images/generations', image_edit: '/v1/images/edits',
+      video_generation: '/v1/videos',
+    }
+    const routes = Object.fromEntries(modes.flatMap(mode => paths[mode] ? [[mode, { method: 'POST', path: paths[mode] }]] : []))
+    return { modes, template_version: mockTemplateVersion, capabilities, routes }
   }
   function mockTestReceipt(receipt?: OperatorModelTest) {
     if (domain !== 'admin' || !session.hasSession()) throw new ApiError('请先登录运营后台', 401)
@@ -290,9 +382,6 @@ export function createMockApi(domain: Domain, { canRevealAdminKeys = true } = {}
   }
   const session = new ApiClient(domain, fetch, browserFlow ? 'browser-fixture' : 'mock', undefined, !browserFlow)
   const operations: OperationLog[] = []
-  const serverErrorLogs: ServerErrorLog[] = [
-    { id: '1', level: 'error', message: '模拟服务错误：当前展示为脱敏日志。', occurred_at: now, attributes: { route: '/api/v1/admin/server-error-logs' } },
-  ]
   const actor = domain === 'admin' ? demoAdmin : demoUser
   const actorType = domain === 'admin' ? 'operator' : 'user'
   function recordOperation(action: string, resourceType: string, resourceId: string) {
@@ -359,6 +448,63 @@ export function createMockApi(domain: Domain, { canRevealAdminKeys = true } = {}
     hasSession: () => session.hasSession(),
     setToken: (token: string, refreshToken?: string) => session.setToken(token, refreshToken),
     clearToken: () => session.clearToken(),
+    async modelConfiguration(model: string) {
+      requireOperator()
+      const item = offerings.find(row => row.public_model_id === model)
+      if (!item) throw new ApiError('模型不存在', 404)
+      const saved = capabilityDrafts.get(model) ?? mockCapabilityDraft(model)
+      return {
+        public_model_id: model, offering_id: item.offering_id, upstream_model_id: item.model_id,
+        model_type: item.capability === 'text' ? 'text' : item.capability === 'video_generation' ? 'video' : 'image',
+        status: item.status, revision: saved.version, template: structuredClone(saved.template), public_description: item.public_description ?? '',
+        billing_unit: item.pricing_rule?.unit, pricing_rule: item.pricing_rule, markup_percent: item.aicost_billing?.markup_percent,
+        supports_markup_edit: !!item.aicost_billing && !!item.pricing_rule,
+        legacy_price_version_id: saved.version ? undefined : mockPriceVersionId(item), updated_at: now,
+      }
+    },
+    async saveModelConfiguration(model: string, input: import('./model-templates').UpdateOperatorModelInput) {
+      requireOperator()
+      const item = offerings.find(row => row.public_model_id === model)
+      if (!item) throw new ApiError('模型不存在', 404)
+      const current = capabilityDrafts.get(model) ?? mockCapabilityDraft(model)
+      if (input.expected_revision !== current.version || input.expected_status !== item.status) throw new ApiError('模型配置或状态已变化', 409, 'MODEL_CONFIGURATION_CONFLICT')
+      const saved = { ...current, version: current.version + 1, source: 'saved' as const, template: structuredClone(input.template), status: item.status === 'published' ? 'published' as const : 'draft' as const }
+      capabilityDrafts.set(model, saved)
+      item.current_configuration_revision = saved.version
+      if (saved.status === 'published') liveTemplates.set(model, saved.template)
+      if (input.public_description !== undefined) item.public_description = input.public_description
+      if (input.markup_percent !== undefined && item.aicost_billing) {
+        const oldFactor = 1 + Number(item.aicost_billing.markup_percent ?? '0') / 100
+        const factor = (1 + Number(input.markup_percent) / 100) / oldFactor
+        if (item.pricing_rule) item.pricing_rule = Object.fromEntries(Object.entries(item.pricing_rule).map(([key, value]) =>
+          [key, key !== 'unit' && typeof value === 'string' ? (Number(value) * factor).toFixed(6) : value])) as typeof item.pricing_rule
+        item.aicost_billing = { ...item.aicost_billing, markup_percent: input.markup_percent }
+      }
+      return this.modelConfiguration(model)
+    },
+    async createModelConfiguration(input: import('./model-templates').CreateOperatorModelInput, channel: string) {
+      requireOperator()
+      const source = input.catalog_price ?? input.operator_declared
+      if (!source || offerings.some(item => item.model_id === source.model_id && item.credential_scope === (channel === 'aicost' ? AICOST_PRIMARY_SCOPE : channel))) {
+        throw new ApiError('该渠道模型已有配置', 409, 'MODEL_CONFIGURATION_CONFLICT')
+      }
+      const id = nextId('model')
+      const template = structuredClone(input.template)
+      template.model_id = id
+      const price = 'catalog_price' in input ? input.catalog_price : undefined
+      const cap = template.capabilities[0]?.id ?? ''
+      const item: UpstreamOffering = { offering_id: nextId('offering'), source_snapshot_id: snapshotId, public_model_id: id, model_id: source.model_id, display_name: source.model_id,
+        capability: cap.startsWith('video_') ? 'video_generation' : cap.startsWith('text_') ? 'text' : 'image_generation',
+        status: 'draft', available: false, version: 1, credential_scope: channel === 'aicost' ? AICOST_PRIMARY_SCOPE : channel,
+        current_configuration_revision: 1,
+        pricing_rule: price?.pricing_rule ?? { unit: 'request', per_request: '0.1' }, public_description: input.public_description,
+        aicost_billing: { markup_percent: source.markup_percent ?? '0', points_per_usd: '1', quota_per_usd: 1, evidence_reference: 'mock' },
+        test_passed: 0, test_total: 0,
+      }
+      offerings.push(item)
+      capabilityDrafts.set(id, { version: 1, status: 'draft', source: 'saved', template, updated_at: now, model_type: item.capability === 'text' ? 'text' : item.capability === 'video_generation' ? 'video' : 'image' })
+      return this.modelConfiguration(id)
+    },
     async request<T>() { return {} as T },
     async login(account: string, password: string) { if (!account || !password) throw new Error('演示登录需要填写账号和密码'); recordOperation('auth.login', actorType, actor.id); return { access_token: `mock-${domain}-token`, refresh_token: `mock-${domain}-refresh`, expires_in: 900, ...(domain === 'admin' ? { operator: demoAdmin } : { user: demoUser }) } },
     async refreshSession() { return { access_token: `mock-${domain}-renewed`, refresh_token: `mock-${domain}-refresh-renewed`, expires_in: 900 } },
@@ -373,18 +519,13 @@ export function createMockApi(domain: Domain, { canRevealAdminKeys = true } = {}
       const items = matches.slice(start, start + 20)
       return page(items, matches.length > start + items.length ? items[items.length - 1].id : '')
     },
-    async adminServerErrorLogs(cursor = '', level: 'error' | '' = '') {
-      if (domain !== 'admin') throw new ApiError('资源不存在', 404)
-      requireOperator()
-      const matches = level ? serverErrorLogs.filter(event => event.level === level) : serverErrorLogs
-      const start = cursor ? matches.findIndex(event => event.id === cursor) + 1 : 0
-      const items = matches.slice(start, start + 20)
-      return page(items, matches.length > start + items.length ? items[items.length - 1].id : '')
-    },
     async wallet() { return { available_points: formatPoints(balance), reserved_points: '0.000000', version: walletVersion } },
-    async consumption(cursor = '', type = '', from = '', to = '') {
+    async consumption(cursor = '', type = '', from = '', to = '', keyId = '', offeringId = '') {
       const source: Consumption[] = browserFlow ? fixtureConsumption : [{ job_id: job.id, model: job.model, type: job.type, status: job.status, called_at: now, input_tokens: 128, output_tokens: 64, charged_points: job.charged_points, actual_charged_points: job.actual_charged_points, reserved_points: job.reserved_points, due_points: job.due_points, refunded_points: job.refunded_points }]
-      const matches = source.filter(item => (!type || item.type === type) && (!from || Date.parse(item.called_at) >= Date.parse(from)) && (!to || Date.parse(item.called_at) < Date.parse(to)))
+      const modelID = (item: Consumption) => browserFlow ? browserFixtureModels.find(model => model.name === item.model)?.id : offerings[1].offering_id
+      const matches = source.filter(item => (!keyId || !browserFlow && keyId === 'key-demo-001' && item.job_id === job.id) &&
+        (!offeringId || modelID(item) === offeringId) &&
+        (!type || item.type === type) && (!from || Date.parse(item.called_at) >= Date.parse(from)) && (!to || Date.parse(item.called_at) < Date.parse(to)))
       const start = cursor && browserFlow ? matches.findIndex(item => item.job_id === cursor) + 1 : 0
       const items = matches.slice(start, start + 20)
       const usage = (category: string) => formatPoints(source.filter(item => item.type === category).reduce((sum, item) => sum + parsePoints(item.charged_points) - parsePoints(item.refunded_points), 0n))
@@ -394,7 +535,10 @@ export function createMockApi(domain: Domain, { canRevealAdminKeys = true } = {}
         modelTotals.set(key, { type: item.type, model: item.model, points: (modelTotals.get(key)?.points ?? 0n) + parsePoints(item.charged_points) - parsePoints(item.refunded_points) })
       }
       const usageByModel = [...modelTotals.values()].filter(item => item.points > 0n).map(item => ({ ...item, points: formatPoints(item.points) }))
-      return { ...page(items, matches.length > start + items.length ? items[items.length - 1].job_id : ''), available_points: formatPoints(balance), reserved_points: '0.000000', total_recharged_points: formatPoints(totalRecharged), total_consumed_points: formatPoints(totalConsumed), usage_by_type: { text: usage('text'), image: usage('image'), video: usage('video') }, usage_by_model: usageByModel }
+      const knownModels = new Map<string, string>()
+      for (const item of source) { const id = modelID(item); if (id) knownModels.set(id, item.model) }
+      const modelFilters = [...knownModels].map(([offering_id, model]) => ({ offering_id, model }))
+      return { ...page(items, matches.length > start + items.length ? items[items.length - 1].job_id : ''), available_points: formatPoints(balance), reserved_points: '0.000000', total_recharged_points: formatPoints(totalRecharged), total_consumed_points: formatPoints(totalConsumed), usage_by_type: { text: usage('text'), image: usage('image'), video: usage('video') }, usage_by_model: usageByModel, model_filters: modelFilters }
     },
     async createInviteCode(note: string) {
       const id = nextId('invite')
@@ -417,8 +561,8 @@ export function createMockApi(domain: Domain, { canRevealAdminKeys = true } = {}
       return { success: true }
     },
     async createActivationCode(duration: string) {
-      const id = nextId('code'); const secret = sequence.toString(36).padStart(6, '0').toUpperCase()
-      const code: OperatorCode = { ID: id, Prefix: `${secret.slice(0, 2)}****`, Code: secret, Duration: duration, Status: 'unused', IntendedUserID: null, RedeemedUserID: null, RedeemedAt: null, CreatedAt: now }
+      const id = nextId('code'); const secret = sequence.toString(36).padStart(10, '0').toUpperCase()
+      const code: OperatorCode = { ID: id, Prefix: `${secret.slice(0, 2)}********`, Code: secret, Duration: duration, Status: 'unused', IntendedUserID: null, RedeemedUserID: null, RedeemedAt: null, CreatedAt: now }
       codeList.unshift(code); activationSecrets.set(secret, id)
       return { id, code: secret, prefix: code.Prefix, duration }
     },
@@ -506,7 +650,7 @@ export function createMockApi(domain: Domain, { canRevealAdminKeys = true } = {}
       const manual = skillCatalogDetail(id).items.find(manual => manual.manual_key === manual_key && manual.editable)
       if (!manual) throw new ApiError('手册不存在或不可编辑', 404)
       if (manual.version !== version) throw new ApiError('手册已被修改，请读取最新版本', 409, 'CONFLICT')
-      if (markdown !== manual.markdown) skillManualEdits.set(manual_key, { markdown, version: crypto.randomUUID() })
+      if (markdown !== manual.markdown) skillManualEdits.set(manual_key, { markdown, version: randomUUID() })
     },
     async createSkillCatalogItem(input: SkillCatalogUpload) {
       requireOperator()
@@ -537,7 +681,7 @@ export function createMockApi(domain: Domain, { canRevealAdminKeys = true } = {}
           preview = new Blob([bytes], { type: png ? 'image/png' : 'image/jpeg' })
         } catch { throw new ApiError('样图必须是 8 MiB 以内的 PNG 或 JPEG', 422, 'INVALID_INPUT') }
       }
-      const id = `custom.${crypto.randomUUID()}`
+      const id = `custom.${randomUUID()}`
       const stages = allowedStages.filter(({ value }) => selectedStages.includes(value)).map(({ value: id, label }) => ({ id, label, available: true }))
       const item = { id, label, suggestion, custom: true, stages, ...(preview ? { preview_url: `/api/v1/admin/skill-catalog/previews/${id}` } : {}) }
       customSkills.set(id, { kind, item, markdown, preview })
@@ -604,22 +748,23 @@ export function createMockApi(domain: Domain, { canRevealAdminKeys = true } = {}
       if (domain !== 'user') throw new ApiError('资源不存在', 404, 'NOT_FOUND')
       requireFixtureSession()
       const allowedIds = keyWhitelists.get(id)
-      if (!allowedIds) throw new ApiError('资源不存在', 404, 'NOT_FOUND')
-      return { allowed_offering_ids: [...allowedIds] }
+      const key = keyList.find(item => item.key_id === id)
+      if (!key || !allowedIds) throw new ApiError('资源不存在', 404, 'NOT_FOUND')
+      return { allowed_offering_ids: [...allowedIds], model_access_mode: key.model_access_mode }
     },
-    async updateKeyModels(id: string, allowedIds: readonly string[], signal?: AbortSignal, pointsLimit?: string) {
+    async updateKeyModels(id: string, allowedIds?: readonly string[], signal?: AbortSignal, pointsLimit?: string) {
       signal?.throwIfAborted()
       if (domain !== 'user') throw new ApiError('资源不存在', 404, 'NOT_FOUND')
       requireFixtureSession()
       const key = keyList.find(item => item.key_id === id)
       const oldIds = keyWhitelists.get(id)
       if (!key || !oldIds) throw new ApiError('资源不存在', 404, 'NOT_FOUND')
-      if (!allowedIds.length || allowedIds.length > 100 || new Set(allowedIds).size !== allowedIds.length) {
+      if (allowedIds === undefined ? pointsLimit === undefined : allowedIds.length > 100 || new Set(allowedIds).size !== allowedIds.length) {
         throw new ApiError('输入不符合要求', 422, 'INVALID_INPUT')
       }
       if (key.status === 'revoked') throw new ApiError('该 API Key 不可修改', 409, 'KEY_INACTIVE')
       const availableIds = new Set(keyCatalog().map(item => item.offering_id))
-      if (allowedIds.some(id => !availableIds.has(id) && !oldIds.includes(id))) throw new ApiError('模型不可用', 422, 'MODEL_UNAVAILABLE')
+      if (allowedIds?.some(id => !availableIds.has(id) && !oldIds.includes(id))) throw new ApiError('模型不可用', 422, 'MODEL_UNAVAILABLE')
       if (pointsLimit !== undefined) {
         if (pointsLimit === '') key.points_limit = null
         else {
@@ -634,8 +779,11 @@ export function createMockApi(domain: Domain, { canRevealAdminKeys = true } = {}
           key.points_limit = formatPoints(limit)
         }
       }
-      keyWhitelists.set(id, [...allowedIds])
-      key.allowed_models_count = allowedIds.length
+      if (allowedIds !== undefined) {
+        keyWhitelists.set(id, [...allowedIds])
+        key.allowed_models_count = allowedIds.length
+        key.model_access_mode = allowedIds.length ? 'allowlist' : 'all'
+      }
     },
     async models() { return page(keyCatalog()) },
     async publicModels() {
@@ -650,8 +798,8 @@ export function createMockApi(domain: Domain, { canRevealAdminKeys = true } = {}
           `${label} ${formatPoints(parsePoints(rate) * 1000n).replace(/\.?0+$/, '')}`,
         ])
         return {
-          id: item.public_model_id, name: item.display_name, capability: item.capability,
-          parameters: quote ? structuredClone(quote.spec.parameters) : { messages: {} },
+          id: item.public_model_id, name: item.display_name, capability: item.capability, description: item.public_description || undefined,
+          parameters: mockPublishedCapability(item.public_model_id)?.parameters ?? (quote ? structuredClone(quote.spec.parameters) : { messages: {} }),
           price: quote ? { unit: quote.unit, rule: `${quote.rule}；按实际用量结算`, max_points: quote.maxPoints }
             : { unit: price.unit, rule: price.unit === 'token' && tokenRates.length
                 ? `每 100 万 Token 参考积分：${tokenRates.join('，')}；按实际用量结算`
@@ -659,9 +807,20 @@ export function createMockApi(domain: Domain, { canRevealAdminKeys = true } = {}
         }
       }))
     },
-    async createKey(alias: string, allowedIds: string[], points_limit: string | null = null, expires_at: string | null = null) {
-      const secret = `sk-${btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '')}`
-      const created = { ...keyList[0], key_id: nextId('key'), alias, points_limit, expires_at, prefix: secret.slice(0, 15), status: 'active', consumed_points: '0.000000', reserved_points: '0.000000', consumed_this_month: '0.000000', allowed_models_count: allowedIds.length }
+    async publicModel(id: string, signal?: AbortSignal) {
+      signal?.throwIfAborted()
+      const { items } = await this.publicModels()
+      const model = items.find(item => item.id === id)
+      if (!model) throw new ApiError('模型不存在或已下架', 404, 'NOT_FOUND')
+      return model
+    },
+    async createKey(alias: string, allowedIds: string[] = [], points_limit: string | null = null, expires_at: string | null = null) {
+      if (allowedIds.length > 100 || new Set(allowedIds).size !== allowedIds.length) throw new ApiError('输入不符合要求', 422, 'INVALID_INPUT')
+      const availableIds = new Set(keyCatalog().map(item => item.offering_id))
+      if (allowedIds.some(id => !availableIds.has(id))) throw new ApiError('模型不可用', 422, 'MODEL_UNAVAILABLE')
+      const bytes = crypto.getRandomValues(new Uint8Array(32))
+      const secret = `sk-${btoa(String.fromCharCode(...bytes)).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '')}`
+      const created = { ...keyList[0], key_id: nextId('key'), alias, points_limit, expires_at, prefix: secret.slice(0, 15), status: 'active', consumed_points: '0.000000', reserved_points: '0.000000', consumed_this_month: '0.000000', allowed_models_count: allowedIds.length, model_access_mode: allowedIds.length ? 'allowlist' as const : 'all' as const }
       keyList.unshift(created)
       keySecrets.set(created.key_id, secret)
       keyWhitelists.set(created.key_id, [...allowedIds])
@@ -676,7 +835,7 @@ export function createMockApi(domain: Domain, { canRevealAdminKeys = true } = {}
       recordOperation('api_key.deleted', 'api_key', id)
       return {}
     },
-    async keyUsage() { return page([{ offering_id: offerings[0].offering_id, public_model_id: offerings[0].public_model_id, jobs: 3, charged_points: '12.500000', refunded_points: '0.000000' }]) },
+    async keyUsage(id: string) { return page(id === 'key-demo-001' && !browserFlow ? [{ offering_id: offerings[1].offering_id, public_model_id: offerings[1].public_model_id, jobs: 1, charged_points: '1.000000', refunded_points: '0.000000' }] : []) },
     async keyJobs(_id: string, cursor = '') { return page(cursor ? [] : [{ id: job.id, public_model_id: offerings[1].public_model_id, type: 'image', status: 'succeeded', created_at: now, charged_points: '1.000000', refunded_points: '0.000000' }]) },
     async quoteParameters(id: string) {
       if (browserFlow) return fixtureQuoteParameters(id)
@@ -770,27 +929,75 @@ export function createMockApi(domain: Domain, { canRevealAdminKeys = true } = {}
         controller.close()
       } })
     },
+    async operatorModelTestSkillOptions(mode: OperatorConfiguredTestMode, stage?: string, signal?: AbortSignal): Promise<OperatorModelTestSkillOptions> {
+      signal?.throwIfAborted()
+      requireOperator()
+      const stages: OperatorModelTestSkillOptions['stages'] = [
+        { id: 'outline', label: '故事大纲', option_kinds: ['story'] },
+        { id: 'entities', label: '实体提取', option_kinds: [] },
+        { id: 'script', label: '剧本', option_kinds: ['story', 'era', 'art', 'cinema'] },
+        { id: 'storyboard', label: '分镜', option_kinds: ['story', 'cinema'] },
+        { id: 'derivatives', label: '衍生资产', option_kinds: [] },
+        { id: 'asset_prompt', label: '资产图提示词', option_kinds: ['art', 'era'], asset_kinds: ['character', 'scene', 'prop', 'character_derivative', 'scene_derivative', 'prop_derivative'] },
+        { id: 'video_prompt', label: '视频提示词精修', option_kinds: ['video_profile', 'story', 'cinema'] },
+      ].filter(item => mode.startsWith('text_') || (mode.startsWith('image_') ? item.id === 'asset_prompt' : mode !== 'video_upscale' && item.id === 'video_prompt'))
+      if (stage && !stages.some(item => item.id === stage)) throw new ApiError('Skill 阶段或选项不可用', 422, 'MODEL_TEST_SKILL_INVALID')
+      const options = (stages.find(item => item.id === stage)?.option_kinds ?? []).flatMap(kind =>
+        skillItemsOfKind(kind as SkillCatalogUpload['kind']).filter(item => item.stages.some(entry => entry.id === stage && entry.available))
+          .map(item => ({ id: item.id, kind, label: item.label })))
+      return { stages, options }
+    },
     async operatorModelTestOptions(model: string, signal?: AbortSignal) {
       signal?.throwIfAborted()
-      return { modes: mockModelTestOptions(model) }
+      return mockModelTestOptions(model)
     },
-    operatorModelTestImageFixtureUrl: () => '/model-test-fixtures/image.png',
-    async startOperatorModelTest(model: string, mode: OperatorModelTestMode, key: string, signal?: AbortSignal) {
+    async startOperatorModelTest(request: OperatorModelTestRequest, files: Readonly<Record<string, readonly File[]>>, key: string, signal?: AbortSignal) {
       signal?.throwIfAborted()
-      const modes = mockModelTestOptions(model)
+      requireOperator()
+      const { model_id: model, mode, template_version: version, parameters, stream, skill, template, candidate_channel: candidate } = request
+      const text = mode.startsWith('text_')
+      if (stream !== undefined && (!text || typeof stream !== 'boolean')) throw new ApiError('测试方式或输入不符合配置', 422, 'MODEL_TEST_INPUT_INVALID')
+      const signature = JSON.stringify([model, mode, version, parameters, stream === false, skill, template, candidate, Object.entries(files).map(([field, entries]) => [field, entries.map(file => [file.name, file.type, file.size, file.lastModified])])])
       const existing = operatorTests.get(key)
       if (existing) {
-        if (existing.model_id !== model || existing.mode !== mode) throw new ApiError('幂等键已用于其他请求', 409)
+        if (operatorTestInputs.get(key) !== signature) throw new ApiError('幂等键已用于其他请求', 409)
         return mockTestReceipt(existing)
       }
-      if (!modes.includes(mode)) throw new ApiError('当前模型不支持该测试方式', 422)
+      if (candidate && (!template || candidate !== 'aicost' || !(await this.upstreamModelVisibility()).model_ids.includes(model))) {
+        throw new ApiError('所选渠道的临时模型不可测试', 422, 'MODEL_TEST_INPUT_INVALID')
+      }
+      const options = candidate ? undefined : mockModelTestOptions(model)
+      if (!template && version !== options?.template_version) throw new ApiError('能力配置已变更，请重试', 409, 'MODEL_TEST_TEMPLATE_UNAVAILABLE')
+      if (template && template.model_id !== model) throw new ApiError('能力配置与模型不符', 422, 'MODEL_TEST_INPUT_INVALID')
+      const capability = (template ? editingTestForms(template) : options?.capabilities ?? []).find(item => item.id === mode)
+      if (!capability || typeof parameters.prompt !== 'string' || !parameters.prompt.trim() ||
+        Object.keys(parameters).some(name => !capability.parameters.some(field => field.name === name)) ||
+        Object.keys(files).some(name => !capability.inputs.some(input => input.name === name)) ||
+        capability.inputs.some(input => {
+          const selected = files[input.name] ?? []
+          return input.required && !selected.length || selected.length > input.max_count || selected.some(file => !input.mime_types.includes(file.type) || !file.size || file.size > input.max_bytes)
+        })) throw new ApiError('测试方式或输入不符合配置', 422, 'MODEL_TEST_INPUT_INVALID')
+      if (skill) {
+        const { stages, options: skillItems } = await this.operatorModelTestSkillOptions(mode, skill.stage, signal)
+        const selectedStage = stages.find(item => item.id === skill.stage)
+        const kinds = (skill.option_ids ?? []).map(id => skillItems.find(item => item.id === id)?.kind)
+        if (!selectedStage || kinds.some(kind => !kind) || new Set(kinds).size !== kinds.length ||
+          (selectedStage.asset_kinds ? !selectedStage.asset_kinds.includes(skill.asset_kind ?? '') : !!skill.asset_kind) ||
+          (skill.source_mode !== undefined && (skill.stage !== 'script' || skill.source_mode !== 'script'))) {
+          throw new ApiError('Skill 阶段或选项不可用', 422, 'MODEL_TEST_SKILL_INVALID')
+        }
+      }
       const receipt: OperatorModelTest = {
-        id: nextId('operator-model-test'), model_id: model, mode, status: 'succeeded',
-        input: { prompt: '演示测试提示词', ...(['image_to_image', 'image_to_video'].includes(mode) ? { image: true } : {}) },
-        ...(mode === 'text' ? { text: '这是模拟文字结果，未调用上游。' } : {}),
-        media_ready: mode !== 'text', billing: { status: 'unavailable' },
+        id: nextId('operator-model-test'), model_id: model, mode, status: 'succeeded', template_version: version,
+        route: options?.routes?.[mode], ...(template ? { unsaved_configuration: true } : {}),
+        ...(skill ? { skill_applied: true } : !template ? { connectivity_status: 'passed' } : {}),
+        ...(text ? { stream: stream ?? true, ...(skill ? {} : { text: '这是模拟文字结果，未调用上游。' }) } : {}),
+        media_ready: !text && !skill, billing: { status: 'unavailable' },
       }
       operatorTests.set(key, receipt)
+      operatorTestInputs.set(key, signature)
+      const usedMedia = capability.inputs.some(input => (files[input.name]?.length ?? 0) > 0)
+      if (!skill && !template) operatorTestMappings.set(receipt.id, mockExecutionMapping(mode, templateExecutionScope, usedMedia ? templateMediaTransport : ''))
       return mockTestReceipt(receipt)
     },
     async operatorModelTestAttempt(key: string, signal?: AbortSignal) {
@@ -804,7 +1011,7 @@ export function createMockApi(domain: Domain, { canRevealAdminKeys = true } = {}
     async operatorModelTestMedia(id: string, type: 'image' | 'video', signal?: AbortSignal) {
       signal?.throwIfAborted()
       const receipt = mockTestReceipt([...operatorTests.values()].find(test => test.id === id))
-      if (!receipt.media_ready || !receipt.mode.endsWith(`_${type}`)) throw new ApiError('暂无可下载结果', 404)
+      if (!receipt.media_ready || !receipt.mode.startsWith(`${type}_`)) throw new ApiError('暂无可下载结果', 404)
       const [filename, contentType] = type === 'image' ? ['image.png', 'image/png'] : ['video.mp4', 'video/mp4']
       const response = await fetch(`/model-test-fixtures/${filename}`, { credentials: 'omit', redirect: 'error', signal })
       const blob = await response.blob()
@@ -885,8 +1092,14 @@ export function createMockApi(domain: Domain, { canRevealAdminKeys = true } = {}
       const item = { ...summary, username: adminUser.username, refundable: parsePoints(job.refunded_points) < parsePoints(job.actual_charged_points), upstream_consume_raw: '0.4', upstream_refund_raw: '0' }
       const from = filters.from ? Date.parse(filters.from) : -Infinity
       const to = filters.to ? Date.parse(filters.to) : Infinity
-      const matches = (!filters.username || filters.username.toLowerCase() === item.username) && (!filters.model_id || filters.model_id === item.model_id) && (!filters.type || filters.type === item.type) && Date.parse(now) >= from && Date.parse(now) < to
-      return generationPage(matches ? [item] : [], filters.status ?? '', cursor)
+      const scope = [item, { ...unknownJob }].filter(task => (!filters.username || filters.username.toLowerCase() === task.username) && (!filters.model_id || filters.model_id === task.model_id) && (!filters.type || filters.type === task.type) && Date.parse(task.created_at) >= from && Date.parse(task.created_at) < to)
+      return generationPage(scope, filters.status ?? '', cursor)
+    },
+    async adminMediaDetail(id: string, _signal?: AbortSignal) {
+      if (domain !== 'admin') throw new ApiError('仅运营人员可查看运营任务', 403)
+      requireFixtureSession()
+      if (job.id !== id) throw new ApiError('任务不存在', 404)
+      return { id, type: job.type }
     },
     async refundGeneration(id: string, reason: string) {
       if (domain !== 'admin') throw new ApiError('仅运营人员可退还积分', 403)
@@ -900,6 +1113,19 @@ export function createMockApi(domain: Domain, { canRevealAdminKeys = true } = {}
         recordOperation('generation.refunded', 'generation_job', id)
       }
       return { id, refunded_points: job.refunded_points, refund_amount: formatPoints(remaining), replayed: remaining === 0n }
+    },
+    async closeGeneration(id: string, reason: string): Promise<AdminGenerationClose> {
+      if (domain !== 'admin') throw new ApiError('资源不存在', 404)
+      requireFixtureSession()
+      const length = [...reason.trim()].length
+      if (!length || length > 256) throw new ApiError('请输入有效的结束原因', 422)
+      if (id === job.id) throw new ApiError('该任务当前不能结束', 409, 'GENERATION_NOT_CLOSABLE')
+      if (id !== unknownJob.id) throw new ApiError('任务不存在', 404)
+      const replayed = unknownJob.status_reason === 'operator_closed'
+      unknownJob.status = 'expired'
+      unknownJob.status_reason = 'operator_closed'
+      if (!replayed) recordOperation('generation.closed', 'generation_job', id)
+      return { id, status: 'expired', status_reason: 'operator_closed', replayed }
     },
     async modelReviewGaps() { return page(offerings.map(item => modelPreflight(item.offering_id)).filter(item => item.missing.length)) },
     async pendingModelSnapshots() { return page([{ id: 'snapshot-pending', catalog_version: 'demo-v1', sha256: 'mock-only', model_count: 2, offering_count: 2, fetched_at: now }]) },
@@ -952,6 +1178,28 @@ export function createMockApi(domain: Domain, { canRevealAdminKeys = true } = {}
       return result
     },
     async upstreamModels() { return page([{ id: snapshotId, catalog_version: 'demo-v1', source_scope: AICOST_PRIMARY_SCOPE, sha256: 'mock-only', model_count: 5, fetched_at: now }]) },
+    async upstreamChannels() { return page([{ id: 'aicost', name: 'AICost', adapter: 'aicost', credential_scope: AICOST_PRIMARY_SCOPE }]) },
+    async addChannelModel(input: PriceDraftInput, channel: string) {
+      if (channel !== 'aicost' || input.expected_version !== 0) throw new ApiError('模型来源无效', 422)
+      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`aicost\u0000${AICOST_PRIMARY_SCOPE}\u0000${input.model_id}`))
+      const id = 'mdl-' + Array.from(new Uint8Array(digest).subarray(0, 16), byte => byte.toString(16).padStart(2, '0')).join('')
+      if (offerings.some(item => item.model_id === input.model_id && item.public_model_id !== id)) throw new ApiError('模型已有平台配置', 409)
+      return mock.saveUpstreamPriceDraft(id, input)
+    },
+    async addOperatorDeclaredModel(input: { model_id: string; protocol: string; billing_group: string; markup_percent: string; upstream_usd?: string; billing_unit?: 'request' | 'second' }, channel: string) {
+      if (channel !== 'aicost' || offerings.some(item => item.model_id === input.model_id)) throw new ApiError('模型已有平台配置或渠道无效', 409)
+      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`aicost\u0000${AICOST_PRIMARY_SCOPE}\u0000${input.model_id}`))
+      const id = 'mdl-' + Array.from(new Uint8Array(digest).subarray(0, 16), byte => byte.toString(16).padStart(2, '0')).join('')
+      const capability = ({ openai_images: 'image_generation', openai_image_edit: 'image_edit', openai_videos: 'video_generation' } as Record<string, string>)[input.protocol] ?? 'text'
+      const price = input.upstream_usd ? Number(input.upstream_usd) * (1 + Number(input.markup_percent) / 100) : undefined
+      const pricing_rule = price === undefined ? { unit: 'tiered' as const } : input.billing_unit === 'second' ? { unit: 'second' as const, per_second: price.toFixed(6) } : { unit: 'request' as const, per_request: price.toFixed(6) }
+      const item: UpstreamOffering = { public_model_id: id, offering_id: nextId('offering'), model_id: input.model_id, display_name: input.model_id, capability,
+        credential_scope: AICOST_PRIMARY_SCOPE, source_snapshot_id: nextId('manual-source'), manual_source: true, status: 'draft', version: 1, available: false, pricing_rule,
+        ledger_only: capability === 'text', group: input.billing_group, price_multiplier: '1', test_passed: 0, test_total: 0,
+        aicost_billing: { group: input.billing_group, markup_percent: input.markup_percent, quota_per_usd: 500000, points_per_usd: '1', evidence_reference: '' } }
+      offerings.push(item)
+      return { ...item, price_version_id: mockPriceVersionId(item), upstream_reference: { snapshot_id: item.source_snapshot_id, group: input.billing_group, price_multiplier: '1', aicost_billing: item.aicost_billing } }
+    },
     async syncUpstreamModels() { snapshotId = nextId('snapshot'); return { snapshot_id: snapshotId, catalog_version: 'demo-v1', model_count: 5, published_automatically: false as const } },
     async upstreamModelCatalog(id: string) {
       if (id !== snapshotId) throw new Error('目录快照不存在')
@@ -979,15 +1227,73 @@ export function createMockApi(domain: Domain, { canRevealAdminKeys = true } = {}
     },
     async acknowledgeModelChange(id: string) { acknowledgedChanges.add(id) },
     async upstreamModelStatistics() { return { window_minutes: 1440, models: [] } },
-    async upstreamModelVisibility() { return { model_ids: Object.values(catalog).flat().map(model => model.model_id) } },
+    async upstreamModelVisibility() { return { model_ids: [...Object.values(catalog).flat().map(model => model.model_id), 'demo-unconfirmed'] } },
+    async capabilityPresets() { requireOperator(); return { schema_version: 1, items: structuredClone(capabilityPresets) } },
+    async capabilitySuggestion(model: string, snapshot: string) { requireOperator(); return structuredClone(mockCapabilitySuggestion(model, snapshot)) },
+    async capabilityDraft(model: string): Promise<CapabilityDraft> { return structuredClone({ ...mockCapabilityDraft(model), status: 'draft' }) },
+    async saveCapabilityDraft(model: string, expectedVersion: number, template: CapabilityTemplate, expectedStatus?: CapabilitySaveStatus, publicDescription?: string): Promise<CapabilityDraft> {
+      const current = mockCapabilityDraft(model)
+      if (expectedVersion !== current.version || expectedStatus && expectedStatus !== current.status) {
+        throw new ApiError('模板版本或上架状态已变化，请重新加载后保存。', 409, 'TEMPLATE_VERSION_CONFLICT')
+      }
+      if (template.model_id !== model || template.schema_version !== 1 || !template.capabilities.length) {
+        throw new ApiError('请至少配置一项可用能力。', 422, 'INVALID_CAPABILITY_TEMPLATE')
+      }
+      const offering = offerings.find(item => item.public_model_id === model)
+      const description = publicDescription?.replaceAll('\r\n', '\n').trim()
+      if (description !== undefined && (!offering || Array.from(description).length > 1000)) throw new ApiError('公开说明无效', 422)
+      const saved: CapabilityDraft = { ...current, version: expectedVersion + 1, source: 'saved', template: structuredClone(template) }
+      capabilityDrafts.set(model, saved)
+      if (saved.status === 'published') liveTemplates.set(model, saved.template)
+      if (description !== undefined && offering) offering.public_description = description
+      return structuredClone({ ...saved, public_description: description })
+    },
     async upstreamOfferings() {
       return { items: offerings.map(item => ({
         ...item, fixed_group: item.price_multiplier ? undefined : fixedGroups.get(item.model_id),
-        available: isAvailable(item),
+        configuration_version: capabilityDrafts.get(item.public_model_id)?.version,
+        previously_published: previouslyPublishedOfferings.has(item.offering_id),
+        published_capability: item.status === 'published' ? mockPublishedCapability(item.public_model_id) : undefined,
+        available: isAvailable(item), ...mockReadiness(item),
       })) }
+    },
+    async saveUpstreamPublicDescription(id: string, description: string) {
+      const offering = offerings.find(item => item.offering_id === id && ['draft', 'unpublished', 'published'].includes(item.status))
+      if (!offering) throw new ApiError('模型不存在', 404, 'NOT_FOUND')
+      offering.public_description = description.replaceAll('\r\n', '\n').trim()
+      recordOperation('model.public_description_updated', 'model_offering', id)
+      return { public_description: offering.public_description }
     },
     async saveUpstreamPriceDraft(id: string, input: PriceDraftInput) {
       const existing = offerings.find(item => item.public_model_id === id)
+      if (input.apply_to_published) {
+        const billing = existing?.aicost_billing
+        const oldRule = existing?.pricing_rule
+        if (!existing || existing.status !== 'published' || !mockReadiness(existing).price_ready || !billing || !oldRule || !existing.price_multiplier ||
+          !input.reuse_price_source || input.expected_version !== existing.version || input.snapshot_id !== existing.source_snapshot_id ||
+          input.model_id !== existing.model_id || input.capability !== existing.capability || input.media_input_transport || input.pricing_rule || input.aicost_billing || input.group ||
+          !!input.ledger_only !== !!existing.ledger_only || input.text_wire_protocol !== existing.text_wire_protocol) {
+          throw new ApiError('模型状态、报价版本或价源不匹配，请刷新后重新打开售价。', 409, 'PRICE_DRAFT_CONFLICT')
+        }
+        const percent = input.markup_percent ?? ''
+        const [whole, fraction = ''] = percent.split('.')
+        if (percent.length > 60 || !/^(0|[1-9]\d*)(\.\d+)?$/.test(percent)) throw new Error('加价百分比无效')
+        const scale = 100n * 10n ** BigInt(fraction.length)
+        const factor = scale + BigInt(whole + fraction)
+        const previous = billing.markup_percent ?? billing.channel_markups?.[existing.group ?? '']
+        const base = previous === undefined ? parsePoints(existing.price_multiplier) : parsePoints(previous) + 100000000n
+        const baseScale = previous === undefined ? 1000000n : 100000000n
+        const rule = { ...oldRule }
+        for (const field of Object.keys(rule) as (keyof Omit<typeof rule, 'unit'>)[]) {
+          if (String(field) === 'unit' || rule[field] === undefined) continue
+          const numerator = parsePoints(rule[field]!) * factor * baseScale
+          const denominator = scale * base
+          rule[field] = formatPoints((numerator + denominator - 1n) / denominator)
+        }
+        const savedBilling = { ...billing, markup_percent: percent, channel_markups: undefined }
+        Object.assign(existing, { version: existing.version + 1, pricing_rule: rule, aicost_billing: savedBilling })
+        return { ...existing, price_version_id: mockPriceVersionId(existing), upstream_reference: { group: existing.group, price_multiplier: existing.price_multiplier, aicost_billing: savedBilling } }
+      }
       if (input.snapshot_id !== snapshotId || (existing && !['draft', 'unpublished'].includes(existing.status)) || input.expected_version !== (existing?.version ?? 0)) throw new Error('报价版本冲突，请刷新后重试')
       const model = Object.values(catalog).flat().find(model => model?.model_id === input.model_id)
       if (!model) throw new Error('模型目录中不存在该模型')
@@ -1002,7 +1308,7 @@ export function createMockApi(domain: Domain, { canRevealAdminKeys = true } = {}
       }
       const unit = model.billing_unit
       const capability = existing?.capability ?? model.capability
-      if (!billing || input.pricing_rule || !capability || !unit || id !== model.model_id ||
+      if (!billing || input.pricing_rule || !capability || !unit || (id !== model.model_id && !/^mdl-[0-9a-f]{32}$/.test(id)) ||
         (existing && existing.model_id !== model.model_id) || !billing.evidence_reference.trim() ||
         (input.group && input.group !== billing.group)) {
         throw new Error('上游计费配置无效')
@@ -1058,13 +1364,30 @@ export function createMockApi(domain: Domain, { canRevealAdminKeys = true } = {}
       const result: UpstreamOffering = {
         offering_id: existing?.offering_id ?? nextId('offering'), source_snapshot_id: input.snapshot_id, public_model_id: id,
         status: existing?.status ?? 'draft', available: false, version: input.expected_version + 1,
-        model_id: model.model_id, display_name: model.model_id, capability,
+        model_id: model.model_id, display_name: model.model_id, capability, credential_scope: AICOST_PRIMARY_SCOPE,
         pricing_rule: rule, aicost_billing: savedBilling, group, price_multiplier: multiplier,
         test_passed: existing?.test_passed ?? 0, test_total: existing?.test_total ?? 0,
       }
       if (existing) Object.assign(existing, result)
       else offerings.push(result)
-      return { ...result, upstream_reference: { group, price_multiplier: multiplier, aicost_billing: savedBilling } }
+      if (input.media_input_transport) offeringMediaTransports.set(result.offering_id, input.media_input_transport)
+      return { ...result, price_version_id: mockPriceVersionId(result), upstream_reference: { group, price_multiplier: multiplier, aicost_billing: savedBilling } }
+    },
+    async removeUpstreamDraft(id: string) {
+      requireOperator()
+      const position = offerings.findIndex(item => item.offering_id === id)
+      if (position < 0) throw new ApiError('模型记录不存在', 404)
+      const item = offerings[position]
+      if (item.status === 'retired') return
+      if (!['draft', 'unpublished'].includes(item.status) || item.listed_only) throw new ApiError('无法移除该模型，请刷新并确认模型已下架。', 409, 'MODEL_DRAFT_REMOVAL_BLOCKED')
+      if (item.status === 'unpublished' || previouslyPublishedOfferings.has(id) || item.test_total) {
+        item.status = 'retired'
+        item.available = false
+        return
+      }
+      offerings.splice(position, 1)
+      capabilityDrafts.delete(item.public_model_id)
+      offeringMediaTransports.delete(id)
     },
     async setUpstreamOfferingEnabled(id: string, enabled: boolean) {
       const offering = offerings.find(item => item.offering_id === id)
@@ -1072,10 +1395,14 @@ export function createMockApi(domain: Domain, { canRevealAdminKeys = true } = {}
       if (enabled && !isAvailable(offering)) {
         if (offering.status === 'retired') throw new Error('该模型无法上架')
         if (!offering.pricing_rule) throw new Error('请先保存平台售价')
-        if (!hasSourceModel(offering) || offering.public_model_id !== offering.model_id) throw new Error('上游目录中没有对应原始模型')
+        if (!offering.current_configuration_revision && (!hasSourceModel(offering) || !standardModelBinding(offering))) throw new Error('上游目录中没有对应原始模型')
+        if (!mockReadiness(offering).can_publish) throw new ApiError('请先确认售价和调用配置有效', 409, 'OFFERING_PRICE_REQUIRED')
         offering.status = 'published'
-        offering.available = true
-        offering.listed_only = false
+        previouslyPublishedOfferings.add(id)
+        offering.listed_only = offering.manual_source && offering.capability !== 'text' && offering.pricing_rule?.unit === 'tiered'
+        offering.available = !offering.listed_only
+        const saved = capabilityDrafts.get(offering.public_model_id)
+        if (saved) liveTemplates.set(offering.public_model_id, saved.template)
       } else if (!enabled && offering.status === 'published') {
         offering.status = 'unpublished'
         offering.available = false

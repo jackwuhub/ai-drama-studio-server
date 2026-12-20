@@ -83,7 +83,7 @@ func TestRegistrationRollbackAndSessionLifecycle(t *testing.T) {
 	s := integrationService(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
-	password := "password for integration"
+	password := "integration test"
 	if _, err := s.Register(ctx, "alice", password, "invalid-invite"); !errors.Is(err, ErrInvalidInvite) {
 		t.Fatalf("invalid invite: %v", err)
 	}
@@ -141,7 +141,7 @@ func TestRegistrationRollbackAndSessionLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = s.ChangePassword(ctx, p, password, "a completely new password"); err != nil {
+	if err = s.ChangePassword(ctx, p, password, "new passphrase"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = s.Authenticate(ctx, User, tokens.AccessToken); !errors.Is(err, ErrUnauthorized) {
@@ -153,16 +153,59 @@ func TestRegistrationRollbackAndSessionLifecycle(t *testing.T) {
 	if _, err = s.Login(ctx, User, "alice", password); !errors.Is(err, ErrUnauthorized) {
 		t.Fatalf("old password valid: %v", err)
 	}
-	if _, err = s.Login(ctx, User, "alice", "a completely new password"); err != nil {
+	if _, err = s.Login(ctx, User, "alice", "new passphrase"); err != nil {
 		t.Fatal(err)
 	}
 	_ = p
 }
 
+func TestNativeLoginRefreshAfterAccessExpiryAndLogout(t *testing.T) {
+	s := integrationService(t)
+	ctx := t.Context()
+	const password = "native pass 123"
+	user, err := s.Register(ctx, "Alice", password, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	initial, err := s.Login(ctx, User, user.Account, password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := s.Authenticate(ctx, User, initial.AccessToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var noDeadline bool
+	if err := s.db.QueryRow(ctx, `SELECT expires_at='infinity'::timestamptz FROM user_sessions WHERE id=$1`, p.SessionID).Scan(&noDeadline); err != nil || !noDeadline {
+		t.Fatalf("native deadline persisted: %v", err)
+	}
+	expired := s.sign(User, user.ID, p.SessionID, time.Now().Add(-time.Hour))
+	if _, err := s.Authenticate(ctx, User, expired); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("short-lived access token accepted after expiry: %v", err)
+	}
+	if _, err := s.RefreshWeb(ctx, User, initial.RefreshToken, ""); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("browser accepted native refresh: %v", err)
+	}
+	next, err := s.Refresh(ctx, User, initial.RefreshToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err = s.Authenticate(ctx, User, next.AccessToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Logout(ctx, p, next.RefreshToken); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Refresh(ctx, User, next.RefreshToken); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("revoked native refresh accepted: %v", err)
+	}
+}
+
 func TestBrowserSessionRollingExpiryAndRevocation(t *testing.T) {
 	s := integrationService(t)
 	ctx := context.Background()
-	const password = "browser password 123"
+	const password = "browser pass 123"
 	user, err := s.Register(ctx, "Alice", password, "")
 	if err != nil {
 		t.Fatal(err)
@@ -217,7 +260,7 @@ func TestBrowserSessionRollingExpiryAndRevocation(t *testing.T) {
 func TestBootstrapOnlyOnceAndOperatorIsolation(t *testing.T) {
 	s := integrationService(t)
 	ctx := context.Background()
-	password := "operator password 123"
+	password := "operator pass123"
 	root, err := s.BootstrapOperator(ctx, "Admin", password)
 	if err != nil {
 		t.Fatal(err)
@@ -242,16 +285,16 @@ func TestBootstrapOnlyOnceAndOperatorIsolation(t *testing.T) {
 	if me, err := s.Me(ctx, p); err != nil || me.ID != root.ID {
 		t.Fatalf("operator Me: %+v %v", me, err)
 	}
-	if _, err = s.CreateOperator(ctx, p, "Staff", "staff password here"); err != nil {
+	if _, err = s.CreateOperator(ctx, p, "Staff", "staff password"); err != nil {
 		t.Fatal(err)
 	}
 	if items, err := s.Operators(ctx); err != nil || len(items) != 2 {
 		t.Fatalf("operators listing: %+v %v", items, err)
 	}
-	if err = s.Rename(ctx, p, "RenamedAdmin"); err != nil {
+	if err = s.Rename(ctx, p, "NewAdmin"); err != nil {
 		t.Fatal(err)
 	}
-	if err = s.ChangePassword(ctx, p, password, "new operator password 123"); err != nil {
+	if err = s.ChangePassword(ctx, p, password, "new operator123"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = s.Authenticate(ctx, Operator, tokens.AccessToken); !errors.Is(err, ErrUnauthorized) {
@@ -262,7 +305,7 @@ func TestBootstrapOnlyOnceAndOperatorIsolation(t *testing.T) {
 func TestDisableOperatorRevokesSessionsAndPreservesActorHistory(t *testing.T) {
 	s := integrationService(t)
 	ctx := context.Background()
-	const password = "operator password 123"
+	const password = "operator pass123"
 	admin, err := s.BootstrapOperator(ctx, "Admin", password)
 	if err != nil {
 		t.Fatal(err)

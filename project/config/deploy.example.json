@@ -1,9 +1,0 @@
-{
-  "ssh_host": "YOUR_SERVER_IP_OR_DOMAIN",
-  "ssh_user": "YOUR_SSH_USER",
-  "ssh_port": 22,
-  "linux_arch": "amd64",
-  "deploy_dir": "/opt/ai-drama-studio",
-  "service_name": "ai-drama-studio-api",
-  "api_port": 8080
-}

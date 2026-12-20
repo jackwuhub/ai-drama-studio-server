@@ -26,7 +26,11 @@ func TestFetchDiscovery(t *testing.T) {
 	var visited []string
 	c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
 		visited = append(visited, r.URL.Path)
-		if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer test-secret" || r.Header.Get("Accept") != "application/json" {
+		wantAuth := "Bearer test-secret"
+		if r.URL.Path == "/api/distributor/models" {
+			wantAuth = "Bearer sk-test-secret"
+		}
+		if r.Method != http.MethodGet || r.Header.Get("Authorization") != wantAuth || r.Header.Get("Accept") != "application/json" {
 			t.Error("incorrect read-only discovery request")
 		}
 		switch r.URL.Path {
@@ -50,6 +54,30 @@ func TestFetchDiscovery(t *testing.T) {
 		t.Fatalf("visited %v", visited)
 	}
 }
+
+func TestFetchCatalogUsesConfiguredPrefixedToken(t *testing.T) {
+	t.Setenv("AICOST_TOKEN", "sk-test-secret")
+	c, err := NewFromEnv("AICOST_TOKEN")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.http.Transport = catalogRoundTripper(func(r *http.Request) (*http.Response, error) {
+		if r.Method != http.MethodGet || r.URL.String() != "https://www.aicost.me/api/distributor/models" ||
+			r.Header.Get("Authorization") != "Bearer sk-test-secret" || r.Body != nil {
+			t.Error("incorrect distributor catalog request")
+		}
+		w := httptest.NewRecorder()
+		fmt.Fprint(w, `{"success":true,"data":{"models":[{"model_name":"a"}]}}`)
+		return w.Result(), nil
+	})
+	if _, err := c.FetchCatalog(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type catalogRoundTripper func(*http.Request) (*http.Response, error)
+
+func (f catalogRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestRejectsMalformedResponses(t *testing.T) {
 	tests := []struct {

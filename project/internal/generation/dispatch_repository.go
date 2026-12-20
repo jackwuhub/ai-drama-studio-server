@@ -30,25 +30,25 @@ func (r repository) activationAvailable(ctx context.Context) (bool, error) {
 	return available, err
 }
 
-func (r repository) dispatchIDPredicate(ctx context.Context) (string, error) {
-	available, err := r.activationAvailable(ctx)
-	if err != nil {
-		return "", err
-	}
-	if available {
-		return `(c.dispatch_review_id IS NOT NULL OR c.dispatch_activation_id IS NOT NULL)`, nil
-	}
-	return `c.dispatch_review_id IS NOT NULL`, nil
-}
+// Whole-row JSON lookups work even before the queried columns were added.
+// Use ->> for presence: -> returns a JSON null for an existing SQL NULL.
+const jobBillingSnapshotSQL = `to_jsonb(j)->'model_billing_snapshot'`
+const jobBillingSnapshotTextSQL = `to_jsonb(j)->>'model_billing_snapshot'`
+const hasJobBillingSnapshotSQL = jobBillingSnapshotTextSQL + ` IS NOT NULL`
+const dispatchProvenanceSQL = `(` + hasJobBillingSnapshotSQL + ` OR c.dispatch_review_id IS NOT NULL
+		OR to_jsonb(c)->>'dispatch_activation_id' IS NOT NULL)`
+
+// Keep the historical version join for legacy jobs only. A current job must
+// be read using the billing terms frozen at its own admission.
+const legacyDispatchPriceSQL = `p.id=j.price_version_id AND ` + jobBillingSnapshotTextSQL + ` IS NULL`
+const dispatchPriceAvailableSQL = `(` + hasJobBillingSnapshotSQL + ` OR p.id IS NOT NULL)`
+const dispatchPriceSourceSQL = `COALESCE(` + jobBillingSnapshotSQL + `->'upstream_reference',p.upstream_reference)`
+const dispatchLedgerPricedSQL = `COALESCE(` + dispatchPriceSourceSQL + `->>'price_multiplier','') <> ''`
 
 func (r repository) pendingDispatches(ctx context.Context, after string) ([]pendingDispatch, error) {
-	dispatchID, err := r.dispatchIDPredicate(ctx)
-	if err != nil {
-		return nil, err
-	}
 	rows, err := r.tx.Query(ctx, `SELECT j.id::text,j.user_id::text
 		FROM public.generation_jobs j JOIN public.upstream_calls c ON c.job_id=j.id AND c.sequence_no=1
-		WHERE j.reservation_id IS NULL AND `+dispatchID+`
+		WHERE j.reservation_id IS NULL AND `+dispatchProvenanceSQL+`
 		AND j.status IN ('running','settlement_pending')
 		AND (c.observed_result IS NOT NULL OR (c.upstream_task_id IS NOT NULL AND j.capability <> 'text'))
 		AND (NULLIF($1,'')::uuid IS NULL OR j.id>NULLIF($1,'')::uuid)
@@ -68,25 +68,20 @@ func (r repository) pendingDispatches(ctx context.Context, after string) ([]pend
 	return pending, rows.Err()
 }
 
-func (r repository) readDispatch(ctx context.Context, userID, keyID, jobID string, content bool) (dispatchRecord, error) {
+func (r repository) readDispatch(ctx context.Context, userID, keyID, jobID string, _ bool) (dispatchRecord, error) {
 	var d dispatchRecord
 	d.JobID = jobID
-	_ = content // retained for API compatibility; media bytes are never stored in this row
-	dispatchID, err := r.dispatchIDPredicate(ctx)
-	if err != nil {
-		return d, err
-	}
-	err = r.tx.QueryRow(ctx, `SELECT c.id::text,j.capability,c.upstream_model_id,j.status,
+	err := r.tx.QueryRow(ctx, `SELECT c.id::text,j.capability,c.upstream_model_id,j.status,
 		COALESCE(c.upstream_request_id,''),COALESCE(c.upstream_task_id,''),c.credential_scope,
 		c.dispatch_pricing,c.dispatch_constraints,j.validated_parameters,c.observed_result,
 		NULL::bytea,c.consume_raw::text,c.refund_raw::text,
 		(j.status IN ('succeeded','settlement_pending') AND j.result_reference IS NOT NULL AND
 		 j.result_expires_at IS NOT NULL AND j.result_expires_at > clock_timestamp()),
-		COALESCE(p.upstream_reference->>'price_multiplier','') <> ''
+		`+dispatchLedgerPricedSQL+`
 		FROM public.generation_jobs j JOIN public.upstream_calls c ON c.job_id=j.id AND c.sequence_no=1
-		JOIN public.price_versions p ON p.id=j.price_version_id
+		LEFT JOIN public.price_versions p ON `+legacyDispatchPriceSQL+`
 		WHERE j.id=$1 AND j.user_id=$2 AND ($3::text='' OR j.api_key_id=NULLIF($3,'')::uuid)
-		AND `+dispatchID, jobID, userID, keyID, content).
+		AND `+dispatchProvenanceSQL+` AND `+dispatchPriceAvailableSQL, jobID, userID, keyID).
 		Scan(&d.CallID, &d.Capability, &d.Model, &d.Status, &d.RequestID, &d.TaskID, &d.Scope,
 			&d.Catalog, &d.Constraints, &d.RequestParameters, &d.Observation, &d.Inline, &d.Consume, &d.Refund, &d.Downloadable, &d.LedgerPriced)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -114,8 +109,12 @@ func (r repository) recordDispatch(ctx context.Context, d dispatchRecord, callSt
 }
 
 func (r repository) recordObservation(ctx context.Context, d dispatchRecord, observation []byte) error {
-	_, err := r.tx.Exec(ctx, `UPDATE public.upstream_calls SET observed_result=$2
-		WHERE id=$1 AND observed_result IS NULL AND status IN ('accepted','running','unknown')`, d.CallID, observation)
+	_, err := r.tx.Exec(ctx, `WITH active_job AS (
+		SELECT j.id FROM public.generation_jobs j JOIN public.upstream_calls c ON c.job_id=j.id
+		WHERE c.id=$1 AND j.status IN ('running','settlement_pending','submit_unknown') FOR UPDATE OF j
+	) UPDATE public.upstream_calls SET observed_result=$2
+		WHERE id=$1 AND job_id IN (SELECT id FROM active_job)
+		AND observed_result IS NULL AND status IN ('accepted','running','unknown')`, d.CallID, observation)
 	return err
 }
 
@@ -133,7 +132,10 @@ func (r repository) markDispatchFailed(ctx context.Context, d dispatchRecord) (b
 		return false, err
 	}
 	if err := r.tx.QueryRow(ctx, `SELECT reserved_points::text FROM public.generation_jobs
-		WHERE id=$1 AND reservation_id IS NULL FOR UPDATE`, d.JobID).Scan(&heldPoints); err != nil {
+		WHERE id=$1 AND reservation_id IS NULL AND status IN ('running','submit_unknown') FOR UPDATE`, d.JobID).Scan(&heldPoints); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil // Already terminal or being settled.
+		}
 		return false, err
 	}
 	tag, err := r.tx.Exec(ctx, `UPDATE public.upstream_calls SET status='failed',completed_at=clock_timestamp()

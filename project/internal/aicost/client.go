@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -19,6 +20,7 @@ const (
 	maxResponseBytes = 2 << 20
 	requestTimeout   = 10 * time.Second
 	trustedOrigin    = "https://www.aicost.me"
+	distributorPath  = "/api/distributor/models"
 )
 
 var (
@@ -27,6 +29,12 @@ var (
 	ErrStatus     = errors.New("aicost returned an unsuccessful status")
 	ErrResponse   = errors.New("aicost response invalid or too large")
 )
+
+// HTTPStatusError carries only the numeric status, never headers or bodies.
+type HTTPStatusError int
+
+func (e HTTPStatusError) Error() string { return ErrStatus.Error() + ": HTTP " + strconv.Itoa(int(e)) }
+func (e HTTPStatusError) Unwrap() error { return ErrStatus }
 
 // Client keeps its bearer credential private and uses fixed upstream paths.
 type Client struct {
@@ -78,7 +86,13 @@ func newClient(origin, token string) (*Client, error) {
 // It deliberately does not interpret pricing, publish models or assume that a
 // catalog entry is callable. The caller must validate its schema and scope.
 func (c *Client) FetchCatalog(ctx context.Context) ([]byte, error) {
-	body, err := c.get(ctx, "/api/distributor/models")
+	if c == nil || c.token == "" || c.token == "sk-" {
+		return nil, ErrCredential
+	}
+	// The distributor API expects the full sk- token, including for legacy
+	// configuration that stores only the token payload.
+	token := "sk-" + strings.TrimPrefix(c.token, "sk-")
+	body, err := c.getWithToken(ctx, distributorPath, maxResponseBytes, token)
 	if err != nil {
 		return nil, err
 	}
@@ -149,14 +163,21 @@ func (c *Client) get(ctx context.Context, path string) ([]byte, error) {
 }
 
 func (c *Client) getWithLimit(ctx context.Context, path string, max int64) ([]byte, error) {
-	if c == nil || c.http == nil || c.token == "" {
+	if c == nil {
+		return nil, ErrCredential
+	}
+	return c.getWithToken(ctx, path, max, c.token)
+}
+
+func (c *Client) getWithToken(ctx context.Context, path string, max int64, token string) ([]byte, error) {
+	if c.http == nil || token == "" {
 		return nil, ErrCredential
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.endpoint+path, nil)
 	if err != nil {
 		return nil, ErrTransport
 	}
-	req.Header.Set("Authorization", "Bearer "+c.token)
+	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", "application/json")
 	resp, err := c.http.Do(req)
 	if err != nil {
@@ -166,7 +187,7 @@ func (c *Client) getWithLimit(ctx context.Context, path string, max int64) ([]by
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		// Response bodies can contain upstream diagnostics and secrets.
-		return nil, ErrStatus
+		return nil, HTTPStatusError(resp.StatusCode)
 	}
 	if resp.ContentLength > max {
 		return nil, ErrResponse

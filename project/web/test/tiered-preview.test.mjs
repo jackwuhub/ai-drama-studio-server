@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
+import ts from 'typescript'
+import { createRenderer, nextTick } from 'vue'
+import { compileScript, parse } from 'vue/compiler-sfc'
 import { buildTieredPreview } from '../src/modules/model-diagnostics/tiered-preview.ts'
 
 // Representative expressions from the 2026-12-17 snapshot. Keep the fixtures
@@ -17,6 +21,47 @@ const groups = [
 function approximately(actual, expected) {
   assert.ok(Math.abs(actual - expected) < 1e-12, `expected ${actual} ≈ ${expected}`)
 }
+
+test('gpt-5.6-sol dynamic pricing is initially compact and can expand and collapse again', async () => {
+  const url = new URL('../src/modules/model-diagnostics/TieredPricePreview.vue', import.meta.url)
+  const { descriptor } = parse(readFileSync(url, 'utf8'), { filename:'TieredPricePreview.vue' })
+  const script = compileScript(descriptor, { id:'tiered-preview-test', inlineTemplate:true }).content
+  const linked = script.replace(/from ['"](vue|\.\/tiered-preview)['"]/g, (_, specifier) =>
+    `from ${JSON.stringify(specifier === 'vue' ? import.meta.resolve('vue') : new URL('./tiered-preview.ts', url).href)}`)
+  const js = ts.transpileModule(linked, { compilerOptions:{ module:ts.ModuleKind.ESNext, target:ts.ScriptTarget.ES2022 } }).outputText
+  const { default: component } = await import(`data:text/javascript,${encodeURIComponent(js)}`)
+  const node = (type, text = '') => ({ type, text, props:{}, children:[], options:[], addEventListener(){} })
+  const renderer = createRenderer({
+    createElement:type => node(type), createText:text => node('#text', text), createComment:text => node('#comment', text),
+    setElementText:(target, text) => { target.text = text }, setText:(target, text) => { target.text = text },
+    patchProp:(target, key, _, value) => { target.props[key] = value },
+    insert:(target, parent, anchor) => { target.parent = parent; parent.children.splice(anchor ? parent.children.indexOf(anchor) : parent.children.length, 0, target) },
+    remove:target => { target.parent.children = target.parent.children.filter(child => child !== target) },
+    parentNode:target => target.parent, nextSibling:target => target.parent?.children[target.parent.children.indexOf(target) + 1],
+  })
+  const root = node('root')
+  const all = (item = root) => [item, ...item.children.flatMap(child => all(child))]
+  const has = value => all().some(item => item.text.includes(value))
+  const app = renderer.createApp(component, { compact:true, model:{ model_id:'gpt-5.6-sol', upstream_spec:{ billing_expr:sol6,
+    group_ratios:Object.fromEntries(groups.map(({ name, ratio }) => [name, ratio])),
+  } } })
+  app.mount(root)
+  try {
+    const disclosure = all().find(item => item.type === 'details')
+    assert.equal(disclosure.props.open, undefined)
+    assert.ok(has('展开分组示例'))
+    assert.ok(!all().some(item => item.type === 'table'))
+    disclosure.props.onToggle({ currentTarget:{ open:true } })
+    await nextTick()
+    assert.ok(has('收起分组示例'))
+    assert.ok(has(groups[0].name))
+    assert.ok(all().some(item => item.type === 'table'))
+    disclosure.props.onToggle({ currentTarget:{ open:false } })
+    await nextTick()
+    assert.ok(has('展开分组示例'))
+    assert.ok(!all().some(item => item.type === 'table'))
+  } finally { app.unmount() }
+})
 
 test('default 100万 example scales the parsed rates and reference amounts for each exact group', () => {
   const preview = buildTieredPreview(sol, groups)

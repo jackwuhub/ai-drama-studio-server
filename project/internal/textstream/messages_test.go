@@ -75,6 +75,32 @@ func TestStreamMessagesFixedWireTranslation(t *testing.T) {
 	}
 }
 
+func TestChatMessagesBridgeSkipsReasoningButRequiresCompleteResponse(t *testing.T) {
+	prefix := messagesEvent("message_start", msgStart) +
+		messagesEvent("content_block_start", `"index":0,"content_block":{"type":"thinking","thinking":"private"}`) +
+		messagesEvent("content_block_delta", `"index":0,"delta":{"type":"thinking_delta","thinking":"private"}`) +
+		messagesEvent("content_block_delta", `"index":0,"delta":{"type":"signature_delta","signature":"not-for-chat"}`) +
+		messagesEvent("content_block_stop", `"index":0`) +
+		messagesEvent("content_block_start", `"index":1,"content_block":{"type":"redacted_thinking","data":"private"}`) +
+		messagesEvent("content_block_stop", `"index":1`) +
+		messagesEvent("content_block_start", `"index":2,"content_block":{"type":"text","text":"public answer"}`) +
+		messagesEvent("content_block_stop", `"index":2`) + messagesEvent("message_delta", msgDelta)
+	for _, complete := range []bool{false, true} {
+		c := testClient(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, prefix)
+			if complete {
+				fmt.Fprint(w, messagesEvent("message_stop", ""))
+			}
+		})
+		var out strings.Builder
+		result, err := c.StreamMessages(t.Context(), []byte(claudeBody), func(frame []byte) error { out.Write(frame); return nil })
+		if complete != result.Complete || complete != strings.Contains(out.String(), "[DONE]") || strings.Contains(out.String(), "private") || strings.Contains(out.String(), "not-for-chat") || !strings.Contains(out.String(), "public answer") || complete && (err != nil || result.Usage == nil || result.Usage.CompletionTokens != 9) || !complete && !errors.Is(err, ErrResponse) {
+			t.Fatalf("complete=%t result=%+v err=%v output=%s", complete, result, err, out.String())
+		}
+	}
+}
+
 func TestValidateMessagesRejectsUnsupportedWithoutDispatch(t *testing.T) {
 	c := testClient(t, func(w http.ResponseWriter, r *http.Request) { t.Error("invalid request reached upstream") })
 	for _, tt := range []struct{ old, new string }{
@@ -122,7 +148,7 @@ func TestStreamMessagesRequiresStrictTerminal(t *testing.T) {
 		{"missing stop reason", messagesPrefix() + messagesEvent("message_stop", "")},
 		{"missing stop event", messagesPrefix() + messagesEvent("message_delta", msgDelta)},
 		{"truncated stop event", strings.TrimSuffix(complete, "\n")},
-		{"post-terminal comment", complete + ": extra\n\n"},
+		{"post-terminal data", complete + `data: {}` + "\n\n"},
 		{"post-terminal partial", complete + "extra"},
 		{"provider failure", messagesPrefix() + messagesEvent("error", `"error":{"message":"the server secret"}`)},
 		{"usage regresses", messagesPrefix() + messagesEvent("message_delta", strings.Replace(msgDelta, `":9`, `":0`, 1)) + messagesEvent("message_stop", "")},
@@ -141,6 +167,18 @@ func TestStreamMessagesRequiresStrictTerminal(t *testing.T) {
 				t.Fatalf("result=%+v, out=%q, err=%v", result, out.String(), err)
 			}
 		})
+	}
+}
+
+func TestChatMessagesBridgeAcceptsTerminalKeepalivesAndRefusals(t *testing.T) {
+	c := testClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, messagesPrefix()+messagesEvent("message_delta", `"delta":{"stop_reason":"refusal"},"usage":{"output_tokens":9}`)+messagesEvent("message_stop", "")+": proxy keepalive\r\n\r\n\n")
+	})
+	var out strings.Builder
+	result, err := c.StreamMessages(t.Context(), []byte(claudeBody), func(frame []byte) error { out.Write(frame); return nil })
+	if err != nil || !result.Complete || !strings.Contains(out.String(), `"finish_reason":"content_filter"`) || !strings.HasSuffix(out.String(), "data: [DONE]\n\n") {
+		t.Fatalf("result=%+v err=%v output=%s", result, err, out.String())
 	}
 }
 

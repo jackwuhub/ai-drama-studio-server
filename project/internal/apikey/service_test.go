@@ -51,6 +51,11 @@ func TestCreateValidation(t *testing.T) {
 	if limit, err := validateCreate(base, now); err != nil || limit != nil {
 		t.Fatalf("empty limit must be unlimited: %v, %v", limit, err)
 	}
+	for _, ids := range [][]string{nil, {}} {
+		if _, err := validateCreate(CreateInput{Alias: "desktop", AllowedOfferingIDs: ids}, now); err != nil || modelAccessMode(ids) != ModelAccessAll {
+			t.Fatalf("empty selection must default to all: %v", err)
+		}
+	}
 	cases := []CreateInput{
 		{Alias: "", AllowedOfferingIDs: []string{id}, PointsLimit: "1"},
 		{Alias: " desktop", AllowedOfferingIDs: []string{id}, PointsLimit: "1"},
@@ -354,9 +359,9 @@ func TestReadRepositoryScopedProjectionAndClose(t *testing.T) {
 		data []any
 		read func(readRepository) error
 	}{
-		{"list", listSQL, []any{jobOwner, start, end}, []any{jobKey, "alias", "ads_sk_", (*string)(nil), "1", "0", "active", (*time.Time)(nil), now, 1, "1"}, func(r readRepository) error {
+		{"list", listSQL, []any{jobOwner, start, end}, []any{jobKey, "alias", "ads_sk_", (*string)(nil), "1", "0", "active", (*time.Time)(nil), now, ModelAccessAllowlist, 1, "1"}, func(r readRepository) error {
 			items, err := r.list(ctx, jobOwner, start, end)
-			if err == nil && (len(items) != 1 || items[0].UserID != jobOwner || items[0].PointsLimit != nil || items[0].ConsumedThisMonth != "1") {
+			if err == nil && (len(items) != 1 || items[0].UserID != jobOwner || items[0].PointsLimit != nil || items[0].ConsumedThisMonth != "1" || items[0].ModelAccessMode != ModelAccessAllowlist) {
 				return errors.New("list projection mismatch")
 			}
 			return err
@@ -526,12 +531,12 @@ func TestWriteRepositoryCreateLockAndInsertOrder(t *testing.T) {
 	created := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
 	digest := hash("credential")
 	limit := "5.000000"
-	key := Key{ID: jobKey, UserID: jobOwner, Alias: "alias", Prefix: "ads_sk_prefix", PointsLimit: &limit}
+	key := Key{ID: jobKey, UserID: jobOwner, Alias: "alias", Prefix: "ads_sk_prefix", PointsLimit: &limit, ModelAccessMode: ModelAccessAllowlist}
 	m := &writeMock{t: t, calls: []writeCall{
 		{sql: lockUserSQL, args: []any{jobOwner}, row: "active"},
 		{sql: countKeysSQL, args: []any{jobOwner}, row: 3},
-		{sql: insertKeySQL, args: []any{jobKey, jobOwner, "alias", "ads_sk_prefix", digest[:], &limit, (*time.Time)(nil)}, row: created},
-		{sql: insertKeySQL, args: []any{jobKey, jobOwner, "alias", "ads_sk_prefix", digest[:], (*string)(nil), (*time.Time)(nil)}, row: created},
+		{sql: insertKeySQL, args: []any{jobKey, jobOwner, "alias", "ads_sk_prefix", digest[:], &limit, (*time.Time)(nil), ModelAccessAllowlist}, row: created},
+		{sql: insertKeySQL, args: []any{jobKey, jobOwner, "alias", "ads_sk_prefix", digest[:], (*string)(nil), (*time.Time)(nil), ModelAccessAll}, row: created},
 		{sql: insertAllowedModelSQL, args: []any{jobKey, jobID}},
 	}}
 	r := writeRepository{q: m}
@@ -548,6 +553,7 @@ func TestWriteRepositoryCreateLockAndInsertOrder(t *testing.T) {
 		t.Fatalf("created date: %v %v", date, err)
 	}
 	key.PointsLimit = nil
+	key.ModelAccessMode = ModelAccessAll
 	if _, err := r.insertKey(ctx, key, digest); err != nil {
 		t.Fatal(err)
 	}
@@ -564,7 +570,7 @@ func TestWriteRepositoryAuthenticateDigestAndLastUsed(t *testing.T) {
 	created := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
 	digest := hash("credential")
 	m := &writeMock{t: t, calls: []writeCall{
-		{sql: authenticateSQL, args: []any{digest[:]}, row: []any{jobKey, jobOwner, "alias", "ads_sk_prefix", (*string)(nil), "1.000000", "2.000000", "active", (*time.Time)(nil), created}},
+		{sql: authenticateSQL, args: []any{digest[:]}, row: []any{jobKey, jobOwner, "alias", "ads_sk_prefix", (*string)(nil), "1.000000", "2.000000", "active", (*time.Time)(nil), created, ModelAccessAll}},
 		{sql: updateLastUsedSQL, args: []any{jobKey}, rows: 1},
 	}}
 	r := writeRepository{q: m}
@@ -585,6 +591,8 @@ func TestWriteRepositoryConditionalSQLAndRows(t *testing.T) {
 		{sql: authorizeModelSQL, args: []any{now, jobKey, jobOwner, jobID}, row: false},
 		{sql: statusTransitionSQL, args: []any{jobOwner, jobKey, "paused", "active"}, rows: 0},
 		{sql: softDeleteSQL, args: []any{jobOwner, jobKey}, rows: 1},
+		{sql: `SELECT status FROM public.api_keys WHERE id=$1 AND user_id=$2 FOR UPDATE`, args: []any{jobKey, jobOwner}, row: "active"},
+		{sql: "SELECT to_regclass('public.model_activation_contracts') IS NOT NULL\n\tAND EXISTS (SELECT 1 FROM public.schema_migrations WHERE version=18)", row: false},
 		{sql: reserveSQL, args: []any{now, jobKey, jobOwner, jobID, "2.000000"}, rows: 1},
 		{sql: settleSQL, args: []any{jobKey, jobOwner, "2.000000", "1.000000"}, rows: 1},
 		{sql: releaseSQL, args: []any{jobKey, jobOwner, "2.000000"}, rows: 0},
@@ -614,7 +622,7 @@ func TestWriteRepositoryConditionalSQLAndRows(t *testing.T) {
 	if err != nil || rows != 0 || len(m.calls) != 0 {
 		t.Fatalf("release: %d %v remaining=%d", rows, err, len(m.calls))
 	}
-	for _, clause := range []string{"WITH eligible AS (", "k.points_limit IS NULL OR k.consumed_points+k.reserved_points+$5::numeric<=k.points_limit", "JOIN eligible e ON e.id=a.offering_id::text", "a.offering_id=$4"} {
+	for _, clause := range []string{"WITH eligible(id) AS (", "k.points_limit IS NULL OR k.consumed_points+k.reserved_points+$5::numeric<=k.points_limit", "EXISTS(SELECT 1 FROM eligible e WHERE e.id=$4::uuid::text)", ModelAccessPredicateSQL("$4::uuid")} {
 		if !strings.Contains(reserveSQL, clause) {
 			t.Fatalf("reserve lost atomic eligibility/limit clause %q", clause)
 		}

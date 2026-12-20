@@ -6,7 +6,9 @@ import App from './App.vue'
 import 'ant-design-vue/dist/reset.css'
 import './styles/app.css'
 
-const domain = window.location.pathname.startsWith('/admin') ? 'admin' : 'user'
+const root = document.querySelector<HTMLElement>('#app')
+const domain = root?.dataset.workspace
+if (!root || (domain !== 'user' && domain !== 'admin')) throw new Error('Invalid workspace entry')
 dayjs.locale('zh-cn')
 const app = createApp(App, { domain }).use(Antd)
-app.mount('#app')
+app.mount(root)

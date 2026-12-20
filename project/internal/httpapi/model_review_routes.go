@@ -15,11 +15,20 @@ import (
 
 // RegisterModelReviewRoutes registers operator listing diagnostics and upstream test imports.
 func RegisterModelReviewRoutes(router *gin.Engine, authentication *auth.Service, store models.ReviewPreflightStore) {
+	registerModelReviewRoutes(router, authentication, store, false)
+}
+
+func registerModelReviewRoutes(router *gin.Engine, authentication *auth.Service, store models.ReviewPreflightStore, importsDisabled bool) {
 	if router == nil || authentication == nil || !store.Available() {
 		return
 	}
 	group := router.Group("/api/v1/admin/model-reviews")
 	group.Use(func(c *gin.Context) { c.Header("Cache-Control", "no-store") }, RequireOperator(authentication))
+	if importsDisabled {
+		// These legacy review/pilot routes compare against a distributor import.
+		// Configured diagnostics and model publication are separate endpoints.
+		group.Use(rejectModelImport)
+	}
 	group.GET("/gaps", func(c *gin.Context) {
 		limit, ok := modelReviewLimit(c)
 		if !ok {

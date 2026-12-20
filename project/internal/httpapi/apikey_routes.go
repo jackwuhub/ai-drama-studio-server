@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"strings"
@@ -10,6 +11,28 @@ import (
 	"ai-drama-studio-server/internal/auth"
 	"github.com/gin-gonic/gin"
 )
+
+// Distinguish omitted selections from [] (explicit all) and reject null.
+type keyModelSelection []string
+
+func (s *keyModelSelection) UnmarshalJSON(data []byte) error {
+	var ids []*string
+	if err := json.Unmarshal(data, &ids); err != nil {
+		return err
+	}
+	if ids == nil {
+		return errors.New("allowed_offering_ids must be an array")
+	}
+	selection := make(keyModelSelection, 0, len(ids))
+	for _, id := range ids {
+		if id == nil {
+			return errors.New("allowed_offering_ids must contain strings")
+		}
+		selection = append(selection, *id)
+	}
+	*s = selection
+	return nil
+}
 
 // Only explicitly designated operators may disclose another user's credential.
 // Audit the successful lookup before responding; never audit the secret itself.
@@ -64,18 +87,19 @@ func registerOperatorAPIKeyRoutes(admin *gin.RouterGroup, service *apikey.Servic
 	})
 }
 
-func RegisterAPIKeyRoutes(user *gin.RouterGroup, service *apikey.Service) {
+func RegisterAPIKeyRoutes(user *gin.RouterGroup, service *apikey.Service, catalogs ...userModelNameCatalog) {
 	if service == nil {
 		return
 	}
+	catalog := activeUserModelCatalog(catalogs)
 	user.POST("/api-keys", func(c *gin.Context) {
 		c.Header("Cache-Control", "no-store")
 		var req struct {
-			Alias              string     `json:"alias"`
-			AllowedOfferingIDs []string   `json:"allowed_offering_ids"`
-			PointsLimit        string     `json:"points_limit"`
-			ExpirationMode     string     `json:"expiration_mode"`
-			ExpiresAt          *time.Time `json:"expires_at"`
+			Alias              string            `json:"alias"`
+			AllowedOfferingIDs keyModelSelection `json:"allowed_offering_ids"`
+			PointsLimit        string            `json:"points_limit"`
+			ExpirationMode     string            `json:"expiration_mode"`
+			ExpiresAt          *time.Time        `json:"expires_at"`
 		}
 		if !body(c, &req) {
 			return
@@ -130,6 +154,11 @@ func RegisterAPIKeyRoutes(user *gin.RouterGroup, service *apikey.Service) {
 			return
 		}
 		items, err := service.Usage(c.Request.Context(), UserID(c), c.Param("id"))
+		if err == nil {
+			err = projectUserModelRows(c.Request.Context(), catalog, items, func(row *apikey.ModelUsage) (*string, *string) {
+				return &row.PublicModelID, nil
+			})
+		}
 		if err != nil {
 			businessError(c, err)
 			return
@@ -152,20 +181,20 @@ func RegisterAPIKeyRoutes(user *gin.RouterGroup, service *apikey.Service) {
 		if !requiredID(c, c.Param("id")) {
 			return
 		}
-		ids, err := service.AllowedModels(c.Request.Context(), UserID(c), c.Param("id"))
+		config, err := service.AllowedModels(c.Request.Context(), UserID(c), c.Param("id"))
 		if err != nil {
 			businessError(c, err)
 			return
 		}
-		c.JSON(200, gin.H{"allowed_offering_ids": ids})
+		c.JSON(200, config)
 	})
 	user.PATCH("/api-keys/:id/models", func(c *gin.Context) {
 		if !requiredID(c, c.Param("id")) {
 			return
 		}
 		var req struct {
-			IDs         []string `json:"allowed_offering_ids"`
-			PointsLimit *string  `json:"points_limit"`
+			IDs         keyModelSelection `json:"allowed_offering_ids"`
+			PointsLimit *string           `json:"points_limit"`
 		}
 		if !body(c, &req) {
 			return
@@ -193,6 +222,11 @@ func RegisterAPIKeyRoutes(user *gin.RouterGroup, service *apikey.Service) {
 			return
 		}
 		page, err := service.JobSummaries(c.Request.Context(), UserID(c), c.Param("id"), c.Query("cursor"), limit)
+		if err == nil {
+			err = projectUserModelRows(c.Request.Context(), catalog, page.Items, func(row *apikey.JobSummary) (*string, *string) {
+				return &row.PublicModelID, nil
+			})
+		}
 		if err != nil {
 			businessError(c, err)
 			return

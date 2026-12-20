@@ -22,6 +22,7 @@ type reconciliationScheduler struct {
 	refresh               func(context.Context, pendingDispatch)
 	monitor               *workermetrics.Reconciliation
 	manual                <-chan time.Time
+	onManual              func()
 }
 
 // Fixed workers and a bounded queue separate scans from slow provider reads.
@@ -104,6 +105,9 @@ func runReconciliationScheduler(ctx context.Context, ticks <-chan time.Time, cfg
 		case _, ok := <-cfg.manual:
 			if !ok {
 				return
+			}
+			if cfg.onManual != nil {
+				cfg.onManual()
 			}
 			scan()
 		case _, ok := <-ticks:

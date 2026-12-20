@@ -99,12 +99,13 @@ func TestBoundedQuoteWritesOnlyItsActualEvidenceSource(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			steps := []listingStep{{query: activationAvailabilityQuery, row: reviewTestRow{values: []any{configured}}}}
 			if configured {
-				steps = append(steps, listingStep{query: "FOR SHARE OF p,s", row: activationQuoteRow{[]any{
+				steps = append(steps, listingStep{query: currentConfigurationAvailabilityQuery, row: reviewTestRow{values: []any{false}}})
+				steps = append(steps, listingStep{query: "FOR SHARE OF p", row: activationQuoteRow{[]any{
 					contract, "video_generation", "video_generation", "scope", "upstream-video", "12", []byte(activationQuoteVideoConstraints), []byte(`{}`),
 					rule, price, offering, 1, effective, nil,
 				}}})
 			} else {
-				steps = append(steps, listingStep{query: "FOR SHARE OF p,s,c,t", row: reviewTestRow{values: []any{
+				steps = append(steps, listingStep{query: "FOR SHARE OF p,c,t", row: reviewTestRow{values: []any{
 					offering, model, "Public Video", "", "video_generation", []byte(`{"size":"720p"}`), "second", "2 points per second", "12",
 					contract, []byte(activationQuoteVideoConstraints), price, 1, effective, nil, rule,
 				}}})
@@ -140,7 +141,8 @@ func TestReadValidationContractPrefersCurrentTextActivation(t *testing.T) {
 		{query: quoteAvailabilityQuery, row: reviewTestRow{values: []any{true}}},
 		{query: "status='published' FOR SHARE", row: reviewTestRow{values: []any{offering}}},
 		{query: activationAvailabilityQuery, row: reviewTestRow{values: []any{true}}},
-		{query: "FOR SHARE OF p,s", row: activationQuoteRow{[]any{
+		{query: currentConfigurationAvailabilityQuery, row: reviewTestRow{values: []any{false}}},
+		{query: "FOR SHARE OF p", row: activationQuoteRow{[]any{
 			"61667cb6-0aef-4b12-bdd4-d68d243ea673", "text", "chat", "scope", "upstream-text", "",
 			[]byte(`{"activation_max_output_tokens":24}`), []byte(`{}`), []byte(`{"unit":"tiered"}`),
 			"price-version", offering, 1, now.Add(-time.Hour), nil,

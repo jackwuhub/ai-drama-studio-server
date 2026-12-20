@@ -1,20 +1,56 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { AICOST_PRIMARY_SCOPE } from '../../api/types'
-import type { PricingUnit, UpstreamCatalogModel, UpstreamChannelPrice, UpstreamModelType, UpstreamOffering } from '../../api/types'
+import type { PricingUnit, UpstreamCatalogModel, UpstreamModelType, UpstreamOffering } from '../../api/types'
+import type { CapabilitySaveStatus, NewOperatorModelSelection } from '../../api/model-templates'
 import type { WorkspaceState } from '../../workspace/use-workspace'
 import { modelModeLabels as modeLabels, modeSummary, protocolLabels, protocolSummary } from '../../shared/model-catalog'
-import { channelRate, compareChannelPrices, lowestPricedChannel, modelTestBlocker, priceEditBlocker, priceFields, pricedChannels, publicationBlocker, validMarkup, type PriceField } from './pricing'
-import OperatorModelTestModal from './OperatorModelTestModal.vue'
-import CapabilityTemplateModal from './CapabilityTemplateModal.vue'
-import TieredPricePreview from './TieredPricePreview.vue'
+import { compareChannelPrices, listingPriceSummary, modelTestBlocker, publicationBlocker, type PriceField } from './pricing'
+import ModelListingPrice from './ModelListingPrice.vue'
+import ModelOperationsModal from './ModelOperationsModal.vue'
+import AddChannelModelModal from './AddChannelModelModal.vue'
 import ModelIcon from '../../components/ModelIcon.vue'
+import ModelRowActions from './ModelRowActions.vue'
+import ModelCapabilityDetails from './ModelCapabilityDetails.vue'
+import ModelDescriptionPreview from './ModelDescriptionPreview.vue'
+import { isPendingModel } from './model-picker'
 
 const props = defineProps<{ state: WorkspaceState }>()
-const typeLabels = { text: '文本', image: '图片', video: '视频', other: '待确认', unsupported: '暂不支持' }
-type ModelCategory = UpstreamModelType | 'unsupported'
+const addingChannelModel = ref(false)
+const listingTab = ref<'published' | 'unpublished'>('published')
+const isPrimaryOffering = (item: UpstreamOffering) => item.credential_scope === AICOST_PRIMARY_SCOPE || !item.credential_scope && item.public_model_id === item.model_id
+const additionalOfferings = computed(() => (props.state.upstreamOfferings ?? []).filter(item => item.status === 'published' && !isPrimaryOffering(item)))
+const removedOfferings = reactive(new Set<string>())
+const removingOfferings = reactive(new Set<string>())
+const draftToRemove = ref<UpstreamOffering>()
+const pendingOfferings = computed(() => (props.state.upstreamOfferings ?? []).filter(item => !removedOfferings.has(item.offering_id) && isPendingModel(item)))
+const recentOffering = ref<UpstreamOffering>()
+const pendingRows = computed(() => {
+  const recent = recentOffering.value
+  if (!recent || removedOfferings.has(recent.offering_id) || !isPendingModel(recent)) return pendingOfferings.value
+  const current = props.state.upstreamOfferings?.find(item => item.offering_id === recent.offering_id)
+  if (current && (isPendingModel(current) || !['draft', 'unpublished'].includes(current.status))) return pendingOfferings.value
+  return [recent, ...pendingOfferings.value]
+})
+const savedConfiguration = ref('')
+const savedConfigurationStatus = ref<CapabilitySaveStatus>()
+async function removeDraft(item: UpstreamOffering) {
+  if (!isPendingModel(item) || removedOfferings.has(item.offering_id) || removingOfferings.has(item.offering_id)) return
+  removingOfferings.add(item.offering_id)
+  props.state.clearMessages()
+  try {
+    await props.state.api.removeUpstreamDraft(item.offering_id)
+    draftToRemove.value = undefined
+    removedOfferings.add(item.offering_id)
+    if (recentOffering.value?.offering_id === item.offering_id) recentOffering.value = undefined
+    if (savedConfiguration.value === item.public_model_id) savedConfiguration.value = ''
+    await props.state.refreshUpstreamOfferings()
+    props.state.success = '模型记录已从「未上架」移除。'
+  } catch (error) { props.state.alert = props.state.explain(error) }
+  finally { removingOfferings.delete(item.offering_id) }
+}
+const typeLabels = { text: '文本', image: '图片', video: '视频', other: '待确认' }
 const modelTypes: UpstreamModelType[] = ['text', 'image', 'video', 'other']
-const modelCategories: ModelCategory[] = [...modelTypes, 'unsupported']
 const capabilities = { text: '文本', image_generation: '图片生成', image_edit: '图片编辑', video_generation: '视频生成' }
 const units: Record<PricingUnit, string> = { request: '按次', image: '按张', second: '按秒', token: '按 Token', tiered: '动态计费' }
 
@@ -36,12 +72,90 @@ function displayCatalogValue(value: unknown) {
   if (value == null) return '—'
   return typeof value === 'string' ? value : JSON.stringify(value)
 }
-const capabilityEditor = ref<string | null>(null)
+const operationsEditor = ref<{ modelId: string; modelType: UpstreamModelType; snapshotId?: string; importModelId?: string; icon?: unknown; preferredMode?: ImageMode; newModel?: NewOperatorModelSelection; initialTab?: 'configuration' | 'price' } | null>(null)
+const selectedOffering = ref<UpstreamOffering>()
+function publicDescriptionSaved(id: string, description: string) {
+  const current = props.state.upstreamOfferings?.find(item => item.offering_id === id)
+  for (const item of [current, recentOffering.value, selectedOffering.value]) {
+    if (item && item.offering_id === id) item.public_description = description
+  }
+  void props.state.refreshUpstreamOfferings()
+}
+function openChannelOperations(item: UpstreamOffering) {
+  if (props.state.busy || item.status === 'retired') return
+  props.state.clearMessages()
+  selectedOffering.value = item
+  const catalog = isPrimaryOffering(item) ? modelMetadata.value.get(item.model_id)?.catalog : undefined
+  const modelType = item.capability === 'text' ? 'text' : item.capability === 'video_generation' ? 'video' : 'image'
+  operationsEditor.value = { modelId: item.public_model_id, modelType, initialTab: 'configuration', icon: catalog?.upstream_spec.icon,
+    snapshotId: item.manual_source ? undefined : item.source_snapshot_id,
+    importModelId: item.manual_source ? undefined : item.model_id }
+}
+function configureAddedModel(item: UpstreamOffering | NewOperatorModelSelection) {
+  addingChannelModel.value = false
+  if ('channel' in item) {
+    props.state.clearMessages()
+    selectedOffering.value = undefined
+    operationsEditor.value = { modelId: item.modelId, modelType: item.modelType, snapshotId: item.snapshotId,
+      icon: item.icon, newModel: item, initialTab: 'price' }
+  } else {
+    openChannelOperations(item)
+  }
+}
+async function createdOperatorModel() {
+  operationsEditor.value = null
+  listingTab.value = 'unpublished'
+  await props.state.refreshUpstreamOfferings()
+}
+async function configurationSaved(status: CapabilitySaveStatus) {
+  const id = operationsEditor.value?.modelId
+  if (id) savedConfiguration.value = id
+  savedConfigurationStatus.value = status
+  const item = operationsOffering.value
+  if (status === 'published') {
+    if (item && recentOffering.value?.offering_id === item.offering_id) recentOffering.value = undefined
+    listingTab.value = 'published'
+  } else if (id && item && ['draft', 'unpublished'].includes(item.status)) {
+    recentOffering.value = { ...item, current_configuration_revision: Math.max(1, item.current_configuration_revision ?? 0) }
+    listingTab.value = 'unpublished'
+  }
+  await props.state.refreshUpstreamOfferings()
+}
+async function publishOffering(item: UpstreamOffering) {
+  if (!await props.state.setUpstreamOfferingEnabled(item.offering_id, true)) return
+  const current = props.state.upstreamOfferings?.find(row => row.offering_id === item.offering_id)
+  if (current?.status !== 'published') return // Keep the current view if status could not be confirmed.
+  if (recentOffering.value?.offering_id === item.offering_id) recentOffering.value = undefined
+  operationsEditor.value = null
+  selectedOffering.value = undefined
+  listingTab.value = 'published'
+  typeFilter.value = item.capability === 'text' ? 'text' : item.capability === 'video_generation' ? 'video' : 'image'
+  imageModeFilter.value = 'all'
+  videoModeFilter.value = 'all'
+  search.value = ''
+  tablePage.value = 1
+}
+
+async function unpublishOffering(item: UpstreamOffering) {
+  if (!await props.state.setUpstreamOfferingEnabled(item.offering_id, false)) return
+  const current = props.state.upstreamOfferings?.find(row => row.offering_id === item.offering_id)
+  if (current && isPendingModel(current)) listingTab.value = 'unpublished'
+}
+function openOperations(row: ModelRow) {
+  const item = officialOffering(row)
+  if (!item || props.state.busy) return
+  openChannelOperations(item)
+  if (operationsEditor.value && row.type === 'image') {
+    operationsEditor.value.preferredMode = typeFilter.value === 'image' && imageModeFilter.value !== 'all' ? imageModeFilter.value : 'text_to_image'
+  }
+}
 const search = ref('')
-const typeFilter = ref<ModelCategory>('text')
-const listingFilter = ref<'all' | 'published' | 'unpublished'>('all')
+const filterSize = 'small' as const
+const typeFilter = ref<UpstreamModelType>('text')
 type ImageMode = 'text_to_image' | 'image_to_image'
 const imageModeFilter = ref<'all' | ImageMode>('all')
+type VideoMode = 'text_to_video' | 'image_to_video' | 'video_to_video'
+const videoModeFilter = ref<'all' | VideoMode>('all')
 const tablePage = ref(1)
 let tablePageTimer: ReturnType<typeof setTimeout> | undefined
 function resetTablePage() {
@@ -54,41 +168,16 @@ function resetTablePage() {
 onBeforeUnmount(() => {
   if (tablePageTimer) clearTimeout(tablePageTimer)
 })
-watch(() => props.state.upstreamOfferings, offerings => {
-  if (offerings == null) listingFilter.value = 'all'
-}, { flush: 'post' })
-watch([search, typeFilter, listingFilter, imageModeFilter], resetTablePage)
-const priceEditor = ref<{
-  row: ModelRow
-  snapshotId: string
-  publicId: string
-  capability: string
-  expectedVersion: number
-  previousUnit?: PricingUnit
-  unit: PricingUnit
-  markupPercent: string
-  mediaInputTransport: '' | 'multipart' | 'url'
-} | null>(null)
-const savedPrice = ref<{ offering: UpstreamOffering; reason: string } | null>(null)
-const editorMarkup = computed(() => priceEditor.value?.markupPercent.trim() ?? '')
-const editorMarkupValid = computed(() => validMarkup(editorMarkup.value))
-const editorPrices = computed(() => {
-  const editor = priceEditor.value
-  if (!editor) return []
-  const factor = editorMarkupValid.value ? 1 + Number(editorMarkup.value) / 100 : undefined
-  return channelPrices(editor.row).flatMap(channel =>
-    channelRates(channel, editor.unit, factor).map(rate => ({ channel: channel.group, ...rate })),
-  )
-})
+watch([search, typeFilter, imageModeFilter, videoModeFilter], resetTablePage)
 
 const primaryVisibility = ref<Set<string> | null>(null)
 const visibilityState = ref<'loading' | 'ready' | 'failed'>('loading')
-watch(() => [props.state.upstreamSnapshot?.id, props.state.upstreamSnapshot?.source_scope] as const, async ([, scope], _, onCleanup) => {
+watch(() => [props.state.upstreamSnapshot?.id, props.state.upstreamSnapshot?.source_scope, props.state.modelImportsDisabled] as const, async ([, scope, disabled], _, onCleanup) => {
   let current = true
   onCleanup(() => { current = false })
   primaryVisibility.value = null
   visibilityState.value = 'loading'
-  if (scope && scope !== AICOST_PRIMARY_SCOPE) return
+  if (disabled || scope && scope !== AICOST_PRIMARY_SCOPE) return
   try {
     const result = await props.state.api.upstreamModelVisibility()
     if (!current) return
@@ -113,28 +202,69 @@ const modelRows = computed(() => {
     rows.set(id, { model_id: id, type: 'other', ...modelMetadata.value.get(id), offerings: [] })
   }
   for (const offering of props.state.upstreamOfferings ?? []) {
+    if (offering.status === 'published' && isPrimaryOffering(offering) && !rows.has(offering.model_id)) {
+      const type = offering.capability === 'text' ? 'text' : offering.capability === 'video_generation' ? 'video' : 'image'
+      rows.set(offering.model_id, { model_id: offering.model_id, type, ...modelMetadata.value.get(offering.model_id), offerings: [] })
+    }
     rows.get(offering.model_id)?.offerings.push(offering)
   }
   return [...rows.values()]
 })
 const detailId = ref('')
-const selectedRow = computed(() => modelRows.value.find(row => row.model_id === detailId.value))
-const officialOffering = (row: ModelRow) => row.offerings.find(item => item.public_model_id === row.model_id)
+const detailOfferingId = ref('')
+const detailOffering = computed(() => pendingRows.value.find(item => item.offering_id === detailOfferingId.value)
+  ?? props.state.upstreamOfferings?.find(item => item.offering_id === detailOfferingId.value))
+const selectedRow = computed<ModelRow | undefined>(() => {
+  const item = detailOffering.value
+  if (item) {
+    const type = item.capability === 'text' ? 'text' : item.capability === 'video_generation' ? 'video' : 'image'
+    return { model_id: item.public_model_id, type, offerings: [item] }
+  }
+  return modelRows.value.find(row => row.model_id === detailId.value)
+})
+function closeDetails() { detailId.value = ''; detailOfferingId.value = '' }
+const officialOffering = (row: ModelRow) => row.offerings.find(item => item.public_model_id === row.model_id || item.model_id === row.model_id && isPrimaryOffering(item))
+const operationsOffering = computed(() => {
+  const selected = selectedOffering.value
+  if (!operationsEditor.value || operationsEditor.value.newModel || !selected) return
+  return props.state.upstreamOfferings?.find(item => item.offering_id === selected.offering_id && item.public_model_id === selected.public_model_id) ?? selected
+})
+const operationsUpstreamDescription = computed(() => {
+  if (operationsEditor.value?.newModel) return operationsEditor.value.newModel.upstreamDescription ?? ''
+  const offering = operationsOffering.value
+  const modelId = offering?.model_id ?? operationsEditor.value?.modelId
+  const catalog = modelId && (!offering || isPrimaryOffering(offering)) ? modelMetadata.value.get(modelId)?.catalog : undefined
+  return upstreamDescription(catalog, offering)
+})
 const rowState = (row: ModelRow) => {
   const official = officialOffering(row)
   return official ? offeringStatus(official) : props.state.upstreamOfferings == null ? '状态待确认' : '未上架'
 }
-const configuredModeSummary = (row: ModelRow) => modeSummary(row.catalog?.configured_modes ?? row.catalog?.advertised_modes, capabilities[row.catalog?.capability as keyof typeof capabilities] ?? '待确认')
+function videoRouteModes(routes: UpstreamOffering['api'] = []) {
+  const modes = new Set<VideoMode | 'video_upscale'>()
+  for (const route of routes) {
+    if (route.endpoint !== '/v1/videos') continue
+    if (route.mode === 'video_upscale') {
+      modes.add(route.mode)
+      continue
+    }
+    modes.add('text_to_video')
+    if (['image', 'images', 'reference_images', 'start_frame', 'end_frame'].some(field => (route.media_inputs?.[field] ?? 0) > 0)) modes.add('image_to_video')
+    if (['videos', 'video', 'reference_videos'].some(field => (route.media_inputs?.[field] ?? 0) > 0)) modes.add('video_to_video')
+  }
+  return [...modes]
+}
+const configuredModeSummary = (row: ModelRow) => modeSummary(row.type === 'video' && row.catalog?.configured_api?.length
+  ? [...(row.catalog.configured_modes ?? []), ...videoRouteModes(row.catalog.configured_api)]
+  : row.catalog?.configured_modes ?? row.catalog?.advertised_modes, capabilities[row.catalog?.capability as keyof typeof capabilities] ?? '待确认')
 function rowModeSummary(row: ModelRow) {
   const published = officialOffering(row)
   const routes = published?.available ? published.api ?? [] : []
   if (!routes.length) return `可配置：${configuredModeSummary(row)}`
-  const modes = new Set<string>()
+  const modes = new Set<string>(videoRouteModes(routes))
   for (const route of routes) {
-    if (route.endpoint === '/v1/videos') {
-      modes.add('text_to_video')
-      if (['image', 'images', 'reference_images', 'start_frame', 'end_frame'].some(field => (route.media_inputs?.[field] ?? 0) > 0)) modes.add('image_to_video')
-    } else if (route.endpoint === '/v1/images/edits' || (route.protocol === 'gemini_generate_content' && published?.capability === 'image_edit')) modes.add('image_to_image')
+    if (route.endpoint === '/v1/videos') continue
+    if (route.endpoint === '/v1/images/edits' || (route.protocol === 'gemini_generate_content' && published?.capability === 'image_edit')) modes.add('image_to_image')
     else if (route.endpoint === '/v1/images/generations' || (route.protocol === 'gemini_generate_content' && published?.capability === 'image_generation')) modes.add('text_to_image')
     else if (published?.capability === 'text') modes.add('text')
   }
@@ -148,7 +278,7 @@ function supportReason(row?: ModelRow) {
   return row.catalog?.support_issue?.trim() ?? ''
 }
 function modelModeTags(row: ModelRow) {
-  const configured = new Set(row.catalog?.configured_modes ?? [])
+  const configured = new Set([...(row.catalog?.configured_modes ?? []), ...videoRouteModes(row.catalog?.configured_api)])
   return Array.from(new Set([...(row.catalog?.advertised_modes ?? []), ...configured]))
     .filter(mode => Object.hasOwn(modeLabels, mode))
     .map(mode => ({ mode, label: modeLabels[mode], configured: configured.has(mode) }))
@@ -159,31 +289,29 @@ function matchesImageMode(row: ModelRow, mode: ImageMode) {
   if (row.catalog?.advertised_modes?.length || row.catalog?.configured_modes?.length) return false
   return row.catalog?.capability === capability || row.offerings.some(item => item.capability === capability)
 }
-function inCategory(row: ModelRow, category: ModelCategory) {
-  if (category === 'unsupported') return !!supportReason(row) || modelModeTags(row).some(tag => !tag.configured)
-  return row.type === category && !(category === 'other' && supportReason(row))
+function matchesVideoMode(row: ModelRow, mode: VideoMode) {
+  const offering = officialOffering(row)
+  return [...modelModeTags(row).map(tag => tag.mode), ...videoRouteModes(offering?.available ? offering.api : undefined)]
+    .some(candidate => candidate === mode || (mode === 'video_to_video' && candidate === 'video_upscale'))
 }
-const savedCatalogModel = computed(() => modelRows.value.find(row => row.model_id === savedPrice.value?.offering.model_id)?.catalog)
+const listingRows = computed(() => modelRows.value.filter(row => officialOffering(row)?.status === 'published'))
 const categoryCounts = computed(() => {
-  const counts: Record<ModelCategory, number> = { text: 0, image: 0, video: 0, other: 0, unsupported: 0 }
-  for (const row of modelRows.value) {
-    if (inCategory(row, row.type)) counts[row.type]++
-    if (inCategory(row, 'unsupported')) counts.unsupported++
-  }
+  const counts: Record<UpstreamModelType, number> = { text: 0, image: 0, video: 0, other: 0 }
+  for (const row of listingRows.value) counts[row.type]++
   return counts
 })
-const categoryOptions = computed(() => modelCategories.filter(type => type !== 'other' || categoryCounts.value[type] > 0))
+const categoryOptions = computed(() => modelTypes.filter(type => type !== 'other' || categoryCounts.value[type] > 0 || typeFilter.value === type))
 watch(categoryCounts, counts => {
-  if (visibilityState.value !== 'ready' || counts[typeFilter.value] !== 0) return
+  if (counts[typeFilter.value] !== 0) return
   const first = modelTypes.find(type => counts[type] > 0)
   if (first) typeFilter.value = first
 }, { immediate: true })
 const filteredRows = computed(() => {
   const term = search.value.trim().toLowerCase()
-  const matches = modelRows.value.filter(row => inCategory(row, typeFilter.value) && (
-    listingFilter.value === 'all' || (officialOffering(row)?.status === 'published') === (listingFilter.value === 'published')
-  ) && (
+  const matches = listingRows.value.filter(row => row.type === typeFilter.value && (
     typeFilter.value !== 'image' || imageModeFilter.value === 'all' || matchesImageMode(row, imageModeFilter.value)
+  ) && (
+    typeFilter.value !== 'video' || videoModeFilter.value === 'all' || matchesVideoMode(row, videoModeFilter.value)
   ) && (
     row.model_id.toLowerCase().includes(term) || row.offerings.some(item =>
       item.public_model_id.toLowerCase().includes(term) || item.display_name.toLowerCase().includes(term))
@@ -212,19 +340,9 @@ const priceDimensions: Record<PriceField, string> = {
   per_1000_uncached_input: '千 Token（未缓存输入）', per_1000_output: '千 Token（输出）',
   per_1000_cache_read: '千 Token（缓存读取）', per_1000_cache_write: '千 Token（缓存写入）',
 }
-const shortDimensions: Record<PriceField, string> = {
-  per_request: '/次', per_image: '/张', per_second: '/秒',
-  per_1000_uncached_input: '输入', per_1000_output: '输出', per_1000_cache_read: '缓存读', per_1000_cache_write: '缓存写',
-}
-function description(row: ModelRow) {
-  const value = row.catalog?.upstream_spec.description
-  return typeof value === 'string' && value.trim() ? value : ''
-}
-function channelPrices(row: ModelRow) {
-  return pricedChannels(row.catalog)
-}
-function isTiered(model?: UpstreamCatalogModel) {
-  return model?.billing_unit === 'tiered' || model?.upstream_spec.billing_mode === 'tiered_expr'
+function upstreamDescription(catalog?: UpstreamCatalogModel, offering?: UpstreamOffering) {
+  const value = catalog?.upstream_spec.description
+  return typeof value === 'string' && value.trim() ? value : offering?.upstream_description ?? ''
 }
 function channelLabel(group: string) { return group === 'default' ? '默认分组' : group }
 const previewNumber = new Intl.NumberFormat('zh-CN', { useGrouping: false, maximumFractionDigits: 12 })
@@ -242,200 +360,74 @@ function displayComparedPrice(value?: string, other?: string) {
   return other !== undefined && other !== value && formatted === displayYuan(Number(other))
     ? `¥${value}` : formatted
 }
-function channelRates(channel: UpstreamChannelPrice, unit: PricingUnit, factor?: number) {
-  return (priceFields[unit] ?? []).flatMap(field => {
-    const upstream = channelRate(channel, field)
-    return upstream === undefined ? [] : [{ field, upstream: displayYuan(upstream), marked: displayYuan(factor === undefined ? undefined : upstream * factor) }]
-  })
-}
-const catalogPricing = computed(() => Object.fromEntries(modelRows.value.map(row => {
-  const unit = row.catalog?.billing_unit
-  const channels = channelPrices(row)
-  const lowest = channels.find(channel => channel.group === row.catalog?.lowest_group) ?? lowestPricedChannel(row.catalog)
-  const summary = unit && lowest ? channelRates(lowest, unit).slice(0, unit === 'token' ? 2 : 1) : []
-  return [row.model_id, {
-    unit,
-    channels: unit ? channels.map(channel => ({ group: channel.group, rates: channelRates(channel, unit) })) : [],
-    lowestGroup: lowest ? channelLabel(lowest.group) : '',
-    summary,
-  }] as const
-})))
-function executionGroup(offering: UpstreamOffering) {
-  return offering.execution_group || (!offering.price_multiplier ? offering.fixed_group : undefined)
-}
+const listingPrices = computed(() => new Map([...pendingRows.value, ...(props.state.upstreamOfferings ?? [])].map(item => [item.offering_id,
+  listingPriceSummary(item, isPrimaryOffering(item) && !item.manual_source ? modelMetadata.value.get(item.model_id)?.catalog : undefined),
+])))
 function offeringStatus(offering: UpstreamOffering) {
   if (offering.status === 'published') return offering.available ? '已上架' : '已上架 · 调用异常'
   if (offering.status === 'retired') return '已退役'
   return '未上架'
 }
-function hasDefaultOffering(row: ModelRow) {
-  return row.offerings.some(item => item.public_model_id === row.model_id)
-}
-function editBlocker(row: ModelRow, offering?: UpstreamOffering) {
-  if (!primaryVisibility.value?.has(row.model_id) || (offering && offering.public_model_id !== row.model_id)) return '只允许配置 AICost 当前列表返回的原始型号。'
-  const reason = supportReason(row)
-  if (reason && !row.catalog?.ledger_only_available) return reason
-  if (!offering && row.catalog?.catalog_category_override) return '此型号仅调整目录分类，调用协议尚未确认。'
-  if (!offering && hasDefaultOffering(row)) return '该模型已有平台配置，可在型号行中查看售价。'
-  return priceEditBlocker(props.state.upstreamSnapshot?.source_scope === AICOST_PRIMARY_SCOPE,
-    props.state.upstreamOfferings, row.catalog, offering?.public_model_id ?? row.model_id, offering)
-}
-function openEditor(row: ModelRow, offering?: UpstreamOffering) {
-  const unit = row.catalog?.billing_unit ?? (row.catalog?.ledger_only_available ? 'tiered' : undefined)
-  const capability = offering?.capability ?? row.catalog?.capability
-  const snapshot = props.state.upstreamSnapshot
-  if (props.state.busy) return
-  const publicId = row.model_id
-  const reason = editBlocker(row, offering)
-  if (!unit || !capability || !snapshot || reason) {
-    if (offering) savedPrice.value = { offering, reason }
-    return
-  }
-  const savedUnit = offering?.pricing_rule?.unit
-  props.state.clearMessages()
-  priceEditor.value = {
-    row, snapshotId: snapshot.id,
-    publicId,
-    capability,
-    expectedVersion: offering?.version ?? 0,
-    previousUnit: savedUnit !== unit ? savedUnit : undefined,
-    unit,
-    markupPercent: offering?.aicost_billing?.markup_percent ?? '',
-    mediaInputTransport: '',
-  }
-}
 const closedChanges = reactive(new Set<string>())
 const pendingChanges = computed(() => (props.state.upstreamChanges?.changes ?? []).filter(change => change.id && !closedChanges.has(change.id)))
+const updatesOpen = ref(false)
 const changeSearch = ref('')
+const changeError = ref('')
 const changeRows = computed(() => {
-  const rows = new Map(modelRows.value.map(row => [row.model_id, row]))
   const searchTerm = changeSearch.value.trim().toLowerCase()
   return pendingChanges.value.filter(change => change.model_id.toLowerCase().includes(searchTerm)).map(change => {
-    const row = rows.get(change.model_id)
-    let reason = ''
-    if (change.kind === 'added') {
-      reason = !row || (change.snapshot_id && change.snapshot_id !== props.state.upstreamSnapshot?.id)
-        ? '目录更新中，请刷新后再加入' : editBlocker(row)
-    }
     const priceChanges = compareChannelPrices(change.before_pricing, change.after_pricing)
     const latestPrices = change.current_pricing ? compareChannelPrices(change.after_pricing, change.current_pricing) : []
-    return { ...change, reason, priceChanges, latestPrices, icon: modelMetadata.value.get(change.model_id)?.catalog.upstream_spec.icon }
+    return { ...change, source: 'AICost', priceChanges, latestPrices, icon: modelMetadata.value.get(change.model_id)?.catalog.upstream_spec.icon }
   })
 })
 const acknowledging = reactive(new Set<string>())
 async function acknowledgeChange(id: string) {
   if (acknowledging.has(id)) return
   acknowledging.add(id)
-  props.state.clearMessages()
+  changeError.value = ''
   try {
     await props.state.api.acknowledgeModelChange(id)
     closedChanges.add(id)
   } catch (error) {
-    props.state.alert = props.state.explain(error)
+    changeError.value = props.state.explain(error)
   } finally {
     acknowledging.delete(id)
   }
 }
-function addModel(id: string, snapshot?: string) {
-  const model = modelRows.value.find(row => row.model_id === id)
-  if (!model) return
-  props.state.clearMessages()
-  if (snapshot && snapshot !== props.state.upstreamSnapshot?.id) {
-    props.state.alert = '上游目录已更新，请重新进入模型配置后再加入。'
-    return
-  }
-  const reason = editBlocker(model)
-  if (reason) props.state.alert = reason
-  else openEditor(model)
-}
 
-async function savePrice() {
-  const editor = priceEditor.value
-  if (!editor || props.state.busy || !editorMarkupValid.value || cnyPerUSD.value !== 1) return
-  props.state.clearMessages()
-  const offerings = props.state.upstreamOfferings
-  const current = offerings?.find(item => item.public_model_id === editor.publicId)
-  if (!offerings || !primaryVisibility.value?.has(editor.publicId) || props.state.upstreamSnapshot?.id !== editor.snapshotId || (current?.version ?? 0) !== editor.expectedVersion ||
-    (current && !['draft', 'unpublished'].includes(current.status))) {
-    props.state.alert = '目录或报价状态已更新，请重新打开售价配置。'
-    return
-  }
-  const reason = supportReason(modelRows.value.find(row => row.model_id === editor.row.model_id))
-  if (reason && !editor.row.catalog?.ledger_only_available) {
-    props.state.alert = reason
-    return
-  }
-  await props.state.saveUpstreamPriceDraft(editor.publicId, {
-    snapshot_id: editor.snapshotId, model_id: editor.row.model_id, expected_version: editor.expectedVersion,
-    capability: editor.capability, markup_percent: editorMarkup.value, ledger_only: editor.row.catalog?.ledger_only_available || undefined,
-    media_input_transport: editor.mediaInputTransport || undefined,
-  })
-  priceEditor.value = null
-}
-
-const testEditor = ref<{ modelId: string; icon?: unknown; blocker: string; preferredMode?: ImageMode } | null>(null)
-function hasCatalogImageTest(row: ModelRow) {
-  return row.type === 'image' && !!row.catalog
-}
-function enableBlocker(row: ModelRow | undefined, offering: UpstreamOffering) {
-  if (!row || !primaryVisibility.value?.has(row.model_id) || offering.public_model_id !== row.model_id) return 'AICost 当前列表未返回该公开型号。'
-  return (row.catalog?.ledger_only_available ? '' : supportReason(row)) || publicationBlocker(offering)
-}
-async function enableOffering(offering: UpstreamOffering) {
-  if (props.state.busy) return
-  const row = modelRows.value.find(item => item.model_id === offering.model_id)
-  const current = row?.offerings.find(item => item.offering_id === offering.offering_id)
-  if (!current || !['draft', 'unpublished'].includes(current.status)) return
-  props.state.clearMessages()
-  const reason = enableBlocker(row, current)
-  if (reason) props.state.alert = reason
-  else await props.state.setUpstreamOfferingEnabled(current.offering_id, true)
-}
-function openTest(offering: UpstreamOffering) {
-  if (props.state.busy) return
-  props.state.clearMessages()
-  testEditor.value = {
-    modelId: offering.public_model_id, icon: modelMetadata.value.get(offering.model_id)?.catalog.upstream_spec.icon,
-    blocker: modelTestBlocker(offering),
-  }
-}
-function openImageTest(row: ModelRow) {
-  if (props.state.busy || !hasCatalogImageTest(row)) return
-  props.state.clearMessages()
-  const preferredMode = typeFilter.value === 'image' && imageModeFilter.value !== 'all' ? imageModeFilter.value : 'text_to_image'
-  testEditor.value = { modelId: row.model_id, icon: row.catalog?.upstream_spec.icon, blocker: '', preferredMode }
-}
 </script>
 
 <template>
   <div class="model-config">
+    <AddChannelModelModal v-if="addingChannelModel" :state="state" @close="addingChannelModel = false" @configure="configureAddedModel" />
+    <a-modal :open="!!draftToRemove" title="移除模型记录" ok-text="确认移除" cancel-text="取消"
+      :ok-button-props="{ danger: true }" :confirm-loading="!!draftToRemove && removingOfferings.has(draftToRemove.offering_id)"
+      :closable="!draftToRemove || !removingOfferings.has(draftToRemove.offering_id)" :mask-closable="false"
+      @ok="draftToRemove && removeDraft(draftToRemove)" @cancel="draftToRemove && !removingOfferings.has(draftToRemove.offering_id) && (draftToRemove = undefined)">
+      <p>将「{{ draftToRemove?.display_name }}」从未上架列表移除？无历史引用的草稿会删除，可重新添加；有历史引用的记录会归档，不能从此处重新添加，历史任务和账务不受影响。</p>
+    </a-modal>
+    <a-alert v-if="state.modelImportsDisabled" type="info" show-icon message="渠道目录导入已停用，可继续管理已有模型。" />
     <a-alert v-for="warning in state.modelCatalogWarnings" :key="warning" type="warning" show-icon :message="warning" />
-    <a-card v-if="pendingChanges.length" title="AICost 变更提醒" size="small" class="model-card">
-      <template #extra>{{ pendingChanges.length }} 条</template>
+    <a-modal v-if="updatesOpen" open centered title="更新提醒" width="min(760px, calc(100vw - 24px))" :footer="null" @cancel="updatesOpen = false">
+      <a-alert v-if="changeError" type="error" show-icon :message="changeError" />
       <a-input v-if="pendingChanges.length > 4 || changeSearch" v-model:value="changeSearch" allow-clear
         placeholder="搜索变更模型" aria-label="搜索变更模型" class="change-search" />
       <ul v-if="changeRows.length" class="catalog-changes">
         <li v-for="change in changeRows" :key="change.id" class="catalog-change">
           <div class="change-actions">
-            <a-button v-if="change.kind === 'added'" size="small" :disabled="state.busy || !!change.reason"
-              :title="change.reason || undefined" @click="addModel(change.model_id, change.snapshot_id)">加入</a-button>
             <a-button v-if="change.id" size="small" type="text" :aria-label="`关闭 ${change.model_id} 的变更提醒`"
-              :loading="acknowledging.has(change.id)" @click="acknowledgeChange(change.id)">关闭</a-button>
+              :loading="acknowledging.has(change.id)" @click="acknowledgeChange(change.id)">标为已读</a-button>
           </div>
           <details class="change-details">
             <summary>
+              <a-tag>{{ change.source }}</a-tag>
               <a-tag :color="changeColors[change.kind]">{{ changeLabels[change.kind] }}</a-tag>
               <strong class="model-identity change-model">
                 <ModelIcon :model-id="change.model_id" :upstream="change.icon" />
                 <span class="model-id">{{ change.model_id }}</span>
               </strong>
               <time v-if="change.observed_at" :datetime="change.observed_at" class="muted">{{ state.formatTime(change.observed_at) }}</time>
-              <span v-if="change.priceChanges[0]" class="change-price-preview muted">
-                {{ channelLabel(change.priceChanges[0].group) }} · {{ priceDimensions[change.priceChanges[0].field] }}
-                 {{ displayComparedPrice(change.priceChanges[0].before, change.priceChanges[0].after) }} → {{ displayComparedPrice(change.priceChanges[0].after, change.priceChanges[0].before) }}
-                <template v-if="change.priceChanges.length > 1">（共 {{ change.priceChanges.length }} 项）</template>
-              </span>
-              <span v-else class="change-price-preview muted">{{ change.fields?.length ? '查看字段比对' : '暂无可核对的价格' }}</span>
             </summary>
             <div v-if="change.priceChanges.length || change.fields?.length" class="price-comparison">
               <table>
@@ -463,33 +455,89 @@ function openImageTest(row: ModelRow) {
                 </tbody>
               </table>
             </div>
-            <p v-if="change.reason" class="change-blocker muted">{{ change.reason }}</p>
+            <p v-if="!change.priceChanges.length && !change.fields?.length && !change.latestPrices.length" class="muted">没有额外的变更明细。</p>
           </details>
         </li>
       </ul>
-      <a-empty v-else description="没有匹配的模型变更" />
-    </a-card>
-    <a-card title="AICost 模型目录" class="model-card">
+      <a-empty v-else :description="pendingChanges.length ? '没有匹配的模型变更' : state.upstreamChanges == null && !state.modelImportsDisabled ? '暂未读取到更新提醒' : '暂无更新提醒'" />
+    </a-modal>
+    <a-card title="模型列表" class="model-card">
+      <template #extra>
+        <div class="model-header-actions">
+          <a-button size="small" title="更新提醒" class="update-bell" :class="{ 'has-updates': pendingChanges.length > 0 }" :aria-label="pendingChanges.length ? `更新提醒，${pendingChanges.length} 条未读` : '更新提醒'" @click="updatesOpen = true">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4" /></svg>
+            <span v-if="pendingChanges.length" class="update-count" aria-hidden="true">{{ pendingChanges.length > 99 ? '99+' : pendingChanges.length }}</span>
+          </a-button>
+          <a-button type="primary" size="small" class="add-model-action" @click="addingChannelModel = true">添加模型</a-button>
+        </div>
+      </template>
+      <a-tabs v-model:active-key="listingTab" aria-label="模型上架状态">
+        <a-tab-pane key="published" :tab="`已上架 (${listingRows.length + additionalOfferings.length})`" />
+        <a-tab-pane key="unpublished" :tab="`未上架 (${pendingRows.length})`" />
+      </a-tabs>
+       <a-table v-if="listingTab === 'unpublished'" :data-source="pendingRows" row-key="offering_id" size="small" :loading="state.busy" table-layout="fixed" :scroll="{ x: 920 }" :pagination="{ pageSize: 10, hideOnSinglePage: true, showSizeChanger: false }">
+        <template #emptyText>{{ state.upstreamOfferings == null ? '暂未读取到上架状态' : '暂无已添加的未上架模型' }}</template>
+        <a-table-column key="model" title="模型">
+          <template #default="{ record }">
+            <div class="pending-model model-identity">
+              <ModelIcon :model-id="record.model_id" :upstream="isPrimaryOffering(record) ? modelMetadata.get(record.model_id)?.catalog.upstream_spec.icon : undefined" />
+              <span class="model-id">{{ record.display_name || record.model_id }}</span>
+            </div>
+            <a-button type="link" size="small" class="model-details-link" @click="detailOfferingId = record.offering_id">查看能力</a-button>
+          </template>
+        </a-table-column>
+        <a-table-column key="status" title="状态" :width="200"><template #default="{ record }">
+          <div class="pending-controls">
+            <a-tag :color="!publicationBlocker(record) ? 'green' : undefined">{{ !publicationBlocker(record) ? '可上架' : record.price_ready === false ? '售价未就绪' : '暂不可上架' }}</a-tag>
+            <a-popover v-if="publicationBlocker(record)" trigger="click" title="暂不可上架的原因">
+              <template #content><div class="pending-reason">{{ publicationBlocker(record) }}</div></template>
+              <a-button type="link" size="small">查看原因</a-button>
+            </a-popover>
+          </div>
+        </template></a-table-column>
+        <a-table-column key="price" title="价格" :width="175"><template #default="{ record }"><ModelListingPrice :price="listingPrices.get(record.offering_id)" /></template></a-table-column>
+        <a-table-column key="actions" title="操作" fixed="right" :width="190"><template #default="{ record }">
+          <ModelRowActions :model-name="record.display_name || record.model_id" :published="false" removable
+            :publication-blocker="publicationBlocker(record)" :disabled="state.busy || removingOfferings.has(record.offering_id)"
+            @toggle-listing="publishOffering(record)" @configure="openChannelOperations(record)" @remove="draftToRemove = record" />
+        </template></a-table-column>
+      </a-table>
+      <template v-else>
+       <a-table v-if="additionalOfferings.length" :data-source="additionalOfferings" row-key="offering_id" size="small" table-layout="fixed" :scroll="{ x: 1160 }" :pagination="{ pageSize: 10, hideOnSinglePage: true }">
+        <a-table-column key="channel-model" title="渠道模型"><template #default="{ record }">
+          <div>{{ record.display_name }} · {{ record.credential_scope }} · <code>{{ record.public_model_id }}</code></div>
+          <a-button type="link" size="small" class="model-details-link" @click="detailOfferingId = record.offering_id">查看能力</a-button>
+        </template></a-table-column>
+        <a-table-column key="channel-status" title="状态"><template #default="{ record }">{{ offeringStatus(record) }}</template></a-table-column>
+        <a-table-column key="upstream-description" title="上游说明" :width="155"><template #default="{ record }"><ModelDescriptionPreview :text="record.upstream_description" empty="未提供" /></template></a-table-column>
+        <a-table-column key="public-description" title="下游说明" :width="155"><template #default="{ record }"><ModelDescriptionPreview :text="record.public_description" empty="未填写" /></template></a-table-column>
+        <a-table-column key="price" title="价格" :width="175"><template #default="{ record }"><ModelListingPrice :price="listingPrices.get(record.offering_id)" /></template></a-table-column>
+        <a-table-column key="channel-actions" title="操作" fixed="right" :width="144"><template #default="{ record }">
+          <ModelRowActions :model-name="record.display_name || record.model_id" published :disabled="state.busy"
+            @toggle-listing="unpublishOffering(record)" @configure="openChannelOperations(record)" />
+        </template></a-table-column>
+      </a-table>
       <a-alert v-if="visibilityState === 'failed'" type="error" show-icon message="当前无法读取 AICost 模型列表，请刷新后重试。未用历史目录补充型号。" />
       <a-alert v-if="state.upstreamCatalog && cnyPerUSD !== 1" class="currency-warning" type="warning" show-icon message="当前服务未启用人民币 1:1 计费，暂不能保存新报价。" />
-      <a-tabs v-model:active-key="typeFilter" aria-label="模型类别">
-        <a-tab-pane v-for="type in categoryOptions" :key="type" :tab="`${typeLabels[type]} (${categoryCounts[type]})`" />
-      </a-tabs>
       <div class="model-filters">
-        <a-input v-model:value="search" allow-clear placeholder="搜索模型" aria-label="搜索模型" />
-        <a-radio-group v-model:value="listingFilter" aria-label="上架状态" :disabled="state.upstreamOfferings == null">
-          <a-radio-button value="all">全部状态</a-radio-button>
-          <a-radio-button value="published">已上架</a-radio-button>
-          <a-radio-button value="unpublished">未上架</a-radio-button>
+        <a-radio-group v-model:value="typeFilter" aria-label="模型类别" :size="filterSize">
+          <a-radio-button v-for="type in categoryOptions" :key="type" :value="type">{{ typeLabels[type] }} ({{ categoryCounts[type] }})</a-radio-button>
         </a-radio-group>
-        <a-radio-group v-if="typeFilter === 'image'" v-model:value="imageModeFilter" aria-label="图片模式">
+        <a-input v-model:value="search" :size="filterSize" allow-clear placeholder="搜索模型" aria-label="搜索模型" />
+        <a-radio-group v-if="typeFilter === 'image'" v-model:value="imageModeFilter" aria-label="图片模式" :size="filterSize">
           <a-radio-button value="all">全部</a-radio-button>
           <a-radio-button value="text_to_image">文生图</a-radio-button>
           <a-radio-button value="image_to_image">图生图</a-radio-button>
         </a-radio-group>
+        <a-radio-group v-if="typeFilter === 'video'" v-model:value="videoModeFilter" aria-label="视频模式" :size="filterSize">
+          <a-radio-button value="all">全部</a-radio-button>
+          <a-radio-button value="text_to_video">文生视频</a-radio-button>
+          <a-radio-button value="image_to_video">图生视频</a-radio-button>
+          <a-radio-button value="video_to_video">视频生视频</a-radio-button>
+        </a-radio-group>
       </div>
-      <a-table :data-source="filteredRows" :pagination="{ current: tablePage, pageSize: 10, showSizeChanger: false, onChange: (page: number) => { tablePage = page } }" :loading="state.busy" row-key="model_id" class="model-table" table-layout="fixed" :scroll="{ x: 1100 }">
-        <template #emptyText>{{ visibilityState === 'ready' ? '没有匹配的模型' : visibilityState === 'failed' ? '模型列表读取失败' : '正在等待 AICost 模型列表' }}</template>
+       <a-table :data-source="filteredRows" :pagination="{ current: tablePage, pageSize: 10, showSizeChanger: false, onChange: (page: number) => { tablePage = page } }" :loading="state.busy" row-key="model_id" class="model-table" table-layout="fixed" :scroll="{ x: 1144 }">
+        <template #emptyText>{{ state.upstreamOfferings == null ? (state.busy ? '正在读取上架状态' : '未能读取上架状态，请刷新后重试') : '没有匹配的已上架模型' }}</template>
         <a-table-column key="model" title="模型" fixed="left" width="var(--catalog-model-width)">
           <template #default="{ record }">
             <div class="model-name model-identity">
@@ -500,20 +548,17 @@ function openImageTest(row: ModelRow) {
               <span class="muted">{{ rowModeSummary(record) }}</span>
               <a-tag :color="rowState(record) === '已上架' ? 'green' : undefined">{{ rowState(record) }}</a-tag>
             </div>
-            <a-button type="link" size="small" class="detail-link" @click="detailId = record.model_id">查看能力</a-button>
+            <a-button type="link" size="small" class="model-details-link" @click="detailId = record.model_id">查看能力</a-button>
           </template>
         </a-table-column>
-        <a-table-column key="description" title="上游说明">
+        <a-table-column key="description" title="上游说明" :width="155">
           <template #default="{ record }">
-            <span v-if="!description(record)" class="muted">上游未提供说明</span>
-            <details v-else class="model-description">
-              <summary>
-                <span class="description-preview">{{ description(record) }}</span>
-                <span class="description-expand">展开说明</span>
-                <span class="description-collapse">收起说明</span>
-              </summary>
-              <div class="description-body">{{ description(record) }}</div>
-            </details>
+            <ModelDescriptionPreview :text="upstreamDescription(record.catalog, officialOffering(record))" empty="未提供" />
+          </template>
+        </a-table-column>
+        <a-table-column key="public-description" title="下游说明" :width="155">
+          <template #default="{ record }">
+            <ModelDescriptionPreview :text="officialOffering(record)?.public_description" empty="未填写" />
           </template>
         </a-table-column>
         <a-table-column key="connectivity" :title="connectivityTitle" :width="150">
@@ -525,75 +570,33 @@ function openImageTest(row: ModelRow) {
             <span v-else class="muted">暂无统计</span>
           </template>
         </a-table-column>
-        <a-table-column key="cost" title="分组价格" :width="310">
-          <template #default="{ record }">
-            <TieredPricePreview v-if="record.catalog && isTiered(record.catalog)" :model="record.catalog" compact />
-            <template v-else-if="catalogPricing[record.model_id]?.channels.length">
-              <div v-if="catalogPricing[record.model_id].lowestGroup" class="minimum-price">
-                <span class="muted">上游最低估算 · {{ catalogPricing[record.model_id].lowestGroup }}</span>
-                <strong v-for="rate in catalogPricing[record.model_id].summary" :key="rate.field" :title="priceDimensions[rate.field]">
-                  {{ catalogPricing[record.model_id].unit === 'token' ? `${shortDimensions[rate.field]} ${rate.upstream}/千 Token` : rate.upstream + shortDimensions[rate.field] }}
-                </strong>
-              </div>
-              <details>
-                <summary>{{ catalogPricing[record.model_id].channels.length }} 个有报价的渠道</summary>
-                <table class="channel-rates">
-                  <thead><tr><th>渠道</th><th>单位</th><th>上游估算</th></tr></thead>
-                  <tbody v-for="channel in catalogPricing[record.model_id].channels" :key="channel.group">
-                    <tr v-for="(rate, index) in channel.rates" :key="rate.field">
-                      <th v-if="index === 0" :rowspan="channel.rates.length" scope="rowgroup">{{ channelLabel(channel.group) }}</th>
-                      <td>{{ priceDimensions[rate.field] }}</td><td>{{ rate.upstream }}</td>
-                    </tr>
-                  </tbody>
-                </table>
-              </details>
-            </template>
-            <span v-else class="muted">上游未提供可展示的渠道价</span>
-            <span v-if="catalogPricing[record.model_id]?.unit === 'token' && catalogPricing[record.model_id]?.channels.length &&
-                !catalogPricing[record.model_id].channels.some(channel => channel.rates.length === priceFields.token.length)" class="muted">部分报价 · 缺缓存计费维度</span>
-          </template>
+        <a-table-column key="cost" title="价格" :width="190">
+          <template #default="{ record }"><ModelListingPrice :price="listingPrices.get(officialOffering(record)?.offering_id ?? '')" /></template>
         </a-table-column>
-        <a-table-column key="offerings" title="操作" fixed="right" width="var(--catalog-actions-width)">
+        <a-table-column key="offerings" title="操作" fixed="right" :width="144">
           <template #default="{ record }">
-            <div v-if="!hasDefaultOffering(record)" class="offering-item">
-              <a-space wrap :size="4">
-                <a-button size="small" :disabled="state.busy || !!editBlocker(record)" :title="editBlocker(record) || undefined" @click="openEditor(record)">配置平台售价</a-button>
-              </a-space>
-            </div>
-            <div v-if="hasCatalogImageTest(record)" class="offering-item">
-              <a-button size="small" :disabled="state.busy" @click="openImageTest(record)">连通性测试</a-button>
-            </div>
-            <a-button size="small" style="margin-bottom:8px" :disabled="state.busy || state.mockMode" @click="capabilityEditor = record.model_id">能力配置</a-button>
-            <div v-for="item in (record.offerings as UpstreamOffering[]).filter(item => item.public_model_id === record.model_id)" :key="item.offering_id" class="offering-item" role="group" :aria-label="`${item.public_model_id} 操作`">
-              <a-space wrap :size="4">
-                <a-button size="small" :disabled="state.busy" @click="openEditor(record, item)">
-                  {{ editBlocker(record, item) ? '查看售价' : item.pricing_rule ? '修改售价' : '配置平台售价' }}
-                </a-button>
-                <template v-if="!hasCatalogImageTest(record)">
-                  <a-button v-if="!modelTestBlocker(item)" size="small" :disabled="state.busy" @click="openTest(item)">测试模型</a-button>
-                  <a-button v-else size="small" :disabled="state.busy" :title="modelTestBlocker(item)" @click="openTest(item)">测试记录</a-button>
-                </template>
-                <a-popconfirm v-if="item.status === 'published'" title="确认下架该模型？"
-                  ok-text="确认" cancel-text="取消" @confirm="state.setUpstreamOfferingEnabled(item.offering_id, false)">
-                  <a-button size="small" :disabled="state.busy">下架</a-button>
-                </a-popconfirm>
-                <a-popconfirm v-if="item.status !== 'published' && item.status !== 'retired'" title="确认上架？上架后用户即可按当前售价调用。" ok-text="确认上架" cancel-text="取消"
-                  :disabled="state.busy || !!enableBlocker(record, item)" @confirm="enableOffering(item)">
-                  <a-button size="small" :disabled="state.busy || !!enableBlocker(record, item)" :title="enableBlocker(record, item) || undefined">上架</a-button>
-                </a-popconfirm>
-              </a-space>
-            </div>
+            <template v-for="item in (record.offerings as UpstreamOffering[]).filter(item => isPrimaryOffering(item) && item.status === 'published')" :key="item.offering_id">
+              <ModelRowActions :model-name="record.model_id" published :disabled="state.busy"
+                @toggle-listing="unpublishOffering(item)" @configure="openOperations(record)" />
+            </template>
           </template>
         </a-table-column>
       </a-table>
+      </template>
     </a-card>
 
-    <a-drawer :open="!!selectedRow" title="模型能力详情" width="min(620px, 100vw)" @close="detailId = ''">
+    <a-drawer :open="!!selectedRow" title="模型能力详情" width="min(760px, 100vw)" @close="closeDetails">
       <template v-if="selectedRow">
         <h3 class="model-identity">
           <ModelIcon :model-id="selectedRow.model_id" :upstream="selectedRow.catalog?.upstream_spec.icon" />
-          <span class="model-id">{{ selectedRow.model_id }}</span>
+          <span class="model-id">{{ officialOffering(selectedRow)?.display_name || selectedRow.model_id }}</span>
         </h3>
+        <a-descriptions v-if="officialOffering(selectedRow)" size="small" :column="1">
+          <a-descriptions-item label="平台模型 ID"><code>{{ officialOffering(selectedRow)?.public_model_id }}</code></a-descriptions-item>
+          <a-descriptions-item label="上游模型 ID"><code>{{ officialOffering(selectedRow)?.model_id }}</code></a-descriptions-item>
+          <a-descriptions-item label="服务商">AICost</a-descriptions-item>
+          <a-descriptions-item label="渠道">{{ officialOffering(selectedRow)?.credential_scope === AICOST_PRIMARY_SCOPE ? 'AICost 主渠道' : officialOffering(selectedRow)?.credential_scope || '未记录' }}</a-descriptions-item>
+        </a-descriptions>
         <p class="muted">{{ rowModeSummary(selectedRow) }} · {{ rowState(selectedRow) }}<template v-if="selectedRow.catalog?.billing_unit"> · {{ units[selectedRow.catalog.billing_unit] }}</template></p>
         <p v-if="officialOffering(selectedRow)?.available" class="muted">可配置：{{ configuredModeSummary(selectedRow) }}（不代表已经对用户开放）</p>
         <p v-if="supportReason(selectedRow)" class="model-support-reason">{{ supportReason(selectedRow) }}</p>
@@ -604,105 +607,35 @@ function openImageTest(row: ModelRow) {
         <p class="muted">上游声明：{{ (selectedRow.catalog?.advertised_protocols ?? []).map(protocol => protocolLabels[protocol] ?? protocol).join('、') || '未提供' }}</p>
         <section v-for="section in [
           { title: '平台可配置', routes: selectedRow.catalog?.configured_api },
-          { title: '当前公开接口', routes: selectedRow.offerings.find(item => item.public_model_id === selectedRow?.model_id && item.available)?.api },
+          { title: '当前公开接口', routes: officialOffering(selectedRow)?.available ? officialOffering(selectedRow)?.api : undefined },
         ]" :key="section.title" class="protocol-group">
           <h5>{{ section.title }}</h5>
           <ul v-if="section.routes?.length" class="protocol-list">
-            <li v-for="route in section.routes" :key="route.endpoint">
+            <li v-for="route in section.routes" :key="`${route.protocol}:${route.endpoint}`">
               <strong>{{ protocolLabels[route.protocol] ?? route.protocol }}</strong><span class="muted">{{ protocolSummary(route) }}</span>
               <code>{{ route.endpoint }}</code>
               <span v-if="route.media_inputs" class="muted">素材：{{ Object.entries(route.media_inputs).map(([field, count]) => `${field} × ${count}`).join('、') }}</span>
+              <span v-for="slot in [route.text_image_input, route.image_upload, ...Object.values(route.video_uploads ?? {})].filter(slot => !!slot)" :key="slot!.name" class="muted">
+                {{ slot!.name }} · {{ slot!.required ? '必填' : '选填' }} · 最多 {{ slot!.max_count }} 个，每个 {{ slot!.max_bytes.toLocaleString() }} 字节 · {{ slot!.mime_types.join('、') }}
+              </span>
             </li>
           </ul>
           <p v-else class="muted">暂无</p>
         </section>
+        <ModelCapabilityDetails :state="state" :model-id="officialOffering(selectedRow)?.public_model_id ?? selectedRow.model_id" :offering="officialOffering(selectedRow)"
+          :snapshot-id="detailOffering ? (detailOffering.manual_source ? undefined : detailOffering.source_snapshot_id) : (selectedRow.catalog ? state.upstreamSnapshot?.id : undefined)"
+          :upstream-id="detailOffering?.model_id ?? selectedRow.model_id" />
       </template>
     </a-drawer>
 
-    <CapabilityTemplateModal v-if="capabilityEditor" :key="capabilityEditor" :api="state.api" :model-id="capabilityEditor" @close="capabilityEditor = null" />
-    <a-modal :open="!!priceEditor" title="配置平台售价" width="min(760px, calc(100vw - 32px))" ok-text="保存草稿" cancel-text="取消"
-      :confirm-loading="state.busy" :closable="!state.busy" :mask-closable="!state.busy" :keyboard="!state.busy"
-      :ok-button-props="{ disabled: state.busy || !editorMarkupValid || cnyPerUSD !== 1 }" :cancel-button-props="{ disabled: state.busy }" @ok="savePrice" @cancel="priceEditor = null">
-      <template v-if="priceEditor">
-        <a-alert v-if="priceEditor.previousUnit" type="info" show-icon
-          :message="`原计费方式为「${units[priceEditor.previousUnit]}」，保存草稿时将采用当前计费方式。`" />
-        <a-form class="price-form" layout="vertical" :disabled="state.busy" @finish="savePrice">
-          <a-descriptions size="small" :column="1">
-            <a-descriptions-item label="AICost 模型 ID">
-              <span class="model-identity">
-                <ModelIcon :model-id="priceEditor.row.model_id" :upstream="priceEditor.row.catalog?.upstream_spec.icon" />
-                <span class="model-id">{{ priceEditor.row.model_id }}</span>
-              </span>
-            </a-descriptions-item>
-            <a-descriptions-item v-if="priceEditor.publicId !== priceEditor.row.model_id" label="对外模型 ID">
-              <span class="model-identity">
-                <ModelIcon :model-id="priceEditor.row.model_id" :upstream="priceEditor.row.catalog?.upstream_spec.icon" />
-                <span class="model-id">{{ priceEditor.publicId }}</span>
-              </span>
-            </a-descriptions-item>
-            <a-descriptions-item label="模型能力">{{ capabilities[priceEditor.capability as keyof typeof capabilities] ?? priceEditor.capability }}</a-descriptions-item>
-            <a-descriptions-item label="计费方式">{{ units[priceEditor.unit] }}</a-descriptions-item>
-          </a-descriptions>
-          <a-form-item label="加价百分比" required class="price-markup"
-             extra="AiCost 金额按人民币计，1 元 = 1 积分，不做汇率换算。加价适用于所有渠道，填写 0 表示按上游成本结算。"
-            :validate-status="editorMarkup && !editorMarkupValid ? 'error' : undefined"
-            :help="editorMarkup && !editorMarkupValid ? '请输入非负十进制数。' : undefined">
-            <a-input v-model:value="priceEditor.markupPercent" inputmode="decimal" maxlength="60" suffix="%" aria-label="加价百分比" />
-          </a-form-item>
-          <a-form-item v-if="['image_edit', 'video_generation'].includes(priceEditor.capability)" label="上游素材传输方式"
-            extra="只配置已核实的模型接口。临时 URL 需要部署公网 HTTPS 素材服务；保存后重新上架生效，在途任务使用原合同。Gemini 图片接口不支持此 URL 模式。">
-            <a-select v-model:value="priceEditor.mediaInputTransport" aria-label="上游素材传输方式" :options="[
-              { value: '', label: '保留当前配置（首次使用现有适配方式）' },
-              { value: 'multipart', label: '文件直传（multipart）' },
-              { value: 'url', label: '服务器临时 HTTPS URL' },
-            ]" />
-          </a-form-item>
-          <TieredPricePreview v-if="priceEditor.unit === 'tiered' && priceEditor.row.catalog && !priceEditor.row.catalog.ledger_only_available" :model="priceEditor.row.catalog" :markup="editorMarkup" />
-          <p v-else-if="priceEditor.row.catalog?.ledger_only_available">没有固定参考价。按核对后的上游实际账单加价结算，账单未到前不会显示为免费。</p>
-          <div v-else class="price-comparison">
-            <p v-if="priceEditor.unit === 'token'" class="muted">按 Token 计费不预占额度。以下单价仅供参考。</p>
-            <p v-else-if="priceEditor.unit === 'request' || priceEditor.unit === 'second'" class="muted">调用前按报价预占额度，最终按实际上游账单加价结算。</p>
-            <table>
-              <thead><tr><th>渠道</th><th>计费单位</th><th>上游估算成本（元）</th><th>平台估算售价（元）</th></tr></thead>
-              <tbody>
-                <tr v-for="rate in editorPrices" :key="`${rate.channel}:${rate.field}`">
-                  <td>{{ channelLabel(rate.channel) }}</td><td>{{ priceDimensions[rate.field] }}</td><td>{{ rate.upstream }}</td><td>{{ rate.marked }}</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-        </a-form>
+    <ModelOperationsModal v-if="operationsEditor" :key="operationsEditor.modelId" :state="state" v-bind="operationsEditor"
+      :blocker="modelTestBlocker(operationsOffering)" :offering="operationsOffering" :upstream-description="operationsUpstreamDescription"
+      @public-description-saved="publicDescriptionSaved"
+      @configuration-saved="configurationSaved" @created="createdOperatorModel" @readiness-changed="state.refreshUpstreamOfferings()" @close="operationsEditor = null">
+      <template #actions v-if="operationsEditor.modelId === savedConfiguration">
+        <a-tag color="green">{{ savedConfigurationStatus === 'published' ? '配置已生效' : '配置已保存' }}</a-tag>
       </template>
-    </a-modal>
-    <a-modal :open="!!savedPrice" title="查看平台售价" :footer="null" @cancel="savedPrice = null">
-      <template v-if="savedPrice">
-        <p class="model-identity">
-          <ModelIcon :model-id="savedPrice.offering.model_id" :upstream="savedCatalogModel?.upstream_spec.icon" />
-          <span class="model-id">{{ savedPrice.offering.public_model_id }}</span>
-        </p>
-        <a-alert v-if="savedPrice.reason" type="info" show-icon :message="savedPrice.reason" />
-        <a-alert v-if="savedPrice.offering.aicost_billing && Number(savedPrice.offering.aicost_billing.points_per_usd) !== 1" type="warning" show-icon message="该报价仍使用旧换算率。请重新保存售价并上架，新任务才会按人民币 1:1 计费。" />
-        <div v-if="(savedPrice.offering.group && savedPrice.offering.pricing_rule?.unit !== 'tiered') || executionGroup(savedPrice.offering)" class="offering-channels muted">
-          <span v-if="savedPrice.offering.group && savedPrice.offering.pricing_rule?.unit !== 'tiered'">计价 {{ channelLabel(savedPrice.offering.group) }}</span>
-          <span v-if="executionGroup(savedPrice.offering)">{{ savedPrice.offering.execution_group ? '实际执行' : '固定执行' }} {{ channelLabel(executionGroup(savedPrice.offering)!) }}</span>
-        </div>
-        <a-descriptions v-if="savedPrice.offering.pricing_rule" size="small" :column="1">
-           <a-descriptions-item label="已保存报价版本">{{ savedPrice.offering.version }}</a-descriptions-item>
-           <a-descriptions-item v-if="savedPrice.offering.aicost_billing?.points_per_usd != null" label="版本锁定换算">每元 {{ savedPrice.offering.aicost_billing.points_per_usd }} 积分</a-descriptions-item>
-          <a-descriptions-item v-if="savedPrice.offering.aicost_billing?.markup_percent != null" label="加价百分比">{{ savedPrice.offering.aicost_billing.markup_percent }}%</a-descriptions-item>
-          <a-descriptions-item label="计费方式">{{ units[savedPrice.offering.pricing_rule.unit] ?? savedPrice.offering.pricing_rule.unit }}</a-descriptions-item>
-          <a-descriptions-item v-if="savedPrice.offering.pricing_rule.unit === 'tiered'" label="结算方式">按实际上游账单加价结算，不预占额度。</a-descriptions-item>
-           <a-descriptions-item v-for="field in priceFields[savedPrice.offering.pricing_rule.unit] ?? []" :key="field" :label="`每${priceDimensions[field]}（积分）`">
-             {{ state.formatPoints(savedPrice.offering.pricing_rule[field]) }}
-          </a-descriptions-item>
-        </a-descriptions>
-        <p v-else class="muted">暂无已保存的报价。</p>
-         <p v-if="savedPrice.offering.ledger_only">按核对后的上游实际账单加价，无固定参考价。</p>
-         <TieredPricePreview v-else-if="savedPrice.offering.pricing_rule?.unit === 'tiered' && savedCatalogModel" :model="savedCatalogModel" :markup="savedPrice.offering.aicost_billing?.markup_percent" />
-      </template>
-    </a-modal>
-    <OperatorModelTestModal v-if="testEditor" :state="state" :model-id="testEditor.modelId"
-      :icon="testEditor.icon" :blocker="testEditor.blocker" :preferred-mode="testEditor.preferredMode" @close="testEditor = null" />
+    </ModelOperationsModal>
   </div>
 </template>
 
@@ -710,23 +643,33 @@ function openImageTest(row: ModelRow) {
 .model-config { display: grid; gap: 20px; min-width: 0; }
 .model-card :deep(.ant-card-body) { padding: 24px; }
 .model-card { min-width: 0; container: catalog-card / inline-size; }
+.pending-model { overflow-wrap: anywhere; }
+.pending-controls { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+.pending-controls :deep(.ant-tag) { margin-inline-end: 0; }
+.pending-reason { max-width: min(320px, calc(100vw - 50px)); overflow-wrap: anywhere; }
+.model-header-actions { display: flex; align-items: center; gap: 8px; }
+.model-header-actions .ant-btn { display: inline-flex; justify-content: center; align-items: center; height: 28px; }
+.model-header-actions .add-model-action { padding-inline: 9px; }
+.model-header-actions .update-bell { display: inline-flex; gap: 5px; min-width: 28px; padding-inline: 5px; color: var(--pro-muted); background: var(--pro-subtle); border-color: var(--pro-line); }
+.update-bell svg { display: block; flex: none; }
+.update-count { display: inline-grid; place-items: center; min-width: 18px; height: 17px; padding-inline: 4px; border-radius: 9px; color: #fff; background: #1d4f9c; font-size: 11px; font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; }
+.update-bell.has-updates, .update-bell:hover { color: var(--pro-primary); background: var(--pro-tint); }
 .model-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 20px; }
 .model-filters :deep(.ant-input-affix-wrapper) { width: min(240px, 100%); }
-.catalog-changes { margin: 0; padding: 0; list-style: none; max-height: 360px; overflow: auto; }
+.catalog-changes { margin: 0; padding: 0 4px 0 0; list-style: none; max-height: min(55dvh, 400px); overflow: auto; overscroll-behavior: contain; }
 .catalog-change { display: grid; align-items: start; grid-template-columns: minmax(0, 1fr) auto; column-gap: 10px; padding: 8px 0; }
 .catalog-change + .catalog-change { border-top: 1px solid var(--pro-line); }
 .change-details { grid-column: 1; grid-row: 1; margin-top: 2px; }
 .change-actions { display: flex; gap: 4px; grid-column: 2; grid-row: 1; }
 .change-search { margin-bottom: 8px; max-width: 320px; }
-.change-price-preview { margin-left: 8px; font-size: 12px; }
 .change-blocker { margin: 6px 0 0; }
 .model-identity { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .change-model { display: inline-flex; max-width: 100%; vertical-align: middle; margin-inline-end: 8px; }
 .model-identity img { flex: none; object-fit: contain; }
+.model-details-link { margin-top: 6px; padding-inline: 0; }
 .model-id { min-width: 0; overflow-wrap: anywhere; white-space: normal; }
 .model-overview { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 8px; margin-top: 5px; font-size: 12px; }
 .model-overview :deep(.ant-tag) { margin: 0; }
-.detail-link { padding-inline: 0; }
 .model-support-reason { font-size: 13px; overflow-wrap: anywhere; }
 .protocol-list code { overflow-wrap: anywhere; }
 .protocol-group { margin-top: 16px; }
@@ -734,45 +677,25 @@ function openImageTest(row: ModelRow) {
 .protocol-list li { display: grid; gap: 3px; padding: 8px 12px; border-radius: 6px; background: var(--pro-subtle); }
 .model-support-reason { color: var(--pro-warning-text); }
 .currency-warning { margin-bottom: 16px; }
-.price-markup :deep(.ant-input-affix-wrapper) { width: min(180px, 100%); }
-.model-table { --catalog-model-width: 230px; --catalog-actions-width: 220px; }
+.model-table { --catalog-model-width: 230px; }
 .model-table :deep(.ant-table) { font-size: 13px; line-height: 1.45; }
 .model-table :deep(.ant-table-thead > tr > th) { padding: 10px 12px; }
 .model-table :deep(.ant-table-tbody > tr > td) { padding: 8px 12px; vertical-align: top; }
-.model-name, .model-description, details, .offering-item { overflow-wrap: anywhere; }
+.model-name, details { overflow-wrap: anywhere; }
 .model-name { font-weight: 500; }
-.model-description { margin-top: 0; }
-.model-description summary { list-style: none; }
-.model-description summary::-webkit-details-marker { display: none; }
-.description-preview { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; color: var(--pro-text); }
-.description-body { white-space: pre-wrap; margin-top: 4px; }
-.description-collapse, .model-description[open] .description-preview, .model-description[open] .description-expand { display: none; }
-.model-description[open] .description-collapse { display: inline; }
 .model-connectivity { display: grid; grid-template-columns: 72px 42px; align-items: center; gap: 6px; }
 .model-connectivity :deep(.ant-progress) { min-width: 0; width: 72px; margin: 0; }
 .model-connectivity > span { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
 details { margin-top: 4px; }
 summary { cursor: pointer; color: var(--pro-primary); }
-.offering-item { display: grid; gap: 4px; justify-items: start; }
-.offering-item + .offering-item { border-top: 1px solid var(--pro-line); margin-top: 6px; padding-top: 6px; }
-.offering-channels, .minimum-price { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; }
-.channel-rates { width: 100%; table-layout: fixed; text-align: left; border-collapse: collapse; margin-top: 4px; }
-.channel-rates tbody { border-top: 1px solid var(--pro-line); }
-.channel-rates th { font-weight: 500; }
-.channel-rates th, .channel-rates td { padding: 3px 6px 3px 0; vertical-align: top; }
-.price-form .price-comparison { margin-bottom: 18px; }
 .price-comparison { overflow-x: auto; }
 .price-comparison table { width: 100%; border-collapse: collapse; table-layout: fixed; }
 .price-comparison th, .price-comparison td { padding: 6px 8px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--pro-line); overflow-wrap: anywhere; }
-.price-form { margin-top: 16px; }
-.price-form :deep(.ant-form-item) { margin-bottom: 18px; }
-.price-form :deep(.ant-form-item:last-child) { margin-bottom: 8px; }
+
 
 @container catalog-card (max-width: 720px) {
-  .model-table { --catalog-model-width: clamp(88px, 29cqw, 190px); --catalog-actions-width: clamp(104px, 34cqw, 200px); }
-  .model-table :deep(.ant-table-cell-fix-left), .model-table :deep(.ant-table-cell-fix-right) { padding-inline: 8px; }
-  .model-table :deep(.ant-table-cell-fix-right .ant-btn) { max-width: 100%; height: auto; min-height: 24px; font-size: 12px; white-space: normal; }
-  .offering-item { grid-template-columns: minmax(0, 1fr); }
+  .model-table { --catalog-model-width: clamp(88px, 29cqw, 190px); }
+  .model-table :deep(.ant-table-cell-fix-left) { padding-inline: 8px; }
 }
 @media (max-width: 640px) {
   .model-card :deep(.ant-card-body) { padding: 16px; }

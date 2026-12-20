@@ -1,10 +1,31 @@
 <script setup lang="ts">
 import { DownOutlined, InfoCircleOutlined } from '@ant-design/icons-vue'
-import { computed, ref } from 'vue'
+import { computed, nextTick, onMounted, ref } from 'vue'
 import { formatActualCharge } from '../../api/client'
 import ModelIcon from '../../components/ModelIcon.vue'
 import type { WorkspaceState } from '../../workspace/use-workspace'
 const props = defineProps<{ state: WorkspaceState }>()
+const historyHeading = ref<HTMLElement>()
+const modelOptions = computed(() => {
+  const choices = new Map((props.state.consumption?.model_filters ?? []).map(item => [item.offering_id, item.model || '历史模型']))
+  const focus = props.state.consumptionFocus
+  if (focus && !choices.has(focus.offeringId)) choices.set(focus.offeringId, focus.modelName)
+  const counts = new Map<string, number>()
+  for (const label of choices.values()) counts.set(label, (counts.get(label) ?? 0) + 1)
+  const index = new Map<string, number>()
+  return [...choices].map(([value, label]) => {
+    const ordinal = (index.get(label) ?? 0) + 1
+    index.set(label, ordinal)
+    return { value, label: (counts.get(label) ?? 0) > 1 ? `${label}（${ordinal}）` : label }
+  })
+})
+onMounted(async () => {
+  if (props.state.consumptionFocus) {
+    await nextTick()
+    historyHeading.value?.focus({ preventScroll: true })
+    historyHeading.value?.scrollIntoView({ block: 'start' })
+  }
+})
 const segments = computed(() => {
   const page = props.state.consumption
   if (!page?.usage_by_type) return []
@@ -64,7 +85,7 @@ const taskTypes: Record<string, string> = { text: '文本', image: '图片', ima
     <p v-else class="points-note">暂无积分分布数据</p>
   </a-card>
   <a-card class="wallet-history">
-    <template #title><h2 class="wallet-history-title">积分消耗记录</h2></template>
+    <template #title><h2 ref="historyHeading" class="wallet-history-title" tabindex="-1">积分消耗记录</h2></template>
     <template #extra>
       <button type="button" class="billing-toggle" :aria-expanded="billingInfoOpen" aria-controls="wallet-billing-info" @click="billingInfoOpen = !billingInfoOpen">
         <InfoCircleOutlined aria-hidden="true" />
@@ -81,19 +102,26 @@ const taskTypes: Record<string, string> = { text: '文本', image: '图片', ima
     </a-row>
     <a-form layout="vertical" class="filter-form" @submit.prevent="state.loadTab">
       <a-row :gutter="12" align="bottom">
-        <a-col :xs="24" :sm="12" :lg="5"><a-form-item label="任务类型"><a-select v-model:value="state.consumptionType" allow-clear placeholder="全部类型"><a-select-option value="text">文本</a-select-option><a-select-option value="image">图片</a-select-option><a-select-option value="video">视频</a-select-option></a-select></a-form-item></a-col>
-        <a-col :xs="24" :sm="12" :lg="7"><a-form-item label="开始时间"><a-date-picker v-model:value="state.consumptionFrom" show-time format="YYYY-MM-DD HH:mm" value-format="YYYY-MM-DDTHH:mm:ss" style="width:100%" /></a-form-item></a-col>
-        <a-col :xs="24" :sm="12" :lg="7"><a-form-item label="结束时间"><a-date-picker v-model:value="state.consumptionTo" show-time format="YYYY-MM-DD HH:mm" value-format="YYYY-MM-DDTHH:mm:ss" style="width:100%" /></a-form-item></a-col>
-        <a-col :xs="24" :sm="12" :lg="5"><a-form-item><a-button type="primary" html-type="submit" :loading="state.busy">查询记录</a-button></a-form-item></a-col>
+        <a-col :xs="24" :sm="12" :lg="6"><a-form-item label="模型"><a-select v-model:value="state.consumptionModel" :options="modelOptions" show-search option-filter-prop="label" allow-clear placeholder="全部模型" aria-label="筛选模型" /></a-form-item></a-col>
+        <a-col :xs="24" :sm="12" :lg="4"><a-form-item label="任务类型"><a-select v-model:value="state.consumptionType" allow-clear placeholder="全部类型"><a-select-option value="text">文本</a-select-option><a-select-option value="image">图片</a-select-option><a-select-option value="video">视频</a-select-option></a-select></a-form-item></a-col>
+        <a-col :xs="24" :sm="12" :lg="5"><a-form-item label="开始时间"><a-date-picker v-model:value="state.consumptionFrom" show-time format="YYYY-MM-DD HH:mm" value-format="YYYY-MM-DDTHH:mm:ss" style="width:100%" /></a-form-item></a-col>
+        <a-col :xs="24" :sm="12" :lg="5"><a-form-item label="结束时间"><a-date-picker v-model:value="state.consumptionTo" show-time format="YYYY-MM-DD HH:mm" value-format="YYYY-MM-DDTHH:mm:ss" style="width:100%" /></a-form-item></a-col>
+        <a-col :xs="24" :sm="12" :lg="4"><a-form-item><a-button type="primary" html-type="submit" :loading="state.busy">查询记录</a-button></a-form-item></a-col>
       </a-row>
     </a-form>
-    <a-table v-if="state.consumptionItems.length" :data-source="state.consumptionItems" :pagination="false" row-key="job_id" :scroll="{ x: 560 }">
+    <a-alert v-if="state.consumptionFocus" type="info" show-icon class="consumption-focus">
+      <template #message>当前仅查看 Key：{{ state.consumptionFocus.keyAlias }}</template>
+      <template #action><a-button size="small" :disabled="state.busy" @click="state.clearConsumptionFocus">查看全部</a-button></template>
+    </a-alert>
+    <a-table v-if="state.consumptionItems.length" :data-source="state.consumptionItems" :pagination="false" row-key="job_id" :scroll="{ x: 850 }">
+      <a-table-column key="job_id" title="任务编号"><template #default="{ record }"><code>{{ record.job_id }}</code></template></a-table-column>
       <a-table-column key="called_at" title="时间"><template #default="{ record }">{{ state.formatTime(record.called_at) }}</template></a-table-column>
       <a-table-column key="model" title="模型">
-        <template #default="{ record }"><span class="model-label"><ModelIcon :model-id="record.model" :upstream="record.icon" />{{ record.model }}</span></template>
+        <template #default="{ record }"><span class="model-label"><ModelIcon v-if="record.model || record.icon" :model-id="record.model" :upstream="record.icon" />{{ record.model || '未命名模型' }}</span></template>
       </a-table-column>
        <a-table-column key="type" title="类型"><template #default="{ record }">{{ taskTypes[record.type] ?? record.type }}</template></a-table-column>
       <a-table-column key="actual_charged_points" title="实扣积分"><template #default="{ record }">{{ formatActualCharge(record) }}</template></a-table-column>
+      <a-table-column key="refunded_points" title="退还积分"><template #default="{ record }">{{ state.formatPoints(record.refunded_points) }}</template></a-table-column>
     </a-table>
     <a-empty v-else description="暂无消耗记录" />
     <a-button v-if="state.consumptionCursor" class="more" :disabled="state.busy" @click="state.nextConsumption">加载更多</a-button>
@@ -102,6 +130,7 @@ const taskTypes: Record<string, string> = { text: '文本', image: '图片', ima
 
 <style scoped>
 .wallet-history-title { margin: 0; color: var(--pro-text); font-size: 14px; font-weight: 650; }
+.consumption-focus { margin-bottom: 12px; }
 .wallet-history :deep(.ant-card-head-wrapper) { gap: 8px; }
 .billing-toggle { display: inline-flex; align-items: center; gap: 6px; min-height: 28px; padding: 2px 8px; border: 1px solid transparent; border-radius: 6px; color: var(--pro-primary); background: transparent; font-size: 12px; white-space: nowrap; cursor: pointer; }
 .billing-toggle:hover, .billing-toggle[aria-expanded='true'] { background: var(--pro-tint); }

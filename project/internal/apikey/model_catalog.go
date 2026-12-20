@@ -3,9 +3,12 @@ package apikey
 import (
 	"context"
 	"errors"
+	"slices"
+	"strings"
 	"time"
 
 	"ai-drama-studio-server/internal/models"
+	"ai-drama-studio-server/internal/pricing"
 )
 
 var ErrCatalogUnavailable = errors.New("platform key model catalog unavailable")
@@ -15,21 +18,22 @@ var ErrPublicModelNotFound = errors.New("model is not available for platform key
 // has no upstream identifier, price, internal reference or Skill. Media controls
 // are selected by name from the already sanitized published specification.
 type ModelEntry struct {
-	MaxOutputTokens uint64                 `json:"max_output_tokens,omitempty"`
-	ID              string                 `json:"id"`
-	Object          string                 `json:"object"`
-	Created         int64                  `json:"created"`
-	OwnedBy         string                 `json:"owned_by"`
-	Name            string                 `json:"-"`
-	Published       time.Time              `json:"-"`
-	Capability      string                 `json:"capability"`
-	Modes           []string               `json:"modes"`
-	API             []models.APICapability `json:"api"`
-	Parameters      map[string]any         `json:"parameters,omitempty"`
+	ParameterPairs  []pricing.ParameterPairRule `json:"parameter_pairs,omitempty"`
+	MaxOutputTokens uint64                      `json:"max_output_tokens,omitempty"`
+	ID              string                      `json:"id"`
+	Object          string                      `json:"object"`
+	Created         int64                       `json:"created"`
+	OwnedBy         string                      `json:"owned_by"`
+	Name            string                      `json:"-"`
+	Published       time.Time                   `json:"-"`
+	Capability      string                      `json:"capability"`
+	Modes           []string                    `json:"modes"`
+	API             []models.APICapability      `json:"api"`
+	Parameters      map[string]any              `json:"parameters,omitempty"`
 }
 
 // ListModelsWithSecret authenticates the platform Key and intersects its
-// current offering whitelist with independently reviewed public models. This
+// current model authorization with independently reviewed public models. This
 // read grants no generation, quote or membership entitlement.
 func (s *Service) ListModelsWithSecret(ctx context.Context, secret string, catalog models.PublicStore) ([]ModelEntry, error) {
 	key, allowed, err := s.catalogAccess(ctx, secret, catalog)
@@ -40,8 +44,20 @@ func (s *Service) ListModelsWithSecret(ctx context.Context, secret string, catal
 	if err != nil {
 		return nil, ErrCatalogUnavailable
 	}
+	ids := make([]string, 0, len(public))
+	for _, item := range public {
+		ids = append(ids, item.ID)
+	}
+	names, err := catalog.PublicCallNames(ctx, ids)
+	if err != nil {
+		return nil, ErrCatalogUnavailable
+	}
 	result := make([]ModelEntry, 0, len(public))
 	for _, item := range public {
+		item.ID = names[item.ID]
+		if !displayableCallName(item.ID) {
+			continue
+		}
 		result = append(result, catalogEntry(item))
 	}
 	return result, nil
@@ -72,7 +88,16 @@ func catalogEntry(item models.PublicModel) ModelEntry {
 		created = item.PublishedAt.Unix()
 	}
 	entry := ModelEntry{ID: item.ID, Object: "model", OwnedBy: "platform", Created: created,
-		Name: item.Name, Published: item.PublishedAt, Capability: item.Capability, Modes: item.Modes, API: item.API, MaxOutputTokens: item.MaxOutputTokens}
+		Name: item.Name, Published: item.PublishedAt, Capability: item.Capability, Modes: item.Modes, API: item.API, MaxOutputTokens: item.MaxOutputTokens, ParameterPairs: item.ParameterPairs}
+	if item.Capability == "video_generation" && slices.Contains(item.Modes, "video_upscale") {
+		entry.Parameters = make(map[string]any)
+		for _, name := range []string{"resolution", "fps", "videos"} {
+			if value, ok := item.Parameters[name]; ok {
+				entry.Parameters[name] = value
+			}
+		}
+		return entry
+	}
 	switch item.Capability {
 	case "image_generation", "image_edit", "video_generation":
 		entry.Parameters = make(map[string]any)
@@ -81,38 +106,38 @@ func catalogEntry(item models.PublicModel) ModelEntry {
 				entry.Parameters[name] = value
 			}
 		}
-		// Optional video wire fields accepted by the gateway even when no
-		// per-model quote spec exists. These are not verified upstream choices.
-		if item.Capability == "video_generation" {
-			if _, ok := entry.Parameters["count"]; !ok && item.Price.Unit == "request" {
-				entry.Parameters["count"] = map[string]any{"minimum": 1, "maximum": 30, "gateway_only": true}
-			}
-			for name, values := range map[string][]string{
-				"resolution":   {"480p", "720p", "1080p", "1440P", "1k", "2k"},
-				"aspect_ratio": {"16:9", "9:16", "1:1", "4:3", "3:4", "21:9", "2:3", "3:2"},
-			} {
-				if _, ok := entry.Parameters[name]; !ok {
-					entry.Parameters[name] = map[string]any{"values": values, "gateway_only": true}
-				}
-			}
-		}
 	}
 	return entry
 }
 
 // FindModelWithSecret never looks up an unreviewed upstream identifier or
-// exposes whether an unavailable model exists in another Key's whitelist.
+// exposes whether an unavailable model is authorized for another Key.
 func (s *Service) FindModelWithSecret(ctx context.Context, secret, publicID string, catalog models.PublicStore) (ModelEntry, error) {
 	key, allowed, err := s.catalogAccess(ctx, secret, catalog)
 	if err != nil {
 		return ModelEntry{}, err
 	}
-	item, err := catalog.FindPublic(ctx, key.ID, allowed, time.Now().UTC(), publicID)
+	internal, err := catalog.ResolveCallName(ctx, publicID)
+	if err != nil {
+		return ModelEntry{}, ErrCatalogUnavailable
+	}
+	item, err := catalog.FindPublic(ctx, key.ID, allowed, time.Now().UTC(), internal)
 	if errors.Is(err, models.ErrPublicModelNotFound) {
 		return ModelEntry{}, ErrPublicModelNotFound
 	}
 	if err != nil {
 		return ModelEntry{}, ErrCatalogUnavailable
 	}
+	item.ID, err = catalog.PublicCallName(ctx, item.ID)
+	if err != nil {
+		return ModelEntry{}, ErrCatalogUnavailable
+	}
+	if !displayableCallName(item.ID) {
+		return ModelEntry{}, ErrPublicModelNotFound
+	}
 	return catalogEntry(item), nil
+}
+
+func displayableCallName(name string) bool {
+	return name != "" && !strings.HasPrefix(strings.ToLower(name), "mdl-")
 }

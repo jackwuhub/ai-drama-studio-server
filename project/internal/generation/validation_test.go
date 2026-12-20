@@ -92,7 +92,7 @@ func TestValidationReplayReturnsOriginalJobWithoutCatalogOrQuote(t *testing.T) {
 		steps := []storeStep{rowStep("FROM public.users", true),
 			rowStep("LEFT JOIN public.upstream_calls", testJob, "", testCall, fingerprint, testQuote, "", false)}
 		if matching {
-			steps = append(steps, activationSchemaStep(true), rowStep("OR c.dispatch_activation_id IS NOT NULL", testCall, "image_edit", "upstream", "running", "", "", "scope",
+			steps = append(steps, rowStep("OR to_jsonb(c)->>'dispatch_activation_id' IS NOT NULL", testCall, "image_edit", "upstream", "running", "", "", "scope",
 				json.RawMessage(nil), json.RawMessage(nil), json.RawMessage(`{"n":1}`), json.RawMessage(nil), []byte(nil), "", "", false, true))
 		}
 		tx := &validationTx{storeTx: &storeTx{t: t, steps: steps}}

@@ -79,6 +79,7 @@ func TestPublicQueryRequiresLatestDecisionAndCurrentEvidence(t *testing.T) {
 		"SELECT o.id::text, o.public_model_id",
 		"ORDER BY r.reviewed_at DESC, r.id DESC LIMIT 1", "r ON r.decision='approved'",
 		"o.upstream_snapshot_id=r.source_snapshot_id", "s.fetch_status='succeeded'",
+		"JOIN public.model_source_receipts s ON s.id=r.source_snapshot_id",
 		"s.source_scope=r.credential_scope", "o.upstream_model_id=r.upstream_model_id",
 		"o.display_name=r.reviewed_display_name", "o.public_description IS NOT DISTINCT FROM r.reviewed_public_description",
 		"c.offering_id=o.id", "c.test_status='passed'", "c.request_schema=r.reviewed_request_schema",
@@ -102,7 +103,7 @@ func TestPublicQueryRequiresLatestDecisionAndCurrentEvidence(t *testing.T) {
 		}
 	}
 	for _, forbidden := range []string{"s.payload", "p.upstream_reference", "p.currency_or_unit", "t.evidence,", "r.reviewed_pricing_rule,"} {
-		if strings.Contains(publicModelsQuery, forbidden) {
+		if strings.Contains(publicModelColumns, forbidden) {
 			t.Errorf("public SQL selects internal field %q", forbidden)
 		}
 	}

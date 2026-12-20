@@ -122,13 +122,14 @@ const alertsSQL = `WITH pending AS (
 ), media AS (
   SELECT j.id,j.result_expires_at FROM public.generation_jobs j
   JOIN public.upstream_calls c ON c.job_id=j.id AND c.sequence_no=1
-  JOIN public.price_versions p ON p.id=j.price_version_id AND p.offering_id=j.offering_id
+  LEFT JOIN public.price_versions p ON p.id=j.price_version_id AND p.offering_id=j.offering_id
   WHERE j.user_id=$1::uuid AND j.capability IN ('image_generation','image_edit','video_generation')
     AND j.status IN ('succeeded','settlement_pending')
     AND j.result_expires_at > statement_timestamp()
     AND j.result_expires_at <= statement_timestamp() + interval '1 day'
     AND btrim(j.result_reference) <> ''
-    AND (c.dispatch_review_id IS NOT NULL OR c.dispatch_activation_id IS NOT NULL)
+    AND (to_jsonb(j)->>'model_billing_snapshot' IS NOT NULL OR (p.id IS NOT NULL
+         AND (c.dispatch_review_id IS NOT NULL OR to_jsonb(c)->>'dispatch_activation_id' IS NOT NULL)))
     AND c.observed_result->>'Reference'=j.result_reference
     AND c.observed_result->>'Expires'=(to_jsonb(j.result_expires_at AT TIME ZONE 'UTC') #>> '{}') || 'Z'
     AND CASE WHEN j.capability='video_generation' THEN NULLIF(c.upstream_task_id,'') IS NOT NULL

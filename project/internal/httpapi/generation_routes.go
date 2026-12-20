@@ -38,7 +38,7 @@ func registerKeyGenerationRoutes(router *gin.Engine, service GenerationService, 
 	if keys == nil || service == nil {
 		return nil
 	}
-	group := router.Group("/v1", requireGenerationKey(keys, ""))
+	group := router.Group("/v1", requireGenerationKey(keys, ""), withPublicModelNames(catalog))
 	RegisterGenerationRoutes(group, service)
 	registerQuoteParametersRoute(group, catalog, keys)
 	registerQuoteRoute(group, catalog, keys)
@@ -55,7 +55,14 @@ func registerKeyGenerationRoutes(router *gin.Engine, service GenerationService, 
 				jobError(c, err)
 				return
 			}
-			c.JSON(http.StatusOK, result)
+			rows := []jobs.Generation{result}
+			if err := projectUserModelRows(c.Request.Context(), activeUserModelCatalog([]userModelNameCatalog{catalog}), rows, func(row *jobs.Generation) (*string, *string) {
+				return &row.ModelID, &row.Model
+			}); err != nil {
+				generationError(c, err)
+				return
+			}
+			c.JSON(http.StatusOK, rows[0])
 		})
 	}
 	return group
@@ -181,13 +188,18 @@ func submitGenerationFor(c *gin.Context, service GenerationService, userID, keyI
 		authError(c, http.StatusUnprocessableEntity, "INVALID_INPUT", "无效生成类型")
 		return
 	}
-	request := generation.SubmitRequest{
-		UserID: userID, KeyID: keyID, ModelID: input.ModelID, Capability: input.Capability,
-		QuoteID: input.QuoteID, IdempotencyKey: key, Body: input.Body, Skill: input.Skill,
-	}
 	if (skillCatalog == nil && input.SkillID != "") || (skillCatalog != nil && input.Skill != nil) {
 		generationError(c, generation.ErrStoreInput)
 		return
+	}
+	modelID, err := resolvePublicModelName(c, input.ModelID)
+	if err != nil {
+		generationError(c, err)
+		return
+	}
+	request := generation.SubmitRequest{
+		UserID: userID, KeyID: keyID, ModelID: modelID, Capability: input.Capability,
+		QuoteID: input.QuoteID, IdempotencyKey: key, Body: input.Body, Skill: input.Skill,
 	}
 	if input.SkillID != "" {
 		if !requiredID(c, input.SkillID) {
@@ -196,7 +208,7 @@ func submitGenerationFor(c *gin.Context, service GenerationService, userID, keyI
 		request.ValidationSkillID = input.SkillID
 		request.ValidationSkill = func(ctx context.Context) (string, error) {
 			skill, err := skillCatalog.Detail(ctx, input.SkillID)
-			return validationSkill(skill, err, input.ModelID, input.Capability)
+			return validationSkill(skill, err, modelID, input.Capability)
 		}
 	}
 	result, err := service.Submit(c.Request.Context(), request, emit)

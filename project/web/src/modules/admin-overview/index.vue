@@ -1,12 +1,11 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import { ApiError } from '../../api'
-import type { AdminOverview, AdminOverviewRankMetric, AdminOverviewTask, AdminOverviewTaskFilter } from '../../api/types'
+import type { AdminOverview, AdminOverviewRankMetric } from '../../api/types'
 import EChart from '../../components/EChart.vue'
 import ModelIcon from '../../components/ModelIcon.vue'
 import type { WorkspaceState } from '../../workspace/use-workspace'
-import { generationStatusLabel } from '../generations/status'
-import { activityChart, businessQueueChart, capabilityCount, capabilityKeys, capabilityName, coveragePercent, decimalCoordinate, dollarsChart, pointsChart, rankChart, rankColor, rankMetrics } from './charts'
+import { activityChart, businessQueueChart, capabilityCount, capabilityKeys, capabilityName, coveragePercent, dollarsChart, pointsChart, rankChart, rankColor, rankMetrics } from './charts'
 import { activeTasks, availableHistory, count, decimal, generationSuccessRate, gib, lastCoveredDay, percent, percentValue, taskSuccessRate, totalCalls, validCount } from './presentation'
 
 const props = defineProps<{ state: WorkspaceState }>()
@@ -19,21 +18,12 @@ const receivedAt = ref('')
 const error = ref('')
 const loading = ref(false)
 let request: AbortController | undefined
-let taskRequest: AbortController | undefined
 let timer: number | undefined
 let overviewRefreshQueued = false
-let tasksRefreshQueued = false
 
 const queue = computed(() => data.value?.queue)
 const queueOption = computed(() => businessQueueChart(queue.value))
 const queueTotal = computed(() => activeTasks(queue.value))
-const queueTiming = computed(() => data.value?.runtime?.queue_timing)
-const reservedShare = computed(() => {
-  const available = decimalCoordinate(queueTiming.value?.available_points)
-  const reserved = decimalCoordinate(queueTiming.value?.reserved_points)
-  if (available === null || reserved === null || available < 0 || reserved < 0 || available + reserved === 0) return null
-  return reserved / (available + reserved) * 100
-})
 const worker = computed(() => data.value?.runtime?.worker)
 const workerStates = { idle: '空闲', busy: '执行中', stale: '心跳已超时', restarting: '重启中', not_configured: '未启用' }
 const workerErrorLabels: Record<string, string> = {
@@ -48,7 +38,7 @@ const workerActionPending = ref(false)
 const workerActionMessage = ref('')
 const workerActionError = ref('')
 const host = computed(() => data.value?.host)
-const hasHostSample = computed(() => percentValue(host.value?.cpu_percent) || percentValue(host.value?.memory_percent) || validCount(host.value?.memory_total_bytes) || validCount(host.value?.memory_used_bytes))
+const hasHostSample = computed(() => percentValue(host.value?.cpu_percent) || percentValue(host.value?.memory_percent) || percentValue(host.value?.disk_percent) || validCount(host.value?.memory_total_bytes) || validCount(host.value?.memory_used_bytes))
 const history = computed(() => availableHistory(data.value))
 const trend = computed(() => Array.isArray(history.value?.trend) ? history.value.trend : [])
 const cutoffDay = computed(() => lastCoveredDay(history.value?.generated_at))
@@ -77,15 +67,6 @@ const finance = computed(() => coveredTrend.value.length ? history.value?.financ
 const pointsOption = computed(() => pointsChart(trend.value, isCovered))
 const dollarsOption = computed(() => dollarsChart(trend.value, isCovered))
 const incompletePoints = computed(() => coveredTrend.value.some(day => day.charged_points == null || day.refunded_points == null))
-const taskFilters = [{ key: 'all', label: '全部' }, { key: 'failed', label: '失败' }, { key: 'settlement_pending', label: '待结算' }, { key: 'submit_unknown', label: '提交待核对' }] as const
-const taskFilter = ref<AdminOverviewTaskFilter>('all')
-const tasks = shallowRef<AdminOverviewTask[] | null>(null)
-const tasksLoading = ref(false)
-const tasksError = ref('')
-const settlementLabels = { pending: '待结算', awaiting_bill: '结果已返回·待核账', response_incomplete: '响应不完整·待核对', charged: '已扣积分', not_charged: '未扣积分', unknown: '未知' }
-const taskStatus = (task: AdminOverviewTask) => task.settlement_status === 'awaiting_bill' ? '结果已返回·待核账'
-  : task.settlement_status === 'response_incomplete' ? '响应不完整·待核对上游记录'
-    : task.status === 'submit_unknown' ? '提交待确认' : generationStatusLabel(task.status) || '—'
 const metrics = computed(() => [
   { label: '模型调用', value: count(calls.value), unit: '次', note: '按调用记录创建日统计', tone: 'calls' },
   { label: '用户净消耗', value: decimal(finance.value?.net_points), unit: '积分', note: '实扣积分减去退款', tone: 'points' },
@@ -110,9 +91,6 @@ function time(value?: string | null) {
   if (!value) return '—'
   const date = new Date(value)
   return Number.isFinite(date.getTime()) ? shanghaiTime.format(date) : '—'
-}
-function seconds(value?: number | null) {
-  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? `${value.toLocaleString('zh-CN', { maximumFractionDigits: 1 })} 秒` : '—'
 }
 const historyDelay = computed(() => {
   const refreshed = Date.parse(receivedAt.value)
@@ -168,53 +146,9 @@ async function load() {
     }
   }
 }
-async function loadTasks() {
-  if (taskRequest || props.state.mockMode) return
-  const controller = new AbortController()
-  taskRequest = controller
-  tasksLoading.value = true
-  const deadline = window.setTimeout(() => controller.abort(), 12_000)
-  try {
-    const response = await props.state.api.adminOverviewRecentTasks(taskFilter.value, controller.signal)
-    if (taskRequest !== controller) return
-    if (!Array.isArray(response?.items)) throw new Error('服务器返回了无效的最近任务数据。')
-    tasks.value = response.items
-    tasksError.value = ''
-  } catch (cause) {
-    if (taskRequest !== controller) return
-    tasksError.value = controller.signal.aborted ? '读取最近任务超时。'
-      : cause instanceof ApiError && cause.status === 404 ? '当前服务尚未提供最近任务数据。' : '暂时无法读取最近任务。'
-    if (cause instanceof ApiError && cause.status === 401) tasks.value = null
-  } finally {
-    window.clearTimeout(deadline)
-    if (taskRequest === controller) {
-      taskRequest = undefined
-      tasksLoading.value = false
-      if (tasksRefreshQueued) {
-        tasksRefreshQueued = false
-        void loadTasks()
-      }
-    }
-  }
-}
-function chooseTaskFilter(next: AdminOverviewTaskFilter) {
-  if (taskFilter.value === next) return
-  taskRequest?.abort()
-  taskRequest = undefined
-  taskFilter.value = next
-  tasks.value = null
-  tasksError.value = ''
-  void loadTasks()
-}
-function refresh() {
-  void load()
-  void loadTasks()
-}
 function refreshAfterWorkerAction() {
   if (request) overviewRefreshQueued = true
   else void load()
-  if (taskRequest) tasksRefreshQueued = true
-  else void loadTasks()
 }
 async function controlWorker(action: 'run' | 'restart') {
   if (workerActionPending.value || !worker.value?.control_available) return
@@ -244,7 +178,7 @@ function chooseDays(next: Days) {
   void load()
 }
 function refreshVisible() {
-  if (document.visibilityState === 'visible') refresh()
+  if (document.visibilityState === 'visible') void load()
 }
 onMounted(() => {
   refreshVisible()
@@ -254,8 +188,6 @@ onMounted(() => {
 onBeforeUnmount(() => {
   request?.abort()
   request = undefined
-  taskRequest?.abort()
-  taskRequest = undefined
   window.clearInterval(timer)
   document.removeEventListener('visibilitychange', refreshVisible)
 })
@@ -332,18 +264,10 @@ onBeforeUnmount(() => {
             </div>
           </div>
         </template>
-         <p class="muted footnote" v-else>{{ loading && !data ? '正在读取队列…' : '实时队列暂不可用。' }}</p>
-         <p v-if="queueTiming" class="muted footnote">
-           当前可用 {{ decimal(queueTiming.available_points) }} 积分 · 当前预占 {{ decimal(queueTiming.reserved_points) }} 积分（{{ count(queueTiming.reserved_jobs) }} 项任务）· 已有结果待核账 {{ count(queueTiming.observed_pending) }} 笔
-         </p>
-         <div v-if="reservedShare !== null" class="wallet-reservation-meter" role="img" :aria-label="`钱包总额中预占 ${reservedShare.toLocaleString('zh-CN', { maximumFractionDigits: 2 })}%`" title="显示全站钱包总额中当前真实预占占比，不代表任务生成百分比">
-           <span class="wallet-reservation-available" />
-           <span v-if="reservedShare > 0" class="wallet-reservation-held" :style="{ width: `${Math.max(reservedShare, 0.25)}%` }" />
-         </div>
-         <p v-if="reservedShare !== null" class="muted footnote">预占占钱包总额 {{ reservedShare.toLocaleString('zh-CN', { maximumFractionDigits: 2 }) }}% · 仅表示真实积分预占，不是任务进度。</p>
+        <p class="muted footnote" v-else>{{ loading && !data ? '正在读取队列…' : '实时队列暂不可用。' }}</p>
       </section>
 
-      <section class="ops-block" aria-labelledby="ops-host">
+      <section class="ops-block host-card" aria-labelledby="ops-host">
         <header class="section-heading">
           <div>
             <h2 id="ops-host">服务器资源</h2>
@@ -351,37 +275,23 @@ onBeforeUnmount(() => {
           </div>
         </header>
         <dl class="resource-list">
-          <div>
+          <div class="resource-metric">
             <dt>CPU 使用率</dt><dd>{{ percent(host?.cpu_percent) }}</dd>
             <meter v-if="percentValue(host?.cpu_percent)" min="0" max="100" :value="host.cpu_percent" aria-label="CPU 使用率" />
           </div>
-          <div>
+          <div class="resource-metric">
             <dt>内存使用率</dt><dd>{{ percent(host?.memory_percent) }}</dd>
             <meter v-if="percentValue(host?.memory_percent)" min="0" max="100" :value="host.memory_percent" aria-label="内存使用率" />
-            <p class="muted footnote">已用 {{ gib(host?.memory_used_bytes) }} / 总量 {{ gib(host?.memory_total_bytes) }}</p>
+            <dd class="resource-capacity muted">已用 {{ gib(host?.memory_used_bytes) }} / 总量 {{ gib(host?.memory_total_bytes) }}</dd>
+          </div>
+          <div class="resource-metric">
+            <dt>磁盘使用率</dt><dd>{{ percent(host?.disk_percent) }}</dd>
+            <meter v-if="percentValue(host?.disk_percent)" min="0" max="100" :value="host.disk_percent" aria-label="磁盘使用率" />
+            <dd class="resource-capacity muted">已用 {{ gib(host?.disk_used_bytes) }} / 总量 {{ gib(host?.disk_total_bytes) }}</dd>
           </div>
         </dl>
-        <p class="muted footnote">{{ hasHostSample && host?.sampled_at ? `采样于 ${time(host.sampled_at)}（上海时间）` : '暂无有效采样时间' }}<template v-if="!percentValue(host?.cpu_percent) || !percentValue(host?.memory_percent)"> · 缺失指标显示为 —</template></p>
-        <div class="worker-status">
-          <h3>本 API 节点对账 Worker</h3>
-          <div class="worker-controls"><a-space wrap>
-              <a-button size="small" :loading="workerActionPending" :disabled="!worker?.control_available || worker?.restarting" @click="controlWorker('run')">立即执行</a-button>
-              <a-popconfirm title="确认重启本 API 节点的对账 Worker？" description="当前处理中任务会先收到取消信号，等待任务退出后再启动 Worker。" ok-text="确认重启" cancel-text="取消" @confirm="controlWorker('restart')">
-                <a-button size="small" :loading="workerActionPending || worker?.restarting" :disabled="!worker?.control_available">重启 Worker</a-button>
-              </a-popconfirm>
-            </a-space><span v-if="!worker?.control_available" class="muted footnote">当前实例未启用可控 Worker。</span>
-          </div>
-          <p><a-tag :color="worker?.state === 'stale' ? 'orange' : worker?.state === 'busy' ? 'processing' : 'default'">{{ worker ? workerStates[worker.state] ?? '状态未知' : '暂无观测' }}</a-tag>
-            <template v-if="worker?.state === 'idle' || worker?.state === 'busy'">活跃对账循环 {{ count(worker.active) }} 个</template>
-          </p>
-          <p class="muted footnote">最近心跳：{{ time(worker?.heartbeat_at) }} · 不统计上游或其他节点的执行器。</p>
-          <p v-if="worker?.last_error" class="worker-last-error" role="status"><strong>最近错误：</strong>{{ workerErrorLabels[worker.last_error.code] ?? 'Worker 执行异常' }} · {{ time(worker.last_error.occurred_at) }}</p>
-          <p v-else class="muted footnote">最近错误：暂无记录</p>
-          <p v-if="workerActionMessage" class="muted footnote" role="status">{{ workerActionMessage }}，稍后刷新状态确认。</p>
-          <p v-if="workerActionError" class="worker-last-error" role="alert">{{ workerActionError }}</p>
-        </div>
+        <p class="muted footnote">{{ hasHostSample && host?.sampled_at ? `采样于 ${time(host.sampled_at)}（上海时间）` : '暂无有效采样时间' }}<template v-if="!percentValue(host?.cpu_percent) || !percentValue(host?.memory_percent) || !percentValue(host?.disk_percent)"> · 缺失指标显示为 —</template></p>
       </section>
-
       <section class="ops-block" aria-labelledby="ops-stability">
         <header class="section-heading"><div><h2 id="ops-stability">模型稳定性</h2><p class="muted">近 24 小时 · 失败任务前 5</p></div></header>
         <ol v-if="modelFailures.length" class="stability-list">
@@ -401,6 +311,29 @@ onBeforeUnmount(() => {
         <p v-if="modelFailures.length" class="muted footnote">按任务创建时间统计 · 失败数 / 已结束数 · 点击查看。</p>
       </section>
     </div>
+
+    <section class="ops-block worker-status" aria-labelledby="ops-worker">
+        <header class="worker-header">
+          <h2 id="ops-worker">本 API 节点对账 Worker</h2>
+          <div class="worker-controls"><a-space wrap>
+              <a-button size="small" :loading="workerActionPending" :disabled="!worker?.control_available || worker?.restarting" @click="controlWorker('run')">立即执行</a-button>
+              <a-popconfirm title="确认重启本 API 节点的对账 Worker？" description="当前处理中任务会先收到取消信号，等待任务退出后再启动 Worker。" ok-text="确认重启" cancel-text="取消" @confirm="controlWorker('restart')">
+                <a-button size="small" :loading="workerActionPending || worker?.restarting" :disabled="!worker?.control_available">重启 Worker</a-button>
+              </a-popconfirm>
+            </a-space><span v-if="!worker?.control_available" class="muted footnote">当前实例未启用可控 Worker。</span>
+          </div>
+        </header>
+        <div class="worker-metadata">
+          <p><a-tag :color="worker?.state === 'stale' ? 'orange' : worker?.state === 'busy' ? 'processing' : 'default'">{{ worker ? workerStates[worker.state] ?? '状态未知' : '暂无观测' }}</a-tag>
+            <template v-if="worker?.state === 'idle' || worker?.state === 'busy'">活跃对账循环 {{ count(worker.active) }} 个</template>
+          </p>
+          <p class="muted footnote">最近心跳：{{ time(worker?.heartbeat_at) }} · 不统计上游或其他节点的执行器。</p>
+          <p v-if="worker?.last_error" class="worker-last-error" role="status"><strong>最近错误：</strong>{{ workerErrorLabels[worker.last_error.code] ?? 'Worker 执行异常' }} · {{ time(worker.last_error.occurred_at) }}</p>
+          <p v-else class="muted footnote">最近错误：暂无记录</p>
+          <p v-if="workerActionMessage" class="muted footnote" role="status">{{ workerActionMessage }}，稍后刷新状态确认。</p>
+          <p v-if="workerActionError" class="worker-last-error" role="alert">{{ workerActionError }}</p>
+        </div>
+    </section>
 
     <div class="analysis-grid">
       <section class="ops-block" aria-labelledby="ops-trend">
@@ -515,39 +448,6 @@ onBeforeUnmount(() => {
       <p class="muted footnote">利润 = 用户净消耗积分（1 积分 = 1 元）− 上游净成本，不含其他运营成本。按任务创建日统计，后续结算和退款会更新历史；覆盖率为可比对任务占纳入核对范围任务的比例。</p>
     </section>
 
-    <section class="ops-block" aria-labelledby="ops-recent">
-      <header class="section-heading">
-        <div><h2 id="ops-recent">最近任务</h2><p class="muted">按创建时间从新到旧，最多 10 条，不受历史日期范围限制。</p></div>
-        <a-space wrap role="group" aria-label="最近任务筛选">
-          <a-button v-for="filter in taskFilters" :key="filter.key" size="small" :type="taskFilter === filter.key ? 'primary' : 'default'" :aria-pressed="taskFilter === filter.key"
-            @click="chooseTaskFilter(filter.key)">{{ filter.label }}</a-button>
-        </a-space>
-      </header>
-      <p v-if="tasksError" class="muted footnote" role="status">{{ tasksError }}<template v-if="tasks"> {{ tasks.length ? '下方仍显示上次读取的记录。' : '上次读取未返回记录；当前结果未知。' }}</template>
-        <a-button size="small" type="link" :loading="tasksLoading" @click="loadTasks">重试</a-button>
-      </p>
-      <p v-if="!tasks && tasksLoading" class="empty-copy" role="status">正在读取最近任务…</p>
-      <p v-else-if="state.mockMode" class="empty-copy">开发模拟模式不提供真实任务快照。</p>
-      <p v-else-if="tasks?.length === 0 && !tasksError" class="empty-copy">没有符合当前筛选的最近任务。</p>
-      <div v-if="tasks?.length" class="chart-scroll recent-table" tabindex="0" role="region" aria-label="最近任务列表" :aria-busy="tasksLoading">
-        <table>
-          <thead><tr><th scope="col">模型 / 任务</th><th scope="col">分类</th><th scope="col">业务状态</th><th scope="col">结算状态</th><th scope="col">创建 / 提交 / 完成（上海时间）</th><th scope="col">耗时</th><th scope="col">当前预占（积分）</th><th scope="col">曾预占（积分）</th><th scope="col">实扣（积分）</th></tr></thead>
-          <tbody><tr v-for="task in tasks" :key="task.id">
-            <th scope="row" :title="task.model_id">
-              <span class="model-identity">
-                <ModelIcon v-if="task.model_id" :model-id="task.model_id" size="small" />
-                <span>{{ task.model_name || task.model_id || '—' }}</span>
-              </span>
-              <small class="task-id" :title="task.id">{{ task.id }}</small>
-            </th>
-            <td>{{ capabilityName(task.capability) || '—' }}</td><td>{{ taskStatus(task) }}<small v-if="task.status === 'submit_unknown' && task.settlement_status === 'response_incomplete'" class="task-time">已有上游请求编号，但没有完整结果；不自动扣费，请人工核对上游调用记录。</small><small v-else-if="task.status === 'submit_unknown' && task.settlement_status !== 'awaiting_bill'" class="task-time">尚未确认完整响应，正在核对上游记录。</small></td><td>{{ settlementLabels[task.settlement_status] ?? '—' }}</td>
-            <td><span class="task-time">创建 {{ time(task.created_at) }}</span><span class="task-time">提交 {{ time(task.submitted_at) }}</span><span class="task-time">完成 {{ time(task.completed_at) }}</span></td>
-            <td>{{ seconds(task.elapsed_seconds) }}</td><td>{{ decimal(task.reserved_points) }}</td><td>{{ decimal(task.prepaid_points) }}</td><td>{{ decimal(task.charged_points) }}</td>
-          </tr></tbody>
-        </table>
-      </div>
-    </section>
-
     <section class="ops-block" aria-labelledby="ops-links">
       <h2 id="ops-links">业务入口</h2>
       <div class="links-grid">
@@ -593,20 +493,20 @@ onBeforeUnmount(() => {
 .trend-kpi strong { font-size: 18px; color: var(--pro-text); margin-right: 4px; font-variant-numeric: tabular-nums; }
 .finance-grid dt { font-size: 12px; }
 .finance-grid dd { margin: 1px 0 0; font-size: 19px; font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-.resource-list { display: grid; gap: 9px; margin: 12px 0 0; }
-.resource-list > div { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 1px 5px; }
-.resource-list dd { margin: 0; font-weight: 700; font-variant-numeric: tabular-nums; }
-.resource-list meter, .resource-list p { grid-column: 1 / -1; }
-.resource-list meter { width: 100%; height: 10px; accent-color: var(--pro-primary); }
+.resource-list { display: grid; gap: 10px; margin: 12px 0 0; }
+.resource-metric { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 6px 8px; padding: 9px 10px; background: var(--pro-subtle); border-radius: 8px; }
+.resource-metric dt { overflow-wrap: anywhere; }
+.resource-metric dd { margin: 0; font-variant-numeric: tabular-nums; }
+.resource-metric dd:not(.resource-capacity) { text-align: end; font-weight: 700; white-space: nowrap; }
+.resource-metric meter, .resource-capacity { grid-column: 1 / -1; }
+.resource-metric meter { display: block; width: 100%; height: 10px; accent-color: var(--pro-primary); }
 .resource-list meter::-webkit-meter-optimum-value { background: var(--pro-primary); }
-.resource-list .footnote { margin: 2px 0 0; }
-.wallet-reservation-meter { display: flex; width: 100%; height: 10px; margin-top: 8px; overflow: hidden; border-radius: 999px; background: var(--pro-subtle); }
-.wallet-reservation-available { flex: 1; background: var(--pro-line); }
-.wallet-reservation-held { flex: none; min-width: 2px; background: var(--pro-warning-text); }
-.worker-status { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--pro-line); }
-.worker-status h3, .finance-charts h3 { margin: 0; color: var(--pro-text); font-size: 14px; }
-.worker-controls { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
-.worker-status p { margin: 6px 0 0; }
+.resource-capacity { font-size: 12px; overflow-wrap: anywhere; }
+.worker-header, .worker-controls, .worker-metadata { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; }
+.worker-header { justify-content: space-between; }
+.finance-charts h3 { margin: 0; color: var(--pro-text); font-size: 14px; }
+.worker-metadata { margin-top: 8px; }
+.worker-metadata p, .worker-controls .footnote { margin: 0; }
 .worker-last-error { padding: 7px 9px; border: 1px solid var(--pro-warning-line); border-radius: 7px; background: var(--pro-warning-bg); color: var(--pro-warning-text); font-size: 12px; overflow-wrap: anywhere; }
 .footnote { margin: 9px 0 0; font-size: 12px; }
 .stability-list { list-style: none; display: grid; gap: 6px; padding: 0; margin: 12px 0 0; }
@@ -634,8 +534,6 @@ th, td { border-bottom: 1px solid var(--pro-line); padding: 5px 7px; white-space
 .finance-charts > div { min-width: 0; padding: 12px; border: 1px solid var(--pro-line); border-radius: 9px; }
 .finance-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 12px 0 0; }
 .finance-grid > div { padding: 8px 11px; border-radius: 8px; background: var(--pro-subtle); }
-.recent-table { margin-top: 12px; }
-.task-id, .task-time { display: block; color: var(--pro-muted); font-size: 12px; }
 .links-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); margin-top: 12px; gap: 8px; }
 .links-grid button { padding: 9px 10px; border: 1px solid var(--pro-line); border-radius: 8px; background: var(--pro-subtle); text-align: left; color: var(--pro-primary); cursor: pointer; }
 .links-grid button:hover { background: var(--pro-tint); }

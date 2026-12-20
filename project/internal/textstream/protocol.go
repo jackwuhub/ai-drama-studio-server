@@ -82,6 +82,11 @@ func (c *Client) postText(ctx context.Context, body []byte, path string, stream,
 		result.RequestID = values[0]
 	}
 	if resp.StatusCode != http.StatusOK {
+		result.HTTPStatus = resp.StatusCode
+		if (path == responsesPath || strings.HasPrefix(path, "/v1beta/models/")) && isUnimplementedConversion(resp) {
+			result.Diagnostic = "protocol_conversion_not_implemented"
+			return result, ErrProtocolConversion
+		}
 		return result, ErrStatus
 	}
 	if !strings.EqualFold(strings.TrimSpace(strings.Split(resp.Header.Get("Content-Type"), ";")[0]), accept) || resp.ContentLength > maxResponseBytes {
@@ -105,6 +110,30 @@ func (c *Client) postText(ctx context.Context, body []byte, path string, stream,
 	}
 	result.Complete = err == nil
 	return result, err
+}
+
+// Recognize only the observed AICost error envelope. Never relay its message,
+// infer billing from the error, or change how other HTTP failures are handled.
+func isUnimplementedConversion(resp *http.Response) bool {
+	const limit = 4096
+	if resp.StatusCode != http.StatusInternalServerError || resp.ContentLength > limit ||
+		!strings.EqualFold(strings.TrimSpace(strings.Split(resp.Header.Get("Content-Type"), ";")[0]), "application/json") {
+		return false
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	var failure struct {
+		Error struct {
+			Code    string `json:"code"`
+			Type    string `json:"type"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err != nil || len(raw) > limit || json.Unmarshal(raw, &failure) != nil ||
+		failure.Error.Code != "convert_request_failed" || failure.Error.Type != "new_api_error" {
+		return false
+	}
+	message := strings.TrimSpace(failure.Error.Message)
+	return message == "not implemented" || strings.HasPrefix(message, "not implemented (request id: ")
 }
 
 func nativeJSONUsage(payload []byte, anthropic bool) (*Usage, error) {

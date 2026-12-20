@@ -119,9 +119,20 @@ type KeyOption struct {
 	Status string `json:"status"`
 }
 
-type Service struct{ db *pgxpool.Pool }
+type modelNameProjection func(context.Context, []string) (map[string]string, error)
+
+type Service struct {
+	db         *pgxpool.Pool
+	modelNames modelNameProjection
+}
 
 func New(pool *pgxpool.Pool) *Service { return &Service{db: pool} }
+
+// WithPublicModelNames returns a read view that projects stable model IDs to
+// public names. An empty mapped value means that model has no selectable name.
+func (s *Service) WithPublicModelNames(project func(context.Context, []string) (map[string]string, error)) *Service {
+	return &Service{db: s.db, modelNames: project}
+}
 
 func (s *Service) Read(ctx context.Context, ownerID string, q Query) (Report, error) {
 	if q.Window == "" {

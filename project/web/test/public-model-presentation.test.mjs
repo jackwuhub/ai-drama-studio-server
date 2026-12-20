@@ -37,3 +37,17 @@ test('capabilities and protocols come from the public contract and match operato
   assert.equal(publicConnectivity({ connectivity_rate: 0 }).label, '0%')
   assert.equal(publicConnectivity({ connectivity_window_minutes: 1440 }), null)
 })
+
+test('tiered model displays only the adjusted sample and its fixed assumptions', () => {
+  const sample = { points: '0.316800', input_tokens_per_request: 80000, output_tokens_per_request: 20000, requests: 10 }
+  const price = { unit: 'tiered', rule: '渠道价 0.288 USD', tiered_estimate: sample }
+  const view = publicPriceView(price)
+  assert.equal(view.billing, '动态计费')
+  assert.deepEqual(view.rates, [{ label: '最低参考价', points: '0.3168 积分 / 100 万 Token' }])
+  assert.match(view.note, /短上下文、默认服务档、无缓存：10 次，每次 80,000 输入 \+ 20,000 输出。仅为示例，实际按用量结算/)
+  assert.doesNotMatch(JSON.stringify(view), /渠道|0\.288|USD/)
+  for (const invalid of [{ points: '0' }, { points: '1e-3' }, { requests: 11 }, { output_tokens_per_request: 40000 }]) {
+    assert.deepEqual(publicPriceView({ ...price, tiered_estimate: { ...sample, ...invalid } }).rates, [])
+  }
+  assert.deepEqual(publicPriceView({ ...price, unit: 'token' }).rates, [])
+})

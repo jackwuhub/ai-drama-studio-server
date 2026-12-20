@@ -138,6 +138,9 @@ func validDetailQuery(q DetailQuery) bool {
 		!q.Start.IsZero() && q.Start.Before(q.End) && q.End.Sub(q.Start) <= 24*time.Hour
 }
 
+// Valid is used before resolving an untrusted model filter against the catalog.
+func (q DetailQuery) Valid() bool { return validDetailQuery(q) }
+
 type cursorAnchor struct {
 	at *time.Time
 	id *string

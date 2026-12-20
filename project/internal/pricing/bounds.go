@@ -24,6 +24,50 @@ type ParameterSpec struct {
 	Values  []string `json:"values,omitempty"`
 }
 
+// ParameterPairRule narrows two already-validated choices, including canonical
+// decimal strings for an integer parameter. Optional
+// on Contract so previously persisted bounds fingerprints remain unchanged.
+type ParameterPairRule struct {
+	Fields [2]string   `json:"fields"`
+	Pairs  [][2]string `json:"pairs"`
+}
+
+func pairChoice(spec ParameterSpec, value string) (any, bool) {
+	if spec.Maximum > 0 {
+		n, err := strconv.ParseUint(value, 10, 64)
+		return n, err == nil && n >= max(1, spec.Minimum) && n <= spec.Maximum && strconv.FormatUint(n, 10) == value
+	}
+	for _, option := range spec.Values {
+		if option == value {
+			return value, true
+		}
+	}
+	return nil, false
+}
+
+func (r ParameterPairRule) Values(parameters map[string]ParameterSpec, pair [2]string) (left, right any, ok bool) {
+	l, lok := pairChoice(parameters[r.Fields[0]], pair[0])
+	rval, rok := pairChoice(parameters[r.Fields[1]], pair[1])
+	return l, rval, lok && rok
+}
+
+func (r ParameterPairRule) Valid(parameters map[string]ParameterSpec) bool {
+	if r.Fields[0] == r.Fields[1] || len(r.Pairs) < 1 || len(r.Pairs) > 64 {
+		return false
+	}
+	seen := map[[2]string]bool{}
+	for _, pair := range r.Pairs {
+		if seen[pair] {
+			return false
+		}
+		seen[pair] = true
+		if _, _, ok := r.Values(parameters, pair); !ok {
+			return false
+		}
+	}
+	return true
+}
+
 // Contract must be loaded from a trusted server-side review or immutable
 // activation, never decoded from client JSON. Its FixedMaximum is a proved upper
 // bound across EVERY permitted parameter combination (including sizes/quality);
@@ -31,17 +75,19 @@ type ParameterSpec struct {
 // Token pricing is intentionally unsupported until a trusted exact tokenizer
 // and a proved output bound are supplied; string length is not token usage.
 type Contract struct {
-	ID                  string
-	Reviewed            bool
-	TestPassed          bool
-	Configured          bool `json:",omitempty"` // Omit for legacy review fingerprints.
-	RequestSeconds      bool `json:",omitempty"` // Each request binds its own reservation, not a model-wide duration.
-	Unit                Unit
-	AllowedParameters   map[string]ParameterSpec
-	FixedMaximum        uint64
-	PlatformMaximum     uint64
-	ReviewMaxPoints     string
-	VideoReferenceImage bool
+	ID                   string
+	Reviewed             bool
+	TestPassed           bool
+	Configured           bool `json:",omitempty"` // Omit for legacy review fingerprints.
+	CurrentConfiguration bool `json:",omitempty"` // Identifies a quote on the model's single editable configuration.
+	RequestSeconds       bool `json:",omitempty"` // Each request binds its own reservation, not a model-wide duration.
+	Unit                 Unit
+	AllowedParameters    map[string]ParameterSpec
+	FixedMaximum         uint64
+	PlatformMaximum      uint64
+	ReviewMaxPoints      string
+	VideoReferenceImage  bool
+	ParameterPairs       []ParameterPairRule `json:",omitempty"`
 }
 
 type Bounds struct {
@@ -152,6 +198,22 @@ func DeriveBounds(c Contract, v Version, normalizedJSON []byte) (Bounds, error) 
 	}
 	if len(values) != len(c.AllowedParameters) {
 		return failure, ErrBounds
+	}
+	for _, rule := range c.ParameterPairs {
+		if !rule.Valid(c.AllowedParameters) {
+			return failure, ErrBounds
+		}
+		found := false
+		for _, pair := range rule.Pairs {
+			left, right, ok := rule.Values(c.AllowedParameters, pair)
+			if ok && left == values[rule.Fields[0]] && right == values[rule.Fields[1]] {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return failure, ErrBounds
+		}
 	}
 	if tok, err = dec.Token(); err != nil || tok != json.Delim('}') {
 		return failure, ErrBounds

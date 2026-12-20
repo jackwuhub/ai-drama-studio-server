@@ -29,12 +29,13 @@ const (
 )
 
 var (
-	ErrCredential = errors.New("textstream credential unavailable or invalid")
-	ErrRequest    = errors.New("textstream request invalid or too large")
-	ErrTransport  = errors.New("textstream upstream transport failed")
-	ErrStatus     = errors.New("textstream upstream status unsuccessful")
-	ErrResponse   = errors.New("textstream upstream stream invalid, incomplete or too large")
-	ErrDelivery   = errors.New("textstream downstream delivery failed")
+	ErrCredential         = errors.New("textstream credential unavailable or invalid")
+	ErrRequest            = errors.New("textstream request invalid or too large")
+	ErrTransport          = errors.New("textstream upstream transport failed")
+	ErrStatus             = errors.New("textstream upstream status unsuccessful")
+	ErrProtocolConversion = errors.New("textstream upstream protocol conversion not implemented")
+	ErrResponse           = errors.New("textstream upstream stream invalid, incomplete or too large")
+	ErrDelivery           = errors.New("textstream downstream delivery failed")
 )
 
 // Usage is only collected from an upstream usage event, never estimated from
@@ -52,10 +53,12 @@ type Usage struct {
 // before settlement. Every error and incomplete delivery leaves Complete false.
 // RequestID identifies the AICost ledger entry even when delivery fails.
 type Result struct {
-	Complete  bool
-	Usage     *Usage
-	Frames    int
-	RequestID string
+	Complete   bool
+	Usage      *Usage
+	Frames     int
+	RequestID  string
+	Diagnostic string // fixed internal code; never contains response text
+	HTTPStatus int    // unsuccessful HTTP status, never body or headers
 }
 
 var requestIDPattern = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`)
@@ -141,6 +144,7 @@ func (c *Client) Stream(ctx context.Context, body []byte, emit func([]byte) erro
 		unknown.RequestID = values[0]
 	}
 	if resp.StatusCode != http.StatusOK {
+		unknown.HTTPStatus = resp.StatusCode
 		return unknown, ErrStatus
 	}
 	if !strings.EqualFold(strings.TrimSpace(strings.Split(resp.Header.Get("Content-Type"), ";")[0]), "text/event-stream") {

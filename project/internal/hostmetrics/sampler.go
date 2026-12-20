@@ -17,6 +17,9 @@ type Snapshot struct {
 	MemoryTotalBytes *uint64   `json:"memory_total_bytes,omitempty"`
 	MemoryUsedBytes  *uint64   `json:"memory_used_bytes,omitempty"`
 	MemoryPercent    *float64  `json:"memory_percent,omitempty"`
+	DiskTotalBytes   *uint64   `json:"disk_total_bytes,omitempty"`
+	DiskUsedBytes    *uint64   `json:"disk_used_bytes,omitempty"`
+	DiskPercent      *float64  `json:"disk_percent,omitempty"`
 }
 
 const sampleInterval = 5 * time.Second
@@ -52,7 +55,11 @@ func (s *Sampler) Run(ctx context.Context) {
 			percent := 100 * float64(used) / float64(total)
 			out.MemoryTotalBytes, out.MemoryUsedBytes, out.MemoryPercent = &total, &used, &percent
 		}
-		if out.CPUPercent != nil || out.MemoryPercent != nil {
+		if total, used, ok := hostDisk(); ok {
+			percent := 100 * float64(used) / float64(total)
+			out.DiskTotalBytes, out.DiskUsedBytes, out.DiskPercent = &total, &used, &percent
+		}
+		if out.CPUPercent != nil || out.MemoryPercent != nil || out.DiskPercent != nil {
 			out.SampledAt = time.Now().UTC()
 		}
 		s.mu.Lock()
@@ -64,6 +71,13 @@ func (s *Sampler) Run(ctx context.Context) {
 		case <-ticker.C:
 		}
 	}
+}
+
+func diskUsage(blocks, free, blockSize uint64) (total, used uint64, ok bool) {
+	if blocks == 0 || blockSize == 0 || free > blocks || blocks > ^uint64(0)/blockSize {
+		return 0, 0, false
+	}
+	return blocks * blockSize, (blocks - free) * blockSize, true
 }
 
 type cpuCounters struct{ total, idle uint64 }

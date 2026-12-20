@@ -193,17 +193,9 @@ func (s *Service) refreshDispatch(ctx context.Context, userID, keyID string, d d
 			state = video.Status
 			s.recordProgress(ctx, d.JobID, state, video.Progress)
 			if completedUpstream(state) {
-				o.Reference = "aicost-video:" + d.TaskID
-				seconds, ok := requestedVideoSeconds(d.RequestParameters)
-				if !ok {
-					return d, ErrReconciliation
-				}
-				o.RequestedSeconds = seconds
-				if p.Unit() == pricing.Second {
-					o.Usage.Seconds = seconds
-				}
-				if p.Unit() == pricing.Request {
-					o.Usage.Requests = 1
+				o, err = videoCompletionObservation(d, contract, p.Unit())
+				if err != nil {
+					return d, err
 				}
 			}
 		default:
@@ -251,6 +243,26 @@ func completedUpstream(status string) bool {
 		return true
 	}
 	return false
+}
+
+func videoCompletionObservation(d dispatchRecord, contract dispatchContract, unit pricing.Unit) (observedGeneration, error) {
+	o := observedGeneration{Reference: "aicost-video:" + d.TaskID}
+	if contract.VideoUpscale != "" {
+		// AICost bills the source length. Neither client settings nor the
+		// output video duration are suitable estimates for settlement.
+		return o, nil
+	}
+	seconds, ok := requestedVideoSeconds(d.RequestParameters)
+	if !ok {
+		return observedGeneration{}, ErrReconciliation
+	}
+	o.RequestedSeconds = seconds
+	if unit == pricing.Second {
+		o.Usage.Seconds = seconds
+	} else if unit == pricing.Request {
+		o.Usage.Requests = 1
+	}
+	return o, nil
 }
 
 func requestedVideoSeconds(parameters json.RawMessage) (uint64, bool) {
@@ -316,7 +328,7 @@ func (s *Service) Content(ctx context.Context, userID, keyID, jobID string) ([]b
 		}
 		return downloadImage(ctx, d.Model, reference, contract.ResultHosts)
 	case "video_generation":
-		_, p, err := readContract(d)
+		contract, p, err := readContract(d)
 		if err != nil {
 			return nil, "", err
 		}
@@ -328,12 +340,11 @@ func (s *Service) Content(ctx context.Context, userID, keyID, jobID string) ([]b
 		if err != nil || !completedUpstream(state.Status) {
 			return nil, "", jobs.ErrNotFound
 		}
-		seconds, ok := requestedVideoSeconds(d.RequestParameters)
-		if !ok {
-			return nil, "", jobs.ErrNotFound
-		}
-		if !d.LedgerPriced && p.Unit() == pricing.Second && seconds != o.Usage.Seconds {
-			return nil, "", jobs.ErrNotFound
+		if contract.VideoUpscale == "" {
+			seconds, ok := requestedVideoSeconds(d.RequestParameters)
+			if !ok || !d.LedgerPriced && p.Unit() == pricing.Second && seconds != o.Usage.Seconds {
+				return nil, "", jobs.ErrNotFound
+			}
 		}
 		// The user explicitly requested the media bytes: stream the upstream
 		// task content through memory and the response, but never persist it.

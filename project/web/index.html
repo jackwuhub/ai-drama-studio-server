@@ -11,10 +11,11 @@
       document.documentElement.dataset.theme = appearance === 'light' || appearance === 'dark'
         ? appearance : (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
     </script>
-    <title>AI Drama Studio · 用户后台</title>
+    <link rel="icon" type="image/png" sizes="32x32" href="/brand/yuchuang-32.png" />
+    <title>禹创工坊 · 用户后台</title>
   </head>
   <body>
-    <div id="app"></div>
+    <div id="app" data-workspace="user"></div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

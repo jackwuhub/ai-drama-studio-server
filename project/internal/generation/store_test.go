@@ -70,6 +70,10 @@ func (tx *storeTx) next(sql string) storeStep {
 }
 
 func (tx *storeTx) QueryRow(_ context.Context, sql string, args ...any) pgx.Row {
+	if strings.Contains(sql, "to_regclass('public.model_current_configurations')") &&
+		(len(tx.steps) == 0 || !strings.Contains(sql, tx.steps[0].sql)) {
+		return storeRow{values: []any{false}} // Existing fixtures represent pre-cutover schemas.
+	}
 	step := tx.next(sql)
 	if step.queryArgs != nil {
 		step.queryArgs(args)
@@ -121,6 +125,17 @@ func activationSchemaStep(available bool) storeStep {
 	return rowStep("to_regclass('public.model_activation_contracts')", available)
 }
 
+func lockKeyForAdmissionStep() storeStep {
+	return rowStep("FROM public.api_keys WHERE id=$1 AND user_id=$2 FOR SHARE", 1)
+}
+
+func admissionTimeStep(keyID string, now time.Time) storeStep {
+	if keyID != "" {
+		return rowStep("SELECT clock_timestamp()", now)
+	}
+	return rowStep("FROM public.user_activation_entitlements", now)
+}
+
 func writeStep(sql string) storeStep {
 	return storeStep{sql: sql, exec: func([]any) (pgconn.CommandTag, error) { return pgconn.NewCommandTag("UPDATE 1"), nil }}
 }
@@ -129,6 +144,16 @@ func initialStoreSteps() []storeStep {
 	return []storeStep{
 		rowStep("FROM public.users", true),
 		{sql: "LEFT JOIN public.upstream_calls", row: storeRow{err: pgx.ErrNoRows}},
+	}
+}
+
+func TestBrowserGenerationStillRequiresActivation(t *testing.T) {
+	req := PostpayRequest{ReserveRequest: storeRequest(), ModelID: "public-text", Capability: "text", Endpoint: "chat"}
+	req.QuoteID = ""
+	tx := &storeTx{t: t, steps: append(initialStoreSteps(), rowStep("public.schema_migrations", true),
+		rowStep("public.model_offerings", testOffering), storeStep{sql: "public.user_activation_entitlements", row: storeRow{err: pgx.ErrNoRows}})}
+	if _, err := (Store{}).AdmitPostpayTx(t.Context(), tx, req); !errors.Is(err, ErrAdmission) || len(tx.steps) != 0 {
+		t.Fatalf("browser admission: %v, remaining steps %d", err, len(tx.steps))
 	}
 }
 
@@ -141,7 +166,7 @@ func TestPostpayRequestPricedTextHoldsOneRequest(t *testing.T) {
 			rowStep("public.model_offerings", testOffering),
 			rowStep("public.user_activation_entitlements", time.Now()),
 			activationSchemaStep(false),
-			rowStep("FOR SHARE OF p,s,c,t", testPrice, testOffering, []byte(`{"unit":"request","per_request":"2.000001"}`), "scope"),
+			rowStep("FOR SHARE OF p,c,t", testPrice, testOffering, []byte(`{"unit":"request","per_request":"2.000001"}`), "scope"),
 			rowStep("WITH eligible AS", "upstream-text", testReview, "scope", []byte(`{}`), "99.000000", []byte(`{}`), models.PriceSource{PriceMultiplier: "2"}),
 			rowStep("SELECT available_points>0", true),
 			rowStep("INSERT INTO public.generation_jobs", testJob),
@@ -183,7 +208,7 @@ func TestPostpayTokenTextDoesNotHoldWalletFunds(t *testing.T) {
 		rowStep("public.model_offerings", testOffering),
 		rowStep("public.user_activation_entitlements", time.Now()),
 		activationSchemaStep(false),
-		rowStep("FOR SHARE OF p,s,c,t", testPrice, testOffering, []byte(`{"unit":"token","per_1000_uncached_input":"1","per_1000_output":"2","per_1000_cache_read":"0","per_1000_cache_write":"0"}`), "scope"),
+		rowStep("FOR SHARE OF p,c,t", testPrice, testOffering, []byte(`{"unit":"token","per_1000_uncached_input":"1","per_1000_output":"2","per_1000_cache_read":"0","per_1000_cache_write":"0"}`), "scope"),
 		rowStep("WITH eligible AS", "upstream-text", testReview, "scope", []byte(`{}`), "99.000000", []byte(`{}`), models.PriceSource{PriceMultiplier: "2"}),
 		rowStep("SELECT available_points>0", true),
 		rowStep("INSERT INTO public.generation_jobs", testJob),
@@ -202,13 +227,13 @@ func TestPostpayRejectsNonpositiveWalletBeforeDispatchIntent(t *testing.T) {
 		steps := append(initialStoreSteps(),
 			rowStep("public.schema_migrations", true),
 			rowStep("public.model_offerings", testOffering),
-			rowStep("public.user_activation_entitlements", time.Now()),
+			admissionTimeStep(key, time.Now()),
 			activationSchemaStep(false),
-			rowStep("FOR SHARE OF p,s,c,t", testPrice, testOffering, []byte(`{"unit":"token","per_1000_uncached_input":"1","per_1000_output":"2","per_1000_cache_read":"0","per_1000_cache_write":"0"}`), "scope"),
+			rowStep("FOR SHARE OF p,c,t", testPrice, testOffering, []byte(`{"unit":"token","per_1000_uncached_input":"1","per_1000_output":"2","per_1000_cache_read":"0","per_1000_cache_write":"0"}`), "scope"),
 			rowStep("WITH eligible AS", "upstream-text", testReview, "scope", []byte(`{}`), "99.000000", []byte(`{}`), models.PriceSource{PriceMultiplier: "2"}),
 		)
 		if key != "" {
-			steps = append(steps, activationSchemaStep(false), rowStep("FROM public.api_keys", true))
+			steps = append(steps, activationSchemaStep(false), lockKeyForAdmissionStep(), rowStep("k.model_access_mode", true))
 		}
 		steps = append(steps, rowStep("SELECT available_points>0 FROM public.wallets WHERE user_id=$1 FOR UPDATE", false))
 		tx := &storeTx{t: t, steps: steps}
@@ -304,7 +329,7 @@ func verifiedStoreSteps(t *testing.T, quoted string, key bool) ([]storeStep, Res
 		rowStep("public.schema_migrations", true),
 		rowStep("FROM public.quotes", testOffering, testPrice, quoted, "2.000000", now.Add(time.Minute), false),
 		rowStep("FROM public.model_offerings", "test-model", "text"),
-		rowStep("FROM public.user_activation_entitlements", now),
+		admissionTimeStep(req.KeyID, now),
 		activationSchemaStep(false),
 		rowStep("FOR SHARE OF p", testOffering, "test-model", "Test model", "", "text", []byte(`{"n":1}`), "request", "2 points per request", "2.000000", testReview,
 			[]byte(`{"quote_contract":{"fixed_maximum":1,"platform_maximum":1,"parameters":{}}}`), testPrice, 1, now.Add(-time.Minute), (*time.Time)(nil), []byte(`{"unit":"request","per_request":"2"}`)),
@@ -324,6 +349,8 @@ func TestStoreReservesWalletAndKeyBeforeConsumingQuoteAndInsertingJob(t *testing
 		rowStep("version=3", true),
 		activationSchemaStep(false),
 		rowStep("FROM public.model_offerings", testOffering, "test-model", "Test model", "", "text", []byte(`{"n":1}`), "request", "2 points per request", "2.000000"),
+		rowStep("SELECT status FROM public.api_keys WHERE id=$1 AND user_id=$2 FOR UPDATE", "active"),
+		activationSchemaStep(false),
 		writeStep("UPDATE api_keys"),
 		writeStep("INSERT INTO public.wallet_reservations"),
 		writeStep("UPDATE public.wallets"),

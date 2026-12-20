@@ -141,11 +141,19 @@ func TestServiceLoginKeepsDummyAndErrorBoundaryWithReadQueryer(t *testing.T) {
 	ctx := context.Background()
 	m := &authReadQueryMock{row: authReadErrorRow{pgx.ErrNoRows}}
 	s := &Service{readQueryer: m}
-	if _, err := s.Login(ctx, User, "alice", "not a real password"); !errors.Is(err, ErrUnauthorized) || m.query != userLoginSQL {
+	if _, err := s.Login(ctx, User, "alice", "no such password"); !errors.Is(err, ErrUnauthorized) || m.query != userLoginSQL {
 		t.Fatalf("missing login: query=%q err=%v", m.query, err)
 	}
 	m.query = ""
-	if _, err := s.Login(ctx, Domain("other"), "alice", "not a real password"); !errors.Is(err, ErrUnauthorized) || m.query != "" {
+	if _, err := s.Login(ctx, Domain("other"), "alice", "no such password"); !errors.Is(err, ErrUnauthorized) || m.query != "" {
 		t.Fatalf("invalid domain: query=%q err=%v", m.query, err)
+	}
+	for _, login := range []func(context.Context, Domain, string, string) (Tokens, error){s.Login, s.LoginWeb} {
+		for _, credentials := range [][2]string{{"abc", "validpass"}, {"elevenChars", "validpass"}, {"alice", "short"}, {"alice", "over sixteen chars"}} {
+			m.query = ""
+			if _, err := login(ctx, User, credentials[0], credentials[1]); !errors.Is(err, ErrUnauthorized) || m.query != "" {
+				t.Fatalf("invalid credentials reached the lookup: query=%q err=%v", m.query, err)
+			}
+		}
 	}
 }

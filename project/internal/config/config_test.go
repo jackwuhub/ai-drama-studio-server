@@ -1,8 +1,11 @@
 package config
 
 import (
+	"net/url"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func TestLoad(t *testing.T) {
@@ -52,5 +55,43 @@ func TestAiCostRMBIgnoresLegacyFXSettings(t *testing.T) {
 	})
 	if err != nil || cfg.AICostCNYPerUSD != "1" || cfg.AICostPointsPerUSD != "1" || cfg.AICostQuotaPerUSD != 250000 {
 		t.Fatalf("new prices must use RMB 1:1 without changing the quota divisor: %+v, %v", cfg, err)
+	}
+}
+
+func TestSplitDatabaseSettings(t *testing.T) {
+	env := map[string]string{"DB_HOST": "::1", "DB_PORT": "5433", "DB_NAME": "app / dev", "DB_USER": "uid@dev", "DB_PASSWORD": " a@:/?#%=+ '$ ", "DB_TLS_MODE": "disable"}
+	load := func() (Config, error) { return Load(func(key string) string { return env[key] }) }
+	cfg, err := load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := pgxpool.ParseConfig(cfg.DatabaseURL)
+	if err != nil || conn.ConnConfig.Host != "::1" || conn.ConnConfig.Port != 5433 || conn.ConnConfig.Database != env["DB_NAME"] ||
+		conn.ConnConfig.User != env["DB_USER"] || conn.ConnConfig.Password != env["DB_PASSWORD"] || conn.ConnConfig.TLSConfig != nil {
+		t.Fatal("split credentials did not round-trip through pgx")
+	}
+	delete(env, "DB_PORT")
+	if cfg, err = load(); err != nil {
+		t.Fatal(err)
+	}
+	u, _ := url.Parse(cfg.DatabaseURL)
+	if u.Port() != "5432" {
+		t.Fatal("wrong default port")
+	}
+	for _, key := range []string{"DB_HOST", "DB_NAME", "DB_USER", "DB_PASSWORD"} {
+		value := env[key]
+		delete(env, key)
+		if _, err := load(); err == nil || !strings.Contains(err.Error(), key) || (env["DB_PASSWORD"] != "" && strings.Contains(err.Error(), env["DB_PASSWORD"])) {
+			t.Fatalf("missing %s should report only the field", key)
+		}
+		env[key] = value
+	}
+	env["DB_HOST"] = "db?host=unexpected"
+	if _, err := load(); err == nil {
+		t.Fatal("accepted an invalid host")
+	}
+	env["DATABASE_URL"] = "postgres://user:pass@localhost/app"
+	if cfg, err = load(); err != nil || cfg.DatabaseURL != env["DATABASE_URL"] {
+		t.Fatal("legacy connection URL override no longer works")
 	}
 }

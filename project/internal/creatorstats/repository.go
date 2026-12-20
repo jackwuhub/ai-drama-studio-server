@@ -39,27 +39,60 @@ func (s *Service) read(ctx context.Context, owner, key pgtype.UUID, window strin
 	if err := tx.QueryRow(ctx, dbTimeSQL).Scan(&now); err != nil {
 		return Report{}, fmt.Errorf("read creator statistics clock: %w", err)
 	}
-	report, err := readAt(ctx, tx, owner, key, window, now)
+	data, err := loadReportAt(ctx, tx, owner, key, window, now)
 	if err != nil {
 		return Report{}, err
 	}
-	return report, tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return Report{}, err
+	}
+	// Release the read transaction before resolving names: this lookup may
+	// need a different pool connection.
+	if s.modelNames != nil {
+		if err := projectReportModels(ctx, data.bySlot, s.modelNames); err != nil {
+			return Report{}, err
+		}
+	}
+	return data.report(window, now), nil
 }
 
 func readAt(ctx context.Context, q queryer, owner, key pgtype.UUID, window string, now time.Time) (Report, error) {
+	data, err := loadReportAt(ctx, q, owner, key, window, now)
+	if err != nil {
+		return Report{}, err
+	}
+	return data.report(window, now), nil
+}
+
+type reportData struct {
+	plan    windowPlan
+	days    map[int64]bool
+	bySlot  map[int64][]*reportRow
+	options []KeyOption
+}
+
+func (d reportData) report(window string, now time.Time) Report {
+	p := d.plan
+	current := buildPeriod(p, p.currentStart, p.end, d.days, d.bySlot)
+	previous := buildPeriod(p, p.start, p.currentStart, d.days, d.bySlot)
+	series := attachSeries(&current, &previous)
+	return Report{Timezone, window, now.In(reportingLocation), series, d.options, current.period, previous.period}
+}
+
+func loadReportAt(ctx context.Context, q queryer, owner, key pgtype.UUID, window string, now time.Time) (reportData, error) {
 	if key.Valid {
 		var own bool
 		if err := q.QueryRow(ctx, ownKeySQL, owner, key).Scan(&own); err != nil {
-			return Report{}, fmt.Errorf("authorize creator statistics key: %w", err)
+			return reportData{}, fmt.Errorf("authorize creator statistics key: %w", err)
 		}
 		if !own {
-			return Report{}, ErrKeyNotFound
+			return reportData{}, ErrKeyNotFound
 		}
 	}
 	p := planWindow(now, window)
 	markers, err := collect(ctx, q, dayMarkersSQL, pgx.RowTo[time.Time], dayFloor(p.start), p.today)
 	if err != nil {
-		return Report{}, fmt.Errorf("read creator statistics coverage: %w", err)
+		return reportData{}, fmt.Errorf("read creator statistics coverage: %w", err)
 	}
 	days := make(map[int64]bool, len(markers))
 	for _, day := range markers {
@@ -80,7 +113,7 @@ func readAt(ctx context.Context, q queryer, owner, key pgtype.UUID, window strin
 		return r, r.setPoints(charged, refunded)
 	}, p.today, now, owner, key, p.start)
 	if err != nil {
-		return Report{}, fmt.Errorf("read creator statistics rollups: %w", err)
+		return reportData{}, fmt.Errorf("read creator statistics rollups: %w", err)
 	}
 	bySlot := make(map[int64][]*reportRow, 2*p.count)
 	liveKeyIDs := make([]pgtype.UUID, 0)
@@ -103,12 +136,9 @@ func readAt(ctx context.Context, q queryer, owner, key pgtype.UUID, window strin
 		return k, err
 	}, owner, key, p.today.AddDate(0, 0, -retainDays), liveKeyIDs)
 	if err != nil {
-		return Report{}, fmt.Errorf("read creator statistics key options: %w", err)
+		return reportData{}, fmt.Errorf("read creator statistics key options: %w", err)
 	}
-	current := buildPeriod(p, p.currentStart, p.end, days, bySlot)
-	previous := buildPeriod(p, p.start, p.currentStart, days, bySlot)
-	series := attachSeries(&current, &previous)
-	return Report{Timezone, window, now.In(reportingLocation), series, options, current.period, previous.period}, nil
+	return reportData{p, days, bySlot, options}, nil
 }
 
 func (s *Service) refresh(ctx context.Context) error {

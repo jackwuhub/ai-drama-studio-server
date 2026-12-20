@@ -34,6 +34,12 @@ func TestLoadMigrationsRejectsInvalidName(t *testing.T) {
 	}
 }
 
+func TestRepositoryMigrationNumbersAreUnique(t *testing.T) {
+	if _, err := loadMigrations("../../migrations"); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestCanonicalMigrationIgnoresEmbeddedChecksum(t *testing.T) {
 	a := canonicalMigration([]byte("VALUES (1, 'initial_schema', '" + strings.Repeat("a", 64) + "');"))
 	b := canonicalMigration([]byte("VALUES (1, 'initial_schema', '" + strings.Repeat("b", 64) + "');"))

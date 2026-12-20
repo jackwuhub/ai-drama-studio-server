@@ -6,11 +6,15 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"slices"
 	"sort"
 
 	"ai-drama-studio-server/internal/aicost"
 	"ai-drama-studio-server/internal/media"
 )
+
+// VideoUpscaleMaxFileBytes is the documented decimal 80 MB source limit.
+const VideoUpscaleMaxFileBytes = 80_000_000
 
 type videoUploadFingerprint struct{ Field, Type, SHA256 string }
 
@@ -36,6 +40,22 @@ func validateVideoMultipartFields(body map[string]json.RawMessage) error {
 			}
 		}
 	}
+	return nil
+}
+
+func validateVideoUpscaleUpload(files []aicost.VideoUpload) error {
+	if len(files) != 1 || files[0].Field != "videos" || len(files[0].Data) > VideoUpscaleMaxFileBytes {
+		return ErrStoreInput
+	}
+	typ, err := media.ValidateVideoSource(files[0].Data)
+	if err != nil {
+		return ErrStoreInput
+	}
+	name := "source.mp4"
+	if typ == "video/quicktime" {
+		name = "source.mov"
+	}
+	files[0].Filename, files[0].ContentType = name, typ
 	return nil
 }
 
@@ -131,6 +151,33 @@ func validUploadedWAV(data []byte) bool {
 		i += 8 + int(n+(n&1))
 	}
 	return format && samples
+}
+
+// Only local parts have a verified size and MIME. Never fetch client URLs
+// merely to verify user-configured limits.
+func validatePublishedVideoUploads(body map[string]json.RawMessage, files []aicost.VideoUpload, contract dispatchContract) error {
+	if contract.PlatformVideoUploads == nil {
+		return nil
+	}
+	for name := range body {
+		if rawVideoSourceMaximum[name] != 0 {
+			return ErrStoreInput
+		}
+	}
+	counts := map[string]int{}
+	for _, file := range files {
+		input, ok := contract.PlatformVideoUploads[file.Field]
+		counts[file.Field]++
+		if !ok || counts[file.Field] > input.MaxCount || len(file.Data) == 0 || len(file.Data) > input.MaxBytes || !slices.Contains(input.MIMETypes, file.ContentType) {
+			return ErrStoreInput
+		}
+	}
+	for _, input := range contract.PlatformVideoUploads {
+		if input.Required && counts[input.Name] == 0 {
+			return ErrStoreInput
+		}
+	}
+	return nil
 }
 
 // Check files and URLs together against the same frozen model contract.

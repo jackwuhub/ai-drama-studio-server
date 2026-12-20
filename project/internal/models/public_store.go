@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -57,15 +58,15 @@ JOIN LATERAL (
     SELECT r.* FROM public.model_publication_reviews r
     WHERE r.offering_id=o.id ORDER BY r.reviewed_at DESC, r.id DESC LIMIT 1
 ) r ON r.decision='approved'
-JOIN public.upstream_catalog_snapshots s ON s.id=r.source_snapshot_id
 JOIN public.model_capabilities c ON c.id=r.capability_id AND c.offering_id=o.id
 JOIN public.model_tests t ON t.id=r.test_id AND t.offering_id=o.id
 JOIN public.price_versions p ON p.id=r.price_version_id AND p.offering_id=o.id
+JOIN public.model_source_receipts s ON s.id=r.source_snapshot_id
 WHERE o.status='published' AND o.published_at IS NOT NULL AND o.published_at <= $1
 	AND NOT EXISTS (SELECT 1 FROM public.model_capabilities other_c
 		WHERE other_c.offering_id=o.id AND other_c.id<>r.capability_id)
-    AND o.upstream_snapshot_id=r.source_snapshot_id AND s.fetch_status='succeeded'
-    AND s.source_scope=r.credential_scope
+    AND o.upstream_snapshot_id=r.source_snapshot_id
+    AND s.fetch_status='succeeded' AND s.source_scope=r.credential_scope
     AND o.upstream_model_id=r.upstream_model_id
     AND o.display_name=r.reviewed_display_name
     AND o.public_description IS NOT DISTINCT FROM r.reviewed_public_description
@@ -164,25 +165,59 @@ func (s PublicStore) readPublic(ctx context.Context, keyID string, allowedOfferi
 		item, ok := reviewedPublicModel(row.offeringID, row.modelID, row.name, row.description, row.capability,
 			row.rawParameters, row.unit, row.rule, row.maxPoints)
 		if ok {
-			item.Price = publicCatalogPrice(item.Price, row.priceVersionRule)
-			if row.capability == "video_generation" && row.unit == string(pricing.Second) {
+			if row.publicOverride != nil {
+				item.Description = ""
+				if description, safe := operatorPublicDescription(*row.publicOverride); safe {
+					item.Description = description
+				}
+			}
+			item.API = apiCapabilities(item.Capability, row.constraints)
+			if publicationOnly(row.constraints) {
+				item.Price.MaxPoints = "" // there is no executable reservation ceiling
+			}
+			upscale := len(item.Modes) == 1 && item.Modes[0] == videoUpscaleMode
+			if upscale {
+				if len(item.API) != 1 || item.API[0].Mode != videoUpscaleMode {
+					continue
+				}
+			} else {
+				item.Price = publicCatalogPrice(item.Price, row.priceVersionRule)
+			}
+			if !upscale && row.capability == "video_generation" && row.unit == string(pricing.Second) {
 				if c, err := parseQuoteContract(row.constraints, row.offeringID, pricing.Second, row.maxPoints); err == nil && c.RequestSeconds {
 					item.Price.MaxPoints = "" // internal accounting ceiling is not a model-wide quote
 				}
 			}
-			item.API = apiCapabilities(item.Capability, row.constraints)
-			if item.Capability == "text" {
-				var limits struct {
-					Output uint64 `json:"activation_max_output_tokens"`
-				}
-				if json.Unmarshal(row.constraints, &limits) == nil {
-					item.MaxOutputTokens = limits.Output
-				}
-			}
-			if item.Capability == "video_generation" {
+			if item.Capability == "video_generation" && !upscale {
 				item.Modes = PublicModes(item.Capability, publishedVideoImageInput(item.API))
 			}
-			item.Icon = modelicon.Public(row.icon)
+			projectPublicCapabilities(&item, row.constraints, upscale)
+			if item.Capability == "text" && item.Price.Unit == string(pricing.Tiered) && len(item.API) > 0 {
+				item.Price.TieredEstimate = publicTieredPriceEstimate(row)
+				if item.Price.TieredEstimate != nil {
+					item.Price.Rule = "按实际用量结算；以下为短上下文参考估算"
+				}
+			}
+			if item.Capability == "video_generation" && !upscale && slices.ContainsFunc(item.API, func(route APICapability) bool {
+				return route.Endpoint == "/v1/videos" && route.MediaInputs["videos"] > 0
+			}) {
+				item.Modes = append(item.Modes, "video_to_video")
+			}
+			if item.Capability == "video_generation" && !upscale && len(item.API) == 1 && len(item.API[0].VideoUploads) > 0 {
+				if item.API[0].MediaInputs["audios"] > 0 || item.API[0].MediaInputs["audio_reference"] > 0 {
+					item.Modes = append(item.Modes, "reference_to_video")
+				}
+				for name, slot := range item.API[0].VideoUploads {
+					if !slot.Required {
+						continue
+					}
+					item.Modes = slices.DeleteFunc(item.Modes, func(mode string) bool {
+						return mode == "text_to_video" || mode == "image_to_video" && (name == "videos" || name == "audios" || name == "audio_reference") || (mode == "video_to_video" || mode == "reference_to_video") && (name == "start_frame" || name == "end_frame")
+					})
+				}
+			}
+			item.Icon = modelicon.ForModel(row.icon, row.upstreamModel)
+			item.MetricsModelID = row.upstreamModel
 			item.PublishedAt = row.publishedAt.UTC()
 			result = append(result, item)
 		}
@@ -237,18 +272,31 @@ func reviewedPublicModel(offeringID, id, name, description, capability string, r
 		description = ""
 	}
 	price := publicPriceProjection(unit, rule, maxPoints)
-	postpay := unit == "tiered" || unit == "token"
 	if !validCatalogUUID(offeringID) || !validIdentifier(id, 160) || !validPublicCopy(name, description, price.Rule) || !validCapability(capability) ||
-		!validBillingUnit(unit) || (!(postpay && price.MaxPoints == "") && !validPoints(price.MaxPoints)) || len(rawParameters) > 64<<10 ||
+		!validBillingUnit(unit) || len(rawParameters) > 64<<10 ||
 		json.Unmarshal(rawParameters, &params) != nil || hasDuplicateJSONKeys(rawParameters) {
+		return PublicModel{}, false
+	}
+	// Reviewed Second contracts require a numeric cap. An exact upscale with
+	// its generated public mode and fixed resolution is the sole exception;
+	// the existing SQL gate also requires current activation provenance.
+	resolution := VideoUpscaleResolution(id)
+	upscale := resolution != "" && capability == "video_generation" && unit == string(pricing.Second) &&
+		rule == videoUpscalePublicRule && price.MaxPoints == "" && params["mode"] == videoUpscaleMode && params["resolution"] == resolution
+	postpay := unit == "tiered" || unit == "token" || upscale
+	if !(postpay && price.MaxPoints == "") && !validPoints(price.MaxPoints) {
 		return PublicModel{}, false
 	}
 	params, err := clonePublicParameters(params)
 	if err != nil || !safePublicParameters(params) {
 		return PublicModel{}, false
 	}
+	modes := PublicModes(capability, params["reference_image"] == true)
+	if upscale {
+		modes = []string{videoUpscaleMode}
+	}
 	return PublicModel{ID: id, OfferingID: offeringID, Name: name, Description: description, Capability: capability,
-		Modes: PublicModes(capability, params["reference_image"] == true), Parameters: publicCatalogParameters(params), Price: price}, true
+		Modes: modes, Parameters: publicCatalogParameters(params), Price: price}, true
 }
 
 // Public copy is reviewed but still untrusted. Bound both persisted and
@@ -361,7 +409,7 @@ var missingReviewFields = []string{
 // the unpersisted review fields as missing, even when every SQL check passes.
 const publishedReviewQuery = `SELECT o.id::text, o.public_model_id,
     o.upstream_snapshot_id IS NOT NULL AND EXISTS (
-        SELECT 1 FROM public.upstream_catalog_snapshots s
+        SELECT 1 FROM public.model_source_receipts s
         WHERE s.id=o.upstream_snapshot_id AND s.fetch_status='succeeded'),
     o.published_at IS NOT NULL AND o.published_at <= $1,
     EXISTS (SELECT 1 FROM public.model_capabilities c WHERE c.offering_id=o.id),

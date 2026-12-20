@@ -5,23 +5,17 @@ import ts from 'typescript'
 import { compileScript, parse } from 'vue/compiler-sfc'
 import { createRenderer, h, nextTick, reactive } from 'vue'
 import { ApiError } from '../src/api/client.ts'
+import { createMockApi } from '../src/api/mock.ts'
 
 const moduleUrl = source => `data:text/javascript,${encodeURIComponent(source)}`
 const transpile = source => ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText
-const loadMock = async () => {
-  const js = transpile(readFileSync(new URL('../src/api/mock.ts', import.meta.url), 'utf8'))
-  const linked = js.replace(/from ['"]\.\/(client|types|mock-activation-export|mock-usage)(?:\.ts)?['"]/g, (_, name) => `from ${JSON.stringify(new URL(`../src/api/${name}.ts`, import.meta.url).href)}`)
-  return (await import(moduleUrl(`import.meta.env = {};\n${linked}`))).createMockApi
-}
-
 test('mock keeps recoverable Key secrets out of list and removes them on deletion', async () => {
-  const createMockApi = await loadMock()
   const api = createMockApi('user')
   await assert.rejects(api.keySecret('key-demo-001'), { status: 401 })
   api.setToken('mock-user-session')
   await assert.rejects(api.keySecret('key-demo-001'), { status: 404 })
-  const first = await api.createKey('first', ['test-model'])
-  const second = await api.createKey('second', ['test-model'])
+  const first = await api.createKey('first')
+  const second = await api.createKey('second')
   assert.notEqual(first.key_id, second.key_id)
   assert.notEqual(first.secret, second.secret)
   assert.ok((await api.keys()).items.every(row => !('secret' in row)))

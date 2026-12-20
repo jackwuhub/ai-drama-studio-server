@@ -1,50 +1,156 @@
 #!/usr/bin/env bash
 set -euo pipefail
-base=$1 release=$2 service=$3 port=$4 user=$5
+base=$1 release=$2 service=$3 port=$4 user=$5 scope=${6:-all}
+case "$scope" in all|api|web|rollback) ;; *) exit 2;; esac
+if ! [[ "$release" =~ ^r-[0-9]{8}-[0-9]{6}-[0-9a-f]{12}$ ]]; then
+  [[ "$scope" = rollback && "$release" =~ ^r-[0-9a-f]{32}$ ]] || exit 2
+fi
+[[ "$service" =~ ^[A-Za-z_][A-Za-z0-9_-]*$ && "$user" =~ ^[A-Za-z_][A-Za-z0-9_-]*$ ]] || exit 2
 umask 077
 cd "$base"
-test -f "releases/$release/api" && test -f "releases/$release/web/index.html" && test -f "releases/$release/web/admin/index.html" || { echo '上传内容不完整' >&2; exit 1; }
-test -f "releases/$release/app.env" && test ! -L "releases/$release/app.env" || { echo '服务配置缺失或类型不安全' >&2; exit 1; }
-chmod 600 "releases/$release/app.env"
-chmod 755 "releases/$release/api"
-chmod 755 . releases "releases/$release" "releases/$release/web" "releases/$release/web/admin"
-find "releases/$release/web" -type d -exec chmod 755 {} +
-find "releases/$release/web" -type f -exec chmod 644 {} +
-
-# Install/update the service with absolute paths; no shell evaluates config values.
-unit=$(mktemp)
-trap 'rm -f "$unit"' EXIT
-printf '[Unit]\nDescription=AI Drama Studio API\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\nType=simple\nUser=%s\nWorkingDirectory=%s\nEnvironmentFile=%s/current/app.env\nExecStart=%s/current/api\nRestart=on-failure\nRestartSec=3\nNoNewPrivileges=true\nProtectSystem=strict\nProtectHome=true\nPrivateTmp=true\nReadOnlyPaths=%s\n\n[Install]\nWantedBy=multi-user.target\n' "$user" "$base" "$base" "$base" "$base" > "$unit"
-sudo -n install -m 0644 "$unit" "/etc/systemd/system/$service.service"
-sudo -n systemctl daemon-reload
-
+base=$(pwd -P)
+exec 9>.activate.lock
+flock -n 9 || { echo '已有另一个发布正在切换版本' >&2; exit 1; }
+next="releases/$release"
 previous=''
 if test -L current; then previous=$(readlink current); fi
-rollback() {
-if test -n "$previous"; then
-    ln -sfn "$previous" current.next
-    mv -Tf current.next current
-    sudo -n systemctl restart "$service.service" || true
-    sudo -n nginx -t && sudo -n systemctl reload nginx || true
-    echo '健康检查未通过，已恢复上一版本；请检查 journalctl 日志' >&2
-  else
-    rm -f current
-    sudo -n systemctl stop "$service.service" || true
-    echo '首次发布失败，无可回滚版本；已停止服务' >&2
-  fi
+test -d "$next" && test ! -L "$next" || { echo '找不到目标版本目录' >&2; exit 1; }
+if test "$scope" = rollback && test "$previous" = "$next"; then
+  echo "目标版本已在线：$release"
+  exit 0
+fi
+require_file() {
+  test -s "$next/$1" && test ! -L "$next/$1" || { echo "发布缺少有效文件：$1" >&2; exit 1; }
 }
-trap rollback ERR
-ln -s "releases/$release" current.next
+# Resolve the other component under the activation lock. Keep direct links to
+# immutable artifacts, not to `current` or through a chain of partial releases.
+retain() {
+  local source artifact=$1
+  source=$(readlink -e -- "$previous/$1") || { echo "单端发布需要先整套发布：缺少 $1" >&2; exit 1; }
+  # Older releases shipped app.env as a symlink to app.production.env.
+  if test "$1" = app.env && test "${source##*/}" = app.production.env; then artifact=app.production.env; fi
+  case "$source" in "$base"/releases/r-*/"$artifact") ;; *) echo "无效的已发布路径：$1" >&2; exit 1;; esac
+  ln -s "../${source#"$base/releases/"}" "$next/$1"
+}
+if test "$scope" = rollback; then
+  test ! -e "$next/.pending" || { echo '目标不是已可用的历史版本' >&2; exit 1; }
+  for name in api api.conf app.env web web.conf; do
+    resolved=$(readlink -e -- "$next/$name") || { echo "目标版本缺少 $name" >&2; exit 1; }
+    case "$resolved" in
+      "$base"/releases/r-*/"$name") ;;
+      "$base"/releases/r-*/app.production.env) test "$name" = app.env || exit 1 ;;
+      *) exit 1;;
+    esac
+  done
+  for name in api api.conf app.env web.conf web/index.html web/admin/index.html; do test -s "$next/$name" || exit 1; done
+elif test "$scope" = web; then
+  test -n "$previous" || { echo '首次请整套发布'; exit 1; }
+  for name in api api.conf app.env; do retain "$name"; done
+else
+  for name in api api.conf app.env; do require_file "$name"; done
+  chmod 600 "$next/app.env"
+  chmod 644 "$next/api.conf"
+  chmod 755 "$next/api"
+fi
+if test "$scope" = rollback; then
+  :
+elif test "$scope" = api; then
+  test -n "$previous" || { echo '首次请整套发布'; exit 1; }
+  for name in web web.conf; do retain "$name"; done
+else
+  for name in web.conf web/index.html web/admin/index.html; do require_file "$name"; done
+  chmod 644 "$next/web.conf"
+  find "$next/web" -type d -exec chmod 755 {} +
+  find "$next/web" -type f -exec chmod 644 {} +
+fi
+chmod 755 . releases "$next"
+
+# No uploaded content is exposed by nginx. Keep the existing diagnostic path
+# for older binaries and reserve a private root for other runtime media.
+if test "$scope" != rollback; then
+  sudo -n install -d -m 0755 "/var/log/$service"
+  sudo -n install -d -m 0750 "/var/log/$service/nginx"
+fi
+
+# Install/update the service with absolute paths; no shell evaluates config values.
+if test "$scope" = all; then
+unit=$(mktemp)
+trap 'rm -f "$unit"' EXIT
+printf '[Unit]\nDescription=AI Drama Studio API\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\nType=simple\nUser=%s\nWorkingDirectory=%s\nStateDirectory=%s %s/assets/uploads %s/assets/static %s/assets/images\nStateDirectoryMode=0700\nLogsDirectory=%s/api\nLogsDirectoryMode=0700\nStandardOutput=append:/var/log/%s/api/server.log\nStandardError=inherit\nEnvironment=APP_OPERATOR_TEST_DIR=/var/lib/%s/operator-tests\nEnvironmentFile=%s/current/app.env\nExecStart=%s/current/api\nRestart=on-failure\nRestartSec=3\nNoNewPrivileges=true\nProtectSystem=strict\nProtectHome=true\nPrivateTmp=true\nReadOnlyPaths=%s\n\n[Install]\nWantedBy=multi-user.target\n' "$user" "$base" "$service" "$service" "$service" "$service" "$service" "$service" "$service" "$base" "$base" "$base" > "$unit"
+sudo -n install -m 0644 "$unit" "/etc/systemd/system/$service.service"
+sudo -n systemctl daemon-reload
+elif test "$scope" = api; then
+  sudo -n systemctl is-active --quiet "$service.service"
+fi
+
+api_touched=0 nginx_touched=0
+rollback() {
+  local failed=0
+  trap - ERR
+  if test -n "$previous"; then
+    { ln -sfn "$previous" current.next && mv -Tf current.next current; } || failed=1
+    if test "$api_touched" = 1; then sudo -n systemctl restart "$service.service" || failed=1; fi
+  else
+    rm -f current || failed=1
+    if test "$api_touched" = 1; then sudo -n systemctl stop "$service.service" || failed=1; fi
+  fi
+  if test "$nginx_touched" = 1; then
+    { sudo -n nginx -t && sudo -n systemctl reload nginx; } || failed=1
+  fi
+  if test "$failed" -ne 0; then
+    echo '发布失败，自动恢复未完全成功；请立即检查 Nginx 和 systemd' >&2
+  elif test -n "$previous"; then
+    echo '发布失败，已切回上一版本；请检查日志' >&2
+  else
+    echo '首次发布失败，已停止服务并撤下本项目站点' >&2
+  fi
+  exit 1
+}
+ln -s "$next" current.next
 mv -Tf current.next current
+trap rollback ERR
 sudo -n nginx -t
+if test "$scope" != web; then
+  api_touched=1
+  sudo -n systemctl restart "$service.service"
+  healthy=0
+  for attempt in {1..10}; do
+    if curl --noproxy '*' --silent --fail --max-time 2 "http://127.0.0.1:$port/readyz" | grep -qx '{"status":"ready"}'; then healthy=1; break; fi
+    sleep 1
+  done
+  test "$healthy" = 1
+fi
+nginx_touched=1
 sudo -n systemctl reload nginx
-sudo -n systemctl enable "$service.service" >/dev/null
-sudo -n systemctl restart "$service.service"
-healthy=0
-for attempt in 1 2 3 4 5 6 7 8 9 10; do
-  if curl --silent --fail --max-time 2 "http://127.0.0.1:$port/readyz" | grep -qx '{"status":"ready"}'; then healthy=1; break; fi
-  sleep 1
-done
-if test "$healthy" -ne 1; then false; fi
+expect_status() {
+  local code attempt
+  for attempt in {1..6}; do
+    if code=$(curl --noproxy '*' -sS --max-time 3 -H "Host: $1" -o /dev/null -w '%{http_code}' "http://127.0.0.1$2") && test "$code" = "$3"; then
+      printf '%s%s -> %s\n' "$1" "$2" "$code"
+      return 0
+    fi
+    sleep 1
+  done
+  printf '%s%s expected %s, got %s\n' "$1" "$2" "$3" "${code:-000}" >&2
+  return 1
+}
+if test "$scope" != api; then
+  expect_status console.yuchuangworks.com / 200
+  expect_status ops.yuchuangworks.com / 200
+fi
+if test "$scope" != web; then
+  expect_status api.yuchuangworks.com /v1/models 401
+fi
+if test "$scope" = all; then sudo -n systemctl enable "$service.service" >/dev/null; fi
 trap - ERR
+if test "$scope" != rollback; then
+  touch "$next/.activated"
+  if test -e "$next/.pending"; then unlink "$next/.pending"; fi
+  rotation=$(mktemp)
+  printf '/var/log/%s/api/server.log /var/log/%s/nginx/*.log {\n    daily\n    maxsize 50M\n    rotate 7\n    compress\n    missingok\n    notifempty\n    copytruncate\n}\n' "$service" "$service" > "$rotation"
+  if ! sudo -n install -m 0644 "$rotation" "/etc/logrotate.d/$service"; then
+    echo '发布已通过验收，但日志轮转配置安装失败' >&2
+  fi
+  unlink "$rotation"
+fi
 echo "发布激活：$release"

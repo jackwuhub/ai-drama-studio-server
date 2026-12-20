@@ -23,7 +23,7 @@ test('user task, wallet and Key model labels prepend the shared icon', () => {
   const tasks = readModule('user-generations/index')
   assert.match(tasks, /<ModelIcon :model-id="record\.model_id \|\| record\.model" :upstream="record\.icon" \/><span class="task-cell-ellipsis"[^>]+>\{\{ state\.publicText\(record\.model, 120\) \}\}/)
   assert.ok(tasks.includes('<ModelIcon :model-id="state.selectedGeneration.model_id || state.selectedGeneration.model" :upstream="state.selectedGeneration.icon" />{{ state.publicText(state.selectedGeneration.model, 120) }}'))
-  assert.match(readModule('wallet/index'), /<ModelIcon :model-id="record\.model" :upstream="record\.icon" \/>\{\{ record\.model \}\}/)
+  assert.match(readModule('wallet/index'), /<ModelIcon v-if="record\.model \|\| record\.icon" :model-id="record\.model" :upstream="record\.icon" \/>\{\{ record\.model \|\| '未命名模型' \}\}/)
   assert.match(readModule('api-keys/KeyModelInfo'), /<ModelIcon [^>]+:upstream="model\.icon" \/>\{\{ keyModelName\(model\) \}\}/)
   const keys = readModule('api-keys/index')
   assert.match(keys, /<KeyModels\s/)
@@ -32,12 +32,20 @@ test('user task, wallet and Key model labels prepend the shared icon', () => {
   assert.match(detail, /<KeyModelPicker\s/)
   assert.match(detail, /<KeyModelInfo\s/)
   assert.match(readModule('api-keys/KeyModelPicker'), /<KeyModelInfo :model="model" \/>/)
-  assert.equal([...keys.matchAll(/<ModelIcon :model-id="record\.public_model_id" [^>]*\/>\{\{ record\.public_model_id \}\}/g)].length, 2)
+  assert.match(keys, /<ModelIcon v-if="record\.public_model_id" :model-id="record\.public_model_id" [^>]*\/>\{\{ usageModelName\(record\.public_model_id\) \}\}/)
+  assert.doesNotMatch(keys, /本人任务摘要|state\.keyJobs/)
 })
 
 test('public catalog keeps its model icon without a per-card listing badge', () => {
   const catalog = readModule('public-models/index')
-  assert.match(catalog, /<ModelIcon :model-id="model\.id" :upstream="model\.icon" \/>[\s\S]*?<h3>\{\{ modelName\(model\) \}\}<\/h3>/)
+  assert.match(readModule('public-models/PublicModelCard'), /<ModelIcon :model-id="model\.id" :upstream="model\.icon" \/>[\s\S]*?<h3>\{\{ name \}\}<\/h3>/)
   assert.match(catalog, /<h2><ModelIcon :model-id="selectedModel\.id" :upstream="selectedModel\.icon" \/>\{\{ modelName\(selectedModel\) \}\}<\/h2>/)
   assert.doesNotMatch(catalog, /listed-badge|>已上架</)
+})
+
+test('public model cards and detail show the platform reference sale price from the catalog', () => {
+  const catalog = readModule('public-models/index')
+  assert.match(readModule('public-models/PublicModelCard'), /<ModelPrice :price="model\.price" \/>/)
+  assert.match(catalog, /<ModelPrice :price="selectedModel\.price" \/>/)
+  assert.match(readModule('public-models/ModelPrice'), /<strong>平台参考售价<\/strong>/)
 })

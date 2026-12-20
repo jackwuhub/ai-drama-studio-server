@@ -17,6 +17,7 @@ import (
 
 	"ai-drama-studio-server/internal/apikey"
 	"ai-drama-studio-server/internal/generation"
+	"ai-drama-studio-server/internal/models"
 	"github.com/gin-gonic/gin"
 )
 
@@ -30,13 +31,17 @@ type protocolTextSubmitter interface {
 
 // RegisterTextProtocolRoutes installs the standalone Key-authenticated Chat
 // Completions and Messages API. These routes never use a browser session.
-func RegisterTextProtocolRoutes(router *gin.Engine, service protocolTextSubmitter, keys protocolKeyAuthenticator) {
+func RegisterTextProtocolRoutes(router *gin.Engine, service protocolTextSubmitter, keys protocolKeyAuthenticator, catalog ...models.PublicStore) {
 	if service == nil || keys == nil {
 		return
 	}
-	router.POST("/v1/chat/completions", serveTextProtocol(service, keys, generation.TextOpenAI))
-	router.POST("/v1/messages", serveTextProtocol(service, keys, generation.TextAnthropic))
-	router.POST("/v1/responses", serveTextProtocol(service, keys, generation.TextResponses))
+	group := router.Group("/v1")
+	if len(catalog) != 0 {
+		group.Use(withPublicModelNames(catalog[0]))
+	}
+	group.POST("/chat/completions", serveTextProtocol(service, keys, generation.TextOpenAI))
+	group.POST("/messages", serveTextProtocol(service, keys, generation.TextAnthropic))
+	group.POST("/responses", serveTextProtocol(service, keys, generation.TextResponses))
 }
 
 func serveTextProtocol(service protocolTextSubmitter, keys protocolKeyAuthenticator, protocol generation.TextProtocol) gin.HandlerFunc {
@@ -44,6 +49,12 @@ func serveTextProtocol(service protocolTextSubmitter, keys protocolKeyAuthentica
 		c.Header("Cache-Control", "no-store")
 		requestID := rand.Text()
 		c.Header("Request-Id", "req_"+requestID)
+		rejectInput := func(code, message string) {
+			// These messages are fixed validator diagnostics, not request data.
+			slog.InfoContext(c.Request.Context(), "text request validation rejected", "route", safeRoute(c),
+				"request_id", "req_"+requestID, "status", http.StatusBadRequest, "code", code, "reason", message)
+			writeProtocolError(c, protocol, http.StatusBadRequest, code, message)
+		}
 		secret, ok := protocolSecret(c, protocol)
 		if !ok {
 			writeProtocolError(c, protocol, http.StatusUnauthorized, "invalid_api_key", "Invalid platform API key.")
@@ -59,13 +70,13 @@ func serveTextProtocol(service protocolTextSubmitter, keys protocolKeyAuthentica
 			return
 		}
 		if protocol == generation.TextAnthropic && (!protocolHeaderEquals(c.Request.Header, "Anthropic-Version", "2023-06-01") || len(c.Request.Header.Values("Anthropic-Beta")) != 0) {
-			writeProtocolError(c, protocol, http.StatusBadRequest, "unsupported_version", "Use anthropic-version: 2023-06-01. Anthropic beta headers are not supported.")
+			rejectInput("unsupported_version", "Use anthropic-version: 2023-06-01. Anthropic beta headers are not supported.")
 			return
 		}
 		idempotencyKey := "protocol_" + requestID
 		if header := c.Request.Header.Values("Idempotency-Key"); len(header) != 0 {
 			if len(header) != 1 || header[0] == "" || len(header[0]) > 128 || strings.TrimSpace(header[0]) != header[0] || strings.ContainsAny(header[0], "\r\n\x00,") {
-				writeProtocolError(c, protocol, http.StatusBadRequest, "invalid_idempotency_key", "Invalid Idempotency-Key header.")
+				rejectInput("invalid_idempotency_key", "Invalid Idempotency-Key header.")
 				return
 			}
 			idempotencyKey = header[0]
@@ -77,13 +88,25 @@ func serveTextProtocol(service protocolTextSubmitter, keys protocolKeyAuthentica
 			if errors.As(err, &limit) {
 				writeProtocolError(c, protocol, http.StatusRequestEntityTooLarge, "request_too_large", "The request exceeds 1 MiB.")
 			} else {
-				writeProtocolError(c, protocol, http.StatusBadRequest, "invalid_request", "The request could not be read.")
+				rejectInput("invalid_request", "The request could not be read.")
 			}
 			return
 		}
 		input, err := parseTextProtocolInput(raw, protocol)
 		if err != nil {
-			writeProtocolError(c, protocol, http.StatusBadRequest, "invalid_request", err.Error())
+			rejectInput("invalid_request", err.Error())
+			return
+		}
+		modelID, err := resolvePublicModelName(c, input.model)
+		if err != nil {
+			status, code, message := protocolGenerationError(err)
+			writeProtocolError(c, protocol, status, code, message)
+			return
+		}
+		publicModel, err := displayPublicModelName(c, input.model, modelID)
+		if err != nil {
+			status, code, message := protocolGenerationError(err)
+			writeProtocolError(c, protocol, status, code, message)
 			return
 		}
 		c.Header("Idempotency-Key", idempotencyKey)
@@ -93,10 +116,10 @@ func serveTextProtocol(service protocolTextSubmitter, keys protocolKeyAuthentica
 		} else if protocol == generation.TextResponses {
 			id = "resp_" + requestID
 		}
-		out := &protocolOutput{c: c, protocol: protocol, stream: input.stream, includeUsage: input.includeUsage, model: input.model, id: id, created: time.Now().Unix()}
+		out := &protocolOutput{c: c, protocol: protocol, stream: input.stream, includeUsage: input.includeUsage, privateSkill: input.skill != nil, model: publicModel, id: id, created: time.Now().Unix()}
 		result, err := service.Submit(c.Request.Context(), generation.SubmitRequest{
-			UserID: actor.UserID, KeyID: actor.ID, ModelID: input.model, Capability: "text", IdempotencyKey: idempotencyKey,
-			Body: input.body, TextProtocol: protocol,
+			UserID: actor.UserID, KeyID: actor.ID, ModelID: modelID, Capability: "text", IdempotencyKey: idempotencyKey,
+			Body: input.body, TextProtocol: protocol, Skill: input.skill,
 			TextProtocolJob:  func(jobID string) { c.Header("X-Generation-Job-Id", jobID) },
 			TextOutputCapped: func(limit uint64) { c.Header("X-Effective-Max-Output-Tokens", strconv.FormatUint(limit, 10)) },
 		}, out.receive)
@@ -122,13 +145,13 @@ func serveTextProtocol(service protocolTextSubmitter, keys protocolKeyAuthentica
 		case err != nil:
 			var invalid *generation.TextParameterError
 			if protocol == generation.TextOpenAI && errors.As(err, &invalid) {
-				slog.InfoContext(c.Request.Context(), "chat request rejected", "model", input.model, "code", "invalid_request", "param", invalid.Param, "reason", invalid.Message)
+				slog.InfoContext(c.Request.Context(), "chat request rejected", "model", publicModel, "code", "invalid_request", "param", invalid.Param, "reason", invalid.Message)
 				writeProtocolError(c, protocol, http.StatusBadRequest, "invalid_request", invalid.Message, invalid.Param)
 				return
 			}
 			status, code, message := protocolGenerationError(err)
 			if protocol == generation.TextOpenAI {
-				slog.InfoContext(c.Request.Context(), "chat request rejected", "model", input.model, "status", status, "code", code, "job_id", result.JobID, "cause_type", fmt.Sprintf("%T", err))
+				slog.InfoContext(c.Request.Context(), "chat request rejected", "model", publicModel, "status", status, "code", code, "job_id", result.JobID, "cause_type", fmt.Sprintf("%T", err))
 			}
 			writeProtocolError(c, protocol, status, code, message)
 		default:
@@ -159,6 +182,7 @@ type protocolTextInput struct {
 	model                string
 	stream, includeUsage bool
 	body                 json.RawMessage
+	skill                *generation.SkillContext
 }
 
 func protocolObject(raw []byte) (map[string]json.RawMessage, error) {
@@ -195,6 +219,10 @@ func protocolObject(raw []byte) (map[string]json.RawMessage, error) {
 func parseTextProtocolInput(raw []byte, protocol generation.TextProtocol) (protocolTextInput, error) {
 	var input protocolTextInput
 	body, err := protocolObject(raw)
+	if err != nil {
+		return input, err
+	}
+	input.skill, err = takeGatewaySkill(body)
 	if err != nil {
 		return input, err
 	}
@@ -274,8 +302,10 @@ func protocolGenerationError(err error) (int, string, string) {
 	switch {
 	case errors.Is(err, generation.ErrProtocolStreaming):
 		return http.StatusBadRequest, "streaming_unavailable", "Streaming Messages requires a model with native Anthropic transport. Set stream to false for this model."
-	case errors.Is(err, generation.ErrAdmission), errors.Is(err, apikey.ErrModel):
+	case errors.Is(err, generation.ErrAdmission), errors.Is(err, apikey.ErrModel), errors.Is(err, models.ErrPublicModelNotFound):
 		return http.StatusNotFound, "model_not_found", "The model is unavailable for this API key and capability."
+	case code == "SKILL_OPTION_UNAVAILABLE":
+		return http.StatusBadRequest, "skill_option_unavailable", "The selected Skill is unavailable. Reload the Skill options."
 	case status == http.StatusUnprocessableEntity:
 		return http.StatusBadRequest, "invalid_request", "This model does not accept the supplied parameters or protocol features."
 	case errors.Is(err, generation.ErrPriorUsagePending):

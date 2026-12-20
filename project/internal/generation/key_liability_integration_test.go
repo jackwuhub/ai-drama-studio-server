@@ -51,7 +51,7 @@ func TestKeyLiabilitiesUnidentifiedSubmissionsPostgres(t *testing.T) {
 	}
 	defer tx.Rollback(context.Background())
 	setup := []string{
-		`CREATE TEMP TABLE api_keys (id uuid, user_id uuid, points_limit numeric, consumed_points numeric DEFAULT 0,
+		`CREATE TEMP TABLE api_keys (id uuid, user_id uuid, model_access_mode text DEFAULT 'allowlist', points_limit numeric, consumed_points numeric DEFAULT 0,
 			reserved_points numeric DEFAULT 0, status text DEFAULT 'active', expires_at timestamptz)`,
 		`CREATE TEMP TABLE api_key_allowed_models (api_key_id uuid, offering_id uuid)`,
 		`CREATE TEMP TABLE users (id uuid)`,
@@ -78,7 +78,6 @@ func TestKeyLiabilitiesUnidentifiedSubmissionsPostgres(t *testing.T) {
 		args []any
 	}{
 		{`INSERT INTO api_keys (id,user_id) VALUES ($1,$2)`, []any{testKey, testUser}},
-		{`INSERT INTO api_key_allowed_models VALUES ($1,$2)`, []any{testKey, testOffering}},
 		{`INSERT INTO model_activation_contracts VALUES ($1,3)`, []any{testActivation}},
 	} {
 		if _, err := tx.Exec(ctx, step.sql, step.args...); err != nil {
@@ -108,6 +107,15 @@ func TestKeyLiabilitiesUnidentifiedSubmissionsPostgres(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	check("allowlist-mode key denies without whitelist row", "", true, ErrAdmission)
+	update(`UPDATE api_keys SET model_access_mode='all' WHERE id=$1`, testKey)
+	check("all-mode key admits without whitelist row", "", true, nil)
+	update(`UPDATE api_keys SET status='revoked' WHERE id=$1`, testKey)
+	check("all-mode key still requires active status", "", true, ErrAdmission)
+	update(`UPDATE api_keys SET status='active' WHERE id=$1`, testKey)
+	update(`UPDATE api_keys SET model_access_mode='allowlist' WHERE id=$1`, testKey)
+	update(`INSERT INTO api_key_allowed_models VALUES ($1,$2)`, testKey, testOffering)
+	check("allowlist-mode key admits listed offering", "", true, nil)
 	a := insertUnknown("30 seconds")
 	check("recent unknown does not block", "", true, nil)
 	update(`UPDATE generation_jobs SET capability='text' WHERE id=$1`, a)
@@ -145,6 +153,9 @@ func TestKeyLiabilitiesUnidentifiedSubmissionsPostgres(t *testing.T) {
 	update(`UPDATE upstream_calls SET dispatch_activation_id=$2 WHERE job_id=$1`, b, testActivation)
 	check("known ceiling fits exact Key budget", "2", true, nil)
 	check("known ceiling still counts against capped Key", "3", true, apikey.ErrLimit)
+	update(`UPDATE api_keys SET model_access_mode='all' WHERE id=$1`, testKey)
+	check("all-mode key still enforces capped liabilities", "3", true, apikey.ErrLimit)
+	update(`UPDATE api_keys SET model_access_mode='allowlist' WHERE id=$1`, testKey)
 	check("unbounded request allowed with budget remaining after known liabilities", "", true, nil)
 	update(`UPDATE api_keys SET points_limit=3 WHERE id=$1`, testKey)
 	check("known liability consumes all remaining budget", "", true, apikey.ErrLimit)

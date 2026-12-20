@@ -29,15 +29,18 @@ func TestPublicCatalogMetricsUsesExactIDAndPreservesZero(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	item := models.PublicModel{ID: "real", Name: "Real"}
+	item := models.PublicModel{ID: "mdl-platform", Name: "Public Model", MetricsModelID: "real"}
 	public, _ := json.Marshal(m.project(item))
-	if !strings.Contains(string(public), `"connectivity_rate":0`) || !strings.Contains(string(public), `"connectivity_window_minutes":1440`) || strings.Contains(string(public), "private") {
+	if !strings.Contains(string(public), `"id":"mdl-platform"`) || !strings.Contains(string(public), `"connectivity_rate":0`) || !strings.Contains(string(public), `"connectivity_window_minutes":1440`) || strings.Contains(string(public), "private") || strings.Contains(string(public), `"real"`) {
 		t.Fatalf("bad platform projection: %s", public)
 	}
 	for _, id := range []string{"unknown", "bad", "real-alias"} {
-		if m.project(models.PublicModel{ID: id}).ConnectivityRate != nil {
+		if m.project(models.PublicModel{ID: "real", MetricsModelID: id}).ConnectivityRate != nil {
 			t.Fatalf("invented measurement for %s", id)
 		}
+	}
+	if m.project(models.PublicModel{ID: "real"}).ConnectivityRate != nil {
+		t.Fatal("public ID must not substitute for a missing source binding")
 	}
 	if err := load(`{"success":false}`); err == nil || m.project(item).ConnectivityRate == nil {
 		t.Fatal("failed refresh removed a still fresh observation")

@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -13,6 +12,8 @@ import (
 
 	"ai-drama-studio-server/internal/media"
 )
+
+const GeminiImageSize, GeminiImageAspectRatio = "1K", "1:1"
 
 // CreateGeminiImage submits a single text-to-image request using AICost's
 // documented Gemini native interface. The requested size is fixed to 1K at
@@ -44,10 +45,13 @@ func (c *Client) createGeminiImage(ctx context.Context, model, prompt string, re
 	default:
 		return ImageResult{}, ErrImageInput
 	}
-	if ctx == nil || len(prompt) > maxImageRequestBytes || !utf8.ValidString(prompt) || strings.TrimSpace(prompt) == "" {
+	if ctx == nil || len(prompt) > maxImageRequestBytes || !utf8.ValidString(prompt) || strings.TrimSpace(prompt) == "" && len(reference) == 0 {
 		return ImageResult{}, ErrImageInput
 	}
-	parts := []map[string]any{{"text": prompt}}
+	parts := make([]map[string]any, 0, 2)
+	if strings.TrimSpace(prompt) != "" {
+		parts = append(parts, map[string]any{"text": prompt})
+	}
 	if len(reference) != 0 {
 		// Bound both validation and encoding before allocating the JSON body.
 		if len(reference) > base64.StdEncoding.DecodedLen(maxImageRequestBytes) ||
@@ -70,7 +74,7 @@ func (c *Client) createGeminiImage(ctx context.Context, model, prompt string, re
 		}},
 		"generationConfig": map[string]any{
 			"responseModalities": []string{"TEXT", "IMAGE"},
-			"imageConfig":        map[string]string{"imageSize": "1K", "aspectRatio": "1:1"},
+			"imageConfig":        map[string]string{"imageSize": GeminiImageSize, "aspectRatio": GeminiImageAspectRatio},
 		},
 	})
 	if err != nil || len(payload) > maxImageRequestBytes {
@@ -108,7 +112,7 @@ func (c *Client) submitGeminiImage(ctx context.Context, path string, payload []b
 		result.RequestID = ids[0]
 	}
 	if resp.StatusCode != http.StatusOK {
-		return result, fmt.Errorf("%w: HTTP %d", ErrStatus, resp.StatusCode)
+		return result, HTTPStatusError(resp.StatusCode)
 	}
 	if result.RequestID == "" || resp.ContentLength > maxImageResponseBytes {
 		return result, ErrResponse

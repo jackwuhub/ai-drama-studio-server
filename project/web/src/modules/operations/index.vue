@@ -17,12 +17,13 @@ const actions: Record<string, string> = {
   'invite_code.created': '创建邀请码', 'activation.redeemed': '兑换激活码', 'activation.created': '创建激活码',
   'activation.bound': '为用户签发激活码', 'wallet.recharged': '人工充值', 'wallet.reversed': '充值冲正',
   'api_key.created': '创建 API Key', 'api_key.paused': '暂停 API Key', 'api_key.resumed': '恢复 API Key', 'api_key.revoked': '删除 API Key', 'api_key.deleted': '删除 API Key',
-  'api_key.models_updated': '修改 API Key 模型白名单', 'api_key.admin_revealed': '查看用户 API Key 原文',
+  'api_key.models_updated': '修改 API Key 模型授权', 'api_key.admin_revealed': '查看用户 API Key 原文',
   'generation.submitted': '提交生成任务', 'generation.validated': '提交模型验证',
   'skill.created': '创建 Skill', 'skill.updated': '编辑 Skill', 'skill.published': '发布 Skill', 'skill.unpublished': '下架 Skill', 'skill.deleted': '删除 Skill',
   'skill_manual.category_created': '创建手册分类', 'skill_manual.document_created': '创建手册文档', 'skill_manual.document_updated': '编辑手册文档',
   'skill_manual.override_saved': '保存手册修改', 'skill_manual.override_deleted': '删除手册修改',
   'model.markup_updated': '更新模型加价', 'model.price_draft_saved': '保存定价草稿', 'model.offering_updated': '更新模型供应项',
+  'model.public_description_updated': '修改模型公开说明',
   'model.catalog_synced': '同步模型目录', 'model.catalog_change_acknowledged': '确认上游模型变更', 'model.test_imported': '导入模型测试',
 }
 const outcomes = { succeeded: '成功', failed: '失败', denied: '拒绝' }

@@ -1,0 +1,151 @@
+package models
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"math"
+
+	"ai-drama-studio-server/internal/pricing"
+	"github.com/jackc/pgx/v5"
+)
+
+// HasPublicationContract reports whether a saved configuration is complete
+// enough to publish. A priced, deliberately display-only model also qualifies.
+func (c CurrentConfiguration) HasPublicationContract() bool {
+	var rule pricing.Rule
+	var source PriceSource
+	return c.EndpointType != "" && c.PublicPriceRule != "" && isConfigObject(c.ExecutionConstraints) && isConfigObject(c.PublicParameters) &&
+		strictJSON(c.UpstreamReference, &source) == nil && validCatalogUUID(source.SnapshotID) && source.ModelID != "" &&
+		strictJSON(c.PricingRule, &rule) == nil && string(rule.Unit) == c.BillingUnit && validateListingRule(rule) == nil
+}
+
+func isConfigObject(raw []byte) bool {
+	var fields map[string]json.RawMessage
+	return json.Unmarshal(raw, &fields) == nil && fields != nil
+}
+
+const currentConfigurationIdentitySQL = `SELECT o.id::text,o.capability,COALESCE(o.upstream_snapshot_id::text,''),
+	COALESCE(o.channel_scope,s.source_scope,''),o.upstream_model_id,o.display_name,COALESCE(o.public_description,''),
+	o.public_model_id,o.status,COALESCE(s.fetch_status='succeeded' AND s.source_scope=COALESCE(o.channel_scope,s.source_scope),false)
+	FROM public.model_offerings o LEFT JOIN public.model_source_receipts s ON s.id=o.upstream_snapshot_id WHERE o.id=$1`
+
+// Provenance is earned either by the exact spec already saved for the trusted
+// source, a manual immutable receipt digest, or an exact retained catalog row.
+// The trusted editor supplies PriceSource; this is not a request DTO.
+const currentConfigurationVerifySourceSQL = `SELECT COALESCE(s.source_scope=$2 AND s.fetch_status='succeeded' AND $4::jsonb->>'model_name'=$3 AND (
+	 (s.manual_spec_digest IS NOT NULL AND s.manual_spec_digest=sha256(convert_to(($4::jsonb)::text,'UTF8')))
+	 OR (s.manual_spec_digest IS NULL AND EXISTS (SELECT 1 FROM public.upstream_catalog_snapshots u
+	  CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(u.payload #> '{data,models}')='array'
+	  THEN u.payload #> '{data,models}' ELSE '[]'::jsonb END) spec(model)
+	  WHERE u.id=s.id AND u.source_scope=s.source_scope AND u.fetch_status='succeeded'
+	    AND model=$4::jsonb AND model->>'model_name'=$3))),false)
+	FROM public.model_source_receipts s WHERE s.id=$1`
+
+// PrepareCurrentConfiguration derives the saving/publication projection from
+// the *final* template and price, never from an older activation. The caller
+// holds the offering row lock; if it is rebinding a draft to a new receipt,
+// that update must already be visible in this transaction. During adoption,
+// current may be a revision-zero value holding only the offering ID and a
+// legacy price with a populated, previously verified channel scope.
+func PrepareCurrentConfiguration(ctx context.Context, db quoteReader, current, next CurrentConfiguration, forPublication bool) (CurrentConfiguration, error) {
+	if !validCatalogUUID(next.OfferingID) || current.OfferingID != "" && current.OfferingID != next.OfferingID ||
+		current.Revision < 0 || current.Revision == math.MaxInt64 {
+		return CurrentConfiguration{}, ErrCatalogInput
+	}
+	var c activationCandidate
+	var status string
+	var receiptMatches bool
+	err := db.QueryRow(ctx, currentConfigurationIdentitySQL, next.OfferingID).Scan(&c.OfferingID, &c.Capability, &c.SnapshotID,
+		&c.Scope, &c.UpstreamModel, &c.Name, &c.Description, &c.PublicID, &status, &receiptMatches)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && status != "draft" && status != "unpublished" && status != "published" {
+		return CurrentConfiguration{}, ErrOfferingUnavailable
+	}
+	if err != nil {
+		return CurrentConfiguration{}, err
+	}
+	strict := forPublication || status == "published"
+	clearCurrentConfigurationProjection(&next)
+	if len(next.Specification) > 0 && !isConfigObject(next.Specification) {
+		return CurrentConfiguration{}, ErrCatalogInput
+	}
+	if next.BillingUnit == "" && len(next.PricingRule) == 0 && len(next.UpstreamReference) == 0 {
+		if strict {
+			return CurrentConfiguration{}, &ActivationBlocker{Reason: "请先保存有效的平台售价，再上架或更新已上架模型。"}
+		}
+		return next, nil
+	}
+	// The price identity expected by the legacy projection helpers is used
+	// only for in-memory validation. It is not a price_version key or the
+	// runtime token; the database creates that token when the row is saved.
+	c.PriceID, c.PriceNumber, c.PriceMatches = c.OfferingID, int(current.Revision+1), receiptMatches
+	c.Unit, c.RuleJSON, c.SourceJSON = next.BillingUnit, next.PricingRule, next.UpstreamReference
+	source, _, err := c.publicationPrice()
+	if err != nil {
+		return CurrentConfiguration{}, &ActivationBlocker{Reason: "售价不完整，或其来源与当前上游模型不一致。"}
+	}
+	if sameCurrentPriceOrigin(current, source) {
+		next.VerifiedChannelScope = current.VerifiedChannelScope
+	} else {
+		var verified bool
+		err := db.QueryRow(ctx, currentConfigurationVerifySourceSQL, c.SnapshotID, c.Scope, c.UpstreamModel, json.RawMessage(source.Specification)).Scan(&verified)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return CurrentConfiguration{}, err
+		}
+		if verified && source.Provider == "aicost" {
+			next.VerifiedChannelScope = c.Scope
+		} else {
+			return CurrentConfiguration{}, &ActivationBlocker{Reason: "无法验证售价引用的上游型号或来源目录。"}
+		}
+	}
+	if next.VerifiedChannelScope != "" && next.VerifiedChannelScope != c.Scope {
+		return CurrentConfiguration{}, &ActivationBlocker{Reason: "售价与当前渠道的来源不一致。"}
+	}
+	return deriveCurrentConfiguration(c, current, next, status == "published")
+}
+
+func clearCurrentConfigurationProjection(next *CurrentConfiguration) {
+	next.VerifiedChannelScope = ""
+	next.EndpointType = ""
+	next.ExecutionConstraints = nil
+	next.PublicParameters = nil
+	next.PublicPriceRule = ""
+	next.MaxPoints = ""
+}
+
+func sameCurrentPriceOrigin(current CurrentConfiguration, next PriceSource) bool {
+	var previous PriceSource
+	trusted := current.Revision > 0 || current.OfferingID != "" && current.VerifiedChannelScope != ""
+	return trusted && strictJSON(current.UpstreamReference, &previous) == nil &&
+		previous.Provider == next.Provider && previous.SnapshotID == next.SnapshotID && previous.ModelID == next.ModelID &&
+		equalCatalogJSON(previous.Specification, next.Specification)
+}
+
+func deriveCurrentConfiguration(c activationCandidate, current, next CurrentConfiguration, published bool) (CurrentConfiguration, error) {
+	prepared, err := c.preparePublication()
+	if err != nil {
+		return CurrentConfiguration{}, err
+	}
+	if publicationOnly(prepared.Activation.Constraints) {
+		if published && len(current.ExecutionConstraints) > 0 && !publicationOnly(current.ExecutionConstraints) {
+			return CurrentConfiguration{}, &ActivationBlocker{Reason: "当前修改会使已上架模型失去可执行的调用或计费配置。"}
+		}
+	} else if len(next.Specification) > 0 {
+		config := textPublicationConfig{Independent: true, MediaIndependent: true, Version: current.Revision + 1, Spec: next.Specification}
+		// The operator's media form is also the input for an explicit test.
+		// Store it even if the public adapter cannot enforce some of its options.
+		// A failed projection must not partially replace the known quote bounds.
+		projected := prepared
+		if err := config.apply(&projected); err == nil {
+			prepared = projected
+		} else if c.Capability != "image_generation" && c.Capability != "image_edit" && c.Capability != "video_generation" {
+			return CurrentConfiguration{}, err
+		}
+	}
+	next.EndpointType = prepared.Activation.Endpoint
+	next.ExecutionConstraints = prepared.Activation.Constraints
+	next.PublicParameters = prepared.params
+	next.PublicPriceRule = prepared.publicRule
+	next.MaxPoints = prepared.Activation.MaxPoints
+	return next, nil
+}

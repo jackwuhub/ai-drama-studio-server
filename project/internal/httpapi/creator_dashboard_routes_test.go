@@ -2,8 +2,11 @@ package httpapi
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -21,6 +24,7 @@ type dashboardSpy struct {
 	owner  string
 	chart  creatorstats.Query
 	detail creatorinsights.DetailQuery
+	page   creatorinsights.DetailPage
 	err    error
 }
 
@@ -31,6 +35,9 @@ func (s *dashboardSpy) Read(_ context.Context, owner string, q creatorstats.Quer
 
 func (s *dashboardSpy) Details(_ context.Context, owner string, q creatorinsights.DetailQuery) (creatorinsights.DetailPage, error) {
 	s.owner, s.detail = owner, q
+	if s.page.Items != nil {
+		return s.page, s.err
+	}
 	return creatorinsights.DetailPage{Items: []creatorinsights.Detail{}}, s.err
 }
 
@@ -87,5 +94,41 @@ func TestCreatorDashboardRouteContract(t *testing.T) {
 	s.err = creatorinsights.ErrKeyNotFound
 	if w := get(detail); w.Code != 404 || !strings.Contains(w.Body.String(), `"code":"NOT_FOUND"`) {
 		t.Fatalf("unknown key: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestCreatorDashboardDetailProjectsModelsAndResolvesFilter(t *testing.T) {
+	r := gin.New()
+	g := r.Group("/api/v1/me/usage-dashboard", func(c *gin.Context) {
+		c.Set(principalKey, auth.Principal{ID: dashboardTestOwner, Domain: auth.User})
+	})
+	catalog := &userModelCatalogSpy{names: map[string]string{userTestInternalModel: userTestCallName}}
+	s := &dashboardSpy{page: creatorinsights.DetailPage{NextCursor: "next", Items: []creatorinsights.Detail{
+		{ModelID: userTestInternalModel, Model: userTestInternalModel, Points: "4.000000"},
+		{ModelID: userTestUnknownModel, Model: userTestUnknownModel, Points: "1.000000"},
+	}}}
+	registerCreatorDashboardRoutes(g, s, s, catalog)
+	get := func(model string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/me/usage-dashboard/details?start=2026-12-18T00:00:00Z&end=2026-12-19T00:00:00Z&kind=points&model_id="+url.QueryEscape(model), nil))
+		return w
+	}
+	w := get(userTestCallName)
+	var result creatorinsights.DetailPage
+	if w.Code != 200 || s.detail.ModelID != userTestInternalModel || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.NextCursor != "next" || len(result.Items) != 2 {
+		t.Fatalf("unexpected detail response: status=%v body=%s filters=%+v", w.Code, w.Body.String(), s.detail)
+	}
+	if result.Items[0].ModelID != userTestCallName || result.Items[0].Model != userTestCallName || result.Items[0].Points != "4.000000" || result.Items[1].ModelID != "" || strings.Contains(w.Body.String(), "mdl-") {
+		t.Fatalf("bad public model projection: %s", w.Body.String())
+	}
+	if w := get("historical-model"); w.Code != 200 || s.detail.ModelID != "historical-model" {
+		t.Fatalf("unmapped legacy filter changed: %d %v", w.Code, s.detail.ModelID)
+	}
+	if w := get("bad\x00model"); w.Code != 422 || len(catalog.resolves) != 2 {
+		t.Fatalf("invalid model filter reached catalog: %d %v", w.Code, catalog.resolves)
+	}
+	catalog.err = errors.New("lookup failed")
+	if w := get(userTestCallName); w.Code != 500 || strings.Contains(w.Body.String(), catalog.err.Error()) {
+		t.Fatalf("expected generic storage error: %d %s", w.Code, w.Body.String())
 	}
 }

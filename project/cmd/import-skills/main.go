@@ -56,9 +56,6 @@ func run(args []string, output io.Writer) error {
 		fmt.Fprintf(output, "已验证 %d 个内置手册（dry-run，未连接数据库）\n", len(keys))
 		return nil
 	}
-	if *databaseURL == "" {
-		return errors.New("--database-url is required unless --dry-run")
-	}
 	cfg, err := config.Load(func(key string) string {
 		if key == "DATABASE_URL" {
 			return *databaseURL

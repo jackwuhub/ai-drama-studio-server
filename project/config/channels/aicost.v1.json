@@ -1,0 +1,156 @@
+{
+  "schema_version": 1,
+  "rule_version": "aicost.v1-review.2",
+  "platform_contract": "platform-fields.v1",
+  "status": "review_only",
+  "channel": {
+    "id": "aicost",
+    "display_name": "AICost",
+    "base_url": "https://www.aicost.me",
+    "auth": { "header": "Authorization", "scheme": "Bearer", "key_ref": "env:AICOST_TOKEN" }
+  },
+  "catalog": {
+    "method": "GET", "path": "/api/distributor/models",
+    "auth_transform": "ensure_sk_prefix",
+    "response": {
+      "success": { "path": "/success", "equals": true },
+      "source_version": "/data/catalog_version",
+      "items_path": "/data/models",
+      "item_fields": {
+        "upstream_model_id": "/model_name", "upstream_type": "/model_type",
+        "endpoint_hints": "/supported_endpoint_types", "groups": "/enable_groups",
+        "pricing_hints": { "quota_type": "/quota_type", "billing_mode": "/billing_mode", "model_price": "/model_price", "model_ratio": "/model_ratio" }
+      }
+    },
+    "visibility_check": {
+      "method": "GET", "path": "/v1/models",
+      "response": { "items_path": "/data", "item_fields": { "upstream_model_id": "/id" } }
+    }
+  },
+  "billing": {
+    "method": "GET", "path": "/api/usage/token/logs",
+    "request": { "query_map": { "upstream_request_id": "request_id", "cursor": "before_id", "start_timestamp": "start_timestamp", "end_timestamp": "end_timestamp" } },
+    "response": {
+      "success": { "path": "/success", "equals": true },
+      "items_path": "/data/items",
+      "item_fields": {
+        "entry_id": "/id", "entry_type": "/type", "upstream_request_id": "/request_id",
+        "upstream_model_id": "/model", "quota": "/quota", "amount": "/amount"
+      },
+      "page_fields": {
+        "currency": "/data/currency", "quota_per_unit": "/data/quota_per_unit",
+        "has_more": "/data/has_more", "next_cursor": "/data/next_before_id",
+        "start_timestamp": "/data/start_timestamp", "end_timestamp": "/data/end_timestamp"
+      }
+    },
+    "settlement_policy": "consume_minus_refund_exact_quota",
+    "missing_record": "pending"
+  },
+  "status_maps": {
+    "generation": {
+      "queued": ["queued", "submitted", "pending", "not_start"],
+      "running": ["processing", "running", "in_progress"],
+      "succeeded": ["completed", "succeeded", "success"],
+      "failed": ["failed", "error", "rejected", "content_filter", "failure"],
+      "cancelled": ["cancelled", "canceled"],
+      "unmapped": "unknown"
+    }
+  },
+  "result_maps": {
+    "aicost_image": {
+      "decoder": "aicost_image_envelope",
+      "task_fields": { "upstream_task_id": ["/task_id", "/data/task_id"], "status": ["/status", "/data/status"], "progress_percent": ["/progress", "/data/progress"] },
+      "image_fields": { "result_url": ["/data/0/url", "/data/url", "/url"], "inline_base64": ["/data/0/b64_json", "/data/b64_json", "/b64_json"] },
+      "max_result_count": 1
+    }
+  },
+  "task_queries": {
+    "image": {
+      "method": "GET", "path": "/v1/images/generations/{task_id}",
+      "path_map": { "upstream_task_id": "task_id" },
+      "response": { "status_map": "generation", "result_map": "aicost_image" }
+    },
+    "video": {
+      "method": "GET", "path": "/v1/videos/{task_id}",
+      "path_map": { "upstream_task_id": "task_id" },
+      "response": { "fields": { "upstream_task_id": ["/task_id", "/id"], "status": "/status", "progress_percent": "/progress" }, "status_map": "generation" },
+      "download": { "method": "GET", "path": "/v1/videos/{task_id}/content", "path_map": { "upstream_task_id": "task_id" }, "response_decoder": "video_bytes" }
+    }
+  },
+  "request_profiles": {
+    "chat_sse": {
+      "method": "POST", "path": "/v1/chat/completions", "encoding": "json",
+      "body_map": { "model": "model", "messages": "messages", "stream": "stream", "max_output_tokens": "max_completion_tokens", "temperature": "temperature" },
+      "body_transforms": { "messages": "chat_content_parts" },
+      "media_map": { "messages.content.image": { "encoder": "chat_image_url_part" } },
+      "response": {
+        "headers": { "upstream_request_id": "X-Oneapi-Request-Id" },
+        "stream": { "decoder": "openai_chat_sse", "text_delta": "/choices/0/delta/content", "finish_reason": "/choices/0/finish_reason", "usage": "/usage" }
+      }
+    },
+    "responses_sse": {
+      "method": "POST", "path": "/v1/responses", "encoding": "json",
+      "body_map": { "model": "model", "messages": "input", "stream": "stream", "max_output_tokens": "max_output_tokens" },
+      "body_transforms": { "messages": "responses_input_parts" },
+      "media_map": { "messages.content.image": { "encoder": "responses_input_image_part" } },
+      "response": {
+        "headers": { "upstream_request_id": "X-Oneapi-Request-Id" },
+        "stream": { "decoder": "openai_responses_sse", "text_delta": { "event": "response.output_text.delta", "path": "/delta" }, "usage": { "event": "response.completed", "path": "/response/usage" } }
+      }
+    },
+    "image_generate": {
+      "method": "POST", "path": "/v1/images/generations", "encoding": "json",
+      "body_map": { "model": "model", "prompt": "prompt", "size": "size", "quality": "quality", "output_format": "output_format", "output_count": "n" },
+      "response": { "headers": { "upstream_request_id": "X-Oneapi-Request-Id" }, "status_map": "generation", "result_map": "aicost_image" },
+      "task_query": "image"
+    },
+    "image_edit_multipart": {
+      "extends": "image_generate",
+      "path": "/v1/images/edits", "encoding": "multipart",
+      "media_map": { "reference_images": { "to": "image", "transport": "multipart", "max_count": 1 } }
+    },
+    "image_edit_url": {
+      "extends": "image_generate",
+      "path": "/v1/images/edits", "encoding": "json",
+      "media_map": { "reference_images": { "to": "image", "transport": "url", "shape": "scalar", "max_count": 1 } }
+    },
+    "video_seconds": {
+      "method": "POST", "path": "/v1/videos", "encoding": "json",
+      "body_map": { "model": "model", "prompt": "prompt", "duration_seconds": "seconds", "aspect_ratio": "aspect_ratio", "size": "size", "resolution": "resolution" },
+      "response": { "headers": { "upstream_request_id": "X-Oneapi-Request-Id" }, "fields": { "upstream_task_id": ["/task_id", "/id"], "status": "/status", "progress_percent": "/progress" }, "status_map": "generation" },
+      "task_query": "video"
+    },
+    "video_duration": {
+      "extends": "video_seconds", "body_map": { "duration_seconds": "duration" }
+    },
+    "video_from_image": {
+      "extends": "video_seconds",
+      "media_map": {
+        "reference_images": { "to": "reference_images", "transport": "url", "shape": "array" },
+        "first_frame": { "to": "start_frame", "transport": "url", "shape": "scalar" },
+        "last_frame": { "to": "end_frame", "transport": "url", "shape": "scalar" },
+        "reference_audios": { "to": "audios", "transport": "url", "shape": "array" }
+      }
+    },
+    "video_from_video": {
+      "extends": "video_from_image",
+      "media_map": { "source_videos": { "to": "videos", "transport": "url", "shape": "array" } }
+    }
+  },
+  "operation_profiles": {
+    "text_stream": ["chat_sse", "responses_sse"],
+    "text_to_image": ["image_generate"],
+    "image_to_image": ["image_edit_multipart", "image_edit_url"],
+    "text_to_video": ["video_seconds", "video_duration"],
+    "image_to_video": ["video_from_image"],
+    "video_to_video": ["video_from_video"]
+  },
+  "policies": {
+    "model_capability_source": "explicit_model_configuration",
+    "test_gates_publication": false,
+    "automatic_generation_post_retry": false,
+    "timeout_with_task_id": "continue_polling",
+    "timeout_without_task_id": "submit_unknown",
+    "polling_budget_exhausted": "result_unconfirmed"
+  }
+}

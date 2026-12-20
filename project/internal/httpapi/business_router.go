@@ -20,42 +20,43 @@ import (
 	"ai-drama-studio-server/internal/models"
 	"ai-drama-studio-server/internal/modeltemplate"
 	"ai-drama-studio-server/internal/operatortest"
-	"ai-drama-studio-server/internal/servererrorlog"
 	"ai-drama-studio-server/internal/skills"
 	"ai-drama-studio-server/internal/tempassets"
+	"ai-drama-studio-server/internal/upstream"
 	"ai-drama-studio-server/internal/wallet"
 	"ai-drama-studio-server/internal/workermetrics"
 	"github.com/gin-gonic/gin"
 )
 
 type BusinessServices struct {
-	TemporaryAssets *tempassets.Store
-	ModelTemplates  *modeltemplate.Service
-	Invitations     *invitation.Service
-	Wallet          wallet.Service
-	Activation      *activation.Service
-	Keys            *apikey.Service
-	AdminViews      *adminview.Service
-	Skills          skills.Service
-	Manuals         *skills.ManualStore
-	SkillPreviews   skills.WailsPreviews
-	Catalog         models.CatalogStore
-	PublicModels    models.PublicStore
-	ModelMetrics    *PublicModelMetrics
-	Upstream        *aicost.Client
-	UpstreamExits   map[string]CatalogExit
-	Jobs            *jobs.Service
-	Generation      GenerationService
-	DraftProbe      *DraftImageProbe
-	OperatorTests   *operatortest.Service
-	Overview        overviewReader
-	HostMetrics     *hostmetrics.Sampler
-	OverviewRuntime opsRuntimeReader
-	WorkerMetrics   *workermetrics.Reconciliation
-	WorkerControl   reconciliationController
-	ServerErrorLogs *servererrorlog.Store
-	CreatorStats    *creatorstats.Service
-	CreatorInsights *creatorinsights.Service
+	TemporaryAssets     *tempassets.Store
+	ModelTemplates      *modeltemplate.Service
+	Invitations         *invitation.Service
+	Wallet              wallet.Service
+	Activation          *activation.Service
+	Keys                *apikey.Service
+	AdminViews          *adminview.Service
+	Skills              skills.Service
+	Manuals             *skills.ManualStore
+	SkillPreviews       skills.WailsPreviews
+	Catalog             models.CatalogStore
+	DisableModelImports bool
+	PublicModels        models.PublicStore
+	ModelMetrics        *PublicModelMetrics
+	Upstream            *aicost.Client
+	UpstreamExits       map[string]CatalogExit
+	Channels            []upstream.Connection
+	Jobs                *jobs.Service
+	Generation          GenerationService
+	DraftProbe          *DraftImageProbe
+	OperatorTests       *operatortest.Service
+	Overview            overviewReader
+	HostMetrics         *hostmetrics.Sampler
+	OverviewRuntime     opsRuntimeReader
+	WorkerMetrics       *workermetrics.Reconciliation
+	WorkerControl       reconciliationController
+	CreatorStats        *creatorstats.Service
+	CreatorInsights     *creatorinsights.Service
 }
 
 func NewBusinessRouter(logger *slog.Logger, ping func(context.Context) error, authentication *auth.Service, services BusinessServices) http.Handler {
@@ -83,19 +84,20 @@ func NewBusinessRouter(logger *slog.Logger, ping func(context.Context) error, au
 		c.JSON(http.StatusOK, gin.H{"status": "ready"})
 	})
 	registerTemporaryAssetRoutes(router, services.TemporaryAssets)
+	registerChannelRoutes(router, authentication, services.Upstream != nil, services.Channels, services.UpstreamExits)
 	RegisterCapabilityRoutes(router)
 	RegisterModelTestFixtureRoutes(router)
 	RegisterAuthRoutes(router, authentication)
-	RegisterBusinessRoutes(router, authentication, services.Jobs)
-	RegisterCreatorDashboardRoutes(router, authentication, services.CreatorStats, services.CreatorInsights)
+	RegisterBusinessRoutes(router, authentication, services.Jobs, services.PublicModels)
+	RegisterCreatorDashboardRoutes(router, authentication, services.CreatorStats, services.CreatorInsights, services.PublicModels)
 	RegisterUserAdminDomainRoutes(router, authentication, services)
 	RegisterActivationRoutesToRouter(router, authentication, services.Activation)
-	RegisterAPIKeyRoutesToRouter(router, authentication, services.Keys)
+	RegisterAPIKeyRoutesToRouter(router, authentication, services.Keys, services.PublicModels)
 	RegisterKeyModelRoutes(router, services.Keys, services.PublicModels)
 	keyGroup := registerKeyGenerationRoutes(router, services.Generation, services.Keys, services.PublicModels, services.Jobs)
 	if services.Keys != nil && services.Generation != nil {
-		RegisterTextProtocolRoutes(router, services.Generation, services.Keys)
-		beta := router.Group("/v1beta", requireGenerationKey(services.Keys, "X-Goog-Api-Key"))
+		RegisterTextProtocolRoutes(router, services.Generation, services.Keys, services.PublicModels)
+		beta := router.Group("/v1beta", requireGenerationKey(services.Keys, "X-Goog-Api-Key"), withPublicModelNames(services.PublicModels))
 		lookup := func(ctx context.Context, userID, keyID, model string) (models.PublicModel, error) {
 			ids, err := services.Keys.AllowedOfferings(ctx, userID, keyID)
 			if err != nil {
@@ -117,11 +119,16 @@ func NewBusinessRouter(logger *slog.Logger, ping func(context.Context) error, au
 	if keyGroup != nil && services.Manuals != nil && services.Manuals.DB != nil {
 		registerWailsSkillRoutes(keyGroup, services.Manuals, services.SkillPreviews)
 	}
-	RegisterCatalogRoutes(router, authentication, services.Upstream, services.Catalog, services.UpstreamExits)
-	RegisterModelReviewRoutes(router, authentication, services.PublicModels.ReviewPreflight())
+	_, rawMediaAvailable := services.Generation.(RawMediaService)
+	registerCatalogRoutes(router, authentication, services.Upstream, services.Catalog, services.UpstreamExits,
+		services.TemporaryAssets != nil && services.Keys != nil && rawMediaAvailable, services.DisableModelImports, services.ModelTemplates)
+	registerModelReviewRoutes(router, authentication, services.PublicModels.ReviewPreflight(), services.DisableModelImports)
 	if authentication != nil && services.PublicModels.ReviewPreflight().Available() {
 		group := router.Group("/api/v1/admin/model-reviews")
 		group.Use(func(c *gin.Context) { c.Header("Cache-Control", "no-store") }, RequireOperator(authentication))
+		if services.DisableModelImports {
+			group.Use(rejectModelImport)
+		}
 		registerDraftImageProbe(group, services.PublicModels.ReviewPreflight(), services.DraftProbe)
 	}
 	return router
@@ -137,15 +144,20 @@ func RegisterUserAdminDomainRoutes(router *gin.Engine, authentication *auth.Serv
 	admin.Use(func(c *gin.Context) { c.Header("Cache-Control", "no-store") }, RequireOperator(authentication))
 	RegisterAdminViewRoutes(admin, services.AdminViews, services.Wallet)
 	if services.ModelTemplates != nil {
-		registerModelTemplateRoutes(admin, services.ModelTemplates)
+		var suggestionCatalog capabilityCatalogReader
+		templates := services.ModelTemplates.PlatformOnly()
+		if !services.DisableModelImports {
+			suggestionCatalog = services.Catalog
+		}
+		registerModelTemplateRoutes(admin, templates, suggestionCatalog)
 	}
 	registerOperatorAPIKeyRoutes(admin, services.Keys, authentication)
 	registerOverviewRoutes(admin, services.Overview, services.HostMetrics, services.OverviewRuntime, services.WorkerMetrics, services.WorkerControl)
-	registerServerErrorLogRoutes(admin, services.ServerErrorLogs)
 	RegisterInvitationRoutes(user, admin, services.Invitations)
-	RegisterWalletRoutes(user, admin, services.Wallet)
+	RegisterWalletRoutes(user, admin, services.Wallet, services.PublicModels)
 	registerPublicModelRoutes(user, services.PublicModels, services.ModelMetrics)
 	registerPublicModelListRoute(admin, services.PublicModels, services.ModelMetrics)
+	user.Use(withPublicModelNames(services.PublicModels))
 	RegisterGenerationRoutes(user, services.Generation)
 	if services.Manuals != nil && services.Manuals.DB != nil {
 		registerWailsSkillRoutes(user, services.Manuals, services.SkillPreviews)
@@ -166,11 +178,15 @@ func RegisterActivationRoutesToRouter(router *gin.Engine, authentication *auth.S
 	RegisterActivationRoutes(user, admin, service)
 }
 
-func RegisterAPIKeyRoutesToRouter(router *gin.Engine, authentication *auth.Service, service *apikey.Service) {
+func RegisterAPIKeyRoutesToRouter(router *gin.Engine, authentication *auth.Service, service *apikey.Service, catalog ...models.PublicStore) {
 	if authentication == nil {
 		return
 	}
 	user := router.Group("/api/v1")
 	user.Use(func(c *gin.Context) { c.Header("Cache-Control", "no-store") }, RequireUser(authentication))
-	RegisterAPIKeyRoutes(user, service)
+	if len(catalog) == 1 {
+		RegisterAPIKeyRoutes(user, service, catalog[0])
+	} else {
+		RegisterAPIKeyRoutes(user, service)
+	}
 }

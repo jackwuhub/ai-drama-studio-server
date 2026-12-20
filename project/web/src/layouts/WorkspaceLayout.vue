@@ -17,7 +17,6 @@ const userPages: Record<string, ReturnType<typeof defineAsyncComponent>> = {
   '我的账户': defineAsyncComponent(() => import('../modules/account/index.vue')),
   '积分钱包': defineAsyncComponent(() => import('../modules/wallet/index.vue')),
   '邀请码': defineAsyncComponent(() => import('../modules/invites/index.vue')),
-  '激活码': defineAsyncComponent(() => import('../modules/user-activations/index.vue')),
   '模型目录': defineAsyncComponent(() => import('../modules/public-models/index.vue')),
   'API Key': defineAsyncComponent(() => import('../modules/api-keys/index.vue')),
   '生成任务': defineAsyncComponent(() => import('../modules/user-generations/index.vue')),
@@ -33,7 +32,6 @@ const adminPages: Record<string, ReturnType<typeof defineAsyncComponent>> = {
   '生成任务': defineAsyncComponent(() => import('../modules/admin-generations/index.vue')),
   '模型配置': defineAsyncComponent(() => import('../modules/model-diagnostics/index.vue')),
   '操作记录': defineAsyncComponent(() => import('../modules/operations/index.vue')),
-  '服务器错误日志': defineAsyncComponent(() => import('../modules/server-errors/index.vue')),
 }
 const pages = state.admin ? adminPages : userPages
 const mobileMenuOpen = ref(false)
@@ -42,23 +40,22 @@ const pageDescription = computed(() => {
   if (state.currentTab === '模型配置') return '查看 AICost 模型、上游价格和说明，配置平台售价及上下架。'
   if (state.currentTab === 'Skill 工作台') return '浏览 Skill 分类、适用功能与推荐使用场景，或查看实际调用与手册引用记录。'
   if (state.currentTab === '模型目录') return '按能力查看已上架模型、公开说明和参考积分售价。'
-  if (state.currentTab === '服务器错误日志') return '查看当前服务进程最近的告警和错误日志；日志最多保留 100 条，进程重启后清空。'
   if (!state.admin && state.currentTab === '生成任务') return '仅查看当前账户图片与视频任务的安全摘要；不展示提示词、内部引用或原始参数。'
   return state.admin ? '查看业务记录并处理当前工作事项。' : '查看账户信息与创作资源。'
 })
 const navigationGroups = computed(() => state.admin
   ? [
-      { title: 'WORKSPACE / 工作空间', items: ['概览', '用户管理', '充值记录', '邀请关系', '激活码', '操作记录', '服务器错误日志', '我的账户'] },
-      { title: 'AICOST / 模型与执行', items: ['模型配置', 'Skill 工作台', '生成任务'] },
+      { title: 'WORKSPACE / 工作空间', items: ['概览', '用户管理', '充值记录', '邀请关系', '激活码', '操作记录', '我的账户'] },
+      { title: '模型与执行', items: ['模型配置', 'Skill 工作台', '生成任务'] },
     ]
   : [
-      { title: '工作空间', items: ['概览', '生成任务', '激活码', '邀请码', '我的账户'] },
+      { title: '工作空间', items: ['概览', '生成任务', '邀请码', '我的账户'] },
       { title: '开发者工具', items: ['模型目录', 'API Key', '积分钱包'] },
     ])
 function label(tab: string) {
   const labels: Record<string, string> = state.admin
     ? { 概览: '运营总览', 生成任务: '任务执行查看', 我的账户: '我的' }
-    : { 概览: '工作台概览', 激活码: '激活与会员', 积分钱包: '积分消耗记录', 邀请码: '分享关系', 'API Key': '平台 API Key', 模型目录: '可用模型目录', 我的账户: '账户设置' }
+    : { 概览: '工作台概览', 积分钱包: '积分消耗记录', 邀请码: '分享关系', 'API Key': '平台 API Key', 模型目录: '可用模型目录', 我的账户: '账户设置' }
   return labels[tab] || tab
 }
 function selectTab(tab: string) {
@@ -70,7 +67,7 @@ function selectTab(tab: string) {
 <template>
   <div v-if="state.profile" class="pro-shell" :class="{ 'menu-open': mobileMenuOpen }">
     <aside class="pro-sider">
-      <a class="pro-brand" href="#" @click.prevent="selectTab('概览')"><span class="pro-logo">{{ state.admin ? 'D' : '✳' }}</span><span><strong>{{ state.admin ? 'DRAMA / OPS' : '星帧 Studio' }}</strong><small>{{ state.admin ? 'CREATIVE OPERATIONS' : 'CREATOR CONSOLE' }}</small></span></a>
+      <a class="pro-brand" href="#" @click.prevent="selectTab('概览')"><img class="pro-logo" src="/brand/yuchuang.webp" width="36" height="36" alt="" /><span><strong>禹创工坊</strong><small>{{ sectionLabel }}</small></span></a>
       <nav class="pro-nav" :aria-label="sectionLabel">
         <section v-for="group in navigationGroups" :key="group.title" class="pro-nav-group">
           <div class="pro-sider-caption">{{ group.title }}</div>
@@ -83,7 +80,7 @@ function selectTab(tab: string) {
                 <TeamOutlined v-else-if="tab === '邀请关系' || tab === '邀请码'" />
                 <KeyOutlined v-else-if="tab === 'API Key'" />
                 <GiftOutlined v-else-if="tab === '激活码'" />
-                <FileTextOutlined v-else-if="tab === '生成任务' || tab === 'Skill 工作台' || tab === '操作记录' || tab === '服务器错误日志'" />
+                <FileTextOutlined v-else-if="tab === '生成任务' || tab === 'Skill 工作台' || tab === '操作记录'" />
                 <AppstoreOutlined v-else-if="tab === '模型目录'" />
                 <SafetyCertificateOutlined v-else-if="tab === '模型配置'" />
                 <SettingOutlined v-else />
@@ -92,15 +89,15 @@ function selectTab(tab: string) {
           </a-menu>
         </section>
       </nav>
-      <div class="pro-sider-bottom"><span class="online-indicator"></span><span>{{ state.environmentLabel }}</span></div>
+      <div v-if="state.mockMode" class="pro-sider-bottom"><span class="online-indicator"></span><span>{{ state.environmentLabel }}</span></div>
     </aside>
     <div v-if="mobileMenuOpen" class="pro-scrim" @click="mobileMenuOpen = false"></div>
     <div class="pro-main">
       <header class="pro-header">
         <div class="pro-header-left"><a-button class="pro-mobile-toggle" type="text" aria-label="切换导航" :aria-expanded="mobileMenuOpen" @click="mobileMenuOpen = !mobileMenuOpen"><MenuFoldOutlined v-if="mobileMenuOpen" /><MenuUnfoldOutlined v-else /></a-button><a-breadcrumb><a-breadcrumb-item>{{ sectionLabel }}</a-breadcrumb-item><a-breadcrumb-item>{{ label(state.currentTab) }}</a-breadcrumb-item></a-breadcrumb></div>
-        <div class="pro-header-right"><AppearanceControl :value="appearance" @change="emit('update:appearance', $event)" /><a-tag :color="state.mockMode ? 'orange' : 'green'">{{ state.environmentLabel }}</a-tag><a-dropdown>
+        <div class="pro-header-right"><AppearanceControl :value="appearance" @change="emit('update:appearance', $event)" /><a-tag v-if="state.mockMode" color="orange">{{ state.environmentLabel }}</a-tag><a-dropdown>
           <a-button type="text" class="pro-user-menu"><a-avatar size="small" class="pro-user-avatar">{{ state.displayName.slice(0,1).toUpperCase() }}</a-avatar><span>{{ state.displayName }}</span><DownOutlined /></a-button>
-          <template #overlay><a-menu><a-menu-item key="playground"><a href="/api-playground/" target="_blank" rel="noopener noreferrer">API Key 测试台</a></a-menu-item><a-menu-item key="account" :disabled="state.busy" @click="selectTab('我的账户')">账户设置</a-menu-item><a-menu-item key="logout" :disabled="state.busy" @click="state.logout"><LogoutOutlined /> 退出登录</a-menu-item></a-menu></template>
+          <template #overlay><a-menu><a-menu-item key="account" :disabled="state.busy" @click="selectTab('我的账户')">账户设置</a-menu-item><a-menu-item key="logout" :disabled="state.busy" @click="state.logout"><LogoutOutlined /> 退出登录</a-menu-item></a-menu></template>
         </a-dropdown></div>
       </header>
       <main class="pro-content">
@@ -110,12 +107,12 @@ function selectTab(tab: string) {
           <Suspense :key="activePage"><component :is="pages[activePage]" :state="state" /><template #fallback><a-skeleton active :paragraph="{ rows: 6 }" /></template></Suspense>
         </div>
       </main>
-      <footer class="pro-footer">AI Drama Studio <span>·</span> {{ sectionLabel }}</footer>
+      <footer class="pro-footer">禹创工坊 <span>·</span> {{ sectionLabel }}</footer>
     </div>
   </div>
   <div v-else class="pro-auth-shell">
-    <header class="pro-auth-header"><a class="pro-brand" href="#"><span class="pro-logo">✦</span><span><strong>AI Drama Studio</strong><small>{{ sectionLabel }}</small></span></a><div class="pro-header-right"><AppearanceControl :value="appearance" @change="emit('update:appearance', $event)" /><a-tag :color="state.mockMode ? 'orange' : 'green'">{{ state.environmentLabel }}</a-tag></div></header>
+    <header class="pro-auth-header"><a class="pro-brand" href="#"><img class="pro-logo" src="/brand/yuchuang.webp" width="36" height="36" alt="" /><span><strong>禹创工坊</strong><small>{{ sectionLabel }}</small></span></a><div class="pro-header-right"><AppearanceControl :value="appearance" @change="emit('update:appearance', $event)" /><a-tag :color="state.mockMode ? 'orange' : 'green'">{{ state.environmentLabel }}</a-tag></div></header>
     <main class="pro-auth-content"><a-spin v-if="state.restoringSession" tip="正在恢复会话" /><AuthPanel v-else :state="state" /></main>
-    <footer class="pro-auth-footer">AI Drama Studio · {{ sectionLabel }}</footer>
+    <footer class="pro-auth-footer">禹创工坊 · {{ sectionLabel }}</footer>
   </div>
 </template>

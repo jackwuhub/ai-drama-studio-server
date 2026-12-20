@@ -1,4 +1,20 @@
+import type { UpstreamCatalogModel } from '../../api/types.ts'
+
 const referenceTokens = 1_000_000
+
+export function tieredPriceGroups(model: UpstreamCatalogModel) {
+  const declared = Array.isArray(model.upstream_spec.enable_groups)
+    ? model.upstream_spec.enable_groups.filter((value): value is string => typeof value === 'string') : []
+  const rates = model.upstream_spec.group_ratios
+  const known = typeof rates === 'object' && rates && !Array.isArray(rates) ? rates as Record<string, unknown> : {}
+  const grouped = new Map((model.channel_prices ?? []).map(item => [item.group, item.group_ratio]))
+  const names = declared.length ? [...new Set(declared)] : [...new Set([...Object.keys(known), ...grouped.keys()])]
+  return names.filter(name => name !== 'auto').map(name => {
+    const raw = grouped.get(name) ?? known[name]
+    const ratio = typeof raw === 'number' || (typeof raw === 'string' && /^(?:0|[1-9]\d*)(?:\.\d+)?$/.test(raw)) ? Number(raw) : NaN
+    return { name, ratio, known: Number.isFinite(ratio) && ratio > 0 }
+  })
+}
 
 export interface TieredPreviewRates {
   label: string

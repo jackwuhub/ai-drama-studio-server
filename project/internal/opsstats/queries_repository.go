@@ -15,7 +15,8 @@ const readCutoffSQL = `SELECT (SELECT generated_at FROM public.ops_stats_refresh
 // provider calls would mix the full wallet charge with a partial supplier cost.
 // Cost is net of the supplier's refund; points are independently net of actual
 // wallet refund entries (including partial credits), not release of holds.
-// Frozen AICost price-version conversion excludes markup from the rate itself.
+// The frozen AICost conversion excludes markup from the rate itself. Current
+// jobs store it directly; older jobs use their historical price version.
 const refreshSQL = `WITH bounds AS (
   SELECT (($1::timestamptz AT TIME ZONE 'Asia/Shanghai')::date - ($2::integer - 1))::timestamp
       AT TIME ZONE 'Asia/Shanghai' AS start_at, $1::timestamptz AS end_at
@@ -24,12 +25,15 @@ const refreshSQL = `WITH bounds AS (
     j.offering_id, j.capability, j.status, j.charged_points, j.refunded_points, charge.points AS charge_points,
     COALESCE(credit.points, 0) AS refund_points, upstream.n AS call_count,
     upstream.matched_cost, upstream.net_usd, CASE
-      WHEN (p.upstream_reference #>> '{aicost_billing,points_per_usd}') ~ '^[0-9]{1,30}(\.[0-9]{1,30})?$'
-      THEN (p.upstream_reference #>> '{aicost_billing,points_per_usd}')::numeric
+      WHEN billing.rate ~ '^[0-9]{1,30}(\.[0-9]{1,30})?$'
+      THEN billing.rate::numeric
     END AS rate
   FROM bounds b
   JOIN public.generation_jobs j ON j.created_at >= b.start_at AND j.created_at < b.end_at
   LEFT JOIN public.price_versions p ON p.id=j.price_version_id AND p.offering_id=j.offering_id
+  CROSS JOIN LATERAL (SELECT CASE WHEN to_jsonb(j)->>'model_billing_snapshot' IS NOT NULL
+    THEN to_jsonb(j) #>> '{model_billing_snapshot,upstream_reference,aicost_billing,points_per_usd}'
+    ELSE p.upstream_reference #>> '{aicost_billing,points_per_usd}' END AS rate) billing
   LEFT JOIN LATERAL (
     SELECT -(l.delta_available + l.delta_reserved) AS points
     FROM public.wallet_ledger l WHERE l.entry_type='generation_charge'

@@ -65,8 +65,8 @@ func run() (result error) {
 		return fail()
 	}
 	stage = "random user identity"
-	suffix, e1 := randomHex(12)
-	password, e2 := randomHex(24)
+	suffix, e1 := randomHex(3)
+	password, e2 := randomHex(8)
 	secret, e3 := randomHex(48)
 	keyBytes := make([]byte, 32)
 	_, e4 := rand.Read(keyBytes)

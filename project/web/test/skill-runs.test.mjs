@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import ts from 'typescript'
 import { ApiClient, ApiError } from '../src/api/client.ts'
+import { createMockApi } from '../src/api/mock.ts'
 
 test('operator Skill records use an authenticated read-only offset and stage request', async () => {
   const page = {
@@ -29,10 +28,6 @@ test('operator Skill records use an authenticated read-only offset and stage req
 })
 
 test('mock Skill records apply pagination after stage filtering and return only record metadata', async () => {
-  const source = readFileSync(new URL('../src/api/mock.ts', import.meta.url), 'utf8')
-  const js = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText
-  const linked = js.replace(/from ['"]\.\/(client|types|mock-activation-export|mock-usage)(?:\.ts)?['"]/g, (_, name) => `from ${JSON.stringify(new URL(`../src/api/${name}.ts`, import.meta.url).href)}`)
-  const { createMockApi } = await import(`data:text/javascript,${encodeURIComponent(linked)}`)
   const api = createMockApi('admin')
   await assert.rejects(api.skillRuns(), { status: 401 })
   api.setToken('operator-session')

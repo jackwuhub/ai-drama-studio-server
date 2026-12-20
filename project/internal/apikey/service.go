@@ -84,6 +84,18 @@ type CreateInput struct {
 	ExpiresAt          *time.Time // nil means permanent
 }
 
+const (
+	ModelAccessAll       = "all"
+	ModelAccessAllowlist = "allowlist"
+)
+
+func modelAccessMode(ids []string) string {
+	if len(ids) == 0 {
+		return ModelAccessAll
+	}
+	return ModelAccessAllowlist
+}
+
 type Key struct {
 	ID                 string     `json:"key_id"`
 	UserID             string     `json:"-"`
@@ -95,6 +107,7 @@ type Key struct {
 	Status             string     `json:"status"`
 	ExpiresAt          *time.Time `json:"expires_at"`
 	CreatedAt          time.Time  `json:"created_at"`
+	ModelAccessMode    string     `json:"model_access_mode"`
 	AllowedModelsCount int        `json:"allowed_models_count"`
 }
 
@@ -107,8 +120,8 @@ func validateCreate(in CreateInput, now time.Time) (*string, error) {
 	if in.Alias != strings.TrimSpace(in.Alias) || len(in.Alias) == 0 || len(in.Alias) > 80 || strings.ContainsAny(in.Alias, "\x00\r\n") {
 		return nil, CreateInputError("请输入有效的 API Key 别名（最多 80 字节）")
 	}
-	if len(in.AllowedOfferingIDs) == 0 || len(in.AllowedOfferingIDs) > 100 {
-		return nil, CreateInputError("请选择 1 至 100 个可用模型")
+	if len(in.AllowedOfferingIDs) > 100 {
+		return nil, CreateInputError("最多选择 100 个可用模型；不选表示全部可用模型")
 	}
 	if in.ExpiresAt != nil && !in.ExpiresAt.After(now) {
 		return nil, CreateInputError("到期时间必须晚于当前时间")
@@ -122,12 +135,8 @@ func validateCreate(in CreateInput, now time.Time) (*string, error) {
 		normalized := amount.String()
 		limit = &normalized
 	}
-	seen := map[string]bool{}
-	for _, id := range in.AllowedOfferingIDs {
-		if !validUUID(id) || seen[id] {
-			return nil, CreateInputError("模型选择无效或重复，请刷新模型目录后重新选择")
-		}
-		seen[id] = true
+	if _, err := normalizeModelSelection(in.AllowedOfferingIDs); err != nil {
+		return nil, CreateInputError("模型选择无效或重复，请刷新模型目录后重新选择")
 	}
 	return limit, nil
 }
@@ -181,6 +190,10 @@ func (s *Service) Create(ctx context.Context, userID string, in CreateInput) (Cr
 	if err != nil {
 		return out, err
 	}
+	ids, err := normalizeModelSelection(in.AllowedOfferingIDs)
+	if err != nil {
+		return out, err
+	}
 	secret, err := newSecret()
 	if err != nil {
 		return out, err
@@ -212,12 +225,14 @@ func (s *Service) Create(ctx context.Context, userID string, in CreateInput) (Cr
 	if count >= 10 {
 		return out, ErrLimit
 	}
-	eligible, err := models.EligibleIDs(ctx, tx, in.AllowedOfferingIDs, time.Now().UTC())
-	if err != nil || len(eligible) != len(in.AllowedOfferingIDs) {
-		return out, ErrModel
+	if len(ids) > 0 {
+		eligible, err := models.EligibleIDs(ctx, tx, ids, time.Now().UTC())
+		if err != nil || len(eligible) != len(ids) {
+			return out, ErrModel
+		}
 	}
 	digest := hash(secret)
-	out.Key = Key{ID: id, UserID: userID, Alias: in.Alias, Prefix: secret[:15], PointsLimit: limit, ConsumedPoints: "0.000000", ReservedPoints: "0.000000", Status: "active", ExpiresAt: in.ExpiresAt, AllowedModelsCount: len(in.AllowedOfferingIDs)}
+	out.Key = Key{ID: id, UserID: userID, Alias: in.Alias, Prefix: secret[:15], PointsLimit: limit, ConsumedPoints: "0.000000", ReservedPoints: "0.000000", Status: "active", ExpiresAt: in.ExpiresAt, ModelAccessMode: modelAccessMode(ids), AllowedModelsCount: len(ids)}
 	if out.CreatedAt, err = repo.insertKey(ctx, out.Key, digest); err != nil {
 		var dbError *pgconn.PgError
 		if limit == nil && errors.As(err, &dbError) && dbError.Code == "23502" && dbError.TableName == "api_keys" && dbError.ColumnName == "points_limit" {
@@ -240,7 +255,7 @@ func (s *Service) Create(ctx context.Context, userID string, in CreateInput) (Cr
 			}
 		}
 	}
-	for _, offering := range in.AllowedOfferingIDs {
+	for _, offering := range ids {
 		if err = repo.insertAllowedModel(ctx, id, offering); err != nil {
 			return Created{}, err
 		}
@@ -317,7 +332,7 @@ func (s *Service) AllowedOfferings(ctx context.Context, userID, keyID string) ([
 	if !validUUID(userID) || !validUUID(keyID) {
 		return nil, ErrInvalid
 	}
-	// The whitelist must never advertise a model withdrawn from the public
+	// Neither mode may advertise a model withdrawn from the public
 	// catalog since the Key was created.
 	eligible, err := models.EligibleIDs(ctx, s.db, nil, time.Now().UTC())
 	if err != nil {

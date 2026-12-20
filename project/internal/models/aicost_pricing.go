@@ -292,7 +292,7 @@ func decodeAICostPricingSpec(raw json.RawMessage) (aicostPricingSpec, error) {
 			}
 			continue
 		}
-		if string(value) == "null" || (name == "billing_source" && (string(value) == `"system"` || string(value) == `"manual"`)) {
+		if string(value) == "null" || (name == "billing_source" && (string(value) == `"system"` || string(value) == `"manual"` || string(value) == `"operator-unpriced-media"`)) {
 			continue
 		}
 		// Other pricing dimensions require an explicit interpretation before use.

@@ -38,7 +38,7 @@ func (m *PublicModelMetrics) project(item models.PublicModel) modelWithMetrics {
 	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	if rate, ok := m.rates[item.ID]; ok && time.Since(m.updated) < 10*time.Minute {
+	if rate, ok := m.rates[item.MetricsModelID]; ok && time.Since(m.updated) < 10*time.Minute {
 		out.ConnectivityRate = &rate
 		out.ConnectivityWindowMinutes = m.window
 	}

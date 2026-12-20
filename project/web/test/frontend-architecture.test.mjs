@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import ts from 'typescript'
+import { createMockApi } from '../src/api/mock.ts'
 
 const read = path => readFileSync(new URL(path, import.meta.url), 'utf8')
 
@@ -31,10 +31,36 @@ test('user and admin page maps load their respective feature views', () => {
   assert.match(layout, /'概览': defineAsyncComponent\(\(\) => import\('\.\.\/modules\/overview\/index\.vue'\)\)/)
   assert.match(layout, /'积分钱包': defineAsyncComponent\(\(\) => import\('\.\.\/modules\/wallet\/index\.vue'\)\)/)
   assert.match(layout, /'用户管理': defineAsyncComponent\(\(\) => import\('\.\.\/modules\/users\/index\.vue'\)\)/)
-  assert.match(layout, /'激活码': defineAsyncComponent\(\(\) => import\('\.\.\/modules\/user-activations\/index\.vue'\)\)/)
   assert.match(layout, /'激活码': defineAsyncComponent\(\(\) => import\('\.\.\/modules\/admin-activations\/index\.vue'\)\)/)
   assert.match(layout, /title: 'WORKSPACE \/ 工作空间', items: \[[^\]]*'激活码'[^\]]*'我的账户'/)
   assert.match(layout, /'开发者工具'/)
+})
+
+test('the user workspace has no activation page, navigation entry, or membership display or request', () => {
+  const layout = read('../src/layouts/WorkspaceLayout.vue')
+  const userPages = layout.slice(layout.indexOf('const userPages'), layout.indexOf('const adminPages'))
+  const userNavigation = layout.match(/title: '工作空间', items: \[[^\]]*\]/)?.[0]
+  assert.ok(userNavigation)
+  assert.doesNotMatch(userPages + userNavigation, /激活码|activations/)
+  assert.doesNotMatch(layout, /激活与会员/)
+  assert.doesNotMatch(read('../src/modules/overview/index.vue'), /激活|会员|membership/i)
+  const workspace = read('../src/workspace/use-workspace.ts')
+  assert.match(workspace, /if \(!admin && tab === '激活码'\) return/)
+  assert.doesNotMatch(workspace, /api\.(membership|redemptions|redeem)\(/)
+})
+
+test('only the user and operator HTML entries remain, with no API Key playground link', () => {
+  const config = read('../vite.config.ts')
+  assert.match(config, /user:.*\.\/index\.html/)
+  assert.match(config, /admin:.*\.\/admin\/index\.html/)
+  assert.match(read('../index.html'), /id="app" data-workspace="user"/)
+  assert.match(read('../admin/index.html'), /id="app" data-workspace="admin"/)
+  assert.match(read('../src/main.ts'), /root\?\.dataset\.workspace/)
+  assert.doesNotMatch(read('../src/main.ts'), /location\.pathname/)
+  for (const path of ['../vite.config.ts', '../src/layouts/WorkspaceLayout.vue', '../src/modules/api-keys/index.vue']) {
+    assert.doesNotMatch(read(path), /api-playground|API Key 测试台/)
+  }
+  assert.equal(existsSync(new URL('../api-playground/index.html', import.meta.url)), false)
 })
 
 test('only the operator workspace exposes an operation log page and menu item', () => {
@@ -43,6 +69,7 @@ test('only the operator workspace exposes an operation log page and menu item', 
   assert.match(layout.slice(layout.indexOf('const adminPages'), layout.indexOf('const pages')), /'操作记录': defineAsyncComponent\(\(\) => import\('\.\.\/modules\/operations\/index\.vue'\)\)/)
   assert.doesNotMatch(layout.match(/title: '工作空间', items: \[[^\]]*\]/)?.[0] ?? '', /操作记录/)
   assert.match(layout, /title: 'WORKSPACE \/ 工作空间', items: \[[^\]]*'操作记录'/)
+  assert.doesNotMatch(layout, /服务器错误日志|modules\/server-errors/)
 })
 
 test('Ant Design date pickers emit local string values for API filters', () => {
@@ -57,9 +84,13 @@ test('Ant Design date pickers emit local string values for API filters', () => {
   assert.match(referrals, /new Set\(Array\.isArray\(keys\)/)
 })
 
-test('the operator task list uses the shared counted status card filter', () => {
+test('the operator task page shows a seven-day trend above the table and filters status in the form', () => {
   const view = read('../src/modules/admin-generations/index.vue')
-  assert.match(view, /<StatusCards[^>]+:counts="[^"]+"[^>]+@select="[^"]+"[^>]*\/>[\s\S]*<a-table/)
+  assert.doesNotMatch(view, /<StatusCards|adminGenerationCounts/)
+  assert.match(view, /<a-table-column key="status"[^>]*><template[^>]*>\s*\{\{ adminStatusLabel\(record\) \}\}\s*<\/template>/)
+  assert.match(view, /inspectedTask\.status_reason === 'response_incomplete'[^>]*>\s*<dt>状态原因<\/dt><dd>响应不完整/)
+  assert.match(view, /adminOverview\(7, trendRequest\.signal\)/)
+  assert.match(view, /<EChart[^>]+>[\s\S]*<a-form[^>]+applyAdminGenerationFilters\(selectedStatus\)[\s\S]*label="状态"><a-select[^>]+generationStatusOptions[\s\S]*<a-table/)
   assert.match(view, /label="模型 ID（精确匹配）"[^>]*><a-input v-model:value="state\.adminGenerationFilters\.model_id"/)
   const options = read('../src/modules/generations/status.ts')
   const cards = read('../src/modules/generations/StatusCards.vue')
@@ -85,19 +116,12 @@ test('task lists preserve column widths and move operator billing detail out of 
 })
 
 test('development mock writes remain visible through scoped reads', async () => {
-  const source = read('../src/api/mock.ts')
-  const js = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText
-  const mockModule = js.replace(/from ['"]\.\/(client|types|mock-activation-export|mock-usage)(?:\.ts)?['"]/g, (_, name) => {
-    const moduleUrl = new URL(`../src/api/${name}.ts`, import.meta.url)
-    return `from ${JSON.stringify(moduleUrl.href)}`
-  })
-  const { createMockApi } = await import(`data:text/javascript,${encodeURIComponent(mockModule)}`)
   const creator = createMockApi('user')
   const creatorLogin = await creator.login('creator', 'demo password')
   creator.setToken(creatorLogin.access_token, creatorLogin.refresh_token)
   await assert.rejects(creator.adminOperationLogs(), { status: 404 })
   const invite = await creator.createInviteCode('验收')
-  const key = await creator.createKey('验收', ['test-offering'], '1', null)
+  const key = await creator.createKey('验收', [], '1', null)
   assert.match(invite.secret, /^[A-Z0-9]{6}$/)
   assert.match(key.secret, /^sk-[A-Za-z0-9_-]{43}$/)
   const storedInvite = (await creator.inviteCodes()).items.find(item => item.id === invite.id)
@@ -137,7 +161,7 @@ test('development mock writes remain visible through scoped reads', async () => 
 
   const listedJobs = await api.adminGenerations({ status: 'failed' })
   assert.deepEqual(listedJobs.items, [])
-  assert.deepEqual(listedJobs.status_counts, { succeeded: 1 })
+  assert.deepEqual(listedJobs.status_counts, { succeeded: 1, submit_unknown: 1 })
   const [task] = (await api.adminGenerations({ status: 'succeeded' })).items
   assert.equal(task.model_id, 'demo-image')
   assert.deepEqual((await api.adminGenerations({ model_id: 'demo-image', status: 'failed' })).status_counts, { succeeded: 1 })
@@ -165,6 +189,7 @@ test('development mock writes remain visible through scoped reads', async () => 
   const { items: offerings } = await api.upstreamOfferings()
   const token = offerings.find(item => item.model_id === 'demo-text')
   assert.equal(token.available, false)
+  await api.startOperatorModelTest({ model_id: token.model_id, mode: 'text_chat', template_version: 1, parameters: { prompt: 'Text test' } }, {}, 'token-pass')
   await api.setUpstreamOfferingEnabled(token.offering_id, true)
   assert.equal((await api.publicModels()).items.find(item => item.id === token.public_model_id).price.unit, 'token')
   assert.equal((await api.models()).items.some(item => item.id === token.public_model_id), true)
@@ -176,6 +201,8 @@ test('development mock writes remain visible through scoped reads', async () => 
   assert.equal('latest_decision' in initial, false)
   assert.equal('reviewed_at' in initial, false)
   const { offering_id, public_model_id, source_snapshot_id } = offering
+  const imageTest = { model_id: public_model_id, mode: 'image_generation', template_version: 1, parameters: { prompt: 'Image test' } }
+  await api.startOperatorModelTest(imageTest, {}, 'initial-image-pass')
   await api.setUpstreamOfferingEnabled(offering_id, true)
   const listed = (await api.upstreamOfferings()).items.find(item => item.offering_id === offering_id)
   assert.equal(listed.status, 'published')
@@ -226,6 +253,7 @@ test('development mock writes remain visible through scoped reads', async () => 
   assert.ok(candidates.price_version_id)
   assert.deepEqual(candidates.capability_ids, [evidence.capability_id])
   assert.deepEqual(candidates.test_ids, [evidence.test_id])
+  assert.equal(reviewed.connectivity_status, 'passed')
   await api.setUpstreamOfferingEnabled(offering_id, true)
   await assert.rejects(api.saveUpstreamPriceDraft(public_model_id, {
     snapshot_id: source_snapshot_id, model_id: offering.model_id, expected_version: cleared.version, markup_percent: '20',
@@ -271,7 +299,6 @@ test('activation paging uses opaque cursors and submitted operator filters', () 
   const client = read('../src/api/client.ts')
   assert.match(client, /redemptions\(cursor = ''\).*cursor=/)
   assert.match(client, /operatorCodes\(cursor = ''\).*cursor=/)
-  assert.match(workspace, /api\.redemptions\(cursor\)/)
   assert.match(workspace, /api\.operatorCodes\(cursor\)/)
   assert.match(workspace, /api\.adminReferrals\(submittedReferralFilters, adminReferralCursor\.value\)/)
 })

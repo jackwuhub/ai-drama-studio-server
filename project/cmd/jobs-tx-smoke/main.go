@@ -81,7 +81,7 @@ func run() error {
 		}
 	}
 	suffix, e6 := randomHex(12)
-	password, e7 := randomHex(24)
+	password, e7 := randomHex(8)
 	if e1 != nil || e2 != nil || e3 != nil || e4 != nil || e5 != nil || e6 != nil || e7 != nil || eKey != nil || eForeignKey != nil {
 		return fail()
 	}

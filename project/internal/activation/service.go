@@ -387,7 +387,7 @@ func (s *Service) insertCode(ctx context.Context, tx pgx.Tx, operatorID, userID 
 				return Code{}, err
 			}
 		}
-		prefix := plain[:2] + "****"
+		prefix := plain[:2] + "********"
 		inserted, err := (writeRepository{tx: tx}).insertCode(ctx, id, hash, prefix, d, operatorID, userID, ciphertext)
 		if err != nil {
 			return Code{}, err

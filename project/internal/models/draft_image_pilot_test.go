@@ -44,7 +44,7 @@ func pilotRow(t *testing.T, edits ...func(*PriceSource)) draftImagePilotRow {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return draftImagePilotRow{plan: DraftImagePilotPlan{OfferingID: pilotOffering, PublicModelID: draftImageModel, UpstreamModelID: draftImageModel,
+	return draftImagePilotRow{plan: DraftImagePilotPlan{OfferingID: pilotOffering, PublicModelID: ChannelModelID(AICostPrimaryScope, draftImageModel), UpstreamModelID: draftImageModel,
 		SourceSnapshotID: pilotSnapshot, PriceVersionID: pilotVersion, CredentialScope: AICostPrimaryScope, loadedAt: pilotTime},
 		catalogVersion: "v1", rule: priced, source: raw, spec: source.Specification, singleCapability: true}
 }

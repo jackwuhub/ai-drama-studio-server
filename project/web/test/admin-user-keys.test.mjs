@@ -41,9 +41,7 @@ test('admin Key API scopes both GETs to the selected user, forwards abort and by
 })
 
 test('admin mock separates Key metadata, disclosure permissions, and operation audit', async () => {
-  const mockSource = transpile(read('../src/api/mock.ts')).replace(/from ['"]\.\/(client|types|mock-activation-export|mock-usage)(?:\.ts)?['"]/g,
-    (_, name) => `from ${JSON.stringify(new URL(`../src/api/${name}.ts`, import.meta.url).href)}`)
-  const { createMockApi } = await import(moduleUrl(mockSource))
+  const { createMockApi } = await import('../src/api/mock.ts')
   const uid = 'demo-downstream'
   const permitted = createMockApi('admin')
   await assert.rejects(permitted.adminUserKeys(uid), { status: 401 })
@@ -71,10 +69,6 @@ test('admin mock separates Key metadata, disclosure permissions, and operation a
 const imports = {
   vue: import.meta.resolve('vue'),
   '../../api/client': new URL('../src/api/client.ts', import.meta.url).href,
-  '../../components/CredentialValue.vue': moduleUrl(`
-    import { h } from ${JSON.stringify(import.meta.resolve('vue'))}
-    export default { props: ['value'], setup: props => () => h('code', props.value) }
-  `),
 }
 const filename = 'AdminUserKeys.vue'
 const descriptor = parse(read(`../src/modules/users/${filename}`), { filename }).descriptor
@@ -114,8 +108,8 @@ function mountPanel(api) {
   const walk = function* (node) { yield node; for (const child of node.children) yield* walk(child) }
   const text = node => Array.from(walk(node), item => item.text ?? '').join(' ')
   const button = name => [...walk(root)].find(item => item.type === 'button' && text(item).trim() === name)
-  const revealButtons = () => [...walk(root)].filter(item => item.type === 'button' && text(item).trim() === '查看原文')
-  return { props, text: () => text(root), button, revealButtons, unmount: () => app.unmount() }
+  const interactive = () => [...walk(root)].filter(item => ['button', 'a'].includes(item.type))
+  return { props, text: () => text(root), button, interactive, unmount: () => app.unmount() }
 }
 
 const flush = async () => { await Promise.resolve(); await nextTick() }
@@ -125,68 +119,49 @@ const rows = [
   { key_id: 'key-3', alias: '撤销', prefix: 'sk-three', status: 'revoked' },
 ]
 
-test('panel requests plaintext only per click, shows one at a time and discards it on hide/user change', async () => {
-  const requests = []
-  const api = {
-    hasSession: () => true,
-    adminUserKeys: async () => ({ items: rows, can_reveal: true }),
-    adminUserKeySecret: (user, key, signal) => new Promise((resolve, reject) => requests.push({ user, key, signal, resolve, reject })),
+test('panel shows only Key metadata and never exposes a plaintext action, even with disclosure permission', async () => {
+  for (const can_reveal of [true, false]) {
+    let plaintextRequests = 0
+    const panel = mountPanel({
+      hasSession: () => true,
+      adminUserKeys: async () => ({ items: rows, can_reveal }),
+      adminUserKeySecret: async () => { plaintextRequests++; return { secret: 'sk-fixture-plaintext' } },
+    })
+    await flush()
+    assert.match(panel.text(), /正常.*sk-one.*启用.*旧版.*sk-two.*已暂停.*撤销.*sk-three.*已撤销/)
+    assert.doesNotMatch(panel.text(), /key-[123]|原文|sk-fixture-plaintext/)
+    assert.equal(panel.interactive().length, 0)
+    assert.equal(plaintextRequests, 0)
+    panel.unmount()
   }
-  const panel = mountPanel(api)
-  await flush()
-  assert.match(panel.text(), /正常.*sk-one.*启用.*撤销.*sk-three.*不可找回/)
-  assert.equal(panel.revealButtons().length, 2)
-  assert.equal(requests.length, 0)
-  panel.revealButtons()[0].props.onClick()
-  panel.revealButtons()[1].props.onClick()
-  assert.equal(requests.length, 1)
-  assert.equal(requests[0].user, 'user-1')
-  assert.equal(requests[0].key, 'key-1')
-  requests[0].resolve({ secret: 'sk-test-plaintext-only-on-demand' })
-  await flush()
-  assert.match(panel.text(), /sk-test-plaintext-only-on-demand/)
-  panel.button('隐藏原文').props.onClick()
-  await flush()
-  assert.doesNotMatch(panel.text(), /sk-test-plaintext-only-on-demand/)
-  panel.revealButtons()[0].props.onClick()
-  assert.equal(requests.length, 2)
-  panel.props.userId = 'user-2'
-  await flush()
-  assert.equal(requests[1].signal.aborted, true)
-  requests[1].resolve({ secret: 'sk-late-user-one' })
-  await flush()
-  assert.doesNotMatch(panel.text(), /sk-late-user-one/)
-  panel.revealButtons()[1].props.onClick()
-  assert.equal(requests[2].user, 'user-2')
-  assert.equal(requests[2].key, 'key-2')
-  requests[2].reject(new ApiError('NOT_FOUND', 404))
-  await flush()
-  assert.match(panel.text(), /历史密钥或已撤销，原文不可找回/)
-  panel.revealButtons()[0].props.onClick()
-  panel.unmount()
-  assert.equal(requests[3].signal.aborted, true)
 })
 
-test('panel has no reveal actions without permission or after a disclosure is denied', async () => {
-  let permission = false
-  let requests = 0
-  const api = {
+test('panel refreshes metadata on user/operator change, aborts stale loads and keeps retry', async () => {
+  const requests = []
+  const panel = mountPanel({
     hasSession: () => true,
-    adminUserKeys: async () => ({ items: rows, can_reveal: permission }),
-    adminUserKeySecret: async () => { requests++; throw new ApiError('not allowed', 403) },
-  }
-  const panel = mountPanel(api)
+    adminUserKeys: (user, signal) => new Promise((resolve, reject) => requests.push({ user, signal, resolve, reject })),
+  })
+  assert.equal(requests[0].user, 'user-1')
+  panel.props.userId = 'user-2'
   await flush()
-  assert.match(panel.text(), /没有查看 API Key 原文的权限/)
-  assert.equal(panel.revealButtons().length, 0)
-  assert.equal(requests, 0)
-  permission = true
+  assert.equal(requests[0].signal.aborted, true)
+  assert.equal(requests[1].user, 'user-2')
+  requests[0].resolve({ items: rows, can_reveal: true })
+  requests[1].reject(new ApiError('not allowed', 403))
+  await flush()
+  assert.match(panel.text(), /没有权限查看该用户的 API Key/)
+  assert.doesNotMatch(panel.text(), /sk-one/)
+  panel.button('重新加载').props.onClick()
+  assert.equal(requests[2].user, 'user-2')
+  requests[2].resolve({ items: [rows[1]], can_reveal: false })
+  await flush()
+  assert.match(panel.text(), /sk-two/)
   panel.props.operatorId = 'operator-2'
   await flush()
-  panel.revealButtons()[0].props.onClick()
-  await flush()
-  assert.match(panel.text(), /没有查看 API Key 原文的权限/)
-  assert.equal(panel.revealButtons().length, 0)
-  assert.equal(requests, 1)
+  assert.equal(requests[2].signal.aborted, true)
+  assert.equal(requests[3].user, 'user-2')
+  assert.doesNotMatch(panel.text(), /sk-two/)
   panel.unmount()
+  assert.equal(requests[3].signal.aborted, true)
 })

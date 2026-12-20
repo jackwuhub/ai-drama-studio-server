@@ -98,3 +98,32 @@ func TestProgressSurvivesClientPollingAndTrackedSubmission(t *testing.T) {
 		t.Fatalf("tracked submission progress: %+v, %v", submission, err)
 	}
 }
+
+func TestMediaTaskFailureDisclosesOnlyRecognizedCodes(t *testing.T) {
+	for _, kind := range []string{"image", "video"} {
+		for _, tc := range []struct{ status, id, code, want string }{
+			{"failed", "task_1", "insufficient_quota", "insufficient_quota"},
+			{"failed", "task_1", "private-code", ""},
+			{"completed", "task_1", "server_error", ""},
+			{"failed", "different_task", "server_error", ""},
+		} {
+			c := testClient(t, func(w http.ResponseWriter, _ *http.Request) {
+				fmt.Fprintf(w, `{"task_id":%q,"status":%q,"error":{"code":%q,"message":"private-prompt-echo"}}`, tc.id, tc.status, tc.code)
+			})
+			var code string
+			var err error
+			if kind == "image" {
+				var result ImageResult
+				result, err = c.GetImageResult(t.Context(), "task_1")
+				code = result.FailureCode
+			} else {
+				var result VideoStatus
+				result, err = c.GetVideoStatus(t.Context(), "task_1")
+				code = result.FailureCode
+			}
+			if (err == nil) != (tc.status == "failed" && tc.id == "task_1") || code != tc.want {
+				t.Fatalf("%s task: code=%q err=%v", kind, code, err)
+			}
+		}
+	}
+}

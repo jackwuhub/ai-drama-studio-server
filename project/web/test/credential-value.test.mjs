@@ -48,11 +48,22 @@ test('credential pages show authorized original values and never substitute a Ke
   const table = keys.match(/<a-table\b[\s\S]+?<\/a-table>/)[0]
   assert.match(table, /state\.viewKey\(record\)/)
   assert.doesNotMatch(table, /CredentialValue|freshKey|keySecret/)
-  assert.match(keys, /<KeySecret [^>]*:key-id="state\.selectedKey\.key_id"/)
+  assert.doesNotMatch(keys, /<KeySecret|查看最近创建的 Key|label="Key ID"/)
+  assert.match(keys, /@after-close="state\.freshKey = null"/)
+  assert.match(invites, /原文不可找回/)
   for (const view of [invites, keys]) {
-    assert.match(view, /原文不可找回/)
     assert.doesNotMatch(view, /data-index="prefix"|\.prefix\s*}}/)
   }
   assert.match(read('modules/admin-activations/index.vue'), /:value="state\.freshActivation" label="完整激活码"/)
   assert.match(read('modules/users/index.vue'), /:value="state\.boundActivationCode" label="完整激活码"/)
+})
+
+test('Key details hide the ID without removing creation time and quota metadata', () => {
+  const drawer = read('modules/api-keys/index.vue').match(/<a-drawer\b[\s\S]+?<\/a-drawer>/)?.[0]
+  assert.ok(drawer)
+  for (const label of ['别名', 'Key 状态', '创建时间', '到期时间', '累计限额', '已消耗', '预占', '剩余可用（扣除预占）']) {
+    assert.ok(drawer.includes(`label="${label}"`), `missing ${label}`)
+  }
+  assert.doesNotMatch(drawer, /label="Key ID"|\{\{\s*state\.selectedKey\.key_id\s*\}\}/)
+  assert.match(drawer, /state\.openKeyConsumption\(/)
 })

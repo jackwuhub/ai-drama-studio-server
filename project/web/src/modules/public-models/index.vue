@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
-import { ApiOutlined, SearchOutlined } from '@ant-design/icons-vue'
+import { computed, onBeforeUnmount, ref, shallowRef } from 'vue'
+import { SearchOutlined } from '@ant-design/icons-vue'
+import { ApiError } from '../../api/client'
 import type { PublicModel } from '../../api/types'
 import type { WorkspaceState } from '../../workspace/use-workspace'
 import ModelIcon from '../../components/ModelIcon.vue'
 import ModelPrice from './ModelPrice.vue'
+import PublicModelCard from './PublicModelCard.vue'
 import ModelGuide from './ModelGuide.vue'
 import { publicConnectivity, publicModes, publicProtocols, supplierCopy } from './presentation'
 
@@ -12,6 +14,10 @@ const props = defineProps<{ state: WorkspaceState }>()
 const category = ref('all')
 const search = ref('')
 const selectedId = ref('')
+const selectedModel = shallowRef<PublicModel>()
+const detailLoading = ref(false)
+const detailError = ref('')
+let detailRequest: AbortController | undefined
 const categories = [{ value: 'all', label: '全部模型' }, { value: 'text', label: '文本' }, { value: 'image', label: '图片' }, { value: 'video', label: '视频' }]
 function modelCategory(capability: string) {
   if (capability === 'image_generation' || capability === 'image_edit') return 'image'
@@ -44,11 +50,37 @@ const cards = computed(() => {
     const protocols = publicProtocols(model.api)
     const modes = publicModes(model)
     if (term && ![publicId(model), modelName(model), ...modes, ...protocols.map(item => item.label)].some(value => value.toLowerCase().includes(term))) return []
-    return [{ model, modes, protocols, connectivity: publicConnectivity(model) }]
+    return [model]
   })
 })
-const selectedModel = computed(() => props.state.publicModels.find(model => model.id === selectedId.value))
 const selectedConnectivity = computed(() => selectedModel.value ? publicConnectivity(selectedModel.value) : null)
+async function openModel(id: string) {
+  detailRequest?.abort()
+  const request = new AbortController()
+  detailRequest = request
+  selectedId.value = id
+  selectedModel.value = undefined
+  detailLoading.value = true
+  detailError.value = ''
+  try {
+    const model = await props.state.api.publicModel(id, request.signal)
+    if (request.signal.aborted) return
+    const expected = props.state.publicModels.find(item => item.id === id)
+    if (!model?.id || (model.id !== id && (!expected?.offering_id || model.offering_id !== expected.offering_id))) throw new Error('服务端未返回对应模型的公开配置')
+    selectedModel.value = model
+  } catch (error) {
+    if (request.signal.aborted) return
+    detailError.value = error instanceof ApiError && error.status === 404 ? '该模型当前未上架或已下架。' : props.state.explain(error)
+  } finally {
+    if (!request.signal.aborted) detailLoading.value = false
+  }
+}
+function closeModel() {
+  detailRequest?.abort()
+  selectedId.value = ''
+  selectedModel.value = undefined
+}
+onBeforeUnmount(() => detailRequest?.abort())
 </script>
 
 <template>
@@ -61,45 +93,31 @@ const selectedConnectivity = computed(() => selectedModel.value ? publicConnecti
       <div class="model-toolbar">
         <a-radio-group v-model:value="category" button-style="solid" aria-label="按模型类型筛选"><a-radio-button v-for="item in categories" :key="item.value" :value="item.value">{{ item.label }} <span class="category-count">{{ categoryCounts.get(item.value) ?? 0 }}</span></a-radio-button></a-radio-group>
         <span class="muted" aria-live="polite">显示 {{ cards.length }} / {{ state.publicModels.length }} 个模型</span>
+        <a-button :loading="state.publicModelsLoading" @click="state.loadTab()">刷新目录</a-button>
       </div>
     </section>
-    <ModelGuide />
     <a-alert v-if="state.publicModelsError" :message="state.publicModelsError" type="error" show-icon />
     <div v-if="cards.length" class="catalog-grid" aria-label="已发布模型">
-      <article v-for="{ model, modes, protocols, connectivity } in cards" :key="model.id" class="catalog-card">
-        <header class="model-header">
-          <ModelIcon :model-id="model.id" :upstream="model.icon" />
-          <div class="model-identity"><h3>{{ modelName(model) }}</h3><code v-if="publicId(model) && publicId(model) !== modelName(model)">{{ publicId(model) }}</code></div>
-        </header>
-        <div class="model-tags"><span v-for="mode in modes" :key="mode" class="capability-tag">{{ mode }}</span><span v-if="protocols.some(item => item.streaming)" class="capability-tag secondary">SSE</span><span v-if="protocols.some(item => item.async)" class="capability-tag secondary">异步</span></div>
-        <p class="model-description">{{ publicDescription(model.description) }}</p>
-        <p class="model-protocols"><ApiOutlined aria-hidden="true" /> <span>{{ protocols.map(item => item.label).join(' · ') || '暂无公开协议说明' }}</span></p>
-        <ModelPrice :price="model.price" />
-        <footer class="model-footer">
-          <div class="connectivity">
-            <span class="muted">连通率<span v-if="connectivity?.window"> · {{ connectivity.window }}</span></span>
-            <div v-if="connectivity" class="connectivity-value"><progress :value="connectivity.rate" max="100" :style="{ '--rate-color': connectivity.color }" aria-label="连通率" /><strong>{{ connectivity.label }}</strong></div>
-            <span v-else>暂无统计</span>
-          </div>
-          <a-button :aria-label="`查看 ${modelName(model)} 的详情`" @click="selectedId = model.id">查看详情</a-button>
-        </footer>
-      </article>
+      <PublicModelCard v-for="model in cards" :key="model.id" :model="model" :public-text="state.publicText" @details="openModel" />
     </div>
     <a-skeleton v-else-if="state.publicModelsLoading" active :paragraph="{ rows: 4 }" />
     <a-empty v-else-if="state.publicModelsError" description="目录加载失败，请重试" />
     <a-empty v-else-if="state.publicModelsLoaded && !state.publicModels.length" description="当前暂无上架模型" />
     <a-empty v-else-if="state.publicModels.length" :description="search.trim() ? '没有匹配的模型' : '当前分类没有已发布模型'" />
     <a-empty v-else description="目录尚未加载；请刷新查看已发布模型" />
-    <p v-if="cards.length" class="catalog-note muted">售价仅供参考，实际扣费以平台积分消耗记录为准。连通率为统计数据，不代表本次调用一定成功。</p>
-    <details v-if="cards.some(({ model }) => model.price?.unit === 'token')" class="token-pricing-example">
+    <p v-if="cards.length" class="catalog-note muted">卡片显示平台向用户收取的积分单价。售价仅供参考，实际扣费以「积分消耗记录」为准。连通率为统计数据，不代表本次调用一定成功。</p>
+    <details v-if="cards.some(model => model.price?.unit === 'token')" class="token-pricing-example">
       <summary>如何理解每 100 万 Token 的参考价？</summary>
       <p>计算示例（非实际报价）：若未缓存输入和输出每 100 万 Token 分别为 10 和 40 积分，使用 80 万输入及 20 万输出、且无缓存，参考消耗为 16 积分。</p>
     </details>
-    <a-drawer :open="!!selectedModel" title="模型详情" width="min(620px, 100vw)" @close="selectedId = ''">
-      <template v-if="selectedModel">
+    <a-drawer :open="!!selectedId" title="模型详情" width="min(620px, 100vw)" @close="closeModel">
+      <template #extra><a-button :disabled="detailLoading" @click="openModel(selectedId)">刷新详情</a-button></template>
+      <a-skeleton v-if="detailLoading" active aria-label="正在读取当前上架配置" />
+      <a-alert v-else-if="detailError" :message="detailError" type="warning" show-icon />
+      <template v-else-if="selectedModel">
         <header class="detail-header">
           <h2><ModelIcon :model-id="selectedModel.id" :upstream="selectedModel.icon" />{{ modelName(selectedModel) }}</h2>
-          <p v-if="publicId(selectedModel)" class="detail-id">公开模型 ID：<code>{{ publicId(selectedModel) }}</code></p>
+          <p v-if="publicId(selectedModel)" class="detail-id">API 调用名：<code>{{ publicId(selectedModel) }}</code></p>
           <div class="model-tags"><span v-for="mode in publicModes(selectedModel)" :key="mode" class="capability-tag">{{ mode }}</span></div>
           <p class="full-description">{{ publicDescription(selectedModel.description, 4096) }}</p>
         </header>
@@ -119,24 +137,14 @@ const selectedConnectivity = computed(() => selectedModel.value ? publicConnecti
 .public-model-search { width: min(100%, 268px); }
 .category-count { margin-left: 3px; font-size: 11px; font-variant-numeric: tabular-nums; }
 .catalog-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 310px), 1fr)); gap: 16px; }
-.catalog-card { min-width: 0; display: flex; flex-direction: column; gap: 12px; padding: 16px; background: var(--pro-surface); border: 1px solid var(--pro-line); border-radius: 14px; overflow-wrap: anywhere; }
-.catalog-card:hover, .catalog-card:focus-within { border-color: var(--pro-accent-line); box-shadow: var(--pro-shadow); }
-.model-header, .detail-header h2 { display: flex; gap: 10px; align-items: flex-start; }
-.model-identity { min-width: 0; flex: 1; }
-.model-identity h3 { margin: 1px 0 3px; font-size: 16px; line-height: 1.3; }
-.model-identity code, .detail-id { color: var(--pro-muted); }
+.detail-header h2 { display: flex; gap: 10px; align-items: flex-start; }
+.detail-id { color: var(--pro-muted); }
 .model-tags { display: flex; flex-wrap: wrap; gap: 6px; }
 .capability-tag { border-radius: 6px; padding: 2px 7px; background: var(--pro-tint); color: var(--pro-primary); font-size: 12px; }
 .capability-tag.secondary { background: var(--pro-subtle); color: var(--pro-muted); }
-.catalog-card .model-description { margin: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; color: var(--pro-muted); }
-.model-protocols { display: flex; align-items: baseline; gap: 6px; margin: 0; color: var(--pro-muted); font-size: 12px; }
-.catalog-card :deep(.price-panel) { margin-top: auto; }
-.model-footer { display: flex; gap: 8px 12px; flex-wrap: wrap; align-items: center; justify-content: space-between; border-top: 1px solid var(--pro-line); padding-top: 10px; }
-.connectivity { display: grid; gap: 3px; font-size: 12px; }
-.connectivity-value { display: flex; gap: 7px; align-items: center; font-variant-numeric: tabular-nums; }
-.connectivity-value progress { width: 62px; height: 6px; accent-color: var(--rate-color); }
 .catalog-note { margin: 0; font-size: 12px; }
 .detail-header { overflow-wrap: anywhere; }
+.full-description { white-space: pre-wrap; }
 .detail-id, .detail-connectivity { margin: 6px 0 10px; }
 .public-detail-section { border-top: 1px solid var(--pro-line); margin-top: 12px; padding-top: 14px; }
 .public-detail-section h3 { font-size: 15px; margin: 0 0 8px; }

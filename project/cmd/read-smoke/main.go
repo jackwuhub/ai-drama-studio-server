@@ -78,11 +78,11 @@ func run() (result error) {
 		return fail()
 	}
 	stage = "random identities"
-	suffix, err := randomHex(12)
+	suffix, err := randomHex(3)
 	if err != nil {
 		return fail()
 	}
-	password, err := randomHex(24)
+	password, err := randomHex(8)
 	if err != nil {
 		return fail()
 	}

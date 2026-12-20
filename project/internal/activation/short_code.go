@@ -11,7 +11,8 @@ import (
 )
 
 const alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-const shortCodeSize = 6
+const shortCodeSize = 10
+const previousShortCodeSize = 6
 
 type codeKeys struct {
 	lookup [32]byte
@@ -67,12 +68,16 @@ func generateShortCode() (string, error) {
 	return string(code[:]), nil
 }
 
+func validShortCodeSize(size int) bool {
+	return size == shortCodeSize || size == previousShortCodeSize
+}
+
 func canonicalShortCode(plain string) (string, bool) {
-	if len(plain) != shortCodeSize {
+	if !validShortCodeSize(len(plain)) {
 		return "", false
 	}
 	var canonical [shortCodeSize]byte
-	for i := range canonical {
+	for i := 0; i < len(plain); i++ {
 		b := plain[i]
 		if b >= 'a' && b <= 'z' {
 			b -= 'a' - 'A'
@@ -82,7 +87,7 @@ func canonicalShortCode(plain string) (string, bool) {
 		}
 		canonical[i] = b
 	}
-	return string(canonical[:]), true
+	return string(canonical[:len(plain)]), true
 }
 
 func (s *Service) codeDigest(plain string) ([32]byte, error) {
@@ -104,7 +109,7 @@ func (k *codeKeys) seal(id, code string) ([]byte, error) {
 }
 
 func (k *codeKeys) open(id string, ciphertext []byte) (string, error) {
-	if k == nil || len(ciphertext) != k.aead.NonceSize()+shortCodeSize+k.aead.Overhead() {
+	if k == nil || !validShortCodeSize(len(ciphertext)-k.aead.NonceSize()-k.aead.Overhead()) {
 		return "", errors.New("activation code ciphertext unavailable")
 	}
 	n := k.aead.NonceSize()

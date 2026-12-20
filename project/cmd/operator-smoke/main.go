@@ -64,30 +64,30 @@ func run() (result error) {
 		return fail()
 	}
 	stage = "random identities"
-	suffix, err := secretHex(12)
+	suffix, err := secretHex(3)
 	if err != nil {
 		return fail()
 	}
 	root := identity{account: "op_" + suffix}
-	suffix, err = secretHex(12)
+	suffix, err = secretHex(3)
 	if err != nil {
 		return fail()
 	}
 	renamed := "rn_" + suffix
-	suffix, err = secretHex(12)
+	suffix, err = secretHex(3)
 	if err != nil {
 		return fail()
 	}
 	child := identity{account: "ch_" + suffix}
-	password, err := secretHex(24)
+	password, err := secretHex(8)
 	if err != nil {
 		return fail()
 	}
-	nextPassword, err := secretHex(24)
+	nextPassword, err := secretHex(8)
 	if err != nil {
 		return fail()
 	}
-	childPassword, err := secretHex(24)
+	childPassword, err := secretHex(8)
 	if err != nil {
 		return fail()
 	}

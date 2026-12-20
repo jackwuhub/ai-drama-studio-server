@@ -12,7 +12,7 @@ func templateWith(c Capability) Template {
 }
 func TestCapabilityRouteChangesWithImageMode(t *testing.T) {
 	presets := Presets()
-	for i, path := range []string{"/v1/images/generations", "/v1/images/edits", "/v1/videos", "/v1/videos"} {
+	for i, path := range []string{"/v1/images/generations", "/v1/videos", "/v1/videos"} {
 		c := presets[i]
 		if err := Validate(templateWith(c)); err != nil {
 			t.Fatal(err)
@@ -36,9 +36,37 @@ func TestCapabilityRouteChangesWithImageMode(t *testing.T) {
 		t.Fatalf("%+v %v", r, err)
 	}
 }
+
+func TestCapabilityMediaTransportAndModerationAreExecutionSettings(t *testing.T) {
+	var edit, video, upscale Capability
+	for _, capability := range Presets() {
+		switch capability.ID {
+		case "image_generation":
+			edit = imageTemplate(true)
+		case "video_generation":
+			video = capability
+			video.Inputs = []MediaInput{referenceImage(false)}
+		case "video_upscale":
+			upscale = capability
+		}
+	}
+	edit.MediaInputTransport = "url"
+	edit.Parameters = append(edit.Parameters, Field{Name: "moderation", Label: "审核", Type: "enum", Options: []string{"auto"}})
+	if err := Validate(templateWith(edit)); err != nil {
+		t.Fatal(err)
+	}
+	edit.Adapter = "gemini_image"
+	video.MediaInputTransport = "https://provided-by-caller.example"
+	upscale.MediaInputTransport = "multipart"
+	for _, invalid := range []Capability{edit, video, upscale} {
+		if err := Validate(templateWith(invalid)); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("unsupported transport accepted: %s (%v)", invalid.ID, err)
+		}
+	}
+}
 func TestParameterDefaultsRangeAndUnknownOptions(t *testing.T) {
 	min, max, step := 5.0, 15.0, 5.0
-	c := Presets()[2]
+	c := Presets()[1]
 	c.Parameters[1].Minimum = &min
 	c.Parameters[1].Maximum = &max
 	c.Parameters[1].Step = &step
@@ -65,8 +93,18 @@ func TestParameterDefaultsRangeAndUnknownOptions(t *testing.T) {
 		t.Fatal("invalid default accepted")
 	}
 }
+func referenceImage(required bool) MediaInput {
+	return MediaInput{Name: "images", Label: "参考图片", Required: required, MaxCount: 1, MaxBytes: 8 << 20, MIMETypes: []string{"image/png", "image/jpeg"}}
+}
+
+func imageTemplate(required bool) Capability {
+	c := Presets()[0]
+	c.Inputs = []MediaInput{referenceImage(required)}
+	return c
+}
+
 func TestFilesUseTheSameTemplateLimitsAsPublicForm(t *testing.T) {
-	c := Presets()[1]
+	c := imageTemplate(true)
 	tmpl := templateWith(c)
 	values := Values{Capability: c.ID, Parameters: map[string]json.RawMessage{"prompt": json.RawMessage(`"scene"`)}}
 	if _, err := Check(tmpl, values); err == nil {
@@ -74,8 +112,8 @@ func TestFilesUseTheSameTemplateLimitsAsPublicForm(t *testing.T) {
 	}
 	valid := File{Field: "images", MIME: "image/png", Bytes: 32}
 	values.Files = []File{valid}
-	if _, err := Check(tmpl, values); err != nil {
-		t.Fatal(err)
+	if result, err := Check(tmpl, values); err != nil || result.Route.Path != "/v1/images/edits" {
+		t.Fatalf("image edit: %+v %v", result, err)
 	}
 	for _, bad := range []File{{Field: "images", MIME: "image/svg+xml", Bytes: 32}, {Field: "images", MIME: "image/png", Bytes: 9 << 20}, {Field: "audios", MIME: "audio/mpeg", Bytes: 30}} {
 		values.Files = []File{bad}
@@ -93,10 +131,12 @@ func TestFilesUseTheSameTemplateLimitsAsPublicForm(t *testing.T) {
 	}
 }
 func TestMediaCombinationRules(t *testing.T) {
-	c := Presets()[2]
-	c.Inputs = append(c.Inputs,
-		MediaInput{Name: "start_frame", Label: "首帧", MaxCount: 1, MaxBytes: 100, MIMETypes: []string{"image/png"}},
-		MediaInput{Name: "end_frame", Label: "尾帧", MaxCount: 1, MaxBytes: 100, MIMETypes: []string{"image/png"}})
+	c := Presets()[1]
+	// Use a required tail frame plus an optional first frame to exercise the
+	// co-requirement without exhausting the required reference slot first.
+	c.Inputs = []MediaInput{referenceImage(false),
+		{Name: "start_frame", Label: "首帧", MaxCount: 1, MaxBytes: 100, MIMETypes: []string{"image/png"}},
+		{Name: "end_frame", Label: "尾帧", Required: true, MaxCount: 1, MaxBytes: 100, MIMETypes: []string{"image/png"}}}
 	c.Rules = []Rule{{Type: "requires", Fields: []string{"end_frame", "start_frame"}}, {Type: "exclusive", Fields: []string{"images", "start_frame"}}}
 	tmpl := templateWith(c)
 	values := Values{Capability: c.ID, Parameters: map[string]json.RawMessage{"prompt": json.RawMessage(`"scene"`)}, Files: []File{{Field: "end_frame", MIME: "image/png", Bytes: 10}}}
@@ -112,6 +152,85 @@ func TestMediaCombinationRules(t *testing.T) {
 		t.Fatal("conflicting references accepted")
 	}
 }
+
+func TestDraftModelTypeOnlyAllowsMatchingModes(t *testing.T) {
+	for _, c := range Presets() {
+		if err := Validate(templateWith(c)); err != nil {
+			t.Fatalf("invalid preset %s: %v", c.ID, err)
+		}
+		for _, kind := range []string{"text", "image", "video", "other"} {
+			valid := strings.HasPrefix(c.ID, kind+"_") && c.ID != "video_upscale"
+			if err := ValidateModelType(templateWith(c), kind); (err == nil) != valid {
+				t.Errorf("%s / %s: %v", kind, c.ID, err)
+			}
+		}
+		upscale := templateWith(c)
+		upscale.ModelID = "火山-超分-720p"
+		if err := ValidateModelType(upscale, "video"); (err == nil) != (c.ID == "video_upscale") {
+			t.Errorf("upscale / %s: %v", c.ID, err)
+		}
+	}
+}
+
+func TestUnifiedVideoAllowsOptionalSourcesAndKeepsLegacyReadable(t *testing.T) {
+	c := Presets()[1]
+	c.Inputs = []MediaInput{referenceImage(false), {Name: "videos", Label: "参考视频", MaxCount: 1, MaxBytes: 20 << 20, MIMETypes: []string{"video/mp4"}}}
+	values := Values{Capability: c.ID, Parameters: map[string]json.RawMessage{"prompt": json.RawMessage(`"scene"`)}}
+	img, vid := File{"images", "image/png", 10}, File{"videos", "video/mp4", 10}
+	for _, files := range [][]File{nil, {img}, {vid}, {img, vid}} {
+		values.Files = files
+		if result, err := Check(templateWith(c), values); err != nil || result.Route.Path != "/v1/videos" {
+			t.Fatalf("sources %v: %+v %v", files, result, err)
+		}
+	}
+	c.Inputs = []MediaInput{referenceImage(true)}
+	c.ID = "video_image_to_video"
+	if err := Validate(templateWith(c)); err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateEditable(templateWith(c)); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("legacy mode accepted in a new save: %v", err)
+	}
+}
+
+func TestEditableLegacyDraftMergesOnlyCompatibleModes(t *testing.T) {
+	video := Presets()[1]
+	video.Inputs = nil // Legacy prompt-only templates did not prefill reference images.
+	image, source := video, video
+	image.ID, image.Inputs = "video_image_to_video", []MediaInput{referenceImage(true)}
+	source.ID, source.Inputs = "video_to_video", []MediaInput{{Name: "videos", Label: "参考视频", Required: true, MaxCount: 1, MaxBytes: 100, MIMETypes: []string{"video/mp4"}}}
+	tmpl := Template{SchemaVersion: SchemaVersion, ModelID: "test-video", Capabilities: []Capability{video, image, source}}
+	merged := editableLegacyDraft(tmpl)
+	if len(merged.Capabilities) != 1 || len(merged.Capabilities[0].Inputs) != 2 || len(merged.Capabilities[0].Rules) != 1 ||
+		merged.Capabilities[0].Inputs[0].Required || merged.Capabilities[0].Inputs[1].Required || !tmpl.Capabilities[1].Inputs[0].Required {
+		t.Fatalf("wrong merge: %+v; original %+v", merged.Capabilities, tmpl.Capabilities)
+	}
+	tmpl.Capabilities[1].MediaInputTransport = "url"
+	if kept := editableLegacyDraft(tmpl); len(kept.Capabilities) != 3 {
+		t.Fatalf("merged conflicting transports: %+v", kept.Capabilities)
+	}
+}
+
+func TestOptionalOrOmittedPromptAndCrossFieldOrder(t *testing.T) {
+	c := imageTemplate(false)
+	c.FieldOrder = []string{"images", "size", "prompt"}
+	values := Values{Capability: c.ID, Files: []File{{Field: "images", MIME: "image/png", Bytes: 32}}}
+	if v, err := Check(templateWith(c), values); err != nil || v.Parameters["prompt"] != nil || v.Route.Path != "/v1/images/edits" {
+		t.Fatalf("reference without prompt: %+v %v", v, err)
+	}
+	c.Parameters = c.Parameters[1:]
+	c.FieldOrder = []string{"images", "size"}
+	if err := ValidateEditable(templateWith(c)); err != nil {
+		t.Fatal(err)
+	}
+	for _, order := range [][]string{{"images"}, {"size", "size"}, {"images", "prompt"}} {
+		c.FieldOrder = order
+		if err := ValidateEditable(templateWith(c)); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("accepted wrong order %v: %v", order, err)
+		}
+	}
+}
+
 func TestInvalidEditableTemplateIsRejected(t *testing.T) {
 	for _, mutate := range []func(*Capability){
 		func(c *Capability) { c.Parameters = append(c.Parameters, c.Parameters[0]) },
@@ -120,7 +239,7 @@ func TestInvalidEditableTemplateIsRejected(t *testing.T) {
 		func(c *Capability) { c.Rules = []Rule{{Type: "requires", Fields: []string{"images", "absent"}}} },
 		func(c *Capability) { c.Inputs[0].MIMETypes = []string{"video/mp4"} },
 	} {
-		c := Presets()[1]
+		c := imageTemplate(true)
 		mutate(&c)
 		if Validate(templateWith(c)) == nil {
 			t.Fatalf("invalid edit accepted: %+v", c)
@@ -132,7 +251,7 @@ func TestInvalidEditableTemplateIsRejected(t *testing.T) {
 }
 
 func TestNumericChoicesAndLinkedSizeRatio(t *testing.T) {
-	c := Presets()[2]
+	c := Presets()[1]
 	c.Parameters[1].AllowedValues = []float64{5, 10, 15}
 	tmpl := templateWith(c)
 	v := Values{Capability: c.ID, Parameters: map[string]json.RawMessage{"prompt": json.RawMessage(`"scene"`), "duration_seconds": json.RawMessage("6")}}

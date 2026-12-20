@@ -12,23 +12,28 @@ import (
 
 func TestBrowserSessionOriginRequiresSameOriginAndCustomHeader(t *testing.T) {
 	for _, tt := range []struct {
-		name, host, origin, site, header string
-		ok                               bool
+		name, target, origin, site, header string
+		ok                                 bool
 	}{
-		{"production proxy", "app.example.test", "https://app.example.test", "same-origin", "1", true},
-		{"loopback dev", "127.0.0.1:5173", "http://127.0.0.1:5173", "same-origin", "1", true},
-		{"plain production", "app.example.test", "http://app.example.test", "same-origin", "1", false},
-		{"cross origin", "app.example.test", "https://other.example.test", "same-site", "1", false},
-		{"missing header", "app.example.test", "https://app.example.test", "same-origin", "", false},
-		{"missing origin", "app.example.test", "", "same-origin", "1", false},
-		{"non-default port", "app.example.test", "https://app.example.test:8443", "same-site", "1", false},
+		{"TLS proxy", "http://app.example.test", "https://app.example.test", "same-origin", "1", true},
+		{"direct TLS", "https://app.example.test", "https://app.example.test", "same-origin", "1", true},
+		{"loopback dev", "http://127.0.0.1:5173", "http://127.0.0.1:5173", "same-origin", "1", true},
+		{"public HTTP preview", "http://app.example.test", "http://app.example.test", "same-origin", "1", true},
+		{"HTTP origin over TLS", "https://app.example.test", "http://app.example.test", "same-origin", "1", false},
+		{"forwarded host is not origin", "http://app.example.test", "https://other.example.test", "same-origin", "1", false},
+		{"cross origin fetch site", "http://app.example.test", "http://app.example.test", "same-site", "1", false},
+		{"missing header", "http://app.example.test", "http://app.example.test", "same-origin", "", false},
+		{"incorrect header", "http://app.example.test", "http://app.example.test", "same-origin", "2", false},
+		{"missing origin", "http://app.example.test", "", "same-origin", "1", false},
+		{"non-default port", "http://app.example.test", "http://app.example.test:8443", "same-origin", "1", false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			r := httptest.NewRequest(http.MethodPost, "/api/v1/auth/browser/refresh", nil)
-			r.Host = tt.host
+			r := httptest.NewRequest(http.MethodPost, tt.target+"/api/v1/auth/browser/refresh", nil)
 			r.Header.Set("Origin", tt.origin)
 			r.Header.Set("Sec-Fetch-Site", tt.site)
 			r.Header.Set("X-Drama-Browser-Session", tt.header)
+			r.Header.Set("X-Forwarded-Host", "other.example.test")
+			r.Header.Set("X-Forwarded-Proto", "http")
 			if got := browserSessionOriginAllowed(r); got != tt.ok {
 				t.Fatalf("allowed = %v, want %v", got, tt.ok)
 			}
@@ -37,24 +42,41 @@ func TestBrowserSessionOriginRequiresSameOriginAndCustomHeader(t *testing.T) {
 }
 
 func TestBrowserSessionCookieIsPersistentScopedAndNotReturnedInJSON(t *testing.T) {
-	for _, domain := range []auth.Domain{auth.User, auth.Operator} {
-		t.Run(string(domain), func(t *testing.T) {
-			w := httptest.NewRecorder()
-			c, _ := gin.CreateTestContext(w)
-			c.Request = httptest.NewRequest(http.MethodPost, "https://app.example.test"+browserAuthPath(domain)+"/login", nil)
-			writeBrowserSession(c, domain, auth.Tokens{AccessToken: "access", RefreshToken: "not-in-json", BrowserSession: "family", ExpiresIn: 900})
-			cookies := w.Result().Cookies()
-			if len(cookies) != 1 {
-				t.Fatalf("cookies = %v", cookies)
-			}
-			k := cookies[0]
-			if k.Name != browserCookieName(domain) || k.Path != "/api/v1"+browserAuthPath(domain)+"/" || k.Domain != "" || k.Value != "not-in-json" || !k.Secure || !k.HttpOnly || k.SameSite != http.SameSiteStrictMode || k.MaxAge != 2592000 || k.Expires.IsZero() {
-				t.Fatalf("incorrect persistent cookie attributes: %+v", k)
-			}
-			if payload := w.Body.String(); strings.Contains(payload, "not-in-json") || strings.Contains(payload, "refresh_token") || !strings.Contains(payload, `"browser_session":"family"`) {
-				t.Fatalf("invalid browser auth payload: %s", payload)
-			}
-		})
+	for _, scope := range []struct {
+		domain     auth.Domain
+		name, path string
+	}{
+		{auth.User, "drama_user_refresh", "/api/v1/auth/browser/"},
+		{auth.Operator, "drama_operator_refresh", "/api/v1/admin/auth/browser/"},
+	} {
+		for _, transport := range []struct {
+			name, target, origin, forwardedProto string
+			secure                               bool
+		}{
+			{"public HTTP preview", "http://app.example.test", "http://app.example.test", "https", false},
+			{"direct TLS cookie writer without Origin", "https://app.example.test", "", "http", true},
+			{"TLS proxy", "http://app.example.test", "https://app.example.test", "http", true},
+		} {
+			t.Run(string(scope.domain)+"/"+transport.name, func(t *testing.T) {
+				w := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(w)
+				c.Request = httptest.NewRequest(http.MethodPost, transport.target+scope.path+"login", nil)
+				c.Request.Header.Set("Origin", transport.origin)
+				c.Request.Header.Set("X-Forwarded-Proto", transport.forwardedProto)
+				writeBrowserSession(c, scope.domain, auth.Tokens{AccessToken: "access", RefreshToken: "not-in-json", BrowserSession: "family", ExpiresIn: 900})
+				cookies := w.Result().Cookies()
+				if len(cookies) != 1 {
+					t.Fatalf("cookies = %v", cookies)
+				}
+				k := cookies[0]
+				if k.Name != scope.name || k.Path != scope.path || k.Domain != "" || k.Value != "not-in-json" || k.Secure != transport.secure || !k.HttpOnly || k.SameSite != http.SameSiteStrictMode || k.MaxAge != 2592000 || k.Expires.IsZero() {
+					t.Fatalf("incorrect persistent cookie attributes (want Secure=%v): %+v", transport.secure, k)
+				}
+				if payload := w.Body.String(); strings.Contains(payload, "not-in-json") || strings.Contains(payload, "refresh_token") || !strings.Contains(payload, `"browser_session":"family"`) {
+					t.Fatalf("invalid browser auth payload: %s", payload)
+				}
+			})
+		}
 	}
 }
 

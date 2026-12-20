@@ -76,7 +76,7 @@ func run() (result error) {
 		return fail()
 	}
 	stage = "random test identities"
-	suffix, err := secretHex(12)
+	suffix, err := secretHex(3)
 	if err != nil {
 		return fail()
 	}
@@ -84,7 +84,7 @@ func run() (result error) {
 	if err != nil {
 		return fail()
 	}
-	password, err := secretHex(24)
+	password, err := secretHex(8)
 	if err != nil {
 		return fail()
 	}

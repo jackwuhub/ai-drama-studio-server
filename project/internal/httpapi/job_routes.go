@@ -12,10 +12,12 @@ import (
 // groups already protected with RequireUser and RequireOperator respectively.
 // Platform API Key task reads require an independently reviewed whitelist
 // middleware and are intentionally not registered here.
-func RegisterJobRoutes(user, admin *gin.RouterGroup, service *jobs.Service) {
+func RegisterJobRoutes(user, admin *gin.RouterGroup, service *jobs.Service, catalogs ...userModelNameCatalog) {
 	if service == nil || !service.Available() {
 		return
 	}
+	catalog := activeUserModelCatalog(catalogs)
+	modelFields := func(row *jobs.Generation) (*string, *string) { return &row.ModelID, &row.Model }
 	registerUserOverviewRoute(user, service.UserOverview)
 	user.GET("/generations", func(c *gin.Context) {
 		cursor, limit, ok := jobPage(c)
@@ -30,6 +32,9 @@ func RegisterJobRoutes(user, admin *gin.RouterGroup, service *jobs.Service) {
 		}
 		f := jobs.UserFilter{Type: c.Query("type"), Status: c.Query("status"), DownloadAvailable: available == "true", APIKeyID: c.Query("api_key_id"), IncludeSummary: summary == "true"}
 		v, err := service.UserList(c.Request.Context(), UserID(c), f, cursor, limit)
+		if err == nil {
+			err = projectUserModelRows(c.Request.Context(), catalog, v.Items, modelFields)
+		}
 		if err != nil {
 			jobError(c, err)
 			return
@@ -45,7 +50,12 @@ func RegisterJobRoutes(user, admin *gin.RouterGroup, service *jobs.Service) {
 			jobError(c, err)
 			return
 		}
-		c.JSON(200, v)
+		items := []jobs.Generation{v}
+		if err := projectUserModelRows(c.Request.Context(), catalog, items, modelFields); err != nil {
+			jobError(c, err)
+			return
+		}
+		c.JSON(200, items[0])
 	})
 	admin.GET("/generations", func(c *gin.Context) {
 		cursor, limit, ok := jobPage(c)
@@ -72,6 +82,17 @@ func RegisterJobRoutes(user, admin *gin.RouterGroup, service *jobs.Service) {
 			*p.dst = &t
 		}
 		v, err := service.AdminList(c.Request.Context(), f, cursor, limit)
+		if err != nil {
+			jobError(c, err)
+			return
+		}
+		c.JSON(200, v)
+	})
+	admin.GET("/generations/:id", func(c *gin.Context) {
+		if !requiredID(c, c.Param("id")) {
+			return
+		}
+		v, err := service.AdminMediaDetail(c.Request.Context(), c.Param("id"))
 		if err != nil {
 			jobError(c, err)
 			return

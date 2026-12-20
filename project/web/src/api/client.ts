@@ -1,14 +1,15 @@
-import type { CapabilityDraft, CapabilityTemplate, CapabilityValues, CapabilityCheck, ModelCapability } from './model-templates'
+import type { CapabilityDraft, CapabilitySuggestion, CapabilityTemplate, CapabilityValues, CapabilityCheck, CapabilitySaveStatus, CreateOperatorModelInput, CreateOperatorModelResult, ModelCapability, OperatorModelConfiguration, UpdateOperatorModelInput } from './model-templates'
+import { randomUUID } from '../shared/uuid.ts'
 import type {
-  ActivationCode, AdminGeneration, AdminGenerationFilters, AdminOverview, AdminOverviewTask, AdminOverviewTaskFilter, AdminRecharge, AdminRedemption,
+  ActivationCode, AdminGeneration, AdminGenerationClose, AdminGenerationFilters, AdminMediaDetail, AdminOverview, AdminOverviewTask, AdminOverviewTaskFilter, AdminRecharge, AdminRedemption,
   AdminReferral, AdminReferralFilters, AdminUser, AdminUserKeys, BoundActivation, ConsumptionPage,
   CreatedInviteCode, CreatedKey, Domain, Generation, GenerationListOptions, GenerationPage, GenerationRefund, GenerationSubmission, InviteCode, KeyJob, KeyModels, KeySummary, LoginResult,
   MediaGenerationInput, Membership, Model, ModelReviewGap, ModelUsage, OperatorCode, Page, PendingModelSnapshot, TextGenerationInput,
   Profile, PublicModel, RechargeFilters, RechargeResult, Redemption, ReverseResult,
-  DraftModelProbePlan, DraftModelProbeResult, ModelTestEvidence, ModelTestImport, PriceDraftInput, PriceDraftResult, Quote, QuoteInput, QuoteParameters, ServerErrorLog, SkillCatalog, SkillCatalogDetail, SkillCatalogUpdate, SkillCatalogUpload, SkillManualUpdate, SkillRunPage,
-  UpstreamCatalog, UpstreamCatalogChanges, UpstreamMarkup, UpstreamModelSnapshot, UpstreamModelStatistics, UpstreamOffering, UpstreamSyncExit, UpstreamSyncResult,
+  DraftModelProbePlan, DraftModelProbeResult, ModelTestEvidence, ModelTestImport, PriceDraftInput, PriceDraftResult, Quote, QuoteInput, QuoteParameters, SkillCatalog, SkillCatalogDetail, SkillCatalogUpdate, SkillCatalogUpload, SkillManualUpdate, SkillRunPage,
+  UpstreamCatalog, UpstreamCatalogChanges, UpstreamMarkup, UpstreamModelSnapshot, UpstreamModelStatistics, UpstreamOffering, UpstreamSyncResult,
   OverviewRange, UsageAlerts, UsageDashboard, UsageDetailFilter, UsageDetailItem, UsageWindow, UserOverview, UserRechargeResult, Wallet,
-  OperationLog, OperatorModelTest, OperatorModelTestMode,
+  OperationLog, OperatorConfiguredTestMode, OperatorModelTest, OperatorModelTestOptions, OperatorModelTestRequest, OperatorModelTestSkillOptions,
 } from './types'
 import { SKILL_RUN_PAGE_SIZE } from './types.ts'
 import { formatPoints } from '../shared/points.ts'
@@ -109,8 +110,12 @@ export class ApiClient {
   }
 
   private async withBrowserLock<T>(task: () => Promise<T>): Promise<T> {
-    if (typeof navigator === 'undefined' || !navigator.locks || (this.baseUrl && new URL(this.baseUrl, window.location.href).origin !== window.location.origin)) {
-      throw new ApiError('浏览器会话需要支持 Web Locks 的现代浏览器，并通过 HTTPS 同源访问', 403)
+    if (typeof navigator === 'undefined' || (this.baseUrl && new URL(this.baseUrl, window.location.href).origin !== window.location.origin)) {
+      throw new ApiError('浏览器会话需要同源访问', 403)
+    }
+    if (!navigator.locks) {
+      // Fallback for HTTP: serialize operations without Web Locks
+      return task()
     }
     // The cookie is attached only once the lock is held, after the other tab's
     // Set-Cookie response. Never send the same rotating credential concurrently.
@@ -141,14 +146,15 @@ export class ApiClient {
       headers['X-Drama-Browser-Session'] = '1'
       if (this.browserSessionID && path !== this.browserPath('login')) headers['X-Drama-Session-Id'] = this.browserSessionID
     }
-    if (body !== undefined) headers['Content-Type'] = 'application/json'
+    const multipart = body instanceof FormData
+    if (body !== undefined && !multipart) headers['Content-Type'] = 'application/json'
     if (authenticated) headers.Authorization = `Bearer ${token}`
-    if (method !== 'GET' && method !== 'HEAD') idempotencyKey = headers['Idempotency-Key'] = idempotencyKey || crypto.randomUUID()
+    if (method !== 'GET' && method !== 'HEAD') idempotencyKey = headers['Idempotency-Key'] = idempotencyKey || randomUUID()
     let response: Response
     try {
       const url = `${this.baseUrl}/api/v1${path}`
       const fetcher = this.fetcher
-      response = await fetcher(url, { method, headers, ...(cookieAction || skillPreview ? { mode: 'same-origin', credentials: 'same-origin', redirect: 'error' } : {}), ...(signal ? { signal } : {}), ...(cache ? { cache } : {}), ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
+      response = await fetcher(url, { method, headers, ...(cookieAction || skillPreview ? { mode: 'same-origin', credentials: 'same-origin', redirect: 'error' } : {}), ...(signal ? { signal } : {}), ...(cache ? { cache } : {}), ...(body === undefined ? {} : { body: multipart ? body : JSON.stringify(body) }) })
     } catch (error) {
       if (signal?.aborted) throw error
       throw new ApiError('无法连接服务端', 0)
@@ -289,15 +295,17 @@ export class ApiClient {
     if (account) query.set('account', account)
     return this.request<Page<OperationLog>>(`/admin/operation-logs?${query}`)
   }
-  async adminServerErrorLogs(cursor = '', level: 'error' | '' = '') {
-    if (this.domain !== 'admin') throw new ApiError('资源不存在', 404)
-    const query = new URLSearchParams({ limit: '20' })
-    if (cursor) query.set('cursor', cursor)
-    if (level) query.set('level', level)
-    return this.request<Page<ServerErrorLog>>(`/admin/server-error-logs?${query}`)
-  }
   wallet() { return this.request<Wallet>('/wallet') }
-  consumption(cursor = '', type = '', from = '', to = '') { const q = new URLSearchParams({ limit: '20' }); if(cursor) q.set('cursor', cursor); if(type) q.set('type', type); if(from) q.set('from', new Date(from).toISOString()); if(to) q.set('to', new Date(to).toISOString()); return this.request<ConsumptionPage>(`/wallet/consumption?${q}`) }
+  consumption(cursor = '', type = '', from = '', to = '', keyId = '', offeringId = '') {
+    const q = new URLSearchParams({ limit: '20' })
+    if (cursor) q.set('cursor', cursor)
+    if (type) q.set('type', type)
+    if (from) q.set('from', new Date(from).toISOString())
+    if (to) q.set('to', new Date(to).toISOString())
+    if (keyId) q.set('api_key_id', keyId)
+    if (offeringId) q.set('offering_id', offeringId)
+    return this.request<ConsumptionPage>(`/wallet/consumption?${q}`, 'GET', undefined, true, undefined, undefined, 'no-store')
+  }
   createInviteCode(note: string) { return this.request<CreatedInviteCode>('/invite-codes', 'POST', { note }) }
   inviteCodes(cursor = '') { return this.request<Page<InviteCode>>(`/invite-codes?limit=20${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`) }
   referrals(cursor = '') { return this.request<Page<{ user_id: string; account: string; bound_at: string }>>(`/referrals?limit=20${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`) }
@@ -376,16 +384,19 @@ export class ApiClient {
   keyModels(id: string, signal?: AbortSignal) {
     return this.request<KeyModels>(`/api-keys/${encodeURIComponent(id)}/models`, 'GET', undefined, true, undefined, signal, 'no-store')
   }
-  async updateKeyModels(id: string, allowedOfferingIds: readonly string[], signal?: AbortSignal, pointsLimit?: string): Promise<void> {
+  async updateKeyModels(id: string, allowedOfferingIds?: readonly string[], signal?: AbortSignal, pointsLimit?: string): Promise<void> {
     await this.request<null>(`/api-keys/${encodeURIComponent(id)}/models`, 'PATCH', {
-      allowed_offering_ids: allowedOfferingIds, ...(pointsLimit === undefined ? {} : { points_limit: pointsLimit }),
+      ...(allowedOfferingIds === undefined ? {} : { allowed_offering_ids: allowedOfferingIds }), ...(pointsLimit === undefined ? {} : { points_limit: pointsLimit }),
     }, true, undefined, signal)
   }
   models() { return this.request<Page<Model>>('/models') }
-  publicModels() { return this.request<Page<PublicModel>>(this.domain === 'admin' ? '/admin/models' : '/models') }
+  publicModels() { return this.request<Page<PublicModel>>(this.domain === 'admin' ? '/admin/models' : '/models', 'GET', undefined, true, undefined, undefined, 'no-store') }
+  publicModel(id: string, signal?: AbortSignal) {
+    return this.request<PublicModel>(`/models/${encodeURIComponent(id)}`, 'GET', undefined, true, undefined, signal, 'no-store')
+  }
   quoteParameters(id: string) { return this.request<QuoteParameters>(`/models/${encodeURIComponent(id)}/quote-parameters`) }
   createQuote(input: QuoteInput) { return this.request<Quote>('/quotes', 'POST', input) }
-  createKey(alias: string, allowedOfferingIds: string[], pointsLimit: string | null = null, expiresAt: string | null = null) {
+  createKey(alias: string, allowedOfferingIds: string[] = [], pointsLimit: string | null = null, expiresAt: string | null = null) {
     return this.request<CreatedKey>('/api-keys', 'POST', {
       alias, allowed_offering_ids: allowedOfferingIds, ...(pointsLimit ? { points_limit: pointsLimit } : {}),
       expiration_mode: expiresAt ? 'at' : 'permanent', ...(expiresAt ? { expires_at: expiresAt } : {}),
@@ -435,8 +446,14 @@ export class ApiClient {
     }
     return response.body
   }
-  startOperatorModelTest(model: string, mode: OperatorModelTestMode, key: string, signal?: AbortSignal) {
-    return this.request<OperatorModelTest>('/admin/model-tests', 'POST', { model_id: model, mode }, true, key, signal)
+  startOperatorModelTest(request: OperatorModelTestRequest, files: Readonly<Record<string, readonly File[]>>, key: string, signal?: AbortSignal) {
+    const { model_id, mode, template_version, template, parameters, stream, skill, candidate_channel } = request
+    const form = new FormData()
+    form.append('request', JSON.stringify({ model_id, mode, template_version, template, parameters, stream, skill, candidate_channel }))
+    for (const [name, selected] of Object.entries(files)) {
+      for (const file of selected) form.append(name, file)
+    }
+    return this.request<OperatorModelTest>('/admin/model-tests', 'POST', form, true, key, signal)
   }
   operatorModelTestAttempt(key: string, signal?: AbortSignal) {
     return this.request<OperatorModelTest>(`/admin/model-tests?${new URLSearchParams({ attempt_key: key })}`, 'GET', undefined, true, undefined, signal)
@@ -445,9 +462,14 @@ export class ApiClient {
     return this.request<OperatorModelTest>(`/admin/model-tests/${encodeURIComponent(id)}`, 'GET', undefined, true, undefined, signal)
   }
   operatorModelTestOptions(model: string, signal?: AbortSignal) {
-    return this.request<{ modes: OperatorModelTestMode[] }>(`/admin/model-tests/options?${new URLSearchParams({ model_id: model })}`, 'GET', undefined, true, undefined, signal)
+    const query = new URLSearchParams({ model_id: model })
+    return this.request<OperatorModelTestOptions>(`/admin/model-tests/options?${query}`, 'GET', undefined, true, undefined, signal, 'no-store')
   }
-  operatorModelTestImageFixtureUrl() { return `${this.baseUrl}/model-test-fixtures/image.png` }
+  operatorModelTestSkillOptions(mode: OperatorConfiguredTestMode, stage?: string, signal?: AbortSignal) {
+    const query = new URLSearchParams({ mode })
+    if (stage) query.set('stage', stage)
+    return this.request<OperatorModelTestSkillOptions>(`/admin/model-tests/skill-options?${query}`, 'GET', undefined, true, undefined, signal, 'no-store')
+  }
   async operatorModelTestMedia(id: string, type: 'image' | 'video', signal?: AbortSignal) {
     const allowed = type === 'image' ? ['image/png', 'image/jpeg', 'image/webp', 'image/gif'] : ['video/mp4']
     const response = await this.send(`/admin/model-tests/${encodeURIComponent(id)}/content`, 'GET', undefined, true, undefined, allowed.join(', '), signal)
@@ -488,12 +510,39 @@ export class ApiClient {
     if (cursor) q.set('cursor', cursor)
     return this.request<GenerationPage<AdminGeneration>>(`/admin/generations?${q}`)
   }
+  async adminMediaDetail(id: string, signal?: AbortSignal) {
+    if (this.domain !== 'admin') throw new ApiError('资源不存在', 404)
+    return this.request<AdminMediaDetail>(`/admin/generations/${encodeURIComponent(id)}`, 'GET', undefined, true, undefined, signal)
+  }
   refundGeneration(id: string, reason: string) {
     return this.request<GenerationRefund>(`/admin/generations/${encodeURIComponent(id)}/refund`, 'POST', { reason })
   }
+  async closeGeneration(id: string, reason: string) {
+    if (this.domain !== 'admin') throw new ApiError('资源不存在', 404)
+    return this.request<AdminGenerationClose>(`/admin/generations/${encodeURIComponent(id)}/close`, 'POST', { reason })
+  }
   modelReviewGaps() { return this.request<Page<ModelReviewGap>>('/admin/model-reviews/gaps?limit=20') }
   pendingModelSnapshots() { return this.request<Page<PendingModelSnapshot>>('/admin/model-reviews/pending-snapshots?limit=20') }
-  upstreamModels() { return this.request<Page<UpstreamModelSnapshot> & { configured_exits?: string[]; has_primary?: boolean }>('/admin/upstream/models') }
+  upstreamModels() { return this.request<Page<UpstreamModelSnapshot> & { configured_exits?: string[]; has_primary?: boolean; imports_disabled?: boolean }>('/admin/upstream/models') }
+  upstreamChannels() { return this.request<Page<import('./types').UpstreamChannel>>('/admin/upstream/channels') }
+  addChannelModel(input: PriceDraftInput, channel: string) {
+    const query = channel === 'aicost' ? '' : `?${new URLSearchParams({ exit: channel })}`
+    return this.request<PriceDraftResult>(`/admin/upstream/models/offerings${query}`, 'POST', input)
+  }
+  addOperatorDeclaredModel(input: import('./types').ManualAICostModelInput, channel: string) {
+    const query = channel === 'aicost' ? '' : `?${new URLSearchParams({ exit: channel })}`
+    return this.request<PriceDraftResult>(`/admin/upstream/models/offerings/operator-declared${query}`, 'POST', input)
+  }
+  modelConfiguration(model: string) {
+    return this.request<OperatorModelConfiguration>('/admin/model-configurations/' + encodeURIComponent(model))
+  }
+  saveModelConfiguration(model: string, input: UpdateOperatorModelInput) {
+    return this.request<OperatorModelConfiguration>('/admin/model-configurations/' + encodeURIComponent(model), 'PUT', input)
+  }
+  createModelConfiguration(input: CreateOperatorModelInput, channel: string) {
+    const query = channel === 'aicost' ? '' : `?${new URLSearchParams({ exit: channel })}`
+    return this.request<CreateOperatorModelResult>(`/admin/upstream/models/configurations${query}`, 'POST', input)
+  }
   upstreamModelCatalog(id: string) { return this.request<UpstreamCatalog>(`/admin/upstream/models/snapshots/${encodeURIComponent(id)}`) }
   upstreamMarkup() { return this.request<UpstreamMarkup>('/admin/upstream/models/markup') }
   saveUpstreamMarkup(markupPercent: string) {
@@ -513,16 +562,26 @@ export class ApiClient {
     }
     return data
   }
-  upstreamModelVisibility() { return this.request<{ model_ids: string[] }>('/admin/upstream/models/visibility') }
+  upstreamModelVisibility(exit?: string) {
+    const query = exit ? `?${new URLSearchParams({ exit })}` : ''
+    return this.request<{ model_ids: string[] }>(`/admin/upstream/models/visibility${query}`)
+  }
   capabilityPresets() { return this.request<{ schema_version: number; items: ModelCapability[] }>('/admin/model-capability-templates/presets') }
   capabilityDraft(model: string) { return this.request<CapabilityDraft>('/admin/model-capability-templates/' + encodeURIComponent(model)) }
-  saveCapabilityDraft(model: string, expectedVersion: number, template: CapabilityTemplate) {
-    return this.request<CapabilityDraft>('/admin/model-capability-templates/' + encodeURIComponent(model), 'PUT', { expected_version: expectedVersion, template })
+  capabilitySuggestion(model: string, snapshotId: string) {
+    return this.request<CapabilitySuggestion>(`/admin/model-capability-templates/${encodeURIComponent(model)}/suggestion?${new URLSearchParams({ snapshot_id: snapshotId })}`)
+  }
+  saveCapabilityDraft(model: string, expectedVersion: number, template: CapabilityTemplate, expectedStatus?: CapabilitySaveStatus, publicDescription?: string) {
+    return this.request<CapabilityDraft>('/admin/model-capability-templates/' + encodeURIComponent(model), 'PUT', { expected_version: expectedVersion, expected_status: expectedStatus, template, public_description: publicDescription })
   }
   validateCapabilityDraft(model: string, template: CapabilityTemplate, values: CapabilityValues) {
     return this.request<CapabilityCheck>('/admin/model-capability-templates/' + encodeURIComponent(model) + '/validate', 'POST', { template, values })
   }
   upstreamOfferings() { return this.request<{ items: UpstreamOffering[] }>('/admin/upstream/models/offerings') }
+  saveUpstreamPublicDescription(id: string, description: string) {
+    return this.request<{ public_description: string }>(`/admin/upstream/models/offerings/${encodeURIComponent(id)}/public-description`, 'PUT', { public_description: description })
+  }
+  removeUpstreamDraft(id: string) { return this.request<void>(`/admin/upstream/models/offerings/${encodeURIComponent(id)}`, 'DELETE') }
   saveUpstreamPriceDraft(id: string, input: PriceDraftInput) {
     return this.request<PriceDraftResult>(`/admin/upstream/models/price-drafts/${encodeURIComponent(id)}`, 'PUT', input)
   }
@@ -542,12 +601,15 @@ export class ApiClient {
   importModelTest(id: string, input: ModelTestImport) {
     return this.request<ModelTestEvidence>(`/admin/model-reviews/offerings/${encodeURIComponent(id)}/tests`, 'POST', input)
   }
-  syncUpstreamModels(exit?: UpstreamSyncExit) { return this.request<UpstreamSyncResult>(`/admin/upstream/models/sync${exit ? `?${new URLSearchParams({ exit })}` : ''}`, 'POST') }
+  syncUpstreamModels(exit?: string) { return this.request<UpstreamSyncResult>(`/admin/upstream/models/sync${exit ? `?${new URLSearchParams({ exit })}` : ''}`, 'POST') }
 }
 
 
-export function validAccount(value: string) { return /^[a-zA-Z0-9_]{3,32}$/.test(value) }
-export function validPassword(value: string) { return [...value].length >= 12 && [...value].length <= 128 && !/[\u0000-\u001f\u007f-\u009f]/u.test(value) }
+export function validAccount(value: string) { return value.length >= 4 && value.length <= 10 && !/[^a-zA-Z0-9_]/.test(value) }
+export function validPassword(value: string) {
+  const length = [...value].length
+  return length >= 6 && length <= 16 && !/[\p{Cc}\p{Cs}]/u.test(value)
+}
 /** Difference for display only; avoid floating-point rounding of fixed-precision API values. */
 export function refundablePoints(charged: string | null, refunded: string): string {
   function micros(value: string | null) {

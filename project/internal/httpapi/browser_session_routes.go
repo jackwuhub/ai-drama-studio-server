@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"errors"
-	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -24,7 +23,7 @@ func browserAuthPath(domain auth.Domain) string {
 // Production reverse proxies must preserve the original Host.
 func requireBrowserSessionOrigin(c *gin.Context) {
 	if !browserSessionOriginAllowed(c.Request) {
-		authError(c, http.StatusForbidden, "BROWSER_ORIGIN_REQUIRED", "浏览器会话仅支持 HTTPS 同源访问")
+		authError(c, http.StatusForbidden, "BROWSER_ORIGIN_REQUIRED", "浏览器会话需要同源访问")
 		c.Abort()
 		return
 	}
@@ -38,28 +37,22 @@ func browserSessionOriginAllowed(r *http.Request) bool {
 	if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" {
 		return false
 	}
+	scheme := browserSessionOriginScheme(r)
+	return scheme == "https" || (scheme == "http" && r.TLS == nil)
+}
+
+func browserSessionOriginScheme(r *http.Request) string {
 	origin, err := url.Parse(r.Header.Get("Origin"))
 	if err != nil || origin.User != nil || origin.Path != "" || origin.RawQuery != "" || origin.ForceQuery || origin.Fragment != "" || origin.Host == "" || !strings.EqualFold(origin.Host, r.Host) {
-		return false
+		return ""
 	}
-	return origin.Scheme == "https" || (origin.Scheme == "http" && !browserCookieSecure(r))
+	return origin.Scheme
 }
 
 func browserCookieSecure(r *http.Request) bool {
-	if r.TLS != nil || strings.HasPrefix(r.Header.Get("Origin"), "https://") {
-		return true
-	}
-	// No forwarded headers can downgrade a production cookie. Plain HTTP is
-	// accepted only for loopback Vite or API development.
-	host := r.Host
-	if name, _, err := net.SplitHostPort(host); err == nil {
-		host = name
-	}
-	if strings.EqualFold(host, "localhost") {
-		return false
-	}
-	ip := net.ParseIP(strings.Trim(host, "[]"))
-	return ip == nil || !ip.IsLoopback()
+	// A TLS-terminating proxy preserves Host and the browser's Origin. Do not
+	// trust forwarded headers. Same-origin HTTP previews still need a cookie.
+	return r.TLS != nil || browserSessionOriginScheme(r) == "https"
 }
 
 func browserCookieName(domain auth.Domain) string {

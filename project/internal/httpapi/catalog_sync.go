@@ -8,6 +8,7 @@ import (
 
 	"ai-drama-studio-server/internal/aicost"
 	"ai-drama-studio-server/internal/models"
+	"ai-drama-studio-server/internal/upstream"
 )
 
 const (
@@ -37,7 +38,7 @@ func RunPrimaryCatalogSync(ctx context.Context, logger *slog.Logger, primary *ai
 	}
 }
 
-func refreshAICostCatalog(ctx context.Context, client *aicost.Client, store models.CatalogStore, scope string) (string, models.Snapshot, error) {
+func refreshAICostCatalog(ctx context.Context, client upstream.Catalog, store models.CatalogStore, scope string) (string, models.Snapshot, error) {
 	fetchedAt := time.Now()
 	raw, err := client.FetchCatalog(ctx)
 	if err != nil {

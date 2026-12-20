@@ -165,6 +165,34 @@ func TestOperatorProbeTextStreamsAndDoesNotReplay(t *testing.T) {
 	}
 }
 
+func TestOperatorProbeProtocolConversionFailureIsActionable(t *testing.T) {
+	s := &Service{}
+	posts, reads := 0, 0
+	clients := operatorProbeClients{
+		stream: func(context.Context, []byte, func([]byte) error) (textstream.Result, error) {
+			posts++
+			return textstream.Result{RequestID: "original-id"}, textstream.ErrProtocolConversion
+		},
+		ledger: func(_ context.Context, id, _ string) (aicosttest.UsageSummary, error) {
+			reads++
+			if id != "original-id" {
+				t.Fatal(id)
+			}
+			return testLedger(), nil
+		},
+	}
+	plan, err := newOperatorProbePlan(s, probeTestConfig(models.ValidationContract{Capability: "text", MaxOutputTokens: 1024}, clients), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var last OperatorProbeUpdate
+	s.runOperatorProbe(t.Context(), plan, time.Second, time.Second, time.Millisecond, func(u OperatorProbeUpdate) { last = u })
+	if posts != 1 || reads != 1 || last.Stage != "failed" || last.UpstreamStatus != "protocol_conversion_not_implemented" ||
+		last.BillingStatus != "matched" || last.UpstreamRequestID != "original-id" || last.Message == "" {
+		t.Fatalf("unexpected receipt: %+v (%d posts / %d ledger reads)", last, posts, reads)
+	}
+}
+
 func TestOperatorProbePartialTextFailsButReconcilesOriginalRequest(t *testing.T) {
 	s := &Service{}
 	posts, bills := 0, 0
@@ -236,6 +264,10 @@ func testProbeMP4() []byte {
 		box("moov", box("mvhd", []byte{0, 0, 0, 0})), box("mdat", []byte{1, 2, 3, 4})}, nil)
 }
 
+func (s *Service) runOperatorProbe(ctx context.Context, plan OperatorProbePlan, generateFor, reconcileFor, interval time.Duration, report func(OperatorProbeUpdate)) {
+	s.runOperatorProbeWithObservation(ctx, plan, generateFor, generateFor, reconcileFor, interval, report)
+}
+
 func TestOperatorProbeVideoAfterUncertainSubmission(t *testing.T) {
 	for _, tc := range []struct {
 		name, stage, billing string
@@ -305,6 +337,159 @@ func TestOperatorProbeVideoAfterUncertainSubmission(t *testing.T) {
 				t.Fatalf("incorrect terminal stage or evidence: %+v", last)
 			}
 		})
+	}
+}
+
+func TestOperatorProbeContinuesKnownMediaAfterSubmissionDeadline(t *testing.T) {
+	for _, tc := range []struct{ capability, status, want string }{
+		{"video_generation", "succeeded", "succeeded"},
+		{"video_generation", "processing", ProbeObservationPending},
+		{"video_generation", "failed", "failed"},
+		{"image_generation", "processing", ProbeObservationPending},
+	} {
+		t.Run(tc.capability+"/"+tc.status, func(t *testing.T) {
+			const task = "original-task"
+			var posted, polled int
+			var checkpoint bool
+			checkPoll := func(ctx context.Context, id string) {
+				if id != task || !checkpoint || ctx.Err() != nil {
+					t.Fatalf("expected live observation of persisted task; id=%s checkpoint=%t err=%v", id, checkpoint, ctx.Err())
+				}
+				polled++
+			}
+			upstream := operatorProbeClients{media: mockProbeMedia{
+				videoCreate: func(ctx context.Context, _ json.RawMessage) (aicost.VideoResult, error) {
+					posted++
+					<-ctx.Done() // The submit window is exhausted when the adapter returns the task ID.
+					return aicost.VideoResult{TaskID: task, Status: "failed"}, aicost.ErrResponse
+				},
+				videoGet: func(ctx context.Context, id string) (aicost.VideoStatus, error) {
+					checkPoll(ctx, id)
+					return aicost.VideoStatus{TaskID: id, Status: tc.status}, nil
+				},
+				videoBytes: func(_ context.Context, id string) ([]byte, error) {
+					if id != task {
+						t.Fatal("wrong task ID")
+					}
+					return testProbeMP4(), nil
+				},
+				imageCreate: func(ctx context.Context, _ json.RawMessage) (aicost.ImageResult, error) {
+					posted++
+					<-ctx.Done()
+					return aicost.ImageResult{TaskID: task}, ctx.Err()
+				},
+				imageGet: func(ctx context.Context, id string) (aicost.ImageResult, error) {
+					checkPoll(ctx, id)
+					return aicost.ImageResult{TaskID: id, Status: tc.status}, nil
+				},
+			}}
+			s := &Service{}
+			plan, err := newOperatorProbePlan(s, probeTestConfig(models.ValidationContract{Capability: tc.capability}, upstream), "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var last OperatorProbeUpdate
+			report := func(u OperatorProbeUpdate) {
+				checkpoint = checkpoint || u.Stage == "running" && u.UpstreamTaskID == task && u.UpstreamStatus == ""
+				last = u
+			}
+			for range 2 {
+				s.runOperatorProbeWithObservation(t.Context(), plan, time.Millisecond, 60*time.Millisecond, 0, time.Millisecond, report)
+			}
+			if posted != 1 || polled == 0 || last.Stage != tc.want || last.UpstreamStatus != tc.status || last.UpstreamTaskID != task {
+				t.Fatalf("posts=%d polls=%d last=%+v", posted, polled, last)
+			}
+			if (tc.want == "succeeded") != plan.prepared.verified.Load() {
+				t.Fatal("only validated completion can provide connectivity evidence")
+			}
+		})
+	}
+}
+
+func TestOperatorProbeReportsMediaProgressWithoutAStateChange(t *testing.T) {
+	for _, capability := range []string{"image_generation", "video_generation"} {
+		t.Run(capability, func(t *testing.T) {
+			const task = "original-task"
+			zero, partial := 0.0, 29.5
+			polls, posts := 0, 0
+			next := func(id string) (string, *float64, string) {
+				if id != task {
+					t.Fatalf("unexpected task %q", id)
+				}
+				polls++
+				if polls == 1 {
+					return "processing", &partial, ""
+				}
+				return "failed", nil, "insufficient_quota"
+			}
+			upstream := operatorProbeClients{media: mockProbeMedia{
+				imageCreate: func(context.Context, json.RawMessage) (aicost.ImageResult, error) {
+					posts++
+					return aicost.ImageResult{TaskID: task, Status: "processing", Progress: &zero}, nil
+				},
+				imageGet: func(_ context.Context, id string) (aicost.ImageResult, error) {
+					state, percent, code := next(id)
+					return aicost.ImageResult{TaskID: id, Status: state, Progress: percent, FailureCode: code}, nil
+				},
+				videoCreate: func(context.Context, json.RawMessage) (aicost.VideoResult, error) {
+					posts++
+					return aicost.VideoResult{TaskID: task, Status: "processing", Progress: &zero}, nil
+				},
+				videoGet: func(_ context.Context, id string) (aicost.VideoStatus, error) {
+					state, percent, code := next(id)
+					return aicost.VideoStatus{TaskID: id, Status: state, Progress: percent, FailureCode: code}, nil
+				},
+			}}
+			s := &Service{}
+			plan, err := newOperatorProbePlan(s, probeTestConfig(models.ValidationContract{Capability: capability}, upstream), "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var last OperatorProbeUpdate
+			var seen []float64
+			s.runOperatorProbe(t.Context(), plan, time.Second, time.Second, time.Millisecond, func(u OperatorProbeUpdate) {
+				if u.Stage == "running" && u.MediaStage == "generating" && u.ProgressPercent != nil {
+					seen = append(seen, *u.ProgressPercent)
+				}
+				last = u
+			})
+			if posts != 1 || polls != 2 || !reflect.DeepEqual(seen, []float64{0, 29.5}) || last.Stage != "failed" ||
+				last.Diagnostic == nil || last.Diagnostic.UpstreamCode != "insufficient_quota" || last.ProgressPercent != nil {
+				t.Fatalf("posts=%d polls=%d progress=%v terminal=%+v", posts, polls, seen, last)
+			}
+		})
+	}
+}
+
+type recoveryReadOnlyMedia struct {
+	MediaUpstream // Unimplemented methods panic, including every POST.
+	content       func(string) []byte
+}
+
+func (r recoveryReadOnlyMedia) GetVideoContent(_ context.Context, id string) ([]byte, error) {
+	return r.content(id), nil
+}
+
+func TestRecoveredProbeReadsOnlyOriginalScopeAndTask(t *testing.T) {
+	const scope, task = "channel:original", "task-original"
+	reads := 0
+	s := Service{Exits: map[string]UpstreamClients{scope: {Media: recoveryReadOnlyMedia{content: func(id string) []byte {
+		if id != task {
+			t.Fatalf("wrong task %q", id)
+		}
+		reads++
+		return testProbeMP4()
+	}}}}}
+	var last OperatorProbeUpdate
+	s.ResumeOperatorProbe(t.Context(), OperatorProbeObservation{Scope: scope, Mode: ProbeTextToVideo, Model: "original-model"},
+		OperatorProbeUpdate{UpstreamTaskID: task, UpstreamStatus: "completed"}, func(u OperatorProbeUpdate) { last = u })
+	if reads != 1 || last.Stage != "succeeded" || len(last.Media) == 0 {
+		t.Fatalf("reads=%d stage=%s", reads, last.Stage)
+	}
+	s.ResumeOperatorProbe(t.Context(), OperatorProbeObservation{Scope: "removed", Mode: ProbeTextToVideo, Model: "original-model"},
+		OperatorProbeUpdate{UpstreamTaskID: task, UpstreamStatus: "completed"}, func(u OperatorProbeUpdate) { last = u })
+	if reads != 1 || last.Stage != ProbeObservationPending {
+		t.Fatalf("missing scope fell back: %s", last.Stage)
 	}
 }
 

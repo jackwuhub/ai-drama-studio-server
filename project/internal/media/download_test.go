@@ -46,6 +46,34 @@ func fixtureMP4() []byte {
 	}, nil)
 }
 
+func TestValidateVideoSourceMP4AndMOV(t *testing.T) {
+	mp4 := fixtureMP4()
+	mov := bytes.Clone(mp4)
+	copy(mov[8:12], "qt  ")
+	for _, tt := range []struct {
+		name string
+		data []byte
+		mime string
+	}{
+		{"MP4", mp4, "video/mp4"},
+		{"MOV", mov, "video/quicktime"},
+		{"legacy MOV", mov[20:], "video/quicktime"},
+		{"truncated MOV", mov[:len(mov)-1], ""},
+		{"header only", mov[:20], ""},
+		{"not video", []byte("https://cdn.example/video.mp4"), ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			mime, err := ValidateVideoSource(tt.data)
+			if mime != tt.mime || (err == nil) != (tt.mime != "") {
+				t.Fatalf("ValidateVideoSource = %q, %v; want %q", mime, err, tt.mime)
+			}
+		})
+	}
+	if err := ValidateVideo(mov); err != ErrDenied {
+		t.Fatalf("ordinary MP4 checks accepted QuickTime: %v", err)
+	}
+}
+
 func TestValidateImage(t *testing.T) {
 	img := image.NewRGBA(image.Rect(0, 0, 1, 1))
 	var jpg, gifImage bytes.Buffer

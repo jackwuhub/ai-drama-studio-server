@@ -215,14 +215,106 @@ func TestRawVideoLimitsJSONAndMultipartWireBody(t *testing.T) {
 	writeVideoTestFile(t, w, "videos", "one.mp4", "video/mp4", strings.Repeat("a", rawVideoMultipartMax/2))
 	writeVideoTestFile(t, w, "videos", "two.mp4", "video/mp4", strings.Repeat("b", rawVideoMultipartMax/2))
 	closeVideoTestForm(t, w)
-	assertRawVideoRejected(t, &body, w.FormDataContentType(), 413)                                         // known Content-Length
-	assertRawVideoRejected(t, io.MultiReader(bytes.NewReader(body.Bytes())), w.FormDataContentType(), 413) // streaming inside a part
+	wire := body.Bytes()
+	assertRawVideoRejected(t, bytes.NewReader(wire), w.FormDataContentType(), 413)                 // known Content-Length
+	assertRawVideoRejected(t, io.MultiReader(bytes.NewReader(wire)), w.FormDataContentType(), 413) // streaming inside a part
 
 	var closedForm bytes.Buffer
 	epilogueForm := multipart.NewWriter(&closedForm)
 	writeVideoTestField(t, epilogueForm, "model", "model")
 	closeVideoTestForm(t, epilogueForm)
 	assertRawVideoRejected(t, io.MultiReader(&closedForm, strings.NewReader(strings.Repeat("x", rawVideoMultipartMax))), epilogueForm.FormDataContentType(), 413)
+}
+
+func TestRawVideoUpscaleMultipartUsesExactModelAndOneLocalFile(t *testing.T) {
+	const model = "火山-超分-1080p"
+	for _, tc := range []struct {
+		name  string
+		model string
+		file  string
+		fps   string
+		extra func(*testing.T, *multipart.Writer)
+		want  int
+	}{
+		{"valid", model, "videos[]", "120", nil, 202},
+		{"URL rejected", model, "", "30", func(t *testing.T, w *multipart.Writer) {
+			writeVideoTestField(t, w, "videos", "https://example.com/source.mp4")
+		}, 422},
+		{"missing source", model, "", "30", nil, 422},
+		{"non-integer FPS", model, "videos", "60.0", nil, 422},
+		{"ordinary FPS unchanged", "regular-model", "videos", "60", nil, 422},
+		{"wrong file field", model, "images", "30", nil, 422},
+		{"two files", model, "videos", "30", func(t *testing.T, w *multipart.Writer) {
+			writeVideoTestFile(t, w, "videos", "another.mp4", "video/mp4", "data")
+		}, 422},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var body bytes.Buffer
+			w := multipart.NewWriter(&body)
+			writeVideoTestField(t, w, "fps", tc.fps)
+			writeVideoTestField(t, w, "model", tc.model)
+			if tc.file != "" {
+				writeVideoTestFile(t, w, tc.file, "source.mov", "video/quicktime", "data")
+			}
+			if tc.extra != nil {
+				tc.extra(t, w)
+			}
+			closeVideoTestForm(t, w)
+			if tc.want != 202 {
+				assertRawVideoRejected(t, &body, w.FormDataContentType(), tc.want)
+				return
+			}
+			service := &rawMediaRoutesFake{}
+			req := httptest.NewRequest(http.MethodPost, "/v1/videos", &body)
+			req.Header.Set("Content-Type", w.FormDataContentType())
+			rr := httptest.NewRecorder()
+			rawVideoTestRouter(service).ServeHTTP(rr, req)
+			if rr.Code != tc.want || len(service.submission) != 1 {
+				t.Fatalf("status %d %s", rr.Code, rr.Body)
+			}
+			got := service.submission[0]
+			if string(got.Body) != `{"fps":120,"model":"火山-超分-1080p"}` || len(got.VideoFiles) != 1 || got.VideoFiles[0].Field != "videos" {
+				t.Fatalf("upscale input not normalized: fields=%s files=%d", got.Body, len(got.VideoFiles))
+			}
+		})
+	}
+}
+
+func TestRawVideoUpscaleMultipartRaisesLegacyUploadCapOnlyAfterModel(t *testing.T) {
+	// This is above both legacy byte caps, and still far below the upscale cap.
+	source := strings.Repeat("x", rawVideoMultipartMax+1)
+	for _, tc := range []struct {
+		model      string
+		modelFirst bool
+		want       int
+	}{
+		{"火山-超分-720p", true, 202},
+		{"火山-超分-720p", false, 413},
+		{"火山-超分-720p-extra", true, 413},
+	} {
+		var body bytes.Buffer
+		w := multipart.NewWriter(&body)
+		if tc.modelFirst {
+			writeVideoTestField(t, w, "model", tc.model)
+		}
+		writeVideoTestFile(t, w, "videos", "source.mp4", "video/mp4", source)
+		if !tc.modelFirst {
+			writeVideoTestField(t, w, "model", tc.model)
+		}
+		closeVideoTestForm(t, w)
+		if tc.want != 202 {
+			assertRawVideoRejected(t, &body, w.FormDataContentType(), tc.want)
+			continue
+		}
+		service := &rawMediaRoutesFake{}
+		req := httptest.NewRequest(http.MethodPost, "/v1/videos", io.MultiReader(&body))
+		req.Header.Set("Content-Type", w.FormDataContentType())
+		rr := httptest.NewRecorder()
+		rawVideoTestRouter(service).ServeHTTP(rr, req)
+		if rr.Code != tc.want || len(service.submission) != 1 || len(service.submission[0].VideoFiles) != 1 || len(service.submission[0].VideoFiles[0].Data) != len(source) {
+			t.Fatalf("large streaming source not passed to validation: %d %s", rr.Code, rr.Body)
+		}
+	}
 }
 
 func rawVideoTestRouter(service *rawMediaRoutesFake) *gin.Engine {

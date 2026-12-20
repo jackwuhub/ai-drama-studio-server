@@ -23,6 +23,15 @@ func TestPriceDraftBillingConflictReturnsActionableResponse(t *testing.T) {
 	}
 }
 
+func TestProtectedModelDraftRemovalReturnsConflict(t *testing.T) {
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	catalogError(c, models.ErrModelDraftRemovalBlocked)
+	if recorder.Code != 409 || !strings.Contains(recorder.Body.String(), `"code":"MODEL_DRAFT_REMOVAL_BLOCKED"`) {
+		t.Fatalf("unexpected protected draft response: %d %s", recorder.Code, recorder.Body.String())
+	}
+}
+
 func TestActivationBlockerKeepsOperatorSafeReason(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	ctx, _ := gin.CreateTestContext(recorder)
@@ -68,6 +77,7 @@ func TestCatalogSyncIsOperatorOnly(t *testing.T) {
 		{"GET", "/api/v1/admin/upstream/models/snapshots/snapshot"},
 		{"GET", "/api/v1/admin/upstream/models/price-drafts/model"},
 		{"PUT", "/api/v1/admin/upstream/models/price-drafts/model"},
+		{"PUT", "/api/v1/admin/upstream/models/offerings/model/public-description"},
 		{"POST", "/api/v1/admin/upstream/models/sync"},
 	} {
 		method, path := route.method, route.path
@@ -75,6 +85,22 @@ func TestCatalogSyncIsOperatorOnly(t *testing.T) {
 		protected.ServeHTTP(rec, httptest.NewRequest(method, path, nil))
 		if rec.Code != 401 {
 			t.Fatalf("%s %s without operator session: %d", method, path, rec.Code)
+		}
+	}
+}
+
+func TestModelImportStopDoesNotStopOtherRouterHandlers(t *testing.T) {
+	router := gin.New()
+	router.POST("/sync", rejectModelImport, func(c *gin.Context) { t.Fatal("import still reached"); c.Status(200) })
+	router.POST("/manual", func(c *gin.Context) { c.Status(204) })
+	for _, x := range []struct {
+		path   string
+		status int
+	}{{"/sync", 503}, {"/manual", 204}} {
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest("POST", x.path, nil))
+		if rec.Code != x.status || x.path == "/sync" && !strings.Contains(rec.Body.String(), "MODEL_IMPORT_DISABLED") {
+			t.Fatalf("%s: %d %s", x.path, rec.Code, rec.Body.String())
 		}
 	}
 }

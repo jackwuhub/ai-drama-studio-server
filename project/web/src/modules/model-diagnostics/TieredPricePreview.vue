@@ -6,6 +6,7 @@ import { buildTieredPreview } from './tiered-preview'
 const props = defineProps<{ model: UpstreamCatalogModel; markup?: string; compact?: boolean }>()
 const branch = ref<'lower' | 'upper'>('lower')
 const serviceTier = ref('')
+const expanded = ref(false)
 const formatter = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 8 })
 function amount(value: number) {
   return value > 0 && value < 0.00000001 ? value.toExponential(4) : formatter.format(value)
@@ -38,17 +39,21 @@ function serviceName(value: string) {
 </script>
 
 <template>
-  <div class="tiered-preview" aria-label="动态计费示例">
+  <details v-if="compact" class="tiered-disclosure" @toggle="expanded = ($event.currentTarget as HTMLDetailsElement).open">
+    <summary><strong>动态计费</strong><span v-if="expanded">收起分组示例</span><span v-else>展开分组示例</span></summary>
+    <div v-if="expanded" class="tiered-disclosure-body" role="region" aria-label="分组价格示例" tabindex="0">
+      <TieredPricePreview :model="model" :markup="markup" />
+    </div>
+  </details>
+  <div v-else class="tiered-preview" aria-label="动态计费示例">
     <template v-if="preview && preview.rows.length">
       <strong>示例 · 约 100 万 Token</strong>
       <p class="muted">每次 {{ amount(preview.example.inputTokens) }} 输入 + {{ amount(preview.example.outputTokens) }} 输出，无缓存。以下是按目录参数算出的参考值，未确认货币换算，不是报价。</p>
-      <template v-if="!compact">
-        <div class="scenario">
-          <label>上下文 <select v-model="branch"><option value="lower">短档</option><option value="upper">长档</option></select></label>
-          <label>服务档位 <select v-model="serviceTier"><option value="">默认</option><option v-for="tier in preview.serviceTiers" :key="tier.value" :value="tier.value">{{ serviceName(tier.value) }} · {{ amount(tier.multiplier) }}×</option></select></label>
-        </div>
-        <p class="muted">以 {{ amount(preview.threshold) }} Token 为上下文分档点。本例按 {{ amount(preview.example.repetitions) }} 次请求折算至 {{ amount(preview.example.totalTokens) }} Token；不同分组、上下文与服务档位结果不同。</p>
-      </template>
+      <div class="scenario">
+        <label>上下文 <select v-model="branch"><option value="lower">短档</option><option value="upper">长档</option></select></label>
+        <label>服务档位 <select v-model="serviceTier"><option value="">默认</option><option v-for="tier in preview.serviceTiers" :key="tier.value" :value="tier.value">{{ serviceName(tier.value) }} · {{ amount(tier.multiplier) }}×</option></select></label>
+      </div>
+      <p class="muted">以 {{ amount(preview.threshold) }} Token 为上下文分档点。本例按 {{ amount(preview.example.repetitions) }} 次请求折算至 {{ amount(preview.example.totalTokens) }} Token；不同分组、上下文与服务档位结果不同。</p>
       <table class="tiered-table">
         <thead><tr><th>分组</th><th>示例参考值</th><th v-if="markup != null">加价后参考值</th></tr></thead>
         <tbody>
@@ -61,7 +66,7 @@ function serviceName(value: string) {
           </tr>
         </tbody>
       </table>
-      <details v-if="!compact">
+      <details>
         <summary>查看各用量维度的每百万参考值</summary>
         <table class="tiered-table">
           <thead><tr><th>分组</th><th>输入</th><th>输出</th><th>缓存读</th><th>缓存写</th></tr></thead>
@@ -74,7 +79,7 @@ function serviceName(value: string) {
       </details>
     </template>
     <span v-else class="muted">{{ groups.some(item => item.known) ? '暂无法估算：该分档结构还不支持示例计算。' : '暂无法估算：目录没有有效的分组倍率。' }}</span>
-    <details v-if="!compact && typeof expression === 'string'" class="muted">
+    <details v-if="typeof expression === 'string'" class="muted">
       <summary>查看计费依据（原始表达式）</summary>
       <code class="tiered-source">{{ expression }}</code>
     </details>
@@ -90,4 +95,8 @@ function serviceName(value: string) {
 .scenario { display: flex; gap: 14px; flex-wrap: wrap; }
 .scenario select { margin-left: 4px; color: var(--pro-text); background: var(--pro-surface); border: 1px solid var(--pro-line); }
 .tiered-source { white-space: pre-wrap; overflow-wrap: anywhere; }
+.tiered-disclosure { min-width:0 }
+.tiered-disclosure > summary { color:var(--pro-primary); cursor:pointer; padding-block:2px }
+.tiered-disclosure > summary span { margin-inline-start:8px; font-size:12px }
+.tiered-disclosure-body { max-height:min(240px, 36vh); min-width:0; overflow:auto; padding:6px 4px 0 0; scrollbar-gutter:stable }
 </style>

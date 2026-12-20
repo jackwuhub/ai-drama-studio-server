@@ -17,13 +17,16 @@ import (
 	"golang.org/x/crypto/argon2"
 )
 
-var accountPattern = regexp.MustCompile(`^[A-Za-z0-9_]{3,32}$`)
+var accountPattern = regexp.MustCompile(`^[A-Za-z0-9_]{4,10}$`)
 var ErrInvalidInput = errors.New("invalid identity input")
 
 func ValidAccount(account string) bool { return accountPattern.MatchString(account) }
 
 func ValidPassword(password string) bool {
-	if !utf8.ValidString(password) || len(password) > 1024 || utf8.RuneCountInString(password) < 12 || utf8.RuneCountInString(password) > 128 {
+	if len(password) > 64 || !utf8.ValidString(password) {
+		return false
+	}
+	if count := utf8.RuneCountInString(password); count < 6 || count > 16 {
 		return false
 	}
 	for _, r := range password {

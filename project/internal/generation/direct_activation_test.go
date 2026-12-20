@@ -33,9 +33,9 @@ func TestActivationTieredIntentHasNoQuoteOrWalletHold(t *testing.T) {
 			}
 		}
 		steps := append(initialStoreSteps(), rowStep("public.schema_migrations", true), rowStep("public.model_offerings", testOffering),
-			rowStep("user_activation_entitlements", now), activationSchemaStep(true),
+			admissionTimeStep(req.KeyID, now), activationSchemaStep(true),
 			activationStep(now, "text", "chat", "", []byte(`{"activation_max_output_tokens":4096}`), []byte(`{"unit":"tiered"}`)),
-			activationSchemaStep(true), keyCheck)
+			activationSchemaStep(true), lockKeyForAdmissionStep(), keyCheck)
 		if fits {
 			intent := rowStep("INSERT INTO public.generation_jobs", testJob)
 			intent.queryArgs = func(args []any) {
@@ -57,6 +57,30 @@ func TestActivationTieredIntentHasNoQuoteOrWalletHold(t *testing.T) {
 			!fits && !errors.Is(err, apikey.ErrLimit) || len(tx.steps) != 0 {
 			t.Fatalf("fits=%v job=%+v err=%v remaining=%d", fits, job, err, len(tx.steps))
 		}
+	}
+}
+
+func TestSingleConfigurationAdmissionWritesOnlyTaskSnapshots(t *testing.T) {
+	now := time.Now().UTC()
+	req := PostpayRequest{ReserveRequest: storeRequest(), ModelID: "current-text", Capability: "text", Endpoint: "chat"}
+	req.QuoteID, req.KeyID = "", testKey
+	steps := append(initialStoreSteps(), rowStep("public.schema_migrations", true), rowStep("public.model_offerings", testOffering),
+		admissionTimeStep(req.KeyID, now), activationSchemaStep(true), rowStep("to_regclass('public.model_current_configurations')", true),
+		rowStep("FOR SHARE OF c", testActivation, "text", "chat", "scope", "upstream", "",
+			[]byte(`{"activation_max_output_tokens":4096,"text_wire_protocol":"openai_chat"}`), []byte(`{"model_name":"upstream"}`), []byte(`{"unit":"tiered"}`),
+			testOffering, 1, now.Add(-time.Minute), []byte(`{"provider":"aicost","price_multiplier":"1"}`), "tiered", true),
+		activationSchemaStep(true), lockKeyForAdmissionStep(), rowStep("model_billing_snapshot", true), rowStep("SELECT available_points>0", true))
+	intent := rowStep("FROM public.model_current_configurations c WHERE c.offering_id=$4 AND c.config_token=$5", testJob)
+	intent.queryArgs = func(args []any) {
+		if args[4] != testActivation || args[2] != "" || args[10] != "0.000000" {
+			t.Errorf("unexpected snapshot admission: %v", args)
+		}
+	}
+	steps = append(steps, intent, rowStep("request_fingerprint,dispatch_constraints,dispatch_pricing", testCall))
+	tx := &storeTx{t: t, steps: steps}
+	job, err := (Store{}).AdmitPostpayTx(t.Context(), tx, req)
+	if err != nil || !job.currentConfig || job.JobID != testJob || job.CallID != testCall || len(tx.steps) != 0 {
+		t.Fatalf("current admission job=%+v err=%v remaining=%d", job, err, len(tx.steps))
 	}
 }
 
@@ -155,20 +179,23 @@ func TestTieredLedgerSettlementCanOverdrawWithoutWalletHold(t *testing.T) {
 	}
 }
 
-func TestPendingDispatchIncludesBothProvenancesAfterMigration(t *testing.T) {
-	for _, available := range []bool{false, true} {
-		predicate := `AND c.dispatch_review_id IS NOT NULL`
-		if available {
-			predicate = `AND (c.dispatch_review_id IS NOT NULL OR c.dispatch_activation_id IS NOT NULL)`
+func TestPendingDispatchIncludesCurrentAndLegacyProvenance(t *testing.T) {
+	tx := &storeTx{t: t, steps: []storeStep{rowStep("j.reservation_id IS NULL", testJob, testUser)}}
+	got, err := (repository{tx: tx}).pendingDispatches(t.Context(), "")
+	if err != nil || len(got) != 1 || got[0].JobID != testJob || len(tx.steps) != 0 {
+		t.Fatalf("pending=%v error=%v remaining=%d", got, err, len(tx.steps))
+	}
+	query := strings.Join(tx.queries, " ")
+	for _, predicate := range []string{
+		`to_jsonb(j)->>'model_billing_snapshot' IS NOT NULL`,
+		`OR c.dispatch_review_id IS NOT NULL`,
+		`OR to_jsonb(c)->>'dispatch_activation_id' IS NOT NULL`,
+	} {
+		if !strings.Contains(query, predicate) {
+			t.Errorf("pending dispatch SQL missing %q", predicate)
 		}
-		tx := &storeTx{t: t, steps: []storeStep{activationSchemaStep(available), rowStep(predicate, testJob, testUser)}}
-		got, err := (repository{tx: tx}).pendingDispatches(t.Context(), "")
-		if err != nil || len(got) != 1 || got[0].JobID != testJob || len(tx.steps) != 0 {
-			t.Fatalf("migration available=%v pending=%v error=%v remaining=%d", available, got, err, len(tx.steps))
-		}
-		query := strings.Join(tx.queries, " ")
-		if strings.Contains(query, "OR (j.status='submit_unknown'") {
-			t.Fatal("response-incomplete text tasks must not be treated as output-bearing reconciliations")
-		}
+	}
+	if strings.Contains(query, "OR (j.status='submit_unknown'") {
+		t.Fatal("response-incomplete text tasks must not be treated as output-bearing reconciliations")
 	}
 }

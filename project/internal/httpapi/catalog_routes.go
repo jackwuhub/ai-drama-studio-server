@@ -13,11 +13,13 @@ import (
 	"ai-drama-studio-server/internal/aicost"
 	"ai-drama-studio-server/internal/auth"
 	"ai-drama-studio-server/internal/models"
+	"ai-drama-studio-server/internal/modeltemplate"
+	"ai-drama-studio-server/internal/upstream"
 	"github.com/gin-gonic/gin"
 )
 
 type CatalogExit struct {
-	Client *aicost.Client
+	Client upstream.Catalog
 	Scope  string
 }
 
@@ -25,6 +27,10 @@ var errUpstreamModelInvisible = errors.New("upstream model is not visible to the
 
 // RegisterCatalogRoutes exposes catalog discovery and draft pricing to operators.
 func RegisterCatalogRoutes(router *gin.Engine, authentication *auth.Service, primary *aicost.Client, store models.CatalogStore, exits map[string]CatalogExit) {
+	registerCatalogRoutes(router, authentication, primary, store, exits, false, false, nil)
+}
+
+func registerCatalogRoutes(router *gin.Engine, authentication *auth.Service, primary *aicost.Client, store models.CatalogStore, exits map[string]CatalogExit, upscaleHostingReady, importsDisabled bool, templates *modeltemplate.Service) {
 	if authentication == nil || !store.Available() {
 		return
 	}
@@ -33,10 +39,11 @@ func RegisterCatalogRoutes(router *gin.Engine, authentication *auth.Service, pri
 		configuredExits = append(configuredExits, name)
 	}
 	sort.Strings(configuredExits)
-	store = store.WithAICostVisibility(func(ctx context.Context, scope, model string) error {
-		client := primary
-		if scope != models.AICostPrimaryScope {
-			client = nil
+	verifyVisibility := func(ctx context.Context, scope, model string) error {
+		var client upstream.Catalog
+		if scope == models.AICostPrimaryScope && primary != nil {
+			client = primary
+		} else {
 			for _, exit := range exits {
 				if exit.Scope == scope {
 					client = exit.Client
@@ -55,11 +62,25 @@ func RegisterCatalogRoutes(router *gin.Engine, authentication *auth.Service, pri
 			return errUpstreamModelInvisible
 		}
 		return nil
+	}
+	store = store.WithAICostVisibility(verifyVisibility)
+	publish := store.WithAICostVisibility(func(ctx context.Context, scope, model string) error {
+		if models.VideoUpscaleResolution(model) != "" && !upscaleHostingReady {
+			return &models.ActivationBlocker{Reason: "视频超分需要可供上游访问的临时 HTTPS 素材托管，请完成配置后再上架。"}
+		}
+		return verifyVisibility(ctx, scope, model)
 	})
 	selectClient := func(c *gin.Context) (CatalogExit, bool) {
-		exit := CatalogExit{Client: primary, Scope: models.AICostPrimaryScope}
+		exit := CatalogExit{Scope: models.AICostPrimaryScope}
+		if primary != nil {
+			exit.Client = primary
+		}
 		if names, supplied := c.GetQueryArray("exit"); supplied {
-			if len(names) != 1 || (names[0] != "text" && names[0] != "image" && names[0] != "video") {
+			if len(names) != 1 || names[0] == "" || len(names[0]) > 48 {
+				catalogError(c, models.ErrCatalogInput)
+				return CatalogExit{}, false
+			}
+			if _, ok := exits[names[0]]; !ok && names[0] != "text" && names[0] != "image" && names[0] != "video" {
 				catalogError(c, models.ErrCatalogInput)
 				return CatalogExit{}, false
 			}
@@ -73,7 +94,39 @@ func RegisterCatalogRoutes(router *gin.Engine, authentication *auth.Service, pri
 	}
 	group := router.Group("/api/v1/admin/upstream/models")
 	group.Use(func(c *gin.Context) { c.Header("Cache-Control", "no-store") }, RequireOperator(authentication))
+	imports := group.Group("")
+	if importsDisabled {
+		imports.Use(rejectModelImport)
+	}
+	if templates != nil {
+		imports.POST("/configurations", func(c *gin.Context) {
+			exit, ok := selectClient(c)
+			if !ok {
+				return
+			}
+			var input struct {
+				CatalogPrice      *models.PriceDraftInput   `json:"catalog_price"`
+				OperatorDeclared  *models.ManualAICostModel `json:"operator_declared"`
+				Template          modeltemplate.Template    `json:"template"`
+				PublicDescription *string                   `json:"public_description"`
+			}
+			if !decodeTemplate(c, &input) {
+				return
+			}
+			created, err := templates.CreateOperatorModel(c.Request.Context(), store, OperatorID(c), exit.Scope, modeltemplate.CreateOperatorModelInput(input))
+			if err != nil {
+				operatorConfigurationError(c, err)
+				return
+			}
+			c.Set(operationResource, created.View.OfferingID)
+			c.JSON(http.StatusCreated, created.View)
+		})
+	}
 	group.GET("", func(c *gin.Context) {
+		if importsDisabled {
+			c.JSON(http.StatusOK, gin.H{"items": []models.CatalogSummary{}, "configured_exits": configuredExits, "has_primary": primary != nil, "published_automatically": false, "imports_disabled": true})
+			return
+		}
 		items, err := store.ListOperatorSummaries(c.Request.Context(), OperatorID(c), 100)
 		if err != nil {
 			catalogError(c, err)
@@ -81,7 +134,7 @@ func RegisterCatalogRoutes(router *gin.Engine, authentication *auth.Service, pri
 		}
 		c.JSON(http.StatusOK, gin.H{"items": items, "configured_exits": configuredExits, "has_primary": primary != nil, "published_automatically": false})
 	})
-	group.GET("/changes", func(c *gin.Context) {
+	imports.GET("/changes", func(c *gin.Context) {
 		changes, err := store.OperatorCatalogChanges(c.Request.Context(), OperatorID(c))
 		if err != nil {
 			catalogError(c, err)
@@ -89,14 +142,14 @@ func RegisterCatalogRoutes(router *gin.Engine, authentication *auth.Service, pri
 		}
 		c.JSON(http.StatusOK, changes)
 	})
-	group.POST("/changes/:id/acknowledge", func(c *gin.Context) {
+	imports.POST("/changes/:id/acknowledge", func(c *gin.Context) {
 		if err := store.AcknowledgeOperatorCatalogChange(c.Request.Context(), OperatorID(c), c.Param("id")); err != nil {
 			catalogError(c, err)
 			return
 		}
 		c.Status(http.StatusNoContent)
 	})
-	group.GET("/snapshots/:snapshot_id", func(c *gin.Context) {
+	imports.GET("/snapshots/:snapshot_id", func(c *gin.Context) {
 		items, err := store.OperatorModelGroups(c.Request.Context(), OperatorID(c), c.Param("snapshot_id"))
 		if err != nil {
 			catalogError(c, err)
@@ -104,7 +157,7 @@ func RegisterCatalogRoutes(router *gin.Engine, authentication *auth.Service, pri
 		}
 		c.JSON(http.StatusOK, items)
 	})
-	group.GET("/snapshots/:snapshot_id/request-associations", func(c *gin.Context) {
+	imports.GET("/snapshots/:snapshot_id/request-associations", func(c *gin.Context) {
 		payload, err := store.OperatorPayload(c.Request.Context(), OperatorID(c), c.Param("snapshot_id"))
 		if err != nil {
 			catalogError(c, err)
@@ -173,6 +226,10 @@ func RegisterCatalogRoutes(router *gin.Engine, authentication *auth.Service, pri
 			return
 		}
 		input.PriceDraftInput.ExpectedVersion = *input.ExpectedVersion
+		if importsDisabled && !input.PriceDraftInput.ReusePriceSource {
+			rejectModelImport(c)
+			return
+		}
 		draft, err := store.SaveOperatorPriceDraft(c.Request.Context(), OperatorID(c), c.Param("public_model_id"), input.PriceDraftInput)
 		if err != nil {
 			catalogError(c, err)
@@ -181,6 +238,57 @@ func RegisterCatalogRoutes(router *gin.Engine, authentication *auth.Service, pri
 		c.Set(operationResource, draft.OfferingID)
 		c.JSON(http.StatusOK, draft)
 	})
+	imports.POST("/offerings", func(c *gin.Context) {
+		exit, ok := selectClient(c)
+		if !ok {
+			return
+		}
+		var input models.PriceDraftInput
+		dec := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, 16<<10))
+		dec.DisallowUnknownFields()
+		if dec.Decode(&input) != nil || dec.Decode(new(any)) != io.EOF || input.ExpectedVersion != 0 {
+			catalogError(c, models.ErrCatalogInput)
+			return
+		}
+		publicID := models.ChannelModelID(exit.Scope, input.ModelID)
+		if exit.Scope != models.AICostPrimaryScope {
+			if exit.Scope != "channel:"+c.Query("exit") || models.VideoUpscaleResolution(input.ModelID) != "" {
+				catalogError(c, models.ErrCatalogInput)
+				return
+			}
+		}
+		draft, err := store.SaveOperatorPriceDraftForScope(c.Request.Context(), OperatorID(c), publicID, exit.Scope, input)
+		if err != nil {
+			catalogError(c, err)
+			return
+		}
+		c.Set(operationResource, draft.OfferingID)
+		c.JSON(http.StatusCreated, draft)
+	})
+	imports.POST("/offerings/operator-declared", func(c *gin.Context) {
+		exit, ok := selectClient(c)
+		if !ok {
+			return
+		}
+		if exit.Scope != models.AICostPrimaryScope && exit.Scope != "channel:"+c.Query("exit") {
+			catalogError(c, models.ErrCatalogInput)
+			return
+		}
+		var input models.ManualAICostModel
+		dec := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, 16<<10))
+		dec.DisallowUnknownFields()
+		if dec.Decode(&input) != nil || dec.Decode(new(any)) != io.EOF {
+			catalogError(c, models.ErrCatalogInput)
+			return
+		}
+		draft, err := store.SaveManualAICostModel(c.Request.Context(), OperatorID(c), exit.Scope, input)
+		if err != nil {
+			catalogError(c, err)
+			return
+		}
+		c.Set(operationResource, draft.OfferingID)
+		c.JSON(http.StatusCreated, draft)
+	})
 	group.GET("/offerings", func(c *gin.Context) {
 		items, err := store.ListOperatorOfferings(c.Request.Context(), OperatorID(c), time.Now())
 		if err != nil {
@@ -188,6 +296,27 @@ func RegisterCatalogRoutes(router *gin.Engine, authentication *auth.Service, pri
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"items": items})
+	})
+	group.PUT("/offerings/:id/public-description", func(c *gin.Context) {
+		var input struct {
+			Description *string `json:"public_description"`
+		}
+		dec := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, 16<<10))
+		dec.DisallowUnknownFields()
+		if dec.Decode(&input) != nil || input.Description == nil || dec.Decode(new(any)) != io.EOF {
+			catalogError(c, models.ErrCatalogInput)
+			return
+		}
+		description, err := store.SetOperatorOfferingPublicDescription(c.Request.Context(), OperatorID(c), c.Param("id"), *input.Description)
+		if errors.Is(err, models.ErrCatalogInput) {
+			authError(c, 422, "INVALID_INPUT", "公开说明最多 1000 字，不能包含链接、凭据或内部供应信息。")
+			return
+		}
+		if err != nil {
+			catalogError(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"public_description": description})
 	})
 	group.PATCH("/offerings/:id", func(c *gin.Context) {
 		var input struct {
@@ -198,7 +327,14 @@ func RegisterCatalogRoutes(router *gin.Engine, authentication *auth.Service, pri
 			catalogError(c, models.ErrCatalogInput)
 			return
 		}
-		if err := store.SetOperatorOfferingEnabled(c.Request.Context(), OperatorID(c), c.Param("id"), *input.Enabled); err != nil {
+		if err := publish.SetOperatorOfferingEnabled(c.Request.Context(), OperatorID(c), c.Param("id"), *input.Enabled); err != nil {
+			catalogError(c, err)
+			return
+		}
+		c.Status(http.StatusNoContent)
+	})
+	group.DELETE("/offerings/:id", func(c *gin.Context) {
+		if err := store.RemoveOperatorDraft(c.Request.Context(), OperatorID(c), c.Param("id")); err != nil {
 			catalogError(c, err)
 			return
 		}
@@ -217,7 +353,7 @@ func RegisterCatalogRoutes(router *gin.Engine, authentication *auth.Service, pri
 		}
 		c.JSON(http.StatusOK, gin.H{"model_ids": ids, "source_scope": exit.Scope, "publishable": false})
 	})
-	group.POST("/sync", func(c *gin.Context) {
+	imports.POST("/sync", func(c *gin.Context) {
 		exit, ok := selectClient(c)
 		if !ok {
 			return
@@ -234,6 +370,25 @@ func RegisterCatalogRoutes(router *gin.Engine, authentication *auth.Service, pri
 		}
 		c.JSON(http.StatusCreated, gin.H{"snapshot_id": id, "catalog_version": snapshot.CatalogVersion, "model_count": len(snapshot.Models), "association_summary": snapshot.RequestAssociations.Summary, "association_parser_version": models.RequestAssociationVersion, "published_automatically": false})
 	})
+}
+
+func operatorConfigurationError(c *gin.Context, err error) {
+	var problem *modeltemplate.Problem
+	var blocker *models.ActivationBlocker
+	switch {
+	case errors.Is(err, models.ErrCurrentConfigurationConflict), errors.Is(err, modeltemplate.ErrConflict):
+		authError(c, http.StatusConflict, "MODEL_CONFIGURATION_CONFLICT", "模型配置或上架状态已变化，请刷新后重试。")
+	case errors.As(err, &problem), errors.Is(err, modeltemplate.ErrInvalid), errors.Is(err, modeltemplate.ErrNotFound),
+		errors.Is(err, modeltemplate.ErrStorage), errors.As(err, &blocker), errors.Is(err, models.ErrActivationConfiguration):
+		templateError(c, err)
+	default:
+		catalogError(c, err)
+	}
+}
+
+func rejectModelImport(c *gin.Context) {
+	authError(c, http.StatusServiceUnavailable, "MODEL_IMPORT_DISABLED", "渠道目录导入已停用，仍可管理已有模型。")
+	c.Abort()
 }
 
 func catalogError(c *gin.Context, err error) {
@@ -255,12 +410,18 @@ func catalogError(c *gin.Context, err error) {
 		authError(c, 409, "OFFERING_UNAVAILABLE", "无法上架：请确认模型未退役且已有生效的平台售价")
 	case errors.Is(err, models.ErrActivationMigrationRequired):
 		authError(c, 503, "MODEL_ACTIVATION_MIGRATION_REQUIRED", "当前数据库尚未安装直接上架所需的迁移，请联系部署人员")
+	case errors.Is(err, models.ErrCurrentConfigurationConflict):
+		authError(c, http.StatusConflict, "MODEL_CONFIGURATION_CONFLICT", "请在模型配置窗口统一保存配置、售价和说明。")
+	case errors.Is(err, models.ErrModelDraftRemovalBlocked):
+		authError(c, 409, "MODEL_DRAFT_REMOVAL_BLOCKED", "无法移除该模型，请刷新并确认模型已下架。")
+	case errors.Is(err, models.ErrModelDraftRemovalMigration):
+		authError(c, 503, "MODEL_DRAFT_REMOVAL_MIGRATION_REQUIRED", "当前数据库未安装草稿移除所需迁移。")
 	case errors.As(err, &blocker):
 		authError(c, 409, "MODEL_EXECUTION_UNAVAILABLE", blocker.Reason)
 	case errors.Is(err, models.ErrActivationConfiguration):
 		authError(c, 409, "MODEL_EXECUTION_UNAVAILABLE", "平台尚不支持该模型的调用协议或计费配置，不需要提交人工审核")
 	case errors.Is(err, models.ErrPriceDraftConflict):
-		authError(c, 409, "PRICE_DRAFT_CONFLICT", "请在草稿或已下架状态修改价格，并确认价格版本未变更")
+		authError(c, 409, "PRICE_DRAFT_CONFLICT", "模型状态、报价版本或价源不匹配，请刷新后重新打开售价。")
 	case errors.Is(err, models.ErrPriceGroupConflict):
 		authError(c, 409, "PRICE_GROUP_CONFLICT", "定价能力或计费分组与所选目录凭据或已绑定分组冲突")
 	case errors.Is(err, models.ErrPriceBillingConflict):

@@ -3,6 +3,8 @@ package models
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -89,7 +91,7 @@ func (s CatalogStore) SaveSnapshot(ctx context.Context, snapshot Snapshot) (stri
 		return "", ErrCatalogInput
 	}
 	verified, err := ImportAICostSnapshot(snapshot.Payload, snapshot.SourceScope, snapshot.FetchedAt)
-	if err != nil || snapshot.CatalogVersion != verified.CatalogVersion || snapshot.SHA256 != verified.SHA256 {
+	if err != nil || verified.CatalogVersion == manualCatalogVersion || snapshot.CatalogVersion != verified.CatalogVersion || snapshot.SHA256 != verified.SHA256 {
 		return "", ErrCatalogInput
 	}
 	id, err := catalogUUID()
@@ -236,6 +238,8 @@ type PriceDraftInput struct {
 	Rule                pricing.Rule   `json:"pricing_rule"`
 	AICostBilling       *AICostBilling `json:"aicost_billing,omitempty"`
 	MarkupPercent       *string        `json:"markup_percent,omitempty"`
+	ReusePriceSource    bool           `json:"reuse_price_source,omitempty"`
+	ApplyToPublished    bool           `json:"apply_to_published,omitempty"`
 	LedgerOnly          bool           `json:"ledger_only,omitempty"`
 	TextWireProtocol    string         `json:"text_wire_protocol,omitempty"`
 }
@@ -267,8 +271,36 @@ type PriceDraft struct {
 	CreatedAt     time.Time    `json:"created_at"`
 }
 
+// PlatformModelID is derived from the vendor, stable connection scope and
+// exact upstream ID. None of these inputs is a credential or display label.
+func PlatformModelID(vendor, scope, upstreamModelID string) string {
+	sum := sha256.Sum256([]byte(vendor + "\x00" + scope + "\x00" + upstreamModelID))
+	return "mdl-" + hex.EncodeToString(sum[:16])
+}
+
+func ChannelModelID(scope, upstreamModelID string) string {
+	return PlatformModelID("aicost", scope, upstreamModelID)
+}
+
 func (s CatalogStore) SaveOperatorPriceDraft(ctx context.Context, operatorID, publicModelID string, input PriceDraftInput) (PriceDraft, error) {
-	if !s.Available() || (input.ExpectedVersion == 0 && (publicModelID != input.ModelID || input.TextWireProtocol != "")) {
+	return s.SaveOperatorPriceDraftForScope(ctx, operatorID, publicModelID, "", input)
+}
+
+func (s CatalogStore) SaveOperatorPriceDraftForScope(ctx context.Context, operatorID, publicModelID, expectedScope string, input PriceDraftInput) (PriceDraft, error) {
+	return s.saveOperatorPriceDraft(ctx, operatorID, publicModelID, expectedScope, input, nil)
+}
+
+func (s CatalogStore) saveOperatorPriceDraft(ctx context.Context, operatorID, publicModelID, expectedScope string, input PriceDraftInput, manual *aicostCatalogData) (PriceDraft, error) {
+	return s.resolveOperatorPriceDraft(ctx, operatorID, publicModelID, expectedScope, input, manual, func(input PriceDraftInput, source PriceSource) (PriceDraft, error) {
+		return s.writeOperatorPriceDraft(ctx, operatorID, publicModelID, input, source)
+	})
+}
+
+// resolveOperatorPriceDraft validates and freezes the selected upstream price.
+// For initial configurations, the caller can collect the result without writing
+// anything, then commit that result together with the operator's configuration.
+func (s CatalogStore) resolveOperatorPriceDraft(ctx context.Context, operatorID, publicModelID, expectedScope string, input PriceDraftInput, manual *aicostCatalogData, resolved func(PriceDraftInput, PriceSource) (PriceDraft, error)) (PriceDraft, error) {
+	if !s.Available() || input.ExpectedVersion == 0 && input.TextWireProtocol != "" {
 		return PriceDraft{}, ErrCatalogInput
 	}
 	if input.MarkupPercent == nil && input.AICostBilling == nil && input.Group == "" && input.Rule == (pricing.Rule{}) {
@@ -285,6 +317,13 @@ func (s CatalogStore) SaveOperatorPriceDraft(ctx context.Context, operatorID, pu
 		return PriceDraft{}, ErrCatalogInput
 	}
 	uniform := input.MarkupPercent != nil
+	if input.ReusePriceSource && (!uniform || input.ExpectedVersion < 1 || manual != nil) {
+		return PriceDraft{}, ErrCatalogInput
+	}
+	if input.ApplyToPublished && (!input.ReusePriceSource || input.Group != "" || input.DisplayName != "" ||
+		input.AICostBilling != nil || input.Rule != (pricing.Rule{}) || input.MediaInputTransport != "") {
+		return PriceDraft{}, ErrCatalogInput
+	}
 	if input.TextWireProtocol != "" && (!uniform || input.Capability != "text") {
 		return PriceDraft{}, ErrCatalogInput
 	}
@@ -315,6 +354,9 @@ func (s CatalogStore) SaveOperatorPriceDraft(ctx context.Context, operatorID, pu
 				billing.QuotaPerUSD = previous.Source.AICostBilling.QuotaPerUSD
 			}
 		}
+		if input.ApplyToPublished {
+			return s.savePublishedMarkup(ctx, operatorID, publicModelID, expectedScope, input, previous, billing.MarkupPercent)
+		}
 		input.AICostBilling = &billing
 	}
 	lowest := multiplier != ""
@@ -343,9 +385,44 @@ func (s CatalogStore) SaveOperatorPriceDraft(ctx context.Context, operatorID, pu
 		}
 		input.Group = input.AICostBilling.Group
 	}
-	data, err := s.operatorCatalogData(ctx, operatorID, input.SnapshotID)
-	if err != nil {
-		return PriceDraft{}, err
+	if manual == nil && uniform && input.ExpectedVersion > 0 && (input.ReusePriceSource || previous.Source.CatalogVersion == manualCatalogVersion) {
+		if !strings.EqualFold(input.SnapshotID, previous.Source.SnapshotID) || input.ModelID != previous.Source.ModelID ||
+			input.Capability != previous.Capability || input.LedgerOnly != previous.Source.LedgerOnly ||
+			input.TextWireProtocol != previous.Source.TextWireProtocol || !json.Valid(previous.Source.Specification) ||
+			(input.MediaInputTransport != "" && input.MediaInputTransport != previous.Source.MediaInputTransport) || previous.Source.PriceMultiplier == "" {
+			return PriceDraft{}, ErrPriceDraftConflict
+		}
+		input.ReusePriceSource = true
+		multiplier = previous.Source.PriceMultiplier
+		if previous.Source.AICostBilling == nil {
+			return PriceDraft{}, ErrPriceDraftConflict
+		}
+		input.AICostBilling.PointsPerUSD = previous.Source.AICostBilling.PointsPerUSD
+		manual = &aicostCatalogData{CatalogVersion: previous.Source.CatalogVersion, Models: []json.RawMessage{previous.Source.Specification}}
+	}
+	var data aicostCatalogData
+	var err error
+	if manual != nil {
+		data = *manual // Only the verified private manual-entry path supplies this.
+	} else {
+		data, err = s.operatorCatalogData(ctx, operatorID, input.SnapshotID)
+		if err != nil {
+			return PriceDraft{}, err
+		}
+	}
+	if data.CatalogVersion == manualCatalogVersion && (input.Capability == "text") != input.LedgerOnly {
+		return PriceDraft{}, ErrCatalogInput
+	}
+	var scope string
+	if expectedScope != "" || input.ExpectedVersion == 0 && publicModelID != input.ModelID {
+		if manual != nil && expectedScope != "" {
+			scope = expectedScope
+		} else if scope, err = s.catalogRepository().snapshotScope(ctx, input.SnapshotID); err != nil {
+			return PriceDraft{}, ErrCatalogStorage
+		}
+		if expectedScope != "" && scope != expectedScope || input.ExpectedVersion == 0 && publicModelID != ChannelModelID(scope, input.ModelID) {
+			return PriceDraft{}, ErrCatalogInput
+		}
 	}
 	for _, raw := range data.Models {
 		var spec aicostModelSpec
@@ -382,7 +459,7 @@ func (s CatalogStore) SaveOperatorPriceDraft(ctx context.Context, operatorID, pu
 				return PriceDraft{}, ErrCatalogInput
 			}
 		}
-		if requestedImageEdit {
+		if requestedImageEdit && !(data.CatalogVersion == manualCatalogVersion && spec.BillingSource == "operator-unpriced-media" && spec.capability() == "image_edit") {
 			if _, _, _, err := imageConfiguration(spec, "image_edit"); err != nil {
 				return PriceDraft{}, ErrCatalogInput
 			}
@@ -403,6 +480,9 @@ func (s CatalogStore) SaveOperatorPriceDraft(ctx context.Context, operatorID, pu
 				}
 			}
 		}
+		if input.ReusePriceSource && (input.Capability != previous.Capability || input.Group != previous.Source.Group || input.Rule.Unit != previous.Rule.Unit) {
+			return PriceDraft{}, ErrPriceDraftConflict
+		}
 		if input.ExpectedVersion == 0 && ((spec.catalogType() == "image" && input.Capability == "text") ||
 			(spec.catalogType() == "video" && input.Capability == "text")) {
 			return PriceDraft{}, ErrCatalogInput
@@ -416,19 +496,28 @@ func (s CatalogStore) SaveOperatorPriceDraft(ctx context.Context, operatorID, pu
 			CatalogVersion: data.CatalogVersion, ModelID: spec.ID, Group: input.Group, Specification: raw,
 			AICostBilling: input.AICostBilling, PriceMultiplier: multiplier, LedgerOnly: input.LedgerOnly, TextWireProtocol: input.TextWireProtocol}
 		source.MediaInputTransport = input.MediaInputTransport
-		if source.MediaInputTransport == "" && previous.Source.MediaInputTransport != "" {
+		if spec.videoUpscaleWire() {
+			if input.Capability != "video_generation" || input.Rule.Unit != pricing.Second || input.LedgerOnly || source.MediaInputTransport == "multipart" {
+				return PriceDraft{}, ErrCatalogInput
+			}
+			source.MediaInputTransport = "url"
+		} else if source.MediaInputTransport == "" && previous.Source.MediaInputTransport != "" {
 			source.MediaInputTransport = previous.Source.MediaInputTransport
 		}
 		if source.MediaInputTransport != "" && input.Capability != "video_generation" && input.Capability != "image_edit" {
 			return PriceDraft{}, ErrCatalogInput
 		}
-		if input.Capability == "video_generation" {
+		if input.Capability == "video_generation" && !spec.videoUpscaleWire() {
 			// Policy changes must produce a new immutable price/activation version.
 			source.VideoDurationPolicy = videoduration.PolicyVersion
+		}
+		if input.ReusePriceSource {
+			source.VideoDurationPolicy = previous.Source.VideoDurationPolicy
 		}
 		// A markup-only edit can retain existing upstream evidence. A changed
 		// model specification still uses the newly selected catalog snapshot.
 		if uniform && previous.Source.Provider == source.Provider && previous.Source.ModelID == source.ModelID &&
+			!strings.HasPrefix(publicModelID, "mdl-") &&
 			validCatalogUUID(previous.Source.SnapshotID) && !strings.EqualFold(previous.Source.SnapshotID, source.SnapshotID) &&
 			equalCatalogJSON(previous.Source.Specification, source.Specification) {
 			old, err := s.repository.operatorPayload(ctx, previous.Source.SnapshotID)
@@ -445,21 +534,69 @@ func (s CatalogStore) SaveOperatorPriceDraft(ctx context.Context, operatorID, pu
 			}
 		}
 		if input.ExpectedVersion == 0 && s.verifyVisibility != nil {
-			scope, err := s.catalogRepository().snapshotScope(ctx, source.SnapshotID)
-			if err != nil {
-				return PriceDraft{}, ErrCatalogStorage
+			if scope == "" {
+				scope, err = s.catalogRepository().snapshotScope(ctx, source.SnapshotID)
+				if err != nil {
+					return PriceDraft{}, ErrCatalogStorage
+				}
 			}
 			if err := s.verifyVisibility(ctx, scope, source.ModelID); err != nil {
 				return PriceDraft{}, err
 			}
 		}
-		draft, err := s.catalogRepository().savePriceDraft(ctx, operatorID, publicModelID, input, source)
-		if err != nil && !errors.Is(err, ErrPriceDraftConflict) && !errors.Is(err, ErrPriceGroupConflict) && !errors.Is(err, ErrPriceBillingConflict) && !errors.Is(err, ErrCatalogSnapshotStale) {
-			return PriceDraft{}, ErrCatalogStorage
-		}
-		return draft, err
+		return resolved(input, source)
 	}
 	return PriceDraft{}, ErrCatalogNotFound
+}
+
+func (s CatalogStore) writeOperatorPriceDraft(ctx context.Context, operatorID, publicModelID string, input PriceDraftInput, source PriceSource) (PriceDraft, error) {
+	draft, err := s.catalogRepository().savePriceDraft(ctx, operatorID, publicModelID, input, source)
+	if err != nil && !errors.Is(err, ErrPriceDraftConflict) && !errors.Is(err, ErrPriceGroupConflict) && !errors.Is(err, ErrPriceBillingConflict) && !errors.Is(err, ErrCatalogSnapshotStale) {
+		return PriceDraft{}, ErrCatalogStorage
+	}
+	return draft, err
+}
+
+// Live pricing changes only the markup of the pinned source, never the
+// execution configuration, channel, catalog receipt or billing conversion.
+func (s CatalogStore) savePublishedMarkup(ctx context.Context, operatorID, publicModelID, expectedScope string, input PriceDraftInput, previous PriceDraft, markup string) (PriceDraft, error) {
+	source := previous.Source
+	if !validIdentifier(publicModelID, 160) || !strings.EqualFold(input.SnapshotID, source.SnapshotID) || input.ModelID != source.ModelID ||
+		input.Capability != previous.Capability || input.LedgerOnly != source.LedgerOnly || input.TextWireProtocol != source.TextWireProtocol ||
+		source.Provider != "aicost" || source.PriceMultiplier == "" || source.AICostBilling == nil {
+		return PriceDraft{}, ErrPriceDraftConflict
+	}
+	if expectedScope != "" {
+		scope, err := s.catalogRepository().snapshotScope(ctx, source.SnapshotID)
+		if err != nil {
+			return PriceDraft{}, ErrCatalogStorage
+		}
+		if scope != expectedScope {
+			return PriceDraft{}, ErrCatalogInput
+		}
+	}
+	billing := *source.AICostBilling
+	billing.MarkupPercent = markup
+	billing.ChannelMarkups = nil
+	source.AICostBilling = &billing
+	price, err := DecodeAICostDispatchPricing(source.Specification, source.Group, billing.QuotaPerUSD, source.LedgerOnly)
+	if err != nil || price.Unit() != previous.Rule.Unit {
+		return PriceDraft{}, ErrPriceDraftConflict
+	}
+	input.Rule = previous.Rule
+	if price.Unit() != pricing.Tiered {
+		input.Rule, err = price.pricingRuleForEstimate(billing.PointsPerUSD, aicostMarkupFactor(markup), true)
+		if err != nil {
+			return PriceDraft{}, ErrCatalogInput
+		}
+	}
+	input.DisplayName = previous.DisplayName
+	draft, err := s.catalogRepository().savePriceDraft(ctx, operatorID, publicModelID, input, source)
+	if err != nil && !errors.Is(err, ErrPriceDraftConflict) && !errors.Is(err, ErrPriceGroupConflict) &&
+		!errors.Is(err, ErrPriceBillingConflict) && !errors.Is(err, ErrActivationConfiguration) && !errors.Is(err, ErrActivationMigrationRequired) {
+		return PriceDraft{}, ErrCatalogStorage
+	}
+	return draft, err
 }
 
 func (s CatalogStore) OperatorPriceDraft(ctx context.Context, operatorID, publicModelID string) (PriceDraft, error) {
@@ -477,28 +614,42 @@ func (s CatalogStore) OperatorPriceDraft(ctx context.Context, operatorID, public
 }
 
 type OperatorOffering struct {
-	SourceSnapshotID       string          `json:"source_snapshot_id"`
-	OfferingID             string          `json:"offering_id"`
-	PublicID               string          `json:"public_model_id"`
-	ModelID                string          `json:"model_id"`
-	Name                   string          `json:"display_name"`
-	Capability             string          `json:"capability"`
-	Status                 string          `json:"status"`
-	ListedOnly             bool            `json:"listed_only,omitempty"`
-	Available              bool            `json:"available"`
-	Version                int             `json:"version"`
-	Rule                   json.RawMessage `json:"pricing_rule,omitempty"`
-	Group                  string          `json:"group,omitempty"`
-	FixedGroup             string          `json:"fixed_group,omitempty"`
-	ExecutionGroup         string          `json:"execution_group,omitempty"`
-	PriceMultiplier        string          `json:"price_multiplier,omitempty"`
-	LedgerOnly             bool            `json:"ledger_only,omitempty"`
-	TextWireProtocol       string          `json:"text_wire_protocol,omitempty"`
-	API                    []APICapability `json:"api,omitempty"`
-	AICostBilling          *AICostBilling  `json:"aicost_billing,omitempty"`
-	TestPassed             int             `json:"test_passed"`
-	TestTotal              int             `json:"test_total"`
-	UserInvocationVerified bool            `json:"user_invocation_verified"`
+	PricePreview                 *OperatorPricePreview `json:"price_preview,omitempty"`
+	CurrentConfigurationRevision int64                 `json:"current_configuration_revision,omitempty"`
+	PublishedCapability          *PublicModel          `json:"published_capability,omitempty"`
+	ConfigurationVersion         int64                 `json:"configuration_version"`
+	PreviouslyPublished          bool                  `json:"previously_published"`
+	PublicationIssue             string                `json:"publication_issue,omitempty"`
+	SourceSnapshotID             string                `json:"source_snapshot_id"`
+	CredentialScope              string                `json:"credential_scope,omitempty"`
+	ManualSource                 bool                  `json:"manual_source,omitempty"`
+	OfferingID                   string                `json:"offering_id"`
+	PublicID                     string                `json:"public_model_id"`
+	ModelID                      string                `json:"model_id"`
+	Name                         string                `json:"display_name"`
+	PublicDescription            string                `json:"public_description"`
+	UpstreamDescription          string                `json:"upstream_description,omitempty"`
+	Capability                   string                `json:"capability"`
+	Status                       string                `json:"status"`
+	ListedOnly                   bool                  `json:"listed_only,omitempty"`
+	Available                    bool                  `json:"available"`
+	PriceVersionID               string                `json:"price_version_id,omitempty"`
+	PriceReady                   bool                  `json:"price_ready"`
+	ConnectivityStatus           string                `json:"connectivity_status"`
+	CanPublish                   bool                  `json:"can_publish"`
+	Version                      int                   `json:"version"`
+	Rule                         json.RawMessage       `json:"pricing_rule,omitempty"`
+	Group                        string                `json:"group,omitempty"`
+	FixedGroup                   string                `json:"fixed_group,omitempty"`
+	ExecutionGroup               string                `json:"execution_group,omitempty"`
+	PriceMultiplier              string                `json:"price_multiplier,omitempty"`
+	LedgerOnly                   bool                  `json:"ledger_only,omitempty"`
+	TextWireProtocol             string                `json:"text_wire_protocol,omitempty"`
+	API                          []APICapability       `json:"api,omitempty"`
+	AICostBilling                *AICostBilling        `json:"aicost_billing,omitempty"`
+	TestPassed                   int                   `json:"test_passed"`
+	TestTotal                    int                   `json:"test_total"`
+	UserInvocationVerified       bool                  `json:"user_invocation_verified"`
 }
 
 var ErrOfferingUnavailable = errors.New("offering is retired or lacks an active saved price")
@@ -517,6 +668,27 @@ func (s CatalogStore) ListOperatorOfferings(ctx context.Context, operatorID stri
 	return items, nil
 }
 
+// SetOperatorOfferingPublicDescription changes display copy without republishing the offering.
+func (s CatalogStore) SetOperatorOfferingPublicDescription(ctx context.Context, operatorID, offeringID, description string) (string, error) {
+	if !s.Available() || !validCatalogUUID(operatorID) || !validCatalogUUID(offeringID) {
+		return "", ErrCatalogInput
+	}
+	if err := s.authorizeOperator(ctx, operatorID); err != nil {
+		return "", err
+	}
+	description, ok := operatorPublicDescription(description)
+	if !ok {
+		return "", ErrCatalogInput
+	}
+	if err := s.repository.setOfferingPublicDescription(ctx, offeringID, description); err != nil {
+		if errors.Is(err, ErrCatalogNotFound) {
+			return "", err
+		}
+		return "", ErrCatalogStorage
+	}
+	return description, nil
+}
+
 // SetOperatorOfferingEnabled atomically publishes a priced activation or withdraws it.
 func (s CatalogStore) SetOperatorOfferingEnabled(ctx context.Context, operatorID, offeringID string, enabled bool) error {
 	if !s.Available() || !validCatalogUUID(operatorID) || !validCatalogUUID(offeringID) {
@@ -525,7 +697,7 @@ func (s CatalogStore) SetOperatorOfferingEnabled(ctx context.Context, operatorID
 	if err := s.authorizeOperator(ctx, operatorID); err != nil {
 		return err
 	}
-	err := s.repository.setOfferingEnabled(ctx, operatorID, offeringID, enabled, s.verifyVisibility)
+	err := s.repository.setOfferingEnabled(ctx, operatorID, offeringID, enabled, nil)
 	if err != nil && !errors.Is(err, ErrCatalogNotFound) && !errors.Is(err, ErrOfferingUnavailable) &&
 		!errors.Is(err, ErrActivationMigrationRequired) && !errors.Is(err, ErrActivationConfiguration) {
 		var check *catalogVisibilityError

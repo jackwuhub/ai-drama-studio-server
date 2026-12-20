@@ -19,21 +19,29 @@ func RegisterPublicModelRoutes(user *gin.RouterGroup, store models.PublicStore) 
 func registerPublicModelRoutes(user *gin.RouterGroup, store models.PublicStore, metrics *PublicModelMetrics) {
 	registerQuoteParametersRoute(user, store, nil)
 	registerQuoteRoute(user, store, nil)
-	registerPublicModelListRoute(user, store, metrics)
+	registerPublicModelListRoute(user, store, metrics, true)
 	registerPublicModelDetailRoute(user, store, metrics)
 }
 
 func registerQuoteParametersRoute(group *gin.RouterGroup, store models.PublicStore, keys *apikey.Service) {
-	group.GET("/models/:id/quote-parameters", func(c *gin.Context) {
-		if !allowQuoteModel(c, store, keys, c.Param("id")) {
+	group.GET("/models/:id/quote-parameters", withPublicModelNames(store), func(c *gin.Context) {
+		modelID, err := resolvePublicModelName(c, c.Param("id"))
+		if err != nil {
+			generationError(c, err)
 			return
 		}
-		quote, err := store.QuoteOptions(c.Request.Context(), c.Param("id"))
+		if !allowQuoteModel(c, store, keys, modelID) {
+			return
+		}
+		quote, err := store.QuoteOptions(c.Request.Context(), modelID)
 		if err != nil {
 			businessError(c, err)
 			return
 		}
 		response := gin.H{"parameters": quote.AllowedParameters, "video_reference_image": quote.VideoReferenceImage}
+		if len(quote.ParameterPairs) > 0 {
+			response["parameter_pairs"] = quote.ParameterPairs
+		}
 		if quote.RequestSeconds {
 			response["duration_policy"] = "request_seconds"
 		}
@@ -69,7 +77,7 @@ func allowQuoteModel(c *gin.Context, store models.PublicStore, keys *apikey.Serv
 }
 
 func registerQuoteRoute(group *gin.RouterGroup, store models.PublicStore, keys *apikey.Service) {
-	group.POST("/quotes", func(c *gin.Context) {
+	group.POST("/quotes", withPublicModelNames(store), func(c *gin.Context) {
 		var input struct {
 			ModelID    string          `json:"model_id"`
 			Parameters json.RawMessage `json:"parameters"`
@@ -85,10 +93,20 @@ func registerQuoteRoute(group *gin.RouterGroup, store models.PublicStore, keys *
 			authError(c, http.StatusUnauthorized, "UNAUTHORIZED", "请先登录")
 			return
 		}
-		if !allowQuoteModel(c, store, keys, input.ModelID) {
+		modelID, err := resolvePublicModelName(c, input.ModelID)
+		if err != nil {
+			generationError(c, err)
 			return
 		}
-		quote, err := store.CreateActorQuote(c.Request.Context(), userID, keyID, input.ModelID, input.Parameters)
+		if !allowQuoteModel(c, store, keys, modelID) {
+			return
+		}
+		publicModel, err := displayPublicModelName(c, input.ModelID, modelID)
+		if err != nil {
+			generationError(c, err)
+			return
+		}
+		quote, err := store.CreateActorQuote(c.Request.Context(), userID, keyID, modelID, input.Parameters)
 		if errors.Is(err, models.ErrCatalogInput) {
 			authError(c, http.StatusUnprocessableEntity, "INVALID_INPUT", "报价参数超出模型支持范围")
 			return
@@ -97,11 +115,12 @@ func registerQuoteRoute(group *gin.RouterGroup, store models.PublicStore, keys *
 			businessError(c, err)
 			return
 		}
+		quote.ModelID = publicModel
 		c.JSON(http.StatusCreated, quote)
 	})
 }
 
-func registerPublicModelListRoute(group *gin.RouterGroup, store models.PublicStore, metrics *PublicModelMetrics) {
+func registerPublicModelListRoute(group *gin.RouterGroup, store models.PublicStore, metrics *PublicModelMetrics, publicNames ...bool) {
 	group.GET("/models", func(c *gin.Context) {
 		if _, exists := c.GetQuery("capability"); exists && len(c.QueryArray("capability")) != 1 {
 			authError(c, http.StatusUnprocessableEntity, "INVALID_INPUT", "无效模型分类")
@@ -120,10 +139,33 @@ func registerPublicModelListRoute(group *gin.RouterGroup, store models.PublicSto
 				return
 			}
 			filtered := make([]modelWithMetrics, 0, len(items))
+			usePublicNames := len(publicNames) > 0 && publicNames[0]
+			var ids []string
 			for _, item := range items {
 				if capability == "" || item.Capability == capability {
 					filtered = append(filtered, metrics.project(item))
+					if usePublicNames {
+						ids = append(ids, item.ID)
+					}
 				}
+			}
+			if len(ids) != 0 {
+				names, err := store.PublicCallNames(c.Request.Context(), ids)
+				if err != nil {
+					generationError(c, err)
+					return
+				}
+				visible := filtered[:0]
+				for _, item := range filtered {
+					if name := names[item.ID]; name != "" {
+						item.ID = name
+					}
+					if !opaqueModelName(item.ID) {
+						item.Name = projectUserModelLabel(item.Name, item.ID)
+						visible = append(visible, item)
+					}
+				}
+				filtered = visible
 			}
 			c.JSON(http.StatusOK, gin.H{"items": filtered})
 		default:
@@ -133,8 +175,15 @@ func registerPublicModelListRoute(group *gin.RouterGroup, store models.PublicSto
 }
 
 func registerPublicModelDetailRoute(user *gin.RouterGroup, store models.PublicStore, metrics *PublicModelMetrics) {
-	user.GET("/models/:id", func(c *gin.Context) {
-		item, err := store.DetailPublic(c.Request.Context(), c.Param("id"), time.Now().UTC())
+	user.GET("/models/:id", withPublicModelNames(store), func(c *gin.Context) {
+		c.Header("Cache-Control", "private, no-store")
+		input := c.Param("id")
+		modelID, err := resolvePublicModelName(c, input)
+		if err != nil {
+			generationError(c, err)
+			return
+		}
+		item, err := store.DetailPublic(c.Request.Context(), modelID, time.Now().UTC())
 		switch {
 		case errors.Is(err, models.ErrPublicModelNotFound):
 			authError(c, http.StatusNotFound, "NOT_FOUND", "模型不存在")
@@ -143,7 +192,21 @@ func registerPublicModelDetailRoute(user *gin.RouterGroup, store models.PublicSt
 		case err != nil:
 			businessError(c, err)
 		default:
-			c.JSON(http.StatusOK, metrics.project(item))
+			projected := metrics.project(item)
+			name, err := store.PublicCallName(c.Request.Context(), item.ID)
+			if err != nil {
+				generationError(c, err)
+				return
+			}
+			if name != "" {
+				projected.ID = name
+			}
+			if opaqueModelName(projected.ID) {
+				authError(c, http.StatusNotFound, "NOT_FOUND", "模型不存在")
+				return
+			}
+			projected.Name = projectUserModelLabel(projected.Name, projected.ID)
+			c.JSON(http.StatusOK, projected)
 		}
 	})
 }

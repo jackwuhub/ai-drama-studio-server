@@ -88,15 +88,15 @@ func run() (result error) {
 		return fail()
 	}
 	stage = "random test identities"
-	userSuffix, err := secretHex(12)
+	userSuffix, err := secretHex(4)
 	if err != nil {
 		return fail()
 	}
-	opSuffix, err := secretHex(12)
+	opSuffix, err := secretHex(4)
 	if err != nil {
 		return fail()
 	}
-	password, err := secretHex(24)
+	password, err := secretHex(8)
 	if err != nil {
 		return fail()
 	}
@@ -112,9 +112,9 @@ func run() (result error) {
 	if err != nil {
 		return fail()
 	}
-	user := identity{account: "act_u_" + userSuffix}
-	op := identity{account: "act_o_" + opSuffix}
-	if len(user.account) > 32 || len(op.account) > 32 || strings.EqualFold(user.account, op.account) {
+	user := identity{account: "u_" + userSuffix}
+	op := identity{account: "o_" + opSuffix}
+	if !auth.ValidAccount(user.account) || !auth.ValidAccount(op.account) || strings.EqualFold(user.account, op.account) {
 		return fail()
 	}
 	stage = "account absence check"
@@ -280,8 +280,8 @@ func verifyMember(h http.Handler, token string, expiry time.Time, count int, exp
 // prefixes: check the raw JSON as well as the decoded fields so a future
 // plaintext field cannot silently pass through json.Unmarshal.
 func verifyPages(h http.Handler, userToken, adminToken, userID string, bound, stock code, first, second redemption) error {
-	if len(bound.Code) != 6 || len(stock.Code) != 6 || bound.Prefix != bound.Code[:2]+"****" || stock.Prefix != stock.Code[:2]+"****" {
-		return errors.New("one-time code prefix mismatch")
+	if len(bound.Code) != 10 || len(stock.Code) != 10 || bound.Prefix != bound.Code[:2]+"********" || stock.Prefix != stock.Code[:2]+"********" {
+		return errors.New("one-time code length or prefix mismatch")
 	}
 	userPath := "/api/v1/me/activation-codes"
 	adminPath := "/api/v1/admin/activation-codes"

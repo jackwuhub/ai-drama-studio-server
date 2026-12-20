@@ -34,9 +34,10 @@ type ImageResult struct {
 	TaskID    string
 	Status    string
 	// Progress is an explicitly supplied percentage; nil means unavailable.
-	Progress  *float64
-	reference string
-	image     []byte
+	Progress    *float64
+	FailureCode string // fixed allowlist; no upstream error text
+	reference   string
+	image       []byte
 }
 
 func (r ImageResult) String() string   { return "aicost.ImageResult(redacted)" }
@@ -148,7 +149,7 @@ func (c *Client) submitImage(ctx context.Context, path, contentType string, payl
 		result.RequestID = values[0]
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return result, fmt.Errorf("%w: HTTP %d", ErrStatus, resp.StatusCode)
+		return result, HTTPStatusError(resp.StatusCode)
 	}
 	if result.RequestID == "" {
 		return result, fmt.Errorf("%w: missing valid request ID", ErrResponse)
@@ -188,15 +189,28 @@ func (c *Client) GetImageResult(ctx context.Context, taskID string) (ImageResult
 	// The diagnostic poller accepts up to three nested data envelopes.
 	for depth := 0; depth <= 3; depth++ {
 		var response imageEnvelope
-		if json.Unmarshal(body, &response) != nil || hasImageValue(response.Error) {
+		if json.Unmarshal(body, &response) != nil {
 			return ImageResult{}, ErrResponse
 		}
 		if len(response.TaskID) != 0 || len(response.Status) != 0 {
+			var code string
+			if hasImageValue(response.Error) {
+				var status string
+				if json.Unmarshal(response.Status, &status) != nil || !mediaFailureStatus(status) {
+					return ImageResult{}, ErrResponse
+				}
+				code = mediaFailureCode(response.Error)
+				response.Error = nil // validated failed task only; not a result or submit receipt
+			}
 			result, err := parseImageTask(response)
 			if err != nil || result.TaskID != taskID {
 				return ImageResult{}, ErrResponse
 			}
+			result.FailureCode = code
 			return result, nil
+		}
+		if hasImageValue(response.Error) {
+			return ImageResult{}, ErrResponse
 		}
 		body = bytes.TrimSpace(response.Data)
 		if len(body) == 0 || body[0] != '{' {

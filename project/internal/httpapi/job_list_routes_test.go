@@ -80,3 +80,18 @@ func TestJobListRoutesAcceptExactStatusesAndReturnCountObjects(t *testing.T) {
 		t.Fatalf("invalid requests reached database: %#v", reader.queries)
 	}
 }
+
+func TestClientMediaTaskListUsesOneOwnerScopedQueryForImagesAndVideos(t *testing.T) {
+	const owner = "00000000-0000-0000-0000-000000000001"
+	router := gin.New()
+	user := router.Group("/api/v1", func(c *gin.Context) {
+		c.Set(principalKey, auth.Principal{ID: owner, Domain: auth.User})
+	})
+	reader := &emptyJobReader{}
+	RegisterJobRoutes(user, router.Group("/api/v1/admin"), jobs.NewWithQueryer(&pgxpool.Pool{}, reader))
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest("GET", "/api/v1/generations?type=media&limit=20", nil))
+	if rec.Code != 200 || len(reader.queries) != 2 || reader.queries[0][0] != owner || reader.queries[0][1] != "media" || reader.queries[1][0] != owner || reader.queries[1][1] != "media" {
+		t.Fatalf("media list not scoped to the logged-in owner: %d %s, queries %#v", rec.Code, rec.Body.String(), reader.queries)
+	}
+}

@@ -114,6 +114,7 @@ type AdminJob struct {
 	ModelID             string    `json:"model_id,omitempty"`
 	Icon                string    `json:"icon,omitempty"`
 	Status              string    `json:"status"`
+	StatusReason        string    `json:"status_reason,omitempty"`
 	ChargedPoints       string    `json:"charged_points"`
 	ActualChargedPoints *string   `json:"actual_charged_points"`
 	RefundedPoints      string    `json:"refunded_points"`
@@ -124,6 +125,14 @@ type AdminJob struct {
 	UpstreamRefundRaw   *string   `json:"upstream_refund_raw"`
 	UpstreamNetUSD      *string   `json:"upstream_net_usd"`
 	CreatedAt           time.Time `json:"created_at"`
+}
+
+// AdminMediaDetail supplements the operator list without adding any result
+// retrieval information, user content, or extra billing data.
+type AdminMediaDetail struct {
+	ID      string             `json:"id"`
+	Type    string             `json:"type"`
+	Details *GenerationDetails `json:"details,omitempty"`
 }
 
 type UserFilter struct {
@@ -364,6 +373,18 @@ func publicDetail(j Generation, err error) (Generation, error) {
 	if err == nil {
 		j.Type = publicType(j.Type)
 	}
+	return j, err
+}
+
+func (s *Service) AdminMediaDetail(ctx context.Context, id string) (AdminMediaDetail, error) {
+	if !validID(id) || !s.Available() {
+		return AdminMediaDetail{}, ErrInvalid
+	}
+	j, err := (readRepository{q: s.reader()}).adminMediaDetail(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return AdminMediaDetail{}, ErrNotFound
+	}
+	j.Type = publicType(j.Type)
 	return j, err
 }
 

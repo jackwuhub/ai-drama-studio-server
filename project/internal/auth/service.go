@@ -15,6 +15,7 @@ import (
 	"ai-drama-studio-server/internal/invitation"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -130,7 +131,7 @@ func (s *Service) LoginWeb(ctx context.Context, domain Domain, account, password
 }
 
 func (s *Service) login(ctx context.Context, domain Domain, account, password string, web bool) (Tokens, error) {
-	if (domain != User && domain != Operator) || !ValidAccount(account) || len(password) > 1024 {
+	if (domain != User && domain != Operator) || !ValidAccount(account) || !ValidPassword(password) {
 		return Tokens{}, ErrUnauthorized
 	}
 	identity, hash, err := s.reader().login(ctx, domain, account)
@@ -178,7 +179,7 @@ func (s *Service) issue(ctx context.Context, domain Domain, identity Identity, e
 	if web {
 		digest = refreshDigest(refresh, true)
 	}
-	if err = w.issue(ctx, domain, sessionID, identity.ID, digest[:], family); err != nil {
+	if err = w.issue(ctx, domain, sessionID, identity.ID, digest[:], family, web); err != nil {
 		return Tokens{}, err
 	}
 	if err = tx.Commit(ctx); err != nil {
@@ -313,7 +314,7 @@ func (s *Service) refresh(ctx context.Context, domain Domain, token string, web 
 		return Tokens{}, ErrUnauthorized
 	}
 	now := time.Now()
-	if !now.Before(session.expiry) || session.status != "active" {
+	if session.status != "active" || !refreshWindowOpen(domain, web, session.expiry, now) {
 		return Tokens{}, ErrUnauthorized
 	}
 	newSID, err := newUUID()
@@ -327,10 +328,9 @@ func (s *Service) refresh(ctx context.Context, domain Domain, token string, web 
 	if err = w.revokeOld(ctx, domain, session.sid); err != nil {
 		return Tokens{}, err
 	}
-	expiry := session.expiry
+	expiry := nextRefreshExpiry(domain, web, session.expiry, now)
 	if web {
 		hash = refreshDigest(next, true)
-		expiry = now.Add(RefreshIdleWindow)
 	}
 	if err = w.rotate(ctx, domain, newSID, session.id, hash[:], session.family, expiry); err != nil {
 		return Tokens{}, err
@@ -343,6 +343,33 @@ func (s *Service) refresh(ctx context.Context, domain Domain, token string, web 
 		return Tokens{}, err
 	}
 	return s.tokens(domain, identity, newSID, session.family, next, web), nil
+}
+
+// Native user login has no time limit, but each access token still has its
+// original short lifetime. Only a native user credential can use infinity.
+func refreshWindowOpen(domain Domain, web bool, expiry pgtype.Timestamptz, now time.Time) bool {
+	if !expiry.Valid {
+		return false
+	}
+	switch expiry.InfinityModifier {
+	case pgtype.Infinity:
+		return domain == User && !web
+	case pgtype.Finite:
+		return now.Before(expiry.Time)
+	default:
+		return false
+	}
+}
+
+func nextRefreshExpiry(domain Domain, web bool, previous pgtype.Timestamptz, now time.Time) pgtype.Timestamptz {
+	if web {
+		return pgtype.Timestamptz{Time: now.Add(RefreshIdleWindow), Valid: true}
+	}
+	if domain == User {
+		// A still-valid legacy session upgrades on its next successful refresh.
+		return pgtype.Timestamptz{InfinityModifier: pgtype.Infinity, Valid: true}
+	}
+	return previous
 }
 
 func sessionLookupError(err error) error {

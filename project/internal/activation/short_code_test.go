@@ -32,9 +32,15 @@ func TestShortCodeCryptoAndLegacyCompatibility(t *testing.T) {
 	s, other := testCodeService(t, 1), testCodeService(t, 2)
 	for i := 0; i < 100; i++ {
 		code, err := generateShortCode()
-		if got, ok := canonicalShortCode(code); err != nil || !ok || got != code {
+		if got, ok := canonicalShortCode(code); err != nil || len(code) != 10 || !ok || got != code {
 			t.Fatal("invalid generated code")
 		}
+	}
+	newCode := "00ABC9DE12"
+	if digest, err := s.codeDigest(newCode); err != nil || digest != keyedDigest(s.keys.lookup[:], newCode) {
+		t.Fatal("new short code digest failed")
+	} else if lower, err := s.codeDigest(strings.ToLower(newCode)); err != nil || lower != digest {
+		t.Fatal("new short code digest is case-sensitive")
 	}
 	code := "00ABC9"
 	digest, err := s.codeDigest(code)
@@ -47,7 +53,7 @@ func TestShortCodeCryptoAndLegacyCompatibility(t *testing.T) {
 	if d, err := s.codeDigest(legacy); err != nil || d != sha256.Sum256([]byte(legacy)) {
 		t.Fatal("legacy digest changed")
 	}
-	for _, invalid := range []string{"中A1A", " 0ABC9", "00ABC_", "0000000"} {
+	for _, invalid := range []string{"中A1A", " 0ABC9", "00ABC_", "0000000", "00ABC9DE1_", "00ABC9DE1", "00ABC9DE123"} {
 		if _, err := s.codeDigest(invalid); !errors.Is(err, ErrUnavailable) {
 			t.Fatal("invalid code accepted")
 		}
@@ -78,18 +84,22 @@ func TestShortCodeCryptoAndLegacyCompatibility(t *testing.T) {
 func TestInventoryProjectionAndExport(t *testing.T) {
 	s := testCodeService(t, 3)
 	at := time.Date(2026, 12, 18, 12, 34, 56, 0, time.FixedZone("CST", 8*60*60))
-	data, err := s.keys.seal("code-id", "000ABC")
+	data, err := s.keys.seal("code-id", "000ABC1234")
+	if err != nil || len(data) != 38 {
+		t.Fatal("invalid 10-character code ciphertext", err)
+	}
+	oldData, err := s.keys.seal("code-6", "000ABC")
 	if err != nil {
 		t.Fatal(err)
 	}
 	rows := &readRowsStub{values: [][]any{
-		{"code-id", "00****", "7d", "unused", (*string)(nil), (*string)(nil), (*time.Time)(nil), at, data},
-		{"code-id", "00****", "7d", "redeemed", (*string)(nil), (*string)(nil), &at, at, data},
+		{"code-id", "00********", "7d", "unused", (*string)(nil), (*string)(nil), (*time.Time)(nil), at, data},
+		{"code-6", "00****", "7d", "redeemed", (*string)(nil), (*string)(nil), &at, at, oldData},
 		{"code-old", "ADS-historical", "1mo", "unused", (*string)(nil), (*string)(nil), (*time.Time)(nil), at, []byte(nil)},
 	}}
 	q := &readQueryStub{rows: rows}
 	records, err := (readRepository{q: q, keys: s.keys}).operatorCodes(context.Background(), 20, 0)
-	if err != nil || len(records) != 3 || records[0].Code != "000ABC" || records[1].Code != "000ABC" || records[2].Code != "" {
+	if err != nil || len(records) != 3 || records[0].Code != "000ABC1234" || records[1].Code != "000ABC" || records[2].Code != "" {
 		t.Fatal("wrong inventory projection", err)
 	}
 	records = append(records, CodeRecord{Code: "HIDDEN", Prefix: "XX****", Status: "revoked", Duration: OneDay, CreatedAt: at})
@@ -128,7 +138,7 @@ func TestInventoryProjectionAndExport(t *testing.T) {
 	if err := xml.Unmarshal(contents, &document); err != nil {
 		t.Fatal(err)
 	}
-	for i, want := range []string{"激活码", "000ABC", "00****", "ADS-historical", "XX****"} {
+	for i, want := range []string{"激活码", "000ABC1234", "00****", "ADS-historical", "XX****"} {
 		if document.Rows[i].Cells[0].Text != want || document.Rows[i].Cells[0].Type != "inlineStr" {
 			t.Fatal("invalid code cell")
 		}

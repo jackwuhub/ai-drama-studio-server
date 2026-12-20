@@ -27,14 +27,21 @@ type Consumption struct {
 }
 
 type ConsumptionPage struct {
-	AvailablePoints      string             `json:"available_points"`
-	ReservedPoints       string             `json:"reserved_points"`
-	TotalRechargedPoints string             `json:"total_recharged_points"`
-	TotalConsumedPoints  string             `json:"total_consumed_points"`
-	Items                []Consumption      `json:"items"`
-	NextCursor           string             `json:"next_cursor,omitempty"`
-	UsageByType          ConsumptionByType  `json:"usage_by_type"`
-	UsageByModel         []ModelConsumption `json:"usage_by_model"`
+	AvailablePoints      string                   `json:"available_points"`
+	ReservedPoints       string                   `json:"reserved_points"`
+	TotalRechargedPoints string                   `json:"total_recharged_points"`
+	TotalConsumedPoints  string                   `json:"total_consumed_points"`
+	Items                []Consumption            `json:"items"`
+	NextCursor           string                   `json:"next_cursor,omitempty"`
+	UsageByType          ConsumptionByType        `json:"usage_by_type"`
+	UsageByModel         []ModelConsumption       `json:"usage_by_model"`
+	ModelFilters         []ConsumptionModelFilter `json:"model_filters"`
+}
+
+type ConsumptionModelFilter struct {
+	OfferingID    string `json:"offering_id"`
+	Model         string `json:"model"`
+	PublicModelID string `json:"-"` // Catalog lookup key, never a display fallback.
 }
 
 type ModelConsumption struct {
@@ -49,31 +56,24 @@ type ConsumptionByType struct {
 	Video string `json:"video"`
 }
 
-// ConsumptionHistory requires the authenticated user's ID. Totals are derived
-// from committed manual recharge/reversal and job rows; no payment is implied.
-// The cursor is a job UUID and the query resolves its created_at only when it
-// belongs to the same user, preventing cross-user cursor oracle behavior.
 type consumptionDB interface {
 	readQuerier
 	BeginTx(context.Context, pgx.TxOptions) (pgx.Tx, error)
 }
 
-type ConsumptionDates struct {
-	From, To *time.Time
+// ConsumptionFilter narrows only the task list, not totals, usage bars, or model options.
+type ConsumptionFilter struct {
+	Category, APIKeyID, OfferingID string
+	From, To                       *time.Time
 }
 
-func consumptionHistory(ctx context.Context, db consumptionDB, userID, category, cursor string, limit int, dates ...ConsumptionDates) (ConsumptionPage, error) {
+func consumptionHistory(ctx context.Context, db consumptionDB, userID string, filter ConsumptionFilter, cursor string, limit int) (ConsumptionPage, error) {
 	var result ConsumptionPage
 	if db == nil || !validUUID(userID) || (cursor != "" && !validUUID(cursor)) || limit < 1 || limit > 100 ||
-		(category != "" && category != "text" && category != "image" && category != "video") {
+		(filter.Category != "" && filter.Category != "text" && filter.Category != "image" && filter.Category != "video") ||
+		(filter.APIKeyID != "" && !validUUID(filter.APIKeyID)) || (filter.OfferingID != "" && !validUUID(filter.OfferingID)) ||
+		(filter.From != nil && filter.To != nil && !filter.From.Before(*filter.To)) {
 		return result, ErrInput
-	}
-	var dateRange ConsumptionDates
-	if len(dates) != 0 {
-		dateRange = dates[0]
-		if len(dates) != 1 || (dateRange.From != nil && dateRange.To != nil && !dateRange.From.Before(*dateRange.To)) {
-			return result, ErrInput
-		}
 	}
 	// A single repeatable-read snapshot keeps aggregates and page internally
 	// consistent even when another request settles a task during pagination.
@@ -107,9 +107,13 @@ func consumptionHistory(ctx context.Context, db consumptionDB, userID, category,
 	if err != nil {
 		return result, err
 	}
+	result.ModelFilters, err = repo.modelFilters(ctx, userID)
+	if err != nil {
+		return result, err
+	}
 	var before *time.Time
 	if cursor != "" {
-		at, cursorErr := repo.cursorCreatedAt(ctx, cursor, userID)
+		at, cursorErr := repo.cursorCreatedAt(ctx, userID, filter, cursor)
 		if errors.Is(cursorErr, pgx.ErrNoRows) {
 			return ConsumptionPage{}, ErrInput
 		}
@@ -118,7 +122,7 @@ func consumptionHistory(ctx context.Context, db consumptionDB, userID, category,
 		}
 		before = &at
 	}
-	result.Items, err = repo.jobs(ctx, userID, before, cursor, category, limit+1, dateRange)
+	result.Items, err = repo.jobs(ctx, userID, filter, before, cursor, limit+1)
 	if err != nil {
 		return ConsumptionPage{}, err
 	}
@@ -132,23 +136,16 @@ func consumptionHistory(ctx context.Context, db consumptionDB, userID, category,
 	return result, nil
 }
 
-// ConsumptionHistory exposes the wallet read use case without requiring the
-// HTTP transport to know about pgx pools. The snapshot and query implementation
-// stay in the wallet package.
-func (s Service) ConsumptionHistory(ctx context.Context, userID, category, cursor string, limit int, dates ...ConsumptionDates) (ConsumptionPage, error) {
+// ConsumptionHistory reads one authenticated user's totals and paginated tasks.
+// A cursor is a task UUID and can only anchor a page if it matches that user's
+// task filters.
+func (s Service) ConsumptionHistory(ctx context.Context, userID string, filter ConsumptionFilter, cursor string, limit int) (ConsumptionPage, error) {
 	if s.pool == nil {
 		return ConsumptionPage{}, ErrInput
 	}
-	return consumptionHistory(ctx, s.pool, userID, category, cursor, limit, dates...)
+	return consumptionHistory(ctx, s.pool, userID, filter, cursor, limit)
 }
 
 // Available allows route composition to omit wallet endpoints when storage was
 // not configured, without exposing pool details to HTTP controllers.
 func (s Service) Available() bool { return s.pool != nil }
-
-func nullableCursor(cursor string) any {
-	if cursor == "" {
-		return nil
-	}
-	return cursor
-}

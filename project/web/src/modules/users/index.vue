@@ -10,9 +10,8 @@ defineProps<{ state: WorkspaceState }>()
       <a-row :gutter="12" align="bottom"><a-col :xs="24" :sm="16" :lg="10"><a-form-item label="用户名搜索"><a-input v-model:value="state.userSearch" placeholder="留空查看全部" /></a-form-item></a-col>
       <a-col :xs="24" :sm="8" :lg="4"><a-form-item><a-button type="primary" html-type="submit" :loading="state.busy">查询用户</a-button></a-form-item></a-col></a-row>
     </a-form>
-    <a-table v-if="state.users.length" :data-source="state.users" :pagination="false" row-key="id" :scroll="{ x: 850 }">
+    <a-table v-if="state.users.length" :data-source="state.users" :pagination="false" row-key="id" :scroll="{ x: 720 }">
       <a-table-column key="username" data-index="username" title="用户名" />
-      <a-table-column key="status" data-index="status" title="状态" />
       <a-table-column key="available_points" title="可用积分"><template #default="{ record }">{{ state.formatPoints(record.available_points) }}</template></a-table-column>
       <a-table-column key="remaining_effective_keys" data-index="remaining_effective_keys" title="有效 Key 剩余 / 10" />
       <a-table-column key="redeemed_activation_codes" data-index="redeemed_activation_codes" title="已用激活码" />
@@ -26,8 +25,6 @@ defineProps<{ state: WorkspaceState }>()
     <template #extra><a-button type="primary" :disabled="state.busy" @click="state.openRecharge">手动充值</a-button></template>
     <template v-if="state.selectedUser">
       <a-descriptions bordered :column="{ xs: 1, sm: 2 }">
-        <a-descriptions-item label="用户 ID">{{ state.selectedUser.id }}</a-descriptions-item>
-        <a-descriptions-item label="状态"><a-tag color="green">{{ state.selectedUser.status }}</a-tag></a-descriptions-item>
         <a-descriptions-item label="可用 / 预占积分">{{ state.formatPoints(state.selectedUser.available_points) }} / {{ state.formatPoints(state.selectedUser.reserved_points) }}</a-descriptions-item>
         <a-descriptions-item label="剩余有效 Key 名额">{{ state.selectedUser.remaining_effective_keys }} / 10</a-descriptions-item>
         <a-descriptions-item label="已用激活码">{{ state.selectedUser.redeemed_activation_codes }} 张</a-descriptions-item>
@@ -66,9 +63,9 @@ defineProps<{ state: WorkspaceState }>()
     </template>
   </a-drawer>
   <a-modal :open="state.rechargeOpen" title="手动充值" :footer="null" :closable="!state.busy" :mask-closable="!state.busy" :keyboard="!state.busy" @cancel="state.closeRecharge">
-    <p class="muted">人工积分充值不代表实际付款。请输入 {{ state.selectedUser?.username }} 核对账户。</p>
+    <p>充值账户：<strong>{{ state.selectedUser?.username }}</strong></p>
+    <p class="muted">人工积分充值不代表实际付款。</p>
     <a-form layout="vertical" @submit.prevent="state.recharge">
-      <a-form-item label="核对用户名" required><a-input v-model:value="state.rechargeUsername" autocomplete="off" :disabled="state.busy" /></a-form-item>
       <a-form-item label="充值积分" required><a-input v-model:value="state.rechargePoints" inputmode="decimal" :disabled="state.busy" /></a-form-item>
       <a-form-item label="备注" required><a-textarea v-model:value="state.rechargeReason" :rows="3" :disabled="state.busy" /></a-form-item>
       <a-button type="primary" html-type="submit" :loading="state.busy">确认充值</a-button>

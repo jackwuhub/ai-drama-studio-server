@@ -25,6 +25,7 @@ const quoteModelQuery = `SELECT o.id::text, o.public_model_id, o.display_name,
 
 // ValidationContract describes the current allowed input for a validation run.
 type ValidationContract struct {
+	ParameterPairs      []pricing.ParameterPairRule
 	Capability          string
 	Parameters          map[string]pricing.ParameterSpec
 	VideoReferenceImage bool
@@ -59,7 +60,7 @@ func ReadValidationContract(ctx context.Context, tx pgx.Tx, modelID string, now 
 		return result, err
 	}
 	err = tx.QueryRow(ctx, `SELECT o.capability,r.reviewed_constraints`+publicModelEligibility+`
-		AND o.id=$2 FOR SHARE OF p,s,c,t`, now, offeringID).Scan(&result.Capability, &raw)
+		AND o.id=$2 FOR SHARE OF p,c,t`, now, offeringID).Scan(&result.Capability, &raw)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return result, ErrReviewUnavailable
 	}
@@ -105,7 +106,7 @@ func activationValidationContract(activation Activation) (ValidationContract, er
 	if err != nil {
 		return ValidationContract{}, err
 	}
-	return ValidationContract{Capability: activation.Capability, Parameters: contract.AllowedParameters,
+	return ValidationContract{Capability: activation.Capability, Parameters: contract.AllowedParameters, ParameterPairs: contract.ParameterPairs,
 		VideoReferenceImage: contract.VideoReferenceImage}, nil
 }
 
@@ -113,7 +114,7 @@ func activationValidationContract(activation Activation) (ValidationContract, er
 // caller holds a lock on the offering. Lock its executable eligibility records
 // against changes through the remainder of the reservation transaction.
 func ReadReservationQuoteModel(ctx context.Context, tx pgx.Tx, modelID string, now time.Time) (pricing.Contract, pricing.Version, []byte, error) {
-	return readQuoteModelWithQuery(ctx, tx, quoteModelQuery+` FOR SHARE OF p,s,c,t`, modelID, now)
+	return readQuoteModelWithQuery(ctx, tx, quoteModelQuery+` FOR SHARE OF p,c,t`, modelID, now)
 }
 
 // ReadTextPrice locks the current reviewed text price for generation admission.
@@ -124,7 +125,7 @@ func ReadTextPrice(ctx context.Context, tx pgx.Tx, modelID string, now time.Time
 	err := tx.QueryRow(ctx, `SELECT p.id::text,o.id::text,p.pricing_rule,r.credential_scope`+publicModelEligibility+`
 		AND o.public_model_id=$2 AND o.capability='text'
 		AND (p.billing_unit='token' OR (p.billing_unit='request' AND p.upstream_reference->>'price_multiplier' <> ''))
-		FOR SHARE OF p,s,c,t`, now, modelID).
+		FOR SHARE OF p,c,t`, now, modelID).
 		Scan(&version.ID, &version.OfferingID, &rule, &scope)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return version, "", ErrReviewUnavailable
@@ -238,6 +239,19 @@ func CreateReviewedQuoteTx(ctx context.Context, tx pgx.Tx, userID, keyID, offeri
 		return result, ErrCatalogStorage
 	}
 	result = ModelQuote{id, modelID, quote.QuotedPoints.String(), quote.MaxPoints.String(), quote.ExpiresAt}
+	if contract.CurrentConfiguration {
+		_, err = tx.Exec(ctx, `INSERT INTO public.quotes
+			(id,user_id,offering_id,validated_parameters,quoted_points,max_points,expires_at,evidence_eligible,api_key_id,model_quote_snapshot)
+			VALUES ($1,$2,$3,$4,$5::text::numeric,$6::text::numeric,$7,true,NULLIF($8,'')::uuid,
+			   jsonb_build_object('config_token',$9::text,'pricing_rule',$10::jsonb,'parameters_fingerprint',$11::text,
+			                      'expected_usage',$12::jsonb,'maximum_usage',$13::jsonb))`,
+			id, userID, offeringID, parameters, result.QuotedPoints, result.MaxPoints, result.ExpiresAt, keyID,
+			contract.ID, rule, fingerprint, quoteUsage(quote.Expected), quoteUsage(quote.Maximum))
+		if err != nil {
+			return ModelQuote{}, ErrCatalogStorage
+		}
+		return result, nil
+	}
 	_, err = tx.Exec(ctx, `INSERT INTO public.quotes
 		(id,user_id,offering_id,price_version_id,validated_parameters,quoted_points,max_points,expires_at,evidence_eligible,created_at,api_key_id)
 		VALUES ($1,$2,$3,$4,$5,$6::text::numeric,$7::text::numeric,$8,true,$9,NULLIF($10,'')::uuid)`,
@@ -314,6 +328,7 @@ func activationQuoteContract(activation Activation) (pricing.Contract, error) {
 		return pricing.Contract{}, err
 	}
 	contract.Configured = true
+	contract.CurrentConfiguration = activation.CurrentConfiguration
 	contract.VideoReferenceImage = activation.Capability == "video_generation" && reviewedVideoReference(activation.Constraints)
 	if validateQuoteContract(contract, activation.Price) != nil {
 		return pricing.Contract{}, ErrReviewUnavailable
@@ -379,6 +394,7 @@ func parseQuoteContract(constraints []byte, id string, unit pricing.Unit, maxPoi
 		PlatformMaximum uint64                           `json:"platform_maximum"`
 		RequestSeconds  bool                             `json:"request_seconds,omitempty"`
 		Parameters      map[string]pricing.ParameterSpec `json:"parameters"`
+		ParameterPairs  []pricing.ParameterPairRule      `json:"parameter_pairs,omitempty"`
 	}
 	if len(constraints) > 64<<10 || json.Unmarshal(constraints, &input) != nil || strictJSON(input.QuoteContract, &q) != nil {
 		return pricing.Contract{}, ErrReviewUnavailable
@@ -393,8 +409,16 @@ func parseQuoteContract(constraints []byte, id string, unit pricing.Unit, maxPoi
 			}
 		}
 	}
+	if len(q.ParameterPairs) > 8 {
+		return pricing.Contract{}, ErrReviewUnavailable
+	}
+	for _, pair := range q.ParameterPairs {
+		if !pair.Valid(q.Parameters) {
+			return pricing.Contract{}, ErrReviewUnavailable
+		}
+	}
 	return pricing.Contract{ID: id, Unit: unit,
-		AllowedParameters: q.Parameters, FixedMaximum: q.FixedMaximum, PlatformMaximum: q.PlatformMaximum, ReviewMaxPoints: maxPoints, RequestSeconds: q.RequestSeconds}, nil
+		AllowedParameters: q.Parameters, FixedMaximum: q.FixedMaximum, PlatformMaximum: q.PlatformMaximum, ReviewMaxPoints: maxPoints, RequestSeconds: q.RequestSeconds, ParameterPairs: q.ParameterPairs}, nil
 }
 
 func validateQuoteContract(contract pricing.Contract, version pricing.Version) error {
@@ -405,6 +429,44 @@ func validateQuoteContract(contract pricing.Contract, version pricing.Version) e
 		} else if len(spec.Values) > 0 {
 			parameters[name] = spec.Values[0]
 		}
+	}
+	// Every published pair rule is locally valid. A bounded search verifies
+	// at least one globally valid purchase, including overlapping rules.
+	var search func(int) bool
+	steps := 0
+	search = func(i int) bool {
+		steps++
+		if steps > 4096 {
+			return false
+		}
+		if i == len(contract.ParameterPairs) {
+			raw, e := json.Marshal(parameters)
+			if e != nil {
+				return false
+			}
+			_, e = pricing.DeriveBounds(contract, version, raw)
+			return e == nil
+		}
+		rule := contract.ParameterPairs[i]
+		oldL, oldR := parameters[rule.Fields[0]], parameters[rule.Fields[1]]
+		defer func() { parameters[rule.Fields[0]], parameters[rule.Fields[1]] = oldL, oldR }()
+		for _, pair := range rule.Pairs {
+			left, right, ok := rule.Values(contract.AllowedParameters, pair)
+			if !ok {
+				return false
+			}
+			parameters[rule.Fields[0]], parameters[rule.Fields[1]] = left, right
+			if search(i + 1) {
+				return true
+			}
+		}
+		return false
+	}
+	if len(contract.ParameterPairs) > 0 {
+		if search(0) {
+			return nil
+		}
+		return pricing.ErrBounds
 	}
 	raw, err := json.Marshal(parameters)
 	if err != nil {

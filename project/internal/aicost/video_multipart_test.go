@@ -2,6 +2,7 @@ package aicost
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -127,8 +128,14 @@ func TestCreateVideoMultipartResponseGuards(t *testing.T) {
 				fmt.Fprint(w, tc.body)
 			})
 			got, err := c.CreateVideoMultipartTracked(context.Background(), []byte(`{"model":"video"}`), nil)
-			if got != tc.want || err != tc.wantErr {
+			if got != tc.want || !errors.Is(err, tc.wantErr) {
 				t.Errorf("got %+v, %v; want %+v, %v", got, err, tc.want, tc.wantErr)
+			}
+			if tc.wantErr == ErrStatus {
+				var status HTTPStatusError
+				if !errors.As(err, &status) || int(status) != tc.status {
+					t.Errorf("missing numeric status: %v", err)
+				}
 			}
 		})
 	}

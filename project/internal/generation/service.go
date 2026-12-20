@@ -43,15 +43,38 @@ type Service struct {
 	Manuals         *skills.ManualStore
 	CredentialScope string
 	Exits           map[string]UpstreamClients
-	refreshes       sync.Map // task IDs currently being refreshed by this API process
+	// OperatorProbeQuotaPerUSD is the configured diagnostic exit's ledger
+	// conversion; publication tests read the exact saved price conversion.
+	OperatorProbeQuotaPerUSD uint64
+	DisableModelImports      bool
+	refreshes                sync.Map // task IDs currently being refreshed by this API process
 }
 
 const PrimaryCredentialScope = "primary-token"
 
 type UpstreamClients struct {
-	Media  *aicost.Client
-	Text   TextUpstream
-	Ledger UsageLedger
+	Media      MediaUpstream
+	Text       TextUpstream
+	Ledger     UsageLedger
+	Visibility interface {
+		FetchModelIDs(context.Context) ([]string, error)
+	}
+}
+
+// MediaUpstream is the current gateway media contract. Suppliers implement
+// this port; request/response quirks are handled by their adapters.
+type MediaUpstream interface {
+	CreateImage(context.Context, json.RawMessage) (aicost.ImageResult, error)
+	EditImage(context.Context, map[string]json.RawMessage, []byte, string) (aicost.ImageResult, error)
+	EditImageByURL(context.Context, map[string]json.RawMessage) (aicost.ImageResult, error)
+	CreateGeminiImage(context.Context, string, string) (aicost.ImageResult, error)
+	CreateGeminiImageWithReference(context.Context, string, string, []byte) (aicost.ImageResult, error)
+	GetImageStatus(context.Context, string) (aicost.ImageResult, error)
+	GetImageResult(context.Context, string) (aicost.ImageResult, error)
+	CreateVideoTracked(context.Context, json.RawMessage) (aicost.VideoResult, error)
+	CreateVideoMultipartTracked(context.Context, json.RawMessage, []aicost.VideoUpload) (aicost.VideoResult, error)
+	GetVideoStatus(context.Context, string) (aicost.VideoStatus, error)
+	GetVideoContent(context.Context, string) ([]byte, error)
 }
 
 // TextUpstream and UsageLedger are capability-based ports, separate from
@@ -74,7 +97,10 @@ func (s *Service) upstreamClients(scope string) (UpstreamClients, bool) {
 		return clients, true
 	}
 	if scope != "" && scope == s.CredentialScope {
-		clients := UpstreamClients{Media: s.Media}
+		var clients UpstreamClients
+		if s.Media != nil {
+			clients.Media = s.Media
+		}
 		if s.Text != nil {
 			clients.Text = s.Text
 		}
@@ -131,15 +157,22 @@ type dispatchContract struct {
 		QuotaPerUSD uint64 `json:"quota_per_usd"`
 		LedgerOnly  bool   `json:"ledger_only"`
 	} `json:"aicost_billing"`
-	ResultHosts         []string       `json:"result_hosts"`
-	VideoReferenceImage bool           `json:"video_reference_image"`
-	VideoImageField     string         `json:"video_image_field"`
-	VideoDurationAs     string         `json:"video_duration_as"`
-	MaxOutputTokens     uint64         `json:"activation_max_output_tokens"`
-	TextWireProtocol    string         `json:"text_wire_protocol"`
-	TextWireProtocols   []string       `json:"text_wire_protocols"`
-	ImageWireProtocol   string         `json:"image_wire_protocol"`
-	RawVideoSources     map[string]int `json:"raw_video_sources"`
+	ResultHosts          []string                           `json:"result_hosts"`
+	VideoReferenceImage  bool                               `json:"video_reference_image"`
+	VideoImageField      string                             `json:"video_image_field"`
+	VideoDurationAs      string                             `json:"video_duration_as"`
+	VideoUpscale         string                             `json:"video_upscale"`
+	PlatformUpscaleFPS   []int                              `json:"platform_upscale_fps"`
+	MaxOutputTokens      uint64                             `json:"activation_max_output_tokens"`
+	DefaultOutputTokens  uint64                             `json:"platform_text_default_output_tokens"`
+	TextWireProtocol     string                             `json:"text_wire_protocol"`
+	TextWireProtocols    []string                           `json:"text_wire_protocols"`
+	PlatformTextVersion  int64                              `json:"platform_text_config_version"`
+	PlatformTextImages   map[string]models.TextImageInput   `json:"platform_text_images"`
+	ImageWireProtocol    string                             `json:"image_wire_protocol"`
+	RawVideoSources      map[string]int                     `json:"raw_video_sources"`
+	PlatformVideoUploads map[string]models.VideoUploadInput `json:"platform_video_uploads"`
+	PlatformImageUpload  *models.VideoUploadInput           `json:"platform_image_upload"`
 }
 
 func readContract(d dispatchRecord) (dispatchContract, models.AICostUSDPricing, error) {
@@ -148,6 +181,9 @@ func readContract(d dispatchRecord) (dispatchContract, models.AICostUSDPricing, 
 		return contract, models.AICostUSDPricing{}, ErrAdmission
 	}
 	if !models.MatchesAICostExitScope(d.Scope, d.Capability, contract.Billing.Group) {
+		return contract, models.AICostUSDPricing{}, ErrAdmission
+	}
+	if contract.DefaultOutputTokens != 0 && (d.Capability != "text" || contract.PlatformTextVersion < 1 || contract.DefaultOutputTokens > contract.MaxOutputTokens) {
 		return contract, models.AICostUSDPricing{}, ErrAdmission
 	}
 	if contract.TextWireProtocol != "" && (d.Capability != "text" || !validTextWire(contract.TextWireProtocol)) {
@@ -174,16 +210,37 @@ func readContract(d dispatchRecord) (dispatchContract, models.AICostUSDPricing, 
 	if contract.VideoDurationAs != "" && (d.Capability != "video_generation" || contract.VideoDurationAs != "duration") {
 		return contract, models.AICostUSDPricing{}, ErrAdmission
 	}
+	if expected := models.VideoUpscaleResolution(d.Model); expected != contract.VideoUpscale || expected != "" &&
+		(d.Capability != "video_generation" || !d.LedgerPriced || contract.MediaInputTransport != "url" ||
+			contract.VideoReferenceImage || contract.VideoDurationAs != "" || len(contract.RawVideoSources) != 1 || contract.RawVideoSources["videos"] != 1) {
+		return contract, models.AICostUSDPricing{}, ErrAdmission
+	}
+	if contract.PlatformUpscaleFPS != nil && (contract.VideoUpscale == "" || !models.ValidUpscaleFPSChoices(contract.PlatformUpscaleFPS)) {
+		return contract, models.AICostUSDPricing{}, ErrAdmission
+	}
 	for field, limit := range contract.RawVideoSources {
 		if d.Capability != "video_generation" || limit < 1 || limit > rawVideoSourceMaximum[field] {
 			return contract, models.AICostUSDPricing{}, ErrAdmission
 		}
 	}
+	if contract.PlatformVideoUploads != nil {
+		if d.Capability != "video_generation" || contract.VideoUpscale != "" || contract.VideoReferenceImage || len(contract.RawVideoSources) != len(contract.PlatformVideoUploads) {
+			return contract, models.AICostUSDPricing{}, ErrAdmission
+		}
+		for name, input := range contract.PlatformVideoUploads {
+			if name != input.Name || !input.Valid() || input.MaxCount != contract.RawVideoSources[name] {
+				return contract, models.AICostUSDPricing{}, ErrAdmission
+			}
+		}
+	}
+	if slot := contract.PlatformImageUpload; slot != nil && (d.Capability != "image_edit" || !slot.Valid() || slot.Name != "image" || !slot.Required || slot.MaxBytes > models.MaxImageEditBytes) {
+		return contract, models.AICostUSDPricing{}, ErrAdmission
+	}
 	if contract.Billing.LedgerOnly && (!d.LedgerPriced || d.Capability != "text") {
 		return contract, models.AICostUSDPricing{}, ErrAdmission
 	}
 	p, err := models.DecodeAICostDispatchPricing(d.Catalog, contract.Billing.Group, contract.Billing.QuotaPerUSD, contract.Billing.LedgerOnly)
-	if err != nil {
+	if err != nil || contract.VideoUpscale != "" && p.Unit() != pricing.Second {
 		return contract, p, ErrAdmission
 	}
 	return contract, p, nil
@@ -228,7 +285,7 @@ func prepareGeneration(req SubmitRequest) (map[string]json.RawMessage, PostpayRe
 	if req.Skill != nil && req.Capability != "text" && (req.Skill.SourceMode != "" || req.Skill.StoryStyle != "" || req.Skill.CinemaStyle != "") {
 		return nil, PostpayRequest{}, ErrStoreInput // media uses option IDs, not legacy text overrides
 	}
-	if req.TextProtocol != "" && (req.Capability != "text" || req.KeyID == "" || req.Skill != nil || req.ValidationSkillID != "" || req.ValidationSkill != nil ||
+	if req.TextProtocol != "" && (req.Capability != "text" || req.KeyID == "" || req.ValidationSkillID != "" || req.ValidationSkill != nil ||
 		!validTextProtocol(req.TextProtocol)) {
 		return nil, PostpayRequest{}, ErrStoreInput
 	}
@@ -237,6 +294,11 @@ func prepareGeneration(req SubmitRequest) (map[string]json.RawMessage, PostpayRe
 	}
 	params := make(map[string]json.RawMessage)
 	endpoint := req.Capability
+	upscale := models.VideoUpscaleResolution(req.ModelID)
+	if upscale != "" && (req.rawMedia != RawVideo || req.Capability != "video_generation" || req.KeyID == "" ||
+		req.QuoteID != "" || req.Skill != nil || req.ValidationSkillID != "" || req.ValidationSkill != nil || len(req.videoFiles) != 1) {
+		return nil, PostpayRequest{}, ErrStoreInput
+	}
 	switch req.Capability {
 	case "text":
 		endpoint = "chat"
@@ -261,6 +323,13 @@ func prepareGeneration(req SubmitRequest) (map[string]json.RawMessage, PostpayRe
 			body["stream_options"] = json.RawMessage(`{"include_usage":true}`)
 		}
 	case "image_generation", "image_edit", "video_generation":
+		if upscale != "" {
+			if len(body) != 2 || body["resolution"] == nil || body["fps"] == nil || validateVideoUpscaleSettings(body, upscale) != nil {
+				return nil, PostpayRequest{}, ErrStoreInput
+			}
+			params = body
+			break
+		}
 		var prompt string
 		if json.Unmarshal(body["prompt"], &prompt) != nil || strings.TrimSpace(prompt) == "" {
 			return nil, PostpayRequest{}, ErrStoreInput
@@ -303,7 +372,7 @@ func prepareGeneration(req SubmitRequest) (map[string]json.RawMessage, PostpayRe
 		fingerprint = req.validationDigest
 	}
 	parameters, _ := json.Marshal(params)
-	return body, PostpayRequest{ModelID: req.ModelID, Capability: req.Capability, Endpoint: endpoint, autoQuote: req.autoQuote, rawMedia: req.rawMedia != "", ReserveRequest: ReserveRequest{
+	return body, PostpayRequest{ModelID: req.ModelID, Capability: req.Capability, Endpoint: endpoint, autoQuote: req.autoQuote && upscale == "", rawMedia: req.rawMedia != "", videoUpscale: upscale, ReserveRequest: ReserveRequest{
 		UserID: req.UserID, KeyID: req.KeyID, QuoteID: req.QuoteID, IdempotencyKey: req.IdempotencyKey,
 		RequestFingerprint: fingerprint, RequestParameters: parameters,
 	}}, nil
@@ -350,7 +419,7 @@ func skillStageMatchesCapability(capability, stage string) bool {
 	return false
 }
 
-func applyMediaSkill(ctx context.Context, manuals skills.ManualStore, body map[string]json.RawMessage, skill SkillContext, trace *skills.SkillTrace) error {
+func applyMediaSkill(ctx context.Context, manuals stageAssembler, body map[string]json.RawMessage, skill SkillContext, trace *skills.SkillTrace) error {
 	var original string
 	if json.Unmarshal(body["prompt"], &original) != nil || strings.TrimSpace(original) == "" {
 		return ErrStoreInput
@@ -374,7 +443,7 @@ func applyMediaSkill(ctx context.Context, manuals skills.ManualStore, body map[s
 	return nil
 }
 
-func applySkill(ctx context.Context, manuals skills.ManualStore, body map[string]json.RawMessage, skill SkillContext, trace *skills.SkillTrace) error {
+func applySkill(ctx context.Context, manuals stageAssembler, body map[string]json.RawMessage, skill SkillContext, trace *skills.SkillTrace) error {
 	var messages []json.RawMessage
 	if json.Unmarshal(body["messages"], &messages) != nil || skill.Stage == "" || len(messages) >= 256 {
 		return ErrStoreInput
@@ -396,23 +465,31 @@ func applySkill(ctx context.Context, manuals skills.ManualStore, body map[string
 			}
 		}
 	}
-	prompt, err := manuals.AssembleTextSystem(ctx, skills.StageRequest{
-		Stage: skill.Stage, SourceMode: skill.SourceMode, StoryStyle: skill.StoryStyle,
-		CinemaStyle: skill.CinemaStyle, StoryText: story.String(),
-		OptionIDs: skill.OptionIDs, AssetKind: skill.AssetKind, Trace: trace,
-	})
-	if errors.Is(err, skills.ErrInvalidManual) {
-		return ErrStoreInput
-	}
-	if errors.Is(err, skills.ErrWailsOptionUnavailable) {
+	prompt, err := assembleTextSkill(ctx, manuals, skill, story.String(), trace)
+	if err != nil {
 		return err
-	}
-	if err != nil || strings.TrimSpace(prompt) == "" {
-		return ErrServiceUnavailable
 	}
 	system, _ := json.Marshal(map[string]string{"role": "system", "content": prompt})
 	body["messages"], _ = json.Marshal(append([]json.RawMessage{system}, messages...))
 	return nil
+}
+
+func assembleTextSkill(ctx context.Context, manuals stageAssembler, skill SkillContext, story string, trace *skills.SkillTrace) (string, error) {
+	prompt, err := manuals.AssembleTextSystem(ctx, skills.StageRequest{
+		Stage: skill.Stage, SourceMode: skill.SourceMode, StoryStyle: skill.StoryStyle,
+		CinemaStyle: skill.CinemaStyle, StoryText: story,
+		OptionIDs: skill.OptionIDs, AssetKind: skill.AssetKind, Trace: trace,
+	})
+	if errors.Is(err, skills.ErrInvalidManual) {
+		return "", ErrStoreInput
+	}
+	if errors.Is(err, skills.ErrWailsOptionUnavailable) {
+		return "", err
+	}
+	if err != nil || strings.TrimSpace(prompt) == "" {
+		return "", ErrServiceUnavailable
+	}
+	return prompt, nil
 }
 
 func (s *Service) Submit(ctx context.Context, req SubmitRequest, emit func([]byte) error) (SubmitResult, error) {
@@ -467,13 +544,36 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 	if err != nil || upstreamPrice.Unit() != job.Price.Rule.Unit || !models.SupportsDispatchBilling(req.Capability, upstreamPrice.Unit(), d.LedgerPriced) {
 		return SubmitResult{}, ErrAdmission
 	}
+	if req.rawMedia == "" && contract.PlatformVideoUploads != nil {
+		// The legacy JSON route cannot supply a validated local media part.
+		if len(reference) > 0 {
+			return SubmitResult{}, ErrAdmission
+		}
+		if err := validatePublishedVideoUploads(body, nil, contract); err != nil {
+			return SubmitResult{}, err
+		}
+	}
+	if err := validatePublishedImageUpload(reference, extension, contract.PlatformImageUpload); err != nil {
+		return SubmitResult{}, err
+	}
+	if d.Capability == "text" && contract.PlatformTextVersion > 0 {
+		if err := validatePublishedTextImages(req.TextProtocol, body, contract.PlatformTextImages); err != nil {
+			return SubmitResult{}, err
+		}
+	}
 	if req.rawMedia != "" {
 		if err := bindRawMediaContract(ctx, req, body, job.rawParameters, contract); err != nil {
 			return SubmitResult{}, err
 		}
 	}
+	if contract.VideoUpscale != "" && s.TemporaryAssets == nil {
+		return SubmitResult{}, ErrTemporaryHosting
+	}
 	var outputCapped bool
 	if job.activationID != "" && req.Capability == "text" {
+		if err := applyPublishedTextDefault(req.TextProtocol, body, contract.DefaultOutputTokens); err != nil {
+			return SubmitResult{}, err
+		}
 		limit := applyActivationTextLimit
 		if req.TextProtocol == TextOpenAI {
 			limit = func(body map[string]json.RawMessage, cap uint64) error {
@@ -508,11 +608,7 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 		if s.Manuals == nil {
 			return SubmitResult{}, ErrServiceUnavailable
 		}
-		apply := applySkill
-		if req.Capability != "text" {
-			apply = applyMediaSkill
-		}
-		if err := apply(ctx, skills.ManualStore{DB: tx}, body, *req.Skill, &skillTrace); err != nil {
+		if err := applyGenerationSkill(ctx, skills.ManualStore{DB: tx}, body, req, &skillTrace); err != nil {
 			return SubmitResult{}, err
 		}
 	}
@@ -548,6 +644,12 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 	if req.TextProtocol != "" {
 		textWire, body, err = prepareTextProtocol(req.TextProtocol, upstreamWire, body)
 		if err != nil {
+			return SubmitResult{}, err
+		}
+	}
+	if d.Capability != "text" {
+		settings := mediaRequestSettings(d.Capability, body, contract, len(reference) > 0, req.rawMedia == RawVideo, req.videoFiles)
+		if err := r.recordMediaRequestSettings(ctx, job.JobID, d.Capability, settings); err != nil {
 			return SubmitResult{}, err
 		}
 	}
@@ -645,6 +747,8 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 			switch {
 			case errors.Is(err, textstream.ErrTransport):
 				kind = "transport"
+			case errors.Is(err, textstream.ErrProtocolConversion):
+				kind = "upstream_protocol_conversion"
 			case errors.Is(err, textstream.ErrStatus):
 				kind = "upstream_http_status"
 			case errors.Is(err, textstream.ErrResponse):
@@ -654,7 +758,7 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 			case errors.Is(err, textstream.ErrCredential):
 				kind = "upstream_client_configuration"
 			}
-			slog.WarnContext(work, "text dispatch outcome unconfirmed", "job_id", d.JobID, "cause", kind, "has_upstream_request_id", d.RequestID != "")
+			slog.WarnContext(work, "text dispatch outcome unconfirmed", "job_id", d.JobID, "cause", kind, "wire", upstreamWire, "protocol", req.TextProtocol, "diagnostic", text.Diagnostic, "frames", text.Frames, "has_upstream_request_id", d.RequestID != "")
 		}
 	case "image_generation", "image_edit":
 		if contract.ImageWireProtocol == "gemini_generate_content" {

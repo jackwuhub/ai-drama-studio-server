@@ -1,0 +1,213 @@
+package models
+
+import (
+	"encoding/json"
+	"slices"
+	"strings"
+
+	"ai-drama-studio-server/internal/pricing"
+	"ai-drama-studio-server/internal/videoduration"
+)
+
+// projectPublicCapabilities is applied at the public read boundary, not to
+// publication/review eligibility. The input comes from an activation or the
+// current approved review. No editable template, source payload, or draft is
+// used. Known parameter names still need a safe, structured value.
+func projectPublicCapabilities(item *PublicModel, frozen []byte, upscale bool) {
+	parameters := make(map[string]any)
+	q, quoteErr := parseQuoteContract(frozen, item.OfferingID, pricing.Unit(item.Price.Unit), item.Price.MaxPoints)
+	if item.Capability == "video_generation" && !upscale && quoteErr == nil {
+		if count, ok := q.AllowedParameters["count"]; ok && len(count.Values) == 0 &&
+			(count.Maximum < videoduration.MinimumSeconds || count.Minimum > videoduration.MaximumSeconds) {
+			// A published offering is still discoverable, but no duration can
+			// satisfy both the raw wire and this immutable reservation rule.
+			item.API = []APICapability{}
+		}
+	}
+	var names []string
+	switch item.Capability {
+	case "text":
+		var limits struct {
+			Output  uint64 `json:"activation_max_output_tokens"`
+			Default uint64 `json:"platform_text_default_output_tokens"`
+			Version int64  `json:"platform_text_config_version"`
+		}
+		if len(item.API) > 0 && json.Unmarshal(frozen, &limits) == nil && limits.Output <= 1<<53-1 {
+			item.MaxOutputTokens = limits.Output
+			if limits.Version > 0 && limits.Default > 0 && limits.Default <= limits.Output {
+				parameters["max_output_tokens"] = map[string]any{"maximum": limits.Output, "default": limits.Default}
+			}
+		}
+		// Preserve the existing model-level flag as a summary of actual routes,
+		// not as a promise that every advertised protocol can stream.
+		if len(item.API) > 0 {
+			parameters["stream"] = slices.ContainsFunc(item.API, func(route APICapability) bool { return route.Streaming })
+		}
+	case "image_generation", "image_edit":
+		names = []string{"prompt", "size", "resolution", "quality", "output_format", "moderation", "n"}
+	case "video_generation":
+		if upscale {
+			names = []string{"resolution", "fps", "videos"}
+		} else {
+			names = []string{"prompt", "count", "seconds", "duration", "size", "resolution", "aspect_ratio"}
+			if publishedVideoImageInput(item.API) {
+				parameters["reference_image"] = true
+			}
+		}
+	}
+	if len(item.API) > 0 {
+		for _, name := range names {
+			if value := publicParameterValue(name, item.Parameters[name]); value != nil {
+				parameters[name] = value
+			}
+		}
+	}
+	if item.Capability != "text" && !upscale {
+		// Optional settings must be recognized by the executable quote too.
+		// Use its earlier-approved public names only; do not copy arbitrary
+		// properties from the raw quote or introduce a newly visible field.
+		for name := range parameters {
+			if name == "prompt" || name == "reference_image" {
+				continue
+			}
+			if name == "resolution" && len(item.API) == 1 && item.API[0].Protocol == "gemini_generate_content" && item.Capability != "video_generation" {
+				if resolution, ok := parameters[name].(string); !ok || resolution != "1024x1024" {
+					delete(parameters, name)
+				}
+				continue
+			}
+			quoteName := name
+			if name == "seconds" || name == "duration" {
+				quoteName = "count"
+			}
+			spec, found := q.AllowedParameters[quoteName]
+			if quoteErr != nil || !found || !publicValueMatchesQuote(name, parameters[name], spec) {
+				delete(parameters, name)
+			} else if structure, ok := parameters[name].(map[string]any); ok {
+				if name == "count" || name == "seconds" || name == "duration" || spec.Maximum == 0 && len(spec.Values) > 1 || spec.Maximum != 0 && spec.Minimum != spec.Maximum {
+					structure["required"] = true
+				}
+				// Quote materialization supplies only single-value defaults; a
+				// reviewed multi-option default is not honored by dispatch.
+				if len(spec.Values) > 1 {
+					delete(structure, "default")
+				}
+			} else if values, ok := parameters[name].([]any); ok && len(values) > 1 {
+				parameters[name] = map[string]any{"values": values, "required": true}
+			}
+		}
+	}
+	item.Parameters = parameters
+	if quoteErr == nil && len(item.API) > 0 {
+		for _, rule := range q.ParameterPairs {
+			if parameters[rule.Fields[0]] != nil && parameters[rule.Fields[1]] != nil {
+				item.ParameterPairs = append(item.ParameterPairs, rule)
+			}
+		}
+	}
+}
+
+func validPublicDuration(value float64) bool {
+	return float64(int(value)) == value && videoduration.Valid(int(value))
+}
+
+func publicValueMatchesQuote(name string, raw any, spec pricing.ParameterSpec) bool {
+	var values []any
+	switch value := raw.(type) {
+	case map[string]any:
+		if minimum, ok := value["minimum"].(float64); ok {
+			maximum, _ := value["maximum"].(float64)
+			return len(spec.Values) == 0 && float64(max(uint64(1), spec.Minimum)) == minimum && float64(spec.Maximum) == maximum
+		}
+		values, _ = value["values"].([]any)
+	case []any:
+		values = value
+	default:
+		values = []any{value}
+	}
+	if name == "n" || name == "count" || name == "duration" || name == "seconds" {
+		return len(values) == 1 && len(spec.Values) == 0 && spec.Maximum != 0 && spec.Maximum == max(uint64(1), spec.Minimum) && values[0] == float64(spec.Maximum)
+	}
+	if len(values) == 0 || len(values) != len(spec.Values) {
+		return false
+	}
+	for _, choice := range spec.Values {
+		if !slices.Contains(values, any(choice)) {
+			return false
+		}
+	}
+	return true
+}
+
+func publicParameterValue(name string, raw any) any {
+	if name == "prompt" {
+		if value, ok := raw.(string); ok && value == "text" {
+			return value
+		}
+		return nil
+	}
+	duration := slices.Contains([]string{"count", "seconds", "duration"}, name)
+	validNumber := func(value float64) bool {
+		switch name {
+		case "fps":
+			return value == 30 || value == 60 || value == 120 || value == 240
+		case "n", "videos":
+			return value == 1
+		default:
+			return duration && validPublicDuration(value)
+		}
+	}
+	validChoice := func(raw any) bool {
+		switch value := raw.(type) {
+		case float64:
+			return validNumber(value)
+		case string:
+			return !duration && name != "n" && name != "fps" && name != "videos" && value == strings.TrimSpace(value) && validPublicText(value, 64, true) && !hasSupplierCopy(value)
+		default:
+			return false
+		}
+	}
+	validChoices := func(values []any) bool {
+		return len(values) > 0 && len(values) <= 30 && !slices.ContainsFunc(values, func(choice any) bool { return !validChoice(choice) })
+	}
+	switch value := raw.(type) {
+	case []any:
+		if !duration && validChoices(value) {
+			return value
+		}
+	case map[string]any:
+		if gatewayOnly, _ := value["gateway_only"].(bool); gatewayOnly {
+			return nil
+		}
+		spec := make(map[string]any)
+		if values, ok := value["values"].([]any); !duration && ok && validChoices(values) {
+			spec["values"] = values
+			if choice := value["default"]; validChoice(choice) && slices.Contains(values, choice) {
+				spec["default"] = choice
+			}
+		} else if minimum, mok := value["minimum"].(float64); mok {
+			if maximum, ok := value["maximum"].(float64); ok && minimum <= maximum && validNumber(minimum) && validNumber(maximum) {
+				spec["minimum"], spec["maximum"] = minimum, maximum
+			}
+		}
+		if len(spec) > 0 {
+			if required, ok := value["required"].(bool); ok {
+				spec["required"] = required
+			}
+			if name == "videos" {
+				if format, _ := value["format"].(string); format == "MP4 / MOV" {
+					spec["format"] = format
+				}
+				if transport, _ := value["transport"].(string); transport == "multipart" {
+					spec["transport"] = transport
+				}
+			}
+			return spec
+		}
+	default:
+		if validChoice(raw) {
+			return raw
+		}
+	}
+	return nil
+}

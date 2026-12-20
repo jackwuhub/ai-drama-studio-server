@@ -38,6 +38,26 @@ func validTextWire(w string) bool {
 // fallback ahead of the Responses and Gemini text-only bridges. The empty
 // protocol is the app Chat route and does not use the new bridges.
 func (c dispatchContract) textWire(protocol TextProtocol) (string, error) {
+	if c.PlatformTextVersion > 0 {
+		var wire string
+		switch protocol {
+		case "", TextOpenAI:
+			wire = wireOpenAIChat
+		case TextAnthropic:
+			wire = wireAnthropic
+		case TextResponses:
+			wire = wireOpenAIResponses
+		case TextGemini:
+			wire = wireGeminiText
+		}
+		if wire == "" || !slices.Contains(c.TextWireProtocols, wire) {
+			return "", ErrAdmission
+		}
+		if wire == wireOpenAIChat {
+			return "", nil
+		}
+		return wire, nil
+	}
 	if c.TextWireProtocols == nil {
 		if (c.TextWireProtocol == wireOpenAIResponses && protocol != TextOpenAI && protocol != TextResponses) ||
 			(c.TextWireProtocol == wireGeminiText && protocol != TextOpenAI && protocol != TextGemini) ||

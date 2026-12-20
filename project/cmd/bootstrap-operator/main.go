@@ -18,7 +18,7 @@ import (
 
 func main() {
 	if len(os.Args) != 2 || !auth.ValidAccount(os.Args[1]) {
-		fmt.Fprintln(os.Stderr, "usage: bootstrap-operator <account> (3-32 ASCII letters, digits or underscore)")
+		fmt.Fprintln(os.Stderr, "usage: bootstrap-operator <account> (4-10 ASCII letters, digits or underscore)")
 		os.Exit(2)
 	}
 	// Refuse non-terminal stdin to prevent secrets in pipes, shell history, or automation logs.
@@ -37,7 +37,7 @@ func main() {
 		os.Exit(2)
 	}
 	if !auth.ValidPassword(password) {
-		fmt.Fprintln(os.Stderr, "password must be 12-128 Unicode characters without control characters")
+		fmt.Fprintln(os.Stderr, "password must be 6-16 Unicode characters without control characters")
 		os.Exit(2)
 	}
 	cfg, err := config.Load(os.Getenv)

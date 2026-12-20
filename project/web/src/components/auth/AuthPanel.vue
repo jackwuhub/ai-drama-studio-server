@@ -15,7 +15,7 @@ async function enterFixture() {
 <template>
   <section class="auth-wrap">
     <div class="auth-intro">
-      <a-typography-text class="auth-eyebrow">AI DRAMA STUDIO · {{ state.admin ? 'OPERATIONS' : 'CREATOR WORKSPACE' }}</a-typography-text>
+      <a-typography-text class="auth-eyebrow">禹创工坊 · {{ state.admin ? '运营后台' : '用户后台' }}</a-typography-text>
       <h1>{{ state.admin ? '运营工作台' : '开启你的创作空间' }}</h1>
       <p>{{ state.admin ? '使用受控创建的管理员账户登录。此处不提供公开注册或密码找回。' : '一个账户连接网页后台与 Wails 客户端。仅首次注册时可以绑定邀请码。' }}</p>
       <div class="auth-benefits"><div><span>01</span><strong>账户安全</strong><small>服务端会话与身份隔离</small></div><div><span>02</span><strong>创作管理</strong><small>钱包、模型与任务记录</small></div><div><span>03</span><strong>运营效率</strong><small>审核边界清晰可追溯</small></div></div>
@@ -25,8 +25,8 @@ async function enterFixture() {
       <a-alert v-if="browserFixture" type="warning" show-icon message="隔离浏览器验收 · 使用模拟积分，不发起真实调用" />
       <a-button v-if="browserFixture" type="primary" block :loading="state.busy" @click="enterFixture">进入模拟验收</a-button>
       <a-form v-else layout="vertical" @submit.prevent="state.authenticate">
-        <a-form-item label="账号"><a-input v-model:value="state.account" autocomplete="username" maxlength="32" placeholder="3–32 位字母、数字或下划线" size="large" /></a-form-item>
-        <a-form-item label="密码"><a-input-password v-model:value="state.password" :autocomplete="state.mode === 'register' ? 'new-password' : 'current-password'" placeholder="至少 12 个字符" size="large" @press-enter="state.authenticate" /></a-form-item>
+        <a-form-item label="账号"><a-input v-model:value="state.account" autocomplete="username" placeholder="4–10 位英文字母、数字或下划线" size="large" /></a-form-item>
+        <a-form-item label="密码"><a-input-password v-model:value="state.password" :autocomplete="state.mode === 'register' ? 'new-password' : 'current-password'" placeholder="6–16 个字符" size="large" @press-enter="state.authenticate" /></a-form-item>
         <template v-if="state.mode === 'register'">
           <a-form-item label="确认密码"><a-input-password v-model:value="state.confirmPassword" autocomplete="new-password" size="large" /></a-form-item>
           <a-form-item label="邀请码（可选）"><a-input v-model:value="state.inviteCode" autocomplete="off" placeholder="6 位字母或数字，也支持旧版邀请码" size="large" /></a-form-item>

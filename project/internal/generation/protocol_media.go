@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -14,6 +15,7 @@ import (
 	"ai-drama-studio-server/internal/aicost"
 	"ai-drama-studio-server/internal/jobs"
 	"ai-drama-studio-server/internal/media"
+	"ai-drama-studio-server/internal/models"
 	"ai-drama-studio-server/internal/pricing"
 	"ai-drama-studio-server/internal/videoduration"
 )
@@ -32,6 +34,7 @@ type RawMediaRequest struct {
 	Protocol                               RawMediaProtocol
 	Body                                   json.RawMessage
 	VideoFiles                             []aicost.VideoUpload
+	Skill                                  *SkillContext
 }
 
 // SubmitRawMedia translates the supported wire protocols into the same paid
@@ -69,14 +72,26 @@ func (s *Service) SubmitRawMedia(ctx context.Context, in RawMediaRequest) (Submi
 			capability = "image_edit"
 		case RawVideo:
 			capability = "video_generation"
-			if err := normalizeRawVideoAliases(body); err != nil {
-				return SubmitResult{}, err
-			}
-			if err := validateVideoUploads(in.VideoFiles); err != nil {
-				return SubmitResult{}, err
-			}
-			if err := validateVideoWithFiles(body, in.VideoFiles, dispatchContract{RawVideoSources: rawVideoSourceMaximum}); err != nil {
-				return SubmitResult{}, err
+			if resolution := models.VideoUpscaleResolution(modelID); resolution != "" {
+				if in.Skill != nil {
+					return SubmitResult{}, ErrStoreInput // upscaling has no prompt to compose
+				}
+				if err := validateVideoUpscaleSettings(body, resolution); err != nil {
+					return SubmitResult{}, err
+				}
+				if err := validateVideoUpscaleUpload(in.VideoFiles); err != nil {
+					return SubmitResult{}, err
+				}
+			} else {
+				if err := normalizeRawVideoAliases(body); err != nil {
+					return SubmitResult{}, err
+				}
+				if err := validateVideoUploads(in.VideoFiles); err != nil {
+					return SubmitResult{}, err
+				}
+				if err := validateVideoWithFiles(body, in.VideoFiles, dispatchContract{RawVideoSources: rawVideoSourceMaximum}); err != nil {
+					return SubmitResult{}, err
+				}
 			}
 		}
 	default:
@@ -90,7 +105,7 @@ func (s *Service) SubmitRawMedia(ctx context.Context, in RawMediaRequest) (Submi
 	}
 	payload, _ := json.Marshal(body)
 	return s.submit(ctx, nil, SubmitRequest{UserID: in.UserID, KeyID: in.KeyID, ModelID: modelID,
-		Capability: capability, IdempotencyKey: in.IdempotencyKey, Body: payload, autoQuote: true, rawMedia: in.Protocol, videoFiles: in.VideoFiles}, nil)
+		Capability: capability, IdempotencyKey: in.IdempotencyKey, Body: payload, autoQuote: true, rawMedia: in.Protocol, videoFiles: in.VideoFiles, Skill: in.Skill}, nil)
 }
 
 // DecodeRawMediaObject refuses duplicate fields and trailing documents before
@@ -151,7 +166,7 @@ func geminiRawMedia(input map[string]json.RawMessage) (string, map[string]json.R
 		return invalid()
 	}
 	imageConfig, err := DecodeRawMediaObject(config["imageConfig"])
-	if err != nil || len(imageConfig) != 2 || !rawStringIn(imageConfig["imageSize"], "1K") || !rawStringIn(imageConfig["aspectRatio"], "1:1") {
+	if err != nil || len(imageConfig) != 2 || !rawStringIn(imageConfig["imageSize"], aicost.GeminiImageSize) || !rawStringIn(imageConfig["aspectRatio"], aicost.GeminiImageAspectRatio) {
 		return invalid()
 	}
 	var contents []json.RawMessage
@@ -195,6 +210,33 @@ func normalizeRawVideoAliases(body map[string]json.RawMessage) error {
 	if body["count"] != nil || body["seconds"] != nil && body["duration"] != nil {
 		return ErrStoreInput
 	}
+	return nil
+}
+
+// Only model-selected resolution and FPS are request parameters. In particular,
+// videos must arrive as a local multipart file, never as caller-provided URLs.
+func validateVideoUpscaleSettings(body map[string]json.RawMessage, resolution string) error {
+	if body == nil || (resolution != "720p" && resolution != "1080p") {
+		return ErrStoreInput
+	}
+	fps := 30
+	for name, value := range body {
+		switch name {
+		case "resolution":
+			if !rawStringIn(value, resolution) {
+				return ErrStoreInput
+			}
+		case "fps":
+			fps = 0 // JSON null leaves an integer unchanged; reject it as zero.
+			if json.Unmarshal(value, &fps) != nil || !models.ValidUpscaleFPS(fps) {
+				return ErrStoreInput
+			}
+		default:
+			return ErrStoreInput
+		}
+	}
+	body["resolution"], _ = json.Marshal(resolution)
+	body["fps"], _ = json.Marshal(fps)
 	return nil
 }
 
@@ -273,6 +315,25 @@ func bindRawMediaContract(ctx context.Context, req SubmitRequest, body map[strin
 	if json.Unmarshal(params, &frozen) != nil || frozen == nil {
 		return ErrAdmission
 	}
+	if resolution := models.VideoUpscaleResolution(req.ModelID); resolution != "" || contract.VideoUpscale != "" {
+		if resolution == "" || contract.VideoUpscale != resolution || contract.MediaInputTransport != "url" || req.rawMedia != RawVideo || req.Capability != "video_generation" {
+			return ErrAdmission
+		}
+		if len(body) != 2 || validateVideoUpscaleSettings(body, resolution) != nil || len(req.videoFiles) != 1 || req.videoFiles[0].Field != "videos" ||
+			(req.videoFiles[0].ContentType != "video/mp4" && req.videoFiles[0].ContentType != "video/quicktime") {
+			return ErrStoreInput
+		}
+		if len(frozen) != 2 || !bytes.Equal(frozen["resolution"], body["resolution"]) || !bytes.Equal(frozen["fps"], body["fps"]) {
+			return ErrAdmission
+		}
+		if contract.PlatformUpscaleFPS != nil {
+			var fps int
+			if json.Unmarshal(body["fps"], &fps) != nil || !slices.Contains(contract.PlatformUpscaleFPS, fps) {
+				return ErrAdmission
+			}
+		}
+		return nil // Hosting below dispatch will add the only URL; no caller DNS.
+	}
 	for name, value := range frozen {
 		if name != "count" || req.rawMedia != RawVideo {
 			body[name] = value
@@ -292,6 +353,9 @@ func bindRawMediaContract(ctx context.Context, req SubmitRequest, body map[strin
 	if contract.VideoDurationAs == "duration" {
 		body["duration"] = frozen["count"]
 		delete(body, "seconds")
+	}
+	if err := validatePublishedVideoUploads(body, req.videoFiles, contract); err != nil {
+		return err
 	}
 	if err := validateVideoWithFiles(body, req.videoFiles, contract); err != nil {
 		return err

@@ -18,6 +18,7 @@ type protocolOutput struct {
 	c                    *gin.Context
 	protocol             generation.TextProtocol
 	stream, includeUsage bool
+	privateSkill         bool
 	model, id            string
 	created              int64
 	err                  error
@@ -138,6 +139,15 @@ func (o *protocolOutput) rewriteIdentity(obj map[string]json.RawMessage) {
 		// The gateway never exposes provider-owned persistent objects.
 		delete(obj, "previous_response_id")
 		delete(obj, "conversation")
+	}
+	if o.privateSkill {
+		// Upstream response envelopes can echo the effective instructions.
+		if o.protocol == generation.TextResponses && obj["instructions"] != nil {
+			obj["instructions"] = json.RawMessage(`null`)
+		} else {
+			delete(obj, "instructions")
+		}
+		delete(obj, "system")
 	}
 }
 

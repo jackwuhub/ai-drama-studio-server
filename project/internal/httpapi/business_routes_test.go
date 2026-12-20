@@ -51,6 +51,7 @@ func TestBusinessRoutesRequireCorrectSessionDomain(t *testing.T) {
 		{"GET", "/api/v1/models"}, {"GET", "/api/v1/admin/referrals"},
 		{"POST", "/api/v1/quotes"},
 		{"GET", "/api/v1/generations"}, {"GET", "/api/v1/generations/00000000-0000-0000-0000-000000000001"}, {"GET", "/api/v1/admin/generations"},
+		{"GET", "/api/v1/admin/generations/00000000-0000-0000-0000-000000000001"},
 		{"POST", "/api/v1/admin/users/00000000-0000-0000-0000-000000000001/recharge"}, {"POST", "/api/v1/admin/recharges/00000000-0000-0000-0000-000000000001/reverse"},
 		{"POST", "/api/v1/admin/activation-codes"}, {"GET", "/api/v1/admin/activation-codes"}, {"GET", "/api/v1/admin/activation-codes/export"},
 		{"POST", "/api/v1/admin/users/00000000-0000-0000-0000-000000000001/activation-codes"},
@@ -138,6 +139,20 @@ func TestBusinessRouterRegistersEachContractRouteOnce(t *testing.T) {
 	} {
 		if seen[route] != 1 {
 			t.Errorf("route %s registered %d times", route, seen[route])
+		}
+	}
+}
+
+func TestBusinessRouterDoesNotExposeServerErrorLogs(t *testing.T) {
+	router := NewBusinessRouter(slog.New(slog.NewTextHandler(io.Discard, nil)), nil, &auth.Service{}, BusinessServices{})
+	for path, want := range map[string]int{
+		"/api/v1/admin/server-error-logs": http.StatusNotFound,
+		"/api/v1/admin/operation-logs":    http.StatusUnauthorized,
+	} {
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != want {
+			t.Errorf("GET %s returned %d, want %d", path, rec.Code, want)
 		}
 	}
 }

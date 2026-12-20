@@ -2,6 +2,8 @@
 **/.DS_Store
 # All application build outputs and local credentials live under project/.
 /project/.local/
+/project/.cache/
+/project/api
 /project/bin/
 /project/web/node_modules/
 /project/web/dist/
@@ -11,6 +13,9 @@
 !**/.env.example
 /project/config/deploy.json
 /project/config/app.env
+/project/config/app.ecs.env
+/project/config/app.production.env
+/project/config/app.product.env
 # Local package caches, editor state and debugging transcripts
 /.pnpm-store/
 /.trae-html-share-packages/
@@ -22,3 +27,6 @@
 /aicost-*.jsonc
 /doc/AICost*.json
 /doc/AICost*.csv
+/doc/archive/AICost*.json
+/doc/archive/AICost*.csv
+/doc/archive/渠道规则.aicost.评审.json

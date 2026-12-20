@@ -9,8 +9,11 @@ import (
 	"math"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode"
+
+	"ai-drama-studio-server/internal/models"
 )
 
 const SchemaVersion = 1
@@ -46,12 +49,14 @@ type Rule struct {
 	Pairs  [][]string `json:"pairs,omitempty"`
 }
 type Capability struct {
-	ID         string       `json:"id"`
-	Label      string       `json:"label"`
-	Adapter    string       `json:"adapter"`
-	Parameters []Field      `json:"parameters"`
-	Inputs     []MediaInput `json:"inputs"`
-	Rules      []Rule       `json:"rules"`
+	ID                  string       `json:"id"`
+	Label               string       `json:"label"`
+	Adapter             string       `json:"adapter"`
+	MediaInputTransport string       `json:"media_input_transport,omitempty"`
+	Parameters          []Field      `json:"parameters"`
+	Inputs              []MediaInput `json:"inputs"`
+	Rules               []Rule       `json:"rules"`
+	FieldOrder          []string     `json:"field_order,omitempty"`
 }
 type Template struct {
 	SchemaVersion int          `json:"schema_version"`
@@ -64,6 +69,7 @@ type PublicCapability struct {
 	Parameters []Field      `json:"parameters"`
 	Inputs     []MediaInput `json:"inputs"`
 	Rules      []Rule       `json:"rules"`
+	FieldOrder []string     `json:"field_order,omitempty"`
 }
 type Route struct {
 	Method string `json:"method"`
@@ -81,16 +87,44 @@ func cleanLabel(s string) bool {
 	return strings.TrimSpace(s) != "" && len(s) <= 160 && !strings.ContainsAny(s, "\x00\r\n")
 }
 
-func ResolveRoute(c Capability, model string) (Route, error) {
+func validateModelID(model string) error {
 	if model == "" || len(model) > 200 || strings.TrimSpace(model) != model || strings.ContainsAny(model, "/\\?#\r\n\x00") || strings.ContainsFunc(model, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
-		return Route{}, invalid("model_id", "模型 ID 无效")
+		return invalid("model_id", "模型 ID 无效")
+	}
+	return nil
+}
+
+func ResolveRoute(c Capability, model string) (Route, error) {
+	if err := validateModelID(model); err != nil {
+		return Route{}, err
 	}
 	path := ""
 	switch c.Adapter {
+	case "openai_chat":
+		if c.ID == "text_chat" {
+			path = "/v1/chat/completions"
+		}
+	case "openai_responses":
+		if c.ID == "text_responses" {
+			path = "/v1/responses"
+		}
+	case "claude_messages":
+		if c.ID == "text_claude" {
+			path = "/v1/messages"
+		}
+	case "gemini_text":
+		if c.ID == "text_gemini" {
+			path = "/v1beta/models/" + url.PathEscape(model) + ":generateContent"
+		}
 	case "openai_image":
 		switch c.ID {
 		case "image_generation":
 			path = "/v1/images/generations"
+			for _, in := range c.Inputs {
+				if in.Name == "images" && in.Required {
+					path = "/v1/images/edits"
+				}
+			}
 		case "image_edit":
 			path = "/v1/images/edits"
 		}
@@ -99,7 +133,7 @@ func ResolveRoute(c Capability, model string) (Route, error) {
 			path = "/v1beta/models/" + url.PathEscape(model) + ":generateContent"
 		}
 	case "aicost_video":
-		if c.ID == "video_generation" || c.ID == "video_upscale" {
+		if c.ID == "video_generation" || c.ID == "video_image_to_video" || c.ID == "video_to_video" || c.ID == "video_upscale" {
 			path = "/v1/videos"
 		}
 	}
@@ -109,8 +143,48 @@ func ResolveRoute(c Capability, model string) (Route, error) {
 	return Route{"POST", path}, nil
 }
 
+// ValidateModelType uses the server's catalog category, not a client label.
+func ValidateModelType(t Template, modelType string) error {
+	for _, c := range t.Capabilities {
+		if !allowsCapability(modelType, t.ModelID, c.ID) {
+			return invalid(c.ID, "该能力与当前模型分类不符，请移除后重试")
+		}
+	}
+	return nil
+}
+
+// ValidateEditable rejects legacy split modes in new saves while leaving
+// historical drafts and their execution evidence readable.
+func ValidateEditable(t Template) error {
+	if err := Validate(t); err != nil {
+		return err
+	}
+	for _, c := range t.Capabilities {
+		switch c.ID {
+		case "image_edit", "video_image_to_video", "video_to_video":
+			return invalid(c.ID, "请将旧模式的参数与素材合并到图片生成或视频生成配置后，移除旧模式")
+		}
+	}
+	return nil
+}
+
+func allowsCapability(modelType, model, capability string) bool {
+	switch modelType {
+	case "text":
+		return capability == "text_chat" || capability == "text_responses" || capability == "text_claude" || capability == "text_gemini"
+	case "image":
+		return capability == "image_generation" || capability == "image_edit"
+	case "video":
+		if models.VideoUpscaleResolution(model) != "" {
+			return capability == "video_upscale"
+		}
+		return capability == "video_generation" || capability == "video_image_to_video" || capability == "video_to_video"
+	}
+	return false
+}
+
 func Validate(t Template) error {
-	if _, err := ResolveRoute(Capability{ID: "image_generation", Adapter: "openai_image"}, t.ModelID); err != nil {
+	if err := validateModelID(t.ModelID); err != nil {
 		return err
 	}
 	if t.SchemaVersion != SchemaVersion || len(t.Capabilities) > 8 {
@@ -128,17 +202,24 @@ func Validate(t Template) error {
 		if len(c.Parameters) > 24 || len(c.Inputs) > 8 || len(c.Rules) > 16 {
 			return invalid(c.ID, "配置项过多")
 		}
+		if transport := c.MediaInputTransport; transport != "" {
+			if (transport != "multipart" && transport != "url") || len(c.Inputs) == 0 ||
+				c.ID == "video_upscale" && transport != "url" ||
+				(c.Adapter != "aicost_video" && (c.Adapter != "openai_image" || c.ID != "image_edit" && c.ID != "image_generation")) {
+				return invalid("media_input_transport", "该能力不支持所选素材传输方式")
+			}
+		}
 		names := map[string]bool{}
 		for _, f := range c.Parameters {
 			if !namePattern.MatchString(f.Name) || names[f.Name] || !cleanLabel(f.Label) {
 				return invalid(c.ID, "参数名称重复或无效")
 			}
 			names[f.Name] = true
-			if !allowedParameter(f.Name) {
+			if !allowedParameter(c.ID, f.Name) {
 				return invalid(f.Name, "该参数尚未接入通用协议")
 			}
-			if f.Name == "prompt" && (f.Type != "text" || !f.Required) {
-				return invalid(f.Name, "提示词需要配置为必填文本")
+			if f.Name == "prompt" && f.Type != "text" {
+				return invalid(f.Name, "提示词必须是文本")
 			}
 			if err := validateField(f); err != nil {
 				return err
@@ -148,11 +229,8 @@ func Validate(t Template) error {
 			if !allowedInput(in.Name) || names[in.Name] || !cleanLabel(in.Label) || in.MaxCount < 1 || in.MaxCount > 100 || in.MaxBytes < 1 || in.MaxBytes > 1<<30 || len(in.MIMETypes) < 1 || len(in.MIMETypes) > 10 {
 				return invalid(in.Name, "素材配置无效")
 			}
-			if c.ID == "image_generation" {
-				return invalid(in.Name, "文生图请使用无参考素材模板；上传参考图请选择图片编辑能力")
-			}
-			if c.ID == "image_edit" && in.Name != "images" {
-				return invalid(in.Name, "图片编辑仅接受图片素材")
+			if !allowsCapabilityInput(c.ID, in.Name) {
+				return invalid(in.Name, "此素材类型不适用于当前生成模板")
 			}
 			if c.ID == "video_upscale" && (in.Name != "videos" || in.MaxCount != 1) {
 				return invalid(in.Name, "视频超分需要单个源视频")
@@ -169,10 +247,11 @@ func Validate(t Template) error {
 				seen[mime] = true
 			}
 		}
-		if c.ID == "image_edit" || c.ID == "video_upscale" {
+		switch c.ID {
+		case "image_edit", "video_image_to_video", "video_to_video", "video_upscale":
 			required := false
 			for _, in := range c.Inputs {
-				if in.Required && (c.ID == "image_edit" && in.Name == "images" || c.ID == "video_upscale" && in.Name == "videos") {
+				if in.Required {
 					required = true
 				}
 			}
@@ -180,8 +259,17 @@ func Validate(t Template) error {
 				return invalid(c.ID, "此能力必须配置必填参考图片或源视频")
 			}
 		}
-		if c.ID != "video_upscale" && !names["prompt"] {
-			return invalid(c.ID, "生成能力需要提示词参数")
+		if len(c.FieldOrder) > 0 {
+			ordered := map[string]bool{}
+			if len(c.FieldOrder) != len(names) {
+				return invalid("field_order", "字段顺序应包含表单中的全部字段")
+			}
+			for _, name := range c.FieldOrder {
+				if !names[name] || ordered[name] {
+					return invalid("field_order", "字段顺序包含重复或未配置的字段")
+				}
+				ordered[name] = true
+			}
 		}
 		for _, rule := range c.Rules {
 			if rule.Type != "exclusive" && rule.Type != "requires" && rule.Type != "allowed_pairs" {
@@ -194,10 +282,10 @@ func Validate(t Template) error {
 				if len(rule.Pairs) == 0 || len(rule.Pairs) > 64 {
 					return invalid(c.ID, "联动规则需要允许的参数组合")
 				}
-				options := map[string][]string{}
+				options := map[string]Field{}
 				for _, f := range c.Parameters {
-					if f.Type == "enum" {
-						options[f.Name] = f.Options
+					if f.Type == "enum" || f.Name == "duration_seconds" && f.Type == "integer" && strings.HasPrefix(c.ID, "video_") {
+						options[f.Name] = f
 					}
 				}
 				for _, pair := range rule.Pairs {
@@ -205,14 +293,17 @@ func Validate(t Template) error {
 						return invalid(c.ID, "联动选项必须成对")
 					}
 					for i, value := range pair {
-						found := false
-						for _, option := range options[rule.Fields[i]] {
-							if value == option {
-								found = true
+						field, ok := options[rule.Fields[i]]
+						raw, _ := json.Marshal(value)
+						if field.Type == "integer" {
+							n, e := strconv.Atoi(value)
+							if e != nil || n < 5 || n > 15 || strconv.Itoa(n) != value {
+								return invalid(c.ID, "联动时长必须为 5–15 秒整数")
 							}
+							raw = json.RawMessage(value)
 						}
-						if !found {
-							return invalid(c.ID, "联动选项须属于对应枚举参数")
+						if !ok || validateValue(field, raw) != nil {
+							return invalid(c.ID, "联动选项须属于对应参数的范围")
 						}
 					}
 				}
@@ -226,7 +317,30 @@ func Validate(t Template) error {
 	}
 	return nil
 }
-func allowedParameter(s string) bool {
+func allowsCapabilityInput(capability, input string) bool {
+	switch capability {
+	case "text_chat", "text_responses":
+		return input == "images"
+	case "image_generation", "image_edit":
+		return input == "images"
+	case "video_generation":
+		return input == "images" || input == "start_frame" || input == "end_frame" || input == "videos" || input == "audios"
+	case "video_image_to_video":
+		return input == "images" || input == "start_frame" || input == "end_frame"
+	case "video_to_video", "video_upscale":
+		return input == "videos"
+	default:
+		return false
+	}
+}
+
+func allowedParameter(capability, s string) bool {
+	if strings.HasPrefix(capability, "text_") {
+		return s == "prompt" || s == "max_output_tokens" || s == "temperature" && capability != "text_responses"
+	}
+	if s == "moderation" {
+		return capability == "image_generation" || capability == "image_edit"
+	}
 	switch s {
 	case "prompt", "duration_seconds", "resolution", "aspect_ratio", "size", "count", "quality", "output_format", "fps":
 		return true
@@ -451,6 +565,12 @@ func Check(t Template, values Values) (Validation, error) {
 				var first, second string
 				_ = json.Unmarshal(out[r.Fields[0]], &first)
 				_ = json.Unmarshal(out[r.Fields[1]], &second)
+				if r.Fields[0] == "duration_seconds" {
+					first = string(out[r.Fields[0]])
+				}
+				if r.Fields[1] == "duration_seconds" {
+					second = string(out[r.Fields[1]])
+				}
 				matched := false
 				for _, pair := range r.Pairs {
 					if pair[0] == first && pair[1] == second {
@@ -466,6 +586,9 @@ func Check(t Template, values Values) (Validation, error) {
 				return Validation{}, invalid(r.Fields[0], "素材或参数组合不符合配置规则")
 			}
 		}
+		if c.ID == "image_generation" && counts["images"] > 0 {
+			c.ID = "image_edit"
+		}
 		route, _ := ResolveRoute(c, t.ModelID)
 		return Validation{out, route}, nil
 	}
@@ -474,7 +597,7 @@ func Check(t Template, values Values) (Validation, error) {
 func (t Template) Public() []PublicCapability {
 	out := make([]PublicCapability, 0, len(t.Capabilities))
 	for _, c := range t.Capabilities {
-		out = append(out, PublicCapability{c.ID, c.Label, c.Parameters, c.Inputs, c.Rules})
+		out = append(out, PublicCapability{c.ID, c.Label, c.Parameters, c.Inputs, c.Rules, c.FieldOrder})
 	}
 	return out
 }

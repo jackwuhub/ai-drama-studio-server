@@ -58,6 +58,7 @@ type aicostModelSpec struct {
 	QuotaType     *int            `json:"quota_type"`
 	BillingMode   string          `json:"billing_mode"`
 	BillingExpr   json.RawMessage `json:"billing_expr"`
+	BillingSource string          `json:"billing_source"`
 	VideoUnit     string          `json:"video_billing_unit"`
 	EnabledGroups []string        `json:"enable_groups"`
 	EndpointTypes []string        `json:"supported_endpoint_types"`
@@ -66,7 +67,7 @@ type aicostModelSpec struct {
 func (m aicostModelSpec) billingUnit() pricing.Unit {
 	if m.BillingMode == "tiered_expr" {
 		var expr string
-		if m.Type == "language" && m.QuotaType != nil && *m.QuotaType == 0 && m.VideoUnit == "" &&
+		if (m.Type == "language" || ((m.Type == "image" || m.Type == "video") && m.BillingSource == "operator-unpriced-media")) && m.QuotaType != nil && *m.QuotaType == 0 && m.VideoUnit == "" &&
 			json.Unmarshal(m.BillingExpr, &expr) == nil && strings.TrimSpace(expr) != "" {
 			return pricing.Tiered
 		}
@@ -223,11 +224,31 @@ func (m aicostModelSpec) catalogType() string {
 	}
 }
 
+// DraftModelType uses the same category as the operator list, including
+// known media models mislabeled as language. It does not assert callability.
+func DraftModelType(raw json.RawMessage) string {
+	var spec aicostModelSpec
+	if json.Unmarshal(raw, &spec) != nil {
+		return "other"
+	}
+	switch category := spec.catalogType(); category {
+	case "language":
+		return "text"
+	case "image", "video":
+		return category
+	default:
+		return "other"
+	}
+}
+
 func (m aicostModelSpec) allowsDraft(capability, group string, unit pricing.Unit) bool {
 	derived := m.billingUnit()
 	perImage := m.Type == "image" && derived == pricing.Request && unit == pricing.Image
 	if derived == "" || (derived != unit && !perImage) || !validIdentifier(group, 200) || !slices.Contains(m.EnabledGroups, group) {
 		return false
+	}
+	if unit == pricing.Tiered && m.BillingSource == "operator-unpriced-media" {
+		return capability == m.capability()
 	}
 	if m.documentedOpenAIImage() || m.verifiedImageWire() && derived == pricing.Request {
 		return capability == "image_generation" && unit == pricing.Request

@@ -33,12 +33,44 @@ type mockCatalogRepository struct {
 	authorizeErr     error
 	authorizedID     string
 	listLimit        int
+	scope            string
 	payloadID        string
 	authorizeCalls   int
 	savedInput       PriceDraftInput
 	savedSource      PriceSource
 	draft            PriceDraft
 	draftErr         error
+	descriptionID    string
+	description      string
+}
+
+func (m *mockCatalogRepository) setOfferingPublicDescription(_ context.Context, id, description string) error {
+	m.descriptionID, m.description = id, description
+	return nil
+}
+
+func TestSetOperatorOfferingPublicDescription(t *testing.T) {
+	repo := &mockCatalogRepository{}
+	store := CatalogStore{repository: repo}
+	id := testCatalogSnapshotID
+	want := "适合长文摘要。\n也可以解释代码。"
+	got, err := store.SetOperatorOfferingPublicDescription(t.Context(), testCatalogOperatorID, id, "  适合长文摘要。\r\n也可以解释代码。  ")
+	if err != nil || got != want || repo.description != want || repo.descriptionID != id {
+		t.Fatalf("description not saved as written: %q %v", got, err)
+	}
+	for _, invalid := range []string{strings.Repeat("文", 1001), "Bearer example", "上游供应商", "参见 https://example.test", "不可\x00见"} {
+		if _, err := store.SetOperatorOfferingPublicDescription(t.Context(), testCatalogOperatorID, id, invalid); !errors.Is(err, ErrCatalogInput) || repo.description != want {
+			t.Fatalf("invalid description was not rejected: %v", err)
+		}
+	}
+	repo.authorizeErr = ErrCatalogForbidden
+	if _, err := store.SetOperatorOfferingPublicDescription(t.Context(), testCatalogOperatorID, id, ""); !errors.Is(err, ErrCatalogForbidden) || repo.description != want {
+		t.Fatalf("unauthorized update not rejected: %v", err)
+	}
+	repo.authorizeErr = nil
+	if got, err := store.SetOperatorOfferingPublicDescription(t.Context(), testCatalogOperatorID, id, " \n "); err != nil || got != "" || repo.description != "" {
+		t.Fatalf("description was not cleared: %q %v", got, err)
+	}
 }
 
 func (m *mockCatalogRepository) listOfferings(context.Context, time.Time) ([]OperatorOffering, error) {
@@ -50,6 +82,9 @@ func (m *mockCatalogRepository) setOfferingEnabled(context.Context, string, stri
 }
 
 func (m *mockCatalogRepository) snapshotScope(context.Context, string) (string, error) {
+	if m.scope != "" {
+		return m.scope, nil
+	}
 	return AICostPrimaryScope, nil
 }
 
@@ -543,6 +578,35 @@ func TestUnifiedMarkupDoesNotSaveKnownMislabeledMediaAsText(t *testing.T) {
 	})
 	if !errors.Is(err, ErrCatalogInput) || repo.savedSource.Provider != "" {
 		t.Fatalf("wrongly allowed text draft or wrote data: %v", err)
+	}
+}
+
+func TestSameUpstreamModelOnDifferentConnectionsKeepsIndependentPublicIDs(t *testing.T) {
+	const model, first, second = "gpt-image-2", "channel:aicost-one-v1", "channel:aicost-two-v1"
+	a, b := ChannelModelID(first, model), ChannelModelID(second, model)
+	if a == b || a != ChannelModelID(first, model) {
+		t.Fatal("connection-scoped IDs must differ and be stable")
+	}
+	for _, scope := range []string{first, second} {
+		repo := &mockMarkupRepository{percent: "0"}
+		repo.scope = scope
+		repo.payload = []byte(`{"data":{"models":[{"model_name":"gpt-image-2","model_type":"image","quota_type":1,"group_model_prices":{"main":0.007},"enable_groups":["main"]}]}}`)
+		store := (CatalogStore{repository: repo}).WithAICostPriceMultiplier("1").WithAICostBillingDefaults("1", 500000, "1").
+			WithAICostVisibility(func(_ context.Context, verifiedScope, upstreamID string) error {
+				if verifiedScope != scope || upstreamID != model {
+					t.Fatalf("visibility check scope=%s, upstream model=%s", verifiedScope, upstreamID)
+				}
+				return nil
+			})
+		in := PriceDraftInput{SnapshotID: testCatalogSnapshotID, ModelID: model, Capability: "image_generation"}
+		if _, err := store.SaveOperatorPriceDraftForScope(t.Context(), testCatalogOperatorID, a, "channel:wrong", in); !errors.Is(err, ErrCatalogInput) {
+			t.Fatalf("accepted snapshot for a mismatched channel: %v", err)
+		}
+		id := ChannelModelID(scope, model)
+		result, err := store.SaveOperatorPriceDraftForScope(t.Context(), testCatalogOperatorID, id, scope, in)
+		if err != nil || result.PublicModelID != id || result.Source.ModelID != model {
+			t.Fatalf("price/model binding failed: %+v, %v", result, err)
+		}
 	}
 }
 

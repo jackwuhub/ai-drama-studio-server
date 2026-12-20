@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 type writeCall struct {
@@ -52,7 +53,7 @@ func assertWriteSQL(t *testing.T, m *authWriteMock, expected ...string) {
 
 func TestWriteRepositoryRefreshAndReplayOrdering(t *testing.T) {
 	ctx := context.Background()
-	expiry := time.Now().Add(time.Hour)
+	expiry := pgtype.Timestamptz{Time: time.Now().Add(time.Hour), Valid: true}
 	created := time.Now().Add(-time.Hour)
 	for _, tc := range []struct {
 		domain                              Domain
@@ -102,6 +103,34 @@ func TestWriteRepositoryRefreshAndReplayOrdering(t *testing.T) {
 	}
 }
 
+func TestNativeUserRefreshHasNoDeadline(t *testing.T) {
+	m := &authWriteMock{}
+	r := writeRepository{q: m}
+	if err := r.issue(t.Context(), User, "sid", "id", []byte("digest"), "family", false); err != nil {
+		t.Fatal(err)
+	}
+	assertWriteSQL(t, m, nativeUserIssueSQL)
+	if !strings.Contains(m.calls[0].sql, "'infinity'::timestamptz") {
+		t.Fatal("native login must not set a deadline")
+	}
+	now := time.Now()
+	legacy := pgtype.Timestamptz{Time: now.Add(time.Hour), Valid: true}
+	if !refreshWindowOpen(User, false, legacy, now) || refreshWindowOpen(User, false, legacy, now.Add(24*time.Hour)) {
+		t.Fatal("legacy expiry must not be bypassed")
+	}
+	persistent := nextRefreshExpiry(User, false, legacy, now)
+	later := now.AddDate(20, 0, 0)
+	if !refreshWindowOpen(User, false, persistent, later) || refreshWindowOpen(User, true, persistent, later) || refreshWindowOpen(Operator, false, persistent, later) {
+		t.Fatal("unlimited refresh escaped native user scope or expired")
+	}
+	if browser := nextRefreshExpiry(User, true, legacy, now); !browser.Time.Equal(now.Add(RefreshIdleWindow)) || browser.InfinityModifier != pgtype.Finite {
+		t.Fatal("browser refresh window changed")
+	}
+	if nextRefreshExpiry(Operator, false, legacy, now) != legacy {
+		t.Fatal("operator refresh window changed")
+	}
+}
+
 func TestWriteRepositoryPasswordAndDomainWhitelist(t *testing.T) {
 	ctx := context.Background()
 	for _, tc := range []struct {
@@ -123,7 +152,7 @@ func TestWriteRepositoryPasswordAndDomainWhitelist(t *testing.T) {
 		if err = r.passwordRevoke(ctx, tc.domain, "id"); err != nil {
 			t.Fatal(err)
 		}
-		if err = r.issue(ctx, tc.domain, "sid", "id", []byte("digest"), "family"); err != nil {
+		if err = r.issue(ctx, tc.domain, "sid", "id", []byte("digest"), "family", true); err != nil {
 			t.Fatal(err)
 		}
 		if _, err = r.logout(ctx, tc.domain, "sid", []byte("digest")); err != nil {
@@ -134,7 +163,7 @@ func TestWriteRepositoryPasswordAndDomainWhitelist(t *testing.T) {
 	m := &authWriteMock{}
 	r := writeRepository{q: m}
 	bad := Domain("users; DROP TABLE operators")
-	if err := r.issue(ctx, bad, "", "", nil, ""); !errors.Is(err, ErrUnauthorized) {
+	if err := r.issue(ctx, bad, "", "", nil, "", false); !errors.Is(err, ErrUnauthorized) {
 		t.Fatal(err)
 	}
 	if _, err := r.refreshLock(ctx, bad, nil); !errors.Is(err, ErrUnauthorized) {
@@ -146,7 +175,7 @@ func TestWriteRepositoryPasswordAndDomainWhitelist(t *testing.T) {
 	if err := r.revokeOld(ctx, bad, ""); !errors.Is(err, ErrUnauthorized) {
 		t.Fatal(err)
 	}
-	if err := r.rotate(ctx, bad, "", "", nil, "", time.Time{}); !errors.Is(err, ErrUnauthorized) {
+	if err := r.rotate(ctx, bad, "", "", nil, "", pgtype.Timestamptz{}); !errors.Is(err, ErrUnauthorized) {
 		t.Fatal(err)
 	}
 	if _, err := r.refreshIdentity(ctx, bad, ""); !errors.Is(err, ErrUnauthorized) {
@@ -174,7 +203,7 @@ func TestWriteRepositoryPasswordAndDomainWhitelist(t *testing.T) {
 	if err := s.Logout(ctx, Principal{Domain: bad}, "usr_r_token"); !errors.Is(err, ErrUnauthorized) {
 		t.Fatal(err)
 	}
-	if err := s.ChangePassword(ctx, Principal{Domain: bad}, "old", "new valid password"); !errors.Is(err, ErrUnauthorized) {
+	if err := s.ChangePassword(ctx, Principal{Domain: bad}, "old", "valid password"); !errors.Is(err, ErrUnauthorized) {
 		t.Fatal(err)
 	}
 }

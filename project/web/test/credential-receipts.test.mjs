@@ -68,8 +68,21 @@ test('new invite and Key receipts survive navigation only within their signed-in
   await state.chooseTab('邀请码')
   await state.makeInvite()
   await state.chooseTab('API Key')
-  fillKey()
+  const submissions = []
+  state.api.createKey = async (_alias, ids) => { submissions.push(ids); return addKey('sk-test-original-secret') }
+  state.keyAlias.value = 'all models'
   await state.makeKey()
+  assert.deepEqual(submissions, [[]])
+  fillKey()
+  state.api.models = list([])
+  await state.loadTab()
+  assert.deepEqual(state.selectedModels.value, ['offer-1'])
+  await state.makeKey()
+  assert.deepEqual(submissions, [[]], 'a stale selection must not silently become all models')
+  state.api.models = list([{ offering_id: 'offer-1' }])
+  await state.loadTab()
+  await state.makeKey()
+  assert.deepEqual(submissions, [[], ['offer-1']])
   await state.chooseTab('邀请码')
   assert.equal(state.freshInvite.value.secret, 'A2BC4D')
   assert.equal('secret' in state.inviteCodes.value[0], false)

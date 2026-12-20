@@ -1,9 +1,11 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -73,6 +75,26 @@ func TestChatAdapterReportsRejectedField(t *testing.T) {
 	r.ServeHTTP(w, protocolTestRequest("/v1/chat/completions", chatRequest))
 	if w.Code != 400 || !strings.Contains(w.Body.String(), `"param":"tools"`) || !strings.Contains(w.Body.String(), "Tool calling is not supported") {
 		t.Fatalf("got %d %s", w.Code, w.Body)
+	}
+}
+
+func TestChatValidationLogsRequestIDWithoutPayloadOrKey(t *testing.T) {
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	r := protocolTestRouter(t, func(context.Context, generation.SubmitRequest, func([]byte) error) (generation.SubmitResult, error) {
+		t.Fatal("invalid request must not reach submission")
+		return generation.SubmitResult{}, nil
+	})
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, protocolTestRequest("/v1/chat/completions", `{"model":"public-model","stream":false,"messages":[{"role":"user","content":"private-prompt"}],"stream_options":{"include_usage":true}}`))
+	var event map[string]any
+	if w.Code != http.StatusBadRequest || json.Unmarshal(logs.Bytes(), &event) != nil ||
+		event["request_id"] != w.Header().Get("Request-Id") || w.Header().Get("Request-Id") == "" ||
+		event["reason"] != "stream_options is only valid for streaming Chat Completions." ||
+		strings.Contains(logs.String(), "private-prompt") || strings.Contains(logs.String(), gatewayTestKey) {
+		t.Fatalf("unexpected diagnostic: status=%d log=%s", w.Code, logs.String())
 	}
 }
 

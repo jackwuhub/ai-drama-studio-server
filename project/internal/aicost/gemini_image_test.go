@@ -45,14 +45,17 @@ func TestCreateGeminiImageNativeRequestAndResult(t *testing.T) {
 		{geminiTestModel, "image/png"},
 		{"gemini-3.1-flash-image-preview", "image/jpeg"},
 	} {
-		for _, mode := range []string{"generation", "edit"} {
+		for _, mode := range []string{"generation", "edit", "reference-only"} {
 			t.Run(tc.model+"/"+mode, func(t *testing.T) {
-				const prompt = "纸灯塔 \"warm light\"\nsecond line"
+				prompt := "纸灯塔 \"warm light\"\nsecond line"
 				var calls atomic.Int32
 				inline, wantImage := geminiImageFixture(t, tc.mime)
 				var reference []byte
 				parts := []any{map[string]any{"text": prompt}}
-				if mode == "edit" {
+				if mode == "reference-only" {
+					prompt, parts = "", nil
+				}
+				if mode != "generation" {
 					mime := "image/png"
 					if tc.mime == mime {
 						mime = "image/jpeg"
@@ -84,7 +87,7 @@ func TestCreateGeminiImageNativeRequestAndResult(t *testing.T) {
 				})
 				var result ImageResult
 				var err error
-				if mode == "edit" {
+				if mode != "generation" {
 					result, err = c.CreateGeminiImageWithReference(t.Context(), tc.model, prompt, reference)
 				} else {
 					result, err = c.CreateGeminiImage(t.Context(), tc.model, prompt)

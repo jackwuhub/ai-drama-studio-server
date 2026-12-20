@@ -26,16 +26,30 @@ type creatorDashboardDetails interface {
 // RegisterCreatorDashboardRoutes mounts private dashboard reads behind the
 // ordinary-user session guard. Platform API Keys and operator sessions are
 // not accepted, even though owners can filter their history by key ID.
-func RegisterCreatorDashboardRoutes(router *gin.Engine, authentication *auth.Service, chart *creatorstats.Service, detail *creatorinsights.Service) {
+func RegisterCreatorDashboardRoutes(router *gin.Engine, authentication *auth.Service, chart *creatorstats.Service, detail *creatorinsights.Service, catalogs ...userModelNameCatalog) {
 	if authentication == nil || chart == nil || detail == nil {
 		return
 	}
 	g := router.Group("/api/v1/me/usage-dashboard")
 	g.Use(func(c *gin.Context) { c.Header("Cache-Control", "no-store") }, RequireUser(authentication))
-	registerCreatorDashboardRoutes(g, chart, detail)
+	if catalog := activeUserModelCatalog(catalogs); catalog != nil {
+		chart = chart.WithPublicModelNames(func(ctx context.Context, ids []string) (map[string]string, error) {
+			names, err := catalog.PublicCallNames(ctx, ids)
+			if err != nil {
+				return nil, err
+			}
+			public := make(map[string]string, len(ids))
+			for _, id := range ids {
+				public[id] = projectUserModelID(id, names)
+			}
+			return public, nil
+		})
+	}
+	registerCreatorDashboardRoutes(g, chart, detail, catalogs...)
 }
 
-func registerCreatorDashboardRoutes(g *gin.RouterGroup, chart creatorDashboardChart, detail creatorDashboardDetails) {
+func registerCreatorDashboardRoutes(g *gin.RouterGroup, chart creatorDashboardChart, detail creatorDashboardDetails, catalogs ...userModelNameCatalog) {
+	catalog := activeUserModelCatalog(catalogs)
 	g.GET("", func(c *gin.Context) {
 		q, ok := dashboardQuery(c, "window", "key_id")
 		if !ok {
@@ -64,10 +78,31 @@ func registerCreatorDashboardRoutes(g *gin.RouterGroup, chart creatorDashboardCh
 			dashboardError(c, creatorinsights.ErrInvalid)
 			return
 		}
-		v, err := detail.Details(c.Request.Context(), UserID(c), creatorinsights.DetailQuery{
+		query := creatorinsights.DetailQuery{
 			Kind: q.Get("kind"), Start: start, End: end, ModelID: q.Get("model_id"), KeyID: q.Get("key_id"),
 			Limit: limit, Cursor: q.Get("cursor"),
-		})
+		}
+		ctx := c.Request.Context()
+		if catalog != nil && query.ModelID != "" {
+			if !query.Valid() {
+				dashboardError(c, creatorinsights.ErrInvalid)
+				return
+			}
+			id, err := catalog.ResolveCallName(ctx, query.ModelID)
+			if err != nil {
+				dashboardError(c, err)
+				return
+			}
+			if id != "" {
+				query.ModelID = id
+			}
+		}
+		v, err := detail.Details(ctx, UserID(c), query)
+		if err == nil {
+			err = projectUserModelRows(ctx, catalog, v.Items, func(row *creatorinsights.Detail) (*string, *string) {
+				return &row.ModelID, &row.Model
+			})
+		}
 		if err != nil {
 			dashboardError(c, err)
 			return

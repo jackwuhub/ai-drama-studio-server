@@ -14,7 +14,7 @@ import (
 func TestHistoricAliasIsHiddenFromDiscoveryButRemainsAvailableByExplicitID(t *testing.T) {
 	const realID, alias = "example", "example-gemini"
 	makeRow := func(id string, hidden bool) []any {
-		return []any{reviewedOfferingUUID, id, id, "", "text", []byte(`{"stream":true}`), "token", "按实际用量结算", "", []byte(`{}`), time.Now(), []byte(`{"text_wire_protocol":"gemini_generate_content","activation_max_output_tokens":4096}`), hidden, ""}
+		return []any{reviewedOfferingUUID, id, id, "", "text", []byte(`{"stream":true}`), "token", "按实际用量结算", "", []byte(`{}`), time.Now(), []byte(`{"text_wire_protocol":"gemini_generate_content","activation_max_output_tokens":4096}`), hidden, "", "example-upstream", []byte(nil), (*string)(nil)}
 	}
 	db := &publicPriceDB{activated: true}
 	store := NewPublicStore(db)
@@ -41,6 +41,9 @@ type publicPriceDB struct {
 }
 
 func (db *publicPriceDB) QueryRow(_ context.Context, query string, _ ...any) pgx.Row {
+	if query == currentConfigurationAvailabilityQuery {
+		return availabilityRow{available: false}
+	}
 	return availabilityRow{available: query != activationAvailabilityQuery || db.activated}
 }
 
@@ -55,7 +58,7 @@ func TestPublicCatalogProjectsPinnedPriceWithoutSupplierDetails(t *testing.T) {
 			reviewedOfferingUUID, "public-text", "a.i.cost Text", "来自 AICOST 渠道，支持长文摘要；成本 0.3 元\n说明 https://example.test/private", "text",
 			[]byte(`{"details":{"notice":"supplier billing rates"}}`), "token", "上游账单公式：group_ratios", "9.999999",
 			[]byte(`{"unit":"token","per_1000_uncached_input":"0.000001","per_1000_output":"123.450678","per_1000_cache_read":"0"}`),
-			time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC), []byte(`{"text_wire_protocol":"anthropic_messages"}`), false, "Claude.Color",
+			time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC), []byte(`{"text_wire_protocol":"anthropic_messages"}`), false, "Claude.Color", "claude-private", []byte(nil), (*string)(nil),
 		}}}}
 		items, err := NewPublicStore(db).ListPublic(context.Background(), "platform-key", map[string]bool{reviewedOfferingUUID: true}, time.Now())
 		if err != nil || len(items) != 1 {
@@ -89,6 +92,30 @@ func TestUnsafeDescriptionDoesNotHideOtherwiseCallableModel(t *testing.T) {
 	}
 }
 
+func TestOperatorDescriptionInPublicListAndDetail(t *testing.T) {
+	written, blank, unsafe := "适合长文摘要。\n也可以解释代码。", "", "Bearer example"
+	for _, tc := range []struct {
+		value *string
+		want  string
+	}{{nil, "原模型说明"}, {&written, written}, {&blank, ""}, {&unsafe, ""}} {
+		makeRows := func() *reviewTestRows {
+			return &reviewTestRows{rows: [][]any{{reviewedOfferingUUID, "model", "Model", "原模型说明", "text",
+				[]byte(`{"stream":true}`), "token", "按实际用量结算", "", []byte(`{}`), time.Now(), []byte(`{}`), false, "", "model", []byte(nil), tc.value}}}
+		}
+		db := &publicPriceDB{activated: true, rows: makeRows()}
+		store := NewPublicStore(db)
+		items, err := store.ListPublic(t.Context(), "", nil, time.Now())
+		if err != nil || len(items) != 1 || items[0].Description != tc.want || strings.Count(db.query, "operator_public_description") != 2 {
+			t.Fatalf("list should show %q: %+v %v", tc.want, items, err)
+		}
+		db.rows = makeRows()
+		item, err := store.FindPublic(t.Context(), "", nil, time.Now(), "model")
+		if err != nil || item.Description != tc.want {
+			t.Fatalf("detail should show %q: %+v %v", tc.want, item, err)
+		}
+	}
+}
+
 func TestPublicModesRequireExplicitReferenceImageCapability(t *testing.T) {
 	for _, tc := range []struct{ params, expected string }{
 		{`{"reference_image":true}`, "text_to_video,image_to_video"},
@@ -115,5 +142,26 @@ func TestPublicCatalogPriceDoesNotGuessAmounts(t *testing.T) {
 		if got.Rule != tc.expected {
 			t.Errorf("rule=%s: got %q; want %q", tc.rule, got.Rule, tc.expected)
 		}
+	}
+}
+
+func TestPublicCatalogUsesPublishedMarkupExactlyOnce(t *testing.T) {
+	spec := []byte(`{"model_name":"image","model_type":"image","quota_type":1,"enable_groups":["g"],"group_model_prices":{"g":0.5}}`)
+	billing := AICostBilling{PointsPerUSD: "10", MarkupPercent: "20"}
+	rule, _, err := billing.lowestPricingRule(spec, "1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pinned, err := json.Marshal(rule)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := &reviewTestRows{rows: [][]any{{
+		reviewedOfferingUUID, "public-image", "Image", "", "image_generation", []byte(`{"n":1}`),
+		"request", "按次计费", "50", pinned, time.Now(), []byte(`{}`), false, "", "image", []byte(nil), (*string)(nil),
+	}}}
+	items, err := NewPublicStore(&publicPriceDB{activated: true, rows: rows}).ListPublic(t.Context(), "", nil, time.Now())
+	if err != nil || len(items) != 1 || items[0].Price.Rule != "约 6.000000 积分 / 次；按实际用量结算" {
+		t.Fatalf("catalog should show the 6-point marked-up unit price, not cost or the accounting cap: %+v (%v)", items, err)
 	}
 }

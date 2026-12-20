@@ -102,6 +102,8 @@ func assignReviewScan(dest, value any) error {
 	switch d := dest.(type) {
 	case *string:
 		*d = value.(string)
+	case **string:
+		*d = value.(*string)
 	case *bool:
 		*d = value.(bool)
 	case *[]byte:

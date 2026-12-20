@@ -6,6 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 // writeQueryer is implemented by both the pool and pgx.Tx. The caller chooses
@@ -27,6 +28,8 @@ const (
 	renameOperatorSQL    = `UPDATE operators SET account=$2::varchar,account_normalized=lower($2::varchar),updated_at=clock_timestamp() WHERE id=$1::uuid`
 	userIssueSQL         = `INSERT INTO user_sessions(id,user_id,refresh_token_hash,token_family_id,expires_at)
 		SELECT $1,id,$3,$4,clock_timestamp()+interval '30 days' FROM users WHERE id=$2 AND status='active' FOR SHARE`
+	nativeUserIssueSQL = `INSERT INTO user_sessions(id,user_id,refresh_token_hash,token_family_id,expires_at)
+		SELECT $1,id,$3,$4,'infinity'::timestamptz FROM users WHERE id=$2 AND status='active' FOR SHARE`
 	operatorIssueSQL = `INSERT INTO operator_sessions(id,operator_id,refresh_token_hash,token_family_id,expires_at)
 		SELECT $1,id,$3,$4,clock_timestamp()+interval '30 days' FROM operators WHERE id=$2 AND status='active' FOR SHARE`
 	userRefreshLockSQL         = `SELECT s.id::text,s.user_id::text,s.token_family_id::text,s.revoked_at,s.expires_at,a.status FROM user_sessions s JOIN users a ON a.id=s.user_id WHERE s.refresh_token_hash=$1 FOR UPDATE OF s`
@@ -60,11 +63,14 @@ func (r writeRepository) wallet(ctx context.Context, id string) error {
 	_, err := r.q.Exec(ctx, walletInsertSQL, id)
 	return err
 }
-func (r writeRepository) issue(ctx context.Context, domain Domain, sid, id string, digest []byte, family string) error {
+func (r writeRepository) issue(ctx context.Context, domain Domain, sid, id string, digest []byte, family string, web bool) error {
 	var sql string
 	switch domain {
 	case User:
 		sql = userIssueSQL
+		if !web {
+			sql = nativeUserIssueSQL
+		}
 	case Operator:
 		sql = operatorIssueSQL
 	default:
@@ -80,7 +86,7 @@ func (r writeRepository) issue(ctx context.Context, domain Domain, sid, id strin
 type refreshSession struct {
 	sid, id, family, status string
 	revoked                 *time.Time
-	expiry                  time.Time
+	expiry                  pgtype.Timestamptz
 }
 
 func (r writeRepository) refreshLock(ctx context.Context, domain Domain, digest []byte) (refreshSession, error) {
@@ -142,7 +148,7 @@ func (r writeRepository) revokeOld(ctx context.Context, domain Domain, sid strin
 	_, err := r.q.Exec(ctx, sql, sid)
 	return err
 }
-func (r writeRepository) rotate(ctx context.Context, domain Domain, sid, id string, digest []byte, family string, expiry time.Time) error {
+func (r writeRepository) rotate(ctx context.Context, domain Domain, sid, id string, digest []byte, family string, expiry pgtype.Timestamptz) error {
 	var sql string
 	switch domain {
 	case User:

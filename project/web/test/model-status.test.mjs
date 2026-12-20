@@ -4,71 +4,132 @@ import { test } from 'node:test'
 import ts from 'typescript'
 import { createRenderer, nextTick, reactive } from 'vue'
 import { compileScript, parse } from 'vue/compiler-sfc'
-import { channelRate, compareChannelPrices, lowestPricedChannel, modelTestBlocker, priceEditBlocker, pricedChannels, publicationBlocker, validMarkup } from '../src/modules/model-diagnostics/pricing.ts'
+import { channelRate, compareChannelPrices, listingPriceSummary, lowestPricedChannel, modelTestBlocker, priceEditBlocker, pricedChannels, publicationBlocker, savedMarkupComparison, validMarkup } from '../src/modules/model-diagnostics/pricing.ts'
 import { modeSummary, publicModelParameters } from '../src/shared/model-catalog.ts'
+import { filterPickerModels, pickerCatalogCapabilityMatches, pickerModelType, unlistedModels } from '../src/modules/model-diagnostics/model-picker.ts'
 
 const publicPage = readFileSync(new URL('../src/modules/public-models/index.vue', import.meta.url), 'utf8')
+const publicCard = readFileSync(new URL('../src/modules/public-models/PublicModelCard.vue', import.meta.url), 'utf8')
 const keyPage = readFileSync(new URL('../src/modules/api-keys/index.vue', import.meta.url), 'utf8')
 const modelPage = readFileSync(new URL('../src/modules/model-diagnostics/index.vue', import.meta.url), 'utf8')
+const modelPicker = readFileSync(new URL('../src/modules/model-diagnostics/AddChannelModelModal.vue', import.meta.url), 'utf8')
 const tieredPreview = readFileSync(new URL('../src/modules/model-diagnostics/TieredPricePreview.vue', import.meta.url), 'utf8')
+const operationsModal = readFileSync(new URL('../src/modules/model-diagnostics/ModelOperationsModal.vue', import.meta.url), 'utf8')
+const rowActions = readFileSync(new URL('../src/modules/model-diagnostics/ModelRowActions.vue', import.meta.url), 'utf8')
+const descriptionPreview = readFileSync(new URL('../src/modules/model-diagnostics/ModelDescriptionPreview.vue', import.meta.url), 'utf8')
+const capabilityDetails = readFileSync(new URL('../src/modules/model-diagnostics/ModelCapabilityDetails.vue', import.meta.url), 'utf8')
 
-test('empty public models distinguish unpublished offerings from absent upstream models', () => {
+test('capability drawer keeps published parameters, saved templates and catalog suggestions distinct', () => {
+  assert.match(modelPage, /<ModelCapabilityDetails[\s\S]*:offering="officialOffering\(selectedRow\)"/)
+  assert.match(capabilityDetails, /当前已上架生效[\s\S]*published_capability\.parameters/)
+  assert.match(capabilityDetails, /draft\.value\.source === 'saved' && draft\.value\.version > 0/)
+  assert.match(capabilityDetails, /已保存能力配置[\s\S]*AICost 目录建议[\s\S]*仅供预填参考/)
+  assert.match(capabilityDetails, /cap\.parameters[\s\S]*input\.max_count[\s\S]*input\.mime_types[\s\S]*rule\.pairs/)
+})
+
+test('channel picker includes only models without saved configuration for the selected channel', () => {
+  const scope = 'channel:a'
+  const candidates = ['pending', 'published', 'retired', 'other-channel'].map(model_id => ({model_id, type: 'other', upstream_spec: {}}))
+  const offerings = [
+    { model_id: 'published', status: 'published', credential_scope: scope },
+    { model_id: 'retired', status: 'retired', credential_scope: scope },
+    { model_id: 'draft', status: 'draft', credential_scope: scope },
+    { model_id: 'withdrawn', status: 'unpublished', credential_scope: scope },
+    { model_id: 'configured', status: 'draft', configuration_version: 1, credential_scope: scope },
+    { model_id: 'other-channel', status: 'published', credential_scope: 'channel:b' },
+  ]
+  const rows = unlistedModels(candidates, offerings, scope)
+  assert.deepEqual(rows.map(row => row.model_id), ['pending', 'retired', 'other-channel', 'draft', 'withdrawn'])
+  assert.equal(rows.find(row => row.model_id === 'retired').offering, undefined, 're-add as a fresh model')
+  assert.equal(rows.find(row => row.model_id === 'withdrawn').offering.status, 'unpublished')
+  assert.deepEqual(unlistedModels(candidates, null, scope), [])
+})
+
+test('picker categories distinguish unknown catalog rows from already configured drafts', () => {
+  const rows = unlistedModels([
+    { model_id: 'photo', type: 'image', upstream_spec: {} },
+    { model_id: 'pending', type: 'other', upstream_spec: {} },
+    { model_id: 'chat', type: 'text', upstream_spec: {} },
+  ], [{ model_id: 'old-video', display_name: 'Clip Maker', capability: 'video_generation', status: 'unpublished', credential_scope: 'channel:a' }], 'channel:a')
+  assert.deepEqual(rows.map(pickerModelType), ['image', 'other', 'text', 'video'])
+  assert.deepEqual(filterPickerModels(rows, 'other', '').map(row => row.model_id), ['pending'])
+  assert.deepEqual(filterPickerModels(rows, 'video', ' clip ').map(row => row.model_id), ['old-video'])
+  assert.deepEqual(filterPickerModels(rows, 'image', 'clip'), [])
+})
+
+test('known AICost media mislabels do not enter text or inherit text pricing', () => {
+  const legacy = id => ({ model_id: id, catalog: { type: 'text', capability: 'text' } })
+  const rows = [legacy('gemini-nano-banana-3-8K'), legacy('gpt-image-2.6-flare-max'), legacy('seedream-5.5'), { model_id: 'KL-magi-2-1080p-2' }, legacy('gemini-3.1-flash-lite'), { model_id: 'gpt-image-unverified' }]
+  assert.deepEqual(rows.map(pickerModelType), ['image', 'image', 'image', 'video', 'text', 'other'])
+  assert.equal(pickerCatalogCapabilityMatches(rows[0]), false)
+  assert.equal(pickerCatalogCapabilityMatches(rows[4]), true)
+  assert.equal(pickerCatalogCapabilityMatches({ ...rows[0], catalog: { type: 'image', capability: 'image_generation' } }), true)
+})
+
+test('empty public catalog still allows creating a Key for all models', () => {
   assert.match(publicPage, /publicModelsLoaded[^>]*当前暂无上架模型/)
-  assert.match(keyPage, /modelCatalogLoaded && !state\.models\.length[^>]*当前暂无可用于创建 API Key 的上架模型/)
+  assert.match(keyPage, /modelCatalogLoaded && !state\.models\.length[^>]*当前暂无上架模型，仍可创建授权全部模型的 Key/)
   assert.match(keyPage, /可用模型未加载成功。/)
-  assert.match(keyPage, /modelCatalogLoaded && selection\.value\.selected\.length > 0/)
 })
 
 test('model configuration shows upstream information and supports pricing and availability', () => {
   assert.match(modelPage, /title="上游说明"/)
-  assert.match(modelPage, /title="分组价格"/)
+  assert.match(modelPage, /title="价格"/)
   assert.match(modelPage, /text: '文本', image: '图片', video: '视频'/)
-  assert.match(modelPage, /title="配置平台售价"/)
   assert.match(modelPage, /key="connectivity" :title="connectivityTitle"/)
   assert.match(modelPage, /props\.state\.upstreamModelStatistics\?\.models\.map\(item => \[item\.model_name, item\]\)/)
   assert.match(modelPage, /item\?\.success_rate_available === true/)
   assert.match(modelPage, /<ModelIcon :model-id="record.model_id"/)
-  assert.match(publicPage, /<ModelIcon :model-id="model.id"/)
+  assert.match(publicCard, /<ModelIcon :model-id="model.id"/)
   assert.match(modelPage, /class="model-id">\{\{ record\.model_id \}\}/)
   assert.match(modelPage, /table-layout="fixed" :scroll=/)
-  assert.match(modelPage, /<details v-else class="model-description">/)
-  assert.match(modelPage, /-webkit-line-clamp: 2/)
+  assert.match(modelPage, /title="上游说明" :width="155"[\s\S]*<ModelDescriptionPreview/)
+  assert.match(modelPage, /title="下游说明" :width="155"[\s\S]*<ModelDescriptionPreview/)
+  assert.match(descriptionPreview, /\['hover', 'focus'\][\s\S]*#title[\s\S]*\{\{ text \}\}/)
+  assert.match(descriptionPreview, /white-space:nowrap; text-overflow:ellipsis/)
   assert.match(modelPage, /grid-template-columns: 72px 42px/)
   assert.match(modelPage, /:show-info="false"/)
-  assert.match(modelPage, /state\.saveUpstreamPriceDraft\(editor\.publicId, \{/)
-  assert.match(modelPage, /priceEditBlocker\(props\.state\.upstreamSnapshot\?\.source_scope === AICOST_PRIMARY_SCOPE/)
-  assert.match(modelPage, /上游最低估算/)
-  assert.match(modelPage, /实际执行/)
-  assert.match(modelPage, /label="AICost 模型 ID">\s*<span[^>]+>\s*<ModelIcon :model-id="priceEditor\.row\.model_id" :upstream="priceEditor\.row\.catalog\?\.upstream_spec\.icon" \/>\s*<span class="model-id">\{\{ priceEditor\.row\.model_id \}\}/)
-  assert.doesNotMatch(modelPage, /v-model:value="priceEditor\.(publicId|capability)"/)
-  assert.match(modelPage, /channelRate\(channel, field\)/)
-  assert.match(modelPage, /<details>\s*<summary>.*个有报价的渠道/)
-  assert.match(modelPage, /title="AICost 变更提醒"/)
+  assert.match(modelPage, /listingPriceSummary\(item,/)
+  assert.doesNotMatch(modelPage, /title="分组价格"|个有报价的渠道/)
+  assert.match(modelPage, /<a-modal v-if="updatesOpen"[^>]*title="更新提醒"/)
+  assert.doesNotMatch(modelPage, /<a-card[^>]*变更提醒/)
   assert.match(modelPage, /state\.setUpstreamOfferingEnabled\(item\.offering_id, false\)/)
-  assert.match(modelPage, /@confirm="enableOffering\(item\)"/)
+  assert.match(modelPage, /@toggle-listing="unpublishOffering\(item\)"/)
   assert.doesNotMatch(modelPage, /已上架 · 未开放调用|api\.modelPreflight/)
-  assert.match(modelPage, /<TieredPricePreview[^>]+compact/)
   assert.match(tieredPreview, /示例 · 约 100 万 Token/)
-  assert.match(tieredPreview, /<details v-if="!compact[^>]+>\s*<summary>查看计费依据/)
-  assert.match(modelPage, /catalog_category_override\) return '此型号仅调整目录分类/)
-  assert.match(modelPage, /title="查看平台售价"/)
-  assert.match(modelPage, /const unit = row\.catalog\?\.billing_unit/)
-  assert.match(modelPage, /previousUnit: savedUnit !== unit \? savedUnit : undefined/)
-  assert.match(modelPage, /@click="openTest\(item\)">测试模型/)
-  assert.match(modelPage, /<OperatorModelTestModal v-if="testEditor"/)
+  assert.match(tieredPreview, /<details v-if="typeof expression === 'string'"[^>]+>\s*<summary>查看计费依据/)
+  assert.match(modelPage, /@configure="openOperations\(record\)"/)
+  assert.match(modelPage, /<ModelOperationsModal v-if="operationsEditor"/)
   assert.match(modelPage, /<a-progress/)
-  assert.match(modelPage, /v-if="change\.kind === 'added'"[^>]*\s*:title="[^"]*" @click="addModel/)
-  assert.match(modelPage, /@click="acknowledgeChange\(change\.id\)">关闭/)
+  assert.match(modelPage, /<template #extra>\s*<div class="model-header-actions">[\s\S]*?@click="updatesOpen = true"[\s\S]*?v-if="pendingChanges.length" class="update-count"[\s\S]*?@click="addingChannelModel = true">添加模型/)
+  assert.doesNotMatch(modelPage, /<a-badge :count="pendingChanges.length"/)
+  assert.match(modelPage, /@click="acknowledgeChange\(change\.id\)">标为已读/)
   assert.match(modelPage, /compareChannelPrices\(change\.before_pricing, change\.after_pricing\)/)
   assert.doesNotMatch(modelPage, /同步目录|目录快照|JSON 对象/)
   assert.doesNotMatch(modelPage, /submitModelReview|DraftProbe|实测|审核通过|拒绝审核|test_passed|test_total/)
 })
 
-test('model category totals count unfiltered model rows and fixed edges leave the details scrollable', () => {
-  assert.match(modelPage, /:tab="`\$\{typeLabels\[type\]\} \(\$\{categoryCounts\[type\]\}\)`"/)
+test('model table has two listing tabs and keeps category, search and media filters', () => {
+  assert.match(modelPage, /<a-tabs v-model:active-key="listingTab"[\s\S]*key="published"[\s\S]*key="unpublished"/)
+  assert.match(modelPage, /@toggle-listing="publishOffering\(record\)"/)
+  assert.match(modelPage, /@remove="draftToRemove = record"/)
+  assert.match(rowActions, /<a-button v-if="removable"[^>]*danger[^>]*@click="emit\('remove'\)">移除<\/a-button>/)
+  assert.doesNotMatch(rowActions, /<a-dropdown|更多操作/)
+  assert.match(modelPage, /title="移除模型记录"[\s\S]*?@ok="draftToRemove && removeDraft\(draftToRemove\)"/)
+  assert.match(modelPage, /<a-popover v-if="publicationBlocker\(record\)"[\s\S]*?查看原因/)
+  assert.match(modelPage, /<div class="model-filters">\s*<a-radio-group v-model:value="typeFilter" aria-label="模型类别"/)
+  const filters = modelPage.match(/<div class="model-filters">[\s\S]*?<\/div>/)?.[0] ?? ''
+  const controls = filters.match(/<a-(?:radio-group|input)\b[^>]*>/g) ?? []
+  assert.equal(controls.length, 4)
+  assert.ok(controls.every(control => control.includes(':size="filterSize"')))
+  assert.match(modelPage, /\{\{ typeLabels\[type\] \}\} \(\{\{ categoryCounts\[type\] \}\}\)/)
+  assert.doesNotMatch(modelPage, /<a-radio-group[^>]+aria-label="上架状态"/)
   assert.match(modelPage, /key="model"[^>]*fixed="left"/)
-  assert.match(modelPage, /key="offerings"[^>]*title="操作" fixed="right"/)
-  assert.match(modelPage, /@container catalog-card[\s\S]*--catalog-model-width: clamp\([\s\S]*--catalog-actions-width: clamp\(/)
+  assert.match(modelPage, /key="actions" title="操作" fixed="right" :width="190"/)
+  assert.equal((modelPage.match(/title="操作" fixed="right" :width="144"/g) ?? []).length, 2)
+  assert.match(modelPage, /@container catalog-card[\s\S]*--catalog-model-width: clamp\(/)
+  assert.match(modelPage, /class="model-table"[^>]+:scroll="\{ x: 1144 \}"/)
+  assert.doesNotMatch(modelPage, /channel-rates-scroll|\.description-body\s*\{[^}]*overflow/)
 })
 
 test('model identity icons are shared across task and diagnostic displays', () => {
@@ -78,53 +139,76 @@ test('model identity icons are shared across task and diagnostic displays', () =
   }
   assert.match(modelPage, /<ModelIcon :model-id="change\.model_id" :upstream="change\.icon"/)
   assert.match(modelPage, /<ModelIcon :model-id="selectedRow\.model_id" :upstream="selectedRow\.catalog\?\.upstream_spec\.icon"/)
-  assert.match(modelPage, /<ModelIcon :model-id="savedPrice\.offering\.model_id" :upstream="savedCatalogModel\?\.upstream_spec\.icon"/)
+  assert.match(operationsModal, /<ModelIcon :model-id="offering\?\.model_id \|\| modelId"/)
+})
+
+test('unpublished model names show an icon without the platform ID', () => {
+  const pending = modelPage.match(/<a-table v-if="listingTab === 'unpublished'"[\s\S]*?<a-table-column key="model"[\s\S]*?<\/a-table-column>/)?.[0] ?? ''
+  assert.match(pending, /<ModelIcon :model-id="record\.model_id"/)
+  assert.match(pending, /\{\{ record\.display_name \|\| record\.model_id \}\}/)
+  assert.match(pending, /type="link"[^>]*@click="detailOfferingId = record.offering_id">查看能力/)
+  assert.match(modelPage, /\.model-details-link\s*\{[^}]*margin-top: 6px/)
+  assert.doesNotMatch(pending, /public_model_id|<code/)
 })
 
 test('operator rows keep one status pill and move protocol details into the drawer', () => {
-  const modelColumn = modelPage.match(/<a-table-column key="model"[\s\S]*?<\/a-table-column>/)?.[0] ?? ''
+  const modelColumn = modelPage.match(/<a-table-column key="model"[^>]*fixed="left"[\s\S]*?<\/a-table-column>/)?.[0] ?? ''
   const actionsColumn = modelPage.match(/<a-table-column key="offerings"[\s\S]*?<\/a-table-column>/)?.[0] ?? ''
   assert.equal((modelColumn.match(/<a-tag/g) ?? []).length, 1)
   assert.doesNotMatch(modelColumn, /configured_api|advertised_protocols|v-for/)
-  assert.match(modelColumn, /查看能力/)
+  assert.match(modelColumn, /type="link"[^>]*@click="detailId = record.model_id">查看能力/)
+  assert.match(modelPage, /key="channel-model"[\s\S]*?type="link"[^>]*@click="detailOfferingId = record.offering_id">查看能力/)
+  assert.doesNotMatch(rowActions, /查看能力/)
   assert.match(modelPage, /title="模型能力详情"[\s\S]*平台可配置[\s\S]*当前公开接口/)
   assert.doesNotMatch(actionsColumn, /configurableTextWires|配置.*Responses|配置.*Gemini/)
-  assert.match(actionsColumn, /v-if="!modelTestBlocker\(item\)"[^>]*@click="openTest\(item\)">测试模型/)
-  assert.match(actionsColumn, /v-else[^>]*@click="openTest\(item\)">测试记录/)
-  assert.match(modelPage, /:model-id="testEditor\.modelId"\s+:icon="testEditor\.icon" :blocker="testEditor\.blocker"/)
+  assert.equal((actionsColumn.match(/@configure="openOperations\(record\)"/g) ?? []).length, 1)
+  assert.doesNotMatch(actionsColumn, /open(Test|ImageTest|CapabilityEditor)|测试记录/)
+  assert.equal((operationsModal.match(/<a-modal\b/g) ?? []).length, 2)
+  assert.match(operationsModal, /tab="模型配置"[\s\S]*<CapabilityTemplateModal[^>]+:snapshot-id="snapshotId \|\| newModel\?\.snapshotId"/)
+  assert.match(operationsModal, /tab="下游说明"[\s\S]*v-model:value="publicDescriptionInput"/)
+  assert.match(operationsModal, /title="连通性测试"[\s\S]*<OperatorModelTestModal[^>]+:editing-template="testTemplate" current-only/)
+  assert.doesNotMatch(operationsModal, /编辑预览|PublicModelCard|tab="连通性测试"|保存说明/)
+  assert.match(modelPage, /@readiness-changed="state\.refreshUpstreamOfferings\(\)"/)
+  assert.match(operationsModal, /:save-configuration="newModel \? undefined : saveConfiguration"[^>]+@saved="configurationSaved"/)
+  const operationsBlock = modelPage.match(/<ModelOperationsModal v-if="operationsEditor"[\s\S]*?<\/ModelOperationsModal>/)?.[0]
+  assert.ok(operationsBlock)
+  assert.doesNotMatch(operationsBlock, /editManualMarkup|publishOffering|修改加价|>上架</)
+  assert.doesNotMatch(operationsModal, /priceVersionId|price-version-id/)
+  assert.match(rowActions, /!published && publicationBlocker[\s\S]*disabled>上架/)
+  assert.match(operationsModal, /:destroy-inactive-tab-pane="false"/)
   assert.doesNotMatch(actionsColumn, /\{\{ item\.public_model_id \}\}|offeringStatus\(|executionGroup\(/)
 })
 
-test('offering pricing submits one explicit markup and previews all channels in yuan', () => {
-  const priceModal = modelPage.match(/<a-modal[^>]*title="配置平台售价"[\s\S]*?<\/a-modal>/)?.[0] ?? ''
-  assert.equal((modelPage.match(/suffix="%"/g) ?? []).length, 1)
-  assert.match(priceModal, /v-model:value="priceEditor\.markupPercent"[^>]*suffix="%"/)
-  assert.match(priceModal, /disabled: state\.busy \|\| !editorMarkupValid/)
-  assert.match(priceModal, /<th>上游估算成本（元）<\/th><th>平台估算售价（元）<\/th>/)
-  assert.match(priceModal, /v-for="rate in editorPrices"/)
-  assert.match(priceModal, /<TieredPricePreview v-if="priceEditor\.unit === 'tiered'[^>]*:markup="editorMarkup"/)
-  assert.match(tieredPreview, /row\.example\.total \* factor/)
-  assert.match(modelPage, /markupPercent: offering\?\.aicost_billing\?\.markup_percent \?\? ''/)
-  assert.match(modelPage, /\{\{ savedPrice\.offering\.aicost_billing\.markup_percent \}\}%/)
-  assert.match(modelPage, /editorMarkupValid\.value \? 1 \+ Number\(editorMarkup\.value\) \/ 100 : undefined/)
-  assert.match(modelPage, /channelPrices\(editor\.row\)\.flatMap\(channel =>\s+channelRates\(channel, editor\.unit, factor\)/)
-  assert.match(modelPage, /if \(!editor \|\| props\.state\.busy \|\| !editorMarkupValid\.value \|\| cnyPerUSD\.value !== 1\) return/)
-  assert.match(modelPage, /expectedVersion: offering\?\.version \?\? 0/)
-  assert.match(modelPage, /expected_version: editor\.expectedVersion,\s+capability: editor\.capability, markup_percent: editorMarkup\.value/)
-  assert.match(modelPage, /state\.formatPoints\(savedPrice\.offering\.pricing_rule\[field\]\)/)
-  assert.match(priceModal, /1 元 = 1 积分，不做汇率换算/)
-  assert.doesNotMatch(priceModal, /formatPoints|US\$/)
-  assert.doesNotMatch(modelPage, /upstreamMarkup\(|saveUpstreamMarkup\(|default_(markup_percent|price_multiplier)|quota_per_usd|channel_markups/)
+test('model lists keep pricing inside the unified editor instead of the action column', () => {
+  assert.equal((modelPage.match(/<ModelRowActions\b/g) ?? []).length, 3)
+  assert.doesNotMatch(modelPage + rowActions, /openSavedPrice|售价查看\/修改/)
+  assert.match(rowActions, /published \? '下架' : '上架'[\s\S]*配置 \/ 测试[\s\S]*>移除<\/a-button>/)
+  assert.match(rowActions, /\.model-row-actions \{[^}]*flex-wrap: wrap/)
+  assert.doesNotMatch(modelPage, /manualPriceEditor|priceEditor|saveUpstreamPriceDraft/)
+  assert.match(operationsModal, /key="price" tab="平台售价"[\s\S]*v-model:value="markupInput"/)
+  assert.match(operationsModal, /expected_revision: configuration\.revision, expected_status: configuration\.status/)
+})
+
+test('listing price shows reference rates directly when available', () => {
+  const listing = readFileSync(new URL('../src/modules/model-diagnostics/ModelListingPrice.vue', import.meta.url), 'utf8')
+  assert.match(listing, /加价 \{\{ price\.markup \}\}%[\s\S]*v-for="rate in price\.rates"[\s\S]*加价后参考/)
+  assert.match(listing, /!price\.rates\.length[^>]*>暂无可核实预估/)
+  assert.doesNotMatch(listing, /<details\b/)
 })
 
 test('user model detail is read-only and never requests quotes or submits jobs', () => {
   assert.match(publicPage, /title="模型详情"/)
   assert.match(publicPage, /<ModelPrice :price="selectedModel.price"/)
-  assert.doesNotMatch(publicPage, /api\.|<a-form|获取报价|提示词|提交生成|公开参数名/)
+  assert.match(publicPage, /state\.api\.publicModel\(id, request.signal\)/)
+  assert.match(publicPage, /selectedModel\.value = undefined[\s\S]*await props\.state\.api\.publicModel/)
+  assert.match(publicPage, /if \(request\.signal\.aborted\) return[\s\S]*selectedModel\.value = model/)
+  assert.doesNotMatch(publicPage, /api\.(?:quoteParameters|startGeneration|submit)|<a-form|获取报价|提示词|提交生成|公开参数名/)
   assert.match(publicPage, /<ModelGuide[^>]+:model="selectedModel"/)
   assert.equal(modeSummary(['text_to_image', 'image_to_image', 'text_to_image', 'unknown']), '文生图、图生图')
   assert.deepEqual(publicModelParameters({ count: { minimum: 5, maximum: 30 }, stream: true, quality: { values: ['auto', 'internal'] }, internal_cost: 2 }, text => text === 'internal' ? '' : text), [
-    { key: 'stream', label: '流式响应', value: '支持' }, { key: 'count', label: '时长（秒）', value: '5–30' }, { key: 'quality', label: '质量', value: 'auto' },
+    { key: 'stream', label: '流式响应', value: '支持', required:false, defaultValue:'' },
+    { key: 'count', label: '时长（秒）', value: '5–30', required:false, defaultValue:'' },
+    { key: 'quality', label: '质量', value: 'auto', required:false, defaultValue:'' },
   ])
 })
 
@@ -133,80 +217,408 @@ const image = {
   channel_prices: [{ group: 'standard', usd_rates: { per_request: '0.4' } }],
 }
 const draft = { public_model_id: 'demo-image', status: 'draft', pricing_rule: { unit: 'request', per_request: '0.4' } }
+const testedPrice = { price_version_id: 'price-v1', price_ready: true, connectivity_status: 'passed', can_publish: true }
+
+test('listing uses the lowest comparable price and shows only markup when unknown', () => {
+  const offering = { ...draft, group: 'g', aicost_billing: { markup_percent: '25', points_per_usd: '1' } }
+  const price = listingPriceSummary(offering, { ...image, channel_prices: [{ group: 'costly', usd_rates: { per_request: '0.9' } }, ...image.channel_prices] })
+  assert.deepEqual(price, { markup: '25', rates: [{ label: '/次', upstream: 0.4, marked: 0.5 }] })
+  const tiered = { ...offering, pricing_rule: { unit: 'tiered' } }
+  assert.deepEqual(listingPriceSummary(tiered), { markup: '25', rates: [] })
+  const dynamic = { ...image, billing_unit: 'tiered', upstream_spec: { billing_expr: '(len <= 100000 ? tier("standard", p*1+c*2+cr*0+cc*0) : tier("long", p*3+c*4+cr*0+cc*0))', enable_groups: ['a','b'], group_ratios: { a: 3, b: 1, disabled: 0.01 } } }
+  const [lowest] = listingPriceSummary(tiered, dynamic).rates
+  assert.equal(lowest.reference, true)
+  assert.ok(Math.abs(lowest.upstream - 1.2) < 1e-12)
+  assert.ok(Math.abs(lowest.marked - 1.5) < 1e-12)
+})
 
 async function loadModelSetup(state) {
   // Tests can override the live list to exercise pricing-only and historical
   // entries independently from the list returned by AiCost.
   state.upstreamSnapshot ??= { id: 'snapshot-demo', source_scope: 'primary-token' }
   state.api ??= { upstreamModelVisibility: async () => ({ model_ids: Object.values(state.upstreamCatalog ?? {}).flat().map(model => model.model_id) }) }
-  const sfcUrl = new URL('../src/modules/model-diagnostics/index.vue', import.meta.url)
-  const { descriptor } = parse(modelPage, { filename: 'model-diagnostics/index.vue' })
-  const script = compileScript(descriptor, { id: 'model-diagnostics-test' }).content
+  state.clearMessages ??= function () { this.alert = '' }
+  return loadSetup('index.vue', modelPage, { state })
+}
+
+async function loadSetup(filename, source, props, listeners = {}) {
+  const sfcUrl = new URL(`../src/modules/model-diagnostics/${filename}`, import.meta.url)
+  const { descriptor } = parse(source, { filename })
+  const script = compileScript(descriptor, { id: filename }).content
   const js = ts.transpileModule(script, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText
   const linked = js.replace(/^import (\w+) from ['"]\.\.?\/[^'"]+\.vue['"];?$/gm, 'const $1 = {};')
     .replace(/from ['"](vue|\.\.?\/[^'"]+)['"]/g, (_, name) => `from ${JSON.stringify(name === 'vue' ? import.meta.resolve(name) : new URL(`${name}.ts`, sfcUrl).href)}`)
-  const { default: component } = await import(`data:text/javascript,${encodeURIComponent(`${linked}\n//# sourceURL=model-diagnostics/index.vue`)}`)
+  const { default: component } = await import(`data:text/javascript,${encodeURIComponent(`${linked}\n//# sourceURL=model-diagnostics/${filename}`)}`)
   const renderer = createRenderer({
     createComment: () => ({}), insert: () => {}, remove: () => {},
   })
-  const mounted = renderer.createApp({ ...component, render: () => null }, { state }).mount({}).$.setupState
+  const mounted = renderer.createApp({ ...component, render: () => null }, { ...props, ...listeners }).mount({}).$.setupState
   await nextTick()
   return mounted
 }
 
-test('unsupported image models keep their capability category and are also listed in the diagnostic tab', async () => {
-  const reason = '平台还不能接收这个模型需要的源视频。'
-  const unsupported = { ...image, capability: 'text', advertised_modes: ['text_to_image'], support_issue: reason, upstream_spec: { supported_endpoint_types: ['openai'] } }
-  const offering = { ...draft, model_id: unsupported.model_id, display_name: 'Test image', offering_id: 'offering-image', available: true, version: 1 }
-  const allowed = { ...offering, model_id: 'normal-image', public_model_id: 'normal-image', offering_id: 'offering-normal', capability: 'image_generation' }
-  const enabled = []
-  const saved = []
-  const state = reactive({
-    upstreamSnapshot: { id: 'snapshot-demo', source_scope: 'primary-token' },
-    upstreamCatalog: { text: [], image: [unsupported, { ...image, model_id: 'normal-image' }], video: [], other: [] },
-    upstreamOfferings: [offering, allowed],
-    clearMessages() {}, setUpstreamOfferingEnabled: async (...args) => enabled.push(args),
-    saveUpstreamPriceDraft: async (...args) => saved.push(args),
+test('picker hands off temporary catalog and manual selections without creating records', async () => {
+  const channel = { id: 'aicost', adapter: 'aicost', name: 'Primary', credential_scope: 'primary-token' }
+  const catalogItem = { ...image, model_id: 'catalog-model', upstream_spec: { icon: 'openai', description: 'Upstream text' } }
+  const legacy = { ...draft, model_id: 'legacy-model', credential_scope: channel.credential_scope, current_configuration_revision: 0, configuration_version: 10 }
+  const saved = { ...legacy, model_id: 'saved-model', current_configuration_revision: 1 }
+  const otherChannel = { ...saved, model_id: catalogItem.model_id, credential_scope: 'channel:other', public_model_id: catalogItem.model_id }
+  const created = { ...draft, offering_id: 'created', model_id: catalogItem.model_id, current_configuration_revision: 1 }
+  let refreshes = 0
+  const forbiddenWrite = () => assert.fail('Picker must never write a model')
+  const state = reactive({ upstreamOfferings: [legacy, saved, otherChannel], explain: ({ message }) => message,
+    async refreshUpstreamOfferings() { refreshes++; this.upstreamOfferings = [...this.upstreamOfferings, created] },
+    api: {
+      upstreamChannels: async () => ({ items: [channel] }),
+      upstreamModels: async () => ({ items: [{ id: 'snapshot-a', source_scope: channel.credential_scope }] }),
+      upstreamModelCatalog: async () => ({ image: [catalogItem], default_markup_percent: '23' }),
+      upstreamModelVisibility: async () => ({ model_ids: ['catalog-model', 'manual-model', 'legacy-model', 'saved-model'] }),
+      addChannelModel: forbiddenWrite, addOperatorDeclaredModel: forbiddenWrite, createModelConfiguration: forbiddenWrite,
+    },
   })
   const page = await loadModelSetup(state)
-  assert.equal(page.typeLabels.unsupported, '暂不支持')
-  assert.deepEqual(page.categoryCounts, { text: 0, image: 2, video: 0, other: 0, unsupported: 1 })
-  page.typeFilter = 'image'
-  assert.deepEqual(page.filteredRows.map(row => row.model_id), [unsupported.model_id, 'normal-image'])
-  page.typeFilter = 'unsupported'
-  assert.deepEqual(page.filteredRows.map(row => row.model_id), [unsupported.model_id])
-  const [row] = page.filteredRows
-  assert.equal(page.supportReason(row), reason)
-  assert.deepEqual(page.modelModeTags(row), [{ mode: 'text_to_image', label: '文生图', configured: false }])
-  assert.equal(page.editBlocker(row), reason)
-  page.addModel(unsupported.model_id, 'snapshot-demo')
-  assert.equal(state.alert, reason)
-  assert.equal(page.priceEditor, null)
-  page.search = 'not-present'
-  assert.deepEqual(page.filteredRows, [])
-  assert.equal(page.categoryCounts.unsupported, 1)
-  assert.equal(page.enableBlocker(row, offering), reason)
-  await page.enableOffering(offering)
-  assert.deepEqual(enabled, [])
-  await page.enableOffering(allowed)
-  assert.deepEqual(enabled, [['offering-normal', true]])
-  page.openEditor(page.modelRows.find(row => row.model_id === allowed.model_id), allowed)
-  page.priceEditor.markupPercent = '5'
-  state.upstreamCatalog.image[1].support_issue = reason
-  await page.savePrice()
-  assert.deepEqual(saved, [])
-  assert.equal(state.alert, reason)
+  const selections = []
+  const picker = await loadSetup('AddChannelModelModal.vue', modelPicker, { state }, { onConfigure: value => selections.push(value) })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(picker.error, '')
+  assert.deepEqual(picker.rows.map(row => row.model_id), ['catalog-model', 'manual-model', 'legacy-model'])
+  picker.selected = 'catalog-model'
+  picker.continueConfiguration()
+  const [catalogSelection] = selections
+  assert.equal(catalogSelection.channel.id, channel.id)
+  assert.equal(catalogSelection.modelType, 'image')
+  assert.equal(catalogSelection.upstreamDescription, 'Upstream text')
+  assert.deepEqual(catalogSelection.price, { catalog_price: { snapshot_id: 'snapshot-a', model_id: 'catalog-model',
+    expected_version: 0, capability: catalogItem.capability, markup_percent: '23', ledger_only: undefined } })
+  page.configureAddedModel(catalogSelection)
+  assert.equal(page.operationsEditor.initialTab, 'price')
+  assert.equal(page.operationsOffering, undefined, 'same upstream ID on another channel must not bind to that offering')
+  assert.equal(page.listingTab, 'published')
+  page.operationsEditor = null
 
-  const published = { ...offering, status: 'published' }
-  state.upstreamOfferings = [published, allowed]
-  assert.equal(page.offeringStatus(published), '已上架')
-  page.openEditor(row, published)
-  assert.equal(page.savedPrice.offering.offering_id, published.offering_id)
-  assert.match(modelPage, /class="model-support-reason">\{\{ supportReason\(selectedRow\) \}\}/)
-  assert.match(modelPage, /v-if="item.status === 'published'"[^>]*\s+ok-text="确认"[^>]*setUpstreamOfferingEnabled\(item.offering_id, false\)/)
+  picker.selected = 'manual-model'
+  picker.protocol = 'openai_videos'
+  picker.billingGroup = ' custom '
+  picker.upstreamRate = '0.8'
+  picker.billingUnit = 'second'
+  picker.continueConfiguration()
+  assert.equal(selections[1].modelType, 'video')
+  assert.deepEqual(selections[1].price, { operator_declared: { model_id: 'manual-model', protocol: 'openai_videos',
+    billing_group: 'custom', markup_percent: '23', upstream_usd: '0.8', billing_unit: 'second' } })
+  picker.selected = 'legacy-model'
+  picker.continueConfiguration()
+  assert.equal(selections[2], state.upstreamOfferings[0], 'explicit legacy adoption opens the same saved offering')
+  assert.equal(state.upstreamOfferings.length, 3)
+  assert.equal(refreshes, 0)
+  page.configureAddedModel(catalogSelection)
+  await page.createdOperatorModel()
+  assert.equal(page.operationsEditor, null)
+  assert.equal(page.listingTab, 'unpublished')
+  assert.equal(refreshes, 1)
+  assert.ok(page.pendingRows.some(row => row.offering_id === 'created'))
 })
 
-test('picture filters compose with search and a catalog test uses the raw model ID without an offering', async () => {
+test('model settings show the display name and resolve the bound channel by scope', async () => {
+  const mount = (offering, api = {}) => loadSetup('ModelOperationsModal.vue', operationsModal, {
+    state: { api }, modelId: 'platform-id', modelType: 'text', blocker: '', offering,
+  })
+  const offering = { display_name: '示例模型', model_id: 'upstream-id', credential_scope: 'channel:custom' }
+  const custom = await mount(offering, { upstreamChannels: async () => ({ items: [{ credential_scope: 'channel:custom', name: '自定义渠道' }] }) })
+  assert.equal(custom.modelName, '示例模型')
+  assert.equal(custom.channelName, '自定义渠道')
+  assert.equal((await mount(offering)).channelName, 'custom')
+  assert.equal((await mount({ ...offering, credential_scope: 'primary-token' })).channelName, 'AICost 主渠道')
+  assert.equal((await mount(undefined)).channelName, '未绑定')
+  assert.match(operationsModal, /<strong>\{\{ modelName \}\}<\/strong>[\s\S]*渠道：\{\{ channelName \}\}/)
+})
+
+test('unified editor submits capability, markup and copy in one PUT and advances the revision only on success', async () => {
+  const calls = []
+  const modelId = 'platform-id'
+  const template = { schema_version: 1, model_id: modelId, capabilities: [] }
+  const config = { public_model_id: modelId, offering_id: 'offering', status: 'draft', revision: 0, legacy_price_version_id: 'legacy-pin',
+    model_type: 'text', template, public_description: '旧说明', markup_percent: '5', supports_markup_edit: true }
+  const api = {
+    modelConfiguration: async model => { calls.push(['GET', model]); return config },
+    saveModelConfiguration: async (model, body) => {
+      calls.push(['PUT', model, JSON.parse(JSON.stringify(body))])
+      if (calls.length === 2) throw new Error('配置已变化')
+      return { ...config, revision: calls.length - 2, legacy_price_version_id: undefined, markup_percent: '15', public_description: '新说明' }
+    },
+  }
+  const modal = await loadSetup('ModelOperationsModal.vue', operationsModal, { state: { api }, modelId, modelType: 'text', blocker: '', initialTab: 'price' })
+  assert.equal(modal.activeTab, 'price')
+  assert.equal(modal.canEdit, false)
+  await modal.loadConfiguration()
+  assert.equal(modal.markupInput, '5')
+  modal.markupInput = ' -5 '
+  assert.equal(modal.saveBlocked, true)
+  await assert.rejects(modal.saveConfiguration(template))
+  assert.equal(calls.length, 1)
+  modal.markupInput = ' 15 '
+  modal.publicDescriptionInput = ' 新说明 '
+  await assert.rejects(modal.saveConfiguration(template), { message: '配置已变化' })
+  assert.equal(modal.markupInput, ' 15 ')
+  assert.equal(modal.publicDescriptionInput, ' 新说明 ')
+  const payload = { expected_revision: 0, expected_status: 'draft', legacy_price_version_id: 'legacy-pin', template, markup_percent: '15', public_description: '新说明' }
+  assert.deepEqual(calls[1], ['PUT', modelId, payload])
+  const saved = await modal.saveConfiguration(template)
+  assert.deepEqual(calls[2], ['PUT', modelId, payload])
+  modal.configurationSaved(saved.status, saved.public_description)
+  await modal.saveConfiguration(template)
+  assert.deepEqual(calls[3], ['PUT', modelId, { expected_revision: 1, expected_status: 'draft', template }])
+})
+
+test('new model price inputs are submitted atomically without modifying the transient picker selection', async () => {
+  const calls = []
+  const template = { schema_version: 1, model_id: '', capabilities: [] }
+  for (const price of [
+    { catalog_price: { snapshot_id: 'snapshot', model_id: 'upstream-id', expected_version: 0, markup_percent: '5' } },
+    { operator_declared: { model_id: 'upstream-id', protocol: 'openai_chat', billing_group: 'g', markup_percent: '5' } },
+  ]) {
+    const newModel = { modelId: 'upstream-id', modelType: 'text', channel: { id: 'custom', name: '自定义渠道' }, price }
+    const api = { createModelConfiguration: async (...args) => { calls.push(args); return { public_model_id: 'mdl-new' } } }
+    const modal = await loadSetup('ModelOperationsModal.vue', operationsModal, { state: { api }, modelId: newModel.modelId, modelType: 'text', blocker: '', newModel })
+    assert.equal(modal.channelName, '自定义渠道')
+    assert.equal(modal.markupInput, '5')
+    assert.equal(modal.testBlocker, '请先检查当前配置并启用至少一项能力。')
+    modal.editor = { canTest: true, currentTestTemplate: () => template }
+    assert.equal(modal.testBlocker, '')
+    modal.openTest()
+    assert.deepEqual(modal.testTemplate, { ...template, model_id: newModel.modelId })
+    modal.markupInput = ' 15 '
+    modal.publicDescriptionInput = ' 用户侧描述 '
+    assert.deepEqual(calls, [])
+    assert.deepEqual(await modal.createConfiguration(template), { public_model_id: 'mdl-new' })
+    const key = Object.keys(price)[0]
+    assert.deepEqual(calls.pop(), [{ [key]: { ...price[key], markup_percent: '15' }, template, public_description: '用户侧描述' }, 'custom'])
+    assert.equal(price[key].markup_percent, '5')
+  }
+})
+
+test('operator edits user-facing copy in its own tab and saves or clears it with the template', async () => {
+  const { createMockApi } = await import('../src/api/mock.ts')
+  const api = createMockApi('admin')
+  api.setToken('mock-admin')
+  const { items } = await api.upstreamOfferings()
+  const item = items.find(row => row.public_model_id === 'demo-text')
+  // Seed the synthetic demo fixture; all operator edits below use the unified API.
+  const fixture = await api.capabilityDraft(item.public_model_id)
+  if (!fixture.version) await api.saveCapabilityDraft(item.public_model_id, 0, fixture.template)
+  if (item.status !== 'published') await api.setUpstreamOfferingEnabled(item.offering_id, true)
+  const state = reactive({ api, modelImportsDisabled: true, upstreamOfferings: (await api.upstreamOfferings()).items,
+    async refreshUpstreamOfferings() { this.upstreamOfferings = (await api.upstreamOfferings()).items },
+    explain: error => error.message,
+  })
+  const page = await loadModelSetup(state)
+  const current = state.upstreamOfferings.find(row => row.offering_id === item.offering_id)
+  current.upstream_description = '渠道保存的原始说明'
+  page.openChannelOperations(current)
+  assert.equal(page.operationsUpstreamDescription, '渠道保存的原始说明')
+  const openEditor = () => loadSetup('ModelOperationsModal.vue', operationsModal, {
+    state, modelId: item.public_model_id, modelType: 'text', blocker: '', offering: page.operationsOffering,
+  }, { onPublicDescriptionSaved: page.publicDescriptionSaved })
+  const description = '适合长文摘要。\n也可以解释代码。'
+  let modal = await openEditor()
+  const currentConfig = await modal.loadConfiguration()
+  modal.publicDescriptionInput = ` ${description} `
+  const save = async () => {
+    const saved = await modal.saveConfiguration(currentConfig.template)
+    modal.configurationSaved(saved.status, saved.public_description)
+  }
+  await save()
+  assert.equal(modal.savedDescription, description)
+  assert.equal(page.operationsOffering.public_description, description)
+  assert.equal((await api.publicModels()).items.find(model => model.id === item.public_model_id).description, description)
+  assert.equal((await api.publicModel(item.public_model_id)).description, description)
+  modal = await openEditor()
+  await modal.loadConfiguration()
+  assert.equal(modal.publicDescriptionInput, description)
+  modal.publicDescriptionInput = ''
+  await save()
+  assert.equal((await api.publicModel(item.public_model_id)).description, undefined)
+  assert.equal(state.upstreamOfferings.find(row => row.offering_id === item.offering_id).status, 'published')
+  assert.match(modelPage, /title="上游说明"/)
+  assert.doesNotMatch(modelPage, /编辑公开说明|添加公开说明/)
+  assert.match(operationsModal, /<h3>上游说明<\/h3>[\s\S]*<label[^>]+>下游说明<\/label>[\s\S]*<a-textarea[\s\S]*>保存配置/)
+  assert.match(publicCard, /props\.model\.description/)
+  assert.match(publicPage, /publicDescription\(selectedModel\.description, 4096\)/)
+})
+
+test('saved markup comparisons use the pinned billing source without fabricating prices', () => {
+  for (const [points_per_usd, saved] of [['1', '0.600000'], ['2', '1.200000']]) {
+    const item = { ...draft, price_multiplier: '1',
+      aicost_billing: { markup_percent: '50', points_per_usd }, pricing_rule: { unit: 'request', per_request: saved } }
+    const [rate] = savedMarkupComparison(item, '25').rates
+    assert.equal(rate.current, saved)
+    assert.ok(Math.abs(rate.upstream - 0.4) < 1e-12)
+    assert.ok(Math.abs(rate.estimated - 0.5 * Number(points_per_usd)) < 1e-12)
+    assert.equal(savedMarkupComparison(item, 'bad').rates[0].estimated, undefined)
+  }
+  const item = { ...draft, model_id: 'same-upstream-id', price_multiplier: '1',
+    aicost_billing: { markup_percent: '50', points_per_usd: '1' },
+    pricing_rule: { unit: 'token', per_1000_uncached_input: '0.75', per_1000_output: '1.50', per_1000_cache_read: '0' },
+  }
+  assert.deepEqual(savedMarkupComparison(item, '100').rates, [
+    { field: 'per_1000_uncached_input', upstream: 0.5, current: '0.75', estimated: 1 },
+    { field: 'per_1000_output', upstream: 1, current: '1.50', estimated: 2 },
+    { field: 'per_1000_cache_read', upstream: 0, current: '0', estimated: 0 },
+    { field: 'per_1000_cache_write', upstream: undefined, current: undefined, estimated: undefined },
+  ])
+  for (const dynamic of [{ ledger_only: true }, { pricing_rule: { unit: 'tiered' } }, { model_id: '火山-超分-720p' }]) {
+    assert.deepEqual(savedMarkupComparison({ ...item, ...dynamic }, '100'), { actualLedgerOnly: true, rates: [] })
+  }
+  for (const aicost_billing of [undefined, { points_per_usd: '0', markup_percent: '50' },
+    { points_per_usd: '1', channel_markups: { estimate: '50' } }]) {
+    assert.deepEqual(savedMarkupComparison({ ...item, aicost_billing }, '100').rates[0],
+      { field: 'per_1000_uncached_input', upstream: undefined, current: '0.75', estimated: undefined })
+  }
+})
+
+test('configuration opens the exact stored offering without a catalog or a write', async () => {
+  const items = ['primary-token', 'channel:extra'].map((credential_scope, i) => ({ ...draft,
+    offering_id: `offering-${i}`, model_id: 'same-upstream-id', public_model_id: `model-${i}`, credential_scope,
+    status: i === 0 ? 'published' : 'unpublished', source_snapshot_id: `frozen-${i}`, manual_source: i === 1,
+  }))
+  const state = reactive({ modelImportsDisabled: true, upstreamOfferings: items, upstreamCatalog: null })
+  const page = await loadModelSetup(state)
+  for (const item of items) {
+    page.openChannelOperations(item)
+    assert.equal(page.operationsEditor.initialTab, 'configuration')
+    assert.equal(page.operationsEditor.modelId, item.public_model_id)
+    assert.equal(page.operationsOffering.offering_id, item.offering_id)
+    assert.equal(page.operationsEditor.snapshotId, item.manual_source ? undefined : item.source_snapshot_id)
+  }
+})
+
+test('configured drafts and withdrawn models can be removed by offering ID even if refresh is stale', async () => {
+  const item = { ...draft, offering_id: 'draft-id', configuration_version: 1, status: 'draft' }
+  const withdrawn = { ...item, offering_id: 'withdrawn-id', status: 'unpublished' }
+  const calls = []
+  const state = reactive({ upstreamOfferings: [item, withdrawn], clearMessages() {}, explain: err => err.message,
+    refreshUpstreamOfferings: async () => {},
+    api: { upstreamModelVisibility: async () => ({ model_ids: [] }), removeUpstreamDraft: async id => { calls.push(id) } },
+  })
+  const page = await loadModelSetup(state)
+  assert.equal(page.pendingRows.length, 2)
+  await page.removeDraft({ ...item, status: 'published' })
+  assert.deepEqual(calls, [])
+  await page.removeDraft(withdrawn)
+  await page.removeDraft(item)
+  assert.deepEqual(calls, ['withdrawn-id', 'draft-id'])
+  assert.deepEqual(page.pendingRows, [])
+})
+
+test('111 priced but unconfigured rows stay out of pending; only saving configuration adds a row', async () => {
+  const item = { ...draft, offering_id: 'new-draft', public_model_id: 'new-model', model_id: 'new-model', display_name: 'New model', capability: 'image_generation', status: 'draft', price_ready: true }
+  const existing = Array.from({ length: 111 }, (_, i) => ({ ...item, offering_id: `catalog-${i}`, public_model_id: `catalog-${i}`, model_id: `catalog-${i}`, status: i % 2 ? 'draft' : 'unpublished' }))
+  let refreshes = 0
+  const state = reactive({ upstreamOfferings: [...existing, item],
+    refreshUpstreamOfferings: async () => { refreshes++ },
+    async setUpstreamOfferingEnabled() { state.upstreamOfferings = [{ ...item, status: 'published', available: true }]; return true },
+  })
+  const page = await loadModelSetup(state)
+  assert.deepEqual(page.pendingRows, [])
+  page.configureAddedModel(item)
+  assert.equal(page.listingTab, 'published')
+  assert.deepEqual(page.pendingRows, [])
+  await page.configurationSaved('draft')
+  assert.equal(page.listingTab, 'unpublished')
+  assert.equal(page.savedConfiguration, 'new-model')
+  assert.equal(refreshes, 1)
+  page.operationsEditor = null
+  assert.deepEqual(page.pendingRows.map(row => row.offering_id), ['new-draft'])
+  assert.deepEqual(page.filteredRows, [])
+  state.upstreamOfferings = [{ ...item, current_configuration_revision: 1 }]
+  assert.equal(page.pendingRows.length, 1)
+  page.openChannelOperations(page.pendingRows[0])
+  page.search = 'old search'
+  await page.publishOffering(item)
+  assert.equal(page.listingTab, 'published')
+  assert.equal(page.operationsEditor, null)
+  assert.deepEqual(page.pendingRows, [])
+  assert.deepEqual(page.filteredRows.map(row => row.model_id), ['new-model'])
+})
+
+test('saving a published model refreshes its contract while leaving it listed and the editor open', async () => {
+  const item = { ...draft, offering_id:'existing', public_model_id:'existing', model_id:'existing', capability:'text', status:'published', available:true, configuration_version:1 }
+  let refreshes = 0
+  const state = reactive({ upstreamOfferings:[item],
+    refreshUpstreamOfferings: async () => { refreshes++; state.upstreamOfferings = [{ ...item, configuration_version:2 }] },
+    setUpstreamOfferingEnabled: async () => { assert.fail('live save must not change listing state') },
+  })
+  const page = await loadModelSetup(state)
+  page.openChannelOperations(item)
+  await page.configurationSaved('published')
+  assert.equal(refreshes, 1)
+  assert.equal(page.listingTab, 'published')
+  assert.equal(page.savedConfigurationStatus, 'published')
+  assert.equal(page.operationsEditor.modelId, 'existing')
+  assert.equal(page.operationsOffering.configuration_version, 2)
+  assert.deepEqual(page.pendingRows, [])
+})
+
+test('a published model without an optional template moves to pending after withdrawal and refresh', async () => {
+  const item = { ...draft, offering_id: 'formerly-live', model_id: 'existing', public_model_id: 'existing', status: 'published', configuration_version: 0, price_ready: true, previously_published: true }
+  const legacy = { ...item, offering_id: 'legacy', model_id: 'legacy', status: 'unpublished', previously_published: false }
+  const state = reactive({ upstreamOfferings: [item, legacy],
+    async setUpstreamOfferingEnabled(id, enabled) {
+      assert.equal(id, item.offering_id)
+      assert.equal(enabled, false)
+      state.upstreamOfferings = [{ ...item, status: 'unpublished' }, legacy]
+      return true
+    },
+  })
+  const page = await loadModelSetup(state)
+  assert.deepEqual(page.pendingRows, [])
+  await page.unpublishOffering(item)
+  assert.equal(page.listingTab, 'unpublished')
+  assert.deepEqual(page.pendingRows.map(row => row.offering_id), ['formerly-live'])
+  const reloaded = await loadModelSetup(state)
+  assert.deepEqual(reloaded.pendingRows.map(row => row.offering_id), ['formerly-live'])
+})
+
+test('the shared dialog pins the offering snapshot and derives current listing readiness reactively', async () => {
+  const state = reactive({
+    upstreamSnapshot:{ id:'historical', source_scope:'primary-token' },
+    upstreamCatalog:{ image:[image] },
+    upstreamOfferings:[{ ...draft, ...testedPrice, model_id:image.model_id, source_snapshot_id:'newer-offering' }],
+    clearMessages() {},
+  })
+  const setup = await loadModelSetup(state)
+  setup.openOperations(setup.modelRows.find(row => row.model_id === image.model_id))
+  assert.deepEqual(setup.operationsEditor, { modelId:image.model_id, importModelId:image.model_id, modelType:'image', initialTab:'configuration', snapshotId:'newer-offering', icon:undefined, preferredMode:'text_to_image' })
+  assert.equal(setup.operationsOffering.connectivity_status, 'passed')
+  state.upstreamOfferings[0].connectivity_status = 'stale'
+  assert.equal(setup.operationsOffering.connectivity_status, 'stale')
+  state.upstreamSnapshot = { id:'newly-loaded', source_scope:'primary-token' }
+  await nextTick()
+  assert.equal(setup.operationsEditor.snapshotId, 'newer-offering')
+  state.upstreamCatalog = null
+  setup.openOperations({ model_id:'text-model', type:'text', offerings:[{ ...draft, model_id:'text-model', public_model_id:'text-model', capability:'text' }] })
+  assert.deepEqual(setup.operationsEditor, { modelId:'text-model', importModelId:'text-model', modelType:'text', initialTab:'configuration', snapshotId:undefined, icon:undefined })
+})
+
+test('catalog warnings do not override listing readiness from current configuration', async () => {
+  const reason = '平台还不能接收这个模型需要的源视频。'
+  const unsupported = { ...image, support_issue: reason }
+  const item = { ...draft, model_id: image.model_id, ...testedPrice, price_version_id: undefined, current_configuration_revision: 1 }
+  const enabled = []
+  const state = reactive({ upstreamCatalog: { image: [unsupported] }, upstreamOfferings: [item],
+    async setUpstreamOfferingEnabled(id, value) { enabled.push([id, value]); return true },
+  })
+  const page = await loadModelSetup(state)
+  assert.equal(page.supportReason(page.modelRows[0]), reason)
+  assert.deepEqual(page.pendingRows.map(row => row.offering_id), [item.offering_id])
+  assert.equal(publicationBlocker(page.pendingRows[0]), '')
+  await page.publishOffering(page.pendingRows[0])
+  assert.deepEqual(enabled, [[item.offering_id, true]])
+  assert.match(publicationBlocker({ ...item, can_publish: false }), /尚未确认/)
+  assert.match(publicationBlocker({ ...item, price_ready: false }), /未就绪/)
+  assert.match(modelPage, /class="model-support-reason">\{\{ supportReason\(selectedRow\) \}\}/)
+})
+
+test('published picture filters compose with search', async () => {
   const models = [
     { ...image, model_id: 'text-only', advertised_modes: ['text_to_image'] },
     { ...image, model_id: 'edit-only', advertised_modes: ['image_to_image'] },
@@ -214,7 +626,7 @@ test('picture filters compose with search and a catalog test uses the raw model 
   ]
   const page = await loadModelSetup(reactive({
     upstreamCatalog: { text: [{ ...image, model_id: 'text-model', capability: 'text' }], image: models },
-    upstreamOfferings: [{ ...draft, model_id: 'old-edit', public_model_id: 'old-edit-alias', display_name: 'Legacy edit', capability: 'image_edit' }],
+    upstreamOfferings: [...models, { ...image, model_id: 'text-model', capability: 'text' }].map(model => ({ ...draft, ...model, display_name: model.model_id, public_model_id: model.model_id, status: 'published' })),
     clearMessages() {},
   }))
   page.typeFilter = 'image'
@@ -226,13 +638,43 @@ test('picture filters compose with search and a catalog test uses the raw model 
   assert.deepEqual(ids(), ['edit-only', 'both'])
   page.search = 'both'
   assert.deepEqual(ids(), ['both'])
-  page.openImageTest(page.filteredRows[0])
-  assert.deepEqual(page.testEditor, { modelId: 'both', icon: 'openai', blocker: '', preferredMode: 'image_to_image' })
+  page.openOperations(page.filteredRows[0])
+  assert.deepEqual(page.operationsEditor, { modelId: 'both', importModelId:'both', modelType:'image', initialTab:'configuration', snapshotId:undefined, icon: 'openai', preferredMode: 'image_to_image' })
+  assert.equal(page.operationsOffering.public_model_id, 'both')
   page.search = ''
   page.typeFilter = 'text'
   assert.deepEqual(ids(), ['text-model'])
   assert.equal(page.categoryCounts.image, 3)
   assert.doesNotMatch(modelPage, /新建图生图草稿|supportsNewImageEdit/)
+})
+
+test('video mode filters compose with publication and search, and upscale is source video only', async () => {
+  const video = { ...image, capability: 'video_generation' }
+  const route = (mode, media_inputs = {}) => ({ endpoint: '/v1/videos', mode, media_inputs })
+  const models = [
+    { ...video, model_id: 'prompt-only', configured_modes: ['text_to_video'] },
+    { ...video, model_id: 'image-reference', advertised_modes: ['image_to_video'] },
+    { ...video, model_id: 'source-reference', configured_api: [route('adapted', { videos: 3 })] },
+    { ...video, model_id: 'upscale', configured_modes: ['video_upscale'], configured_api: [route('video_upscale', { videos: 1 })] },
+    { ...video, model_id: 'unconfirmed' },
+  ]
+  const page = await loadModelSetup(reactive({
+    upstreamCatalog: { video: models },
+    upstreamOfferings: [{ ...draft, model_id: 'upscale', public_model_id: 'upscale', display_name: 'Upscale', capability: 'video_generation', status: 'published', available: true, api: [route('video_upscale', { videos: 1 })] }],
+  }))
+  page.typeFilter = 'video'
+  const ids = () => page.filteredRows.map(row => row.model_id)
+  assert.deepEqual(ids(), ['upscale'])
+  page.videoModeFilter = 'text_to_video'
+  assert.deepEqual(ids(), [])
+  page.videoModeFilter = 'image_to_video'
+  assert.deepEqual(ids(), [])
+  page.videoModeFilter = 'video_to_video'
+  assert.deepEqual(ids(), ['upscale'])
+  assert.equal(page.rowModeSummary(page.filteredRows[0]), '已公开：视频超分')
+  page.search = 'source'
+  assert.deepEqual(ids(), [])
+  assert.match(modelPage, /aria-label="视频模式"[\s\S]*文生视频[\s\S]*图生视频[\s\S]*视频生视频/)
 })
 
 test('only exact live list IDs appear, pricing-only and missing-history entries do not become models', async () => {
@@ -245,36 +687,36 @@ test('only exact live list IDs appear, pricing-only and missing-history entries 
   assert.deepEqual(page.modelRows.map(row => row.model_id), [image.model_id, 'list-only'])
   assert.doesNotMatch(modelPage, /历史配置|historicalOfferings/)
   assert.match(page.supportReason(page.modelRows[1]), /还没拿到/)
+  page.typeFilter = 'other'
+  assert.deepEqual(page.filteredRows.map(row => row.model_id), [])
   const failed = await loadModelSetup(reactive({ upstreamCatalog: state.upstreamCatalog, api: { upstreamModelVisibility: async () => { throw Error('offline') } } }))
   assert.equal(failed.visibilityState, 'failed')
   assert.deepEqual(failed.modelRows, [])
 })
 
-test('listing status composes with type and search and ignores published historical aliases', async () => {
+test('published tab shows published models; drafts remain available in the other tab', async () => {
   const state = reactive({
     upstreamCatalog: { image: ['img-live', 'img-draft', 'img-alias-only', 'img-new'].map(model_id => ({ ...image, model_id })) },
     upstreamOfferings: [
       { ...draft, model_id: 'img-live', public_model_id: 'img-live', display_name: 'Live', status: 'published', available: false },
-      { ...draft, model_id: 'img-draft', public_model_id: 'img-draft', display_name: 'Draft' },
+      { ...draft, model_id: 'img-draft', public_model_id: 'img-draft', display_name: 'Draft', configuration_version: 1 },
       { ...draft, model_id: 'img-alias-only', public_model_id: 'img-legacy', display_name: 'Legacy', status: 'published' },
     ],
   })
   const page = await loadModelSetup(state)
   page.typeFilter = 'image'
   const ids = () => page.filteredRows.map(row => row.model_id)
-  assert.equal(ids().length, 4)
-  page.listingFilter = 'published'
   assert.deepEqual(ids(), ['img-live'])
+  assert.equal(page.categoryCounts.image, 1)
+  assert.deepEqual(page.pendingRows.map(row => row.model_id), ['img-draft'])
   page.search = 'draft'
   assert.deepEqual(ids(), [])
-  page.listingFilter = 'unpublished'
-  assert.deepEqual(ids(), ['img-draft'])
   page.search = ''
-  assert.deepEqual(ids(), ['img-draft', 'img-alias-only', 'img-new'])
+  assert.deepEqual(ids(), ['img-live'])
   state.upstreamOfferings = null
   await nextTick()
-  assert.equal(page.listingFilter, 'all')
-  assert.equal(page.rowState(page.filteredRows[0]), '状态待确认')
+  assert.deepEqual(ids(), [])
+  assert.equal(page.rowState(page.modelRows[0]), '状态待确认')
 })
 
 test('pricing actions explain missing data and preserve access to existing prices', () => {
@@ -282,7 +724,7 @@ test('pricing actions explain missing data and preserve access to existing price
   assert.equal(blocked(), '')
   assert.equal(blocked(image, draft.public_model_id, draft, [draft]), '')
   assert.equal(blocked(image, draft.public_model_id, { ...draft, status: 'unpublished' }), '')
-  assert.match(blocked(image, draft.public_model_id, { ...draft, status: 'published' }), /只读/)
+  assert.match(blocked(image, draft.public_model_id, { ...draft, status: 'published' }), /售价查看\/修改/)
   assert.match(blocked(image, draft.public_model_id, { ...draft, status: 'retired' }), /当前状态/)
   assert.match(priceEditBlocker(true, [], undefined, image.model_id), /已移出/)
   assert.match(priceEditBlocker(false, [], image, image.model_id), /上游目录尚未加载/)
@@ -350,32 +792,38 @@ test('catalog prices hide unpriced groups and compare only real before and after
   ] }).group, 'a')
 })
 
-test('only a saved price is needed for publication, and validation is post-publication', () => {
+test('publication requires saved pricing and server readiness, not a test verdict', () => {
   assert.match(publicationBlocker(), /先保存/)
   assert.match(publicationBlocker({ status: 'retired' }), /已退役/)
-  assert.equal(publicationBlocker(draft), '')
-  assert.match(modelTestBlocker(draft), /上架后可测试/)
-  assert.equal(publicationBlocker({ ...draft, pricing_rule: { unit: 'tiered' } }), '')
-  assert.match(modelTestBlocker({ ...draft, status: 'published', available: false }), /暂不可测试/)
+  assert.match(publicationBlocker(draft), /重新保存/)
+  for (const connectivity_status of ['untested', 'pending', 'failed', 'stale', 'passed']) {
+    assert.equal(publicationBlocker({ ...draft, ...testedPrice, connectivity_status }), '')
+  }
+  assert.match(publicationBlocker({ ...draft, ...testedPrice, can_publish: false }), /尚未确认/)
+  assert.equal(publicationBlocker({ ...draft, ...testedPrice, pricing_rule: { unit: 'tiered' } }), '')
+  assert.equal(modelTestBlocker(draft), '')
+  assert.equal(modelTestBlocker(), '')
+  assert.match(modelTestBlocker({ ...draft, status: 'retired' }), /不能发起/)
   assert.equal(modelTestBlocker({ ...draft, status: 'published', available: true }), '')
 })
 
-test('mock pricing lifecycle publishes without review or probe', async () => {
-  const source = readFileSync(new URL('../src/api/mock.ts', import.meta.url), 'utf8')
-  const js = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText
-  const linked = js.replace(/from ['"]\.\/(client|types|mock-activation-export|mock-usage)(?:\.ts)?['"]/g, (_, name) => `from ${JSON.stringify(new URL(`../src/api/${name}.ts`, import.meta.url).href)}`)
-  const { createMockApi } = await import(`data:text/javascript,${encodeURIComponent(linked)}`)
+test('mock accepts execution evidence from before pricing was saved and never publishes automatically', async () => {
+  const { createMockApi } = await import('../src/api/mock.ts')
   const api = createMockApi('admin')
+  api.setToken('mock-admin')
   const { changes } = await api.upstreamModelChanges()
   assert.deepEqual(changes.map(change => change.kind), ['changed', 'added'])
   assert.equal(changes[0].before_pricing.channel_prices[1].usd_rates.per_request, '0.5')
   await api.acknowledgeModelChange(changes[0].id)
   assert.deepEqual((await api.upstreamModelChanges()).changes.map(change => change.kind), ['added'])
+  assert.ok(!(await api.upstreamOfferings()).items.some(item => item.model_id === 'demo-video'))
+  await api.startOperatorModelTest({ model_id: 'demo-video', mode: 'video_generation', template_version: 1, parameters: { prompt: 'Video test' } }, {}, 'video-pass')
   const video = await api.saveUpstreamPriceDraft('demo-video', {
     snapshot_id: changes[1].snapshot_id, model_id: 'demo-video', expected_version: 0,
     capability: 'video_generation', markup_percent: '0',
   })
   assert.deepEqual((await api.upstreamModelChanges()).changes, [])
+  assert.ok(!(await api.publicModels()).items.some(item => item.id === 'demo-video'))
   await api.setUpstreamOfferingEnabled(video.offering_id, true)
   assert.deepEqual((await api.quoteParameters('demo-video')).parameters.count, { minimum: 1, maximum: 5 })
   const videoQuote = await api.createQuote({ model_id: 'demo-video', parameters: { count: 3 } })
@@ -390,37 +838,80 @@ test('mock pricing lifecycle publishes without review or probe', async () => {
   assert.equal(saved.pricing_rule.per_request, '0.450000')
   await assert.rejects(api.saveUpstreamPriceDraft(id, { ...input, snapshot_id: 'outdated' }), /报价版本冲突/)
   await assert.rejects(api.saveUpstreamPriceDraft(id, input), /报价版本冲突/)
+  await api.startOperatorModelTest({ model_id: id, mode: 'image_generation', template_version: 1, parameters: { prompt: 'Image test' } }, {}, 'image-pass')
   await api.setUpstreamOfferingEnabled(saved.offering_id, true)
   const after = await api.modelPreflight(saved.offering_id)
   assert.equal(after.status, 'published')
   assert.ok(!after.listed_only)
   assert.deepEqual(after.test_ids, [])
+  const before = await api.publicModel(id)
+  const edit = { ...input, expected_version: saved.version, markup_percent: '50', reuse_price_source: true, apply_to_published: true }
+  const live = await api.saveUpstreamPriceDraft(id, edit)
+  assert.equal(live.status, 'published')
+  assert.equal(live.pricing_rule.per_request, '0.600000')
+  assert.notEqual(live.price_version_id, saved.price_version_id)
+  assert.deepEqual((await api.publicModel(id)).parameters, before.parameters)
+  assert.match((await api.publicModel(id)).price.rule, /0\.6/)
+  await assert.rejects(api.saveUpstreamPriceDraft(id, edit), { status: 409 })
 })
 
-test('mock supports explicit dynamic markup and publishes with no fixed quotation', async () => {
-  const source = readFileSync(new URL('../src/api/mock.ts', import.meta.url), 'utf8')
-  const js = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText
-  const linked = js.replace(/from ['"]\.\/(client|types|mock-activation-export|mock-usage)(?:\.ts)?['"]/g, (_, name) => `from ${JSON.stringify(new URL(`../src/api/${name}.ts`, import.meta.url).href)}`)
-  const { createMockApi } = await import(`data:text/javascript,${encodeURIComponent(linked)}`)
+test('mock live save changes the public capability without unlisting or changing pricing', async () => {
+  const { createMockApi } = await import('../src/api/mock.ts')
   const api = createMockApi('admin')
+  api.setToken('mock-admin')
+  const id = 'demo-text'
+  const initial = await api.capabilityDraft(id)
+  const draft = await api.saveCapabilityDraft(id, initial.version, initial.template, 'draft')
+  assert.equal(draft.status, 'draft')
+  await assert.rejects(api.publicModel(id), { status:404 })
+  const offering = (await api.upstreamOfferings()).items.find(item => item.public_model_id === id)
+  await api.setUpstreamOfferingEnabled(offering.offering_id, true)
+  assert.equal((await api.capabilityDraft(id)).status, 'draft') // Legacy GET shape; listing state comes from offerings.
+  const template = structuredClone(draft.template)
+  template.capabilities[0].parameters.push({ name:'max_output_tokens', label:'最大输出 Token 数', type:'integer', required:false, default:128 })
+  await assert.rejects(api.saveCapabilityDraft(id, draft.version, template, 'draft'), { status:409 })
+  await assert.rejects(api.saveCapabilityDraft(id, draft.version, { ...template, capabilities:[] }, 'published'), { status:422 })
+  assert.equal((await api.publicModel(id)).parameters.max_output_tokens, undefined)
+  const updated = await api.saveCapabilityDraft(id, draft.version, template, 'published')
+  assert.equal(updated.status, 'published')
+  const live = (await api.upstreamOfferings()).items.find(item => item.public_model_id === id)
+  assert.equal(live.configuration_version, updated.version)
+  assert.equal(live.status, 'published')
+  assert.equal(live.price_version_id, offering.price_version_id)
+  assert.deepEqual(live.pricing_rule, offering.pricing_rule)
+  assert.equal((await api.publicModel(id)).parameters.max_output_tokens.default, 128)
+})
+
+test('mock preserves connectivity on markup-only changes and publishes tiered pricing without a fixed quotation', async () => {
+  const { createMockApi } = await import('../src/api/mock.ts')
+  const api = createMockApi('admin')
+  api.setToken('mock-admin')
   const input = { snapshot_id: 'snapshot-demo', model_id: 'demo-tiered', expected_version: 0, capability: 'text', markup_percent: '12.5' }
-  const saved = await api.saveUpstreamPriceDraft(input.model_id, input)
+  const saved = await api.addChannelModel(input, 'aicost')
+  assert.match(saved.public_model_id, /^mdl-[0-9a-f]{32}$/)
+  assert.equal(saved.model_id, input.model_id)
   assert.deepEqual(saved.pricing_rule, { unit: 'tiered' })
   assert.equal(saved.upstream_reference.aicost_billing.markup_percent, '12.5')
   assert.equal(saved.upstream_reference.price_multiplier, '1.125')
-  const updated = await api.saveUpstreamPriceDraft(input.model_id, { ...input, expected_version: saved.version, markup_percent: '25' })
+  const tieredTest = { model_id: saved.public_model_id, mode: 'text_chat', template_version: 1, parameters: { prompt: 'Tiered test' } }
+  await api.startOperatorModelTest(tieredTest, {}, 'first-tiered')
+  const updated = await api.saveUpstreamPriceDraft(saved.public_model_id, { ...input, expected_version: saved.version, markup_percent: '25' })
   assert.equal(updated.upstream_reference.price_multiplier, '1.25')
+  assert.notEqual(updated.price_version_id, saved.price_version_id)
   const id = saved.offering_id
+  assert.equal((await api.upstreamOfferings()).items.find(item => item.offering_id === id).connectivity_status, 'passed')
   await api.setUpstreamOfferingEnabled(id, true)
   assert.equal((await api.upstreamOfferings()).items.find(item => item.offering_id === id).available, true)
-  const publicModel = (await api.publicModels()).items.find(item => item.id === input.model_id)
+  const publicModel = (await api.publicModels()).items.find(item => item.id === saved.public_model_id)
   assert.deepEqual(publicModel.price, { unit: 'tiered', rule: '按实际用量结算；暂无法提供价格预估' })
   const text = (await api.upstreamOfferings()).items.find(item => item.public_model_id === 'demo-text')
+  await api.startOperatorModelTest({ model_id: text.model_id, mode: 'text_chat', template_version: 1, parameters: { prompt: 'Text test' } }, {}, 'text-pass')
   await api.setUpstreamOfferingEnabled(text.offering_id, true)
   assert.deepEqual((await api.publicModels()).items.find(item => item.id === 'demo-text').price, {
     unit: 'token', rule: '每 100 万 Token 参考积分：未缓存输入 10，输出 20，缓存读取 5，缓存写入 10；按实际用量结算',
   })
-  assert.ok((await api.models()).items.some(item => item.id === input.model_id))
+  assert.ok((await api.models()).items.some(item => item.id === saved.public_model_id))
+  assert.ok(!(await api.models()).items.some(item => item.id === input.model_id))
   await assert.rejects(api.quoteParameters(input.model_id))
   await assert.rejects(api.createQuote({ model_id: input.model_id, parameters: {} }))
 })

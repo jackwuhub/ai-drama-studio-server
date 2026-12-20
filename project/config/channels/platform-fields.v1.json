@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "contract_version": "platform-fields.v1",
+  "fields": {
+    "model": "string", "messages": "message[]", "stream": "boolean",
+    "prompt": "string", "negative_prompt": "string", "temperature": "number",
+    "max_output_tokens": "positive_integer", "size": "pixel_dimensions",
+    "aspect_ratio": "string", "resolution": "string", "quality": "string",
+    "output_format": "string", "output_count": "positive_integer",
+    "duration_seconds": "positive_integer", "fps": "positive_integer", "generate_audio": "boolean",
+    "reference_images": "image[]", "mask": "image", "first_frame": "image", "last_frame": "image",
+    "source_videos": "video[]", "reference_audios": "audio[]"
+  },
+  "message": {
+    "role": "string",
+    "content": { "text_part": ["type", "text"], "image_part": ["type", "image"] }
+  },
+  "operations": {
+    "text_stream": { "output_type": "text", "required": ["model", "messages"], "optional": ["stream", "max_output_tokens", "temperature"] },
+    "text_to_image": { "output_type": "image", "required": ["model", "prompt"], "optional": ["negative_prompt", "size", "aspect_ratio", "resolution", "quality", "output_format", "output_count"] },
+    "image_to_image": { "output_type": "image", "required": ["model", "prompt", "reference_images"], "optional": ["mask", "size", "aspect_ratio", "resolution", "quality", "output_format", "output_count"] },
+    "text_to_video": { "output_type": "video", "required": ["model", "prompt"], "optional": ["negative_prompt", "duration_seconds", "aspect_ratio", "size", "resolution", "fps", "generate_audio"] },
+    "image_to_video": { "output_type": "video", "required": ["model", "prompt"], "at_least_one_of": ["reference_images", "first_frame"], "optional": ["reference_images", "first_frame", "last_frame", "reference_audios", "duration_seconds", "aspect_ratio", "size", "resolution", "fps", "generate_audio"] },
+    "video_to_video": { "output_type": "video", "required": ["model", "prompt", "source_videos"], "optional": ["reference_images", "reference_audios", "duration_seconds", "aspect_ratio", "size", "resolution", "fps", "generate_audio"] }
+  },
+  "capability_constraints": ["required", "default", "options", "minimum", "maximum", "step", "max_input_tokens", "max_count", "max_file_bytes", "max_total_bytes", "mime_types", "input_methods", "rules"],
+  "task_statuses": ["queued", "running", "succeeded", "failed", "cancelled", "unknown"],
+  "normalized_response_fields": {
+    "catalog_item": ["upstream_model_id", "upstream_type", "endpoint_hints", "groups", "pricing_hints"],
+    "task": ["upstream_task_id", "upstream_request_id", "status", "progress_percent"],
+    "ledger_row": ["entry_id", "entry_type", "upstream_request_id", "upstream_model_id", "quota", "amount"],
+    "ledger_page": ["currency", "quota_per_unit", "has_more", "next_cursor", "start_timestamp", "end_timestamp"],
+    "stream_event": ["text_delta", "finish_reason", "usage"]
+  }
+}

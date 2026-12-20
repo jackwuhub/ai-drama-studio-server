@@ -33,7 +33,7 @@ func TestOwnerScopedSQLAndSafeProjection(t *testing.T) {
 		}
 	}
 	for _, query := range []string{userListSQL, keyDetailSQL} {
-		for _, forbidden := range []string{"validated_parameters", "observed_result", "usage_dimensions"} {
+		for _, forbidden := range []string{"validated_parameters", "media_request_settings", "observed_result", "usage_dimensions"} {
 			if strings.Contains(query, forbidden) {
 				t.Errorf("list/key query must not project detail evidence: %s", forbidden)
 			}
@@ -419,7 +419,7 @@ func TestInjectedReaderRunsProductionProjections(t *testing.T) {
 	if q.calls != beforeScoped {
 		t.Fatalf("scope mismatch reached queryer: %d -> %d", beforeScoped, q.calls)
 	}
-	q.detail = append(append(mockReadRow{}, pending...), "", "", "", "", "", "", "1024x1024", "", "1024", "1024", "", "")
+	q.detail = append(append(mockReadRow{}, pending...), "", "", "", "", "", "", "1024x1024", "", "", "", "", "", "", "", "", "", "", "1024", "1024", "")
 	detail, err := s.UserDetail(context.Background(), owner, id2)
 	if err != nil || detail.ID != id2 || detail.Type != "image" || q.query != userDetailSQL || !reflect.DeepEqual(q.args, []any{id2, owner}) {
 		t.Fatalf("production detail: %+v, %v, %q, %#v", detail, err, q.query, q.args)
@@ -433,7 +433,7 @@ func TestInjectedReaderRunsProductionProjections(t *testing.T) {
 		}
 	}
 	text := mockReadRow{id2, "text", "model", "succeeded", "2", stamp, stamp, false, &two, "0", &two, "1.000000", "demo-text", "", "", (*time.Time)(nil), []byte(nil)}
-	q.detail = append(append(mockReadRow{}, text...), "", "", "2", "0", "3", "4", "", "", "", "", "", "")
+	q.detail = append(append(mockReadRow{}, text...), "", "", "2", "0", "3", "4", "", "", "", "", "", "", "", "", "", "", "", "", "", "")
 	detail, err = s.UserDetail(context.Background(), owner, id2)
 	if err != nil || detail.Type != "text" || detail.DownloadAvailable || detail.ActualChargedPoints == nil || detail.RefundedPoints != "1.000000" ||
 		!strings.Contains(q.query, "j.capability IN ('text',") || !strings.Contains(q.query, "j.capability <> 'text'") {
@@ -457,8 +457,8 @@ func TestInjectedReaderRunsProductionProjections(t *testing.T) {
 		t.Fatalf("missing detail must hide existence: %v", err)
 	}
 	upstreamCharge := "0.00000001"
-	settledAdmin := mockReadRow{id1, "account", "video_generation", oldName, "succeeded", "2", stamp, &two, "0", &two, "1.000000", true, &upstreamCharge, &zero, &upstreamCharge, "demo-video", "wan"}
-	pendingAdmin := mockReadRow{id2, "account", "video_generation", "model", "settlement_pending", "0", stamp.Add(-time.Second), (*string)(nil), "1", &two, "0.000000", false, (*string)(nil), (*string)(nil), (*string)(nil), "demo-video", ""}
+	settledAdmin := mockReadRow{id1, "account", "video_generation", oldName, "succeeded", "2", stamp, &two, "0", &two, "1.000000", true, &upstreamCharge, &zero, &upstreamCharge, "demo-video", "wan", ""}
+	pendingAdmin := mockReadRow{id2, "account", "video_generation", "model", "settlement_pending", "0", stamp.Add(-time.Second), (*string)(nil), "1", &two, "0.000000", false, (*string)(nil), (*string)(nil), (*string)(nil), "demo-video", "", ""}
 	q.rows = &mockReadRows{values: []mockReadRow{settledAdmin}}
 	admin, err := s.AdminList(context.Background(), AdminFilter{Username: "account"}, "", 1)
 	if err != nil || len(admin.Items) != 1 || admin.Items[0].Type != "video" || q.query != adminListSQL || len(q.args) != 9 || q.args[0] != "account" || q.args[6] != 2 || !q.rows.closed {
@@ -573,7 +573,7 @@ func TestRepositoryOwnerBoundsAdminFiltersAndScanClose(t *testing.T) {
 	}
 	from, to := stamp.Add(-time.Hour), stamp.Add(time.Hour)
 	f := AdminFilter{Username: "Example_1", ModelID: "demo-edit", Type: "image", Status: "settlement_pending", From: &from, To: &to}
-	q.rows = &mockReadRows{values: []mockReadRow{{id, "Example_1", "image_edit", "model", "settlement_pending", "0", stamp, (*string)(nil), "1", (*string)(nil), "0.000000", false, (*string)(nil), (*string)(nil), (*string)(nil), "demo-edit", ""}}}
+	q.rows = &mockReadRows{values: []mockReadRow{{id, "Example_1", "image_edit", "model", "settlement_pending", "0", stamp, (*string)(nil), "1", (*string)(nil), "0.000000", false, (*string)(nil), (*string)(nil), (*string)(nil), "demo-edit", "", ""}}}
 	admin, err := s.AdminList(context.Background(), f, "", 100)
 	if err != nil || len(admin.Items) != 1 || admin.Items[0].Type != "image" {
 		t.Fatalf("admin projection: %+v, %v", admin, err)

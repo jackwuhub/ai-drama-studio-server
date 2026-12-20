@@ -1,6 +1,6 @@
 import type { EChartsCoreOption } from 'echarts/core'
 import type { AdminOverviewDay, AdminOverviewModel, AdminOverviewQueue, AdminOverviewRankMetric } from '../../api/types'
-import { percentValue, queueStages, validCount } from './presentation.ts'
+import { lastCoveredDay, percentValue, queueStages, validCount } from './presentation.ts'
 
 export const rankMetrics = [
   { key: 'calls', label: '调用量', unit: '次' },
@@ -50,6 +50,17 @@ function daily(dates: string[], series: Series[], yAxis: unknown = countAxis): E
 type Covered = (date: string) => boolean
 const coordinates = (days: AdminOverviewDay[], covered: Covered, read: (day: AdminOverviewDay) => number | null) =>
   days.map(day => covered(day.date) ? read(day) : null)
+
+export function generationStatusTrend(days: AdminOverviewDay[], generatedAt?: string | null): EChartsCoreOption | null {
+  const cutoff = lastCoveredDay(generatedAt)
+  const recent = days.slice(-7)
+  const metrics = [
+    ['succeeded', '已完成'], ['failed', '失败'], ['submit_unknown', '提交待确认'], ['settlement_pending', '待结算'],
+  ] as const
+  return daily(recent.map(day => day.date), metrics.map(([key, name]) => ({
+    name, values: coordinates(recent, date => !!cutoff && date <= cutoff, day => int(day[key])),
+  })))
+}
 
 export function capabilityKeys(days: AdminOverviewDay[], covered: Covered) {
   const keys = new Set(days.filter(day => covered(day.date)).flatMap(day => Object.keys(day.calls_by_type ?? {})))

@@ -1,0 +1,135 @@
+package models
+
+import (
+	"context"
+	"encoding/json"
+	"math/big"
+
+	"ai-drama-studio-server/internal/pricing"
+)
+
+// ReadLegacyPriceForAdoption returns the exact retained price of an old
+// price-only draft. A published, previously published or previously configured
+// row cannot use this path. No catalog body is needed.
+func ReadLegacyPriceForAdoption(ctx context.Context, db quoteReader, offeringID string) (string, CurrentConfiguration, error) {
+	var p CurrentConfiguration
+	var id string
+	if !validCatalogUUID(offeringID) {
+		return "", p, ErrCatalogInput
+	}
+	err := db.QueryRow(ctx, `SELECT p.id::text,p.billing_unit,p.pricing_rule,p.upstream_reference,p.verified_channel_scope
+		FROM public.model_offerings o
+		JOIN public.model_source_receipts s ON s.id=o.upstream_snapshot_id
+		JOIN LATERAL (SELECT * FROM public.price_versions p WHERE offering_id=o.id ORDER BY version_no DESC LIMIT 1) p ON true
+		WHERE o.id=$1 AND o.status='draft' AND o.published_at IS NULL AND o.listed_at IS NULL
+		AND p.retired_at IS NULL AND p.verified_channel_scope=o.channel_scope AND p.verified_channel_scope=s.source_scope
+		AND s.fetch_status='succeeded' AND p.upstream_reference->>'provider'='aicost'
+		AND p.upstream_reference->>'snapshot_id'=s.id::text AND p.upstream_reference->>'model_id'=o.upstream_model_id
+		AND NOT EXISTS (SELECT 1 FROM public.model_current_configurations c WHERE c.offering_id=o.id)
+		AND NOT EXISTS (SELECT 1 FROM public.model_capability_template_versions t WHERE t.offering_id=o.id OR t.model_id=o.public_model_id)
+		AND NOT EXISTS (SELECT 1 FROM public.model_activation_contracts a WHERE a.offering_id=o.id)
+		AND NOT EXISTS (SELECT 1 FROM public.model_publication_reviews r WHERE r.offering_id=o.id)`, offeringID).
+		Scan(&id, &p.BillingUnit, &p.PricingRule, &p.UpstreamReference, &p.VerifiedChannelScope)
+	if err == nil {
+		p.OfferingID = offeringID
+	}
+	return id, p, err
+}
+
+// CurrentPriceMarkup returns the operator-visible value and whether the
+// billing conversion is pinned strongly enough for an in-place markup edit.
+func CurrentPriceMarkup(c CurrentConfiguration) (string, bool) {
+	var source PriceSource
+	if strictJSON(c.UpstreamReference, &source) != nil || source.AICostBilling == nil {
+		return "", false
+	}
+	markup := source.AICostBilling.MarkupPercent
+	return markup, source.Provider == "aicost" && c.VerifiedChannelScope != "" && source.PriceMultiplier != "" &&
+		aicostMarkupFactor(markup) != nil && len(source.AICostBilling.ChannelMarkups) == 0 && len(c.PricingRule) != 0
+}
+
+// OperatorPricePreview exposes normalized numbers only, never the stored
+// supplier expression or catalog receipt. Both values are before markup.
+type OperatorPricePreview struct {
+	UpstreamRates *pricing.Rule              `json:"upstream_rates,omitempty"`
+	TieredSample  *PublicTieredPriceEstimate `json:"tiered_sample,omitempty"`
+	PointsPerYuan string                     `json:"points_per_yuan"`
+}
+
+func CurrentOperatorPricePreview(c CurrentConfiguration) *OperatorPricePreview {
+	if _, ok := CurrentPriceMarkup(c); !ok {
+		return nil
+	}
+	var source PriceSource
+	if strictJSON(c.UpstreamReference, &source) != nil || source.LedgerOnly || VideoUpscaleResolution(source.ModelID) != "" {
+		return nil
+	}
+	billing := *source.AICostBilling
+	preview := &OperatorPricePreview{PointsPerYuan: billing.PointsPerUSD}
+	if c.BillingUnit == string(pricing.Tiered) {
+		billing.MarkupPercent, billing.PointsPerUSD = "0", "1"
+		source.AICostBilling = &billing
+		raw, err := json.Marshal(map[string]any{"scope": c.VerifiedChannelScope, "reference": source})
+		if err == nil {
+			preview.TieredSample = publicTieredPriceEstimate(publicModelRow{tieredSource: raw, priceVersionRule: c.PricingRule, upstreamModel: source.ModelID, constraints: c.ExecutionConstraints})
+		}
+		if preview.TieredSample == nil {
+			return nil
+		}
+		return preview
+	}
+	price, err := DecodeAICostDispatchPricing(source.Specification, source.Group, billing.QuotaPerUSD, false)
+	if err != nil || string(price.Unit()) != c.BillingUnit {
+		return nil
+	}
+	rule, err := price.pricingRuleForEstimate("1", big.NewRat(1, 1), false)
+	if err != nil {
+		return nil
+	}
+	preview.UpstreamRates = &rule
+	return preview
+}
+
+// UpdateCurrentPriceMarkup uses the immutable evidence already pinned to the
+// model. Neither the provider nor the optional catalog is consulted.
+func UpdateCurrentPriceMarkup(c CurrentConfiguration, markup string) (CurrentConfiguration, error) {
+	if _, ok := CurrentPriceMarkup(c); !ok {
+		return CurrentConfiguration{}, ErrPriceDraftConflict
+	}
+	factor := aicostMarkupFactor(markup)
+	if factor == nil {
+		return CurrentConfiguration{}, ErrCatalogInput
+	}
+	var source PriceSource
+	var rule pricing.Rule
+	if strictJSON(c.UpstreamReference, &source) != nil || strictJSON(c.PricingRule, &rule) != nil || string(rule.Unit) != c.BillingUnit {
+		return CurrentConfiguration{}, ErrCatalogStorage
+	}
+	billing := *source.AICostBilling
+	billing.MarkupPercent = aicostUSDDecimal(aicostCatalogDecimal(markup))
+	source.AICostBilling = &billing
+	price, err := DecodeAICostDispatchPricing(source.Specification, source.Group, billing.QuotaPerUSD, source.LedgerOnly)
+	if err != nil {
+		// Deliberately unpriced media is display-only. It can still record
+		// the operator's intended markup without inventing an executable rate.
+		var spec aicostModelSpec
+		if rule != (pricing.Rule{Unit: pricing.Tiered}) || json.Unmarshal(source.Specification, &spec) != nil || spec.BillingSource != "operator-unpriced-media" {
+			return CurrentConfiguration{}, ErrPriceDraftConflict
+		}
+	} else if price.Unit() != rule.Unit {
+		return CurrentConfiguration{}, ErrPriceDraftConflict
+	} else if price.Unit() != pricing.Tiered {
+		rule, err = price.pricingRuleForEstimate(billing.PointsPerUSD, factor, true)
+		if err != nil {
+			return CurrentConfiguration{}, ErrCatalogInput
+		}
+	}
+	c.PricingRule, err = json.Marshal(rule)
+	if err == nil {
+		c.UpstreamReference, err = json.Marshal(source)
+	}
+	if err != nil {
+		return CurrentConfiguration{}, ErrCatalogStorage
+	}
+	return c, nil
+}

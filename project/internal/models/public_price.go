@@ -4,6 +4,7 @@ import (
 	"math/big"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"ai-drama-studio-server/internal/pricing"
 )
@@ -15,6 +16,17 @@ var supplierCopyPattern = regexp.MustCompile(`(?i)a[\s_.-]*i[\s_.-]*c[\s_.-]*o[\
 var privatePriceCopyPattern = regexp.MustCompile(`(?i)价格|收费|计费|折扣|渠道|分组|\b(?:usd|cny)\b|[¥￥$]|\d\s*元|https?://`)
 
 func hasSupplierCopy(value string) bool { return supplierCopyPattern.MatchString(value) }
+
+func operatorPublicDescription(value string) (string, bool) {
+	return NormalizeOperatorPublicDescription(value)
+}
+
+// NormalizeOperatorPublicDescription validates copy before any public write.
+func NormalizeOperatorPublicDescription(value string) (string, bool) {
+	value = strings.TrimSpace(strings.ReplaceAll(value, "\r\n", "\n"))
+	return value, utf8.RuneCountInString(value) <= 1000 &&
+		validPublicText(strings.ReplaceAll(value, "\n", " "), 4000, false) && !hasSupplierCopy(value)
+}
 
 // PublicModelDisplayName screens historical display copy for user views. It
 // is never applied to contractual IDs or to operator-facing data.
@@ -68,8 +80,8 @@ func hasSupplierParameter(value any) bool {
 	return false
 }
 
-// Only the pinned, published platform rates are used here. Tiered rules have
-// no platform rates, and no supplier expression or sample is interpreted.
+// Only pinned, published fixed platform rates are used here. Optional tiered
+// estimates are projected separately; this never creates a tiered tariff.
 func publicCatalogPrice(price PublicPrice, rawRule []byte) PublicPrice {
 	price.Rule = TieredPublicRule
 	if price.Unit == string(pricing.Tiered) {

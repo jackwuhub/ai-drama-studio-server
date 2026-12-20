@@ -47,7 +47,10 @@ func TestUserProgressProductionProjectionsAreClosed(t *testing.T) {
 	if err != nil || len(list.Items) != 1 {
 		t.Fatalf("list: %+v %v", list, err)
 	}
-	q.detail = append(append(mockReadRow{}, row...), "", "", "", "", "", "", "", "", "", "", "", "")
+	q.detail = append(mockReadRow{}, row...)
+	for range new(detailEvidence).scanTargets() {
+		q.detail = append(q.detail, "")
+	}
 	detail, err := s.UserDetail(context.Background(), owner, id)
 	if err != nil {
 		t.Fatal(err)

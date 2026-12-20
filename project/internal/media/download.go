@@ -189,6 +189,21 @@ func ValidateVideo(data []byte) error {
 	return nil
 }
 
+// ValidateVideoSource accepts MP4 and QuickTime containers for upscale inputs
+// and returns the detected MIME type. It does not decode tracks or read duration.
+func ValidateVideoSource(data []byte) (string, error) {
+	if len(data) > maxResultBytes {
+		return "", ErrDenied
+	}
+	if validMP4(data) {
+		return "video/mp4", nil
+	}
+	if header, valid := videoMovieHeader(data, true); valid && header != nil {
+		return "video/quicktime", nil
+	}
+	return "", ErrDenied
+}
+
 // These are bounded structural checks, not media decoders. In particular,
 // video boxes are traversed by their lengths, without decoding video data.
 func validResultData(typ string, b []byte) bool {
@@ -414,12 +429,26 @@ func validMP4(b []byte) bool {
 }
 
 func mp4MovieHeader(b []byte) ([]byte, bool) {
+	return videoMovieHeader(b, false)
+}
+
+func videoMovieHeader(b []byte, quickTime bool) ([]byte, bool) {
 	typ, ftyp, rest, ok := splitMP4Box(b, true)
-	if !ok || typ != "ftyp" || len(ftyp) < 8 || (len(ftyp)-8)%4 != 0 {
+	if !ok {
 		return nil, false
 	}
-	brand := string(ftyp[:4])
-	if !strings.HasPrefix(brand, "iso") && !strings.HasPrefix(brand, "mp4") && brand != "avc1" && brand != "M4V " && brand != "dash" {
+	if typ == "ftyp" {
+		if len(ftyp) < 8 || (len(ftyp)-8)%4 != 0 {
+			return nil, false
+		}
+		brand := string(ftyp[:4])
+		mp4Brand := strings.HasPrefix(brand, "iso") || strings.HasPrefix(brand, "mp4") || brand == "avc1" || brand == "M4V " || brand == "dash"
+		if quickTime && brand != "qt  " || !quickTime && !mp4Brand {
+			return nil, false
+		}
+	} else if quickTime && (typ == "moov" || typ == "mdat" || typ == "wide" || typ == "free" || typ == "skip") {
+		rest = b // Older QuickTime files need not have an ftyp atom.
+	} else {
 		return nil, false
 	}
 	var mvhd []byte

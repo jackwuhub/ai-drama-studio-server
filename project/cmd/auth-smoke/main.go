@@ -68,16 +68,16 @@ func run() (result error) {
 		return fail()
 	}
 	stage = "random identity"
-	accountSuffix, err := secretHex(12)
+	accountSuffix, err := secretHex(4)
 	if err != nil {
 		return fail()
 	}
-	account := "smoke_" + accountSuffix
-	password, err := secretHex(24)
+	account := "s_" + accountSuffix
+	password, err := secretHex(8)
 	if err != nil {
 		return fail()
 	}
-	nextPassword, err := secretHex(24)
+	nextPassword, err := secretHex(8)
 	if err != nil {
 		return fail()
 	}

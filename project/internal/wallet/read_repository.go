@@ -42,9 +42,29 @@ func (r readRepository) totals(ctx context.Context, userID string) (available, r
 	return
 }
 
-func (r readRepository) cursorCreatedAt(ctx context.Context, cursor, userID string) (time.Time, error) {
+// Match the historical job IDs directly: current key status, model publication
+// and model grants must not hide an owner's past usage. generation_jobs also
+// enforces that a job's API key belongs to the same user.
+const consumptionJobScope = `j.user_id=$1
+		AND ($2='' OR CASE WHEN j.capability='text' THEN 'text' WHEN j.capability IN ('image_generation','image_edit') THEN 'image' ELSE 'video' END=$2)
+		AND ($3::timestamptz IS NULL OR j.created_at >= $3) AND ($4::timestamptz IS NULL OR j.created_at < $4)
+		AND ($5::uuid IS NULL OR j.api_key_id=$5) AND ($6::uuid IS NULL OR j.offering_id=$6)`
+
+func consumptionJobScopeArgs(userID string, filter ConsumptionFilter) []any {
+	return []any{userID, filter.Category, filter.From, filter.To, nullableID(filter.APIKeyID), nullableID(filter.OfferingID)}
+}
+
+func nullableID(id string) any {
+	if id == "" {
+		return nil
+	}
+	return id
+}
+
+func (r readRepository) cursorCreatedAt(ctx context.Context, userID string, filter ConsumptionFilter, cursor string) (time.Time, error) {
 	var at time.Time
-	err := r.q.QueryRow(ctx, `SELECT created_at FROM public.generation_jobs WHERE id=$1 AND user_id=$2`, cursor, userID).Scan(&at)
+	err := r.q.QueryRow(ctx, `SELECT j.created_at FROM public.generation_jobs j WHERE `+consumptionJobScope+` AND j.id=$7`,
+		append(consumptionJobScopeArgs(userID, filter), cursor)...).Scan(&at)
 	return at, err
 }
 
@@ -85,21 +105,44 @@ func (r readRepository) usageByModel(ctx context.Context, userID string) ([]Mode
 	return out, rows.Err()
 }
 
-func (r readRepository) jobs(ctx context.Context, userID string, before *time.Time, cursor, category string, limit int, dates ConsumptionDates) ([]Consumption, error) {
+// Model options come from all distinct offerings used by this owner, not the
+// current catalog or ranked/charged usage. Reject display copy containing the
+// raw supplier identifier here without selecting that identifier into Go.
+func (r readRepository) modelFilters(ctx context.Context, userID string) ([]ConsumptionModelFilter, error) {
+	rows, err := r.q.Query(ctx, `SELECT m.id::text,m.public_model_id,
+		CASE WHEN strpos(lower(m.display_name),NULLIF(lower(m.upstream_model_id),''))>0 THEN '' ELSE m.display_name END AS label
+		FROM (SELECT DISTINCT offering_id FROM public.generation_jobs WHERE user_id=$1) AS history
+		JOIN public.model_offerings m ON m.id=history.offering_id
+		ORDER BY label,m.id`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]ConsumptionModelFilter, 0)
+	for rows.Next() {
+		var v ConsumptionModelFilter
+		if err := rows.Scan(&v.OfferingID, &v.PublicModelID, &v.Model); err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}
+
+func (r readRepository) jobs(ctx context.Context, userID string, filter ConsumptionFilter, before *time.Time, cursor string, limit int) ([]Consumption, error) {
 	rows, err := r.q.Query(ctx, `SELECT j.id::text,m.public_model_id,j.capability,j.status,j.created_at,
 		j.charged_points::text,j.refunded_points::text,
 		CASE WHEN j.status='succeeded' OR j.charged_points>0 THEN j.charged_points::text END,
-		j.reserved_points::text,j.due_points::text,COALESCE(p.billing_unit,''),
+		j.reserved_points::text,j.due_points::text,COALESCE(to_jsonb(j) #>> '{model_billing_snapshot,billing_unit}',p.billing_unit,''),
 		COALESCE((SELECT l.delta_reserved FROM public.wallet_ledger l
 			WHERE l.entry_type='generation_reserve' AND l.source_id=COALESCE(j.reservation_id,j.id) AND l.user_id=j.user_id),0)::numeric(20,6)::text,
-		COALESCE(left(p.upstream_reference->'upstream_spec'->>'icon',512),'')
+		COALESCE(left(COALESCE(to_jsonb(j) #>> '{model_billing_snapshot,upstream_reference,upstream_spec,icon}',
+			p.upstream_reference->'upstream_spec'->>'icon'),512),'')
 		FROM public.generation_jobs j
 		JOIN public.model_offerings m ON m.id=j.offering_id
-		LEFT JOIN public.price_versions p ON p.id=j.price_version_id
-		WHERE j.user_id=$1 AND ($2::timestamptz IS NULL OR (j.created_at,j.id)<($2,$3::uuid))
-		AND ($4='' OR CASE WHEN j.capability='text' THEN 'text' WHEN j.capability IN ('image_generation','image_edit') THEN 'image' ELSE 'video' END=$4)
-		AND ($6::timestamptz IS NULL OR j.created_at >= $6) AND ($7::timestamptz IS NULL OR j.created_at < $7)
-		ORDER BY j.created_at DESC,j.id DESC LIMIT $5`, userID, before, nullableCursor(cursor), category, limit, dates.From, dates.To)
+		LEFT JOIN public.price_versions p ON p.id=j.price_version_id AND to_jsonb(j)->>'model_billing_snapshot' IS NULL
+		WHERE `+consumptionJobScope+` AND ($7::timestamptz IS NULL OR (j.created_at,j.id)<($7,$8::uuid))
+		ORDER BY j.created_at DESC,j.id DESC LIMIT $9`, append(consumptionJobScopeArgs(userID, filter), before, nullableID(cursor), limit)...)
 	if err != nil {
 		return nil, err
 	}

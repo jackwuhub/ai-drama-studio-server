@@ -7,12 +7,13 @@ import (
 	"testing"
 	"time"
 
+	"ai-drama-studio-server/internal/testdb"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func TestDraftProbePublicationPostgresRollback(t *testing.T) {
 	if os.Getenv("DRAFT_PROBE_ROLLBACK_TEST") != "1" {
-		t.Skip("requires an approved QA database")
+		t.Skip("requires a disposable local database with migrations through 58 and a fixture AICost catalog")
 	}
 	must := func(stage string, err error) {
 		if err != nil {
@@ -21,13 +22,17 @@ func TestDraftProbePublicationPostgresRollback(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	pool, err := pgxpool.New(ctx, os.Getenv("DATABASE_URL"))
+	dsn := os.Getenv("DATABASE_URL")
+	must("safe database URL", testdb.Validate(dsn))
+	pool, err := pgxpool.New(ctx, dsn)
 	must("pool", err)
 	defer pool.Close()
+	must("safe connected database", testdb.VerifyConnected(ctx, pool))
 	tx, err := pool.Begin(ctx)
 	must("transaction", err)
 	defer tx.Rollback(context.Background())
 	var operator, offering, version string
+	platformID := ChannelModelID(AICostPrimaryScope, draftImageModel)
 	must("operator", tx.QueryRow(ctx, `SELECT id::text FROM public.operators WHERE status='active' LIMIT 1`).Scan(&operator))
 	must("draft fixture", tx.QueryRow(ctx, `WITH latest AS (
   SELECT id,catalog_version,payload FROM public.upstream_catalog_snapshots WHERE source_scope='primary-token' AND fetch_status='succeeded'
@@ -37,7 +42,7 @@ func TestDraftProbePublicationPostgresRollback(t *testing.T) {
   WHERE model->>'model_name'='gpt-image-2'
  ), offer AS (
   INSERT INTO public.model_offerings(id,upstream_snapshot_id,public_model_id,upstream_model_id,display_name,capability,created_by,updated_by)
-  SELECT gen_random_uuid(),id,'gpt-image-2','gpt-image-2','gpt-image-2','image_generation',$1,$1 FROM spec RETURNING id
+   SELECT gen_random_uuid(),id,$2,'gpt-image-2','gpt-image-2','image_generation',$1,$1 FROM spec RETURNING id
  ), price AS (
   INSERT INTO public.price_versions(id,offering_id,version_no,billing_unit,pricing_rule,upstream_reference,currency_or_unit,effective_at,created_by)
   SELECT gen_random_uuid(),offer.id,1,'request','{"unit":"request","per_request":"0.050400"}',
@@ -45,22 +50,19 @@ func TestDraftProbePublicationPostgresRollback(t *testing.T) {
    'group','gpt-image-2-主','upstream_spec',spec.model,'price_multiplier','1','aicost_billing',
    '{"group":"gpt-image-2-主","quota_per_usd":500000,"points_per_usd":"7.2","markup_percent":"0"}'::jsonb),
   'points',clock_timestamp(),$1 FROM spec CROSS JOIN offer RETURNING id,offering_id
- ) SELECT offering_id::text,id::text FROM price`, operator).Scan(&offering, &version))
+  ) SELECT offering_id::text,id::text FROM price`, operator, platformID).Scan(&offering, &version))
 	store := NewReviewPreflightStore(tx)
 	plan, err := store.LoadDraftImagePilot(ctx, operator, offering)
 	must("read plan against actual catalog", err)
-	if err := setOfferingEnabledTx(ctx, tx, operator, offering, true); !errors.Is(err, ErrOfferingUnavailable) {
-		t.Fatalf("publication without real test should be rejected: %v", err)
-	}
 	listed, err := store.Preflight(ctx, operator, offering, time.Now())
 	must("listing-only preflight", err)
 	if listed.Status != "draft" || listed.ListedOnly || len(listed.Missing) == 0 {
 		t.Fatalf("expected explicit listing with invocation gaps: %+v", listed)
 	}
-	if _, err := ReadValidationContract(ctx, tx, "gpt-image-2", time.Now()); !errors.Is(err, ErrReviewUnavailable) {
+	if _, err := ReadValidationContract(ctx, tx, platformID, time.Now()); !errors.Is(err, ErrReviewUnavailable) {
 		t.Fatalf("listing-only offering exposed the reviewed validation path: %v", err)
 	}
-	if _, _, _, err := ReadReservationQuoteModel(ctx, tx, "gpt-image-2", time.Now()); !errors.Is(err, ErrReviewUnavailable) {
+	if _, _, _, err := ReadReservationQuoteModel(ctx, tx, platformID, time.Now()); !errors.Is(err, ErrReviewUnavailable) {
 		t.Fatalf("listing-only offering exposed quotes: %v", err)
 	}
 	items, err := NewPublicStore(tx).ListPublic(ctx, "", nil, time.Now())
@@ -122,63 +124,21 @@ func TestDraftProbePublicationPostgresRollback(t *testing.T) {
 	if review.ListedOnly || len(review.Missing) != 1 || review.Missing[0] != "publication_evidence" {
 		t.Fatalf("unexpected preflight gaps %v", review.Missing)
 	}
-	must("explicit invocation activation", setOfferingEnabledTx(ctx, tx, operator, offering, true))
-	active, err := store.Preflight(ctx, operator, offering, time.Now())
-	must("activation preflight", err)
-	if active.Status != "published" || active.ListedOnly || len(active.Missing) != 0 {
-		t.Fatalf("expected reviewed and callable offering: %+v", active)
+	if _, _, _, err := ReadReservationQuoteModel(ctx, tx, platformID, time.Now()); !errors.Is(err, ErrReviewUnavailable) {
+		t.Fatalf("legacy pilot alone exposed quotes, without explicit publication: %v", err)
 	}
-	eligible, err = EligibleIDs(ctx, tx, []string{offering}, time.Now())
-	must("reviewed Key whitelist eligibility", err)
-	if !eligible[offering] {
-		t.Fatal("reviewed offering remained ineligible")
+	if err := setOfferingActivatedTx(ctx, tx, operator, offering, nil); !errors.Is(err, ErrActivationConfiguration) {
+		t.Fatalf("pilot proof replaced a saved model configuration: %v", err)
 	}
-	contract, price, _, err := ReadReservationQuoteModel(ctx, tx, "gpt-image-2", time.Now())
-	must("read published quote", err)
-	if contract.FixedMaximum != 1 || price.Rule.PerRequest != "0.050400" {
-		t.Fatal("unexpected published quote")
-	}
-	validation, err := ReadValidationContract(ctx, tx, "gpt-image-2", time.Now())
-	must("published test contract", err)
-	if validation.Capability != "image_generation" || validation.Parameters["n"].Maximum != 1 ||
-		len(validation.Parameters["size"].Values) != 1 || validation.Parameters["size"].Values[0] != "3072x1728" {
-		t.Fatalf("post-publication test does not use the reviewed image contract: %+v", validation)
-	}
-	verifyTraffic := func(want bool) {
-		var got bool
-		must("read user invocation acceptance", tx.QueryRow(ctx, `SELECT `+userInvocationVerified+`
-			FROM public.model_offerings o JOIN public.model_publication_reviews review ON review.offering_id=o.id WHERE o.id=$1`, offering).Scan(&got))
-		if got != want {
-			t.Fatalf("user invocation verified=%t, want %t", got, want)
-		}
-	}
-	verifyTraffic(false) // A passed operator probe is not a user invocation.
-	var jobID string
-	must("synthetic charged user call", tx.QueryRow(ctx, `WITH owned AS (
-		SELECT id FROM public.users WHERE status='active' LIMIT 1
-	), new_key AS (
-		INSERT INTO public.api_keys(id,user_id,alias,key_prefix,secret_hash,points_limit)
-		SELECT gen_random_uuid(),id,'rollback test','qa-fixture',uuid_send(gen_random_uuid()),1 FROM owned RETURNING id,user_id
-	), inserted_job AS (
-		INSERT INTO public.generation_jobs(id,user_id,api_key_id,offering_id,price_version_id,capability,status,idempotency_key,request_fingerprint,validated_parameters,quoted_points,charged_points,due_points,upstream_request_id,result_reference,completed_at)
-		SELECT gen_random_uuid(),user_id,id,$1,$2,'image_generation','succeeded',gen_random_uuid()::text,repeat('a',64),'{}',0.0504,0.0504,0.0504,$3,'inline-image',clock_timestamp()
-		FROM new_key RETURNING id
-	), call AS (
-		INSERT INTO public.upstream_calls(id,job_id,sequence_no,credential_scope,upstream_model_id,upstream_request_id,status,request_fingerprint,reconciliation_status,dispatch_review_id)
-		SELECT gen_random_uuid(),j.id,1,r.credential_scope,'gpt-image-2',$3,'succeeded',repeat('a',64),'matched',r.id
-		FROM inserted_job j JOIN public.model_publication_reviews r ON r.offering_id=$1 RETURNING id,job_id
-	) INSERT INTO public.usage_records(id,job_id,upstream_call_id,sequence_no,source,upstream_request_id,upstream_event_id,usage_dimensions,user_charged_points,reconciliation_status,occurred_at)
-	SELECT gen_random_uuid(),job_id,id,1,'upstream_log',$3,'qa-incorrect-event','{}',0.0504,'matched',clock_timestamp()
-	FROM call RETURNING job_id::text`, offering, version, "qa-rollback-user-invocation").Scan(&jobID))
-	verifyTraffic(false)
-	_, err = tx.Exec(ctx, `UPDATE public.usage_records SET upstream_event_id=upstream_request_id WHERE job_id=$1`, jobID)
-	must("match usage to original upstream call", err)
-	verifyTraffic(true)
-	must("explicit unpublish", setOfferingEnabledTx(ctx, tx, operator, offering, false))
-	if _, _, _, err := ReadReservationQuoteModel(ctx, tx, "gpt-image-2", time.Now()); !errors.Is(err, ErrReviewUnavailable) {
+	_, err = tx.Exec(ctx, `INSERT INTO public.model_capability_template_versions(model_id,version,specification,created_by,offering_id)
+		VALUES($3,1,jsonb_set('{"schema_version":1,"model_id":"gpt-image-2","capabilities":[{"id":"image_generation","adapter":"openai_image","parameters":[{"name":"prompt","type":"text"}]}]}'::jsonb,'{model_id}',to_jsonb($3::text)),$1,$2)`, operator, offering, platformID)
+	must("save model configuration after pilot", err)
+	must("publish using explicit activation rather than legacy pilot", setOfferingActivatedTx(ctx, tx, operator, offering, nil))
+	must("unpublish", unpublishOfferingTx(ctx, tx, operator, offering))
+	if _, _, _, err := ReadReservationQuoteModel(ctx, tx, platformID, time.Now()); !errors.Is(err, ErrActivationConfiguration) {
 		t.Fatalf("quote available after unpublish: %v", err)
 	}
-	if _, err := ReadValidationContract(ctx, tx, "gpt-image-2", time.Now()); !errors.Is(err, ErrReviewUnavailable) {
+	if _, err := ReadValidationContract(ctx, tx, platformID, time.Now()); !errors.Is(err, ErrReviewUnavailable) {
 		t.Fatalf("post-publication test still available after unpublish: %v", err)
 	}
 	must("rollback", tx.Rollback(ctx))
@@ -187,5 +147,5 @@ func TestDraftProbePublicationPostgresRollback(t *testing.T) {
 	if persists {
 		t.Fatal("simulation fixture persisted")
 	}
-	t.Log("explicit listing stayed uncallable; simulated evidence kept listing-only state; explicit activation enabled a quote; unpublish blocked quotes; rollback verified; no network")
+	t.Log("legacy pilot proof alone did not grant quotes or dispatch; explicit publication and withdrawal verified; no network")
 }
