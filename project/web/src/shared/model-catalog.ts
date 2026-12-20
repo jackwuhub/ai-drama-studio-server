@@ -43,14 +43,16 @@ export function publicModelParameters(parameters: Record<string, unknown> | unde
     let required = false, defaultValue = ''
     if (Array.isArray(raw)) value = raw.slice(0, 30).map(valueLabel).filter(Boolean).join('、')
     else if (raw && typeof raw === 'object') {
-      const range = raw as { minimum?: unknown; maximum?: unknown; values?: unknown; required?: unknown; default?: unknown; gateway_only?: unknown }
+      const range = raw as { minimum?: unknown; maximum?: unknown; step?: unknown; values?: unknown; required?: unknown; default?: unknown; gateway_only?: unknown }
       if (range.gateway_only === true) return []
       required = range.required === true
-      if (typeof range.minimum === 'number' && typeof range.maximum === 'number' && Number.isFinite(range.minimum) && Number.isFinite(range.maximum) && range.minimum <= range.maximum) {
-        value = range.minimum === range.maximum ? String(range.minimum) : `${range.minimum}–${range.maximum}`
-      } else if (Array.isArray(range.values)) {
+      if (Array.isArray(range.values)) {
         value = range.values.slice(0, 30).map(valueLabel).filter(Boolean).join('、')
         if (range.values.includes(range.default)) defaultValue = valueLabel(range.default)
+      } else if (typeof range.minimum === 'number' && typeof range.maximum === 'number' && Number.isFinite(range.minimum) && Number.isFinite(range.maximum) && range.minimum <= range.maximum) {
+        value = range.minimum === range.maximum ? String(range.minimum) : `${range.minimum}–${range.maximum}`
+        if (range.minimum !== range.maximum && typeof range.step === 'number' && Number.isInteger(range.step) && range.step > 1) value += `（步长 ${range.step}）`
+        if (typeof range.default === 'number' && range.default >= range.minimum && range.default <= range.maximum) defaultValue = valueLabel(range.default)
       }
     }
     return value ? [{ key, label, value, required, defaultValue }] : []

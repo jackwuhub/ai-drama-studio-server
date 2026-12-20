@@ -146,6 +146,8 @@ curl 'http://api.yuchuangworks.com/v1/images/edits' \
 
 上传一张参考图并描述画面怎样运动。下面假设模型允许 `video_uploads.images`，且允许 5 秒；如果模型配置要求 `start_frame` 或 `end_frame`，用对应字段，不要把参考图和首尾帧字段混用。素材类型、必填字段及组合限制以第 2 节返回值为准。
 
+以模型详情的 `modes` 为准：图片选填、且不传素材也可生成时，模型同时提供 `text_to_video` 和 `image_to_video`；图片必填时不显示 `text_to_video`。图片上传格式、单文件大小和数量上限以 `video_uploads` 为准，不从型号名推断。
+
 ```bash
 curl 'http://api.yuchuangworks.com/v1/videos' \
   -H "Authorization: Bearer $PLATFORM_KEY" \

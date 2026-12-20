@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"slices"
 	"strconv"
 	"time"
 
@@ -16,12 +17,21 @@ import (
 var ErrBounds = errors.New("unreviewed or unbounded pricing contract or parameters")
 
 // ParameterSpec is a server-side, reviewed specification. A numeric parameter
-// has Maximum > 0 and defaults to a minimum of one. Every listed parameter
-// is required. Only count determines the units of image and second pricing.
+// has Maximum > 0 and defaults to a minimum of one. Only count determines
+// the units of image and second pricing, and it cannot be optional there.
 type ParameterSpec struct {
-	Minimum uint64   `json:"minimum,omitempty"`
-	Maximum uint64   `json:"maximum,omitempty"`
-	Values  []string `json:"values,omitempty"`
+	Minimum  uint64   `json:"minimum,omitempty"`
+	Maximum  uint64   `json:"maximum,omitempty"`
+	Values   []string `json:"values,omitempty"`
+	Numbers  []uint64 `json:"numbers,omitempty"`
+	Step     uint64   `json:"step,omitempty"`
+	Optional bool     `json:"optional,omitempty"`
+	Default  string   `json:"default,omitempty"` // Canonical wire value, if configured.
+}
+
+func (s ParameterSpec) AcceptsNumber(n uint64) bool {
+	return s.Maximum > 0 && n >= max(1, s.Minimum) && n <= s.Maximum &&
+		(s.Step == 0 || (n-s.Minimum)%s.Step == 0) && (len(s.Numbers) == 0 || slices.Contains(s.Numbers, n))
 }
 
 // ParameterPairRule narrows two already-validated choices, including canonical
@@ -35,7 +45,7 @@ type ParameterPairRule struct {
 func pairChoice(spec ParameterSpec, value string) (any, bool) {
 	if spec.Maximum > 0 {
 		n, err := strconv.ParseUint(value, 10, 64)
-		return n, err == nil && n >= max(1, spec.Minimum) && n <= spec.Maximum && strconv.FormatUint(n, 10) == value
+		return n, err == nil && spec.AcceptsNumber(n) && strconv.FormatUint(n, 10) == value
 	}
 	for _, option := range spec.Values {
 		if option == value {
@@ -122,9 +132,20 @@ func DeriveBounds(c Contract, v Version, normalizedJSON []byte) (Bounds, error) 
 	for name, spec := range c.AllowedParameters {
 		if name == "" || name == "reviewed" || name == "test_passed" || name == "fixed_maximum" || name == "platform_maximum" || name == "review_max_points" || name == "usage" || name == "expected_usage" || name == "maximum_usage" || name == "price" || name == "unit" || name == "contract_id" || name == "version_id" ||
 			c.Configured && name == "configured" ||
-			name == "count" && c.Unit != Request && spec.Maximum == 0 ||
+			name == "count" && c.Unit != Request && (spec.Maximum == 0 || spec.Optional) ||
+			(spec.Step != 0 || len(spec.Numbers) != 0) && spec.Maximum == 0 ||
 			spec.Minimum > spec.Maximum || (spec.Maximum == 0) == (len(spec.Values) == 0) {
 			return failure, ErrBounds
+		}
+		if spec.Default != "" {
+			if _, ok := pairChoice(spec, spec.Default); !ok {
+				return failure, ErrBounds
+			}
+		}
+		for i, n := range spec.Numbers {
+			if !spec.AcceptsNumber(n) || slices.Contains(spec.Numbers[:i], n) {
+				return failure, ErrBounds
+			}
 		}
 		seen := make(map[string]bool, len(spec.Values))
 		for _, value := range spec.Values {
@@ -174,7 +195,7 @@ func DeriveBounds(c Contract, v Version, normalizedJSON []byte) (Bounds, error) 
 				return failure, ErrBounds
 			}
 			parsed, err := strconv.ParseUint(string(n), 10, 64)
-			if err != nil || parsed == 0 || parsed < spec.Minimum || parsed > spec.Maximum {
+			if err != nil || !spec.AcceptsNumber(parsed) {
 				return failure, ErrBounds
 			}
 			if key == "count" {
@@ -196,12 +217,17 @@ func DeriveBounds(c Contract, v Version, normalizedJSON []byte) (Bounds, error) 
 			values[key] = s
 		}
 	}
-	if len(values) != len(c.AllowedParameters) {
-		return failure, ErrBounds
+	for name, spec := range c.AllowedParameters {
+		if values[name] == nil && !spec.Optional {
+			return failure, ErrBounds
+		}
 	}
 	for _, rule := range c.ParameterPairs {
 		if !rule.Valid(c.AllowedParameters) {
 			return failure, ErrBounds
+		}
+		if values[rule.Fields[0]] == nil || values[rule.Fields[1]] == nil {
+			continue
 		}
 		found := false
 		for _, pair := range rule.Pairs {

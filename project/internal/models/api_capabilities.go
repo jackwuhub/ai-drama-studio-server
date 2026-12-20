@@ -20,6 +20,7 @@ type APICapability struct {
 	MediaInputs    map[string]uint             `json:"media_inputs,omitempty"`
 	VideoUploads   map[string]VideoUploadInput `json:"video_uploads,omitempty"`
 	ImageUpload    *VideoUploadInput           `json:"image_upload,omitempty"`
+	VideoPrompt    string                      `json:"video_prompt,omitempty"`
 }
 
 func publicationOnly(frozen []byte) bool {
@@ -44,6 +45,7 @@ func apiCapabilities(capability string, frozen []byte) []APICapability {
 		VideoSources   map[string]uint             `json:"raw_video_sources"`
 		VideoUploads   map[string]VideoUploadInput `json:"platform_video_uploads"`
 		VideoUpscale   string                      `json:"video_upscale"`
+		VideoPrompt    string                      `json:"platform_video_prompt"`
 	}
 	if len(frozen) != 0 && json.Unmarshal(frozen, &contract) != nil {
 		return []APICapability{}
@@ -158,7 +160,7 @@ func apiCapabilities(capability string, frozen []byte) []APICapability {
 				}
 			}
 		}
-		return []APICapability{{Protocol: "openai_videos", Endpoint: "/v1/videos", Mode: "adapted", Async: true, MediaInputs: inputs, VideoUploads: contract.VideoUploads}}
+		return []APICapability{{Protocol: "openai_videos", Endpoint: "/v1/videos", Mode: "adapted", Async: true, MediaInputs: inputs, VideoUploads: contract.VideoUploads, VideoPrompt: contract.VideoPrompt}}
 	default:
 		return []APICapability{}
 	}

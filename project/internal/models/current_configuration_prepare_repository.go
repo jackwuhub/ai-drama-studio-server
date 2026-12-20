@@ -122,7 +122,7 @@ func sameCurrentPriceOrigin(current CurrentConfiguration, next PriceSource) bool
 }
 
 func deriveCurrentConfiguration(c activationCandidate, current, next CurrentConfiguration, published bool) (CurrentConfiguration, error) {
-	prepared, err := c.preparePublication()
+	prepared, err := c.preparePublicationForTemplate(c.Capability == "video_generation" && len(next.Specification) > 0)
 	if err != nil {
 		return CurrentConfiguration{}, err
 	}
@@ -132,11 +132,13 @@ func deriveCurrentConfiguration(c activationCandidate, current, next CurrentConf
 		}
 	} else if len(next.Specification) > 0 {
 		config := textPublicationConfig{Independent: true, MediaIndependent: true, Version: current.Revision + 1, Spec: next.Specification}
-		// The operator's media form is also the input for an explicit test.
-		// Store it even if the public adapter cannot enforce some of its options.
-		// A failed projection must not partially replace the known quote bounds.
 		projected := prepared
-		if err := config.apply(&projected); err == nil {
+		if c.Capability == "video_generation" {
+			if err := freezeConfiguredVideo(&projected, config.Version, config.Spec); err != nil {
+				return CurrentConfiguration{}, err
+			}
+			prepared = projected
+		} else if err := config.apply(&projected); err == nil {
 			prepared = projected
 		} else if c.Capability != "image_generation" && c.Capability != "image_edit" && c.Capability != "video_generation" {
 			return CurrentConfiguration{}, err

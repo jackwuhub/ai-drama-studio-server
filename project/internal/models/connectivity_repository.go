@@ -87,13 +87,20 @@ func (c activationCandidate) publicationPrice() (PriceSource, pricing.Rule, erro
 }
 
 func (c activationCandidate) preparePublication() (preparedActivation, error) {
+	return c.preparePublicationForTemplate(false)
+}
+
+func (c activationCandidate) preparePublicationForTemplate(configuredVideo bool) (preparedActivation, error) {
 	source, rule, err := c.publicationPrice()
 	if err != nil {
 		return preparedActivation{}, err
 	}
-	prepared, err := c.prepareExecution(source, rule)
+	prepared, err := c.prepareExecutionForTemplate(source, rule, configuredVideo)
 	if err == nil {
 		return prepared, nil
+	}
+	if configuredVideo && VideoUpscaleResolution(source.ModelID) == "" && rule.Unit != pricing.Tiered {
+		return preparedActivation{}, err
 	}
 	// Publish the priced offering without inventing a protocol or bounds for a
 	// source that has no executable adapter. Existing adapters remain usable.
@@ -119,7 +126,11 @@ func (c activationCandidate) preparePublication() (preparedActivation, error) {
 }
 
 func (c activationCandidate) prepareExecution(source PriceSource, rule pricing.Rule) (preparedActivation, error) {
-	endpoint, constraints, params, publicRule, maximum, err := activationConfiguration(c.Capability, c.Scope, source, rule)
+	return c.prepareExecutionForTemplate(source, rule, false)
+}
+
+func (c activationCandidate) prepareExecutionForTemplate(source PriceSource, rule pricing.Rule, configuredVideo bool) (preparedActivation, error) {
+	endpoint, constraints, params, publicRule, maximum, err := activationConfigurationForTemplate(c.Capability, c.Scope, source, rule, configuredVideo)
 	if err != nil {
 		var spec aicostModelSpec
 		if json.Unmarshal(source.Specification, &spec) == nil {

@@ -358,6 +358,10 @@ func setOfferingActivatedTx(ctx context.Context, tx pgx.Tx, operatorID, offering
 }
 
 func activationConfiguration(capability, scope string, source PriceSource, rule pricing.Rule) (string, []byte, []byte, string, string, error) {
+	return activationConfigurationForTemplate(capability, scope, source, rule, false)
+}
+
+func activationConfigurationForTemplate(capability, scope string, source PriceSource, rule pricing.Rule, configuredVideo bool) (string, []byte, []byte, string, string, error) {
 	invalid := func() (string, []byte, []byte, string, string, error) {
 		return "", nil, nil, "", "", ErrActivationConfiguration
 	}
@@ -482,7 +486,7 @@ func activationConfiguration(capability, scope string, source PriceSource, rule 
 			documentedVideo := spec.ID == source.ModelID && spec.Type == "video" &&
 				slices.Contains(spec.EndpointTypes, "openai") && (isSeedance || strings.HasPrefix(spec.ID, "wan3.0-") || minimax) &&
 				(rule.Unit == pricing.Request || rule.Unit == pricing.Second)
-			if !slices.Contains(spec.EndpointTypes, "openai-video") && !documentedVideo {
+			if !configuredVideo && !slices.Contains(spec.EndpointTypes, "openai-video") && !documentedVideo {
 				return unsupported("缺少该型号的视频请求或源素材适配")
 			}
 			contract["result_hosts"] = []string{"aicost.me"}
@@ -570,7 +574,7 @@ func activationConfiguration(capability, scope string, source PriceSource, rule 
 			if requestSeconds {
 				quote["request_seconds"] = true
 			}
-			if capability == "video_generation" && spec.verifiedVideoWire() && rule.Unit == pricing.Request {
+			if capability == "video_generation" && !configuredVideo && spec.verifiedVideoWire() && rule.Unit == pricing.Request {
 				_, resolution := verifiedVideoSpec(spec.ID)
 				quote["fixed_maximum"], quote["platform_maximum"] = 1, 1
 				quote["parameters"] = map[string]any{

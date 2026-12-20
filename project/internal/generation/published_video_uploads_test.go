@@ -6,6 +6,7 @@ import (
 
 	"ai-drama-studio-server/internal/aicost"
 	"ai-drama-studio-server/internal/models"
+	"ai-drama-studio-server/internal/pricing"
 )
 
 func TestPublishedLocalVideoUploadLimits(t *testing.T) {
@@ -29,5 +30,35 @@ func TestPublishedLocalVideoUploadLimits(t *testing.T) {
 	}
 	if err := validatePublishedVideoUploads(nil, nil, dispatchContract{}); err != nil {
 		t.Fatal("legacy video contract changed")
+	}
+}
+
+func TestConfiguredVideoAdmissionUsesDefaultsAndRejectsDisabledParameters(t *testing.T) {
+	params := map[string]pricing.ParameterSpec{
+		"count":      {Minimum: 5, Maximum: 10, Numbers: []uint64{5, 10}, Default: "5"},
+		"resolution": {Values: []string{"480p", "540p"}, Default: "480p"},
+	}
+	normalized, err := normalizeRawMediaQuoteParameters("video_generation", []byte(`{}`), params, true)
+	if err != nil || string(normalized) != `{"count":5,"resolution":"480p"}` {
+		t.Fatalf("defaults: %s %v", normalized, err)
+	}
+	if _, err := normalizeRawMediaQuoteParameters("video_generation", []byte(`{"aspect_ratio":"16:9"}`), params, true); err == nil {
+		t.Fatal("disabled aspect_ratio was accepted")
+	}
+	for _, tc := range []struct {
+		policy                   string
+		files, skill, prompt, ok bool
+	}{
+		{"optional", true, false, false, true}, {"optional", false, false, false, false}, {"required", true, false, false, false},
+		{"disabled", true, false, true, false}, {"disabled", true, true, false, false}, {"disabled", true, false, false, true},
+		{"", true, false, false, false},
+	} {
+		body := map[string]json.RawMessage{}
+		if tc.prompt {
+			body["prompt"] = json.RawMessage(`"reference"`)
+		}
+		if err := bindVideoPrompt(body, dispatchContract{PlatformVideoPrompt: tc.policy}, tc.files, tc.skill); (err == nil) != tc.ok {
+			t.Fatalf("%+v: %v", tc, err)
+		}
 	}
 }

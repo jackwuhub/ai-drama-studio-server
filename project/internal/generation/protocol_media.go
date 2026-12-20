@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -253,6 +254,10 @@ func rawMediaNonQuoteField(protocol RawMediaProtocol, field string) bool {
 }
 
 func rawMediaQuoteParameters(capability string, raw json.RawMessage, allowed map[string]pricing.ParameterSpec) (json.RawMessage, error) {
+	return normalizeRawMediaQuoteParameters(capability, raw, allowed, false)
+}
+
+func normalizeRawMediaQuoteParameters(capability string, raw json.RawMessage, allowed map[string]pricing.ParameterSpec, configured bool) (json.RawMessage, error) {
 	var requested map[string]json.RawMessage
 	if json.Unmarshal(raw, &requested) != nil || requested == nil || allowed == nil {
 		return nil, ErrStoreInput
@@ -264,6 +269,9 @@ func rawMediaQuoteParameters(capability string, raw json.RawMessage, allowed map
 				return nil, ErrStoreInput
 			}
 			if _, ok := allowed[name]; !ok {
+				if configured {
+					return nil, ErrStoreInput
+				}
 				delete(requested, name) // Validate legacy fixed-price contracts too.
 			}
 			continue
@@ -271,7 +279,7 @@ func rawMediaQuoteParameters(capability string, raw json.RawMessage, allowed map
 		if _, ok := allowed[name]; ok {
 			continue
 		}
-		if capability != "video_generation" || !allowedRawVideoSetting(name, value) {
+		if configured || capability != "video_generation" || !allowedRawVideoSetting(name, value) {
 			return nil, ErrStoreInput
 		}
 		delete(requested, name)
@@ -282,7 +290,22 @@ func rawMediaQuoteParameters(capability string, raw json.RawMessage, allowed map
 		if name == "model" || name == "prompt" || name == "image" || rawMediaNonQuoteField(RawVideo, name) || name == "response_format" {
 			return nil, ErrAdmission
 		}
-		if requested[name] != nil || name == "count" {
+		if requested[name] != nil {
+			continue
+		}
+		if spec.Default != "" {
+			if spec.Maximum > 0 {
+				n, err := strconv.ParseUint(spec.Default, 10, 64)
+				if err != nil || !spec.AcceptsNumber(n) {
+					return nil, ErrAdmission
+				}
+				requested[name] = json.RawMessage(spec.Default)
+			} else {
+				requested[name], _ = json.Marshal(spec.Default)
+			}
+			continue
+		}
+		if configured || name == "count" {
 			continue
 		}
 		if len(spec.Values) == 1 {
@@ -305,6 +328,33 @@ func allowedRawVideoSetting(name string, value json.RawMessage) bool {
 		return rawStringIn(value, "480p", "720p", "1080p", "1440P", "1k", "2k")
 	}
 	return false
+}
+
+func bindVideoPrompt(body map[string]json.RawMessage, contract dispatchContract, hasFiles, hasSkill bool) error {
+	var value string
+	if raw := body["prompt"]; raw != nil {
+		if contract.PlatformVideoPrompt == "disabled" || json.Unmarshal(raw, &value) != nil {
+			return ErrStoreInput
+		}
+	}
+	if strings.TrimSpace(value) == "" {
+		value = contract.PlatformVideoPromptDefault
+		if value != "" {
+			body["prompt"], _ = json.Marshal(value)
+		} else {
+			delete(body, "prompt")
+		}
+	}
+	if value != "" {
+		return nil
+	}
+	if contract.PlatformVideoPrompt == "" || contract.PlatformVideoPrompt == "required" || hasSkill {
+		return ErrStoreInput
+	}
+	if !hasFiles {
+		return ErrStoreInput
+	}
+	return nil
 }
 
 func bindRawMediaContract(ctx context.Context, req SubmitRequest, body map[string]json.RawMessage, params json.RawMessage, contract dispatchContract) error {
@@ -347,11 +397,15 @@ func bindRawMediaContract(ctx context.Context, req SubmitRequest, body map[strin
 		}
 		return nil
 	}
-	if len(frozen["count"]) != 0 && body["seconds"] == nil && body["duration"] == nil {
+	if contract.PlatformVideoPrompt == "" && len(frozen["count"]) != 0 && body["seconds"] == nil && body["duration"] == nil {
 		return ErrStoreInput
 	}
 	if contract.VideoDurationAs == "duration" {
-		body["duration"] = frozen["count"]
+		if count := frozen["count"]; count != nil {
+			body["duration"] = count
+		} else if contract.PlatformVideoPrompt != "" {
+			delete(body, "duration")
+		}
 		delete(body, "seconds")
 	}
 	if err := validatePublishedVideoUploads(body, req.videoFiles, contract); err != nil {

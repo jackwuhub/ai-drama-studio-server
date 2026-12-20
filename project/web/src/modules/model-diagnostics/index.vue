@@ -261,6 +261,9 @@ function rowModeSummary(row: ModelRow) {
   const published = officialOffering(row)
   const routes = published?.available ? published.api ?? [] : []
   if (!routes.length) return `可配置：${configuredModeSummary(row)}`
+  if (row.type === 'video' && published?.published_capability) {
+    return `已公开：${modeSummary(published.published_capability.modes, '待确认')}`
+  }
   const modes = new Set<string>(videoRouteModes(routes))
   for (const route of routes) {
     if (route.endpoint === '/v1/videos') continue
@@ -291,7 +294,9 @@ function matchesImageMode(row: ModelRow, mode: ImageMode) {
 }
 function matchesVideoMode(row: ModelRow, mode: VideoMode) {
   const offering = officialOffering(row)
-  return [...modelModeTags(row).map(tag => tag.mode), ...videoRouteModes(offering?.available ? offering.api : undefined)]
+  const modes = offering?.status === 'published' ?
+    (offering.available ? offering.published_capability?.modes ?? videoRouteModes(offering.api) : []) : modelModeTags(row).map(tag => tag.mode)
+  return modes
     .some(candidate => candidate === mode || (mode === 'video_to_video' && candidate === 'video_upscale'))
 }
 const listingRows = computed(() => modelRows.value.filter(row => officialOffering(row)?.status === 'published'))

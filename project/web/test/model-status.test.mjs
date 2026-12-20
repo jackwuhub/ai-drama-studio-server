@@ -677,6 +677,22 @@ test('video mode filters compose with publication and search, and upscale is sou
   assert.match(modelPage, /aria-label="视频模式"[\s\S]*文生视频[\s\S]*图生视频[\s\S]*视频生视频/)
 })
 
+test('published video filters use saved modes even when the upstream catalog disagrees', async () => {
+  const offering = (id, modes) => ({ ...draft, model_id: id, public_model_id: id, capability: 'video_generation', status: 'published', available: true,
+    api: [{ endpoint: '/v1/videos', mode: 'adapted' }], published_capability: { modes } })
+  const page = await loadModelSetup(reactive({
+    upstreamCatalog: { video: [
+      { ...image, capability: 'video_generation', model_id: 'saved-image', advertised_modes: ['text_to_video'] },
+      { ...image, capability: 'video_generation', model_id: 'catalog-only-image', advertised_modes: ['image_to_video'] },
+    ] },
+    upstreamOfferings: [offering('saved-image', ['text_to_video', 'image_to_video']), offering('catalog-only-image', ['text_to_video'])],
+  }))
+  page.typeFilter = 'video'
+  page.videoModeFilter = 'image_to_video'
+  assert.deepEqual(page.filteredRows.map(row => row.model_id), ['saved-image'])
+  assert.match(page.rowModeSummary(page.filteredRows[0]), /已公开：文生视频.*图生视频/)
+})
+
 test('only exact live list IDs appear, pricing-only and missing-history entries do not become models', async () => {
   const state = reactive({
     upstreamCatalog: { text: [], image: [image, { ...image, model_id: 'snapshot-only' }] },

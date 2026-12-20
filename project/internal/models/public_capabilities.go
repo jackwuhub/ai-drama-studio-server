@@ -62,6 +62,9 @@ func projectPublicCapabilities(item *PublicModel, frozen []byte, upscale bool) {
 			}
 		}
 	}
+	if item.Capability == "video_generation" && !upscale {
+		item.Modes = publishedVideoModes(item.API)
+	}
 	if item.Capability != "text" && !upscale {
 		// Optional settings must be recognized by the executable quote too.
 		// Use its earlier-approved public names only; do not copy arbitrary
@@ -83,7 +86,7 @@ func projectPublicCapabilities(item *PublicModel, frozen []byte, upscale bool) {
 			spec, found := q.AllowedParameters[quoteName]
 			if quoteErr != nil || !found || !publicValueMatchesQuote(name, parameters[name], spec) {
 				delete(parameters, name)
-			} else if structure, ok := parameters[name].(map[string]any); ok {
+			} else if structure, ok := parameters[name].(map[string]any); ok && (item.Capability != "video_generation" || item.API[0].VideoPrompt == "") {
 				if name == "count" || name == "seconds" || name == "duration" || spec.Maximum == 0 && len(spec.Values) > 1 || spec.Maximum != 0 && spec.Minimum != spec.Maximum {
 					structure["required"] = true
 				}
@@ -105,6 +108,33 @@ func projectPublicCapabilities(item *PublicModel, frozen []byte, upscale bool) {
 			}
 		}
 	}
+}
+
+func publishedVideoModes(routes []APICapability) []string {
+	if len(routes) == 0 {
+		return []string{}
+	}
+	route := routes[0]
+	modes := PublicModes("video_generation", publishedVideoImageInput(routes))
+	if route.VideoPrompt == "disabled" {
+		modes = slices.DeleteFunc(modes, func(mode string) bool { return mode == "text_to_video" })
+	}
+	if route.MediaInputs["videos"] > 0 {
+		modes = append(modes, "video_to_video")
+	}
+	if route.MediaInputs["audios"] > 0 || route.MediaInputs["audio_reference"] > 0 {
+		modes = append(modes, "reference_to_video")
+	}
+	for name, slot := range route.VideoUploads {
+		if !slot.Required {
+			continue
+		}
+		modes = slices.DeleteFunc(modes, func(mode string) bool {
+			return mode == "text_to_video" || mode == "image_to_video" && (name == "videos" || name == "audios" || name == "audio_reference") ||
+				(mode == "video_to_video" || mode == "reference_to_video") && (name == "start_frame" || name == "end_frame")
+		})
+	}
+	return modes
 }
 
 func validPublicDuration(value float64) bool {
@@ -188,6 +218,20 @@ func publicParameterValue(name string, raw any) any {
 		} else if minimum, mok := value["minimum"].(float64); mok {
 			if maximum, ok := value["maximum"].(float64); ok && minimum <= maximum && validNumber(minimum) && validNumber(maximum) {
 				spec["minimum"], spec["maximum"] = minimum, maximum
+				if duration {
+					if values, ok := value["values"].([]any); ok && validChoices(values) && !slices.ContainsFunc(values, func(n any) bool {
+						x, ok := n.(float64)
+						return !ok || x < minimum || x > maximum
+					}) {
+						spec["values"] = values
+					}
+					if n, ok := value["step"].(float64); ok && n >= 1 && n <= 15 && n == float64(int(n)) {
+						spec["step"] = n
+					}
+					if n, ok := value["default"].(float64); ok && n >= minimum && n <= maximum && validNumber(n) {
+						spec["default"] = n
+					}
+				}
 			}
 		}
 		if len(spec) > 0 {

@@ -66,6 +66,28 @@ func freezeVideoUploads(frozen map[string]json.RawMessage, inputs []VideoUploadI
 			sources["images"] = 1
 		}
 	}
+	return writeVideoUploads(frozen, inputs, sources, true)
+}
+
+// Catalog data may help spell the supplier field, but never grants or caps
+// uploads when the operator has explicitly saved the platform configuration.
+func freezeConfiguredVideoUploads(frozen map[string]json.RawMessage, inputs []VideoUploadInput, transport string) bool {
+	var hints map[string]int
+	if raw := frozen["raw_video_sources"]; len(raw) > 0 && json.Unmarshal(raw, &hints) != nil {
+		return false
+	}
+	switch transport {
+	case "", "multipart":
+		delete(frozen, "media_input_transport")
+	case "url":
+		frozen["media_input_transport"] = json.RawMessage(`"url"`)
+	default:
+		return false
+	}
+	return writeVideoUploads(frozen, inputs, hints, false)
+}
+
+func writeVideoUploads(frozen map[string]json.RawMessage, inputs []VideoUploadInput, sources map[string]int, constrain bool) bool {
 	selected := map[string]int{}
 	byName := map[string]VideoUploadInput{}
 	// The editor uses the generic image slot; for suppliers with only a
@@ -74,7 +96,7 @@ func freezeVideoUploads(frozen map[string]json.RawMessage, inputs []VideoUploadI
 		if input.Name == "images" && sources["images"] == 0 && sources["reference_images"] > 0 {
 			input.Name = "reference_images"
 		}
-		if !input.Valid() || input.MaxCount > sources[input.Name] || selected[input.Name] > 0 {
+		if !input.Valid() || constrain && input.MaxCount > sources[input.Name] || selected[input.Name] > 0 {
 			return false
 		}
 		selected[input.Name] = input.MaxCount
@@ -103,8 +125,17 @@ func freezeVideoUploads(frozen map[string]json.RawMessage, inputs []VideoUploadI
 			requiredFrames = true
 		}
 	}
-	if requiredFrames && (requiredImages || requiredAudios || byName["videos"].Required) {
+	requiredOther := requiredImages || requiredAudios || byName["videos"].Required
+	if requiredFrames && requiredOther {
 		return false
+	}
+	if !constrain {
+		for name := range selected {
+			frame := name == "start_frame" || name == "end_frame"
+			if frame && requiredOther || !frame && requiredFrames {
+				return false // The request parser rejects combining frames and other sources.
+			}
+		}
 	}
 	frozen["platform_video_uploads"], _ = json.Marshal(byName)
 	frozen["raw_video_sources"], _ = json.Marshal(selected)

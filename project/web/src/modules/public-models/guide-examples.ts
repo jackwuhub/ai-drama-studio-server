@@ -93,8 +93,8 @@ function publicPairs(model: GuideModel, fields: GuideField[], find: (key: string
         const text = String(value)
         if (sanitize(text) !== text) return ''
         const spec = specs[idx].value
-        const range = /^(\d+)–(\d+)$/.exec(spec)
-        return spec.split('、').includes(text) || range && /^[1-9]\d*$/.test(text) && Number(text) >= Number(range[1]) && Number(text) <= Number(range[2]) ? text : ''
+        const range = /^(\d+)–(\d+)(?:（步长 (\d+)）)?$/.exec(spec)
+        return spec.split('、').includes(text) || range && /^[1-9]\d*$/.test(text) && Number(text) >= Number(range[1]) && Number(text) <= Number(range[2]) && (Number(text) - Number(range[1])) % Number(range[3] ?? 1) === 0 ? text : ''
       })
       return values.every(Boolean) ? [values] : []
     })
@@ -255,12 +255,13 @@ export function guideModel(model: GuideModel, sanitize: (text: string) => string
       const uploads = publishedVideoSlots(route.video_uploads)
       files = uploads.map(slot => ({ field: slot.name, filename: `input.${fileExtensions[slot.mime_types[0]]}`, required: slot.required }))
       if (hasUploadSpec) media = uploads.map(slot => `${slot.name}（最多 ${slot.max_count} 个）`).join('、')
-      fields = [videoFields.model, videoFields.prompt, ...['seconds', 'aspect_ratio', 'resolution', 'size'].flatMap(key => {
+      const prompt = route.video_prompt === 'disabled' ? [] : [route.video_prompt === 'optional' ? { ...videoFields.prompt, purpose: '可选；不填写时须提交已配置的参考素材，或使用已保存的默认提示词。' } : videoFields.prompt]
+      fields = [videoFields.model, ...prompt, ...['seconds', 'aspect_ratio', 'resolution', 'size'].flatMap(key => {
         const spec = key === 'seconds' ? duration : find(key)
         return spec ? [publicSetting(key, spec, videoFields[key].purpose, key === 'seconds', key === 'seconds' ? 'seconds 与 duration 二选一。' : '')] : []
       }), ...videoMediaFields(uploads, hasUploadSpec ? [] : mediaSpec)]
       if (uploads.length) {
-        format.body = `用 multipart/form-data 提交 model、prompt 和本地素材文件；素材不接受 URL 或内联 Base64。让客户端生成 boundary，整表单不超过 24 MiB。${duration ? '按公开时长规格填写 seconds。' : ''}${uploads.some(slot => slot.required) ? '' : '不传素材时可用 JSON。'}`
+        format.body = `用 multipart/form-data 提交 model、已启用的参数和本地素材文件；素材不接受 URL 或内联 Base64。让客户端生成 boundary，整表单不超过 24 MiB。${duration ? '按公开时长规格填写 seconds。' : ''}${uploads.some(slot => slot.required) || route.video_prompt === 'disabled' ? '' : '不传素材时可用 JSON。'}`
       } else if (!hasUploadSpec && mediaSpec.length) {
         format.body += '旧版素材字段仅公布数量。可使用 JSON 提交公网 HTTPS 素材 URL；如使用本地文件，改用 multipart/form-data，具体文件限制以接口为准。'
       }
@@ -333,11 +334,12 @@ export function guideConnection(route: GuideRoute, modelID: string, root: string
     body = { contents: [{ role: 'user', parts: [{ text: isImage ? mediaPrompt : prompt }, ...(image ? [{ inlineData: { mimeType: image, data: 'REPLACE_WITH_IMAGE_BASE64' } }] : [])] }] }
     if (isImage) body.generationConfig = { responseModalities: ['TEXT', 'IMAGE'], imageConfig: { imageSize: '1K', aspectRatio: '1:1' } }
     else if (outputLimit !== undefined) body.generationConfig = { maxOutputTokens: outputLimit }
-  } else if (route.mode !== 'video_upscale') {
+  } else if (route.mode !== 'video_upscale' && (route.protocol !== 'openai_videos' || route.fields.some(field => field.key === 'prompt'))) {
     body.prompt = mediaPrompt
   }
   if (route.streaming && !gemini && !route.async) body.stream = true
   const requiredFiles = (route.files ?? []).filter(file => file.required)
+  if (route.protocol === 'openai_videos' && route.mode !== 'video_upscale' && body.prompt === undefined && !requiredFiles.length && route.files?.[0]) requiredFiles.push(route.files[0])
   const optionalReference = route.files?.find(file => file.field === 'reference_images')
   if (requiredFiles.some(file => file.field === 'audio_reference') && optionalReference && !requiredFiles.includes(optionalReference)) requiredFiles.push(optionalReference)
   return { url, json: JSON.stringify(body, null, 2), requiredFiles, inlineImage: image }

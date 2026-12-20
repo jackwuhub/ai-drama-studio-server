@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -157,22 +158,24 @@ type dispatchContract struct {
 		QuotaPerUSD uint64 `json:"quota_per_usd"`
 		LedgerOnly  bool   `json:"ledger_only"`
 	} `json:"aicost_billing"`
-	ResultHosts          []string                           `json:"result_hosts"`
-	VideoReferenceImage  bool                               `json:"video_reference_image"`
-	VideoImageField      string                             `json:"video_image_field"`
-	VideoDurationAs      string                             `json:"video_duration_as"`
-	VideoUpscale         string                             `json:"video_upscale"`
-	PlatformUpscaleFPS   []int                              `json:"platform_upscale_fps"`
-	MaxOutputTokens      uint64                             `json:"activation_max_output_tokens"`
-	DefaultOutputTokens  uint64                             `json:"platform_text_default_output_tokens"`
-	TextWireProtocol     string                             `json:"text_wire_protocol"`
-	TextWireProtocols    []string                           `json:"text_wire_protocols"`
-	PlatformTextVersion  int64                              `json:"platform_text_config_version"`
-	PlatformTextImages   map[string]models.TextImageInput   `json:"platform_text_images"`
-	ImageWireProtocol    string                             `json:"image_wire_protocol"`
-	RawVideoSources      map[string]int                     `json:"raw_video_sources"`
-	PlatformVideoUploads map[string]models.VideoUploadInput `json:"platform_video_uploads"`
-	PlatformImageUpload  *models.VideoUploadInput           `json:"platform_image_upload"`
+	ResultHosts                []string                           `json:"result_hosts"`
+	VideoReferenceImage        bool                               `json:"video_reference_image"`
+	VideoImageField            string                             `json:"video_image_field"`
+	VideoDurationAs            string                             `json:"video_duration_as"`
+	VideoUpscale               string                             `json:"video_upscale"`
+	PlatformUpscaleFPS         []int                              `json:"platform_upscale_fps"`
+	MaxOutputTokens            uint64                             `json:"activation_max_output_tokens"`
+	DefaultOutputTokens        uint64                             `json:"platform_text_default_output_tokens"`
+	TextWireProtocol           string                             `json:"text_wire_protocol"`
+	TextWireProtocols          []string                           `json:"text_wire_protocols"`
+	PlatformTextVersion        int64                              `json:"platform_text_config_version"`
+	PlatformTextImages         map[string]models.TextImageInput   `json:"platform_text_images"`
+	ImageWireProtocol          string                             `json:"image_wire_protocol"`
+	RawVideoSources            map[string]int                     `json:"raw_video_sources"`
+	PlatformVideoUploads       map[string]models.VideoUploadInput `json:"platform_video_uploads"`
+	PlatformVideoPrompt        string                             `json:"platform_video_prompt"`
+	PlatformVideoPromptDefault string                             `json:"platform_video_prompt_default"`
+	PlatformImageUpload        *models.VideoUploadInput           `json:"platform_image_upload"`
 }
 
 func readContract(d dispatchRecord) (dispatchContract, models.AICostUSDPricing, error) {
@@ -232,6 +235,11 @@ func readContract(d dispatchRecord) (dispatchContract, models.AICostUSDPricing, 
 				return contract, models.AICostUSDPricing{}, ErrAdmission
 			}
 		}
+	}
+	if contract.PlatformVideoPrompt != "" && (contract.PlatformVideoUploads == nil ||
+		!slices.Contains([]string{"required", "optional", "disabled"}, contract.PlatformVideoPrompt) ||
+		contract.PlatformVideoPrompt == "disabled" && contract.PlatformVideoPromptDefault != "") {
+		return contract, models.AICostUSDPricing{}, ErrAdmission
 	}
 	if slot := contract.PlatformImageUpload; slot != nil && (d.Capability != "image_edit" || !slot.Valid() || slot.Name != "image" || !slot.Required || slot.MaxBytes > models.MaxImageEditBytes) {
 		return contract, models.AICostUSDPricing{}, ErrAdmission
@@ -331,7 +339,8 @@ func prepareGeneration(req SubmitRequest) (map[string]json.RawMessage, PostpayRe
 			break
 		}
 		var prompt string
-		if json.Unmarshal(body["prompt"], &prompt) != nil || strings.TrimSpace(prompt) == "" {
+		if (body["prompt"] != nil && json.Unmarshal(body["prompt"], &prompt) != nil) ||
+			req.Capability != "video_generation" && strings.TrimSpace(prompt) == "" {
 			return nil, PostpayRequest{}, ErrStoreInput
 		}
 		for name, value := range body {
@@ -543,6 +552,11 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 	contract, upstreamPrice, err := readContract(d)
 	if err != nil || upstreamPrice.Unit() != job.Price.Rule.Unit || !models.SupportsDispatchBilling(req.Capability, upstreamPrice.Unit(), d.LedgerPriced) {
 		return SubmitResult{}, ErrAdmission
+	}
+	if req.Capability == "video_generation" && contract.VideoUpscale == "" {
+		if err := bindVideoPrompt(body, contract, len(req.videoFiles) > 0, req.Skill != nil); err != nil {
+			return SubmitResult{}, err
+		}
 	}
 	if req.rawMedia == "" && contract.PlatformVideoUploads != nil {
 		// The legacy JSON route cannot supply a validated local media part.

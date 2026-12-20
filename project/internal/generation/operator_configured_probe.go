@@ -348,9 +348,9 @@ func (s *Service) configuredProbeChoice(publicID string, target dispatchRecord, 
 		case "minimax-h3-768p-930-8-22":
 			delete(config.contract.RawVideoSources, "images")
 			config.contract.RawVideoSources["reference_images"] = 5
-		case "seedance2.5-full-720p":
-			delete(config.contract.RawVideoSources, "images")
-			config.contract.VideoReferenceImage = true
+		}
+		if slices.ContainsFunc(c.Inputs, func(in modeltemplate.MediaInput) bool { return in.Name == "audios" }) {
+			config.contract.RawVideoSources["audios"] = rawVideoSourceMaximum["audios"]
 		}
 	case ProbeVideoUpscale:
 		config.contract.VideoUpscale = models.VideoUpscaleResolution(model)
@@ -527,6 +527,12 @@ func (s *Service) buildConfiguredProbeWithContext(ctx context.Context, t modelte
 					}
 				}
 				plan.ReferenceVideo = true
+			} else if in.Name == "audios" {
+				if validUploadedWAV(data) {
+					mime, suffix = "audio/wav", "wav"
+				} else if validUploadedMP3(data) {
+					mime, suffix = "audio/mpeg", "mp3"
+				}
 			} else {
 				mime, err = media.ValidateImage(data)
 				switch mime {

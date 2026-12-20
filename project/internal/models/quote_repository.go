@@ -424,8 +424,14 @@ func parseQuoteContract(constraints []byte, id string, unit pricing.Unit, maxPoi
 func validateQuoteContract(contract pricing.Contract, version pricing.Version) error {
 	parameters := make(map[string]any, len(contract.AllowedParameters))
 	for name, spec := range contract.AllowedParameters {
-		if spec.Maximum > 0 {
-			parameters[name] = max(1, spec.Minimum)
+		if len(spec.Numbers) > 0 {
+			parameters[name] = spec.Numbers[0]
+		} else if spec.Maximum > 0 {
+			n := max(1, spec.Minimum)
+			if spec.Minimum == 0 && spec.Step > 1 {
+				n = spec.Step
+			}
+			parameters[name] = n
 		} else if len(spec.Values) > 0 {
 			parameters[name] = spec.Values[0]
 		}

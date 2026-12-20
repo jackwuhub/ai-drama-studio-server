@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"regexp"
-	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -188,32 +187,11 @@ func (s PublicStore) readPublic(ctx context.Context, keyID string, allowedOfferi
 					item.Price.MaxPoints = "" // internal accounting ceiling is not a model-wide quote
 				}
 			}
-			if item.Capability == "video_generation" && !upscale {
-				item.Modes = PublicModes(item.Capability, publishedVideoImageInput(item.API))
-			}
 			projectPublicCapabilities(&item, row.constraints, upscale)
 			if item.Capability == "text" && item.Price.Unit == string(pricing.Tiered) && len(item.API) > 0 {
 				item.Price.TieredEstimate = publicTieredPriceEstimate(row)
 				if item.Price.TieredEstimate != nil {
 					item.Price.Rule = "按实际用量结算；以下为短上下文参考估算"
-				}
-			}
-			if item.Capability == "video_generation" && !upscale && slices.ContainsFunc(item.API, func(route APICapability) bool {
-				return route.Endpoint == "/v1/videos" && route.MediaInputs["videos"] > 0
-			}) {
-				item.Modes = append(item.Modes, "video_to_video")
-			}
-			if item.Capability == "video_generation" && !upscale && len(item.API) == 1 && len(item.API[0].VideoUploads) > 0 {
-				if item.API[0].MediaInputs["audios"] > 0 || item.API[0].MediaInputs["audio_reference"] > 0 {
-					item.Modes = append(item.Modes, "reference_to_video")
-				}
-				for name, slot := range item.API[0].VideoUploads {
-					if !slot.Required {
-						continue
-					}
-					item.Modes = slices.DeleteFunc(item.Modes, func(mode string) bool {
-						return mode == "text_to_video" || mode == "image_to_video" && (name == "videos" || name == "audios" || name == "audio_reference") || (mode == "video_to_video" || mode == "reference_to_video") && (name == "start_frame" || name == "end_frame")
-					})
 				}
 			}
 			item.Icon = modelicon.ForModel(row.icon, row.upstreamModel)

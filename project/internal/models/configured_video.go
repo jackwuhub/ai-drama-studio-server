@@ -1,0 +1,204 @@
+package models
+
+import (
+	"encoding/json"
+	"slices"
+	"strconv"
+	"strings"
+
+	"ai-drama-studio-server/internal/pricing"
+	"ai-drama-studio-server/internal/videoduration"
+)
+
+// A current ordinary video template is the authority on platform inputs.
+// Keep the source's billing policy and wire adapter, not its optional fields.
+func freezeConfiguredVideo(p *preparedActivation, version int64, raw []byte) error {
+	block := func(reason string) error { return &ActivationBlocker{Reason: reason} }
+	var frozen, quote map[string]json.RawMessage
+	if version < 1 || json.Unmarshal(p.Activation.Constraints, &frozen) != nil || frozen == nil {
+		return block("无法读取视频执行配置。")
+	}
+	if len(frozen["video_upscale"]) > 0 {
+		return freezeMediaConfiguration(p, version, raw)
+	}
+	var template struct {
+		SchemaVersion int `json:"schema_version"`
+		Capabilities  []struct {
+			ID, Adapter string
+			Transport   string `json:"media_input_transport"`
+			Inputs      []VideoUploadInput
+			Parameters  []struct {
+				Name, Type             string
+				Required               bool
+				Options                []string
+				Default                json.RawMessage
+				Minimum, Maximum, Step *uint64
+				Numbers                []uint64 `json:"allowed_values"`
+			}
+			Rules []struct {
+				Type   string
+				Fields []string
+				Pairs  [][]string
+			}
+		}
+	}
+	if json.Unmarshal(raw, &template) != nil || template.SchemaVersion != 1 || len(template.Capabilities) != 1 ||
+		json.Unmarshal(frozen["quote_contract"], &quote) != nil || quote == nil {
+		return block("视频配置无法映射到平台调用协议。")
+	}
+	c := template.Capabilities[0]
+	if (c.ID != "video_generation" && c.ID != "video_image_to_video" && c.ID != "video_to_video") || c.Adapter != "aicost_video" ||
+		!freezeConfiguredVideoUploads(frozen, c.Inputs, c.Transport) || len(c.Rules) > 8 {
+		return block("视频素材类型、数量、格式或传输方式不符合平台接口限制。")
+	}
+	public := map[string]any{}
+	params := map[string]pricing.ParameterSpec{}
+	prompt := "disabled"
+	delete(frozen, "platform_video_prompt_default")
+	seen := map[string]string{}
+	for _, field := range c.Parameters {
+		if seen[field.Name] != "" {
+			return block("视频参数重复：" + field.Name)
+		}
+		seen[field.Name] = field.Name
+		spec := pricing.ParameterSpec{Optional: !field.Required && len(field.Default) == 0}
+		switch field.Name {
+		case "prompt":
+			if field.Type != "text" || len(field.Options)+len(field.Numbers) > 0 || field.Minimum != nil || field.Maximum != nil || field.Step != nil {
+				return block("提示词必须配置为文本。")
+			}
+			prompt = "optional"
+			if field.Required {
+				prompt = "required"
+			}
+			if len(field.Default) > 0 {
+				var text string
+				if json.Unmarshal(field.Default, &text) != nil || len(text) > 64<<10 || strings.ContainsRune(text, 0) || strings.TrimSpace(text) == "" {
+					return block("提示词默认值无效。")
+				}
+				frozen["platform_video_prompt_default"] = field.Default
+			}
+			public["prompt"] = "text"
+			continue
+		case "duration_seconds":
+			if field.Type != "integer" || len(field.Options) != 0 {
+				return block("视频时长必须配置为整数。")
+			}
+			seen[field.Name] = "count"
+			spec.Minimum, spec.Maximum = videoduration.MinimumSeconds, videoduration.MaximumSeconds
+			if field.Minimum != nil {
+				spec.Minimum = *field.Minimum
+			}
+			if field.Maximum != nil {
+				spec.Maximum = *field.Maximum
+			}
+			if field.Step != nil {
+				if *field.Step == 0 || *field.Step > videoduration.MaximumSeconds {
+					return block("视频时长步长无效。")
+				}
+				spec.Step = *field.Step
+			}
+			if spec.Minimum < videoduration.MinimumSeconds || spec.Maximum > videoduration.MaximumSeconds || spec.Minimum > spec.Maximum {
+				return block("视频时长必须在平台支持的 5–15 秒内。")
+			}
+			spec.Numbers = field.Numbers
+			for _, n := range spec.Numbers {
+				if !spec.AcceptsNumber(n) {
+					return block("视频时长选项与范围或步长不一致。")
+				}
+			}
+			for spec.Maximum > spec.Minimum && !spec.AcceptsNumber(spec.Maximum) {
+				spec.Maximum--
+			}
+			if !spec.AcceptsNumber(spec.Maximum) {
+				return block("视频时长没有可用选项。")
+			}
+			if len(field.Default) > 0 {
+				var n uint64
+				if json.Unmarshal(field.Default, &n) != nil || !spec.AcceptsNumber(n) {
+					return block("视频时长默认值不在允许范围内。")
+				}
+				spec.Default = strconv.FormatUint(n, 10)
+			}
+			if p.Activation.Price.Rule.Unit == pricing.Second {
+				if !field.Required && spec.Default == "" && spec.Minimum != spec.Maximum {
+					return block("按秒计费的视频时长必须设为必填或配置默认值。")
+				}
+				spec.Optional = false
+				quote["fixed_maximum"], _ = json.Marshal(spec.Maximum)
+			}
+			projected := map[string]any{"minimum": spec.Minimum, "maximum": spec.Maximum, "required": !spec.Optional && spec.Default == ""}
+			if len(spec.Numbers) != 0 {
+				projected["values"] = spec.Numbers
+			}
+			if spec.Step != 0 {
+				projected["step"] = spec.Step
+			}
+			if spec.Default != "" {
+				projected["default"], _ = strconv.ParseUint(spec.Default, 10, 64)
+			}
+			public["count"], params["count"] = projected, spec
+		case "resolution", "aspect_ratio", "size":
+			if field.Type != "enum" || len(field.Options) < 1 || len(field.Options) > 30 || field.Minimum != nil || field.Maximum != nil || field.Step != nil || len(field.Numbers) > 0 {
+				return block("视频参数需要有效的选项：" + field.Name)
+			}
+			for i, option := range field.Options {
+				if publicParameterValue(field.Name, option) == nil || slices.Contains(field.Options[:i], option) {
+					return block("视频参数选项无效：" + field.Name)
+				}
+			}
+			spec.Values = field.Options
+			projected := map[string]any{"values": spec.Values, "required": field.Required && len(field.Default) == 0}
+			if len(field.Default) > 0 {
+				if json.Unmarshal(field.Default, &spec.Default) != nil || !slices.Contains(spec.Values, spec.Default) {
+					return block("视频参数默认值无效：" + field.Name)
+				}
+				projected["default"] = spec.Default
+			}
+			public[field.Name], params[field.Name] = projected, spec
+		default:
+			return block("当前平台视频协议暂不支持参数：" + field.Name)
+		}
+	}
+	if p.Activation.Price.Rule.Unit == pricing.Second && seen["duration_seconds"] == "" {
+		return block("按秒计费的视频必须启用时长参数，才能确定本次调用的计费上限。")
+	}
+	if len(c.Inputs) == 0 && prompt == "disabled" {
+		return block("请至少启用提示词或一种素材。")
+	}
+	var pairs []pricing.ParameterPairRule
+	for _, rule := range c.Rules {
+		if rule.Type != "allowed_pairs" || len(rule.Fields) != 2 {
+			return block("当前公开视频接口不支持该组合规则。")
+		}
+		pair := pricing.ParameterPairRule{Fields: [2]string{seen[rule.Fields[0]], seen[rule.Fields[1]]}}
+		for _, values := range rule.Pairs {
+			if len(values) != 2 {
+				return block("视频参数联动选项无效。")
+			}
+			pair.Pairs = append(pair.Pairs, [2]string{values[0], values[1]})
+		}
+		if !pair.Valid(params) {
+			return block("视频参数联动选项与已启用参数不一致。")
+		}
+		pairs = append(pairs, pair)
+	}
+	delete(quote, "parameter_pairs")
+	if len(pairs) > 0 {
+		quote["parameter_pairs"], _ = json.Marshal(pairs)
+	}
+	quote["parameters"], _ = json.Marshal(params)
+	frozen["quote_contract"], _ = json.Marshal(quote)
+	frozen["platform_media_config_version"], _ = json.Marshal(version)
+	frozen["platform_video_prompt"], _ = json.Marshal(prompt)
+	next, _ := json.Marshal(frozen)
+	validation := p.Activation
+	validation.ID, validation.Constraints = validation.Price.ID, next
+	bounds, err := activationValidationContract(validation)
+	if err != nil || len(apiCapabilities("video_generation", next)) != 1 {
+		return block("视频配置无法产生有效的调用或计费约束。")
+	}
+	p.Activation.Constraints, p.Validation = next, bounds
+	p.params, _ = json.Marshal(public)
+	return nil
+}

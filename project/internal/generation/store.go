@@ -147,7 +147,13 @@ func (s Store) AdmitPostpayTx(ctx context.Context, tx pgx.Tx, req PostpayRequest
 				if err != nil {
 					return job, err
 				}
-				req.RequestParameters, err = rawMediaQuoteParameters(req.Capability, req.RequestParameters, contract.AllowedParameters)
+				var media struct {
+					VideoPrompt string `json:"platform_video_prompt"`
+				}
+				if configured && req.Capability == "video_generation" && json.Unmarshal(activation.Constraints, &media) != nil {
+					return job, ErrAdmission
+				}
+				req.RequestParameters, err = normalizeRawMediaQuoteParameters(req.Capability, req.RequestParameters, contract.AllowedParameters, media.VideoPrompt != "")
 				if err != nil {
 					return job, err
 				}
