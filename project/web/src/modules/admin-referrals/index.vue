@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import BusinessDatePicker from '../../components/BusinessDatePicker.vue'
 import type { WorkspaceState } from '../../workspace/use-workspace'
 defineProps<{ state: WorkspaceState }>()
 </script>
@@ -7,8 +8,8 @@ defineProps<{ state: WorkspaceState }>()
     <a-form layout="vertical" class="filter-form" @submit.prevent="state.queryAdminReferrals">
       <a-row :gutter="12" align="bottom">
         <a-col :xs="24" :lg="8"><a-form-item label="上游用户名"><a-input v-model:value="state.adminReferralFilters.upstream_username" placeholder="留空查看全部" /></a-form-item></a-col>
-        <a-col :xs="24" :lg="6"><a-form-item label="绑定开始时间（含）"><a-date-picker v-model:value="state.adminReferralFilters.from" show-time format="YYYY-MM-DD HH:mm" value-format="YYYY-MM-DDTHH:mm:ss" style="width:100%" /></a-form-item></a-col>
-        <a-col :xs="24" :lg="6"><a-form-item label="绑定结束时间（不含）"><a-date-picker v-model:value="state.adminReferralFilters.to" show-time format="YYYY-MM-DD HH:mm" value-format="YYYY-MM-DDTHH:mm:ss" style="width:100%" /></a-form-item></a-col>
+        <a-col :xs="24" :lg="6"><a-form-item label="绑定开始时间（UTC+8，含）"><BusinessDatePicker v-model:value="state.adminReferralFilters.from" show-time format="YYYY-MM-DD HH:mm" value-format="YYYY-MM-DDTHH:mm:ss" style="width:100%" /></a-form-item></a-col>
+        <a-col :xs="24" :lg="6"><a-form-item label="绑定结束时间（UTC+8，不含）"><BusinessDatePicker v-model:value="state.adminReferralFilters.to" show-time format="YYYY-MM-DD HH:mm" value-format="YYYY-MM-DDTHH:mm:ss" style="width:100%" /></a-form-item></a-col>
         <a-col :xs="24" :lg="4"><a-form-item><a-button type="primary" html-type="submit" :loading="state.busy">查询关系</a-button></a-form-item></a-col>
       </a-row>
     </a-form>

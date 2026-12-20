@@ -5,6 +5,7 @@ import { ApiError, formatActualCharge } from '../../api/client'
 import type { Generation, UsageAlert, UsageAlerts, UsageDashboard, UsageDetailFilter, UsageDetailItem, UsageWindow, Wallet } from '../../api/types'
 import ModelIcon from '../../components/ModelIcon.vue'
 import type { WorkspaceState } from '../../workspace/use-workspace'
+import { BUSINESS_TIME_LABEL, BUSINESS_TIME_ZONE, toBusinessWallTime } from '../../shared/business-time.ts'
 import { generationStatusLabel, inProgressStatuses } from '../generations/status'
 import UsageCharts from './UsageCharts.vue'
 import { otherModel } from './presentation'
@@ -32,8 +33,8 @@ const detailItems = ref<UsageDetailItem[]>([])
 const detailCursor = ref('')
 const detailError = ref('')
 const detailLoading = ref(false)
-const timezone = computed(() => report.value?.timezone || 'Asia/Shanghai')
-const knownBucketLabel = (start: string) => dashboardBucketLabel(start, range.value, timezone.value)
+const timezone = BUSINESS_TIME_ZONE
+const knownBucketLabel = (start: string) => dashboardBucketLabel(start, range.value, timezone)
 const modelNames = computed(() => new Map(report.value?.series.map(row => [row.model_id ?? otherModel, row.model_name])))
 const modelCalls = computed(() => {
   const current = report.value?.current
@@ -168,7 +169,7 @@ function openBucket(selection: { bucket: string; model?: string; keyId?: string;
 
 function alertTitle(row: UsageAlert) {
   if (row.kind === 'settlement_pending') return '任务待结算'
-  if (row.kind === 'media_expiring') return `结果即将到期${row.expires_at ? ` · ${dashboardTimestamp(row.expires_at, timezone.value)}` : ''}`
+  if (row.kind === 'media_expiring') return `结果即将到期${row.expires_at ? ` · ${dashboardTimestamp(row.expires_at, timezone)}` : ''}`
   return `${row.key_alias || 'API Key'} · 剩余 ${props.state.formatPoints(row.remaining_points)} 积分`
 }
 
@@ -205,7 +206,7 @@ async function load() {
   ])
   if (current === epoch) {
     loading.value = false
-    loadedAt.value = new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
+    loadedAt.value = toBusinessWallTime(Date.now()).slice(11, 16)
   }
 }
 
@@ -246,7 +247,7 @@ onBeforeUnmount(() => { epoch++; trendRequest?.abort(); detailRequest?.abort() }
 
     <section class="trend-section" aria-labelledby="overview-trends">
       <div class="section-heading">
-        <div><h2 id="overview-trends">使用分析</h2><p class="muted">{{ timezone }} · 今天实时统计，历史读取汇总；仅对比已结束的时段。</p></div>
+        <div><h2 id="overview-trends">使用分析</h2><p class="muted">{{ BUSINESS_TIME_LABEL }} · 今天实时统计，历史读取汇总；仅对比已结束的时段。</p></div>
         <div class="range-buttons">
           <div class="range-options" role="group" aria-label="选择统计范围">
             <a-button v-for="option in ranges" :key="option.value" :aria-pressed="range === option.value" :type="range === option.value ? 'primary' : 'text'" @click="range !== option.value && loadTrends(option.value)">{{ option.label }}</a-button>

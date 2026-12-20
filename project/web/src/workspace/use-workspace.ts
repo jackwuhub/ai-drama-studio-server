@@ -1,8 +1,9 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import type { UnwrapNestedRefs } from 'vue'
-import { ApiClient, ApiError, validAccount, validPassword, validPoints, formatPoints } from '../api'
+import { ACCOUNT_REQUIREMENTS, ApiClient, ApiError, validAccount, validExistingAccount, validPassword, validPoints, formatPoints } from '../api'
 import { createMockApi } from '../api/mock'
 import { AICOST_PRIMARY_SCOPE, SKILL_CUSTOM_KINDS, SKILL_RUN_PAGE_SIZE } from '../api/types'
+import { formatBusinessTime as formatTime, parseBusinessWallTime, toBusinessWallTime as businessWallTime } from '../shared/business-time.ts'
 import { SensitiveAttempt } from '../shared/sensitive-attempt'
 import { groupLoadedReferrals } from '../utils/referral-groups'
 import type { Domain, Profile, InviteCode, Referral, AdminReferral, AdminReferralFilters, Wallet, Consumption, ConsumptionPage, OperatorCode, KeySummary, Model, PublicModel, ModelUsage, AdminUser, AdminRecharge, AdminRedemption, RechargeFilters, SkillCatalog, SkillRunPage, Generation, AdminGeneration, AdminGenerationFilters, PriceDraftInput, PriceDraftResult, UpstreamCatalog, UpstreamModelSnapshot, UpstreamModelStatistics, UpstreamOffering, UpstreamSyncExit } from '../api'
@@ -253,14 +254,15 @@ async function logout() {
   })
 }
 function checkAccount(value: string) {
-  if (!validAccount(value)) throw new Error('账号须为 4–10 位英文字母、数字或下划线')
+  if (!validAccount(value)) throw new Error(`账号须为 ${ACCOUNT_REQUIREMENTS}`)
 }
 function checkPassword(value: string) {
   if (!validPassword(value)) throw new Error('密码须为 6–16 个字符，且不能含控制字符')
 }
 async function authenticate() {
   await run(async () => {
-    checkAccount(account.value)
+    if (mode.value === 'register') checkAccount(account.value)
+    else if (!validExistingAccount(account.value)) throw new Error('请输入有效的登录账号')
     checkPassword(password.value)
     if (mode.value === 'register') {
       if (password.value !== confirmPassword.value) throw new Error('两次密码不一致')
@@ -461,14 +463,9 @@ async function moreOperatorCodes() {
 }
 function referralLocalTime(value: string, label: string): number | null {
   if (!value) return null
-  const parts = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(value)
-  if (!parts) throw new Error(`${label}格式无效，请重新选择`)
-  const [, year, month, day, hour, minute, second = '00'] = parts
-  const date = new Date(value)
-  if (!Number.isFinite(date.getTime()) || date.getFullYear() !== Number(year) || date.getMonth() + 1 !== Number(month) || date.getDate() !== Number(day) || date.getHours() !== Number(hour) || date.getMinutes() !== Number(minute) || date.getSeconds() !== Number(second)) {
-    throw new Error(`${label}无效，请重新选择`)
-  }
-  return date.getTime()
+  const instant = parseBusinessWallTime(value)
+  if (!Number.isFinite(instant)) throw new Error(`${label}无效，请重新选择`)
+  return instant
 }
 async function queryAdminReferrals() {
   await run(async () => {
@@ -506,17 +503,12 @@ async function loadAdminGenerationPage(status = adminGenerationStatus.value, fil
   adminGenerationCursor.value = page.next_cursor || ''
   adminGenerationCounts.value = page.status_counts ?? null
 }
-function generationFilterLocalTime(value: string) {
-  const date = new Date(value)
-  const pad = (part: number) => String(part).padStart(2, '0')
-  return `${String(date.getFullYear()).padStart(4, '0')}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
-}
 function openModelFailureTasks(modelId: string, fromISO: string, toISO: string): void {
   if (!admin || !profile.value || busy.value) return
   if (!modelId || !(Date.parse(fromISO) < Date.parse(toISO))) return
   const next = { ...emptyAdminGenerationFilters(), model_id: modelId, from: fromISO, to: toISO }
   submittedAdminGenerationFilters = next
-  adminGenerationFilters.value = { ...next, from: generationFilterLocalTime(fromISO), to: generationFilterLocalTime(toISO) }
+  adminGenerationFilters.value = { ...next, from: businessWallTime(fromISO), to: businessWallTime(toISO) }
   adminGenerationStatus.value = 'failed'
   if (currentTab.value === '生成任务') {
     adminGenerations.value = []; adminGenerationCursor.value = ''; adminGenerationCounts.value = null
@@ -563,8 +555,8 @@ async function applyAdminGenerationFilters(status = adminGenerationStatus.value)
     // Keep the exact overview bounds unless the operator edits a picker.
     const originalFrom = submittedAdminGenerationFilters.from
     const originalTo = submittedAdminGenerationFilters.to
-    const fromValue = originalFrom && generationFilterLocalTime(originalFrom) === draft.from ? originalFrom : draft.from
-    const toValue = originalTo && generationFilterLocalTime(originalTo) === draft.to ? originalTo : draft.to
+    const fromValue = originalFrom && businessWallTime(originalFrom) === draft.from ? originalFrom : draft.from
+    const toValue = originalTo && businessWallTime(originalTo) === draft.to ? originalTo : draft.to
     const from = fromValue && fromValue !== draft.from ? Date.parse(fromValue) : referralLocalTime(draft.from || '', '开始时间')
     const to = toValue && toValue !== draft.to ? Date.parse(toValue) : referralLocalTime(draft.to || '', '结束时间')
     if (from !== null && to !== null && from >= to) throw new Error('结束时间必须晚于开始时间')
@@ -1040,9 +1032,9 @@ async function makeKey() {
     if (limit && !validPoints(limit)) throw new Error('积分上限须为有效正数；留空表示不限额')
     const offeringIds = [...selectedModels.value]
     if (offeringIds.length && (!modelCatalogLoaded.value || offeringIds.some(id => !models.value.some(model => model.offering_id === id)))) throw new Error('请选择经服务端确认的可用 offering；公开模型 ID 不可代替 offering ID')
-    const expiry = keyExpiry.value ? new Date(keyExpiry.value) : null
-    if (expiry && (!Number.isFinite(expiry.getTime()) || expiry.getTime() <= Date.now())) throw new Error('到期时间必须是未来的有效时间')
-    const result = await api.createKey(alias, offeringIds, limit || null, expiry?.toISOString() ?? null).catch((error: unknown) => {
+    const expiry = referralLocalTime(keyExpiry.value, '到期时间')
+    if (expiry !== null && expiry <= Date.now()) throw new Error('到期时间必须是未来的有效时间')
+    const result = await api.createKey(alias, offeringIds, limit || null, expiry === null ? null : new Date(expiry).toISOString()).catch((error: unknown) => {
       // The previous release rejects an omitted points_limit with a generic 422.
       if (!limit && error instanceof ApiError && error.code === 'INVALID_INPUT' && ['输入不符合要求', '输入不符合规则'].includes(error.message)) {
         throw new ApiError('当前服务可能尚未支持不限额创建。请暂时填写积分上限，或升级服务端并应用数据库迁移 26 后再留空。', error.status, error.code, error.requestId)
@@ -1091,13 +1083,12 @@ async function viewKey(key: KeySummary) {
   })
 }
 function modelId(model: Model) { return model.offering_id || '' }
-function formatTime(value: string | null | undefined) { return value ? new Date(value).toLocaleString('zh-CN') : '—' }
 
  return { consumptionFocus, consumptionModel, openConfiguredModelConsumption, openKeyConsumption, clearConsumptionFocus, userRecharges, userRechargeCursor, userRechargeError, refreshUserRecharges, moreUserRecharges, closeUser, openRecharge, closeRecharge,
    generationCounts, generationSummary, generationStatus, generationDownloadable, generationUnfinished, generationLastChecked, selectGenerationStatus, selectGenerationType, selectGenerationDownloadable, selectGenerationUnfinished, refreshGenerationProgress, loadGenerationPage, openRecentGeneration, downloadGeneration,
   adminGenerationCounts, adminGenerationStatus, selectAdminGenerationStatus, refundAdminGeneration, closeAdminGeneration, openModelFailureTasks,
   skillTab, skillCatalog, skillCatalogError, chooseSkillTab, viewSkillManuals, updateSkillManual, uploadSkillCatalogItem, updateSkillCatalogItem, removeSkillCatalogItem,
-  skillRunPage, skillRunOffset, skillRunStage, loadSkillRuns, turnSkillRunPage, upstreamSnapshots, upstreamConfiguredExits, upstreamHasPrimary, modelImportsDisabled, selectUpstreamSnapshot, refreshUpstreamOfferings, props, api, environmentLabel, mockMode, consumptionFrom, consumptionTo, rechargeSubmittedFilters, rechargeAttempt, activationAttempt, bindingAttempt, reversalAttempt, admin, title, account, password, inviteCode, confirmPassword, mode, profile, restoringSession, currentTab, busy, alert, success, currentPassword, newPassword, newPasswordAgain, newAccount, inviteCodes, inviteCursor, referralCursor, inviteNote, freshInvite, referrals, adminReferrals, adminReferralCursor, groupedAdminReferrals, expandedReferralUpstreams, toggleReferralUpstream, adminReferralFilters, submittedReferralFilters, wallet, consumption, consumptionItems, consumptionCursor, consumptionType, operatorCodes, operatorCodeOffset, operatorCodeCursor, operatorCodeHasMore, operatorCodeEpoch, activationDuration, freshActivation, userSearch, userSearchSubmitted, users, userCursor, selectedUser, userActivations, userActivationOffset, userActivationCursor, userActivationHasMore, userActivationDuration, boundActivationCode, rechargeOpen, rechargeRows, rechargeCursor, rechargeFilters, rechargePoints, rechargeReason, rechargeResult, reverseId, reverseReason, keys, models, modelCatalogLoaded, publicModels, publicModelsLoading, publicModelsLoaded, publicModelsError, publicModelsEpoch, publicParameterNames, visibleParameterNames, publicText, freshKey, keyAlias, keyLimit, keyExpiry, selectedModels, selectedKey, keyUsage, keyUsageLoaded, keyUsageError, keyDetailEpoch, closeKey, generations, generationCursor, generationType, selectedGeneration, adminGenerations, adminGenerationCursor, adminGenerationFilters, upstreamSnapshot, upstreamCatalog, upstreamModelStatistics, upstreamOfferings, upstreamChanges, modelCatalogWarnings, tabs, displayName, clearMessages, explain, run, clearSession, logout, checkAccount, checkPassword, authenticate, refreshProfile, changePassword, rename, chooseTab, loadPublicModels, loadTab, loadOperatorCodes, moreOperatorCodes, referralLocalTime, queryAdminReferrals, applyRechargeFilters, applyAdminGenerationFilters, loadUpstreamCatalog, saveUpstreamPriceDraft, setUpstreamOfferingEnabled, syncUpstream, nextInvites, nextConsumption, nextGenerations, viewGeneration, nextAdminGenerations, nextReferrals, nextAdminReferrals, makeInvite, makeActivation, nextUsers, nextRecharges, viewUser, moreUserActivations, bindUserActivation, recharge, reverse, makeKey, updateKey, viewKey, modelId, formatTime, formatPoints }
+  skillRunPage, skillRunOffset, skillRunStage, loadSkillRuns, turnSkillRunPage, upstreamSnapshots, upstreamConfiguredExits, upstreamHasPrimary, modelImportsDisabled, selectUpstreamSnapshot, refreshUpstreamOfferings, props, api, environmentLabel, mockMode, consumptionFrom, consumptionTo, rechargeSubmittedFilters, rechargeAttempt, activationAttempt, bindingAttempt, reversalAttempt, admin, title, account, password, inviteCode, confirmPassword, mode, profile, restoringSession, currentTab, busy, alert, success, currentPassword, newPassword, newPasswordAgain, newAccount, inviteCodes, inviteCursor, referralCursor, inviteNote, freshInvite, referrals, adminReferrals, adminReferralCursor, groupedAdminReferrals, expandedReferralUpstreams, toggleReferralUpstream, adminReferralFilters, submittedReferralFilters, wallet, consumption, consumptionItems, consumptionCursor, consumptionType, operatorCodes, operatorCodeOffset, operatorCodeCursor, operatorCodeHasMore, operatorCodeEpoch, activationDuration, freshActivation, userSearch, userSearchSubmitted, users, userCursor, selectedUser, userActivations, userActivationOffset, userActivationCursor, userActivationHasMore, userActivationDuration, boundActivationCode, rechargeOpen, rechargeRows, rechargeCursor, rechargeFilters, rechargePoints, rechargeReason, rechargeResult, reverseId, reverseReason, keys, models, modelCatalogLoaded, publicModels, publicModelsLoading, publicModelsLoaded, publicModelsError, publicModelsEpoch, publicParameterNames, visibleParameterNames, publicText, freshKey, keyAlias, keyLimit, keyExpiry, selectedModels, selectedKey, keyUsage, keyUsageLoaded, keyUsageError, keyDetailEpoch, closeKey, generations, generationCursor, generationType, selectedGeneration, adminGenerations, adminGenerationCursor, adminGenerationFilters, upstreamSnapshot, upstreamCatalog, upstreamModelStatistics, upstreamOfferings, upstreamChanges, modelCatalogWarnings, tabs, displayName, clearMessages, explain, run, clearSession, logout, checkAccount, checkPassword, authenticate, refreshProfile, changePassword, rename, chooseTab, loadPublicModels, loadTab, loadOperatorCodes, moreOperatorCodes, queryAdminReferrals, applyRechargeFilters, applyAdminGenerationFilters, loadUpstreamCatalog, saveUpstreamPriceDraft, setUpstreamOfferingEnabled, syncUpstream, nextInvites, nextConsumption, nextGenerations, viewGeneration, nextAdminGenerations, nextReferrals, nextAdminReferrals, makeInvite, makeActivation, nextUsers, nextRecharges, viewUser, moreUserActivations, bindUserActivation, recharge, reverse, makeKey, updateKey, viewKey, modelId, formatTime, formatPoints }
 }
 
 export type WorkspaceState = UnwrapNestedRefs<ReturnType<typeof useWorkspace>>

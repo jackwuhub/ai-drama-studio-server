@@ -1,2 +1,2 @@
 export * from './api/types'
-export { ApiClient, ApiError, validAccount, validPassword, validPoints, formatPoints } from './api/client'
+export { ACCOUNT_REQUIREMENTS, ApiClient, ApiError, validAccount, validExistingAccount, validPassword, validPoints, formatPoints } from './api/client'

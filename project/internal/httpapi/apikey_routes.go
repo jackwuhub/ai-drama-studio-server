@@ -9,6 +9,7 @@ import (
 
 	"ai-drama-studio-server/internal/apikey"
 	"ai-drama-studio-server/internal/auth"
+	"ai-drama-studio-server/internal/businesstime"
 	"github.com/gin-gonic/gin"
 )
 
@@ -51,9 +52,8 @@ func registerOperatorAPIKeyRoutes(admin *gin.RouterGroup, service *apikey.Servic
 		if !requiredID(c, c.Param("id")) {
 			return
 		}
-		now := time.Now().UTC()
-		start := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
-		keys, err := service.List(c.Request.Context(), c.Param("id"), start, start.AddDate(0, 1, 0))
+		start, end := businesstime.Month(time.Now())
+		keys, err := service.List(c.Request.Context(), c.Param("id"), start, end)
 		if err != nil {
 			businessError(c, err)
 			return
@@ -117,9 +117,8 @@ func RegisterAPIKeyRoutes(user *gin.RouterGroup, service *apikey.Service, catalo
 		c.JSON(201, created)
 	})
 	user.GET("/api-keys", func(c *gin.Context) {
-		now := time.Now().UTC()
-		start := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
-		items, err := service.List(c.Request.Context(), UserID(c), start, start.AddDate(0, 1, 0))
+		start, end := businesstime.Month(time.Now())
+		items, err := service.List(c.Request.Context(), UserID(c), start, end)
 		if err != nil {
 			businessError(c, err)
 			return

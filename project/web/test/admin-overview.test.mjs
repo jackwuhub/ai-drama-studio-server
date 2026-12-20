@@ -149,6 +149,7 @@ test('operator view renders independent live data and clears a replaced date ran
   assert.match(source, /EChart v-if="queueOption"[^\n]*实时业务队列/)
   const { content } = compileScript(parse(source, { filename: 'index.vue' }).descriptor, { id: 'admin-overview', inlineTemplate: true })
   const specifiers = { vue: import.meta.resolve('vue'), '../../api': new URL('../src/api/client.ts', import.meta.url).href,
+    '../../shared/business-time.ts': new URL('../src/shared/business-time.ts', import.meta.url).href,
     './presentation': new URL(`${feature}presentation.ts`, import.meta.url).href, './charts': new URL(`${feature}charts.ts`, import.meta.url).href,
     '../generations/status': new URL('../src/modules/generations/status.ts', import.meta.url).href,
     '../../components/EChart.vue': chartStub, '../../components/ModelIcon.vue': iconStub }
@@ -216,6 +217,7 @@ test('operator view renders independent live data and clears a replaced date ran
   assert.match(text(), /结算超时（30 分钟）\s+2/)
   assert.match(text(), /活跃对账循环\s+1\s+个/)
   assert.match(text(), /最近错误：.*上游账单接口返回异常状态/)
+  assert.match(text(), /2026-12-19 08:00:00/)
   assert.ok(collect(root).some(node => node.type === 'button' && collect(node).some(child => child.text === '立即执行') && node.props.disabled !== true))
   assert.doesNotMatch(text(), /当前可用|当前预占|已有结果待核账|预占占钱包总额/)
   assert.ok(!collect(root).some(node => node.props.class === 'wallet-reservation-meter'))

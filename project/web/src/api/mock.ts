@@ -2,6 +2,7 @@ import type { Generation, GenerationListOptions, MediaGenerationInput, TextGener
 import type { AdminGeneration, AdminGenerationClose, DraftModelProbePlan, DraftModelProbeResult, OperationLog, OperatorConfiguredTestMode, OperatorModelTest, OperatorModelTestOptions, OperatorModelTestRequest, OperatorModelTestSkillOptions } from './types'
 import type { CapabilityDraft, CapabilitySaveStatus, CapabilitySuggestion, CapabilityTemplate, ModelCapability } from './model-templates'
 import { randomUUID } from '../shared/uuid.ts'
+import { BUSINESS_TIME_ZONE, businessFilterInstant } from '../shared/business-time.ts'
 import type { Consumption, OverviewRange, PublicModel, Quote, SkillCatalogItem, SkillCatalogDetail, SkillCatalogUpdate, SkillCatalogUpload, SkillManualUpdate, UsageAlerts, UsageDetailFilter, UsageWindow, UserOverviewDay } from './types'
 import { ApiClient, ApiError } from './client.ts'
 import { mockActivationExport } from './mock-activation-export.ts'
@@ -525,7 +526,7 @@ export function createMockApi(domain: Domain, { canRevealAdminKeys = true } = {}
       const modelID = (item: Consumption) => browserFlow ? browserFixtureModels.find(model => model.name === item.model)?.id : offerings[1].offering_id
       const matches = source.filter(item => (!keyId || !browserFlow && keyId === 'key-demo-001' && item.job_id === job.id) &&
         (!offeringId || modelID(item) === offeringId) &&
-        (!type || item.type === type) && (!from || Date.parse(item.called_at) >= Date.parse(from)) && (!to || Date.parse(item.called_at) < Date.parse(to)))
+        (!type || item.type === type) && (!from || Date.parse(item.called_at) >= businessFilterInstant(from)) && (!to || Date.parse(item.called_at) < businessFilterInstant(to)))
       const start = cursor && browserFlow ? matches.findIndex(item => item.job_id === cursor) + 1 : 0
       const items = matches.slice(start, start + 20)
       const usage = (category: string) => formatPoints(source.filter(item => item.type === category).reduce((sum, item) => sum + parsePoints(item.charged_points) - parsePoints(item.refunded_points), 0n))
@@ -613,7 +614,7 @@ export function createMockApi(domain: Domain, { canRevealAdminKeys = true } = {}
       return { ...result }
     },
     async adminRecharges(filters: RechargeFilters = {}, cursor = '') {
-      const from = filters.from ? Date.parse(filters.from) : -Infinity; const to = filters.to ? Date.parse(filters.to) : Infinity
+      const from = filters.from ? businessFilterInstant(filters.from) : -Infinity; const to = filters.to ? businessFilterInstant(filters.to) : Infinity
       return page(cursor ? [] : rechargeList.filter(item => (!filters.username || filters.username.toLowerCase() === item.username) && Date.parse(item.created_at) >= from && Date.parse(item.created_at) < to && (!filters.amount_min || parsePoints(item.points) >= parsePoints(filters.amount_min)) && (!filters.amount_max || parsePoints(item.points) <= parsePoints(filters.amount_max)) && (!filters.source || filters.source === item.source)).map(item => ({ ...item, reversal: item.reversal ? { ...item.reversal } : null })))
     },
     async reverseRecharge(id: string, reason: string, _key = '') {
@@ -1040,7 +1041,7 @@ export function createMockApi(domain: Domain, { canRevealAdminKeys = true } = {}
       signal?.throwIfAborted()
       if (days !== 7 && days !== 30) throw new ApiError('仅支持 7 或 30 天', 422)
       let formatter: Intl.DateTimeFormat
-      try { formatter = new Intl.DateTimeFormat('en', { timeZone: timezone || 'UTC', year: 'numeric', month: '2-digit', day: '2-digit' }) }
+      try { formatter = new Intl.DateTimeFormat('en', { timeZone: timezone || BUSINESS_TIME_ZONE, year: 'numeric', month: '2-digit', day: '2-digit' }) }
       catch { throw new ApiError('无效时区', 422) }
       const dateKey = (value: Date) => {
         const parts = Object.fromEntries(formatter.formatToParts(value).map(part => [part.type, part.value]))
@@ -1090,8 +1091,8 @@ export function createMockApi(domain: Domain, { canRevealAdminKeys = true } = {}
     async adminGenerations(filters: AdminGenerationFilters = {}, cursor = '') {
       const { download_available: _, updated_at: __, ...summary } = job
       const item = { ...summary, username: adminUser.username, refundable: parsePoints(job.refunded_points) < parsePoints(job.actual_charged_points), upstream_consume_raw: '0.4', upstream_refund_raw: '0' }
-      const from = filters.from ? Date.parse(filters.from) : -Infinity
-      const to = filters.to ? Date.parse(filters.to) : Infinity
+      const from = filters.from ? businessFilterInstant(filters.from) : -Infinity
+      const to = filters.to ? businessFilterInstant(filters.to) : Infinity
       const scope = [item, { ...unknownJob }].filter(task => (!filters.username || filters.username.toLowerCase() === task.username) && (!filters.model_id || filters.model_id === task.model_id) && (!filters.type || filters.type === task.type) && Date.parse(task.created_at) >= from && Date.parse(task.created_at) < to)
       return generationPage(scope, filters.status ?? '', cursor)
     },

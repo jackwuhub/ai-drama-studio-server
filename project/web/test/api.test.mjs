@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { readFileSync } from 'node:fs'
-import { ApiClient, ApiError, formatActualCharge, formatPoints, refundablePoints, validAccount, validPassword, validPoints } from '../src/api/client.ts'
+import { ApiClient, ApiError, formatActualCharge, formatPoints, refundablePoints, validAccount, validExistingAccount, validPassword, validPoints } from '../src/api/client.ts'
 
 function mockClient(domain, replies, storage, baseUrl = '') {
   const calls = []
@@ -186,7 +186,7 @@ test('401 clears session while preserving safe API error and request id', async 
   assert.equal(calls.length, 1)
 })
 
-test('change password preserves whitespace and account rules exclude script syntax', async () => {
+test('change password preserves whitespace and password validation rejects invalid input', async () => {
   const { client, calls } = mockClient('user', [{ status: 204 }])
   client.setToken('token')
   await client.changePassword('  old password  ', '  new password  ')
@@ -197,13 +197,23 @@ test('change password preserves whitespace and account rules exclude script synt
   assert.ok(!validPassword('😀'.repeat(17)))
   assert.ok(!validPassword('short'))
   assert.ok(!validPassword('twelve\nletters'))
+})
+
+test('new account names are 6–16 ASCII characters; existing short names can still sign in', () => {
   assert.ok(validAccount('Alice_123'))
-  assert.ok(validAccount('A_12'))
-  assert.ok(validAccount('a'.repeat(10)))
-  assert.ok(!validAccount('abc'))
-  assert.ok(!validAccount('a'.repeat(11)))
-  assert.ok(!validAccount('abcd\n'))
+  assert.ok(validAccount('A_bc12'))
+  assert.ok(validAccount('a'.repeat(16)))
+  assert.ok(!validAccount('A_12'))
+  assert.ok(!validAccount('A_123'))
+  assert.ok(!validAccount('a'.repeat(17)))
+  assert.ok(!validAccount('abcdef\n'))
   assert.ok(!validAccount('<script>'))
+  assert.ok(validExistingAccount('A_12'))
+  assert.ok(validExistingAccount('A_123'))
+  assert.ok(validExistingAccount('a'.repeat(16)))
+  assert.ok(!validExistingAccount('abc'))
+  assert.ok(!validExistingAccount('a'.repeat(17)))
+  assert.ok(!validExistingAccount('abcdef\n'))
 })
 
 test('network failures do not leak internal fetch errors', async () => {
@@ -361,8 +371,8 @@ test('operator referral filters encode dates, account and opaque cursor on authe
   assert.equal(url.searchParams.get('limit'), '20')
   assert.equal(url.searchParams.get('upstream_username'), 'A&B')
   assert.equal(url.searchParams.get('cursor'), cursor)
-  assert.match(url.searchParams.get('from'), /^2026-12-15T\d\d:00:00\.000Z$/)
-  assert.match(url.searchParams.get('to'), /^2026-12-15T\d\d:00:00\.000Z$/)
+  assert.equal(url.searchParams.get('from'), '2026-12-15T02:00:00.000Z')
+  assert.equal(url.searchParams.get('to'), '2026-12-15T03:00:00.000Z')
   assert.equal(calls[0].method, 'GET')
   assert.equal(calls[0].body, undefined)
   assert.equal(calls[0].headers.Authorization, 'Bearer operator-session')

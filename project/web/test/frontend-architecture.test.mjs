@@ -72,10 +72,11 @@ test('only the operator workspace exposes an operation log page and menu item', 
   assert.doesNotMatch(layout, /服务器错误日志|modules\/server-errors/)
 })
 
-test('Ant Design date pickers emit local string values for API filters', () => {
+test('UTC+8 date pickers emit wall-clock string values for API filters', () => {
   for (const page of ['wallet', 'api-keys', 'admin-referrals', 'recharges', 'admin-generations']) {
     const view = read(`../src/modules/${page}/index.vue`)
-    const pickers = view.match(/<a-date-picker\b[^>]+>/g) || []
+    assert.doesNotMatch(view, /<a-date-picker\b/)
+    const pickers = view.match(/<BusinessDatePicker\b[^>]+>/g) || []
     assert.ok(pickers.length > 0, `${page} has a picker`)
     for (const picker of pickers) assert.match(picker, /value-format="YYYY-MM-DDTHH:mm:ss"/)
   }

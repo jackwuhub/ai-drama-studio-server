@@ -5,6 +5,7 @@ import type { AdminOverview, AdminOverviewRankMetric } from '../../api/types'
 import EChart from '../../components/EChart.vue'
 import ModelIcon from '../../components/ModelIcon.vue'
 import type { WorkspaceState } from '../../workspace/use-workspace'
+import { formatBusinessTime as time } from '../../shared/business-time.ts'
 import { activityChart, businessQueueChart, capabilityCount, capabilityKeys, capabilityName, coveragePercent, dollarsChart, pointsChart, rankChart, rankColor, rankMetrics } from './charts'
 import { activeTasks, availableHistory, count, decimal, generationSuccessRate, gib, lastCoveredDay, percent, percentValue, taskSuccessRate, totalCalls, validCount } from './presentation'
 
@@ -83,15 +84,6 @@ const links = [
   { tab: '邀请关系', label: '邀请关系', note: '查看用户绑定关系' },
 ]
 
-const shanghaiTime = new Intl.DateTimeFormat('zh-CN', {
-  timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
-  hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
-})
-function time(value?: string | null) {
-  if (!value) return '—'
-  const date = new Date(value)
-  return Number.isFinite(date.getTime()) ? shanghaiTime.format(date) : '—'
-}
 const historyDelay = computed(() => {
   const refreshed = Date.parse(receivedAt.value)
   const generated = Date.parse(history.value?.generated_at ?? '')

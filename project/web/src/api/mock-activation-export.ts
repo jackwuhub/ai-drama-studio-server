@@ -1,6 +1,7 @@
 // The production API writes the workbook on the server. This small ZIP writer
 // is only used by the in-memory development fixture so the demo can download it.
 import type { OperatorCode } from './types'
+import { formatBusinessTime } from '../shared/business-time.ts'
 
 const mime = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 const enc = new TextEncoder()
@@ -40,12 +41,11 @@ function zip(parts: Record<string, string>) {
 
 export function mockActivationExport(records: OperatorCode[]) {
   const xml = (value: string) => value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
-  const utc = (value: string | null) => value ? new Date(value).toISOString().slice(0, 19).replace('T', ' ') : '—'
   const durations: Record<string, string> = { '1d': '1 天', '7d': '7 天', '1mo': '1 个月', '1y': '1 年' }
   const statuses: Record<string, string> = { unused: '未使用', redeemed: '已兑换', revoked: '已撤销' }
   const rows = [
-    ['激活码', '有效期', '状态', '创建时间（UTC）', '兑换用户 ID', '兑换时间（UTC）'],
-    ...records.map(item => [item.Status === 'unused' && item.Code ? item.Code : item.Prefix, durations[item.Duration] || '未知期限', statuses[item.Status] || '未知状态', utc(item.CreatedAt), item.RedeemedUserID || '—', utc(item.RedeemedAt)]),
+    ['激活码', '有效期', '状态', '创建时间（UTC+8）', '兑换用户 ID', '兑换时间（UTC+8）'],
+    ...records.map(item => [item.Status === 'unused' && item.Code ? item.Code : item.Prefix, durations[item.Duration] || '未知期限', statuses[item.Status] || '未知状态', formatBusinessTime(item.CreatedAt), item.RedeemedUserID || '—', formatBusinessTime(item.RedeemedAt)]),
   ]
   const cells = rows.map(row => `<row>${row.map(value => `<c t="inlineStr"><is><t>${xml(value)}</t></is></c>`).join('')}</row>`).join('')
   return zip({

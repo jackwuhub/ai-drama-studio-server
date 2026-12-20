@@ -267,7 +267,7 @@ test('manual formatting keeps tables and lists without executing or fetching emb
 
 test('workspace defaults to catalog, retries list errors, and refreshes the active tab without resetting record pagination', async () => {
   const apiUrl = toModule(`export * from '${tsUrl('api/types')}'; export * from '${tsUrl('api/client')}'`)
-  const modules = { vue: import.meta.resolve('vue'), '../api': apiUrl, '../api/mock': mockUrl, '../api/types': tsUrl('api/types'), '../shared/sensitive-attempt': tsUrl('shared/sensitive-attempt'), '../utils/referral-groups': tsUrl('utils/referral-groups') }
+  const modules = { vue: import.meta.resolve('vue'), '../api': apiUrl, '../api/mock': mockUrl, '../api/types': tsUrl('api/types'), '../shared/sensitive-attempt': tsUrl('shared/sensitive-attempt'), '../shared/business-time.ts': tsUrl('shared/business-time'), '../utils/referral-groups': tsUrl('utils/referral-groups') }
   const source = transpile(read('../src/workspace/use-workspace.ts')).replaceAll('import.meta.env.', 'env.').replace(/from ['"]([^'"]+)['"]/g, (_, name) => `from ${JSON.stringify(modules[name])}`)
   const { useWorkspace } = await import(toModule(`const env = { VITE_API_MODE: 'mock' }; ${source}`))
   const renderer = createRenderer({ createComment: () => ({}), insert() {}, remove() {} })

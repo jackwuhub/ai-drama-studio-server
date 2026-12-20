@@ -7,6 +7,7 @@ import AuthPanel from '../components/auth/AuthPanel.vue'
 import AppearanceControl from '../components/AppearanceControl.vue'
 import { useWorkspaceNotifications } from '../components/feedback/notify'
 import type { ThemePreference } from '../shared/theme'
+import { BUSINESS_TIME_LABEL } from '../shared/business-time.ts'
 const props = defineProps<{ domain: Domain; appearance: ThemePreference }>()
 const emit = defineEmits<{ 'update:appearance': [value: ThemePreference] }>()
 const state = reactive(useWorkspace(props.domain))
@@ -107,7 +108,7 @@ function selectTab(tab: string) {
           <Suspense :key="activePage"><component :is="pages[activePage]" :state="state" /><template #fallback><a-skeleton active :paragraph="{ rows: 6 }" /></template></Suspense>
         </div>
       </main>
-      <footer class="pro-footer">禹创工坊 <span>·</span> {{ sectionLabel }}</footer>
+      <footer class="pro-footer">禹创工坊 <span>·</span> {{ sectionLabel }} <span>·</span> {{ BUSINESS_TIME_LABEL }}</footer>
     </div>
   </div>
   <div v-else class="pro-auth-shell">

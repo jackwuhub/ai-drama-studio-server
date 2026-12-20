@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ACCOUNT_REQUIREMENTS } from '../../api'
 import type { WorkspaceState } from '../../workspace/use-workspace'
 const props = defineProps<{ state: WorkspaceState }>()
 const browserFixture = import.meta.env.VITE_API_MODE === 'mock' && import.meta.env.VITE_BROWSER_FLOW === '1'
@@ -25,7 +26,7 @@ async function enterFixture() {
       <a-alert v-if="browserFixture" type="warning" show-icon message="隔离浏览器验收 · 使用模拟积分，不发起真实调用" />
       <a-button v-if="browserFixture" type="primary" block :loading="state.busy" @click="enterFixture">进入模拟验收</a-button>
       <a-form v-else layout="vertical" @submit.prevent="state.authenticate">
-        <a-form-item label="账号"><a-input v-model:value="state.account" autocomplete="username" placeholder="4–10 位英文字母、数字或下划线" size="large" /></a-form-item>
+        <a-form-item label="账号"><a-input v-model:value="state.account" autocomplete="username" :placeholder="state.mode === 'register' ? ACCOUNT_REQUIREMENTS : '请输入账号'" size="large" /></a-form-item>
         <a-form-item label="密码"><a-input-password v-model:value="state.password" :autocomplete="state.mode === 'register' ? 'new-password' : 'current-password'" placeholder="6–16 个字符" size="large" @press-enter="state.authenticate" /></a-form-item>
         <template v-if="state.mode === 'register'">
           <a-form-item label="确认密码"><a-input-password v-model:value="state.confirmPassword" autocomplete="new-password" size="large" /></a-form-item>

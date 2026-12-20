@@ -19,7 +19,7 @@ func TestUserOverviewBindsOwnerLocalDateAndNow(t *testing.T) {
 		zone, wantZone, first string
 	}{
 		{"Shanghai after midnight", time.Date(2026, 12, 18, 16, 30, 0, 0, time.UTC), 7, "Asia/Shanghai", "Asia/Shanghai", "2026-12-13"},
-		{"omitted zone defaults to UTC", time.Date(2026, 12, 18, 16, 30, 0, 0, time.UTC), 30, "", "UTC", "2026-11-19"},
+		{"omitted zone defaults to Shanghai", time.Date(2026, 12, 18, 16, 30, 0, 0, time.UTC), 30, "", "Asia/Shanghai", "2026-11-20"},
 		{"New York spring DST", time.Date(2026, 3, 9, 4, 30, 0, 0, time.UTC), 7, "America/New_York", "America/New_York", "2026-03-03"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

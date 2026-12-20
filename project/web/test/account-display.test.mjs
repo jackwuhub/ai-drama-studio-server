@@ -45,6 +45,6 @@ test('operator recharge and activation views do not render internal user IDs', (
   const activations = view('admin-activations')
   assert.doesNotMatch(activations, /用户\s*ID|RedeemedUserID|IntendedUserID/)
   assert.match(activations, /title="状态"/)
-  assert.match(activations, /title="兑换时间（UTC）"/)
+  assert.match(activations, /title="兑换时间（UTC\+8）"/)
   assert.match(activations, /@click="exportCodes"/)
 })

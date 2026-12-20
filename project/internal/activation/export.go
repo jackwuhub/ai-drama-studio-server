@@ -7,7 +7,8 @@ import (
 	"encoding/xml"
 	"errors"
 	"io"
-	"time"
+
+	"ai-drama-studio-server/internal/businesstime"
 )
 
 const ExcelContentType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -56,7 +57,7 @@ func buildWorkbook(collect func(func(CodeRecord) error) error) ([]byte, error) {
 	if _, err := io.WriteString(sheet, `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>`); err != nil {
 		return nil, err
 	}
-	if err := writeRow(sheet, []string{"激活码", "有效期", "状态", "创建时间（UTC）", "兑换用户 ID", "兑换时间（UTC）"}); err != nil {
+	if err := writeRow(sheet, []string{"激活码", "有效期", "状态", "创建时间（UTC+8）", "兑换用户 ID", "兑换时间（UTC+8）"}); err != nil {
 		return nil, err
 	}
 	count := 0
@@ -96,9 +97,9 @@ func displayRecord(record CodeRecord) []string {
 		user = *record.RedeemedUserID
 	}
 	if record.RedeemedAt != nil {
-		redeemed = record.RedeemedAt.UTC().Format(time.DateTime)
+		redeemed = businesstime.Format(*record.RedeemedAt)
 	}
-	return []string{code, duration, status, record.CreatedAt.UTC().Format(time.DateTime), user, redeemed}
+	return []string{code, duration, status, businesstime.Format(record.CreatedAt), user, redeemed}
 }
 
 func writeRow(w io.Writer, cells []string) error {

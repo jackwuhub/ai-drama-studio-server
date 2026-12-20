@@ -57,17 +57,24 @@ func TestAccountAndSessionSignature(t *testing.T) {
 }
 
 func TestAccountLengthBoundaries(t *testing.T) {
-	for _, account := range []string{"Abc", "LongAccount123"} {
+	for _, account := range []string{"Abc", "Ab_1", "Abcd1", strings.Repeat("x", 17), "name12\n", "名字abcd"} {
 		if ValidAccount(account) {
 			t.Fatalf("accepted out-of-range account %q", account)
 		}
 	}
-	for _, account := range []string{"Ab_1", "Abcdefg123"} {
+	for _, account := range []string{"Ab_c12", "LongAccount123", strings.Repeat("x", 16)} {
 		if !ValidAccount(account) {
 			t.Fatalf("rejected valid new account %q", account)
 		}
 	}
-	if ValidAccount("name\n") || ValidAccount("名字abcd") {
-		t.Fatal("accepted disallowed new account characters")
+	for _, account := range []string{"Ab_1", "Abcd1", strings.Repeat("x", 16)} {
+		if !ValidExistingAccount(account) {
+			t.Fatalf("rejected existing account %q", account)
+		}
+	}
+	for _, account := range []string{"Abc", strings.Repeat("x", 17), "name12\n", "名字abcd"} {
+		if ValidExistingAccount(account) {
+			t.Fatalf("accepted malformed existing account %q", account)
+		}
 	}
 }

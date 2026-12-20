@@ -2,6 +2,7 @@
 import { onMounted, ref } from 'vue'
 import type { OperationLog } from '../../api'
 import type { WorkspaceState } from '../../workspace/use-workspace'
+import { formatBusinessTime } from '../../shared/business-time.ts'
 
 const props = defineProps<{ state: WorkspaceState }>()
 const rows = ref<OperationLog[]>([])
@@ -66,7 +67,7 @@ onMounted(load)
     <a-table :data-source="rows" :loading="loading" row-key="id" :pagination="false" :scroll="{ x: 780 }">
       <template #emptyText>暂无操作记录</template>
       <a-table-column title="时间" key="occurred_at">
-        <template #default="{ record }">{{ new Date(record.occurred_at).toLocaleString() }}</template>
+        <template #default="{ record }">{{ formatBusinessTime(record.occurred_at) }}</template>
       </a-table-column>
       <a-table-column title="运营账号" key="actor">
         <template #default="{ record }">{{ record.actor_account || record.actor_id || '—' }}</template>

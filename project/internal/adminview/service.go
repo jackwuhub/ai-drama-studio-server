@@ -165,7 +165,7 @@ func validSearch(v string) bool {
 }
 
 func validateRechargeFilter(f RechargeFilter) error {
-	if f.Username != "" && !auth.ValidAccount(f.Username) {
+	if f.Username != "" && !auth.ValidExistingAccount(f.Username) {
 		return ErrInvalid
 	}
 	if f.Source != "" && f.Source != "manual" && f.Source != "self" {
@@ -234,7 +234,7 @@ func nullAmount(v string) *string {
 // ConfirmUser only resolves an exact active account and verifies that the
 // selected detail page belongs to that account before a wallet transaction.
 func (s *Service) ConfirmUser(ctx context.Context, id, username string) error {
-	if !validID(id) || !auth.ValidAccount(username) || s == nil || (s.pool == nil && s.repo == nil) {
+	if !validID(id) || !auth.ValidExistingAccount(username) || s == nil || (s.pool == nil && s.repo == nil) {
 		return ErrInvalid
 	}
 	var found bool

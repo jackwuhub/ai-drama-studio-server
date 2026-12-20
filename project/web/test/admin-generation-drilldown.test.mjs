@@ -17,6 +17,7 @@ const workspaceImports = {
   '../api/mock': toModule(`export function createMockApi() { return { hasSession: () => false } }`),
   '../api/types': sourceURL('api/types').href,
   '../shared/sensitive-attempt': sourceURL('shared/sensitive-attempt').href,
+  '../shared/business-time.ts': sourceURL('shared/business-time').href,
   '../utils/referral-groups': sourceURL('utils/referral-groups').href,
 }
 const workspaceSource = transpile('workspace/use-workspace')
@@ -67,7 +68,7 @@ test('model failure drill-down transitions operator workspace with prefilled fil
     for (const bound of ['from', 'to']) {
       const local = operator.adminGenerationFilters.value[bound]
       assert.match(local, /^2026-12-\d\dT\d\d:\d\d:\d\d$/)
-      assert.equal(new Date(local).getTime(), Math.floor(Date.parse(filters[bound]) / 1000) * 1000)
+      assert.equal(Date.parse(`${local}+08:00`), Math.floor(Date.parse(filters[bound]) / 1000) * 1000)
     }
     await new Promise(resolve => setImmediate(resolve))
     assert.deepEqual(calls, [[filters, '']])

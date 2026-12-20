@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref } from 'vue'
+import { ACCOUNT_REQUIREMENTS } from '../../api'
 import type { WorkspaceState } from '../../workspace/use-workspace'
 const props = defineProps<{ state: WorkspaceState }>()
 const renameOpen = ref(false)
@@ -45,7 +46,7 @@ function closePassword() {
   <a-modal v-if="state.admin" :open="renameOpen" title="修改用户名" :footer="null" :mask-closable="!state.busy" :closable="!state.busy" @cancel="closeRename">
     <p class="muted">仅修改当前管理员的用户名。</p>
     <a-form layout="vertical" @submit.prevent="submitRename">
-      <a-form-item label="新用户名"><a-input v-model:value="state.newAccount" placeholder="4–10 位英文字母、数字或下划线" autocomplete="off" /></a-form-item>
+      <a-form-item label="新用户名"><a-input v-model:value="state.newAccount" :placeholder="ACCOUNT_REQUIREMENTS" autocomplete="off" /></a-form-item>
       <a-button type="primary" html-type="submit" :loading="state.busy">保存用户名</a-button>
     </a-form>
   </a-modal>

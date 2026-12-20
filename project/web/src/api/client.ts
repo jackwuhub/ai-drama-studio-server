@@ -1,5 +1,6 @@
 import type { CapabilityDraft, CapabilitySuggestion, CapabilityTemplate, CapabilityValues, CapabilityCheck, CapabilitySaveStatus, CreateOperatorModelInput, CreateOperatorModelResult, ModelCapability, OperatorModelConfiguration, UpdateOperatorModelInput } from './model-templates'
 import { randomUUID } from '../shared/uuid.ts'
+import { businessFilterISO } from '../shared/business-time.ts'
 import type {
   ActivationCode, AdminGeneration, AdminGenerationClose, AdminGenerationFilters, AdminMediaDetail, AdminOverview, AdminOverviewTask, AdminOverviewTaskFilter, AdminRecharge, AdminRedemption,
   AdminReferral, AdminReferralFilters, AdminUser, AdminUserKeys, BoundActivation, ConsumptionPage,
@@ -300,8 +301,8 @@ export class ApiClient {
     const q = new URLSearchParams({ limit: '20' })
     if (cursor) q.set('cursor', cursor)
     if (type) q.set('type', type)
-    if (from) q.set('from', new Date(from).toISOString())
-    if (to) q.set('to', new Date(to).toISOString())
+    if (from) q.set('from', businessFilterISO(from))
+    if (to) q.set('to', businessFilterISO(to))
     if (keyId) q.set('api_key_id', keyId)
     if (offeringId) q.set('offering_id', offeringId)
     return this.request<ConsumptionPage>(`/wallet/consumption?${q}`, 'GET', undefined, true, undefined, undefined, 'no-store')
@@ -312,8 +313,8 @@ export class ApiClient {
   adminReferrals(filters: AdminReferralFilters = {}, cursor = '') {
     const q = new URLSearchParams({ limit: '20' })
     if (filters.upstream_username) q.set('upstream_username', filters.upstream_username)
-    if (filters.from) q.set('from', new Date(filters.from).toISOString())
-    if (filters.to) q.set('to', new Date(filters.to).toISOString())
+    if (filters.from) q.set('from', businessFilterISO(filters.from))
+    if (filters.to) q.set('to', businessFilterISO(filters.to))
     if (cursor) q.set('cursor', cursor)
     return this.request<Page<AdminReferral>>(`/admin/referrals?${q}`)
   }
@@ -342,7 +343,7 @@ export class ApiClient {
   adminOperatorCodes(cursor = '') { return this.request<Page<OperatorCode>>(`/admin/activation-codes?limit=20&cursor=${encodeURIComponent(cursor)}`) }
   adminUserActivations(id: string, cursor = '') { return this.request<Page<AdminRedemption>>(`/admin/users/${encodeURIComponent(id)}/activation-codes?limit=20${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`) }
   rechargeUser(id: string, username: string, points: string, reason: string, key: string) { return this.request<UserRechargeResult>(`/admin/users/${encodeURIComponent(id)}/recharge`, 'POST', { username, points, reason }, true, key) }
-  adminRecharges(filters: RechargeFilters = {}, cursor = '') { const q = new URLSearchParams({ limit: '20' }); for(const [k,v] of Object.entries(filters)) if(v) q.set(k, (k === 'from' || k === 'to') ? new Date(v).toISOString() : v); if(cursor) q.set('cursor',cursor); return this.request<Page<AdminRecharge>>(`/admin/recharges?${q}`) }
+  adminRecharges(filters: RechargeFilters = {}, cursor = '') { const q = new URLSearchParams({ limit: '20' }); for(const [k,v] of Object.entries(filters)) if(v) q.set(k, (k === 'from' || k === 'to') ? businessFilterISO(v) : v); if(cursor) q.set('cursor',cursor); return this.request<Page<AdminRecharge>>(`/admin/recharges?${q}`) }
   reverseRecharge(id: string, reason: string, key: string) { return this.request<ReverseResult>(`/admin/recharges/${encodeURIComponent(id)}/reverse`, 'POST', { reason }, true, key) }
   skillCatalog() { return this.request<SkillCatalog>('/admin/skill-catalog') }
   private skillCatalogItemPath(id: string) {
@@ -505,7 +506,7 @@ export class ApiClient {
     for (const [key, value] of Object.entries(filters)) {
       if (!value) continue
       // Preserve drill-down timestamps verbatim, including any precision beyond milliseconds.
-      q.set(key, (key === 'from' || key === 'to') && !/(?:Z|[+-]\d\d:\d\d)$/.test(value) ? new Date(value).toISOString() : value)
+      q.set(key, (key === 'from' || key === 'to') && !/(?:Z|[+-]\d\d:\d\d)$/.test(value) ? businessFilterISO(value) : value)
     }
     if (cursor) q.set('cursor', cursor)
     return this.request<GenerationPage<AdminGeneration>>(`/admin/generations?${q}`)
@@ -605,7 +606,10 @@ export class ApiClient {
 }
 
 
-export function validAccount(value: string) { return value.length >= 4 && value.length <= 10 && !/[^a-zA-Z0-9_]/.test(value) }
+export const ACCOUNT_REQUIREMENTS = '6–16 位英文字母、数字或下划线'
+export function validAccount(value: string) { return value.length >= 6 && validExistingAccount(value) }
+// Sign-in also accepts existing 4–5 character accounts.
+export function validExistingAccount(value: string) { return value.length >= 4 && value.length <= 16 && !/[^a-zA-Z0-9_]/.test(value) }
 export function validPassword(value: string) {
   const length = [...value].length
   return length >= 6 && length <= 16 && !/[\p{Cc}\p{Cs}]/u.test(value)

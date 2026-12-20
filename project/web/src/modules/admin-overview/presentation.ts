@@ -1,8 +1,8 @@
 import type { AdminOverview, AdminOverviewDay, AdminOverviewQueue } from '../../api/types'
 import { formatPoints } from '../../shared/points.ts'
+import { toBusinessWallTime } from '../../shared/business-time.ts'
 
 const countFormat = new Intl.NumberFormat('zh-CN')
-const shanghaiDateFormat = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' })
 
 export const queueStages = [
   { key: 'reserved', label: '已预占' },
@@ -67,10 +67,7 @@ export function availableHistory(data?: AdminOverview | null) {
 export function lastCoveredDay(value?: string | null) {
   const cutoff = Date.parse(value ?? '')
   // The source interval excludes its cutoff, including a cutoff exactly at midnight.
-  if (!Number.isFinite(cutoff)) return ''
-  const parts = shanghaiDateFormat.formatToParts(cutoff - 1)
-  const part = (type: Intl.DateTimeFormatPartTypes) => parts.find(entry => entry.type === type)?.value ?? ''
-  return `${part('year')}-${part('month')}-${part('day')}`
+  return toBusinessWallTime(cutoff - 1).slice(0, 10)
 }
 
 export function activeTasks(queue?: AdminOverviewQueue | null) {

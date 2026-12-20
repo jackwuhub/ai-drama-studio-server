@@ -149,7 +149,13 @@ func TestServiceLoginKeepsDummyAndErrorBoundaryWithReadQueryer(t *testing.T) {
 		t.Fatalf("invalid domain: query=%q err=%v", m.query, err)
 	}
 	for _, login := range []func(context.Context, Domain, string, string) (Tokens, error){s.Login, s.LoginWeb} {
-		for _, credentials := range [][2]string{{"abc", "validpass"}, {"elevenChars", "validpass"}, {"alice", "short"}, {"alice", "over sixteen chars"}} {
+		for _, account := range []string{"ab_1", strings.Repeat("x", 16)} {
+			m.query = ""
+			if _, err := login(ctx, User, account, "validpass"); !errors.Is(err, ErrUnauthorized) || m.query != userLoginSQL {
+				t.Fatalf("valid account format did not reach lookup: query=%q err=%v", m.query, err)
+			}
+		}
+		for _, credentials := range [][2]string{{"abc", "validpass"}, {strings.Repeat("x", 17), "validpass"}, {"alice", "short"}, {"alice", "over sixteen chars"}} {
 			m.query = ""
 			if _, err := login(ctx, User, credentials[0], credentials[1]); !errors.Is(err, ErrUnauthorized) || m.query != "" {
 				t.Fatalf("invalid credentials reached the lookup: query=%q err=%v", m.query, err)

@@ -18,7 +18,7 @@ import (
 
 func main() {
 	if len(os.Args) != 2 || !auth.ValidAccount(os.Args[1]) {
-		fmt.Fprintln(os.Stderr, "usage: bootstrap-operator <account> (4-10 ASCII letters, digits or underscore)")
+		fmt.Fprintln(os.Stderr, "usage: bootstrap-operator <account> (6-16 ASCII letters, digits or underscore)")
 		os.Exit(2)
 	}
 	// Refuse non-terminal stdin to prevent secrets in pipes, shell history, or automation logs.

@@ -84,18 +84,21 @@ func TestRegistrationRollbackAndSessionLifecycle(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 	password := "integration test"
-	if _, err := s.Register(ctx, "alice", password, "invalid-invite"); !errors.Is(err, ErrInvalidInvite) {
+	if _, err := s.Register(ctx, "Alice", password, ""); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("short account registration: %v", err)
+	}
+	if _, err := s.Register(ctx, "alice1", password, "invalid-invite"); !errors.Is(err, ErrInvalidInvite) {
 		t.Fatalf("invalid invite: %v", err)
 	}
 	var count int
 	if err := s.db.QueryRow(ctx, `SELECT count(*) FROM users`).Scan(&count); err != nil || count != 0 {
 		t.Fatalf("registration not rolled back: %d %v", count, err)
 	}
-	i, err := s.Register(ctx, "Alice", password, "")
+	i, err := s.Register(ctx, "Alice1", password, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Register(ctx, "ALICE", password, ""); !errors.Is(err, ErrConflict) {
+	if _, err := s.Register(ctx, "ALICE1", password, ""); !errors.Is(err, ErrConflict) {
 		t.Fatalf("case-insensitive uniqueness: %v", err)
 	}
 	var wallets int
@@ -103,7 +106,7 @@ func TestRegistrationRollbackAndSessionLifecycle(t *testing.T) {
 	if wallets != 1 {
 		t.Fatal("wallet not created atomically")
 	}
-	tokens, err := s.Login(ctx, User, "alice", password)
+	tokens, err := s.Login(ctx, User, "alice1", password)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,7 +120,7 @@ func TestRegistrationRollbackAndSessionLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if me, err := s.Me(ctx, p); err != nil || me.ID != i.ID || me.Account != "Alice" {
+	if me, err := s.Me(ctx, p); err != nil || me.ID != i.ID || me.Account != "Alice1" {
 		t.Fatalf("user Me: %+v %v", me, err)
 	}
 	rotated, err := s.Refresh(ctx, User, tokens.RefreshToken)
@@ -133,7 +136,7 @@ func TestRegistrationRollbackAndSessionLifecycle(t *testing.T) {
 	if _, err = s.Authenticate(ctx, User, rotated.AccessToken); !errors.Is(err, ErrUnauthorized) {
 		t.Fatalf("replayed family remains valid: %v", err)
 	}
-	tokens, err = s.Login(ctx, User, "alice", password)
+	tokens, err = s.Login(ctx, User, "alice1", password)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,10 +153,10 @@ func TestRegistrationRollbackAndSessionLifecycle(t *testing.T) {
 	if _, err = s.Refresh(ctx, User, tokens.RefreshToken); !errors.Is(err, ErrUnauthorized) {
 		t.Fatalf("old refresh token valid after password change: %v", err)
 	}
-	if _, err = s.Login(ctx, User, "alice", password); !errors.Is(err, ErrUnauthorized) {
+	if _, err = s.Login(ctx, User, "alice1", password); !errors.Is(err, ErrUnauthorized) {
 		t.Fatalf("old password valid: %v", err)
 	}
-	if _, err = s.Login(ctx, User, "alice", "new passphrase"); err != nil {
+	if _, err = s.Login(ctx, User, "alice1", "new passphrase"); err != nil {
 		t.Fatal(err)
 	}
 	_ = p
@@ -163,11 +166,15 @@ func TestNativeLoginRefreshAfterAccessExpiryAndLogout(t *testing.T) {
 	s := integrationService(t)
 	ctx := t.Context()
 	const password = "native pass 123"
-	user, err := s.Register(ctx, "Alice", password, "")
+	user, err := s.Register(ctx, "Alice1", password, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	initial, err := s.Login(ctx, User, user.Account, password)
+	// Simulate a short account created before the new registration rules.
+	if _, err := s.db.Exec(ctx, `UPDATE users SET account='Ab_1', account_normalized='ab_1' WHERE id=$1`, user.ID); err != nil {
+		t.Fatal(err)
+	}
+	initial, err := s.Login(ctx, User, "ab_1", password)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -206,7 +213,7 @@ func TestBrowserSessionRollingExpiryAndRevocation(t *testing.T) {
 	s := integrationService(t)
 	ctx := context.Background()
 	const password = "browser pass 123"
-	user, err := s.Register(ctx, "Alice", password, "")
+	user, err := s.Register(ctx, "Alice12345678901", password, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -261,14 +268,17 @@ func TestBootstrapOnlyOnceAndOperatorIsolation(t *testing.T) {
 	s := integrationService(t)
 	ctx := context.Background()
 	password := "operator pass123"
-	root, err := s.BootstrapOperator(ctx, "Admin", password)
+	root, err := s.BootstrapOperator(ctx, "Admin1", password)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = s.BootstrapOperator(ctx, "Other", password); !errors.Is(err, ErrConflict) {
+	if _, err = s.BootstrapOperator(ctx, "Other1", password); !errors.Is(err, ErrConflict) {
 		t.Fatalf("second bootstrap: %v", err)
 	}
-	tokens, err := s.Login(ctx, Operator, "admin", password)
+	if _, err := s.db.Exec(ctx, `UPDATE operators SET account='Admin', account_normalized='admin' WHERE id=$1`, root.ID); err != nil {
+		t.Fatal(err)
+	}
+	tokens, err := s.LoginWeb(ctx, Operator, "admin", password)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -285,13 +295,16 @@ func TestBootstrapOnlyOnceAndOperatorIsolation(t *testing.T) {
 	if me, err := s.Me(ctx, p); err != nil || me.ID != root.ID {
 		t.Fatalf("operator Me: %+v %v", me, err)
 	}
-	if _, err = s.CreateOperator(ctx, p, "Staff", "staff password"); err != nil {
+	if _, err = s.CreateOperator(ctx, p, "Staff1", "staff password"); err != nil {
 		t.Fatal(err)
 	}
 	if items, err := s.Operators(ctx); err != nil || len(items) != 2 {
 		t.Fatalf("operators listing: %+v %v", items, err)
 	}
-	if err = s.Rename(ctx, p, "NewAdmin"); err != nil {
+	if err = s.Rename(ctx, p, "Short"); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("short rename: %v", err)
+	}
+	if err = s.Rename(ctx, p, "NewAdmin12345678"); err != nil {
 		t.Fatal(err)
 	}
 	if err = s.ChangePassword(ctx, p, password, "new operator123"); err != nil {
@@ -306,12 +319,12 @@ func TestDisableOperatorRevokesSessionsAndPreservesActorHistory(t *testing.T) {
 	s := integrationService(t)
 	ctx := context.Background()
 	const password = "operator pass123"
-	admin, err := s.BootstrapOperator(ctx, "Admin", password)
+	admin, err := s.BootstrapOperator(ctx, "Admin1", password)
 	if err != nil {
 		t.Fatal(err)
 	}
 	actor := Principal{Domain: Operator, ID: admin.ID}
-	staff, err := s.CreateOperator(ctx, actor, "Staff", password)
+	staff, err := s.CreateOperator(ctx, actor, "Staff1", password)
 	if err != nil {
 		t.Fatal(err)
 	}

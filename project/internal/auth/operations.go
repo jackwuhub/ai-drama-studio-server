@@ -32,7 +32,7 @@ func (s *Service) OperatorOperations(ctx context.Context, p Principal, cursor st
 		return OperationPage{}, ErrInvalidInput
 	}
 	account = strings.TrimSpace(account)
-	if account != "" && !ValidAccount(account) {
+	if account != "" && !ValidExistingAccount(account) {
 		return OperationPage{}, ErrInvalidInput
 	}
 	var at *time.Time

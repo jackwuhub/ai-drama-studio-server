@@ -17,10 +17,14 @@ import (
 	"golang.org/x/crypto/argon2"
 )
 
-var accountPattern = regexp.MustCompile(`^[A-Za-z0-9_]{4,10}$`)
+var accountPattern = regexp.MustCompile(`^[A-Za-z0-9_]{4,16}$`)
 var ErrInvalidInput = errors.New("invalid identity input")
 
-func ValidAccount(account string) bool { return accountPattern.MatchString(account) }
+// ValidAccount validates a newly chosen account name.
+func ValidAccount(account string) bool { return len(account) >= 6 && ValidExistingAccount(account) }
+
+// ValidExistingAccount also accepts existing 4–5 character account names for lookup.
+func ValidExistingAccount(account string) bool { return accountPattern.MatchString(account) }
 
 func ValidPassword(password string) bool {
 	if len(password) > 64 || !utf8.ValidString(password) {

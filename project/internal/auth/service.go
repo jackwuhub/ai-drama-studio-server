@@ -131,7 +131,7 @@ func (s *Service) LoginWeb(ctx context.Context, domain Domain, account, password
 }
 
 func (s *Service) login(ctx context.Context, domain Domain, account, password string, web bool) (Tokens, error) {
-	if (domain != User && domain != Operator) || !ValidAccount(account) || !ValidPassword(password) {
+	if (domain != User && domain != Operator) || !ValidExistingAccount(account) || !ValidPassword(password) {
 		return Tokens{}, ErrUnauthorized
 	}
 	identity, hash, err := s.reader().login(ctx, domain, account)

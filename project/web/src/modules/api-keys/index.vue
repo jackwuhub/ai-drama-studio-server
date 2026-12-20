@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import type { KeySummary, ModelAccessMode } from '../../api/types'
 import CredentialValue from '../../components/CredentialValue.vue'
+import BusinessDatePicker from '../../components/BusinessDatePicker.vue'
 import ModelIcon from '../../components/ModelIcon.vue'
 import { notify } from '../../components/feedback/notify'
 import type { WorkspaceState } from '../../workspace/use-workspace'
@@ -126,7 +127,7 @@ function remaining(key: KeySummary) {
       <div class="key-settings">
         <a-form-item label="别名" html-for="new-key-alias" required><a-input id="new-key-alias" v-model:value="state.keyAlias" maxlength="80" placeholder="例如：桌面端" /></a-form-item>
         <a-form-item label="累计积分上限（选填）" html-for="new-key-limit" extra="留空则此 Key 不限额，仍从账号钱包扣费。"><a-input id="new-key-limit" v-model:value="state.keyLimit" inputmode="decimal" placeholder="留空不限额" /></a-form-item>
-        <a-form-item label="到期时间（留空为永久）" html-for="new-key-expiry"><a-date-picker id="new-key-expiry" v-model:value="state.keyExpiry" show-time format="YYYY-MM-DD HH:mm:ss" value-format="YYYY-MM-DDTHH:mm:ss" style="width: 100%" /></a-form-item>
+        <a-form-item label="到期时间（UTC+8，留空为永久）" html-for="new-key-expiry"><BusinessDatePicker id="new-key-expiry" v-model:value="state.keyExpiry" show-time format="YYYY-MM-DD HH:mm:ss" value-format="YYYY-MM-DDTHH:mm:ss" style="width: 100%" /></a-form-item>
       </div>
 
       <h3 class="picker-title">模型授权</h3>

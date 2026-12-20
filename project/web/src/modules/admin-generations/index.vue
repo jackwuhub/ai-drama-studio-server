@@ -4,6 +4,7 @@ import { formatActualCharge, refundablePoints } from '../../api/client'
 import type { AdminGeneration, AdminMediaDetail, AdminOverviewStats } from '../../api/types'
 import EChart from '../../components/EChart.vue'
 import ModelIcon from '../../components/ModelIcon.vue'
+import BusinessDatePicker from '../../components/BusinessDatePicker.vue'
 import type { WorkspaceState } from '../../workspace/use-workspace'
 import { generationStatusTrend } from '../admin-overview/charts'
 import { availableHistory } from '../admin-overview/presentation'
@@ -112,8 +113,8 @@ async function confirmClose() {
       <a-col :xs="24" :sm="12" :xl="4"><a-form-item label="模型 ID（精确匹配）"><a-input v-model:value="state.adminGenerationFilters.model_id" allow-clear maxlength="160" /></a-form-item></a-col>
       <a-col :xs="24" :sm="12" :xl="3"><a-form-item label="类型"><a-select v-model:value="state.adminGenerationFilters.type"><a-select-option value="">全部</a-select-option><a-select-option value="text">文本</a-select-option><a-select-option value="image">图片</a-select-option><a-select-option value="video">视频</a-select-option></a-select></a-form-item></a-col>
       <a-col :xs="24" :sm="12" :xl="3"><a-form-item label="状态"><a-select v-model:value="selectedStatus" aria-label="任务状态" :options="generationStatusOptions" /></a-form-item></a-col>
-      <a-col :xs="24" :sm="12" :xl="4"><a-form-item label="开始时间（含）"><a-date-picker v-model:value="state.adminGenerationFilters.from" show-time format="YYYY-MM-DD HH:mm:ss" value-format="YYYY-MM-DDTHH:mm:ss" style="width:100%" /></a-form-item></a-col>
-      <a-col :xs="24" :sm="12" :xl="4"><a-form-item label="结束时间（不含）"><a-date-picker v-model:value="state.adminGenerationFilters.to" show-time format="YYYY-MM-DD HH:mm:ss" value-format="YYYY-MM-DDTHH:mm:ss" style="width:100%" /></a-form-item></a-col>
+      <a-col :xs="24" :sm="12" :xl="4"><a-form-item label="开始时间（UTC+8，含）"><BusinessDatePicker v-model:value="state.adminGenerationFilters.from" show-time format="YYYY-MM-DD HH:mm:ss" value-format="YYYY-MM-DDTHH:mm:ss" style="width:100%" /></a-form-item></a-col>
+      <a-col :xs="24" :sm="12" :xl="4"><a-form-item label="结束时间（UTC+8，不含）"><BusinessDatePicker v-model:value="state.adminGenerationFilters.to" show-time format="YYYY-MM-DD HH:mm:ss" value-format="YYYY-MM-DDTHH:mm:ss" style="width:100%" /></a-form-item></a-col>
       <a-col :xs="24" :sm="12" :xl="2"><a-form-item><a-button type="primary" html-type="submit" :loading="state.busy">筛选任务</a-button></a-form-item></a-col>
     </a-row>
   </a-form>

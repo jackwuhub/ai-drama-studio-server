@@ -5,6 +5,8 @@ import (
 	"strings"
 	"time"
 	_ "time/tzdata" // Keep timezone support on hosts without the system database.
+
+	"ai-drama-studio-server/internal/businesstime"
 )
 
 type Overview struct {
@@ -30,7 +32,7 @@ func (s *Service) userOverviewAt(ctx context.Context, owner string, days int, ti
 		return Overview{}, ErrInvalid
 	}
 	if timezone == "" {
-		timezone = "UTC"
+		timezone = businesstime.ZoneName
 	}
 	if timezone == "Local" || strings.HasPrefix(timezone, "posix/") || strings.HasPrefix(timezone, "right/") || len(timezone) > 128 {
 		return Overview{}, ErrInvalid

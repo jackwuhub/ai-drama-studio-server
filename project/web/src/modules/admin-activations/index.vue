@@ -2,6 +2,7 @@
 import { onUnmounted, ref } from 'vue'
 import CredentialValue from '../../components/CredentialValue.vue'
 import { notify } from '../../components/feedback/notify'
+import { formatBusinessTime } from '../../shared/business-time.ts'
 import type { WorkspaceState } from '../../workspace/use-workspace'
 const props = defineProps<{ state: WorkspaceState }>()
 const createOpen = ref(false)
@@ -10,9 +11,6 @@ let exportRequest: AbortController | undefined
 const durationLabel: Record<string, string> = { '1d': '1 天', '7d': '7 天', '1mo': '1 个月', '1y': '1 年' }
 const statusLabel: Record<string, string> = { unused: '未使用', redeemed: '已兑换', revoked: '已撤销' }
 
-function utcTime(value: string | null) {
-  return value ? new Date(value).toISOString().slice(0, 19).replace('T', ' ') : '—'
-}
 function closeCreate() {
   createOpen.value = false
   props.state.freshActivation = ''
@@ -51,8 +49,8 @@ onUnmounted(() => { exportRequest?.abort(); props.state.freshActivation = '' })
       <a-table-column key="Code" title="激活码"><template #default="{ record }"><code v-if="record.Code">{{ record.Code }}</code><span v-else class="muted">{{ record.Prefix }}（仅前缀）</span></template></a-table-column>
       <a-table-column key="Duration" title="有效期"><template #default="{ record }">{{ durationLabel[record.Duration] || '未知期限' }}</template></a-table-column>
       <a-table-column key="Status" title="状态"><template #default="{ record }"><a-tag :color="record.Status === 'unused' ? 'blue' : record.Status === 'redeemed' ? 'green' : 'default'">{{ statusLabel[record.Status] || '未知状态' }}</a-tag></template></a-table-column>
-      <a-table-column key="CreatedAt" title="创建时间（UTC）"><template #default="{ record }">{{ utcTime(record.CreatedAt) }}</template></a-table-column>
-      <a-table-column key="RedeemedAt" title="兑换时间（UTC）"><template #default="{ record }">{{ utcTime(record.RedeemedAt) }}</template></a-table-column>
+      <a-table-column key="CreatedAt" title="创建时间（UTC+8）"><template #default="{ record }">{{ formatBusinessTime(record.CreatedAt) }}</template></a-table-column>
+      <a-table-column key="RedeemedAt" title="兑换时间（UTC+8）"><template #default="{ record }">{{ formatBusinessTime(record.RedeemedAt) }}</template></a-table-column>
     </a-table>
     <a-empty v-else description="暂无激活码记录" />
     <a-button v-if="state.operatorCodeHasMore" class="more" :disabled="state.busy" @click="state.moreOperatorCodes">加载更多激活码</a-button>
