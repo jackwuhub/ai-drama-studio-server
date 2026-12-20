@@ -72,21 +72,19 @@ if test "$scope" != rollback; then
   sudo -n install -d -m 0750 "/var/log/$service/nginx"
 fi
 
-# Install/update the service with absolute paths; no shell evaluates config values.
-if test "$scope" = all; then
-unit=$(mktemp)
-trap 'rm -f "$unit"' EXIT
-printf '[Unit]\nDescription=AI Drama Studio API\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\nType=simple\nUser=%s\nWorkingDirectory=%s\nStateDirectory=%s %s/assets/uploads %s/assets/static %s/assets/images\nStateDirectoryMode=0700\nLogsDirectory=%s/api\nLogsDirectoryMode=0700\nStandardOutput=append:/var/log/%s/api/server.log\nStandardError=inherit\nEnvironment=APP_OPERATOR_TEST_DIR=/var/lib/%s/operator-tests\nEnvironmentFile=%s/current/app.env\nExecStart=%s/current/api\nRestart=on-failure\nRestartSec=3\nNoNewPrivileges=true\nProtectSystem=strict\nProtectHome=true\nPrivateTmp=true\nReadOnlyPaths=%s\n\n[Install]\nWantedBy=multi-user.target\n' "$user" "$base" "$service" "$service" "$service" "$service" "$service" "$service" "$service" "$base" "$base" "$base" > "$unit"
-sudo -n install -m 0644 "$unit" "/etc/systemd/system/$service.service"
-sudo -n systemctl daemon-reload
-elif test "$scope" = api; then
-  sudo -n systemctl is-active --quiet "$service.service"
-fi
-
-api_touched=0 nginx_touched=0
+api_touched=0 nginx_touched=0 unit_touched=0 had_unit=0
+unit_path="/etc/systemd/system/$service.service"
 rollback() {
   local failed=0
   trap - ERR
+  if test "$unit_touched" = 1; then
+    if test "$had_unit" = 1; then
+      sudo -n install -m 0644 "$unit_backup" "$unit_path" || failed=1
+    else
+      sudo -n unlink "$unit_path" || failed=1
+    fi
+    sudo -n systemctl daemon-reload || failed=1
+  fi
   if test -n "$previous"; then
     { ln -sfn "$previous" current.next && mv -Tf current.next current; } || failed=1
     if test "$api_touched" = 1; then sudo -n systemctl restart "$service.service" || failed=1; fi
@@ -106,9 +104,29 @@ rollback() {
   fi
   exit 1
 }
+trap rollback ERR
+# systemd opens StandardOutput before setting up the service environment.
+# Create the real parent explicitly; do not depend on LogsDirectory ordering.
+if test "$scope" = all; then
+  log_dir="/var/log/$service/api"
+  test ! -L "$log_dir"
+  sudo -n install -d -o "$user" -m 0700 -- "$log_dir"
+  unit=$(mktemp)
+  unit_backup=$(mktemp)
+  trap 'rm -f -- "$unit" "$unit_backup"' EXIT
+  if sudo -n test -f "$unit_path"; then
+    sudo -n cat -- "$unit_path" > "$unit_backup"
+    had_unit=1
+  fi
+  printf '[Unit]\nDescription=AI Drama Studio API\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\nType=simple\nUser=%s\nWorkingDirectory=%s\nStateDirectory=%s %s/assets/uploads %s/assets/static %s/assets/images\nStateDirectoryMode=0700\nLogsDirectory=%s/api\nLogsDirectoryMode=0700\nStandardOutput=append:/var/log/%s/api/server.log\nStandardError=inherit\nEnvironment=APP_OPERATOR_TEST_DIR=/var/lib/%s/operator-tests\nEnvironmentFile=%s/current/app.env\nExecStart=%s/current/api\nRestart=on-failure\nRestartSec=3\nNoNewPrivileges=true\nProtectSystem=strict\nProtectHome=true\nPrivateTmp=true\nReadOnlyPaths=%s\n\n[Install]\nWantedBy=multi-user.target\n' "$user" "$base" "$service" "$service" "$service" "$service" "$service" "$service" "$service" "$base" "$base" "$base" > "$unit"
+  unit_touched=1
+  sudo -n install -m 0644 "$unit" "$unit_path"
+  sudo -n systemctl daemon-reload
+elif test "$scope" = api; then
+  sudo -n systemctl is-active --quiet "$service.service"
+fi
 ln -s "$next" current.next
 mv -Tf current.next current
-trap rollback ERR
 sudo -n nginx -t
 if test "$scope" != web; then
   api_touched=1

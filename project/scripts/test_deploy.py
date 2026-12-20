@@ -456,6 +456,12 @@ class ActivationTests(unittest.TestCase):
             passed = activate("new", True)
             self.assertEqual(passed.returncode, 0, passed.stderr.decode())
             assert_current("new")
+            calls = (base / "calls").read_text().splitlines()
+            create_log = "-n install -d -o deploy -m 0700 -- /var/log/ai-drama-studio-api/api"
+            unit_path = "/etc/systemd/system/ai-drama-studio-api.service"
+            self.assertIn(create_log, calls)
+            self.assertLess(calls.index(create_log), next(i for i, call in enumerate(calls) if call.startswith("-n install -m 0644 ") and call.endswith(unit_path)))
+            self.assertGreaterEqual(sum(call.startswith("-n install -m 0644 ") and call.endswith(unit_path) for call in calls), 5)
             self.assertFalse((base / "current/app.env").is_symlink())
             self.assertFalse((base / "current/app.production.env").exists())
             self.assertEqual((base / "current/app.env").stat().st_mode & 0o777, 0o600)
