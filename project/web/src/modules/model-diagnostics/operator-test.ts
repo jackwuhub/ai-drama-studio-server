@@ -1,5 +1,6 @@
 import type { CapabilityTemplate, ModelCapability } from '../../api/model-templates'
 import type { OperatorConfiguredTestMode, OperatorModelTest, OperatorModelTestMode } from '../../api/types'
+import { withoutTextImageFields } from './text-model-fields.ts'
 
 export const configuredModeLabels: Record<OperatorConfiguredTestMode, string> = {
   text_chat: '文字生成 · Chat', text_responses: '文字生成 · Responses', text_claude: '文字生成 · Claude', text_gemini: '文字生成 · Gemini',
@@ -97,7 +98,7 @@ export function testInputIssue(capability: ModelCapability, values: Record<strin
 export function editingTestForms(template: CapabilityTemplate): ModelCapability[] {
   const explicitEdit = template.capabilities.some(c => c.id === 'image_edit')
   return template.capabilities.flatMap(c => {
-    if (c.id !== 'image_generation') return [c]
+    if (c.id !== 'image_generation') return [withoutTextImageFields(c)]
     const forms: ModelCapability[] = []
     if (c.parameters.some(f => f.name === 'prompt') && !c.inputs.some(i => i.required)) forms.push({ ...c, inputs: [], label: '文生图',
       field_order: c.field_order?.filter(name => name !== 'images'), rules: c.rules.filter(rule => !rule.fields.includes('images')) })

@@ -3,6 +3,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import type { ApiClient } from '../../api/client'
 import type { CapabilityField, CapabilityInput, CapabilityRule, CapabilitySaveStatus, CapabilitySuggestion, CapabilityTemplate, CreateOperatorModelResult, ModelCapability, OperatorModelConfiguration, OperatorModelStatus } from '../../api/model-templates'
 import type { UpstreamModelType } from '../../api/types'
+import { withoutTextImageFields } from './text-model-fields'
 
 const props = defineProps<{
   api: Pick<ApiClient, 'capabilityDraft' | 'capabilityPresets' | 'capabilitySuggestion' | 'saveCapabilityDraft'>
@@ -61,7 +62,7 @@ function capabilityModes(capability: ModelCapability) {
   return labels
 }
 function editableCapability(c: ModelCapability): ModelCapability {
-  return { ...c, parameters: c.parameters ?? [], inputs: c.inputs ?? [], rules: c.rules ?? [] }
+  return withoutTextImageFields({ ...c, parameters: c.parameters ?? [], inputs: c.inputs ?? [], rules: c.rules ?? [] })
 }
 function editableTemplate(value: CapabilityTemplate): CapabilityTemplate {
   return { ...value, capabilities: (value.capabilities ?? []).map(editableCapability) }
@@ -79,13 +80,12 @@ const mediaParameterOptions = [
   ['fps', '帧率', 'integer'], ['moderation', '内容审核', 'enum'],
 ] as const
 const textParameterOptions = [promptOption, ['max_output_tokens', '最大输出 Token 数', 'integer'], ['temperature', '采样温度', 'number']] as const
-const inputLabels: Record<string, string> = { images: '参考图片', videos: '源视频', audios: '参考音频', start_frame: '首帧', end_frame: '尾帧' }
+const inputLabels: Record<string, string> = { images: '参考图片', videos: '源视频', audios: '参考音频（audios）', audio_reference: '参考音频（audio_reference）', start_frame: '首帧', end_frame: '尾帧' }
 const textAdapters = { text_chat: 'openai_chat', text_responses: 'openai_responses', text_claude: 'claude_messages', text_gemini: 'gemini_text' } as const
 function allowedInputNames(id?: ModelCapability['id']): string[] {
   switch (id) {
-    case 'text_chat': case 'text_responses': return ['images']
     case 'image_generation': case 'image_edit': return ['images']
-    case 'video_generation': return [...imageInputs, 'videos', 'audios']
+    case 'video_generation': return [...imageInputs, 'videos', 'audios', 'audio_reference']
     case 'video_image_to_video': return imageInputs
     case 'video_to_video': case 'video_upscale': return ['videos']
     default: return []
@@ -326,7 +326,7 @@ const activeInput = (name: string) => current.value?.inputs.find(input => input.
 const activeField = (name: string) => current.value?.parameters.find(field => field.name === name)
 const usedByRule = (name: string) => current.value?.rules.some(rule => rule.fields.includes(name)) ?? false
 const mandatorySource = (name: string) => current.value?.id === 'video_upscale' && name === 'videos'
-const fileCountLimit = (name: string) => mandatorySource(name) || name === 'start_frame' || name === 'end_frame' ? 1 : current.value?.id.startsWith('text_') ? 8 : 100
+const fileCountLimit = (name: string) => mandatorySource(name) || name === 'start_frame' || name === 'end_frame' ? 1 : 100
 const optionEntry = ref<Record<string, string>>({})
 const optionErrors = ref<Record<string, string>>({})
 const announcement = ref('')
@@ -342,8 +342,8 @@ function addField(name: string) {
     const base = defaults?.inputs.find(i => i.name === name) ?? preset?.inputs.find(i => i.name === name)
     const required = c.id === 'video_upscale'
     c.inputs.push(previous && 'mime_types' in previous ? copy(previous) : base ? { ...copy(base), required } : {
-      name, label: capsule.label, required, max_count: 1, max_bytes: c.id.startsWith('text_') ? 512 * 1024 : c.id.startsWith('image_') ? 764 * 1024 : 8 * 1024 * 1024,
-      mime_types: name === 'videos' ? ['video/mp4'] : name === 'audios' ? ['audio/wav', 'audio/mpeg'] : ['image/png', 'image/jpeg'],
+      name, label: capsule.label, required, max_count: 1, max_bytes: c.id.startsWith('image_') ? 764 * 1024 : 8 * 1024 * 1024,
+      mime_types: name === 'videos' ? ['video/mp4'] : ['audios', 'audio_reference'].includes(name) ? ['audio/wav', 'audio/mpeg'] : ['image/png', 'image/jpeg'],
     })
   } else {
     const option = availableParameters(c).find(([field]) => field === name)
@@ -446,7 +446,7 @@ function optionsFor(name: string) {
   return field?.options?.map(value => ({ value, label: value })) ?? []
 }
 const commonInputs = computed(() => [...new Set([
-  ...['images', 'videos'].filter(name => allowedInputNames(current.value?.id).includes(name)),
+  ...['images', 'videos', 'audios', 'audio_reference'].filter(name => allowedInputNames(current.value?.id).includes(name)),
   ...(current.value?.inputs.map(input => input.name) ?? []),
 ])])
 const commonParameters = computed(() => {

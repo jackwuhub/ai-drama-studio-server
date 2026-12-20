@@ -30,7 +30,7 @@ const (
 	rawVideoMultipartMax        = 24 << 20
 	rawVideoFilePartMax         = 20 << 20
 	rawVideoTextPartMax         = 64 << 10
-	rawVideoMultipartParts      = 64
+	rawVideoMultipartParts      = aicost.MaxVideoMultipartParts
 	rawVideoUpscaleMultipartMax = generation.VideoUpscaleMaxFileBytes + 1<<20
 )
 

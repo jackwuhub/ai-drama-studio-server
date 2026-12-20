@@ -162,6 +162,20 @@ func TestRawVideoMultipartCarriesCanonicalFieldsAndPrivateFiles(t *testing.T) {
 	}
 }
 
+func TestRawVideoMultipartAcceptsConfiguredNinetyFiles(t *testing.T) {
+	var body bytes.Buffer
+	w := multipart.NewWriter(&body)
+	writeVideoTestField(t, w, "model", "example-video")
+	for range 90 {
+		writeVideoTestFile(t, w, "images[]", "reference.png", "image/png", "test")
+	}
+	closeVideoTestForm(t, w)
+	_, files, err := readRawVideoMultipart(&body, w.Boundary(), int64(body.Len()), func(model string) (string, error) { return model, nil })
+	if err != nil || len(files) != 90 || files[89].Field != "images" {
+		t.Fatalf("parser silently capped configured uploads: %d, %v", len(files), err)
+	}
+}
+
 func TestRawVideoMultipartRejectsMalformedAndOverLimitForms(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

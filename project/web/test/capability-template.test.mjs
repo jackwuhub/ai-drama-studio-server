@@ -102,7 +102,8 @@ const settle = async () => { await new Promise(resolve => setImmediate(resolve))
 const modalSource = readFileSync(new URL('../src/modules/model-diagnostics/CapabilityTemplateModal.vue', import.meta.url), 'utf8')
 async function loadComponent(source, filename, inlineTemplate = false) {
   const compiled = compileScript(parse(source, { filename }).descriptor, { id:filename, inlineTemplate })
-  const linked = compiled.content.replace(/from ['"]vue['"]/g, 'from ' + JSON.stringify(import.meta.resolve('vue')))
+  const linked = compiled.content.replace(/from ['"](vue|\.\/text-model-fields)['"]/g, (_, name) =>
+    'from ' + JSON.stringify(name === 'vue' ? import.meta.resolve(name) : new URL(`../src/modules/model-diagnostics/${name}.ts`, import.meta.url).href))
   const js = ts.transpileModule(linked, { compilerOptions:{ module:ts.ModuleKind.ESNext, target:ts.ScriptTarget.ES2022 } }).outputText
   return (await import('data:text/javascript,' + encodeURIComponent(js))).default
 }
@@ -133,6 +134,33 @@ function addControlStubs(app, tags) {
   for (const name of tags) app.component(name, defineComponent({ inheritAttrs:false, setup(_,ctx) { return () => h(name, ctx.attrs, [...ctx.slots.default?.() ?? [], ...ctx.slots.description?.() ?? []]) } }))
 }
 const nodeText = node => [node.text, ...node.children.map(nodeText)].filter(Boolean).join('').trim()
+
+test('legacy text image configuration does not appear in the editor, candidate test, or new save', async () => {
+  const text = { ...chat, inputs: [imageInput], field_order: ['images', 'prompt'], rules: [{ type: 'requires', fields: ['prompt', 'images'] }] }
+  const calls = []
+  const { renderer, root } = makeRenderer()
+  const component = { ...(await modalComponent), render: () => null }
+  const app = renderer.createApp(component, {
+    api: {
+      capabilityPresets: async () => ({ items: [text, responses] }),
+      capabilityDraft: async () => saved(1, [text], 'text'),
+      saveCapabilityDraft: async (_id, _version, template) => { calls.push(structuredClone(JSON.parse(JSON.stringify(template)))); return saved(2, template.capabilities, 'text') },
+    },
+    modelId, modelType: 'text',
+  })
+  const editor = app.mount(root).$.setupState
+  try {
+    await settle()
+    assert.deepEqual(editor.commonInputs, [])
+    assert.equal(editor.capsules.some(item => item.kind === 'input'), false)
+    assert.deepEqual(editor.currentTestTemplate().capabilities[0], { ...chat, field_order: ['prompt'] })
+    await editor.save()
+    assert.deepEqual(calls[0].capabilities[0], { ...chat, field_order: ['prompt'] })
+    editor.selectProtocol('text_responses')
+    assert.deepEqual(editor.commonInputs, [])
+    assert.deepEqual(text.inputs, [imageInput], 'legacy fixture remains intact')
+  } finally { app.unmount() }
+})
 
 test('first-save capability suggestions are transient; a failed POST preserves the editor for retry', async () => {
   const calls = [], created = []
@@ -258,6 +286,20 @@ test('new videos default to optional image upload, and other media fields enable
       assert.deepEqual(editor.capabilityModes(editor.current), [])
     } finally { app.unmount() }
   }
+})
+
+test('video configuration can add either audio input without catalog certification', async () => {
+  const { editor, app, saves } = await mountModal({ type:'video', pinnedSnapshot:null })
+  try {
+    for (const field of ['audios', 'audio_reference']) {
+      assert.ok(editor.commonInputs.includes(field))
+      editor.addField(field)
+      assert.deepEqual(editor.activeInput(field).mime_types, ['audio/wav', 'audio/mpeg'])
+      editor.activeInput(field).max_count = 27
+    }
+    await editor.save()
+    assert.deepEqual(saves[0].submitted.capabilities[0].inputs.filter(i => i.name.includes('audio')).map(i => [i.name,i.max_count]), [['audios',27], ['audio_reference',27]])
+  } finally { app.unmount() }
 })
 
 test('image upload defaults follow model-specific catalog data and never overwrite a saved configuration', async () => {

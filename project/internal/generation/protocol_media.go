@@ -105,7 +105,7 @@ func (s *Service) SubmitRawMedia(ctx context.Context, in RawMediaRequest) (Submi
 				if err := validateVideoUploads(in.VideoFiles); err != nil {
 					return SubmitResult{}, err
 				}
-				if err := validateVideoWithFiles(body, in.VideoFiles, dispatchContract{RawVideoSources: rawVideoSourceMaximum}); err != nil {
+				if err := validateVideoWithFiles(body, in.VideoFiles, dispatchContract{RawVideoSources: configuredVideoSourceMaximum(), PlatformVideoUploads: map[string]models.VideoUploadInput{}}); err != nil {
 					return SubmitResult{}, err
 				}
 			}
@@ -269,6 +269,14 @@ var rawVideoSourceMaximum = map[string]int{
 	"videos": 10, "audios": 10, "audio_reference": 3,
 }
 
+func configuredVideoSourceMaximum() map[string]int {
+	result := make(map[string]int, len(rawVideoSourceMaximum))
+	for field := range rawVideoSourceMaximum {
+		result[field] = models.ConfiguredVideoSlotCount(field)
+	}
+	return result
+}
+
 func rawMediaNonQuoteField(protocol RawMediaProtocol, field string) bool {
 	if protocol == RawVideo {
 		return rawVideoSourceMaximum[field] != 0
@@ -298,11 +306,11 @@ func normalizeRawMediaQuoteParameters(capability string, raw json.RawMessage, al
 		}
 		if capability == "video_generation" && name == "count" {
 			var seconds int
-			if json.Unmarshal(value, &seconds) != nil || !videoduration.Valid(seconds) {
+			if json.Unmarshal(value, &seconds) != nil || seconds < 1 || !configured && !videoduration.Valid(seconds) {
 				return nil, ErrStoreInput
 			}
 			if _, ok := allowed[name]; !ok {
-				delete(requested, name) // Still bounded, even on a fixed-price contract.
+				delete(requested, name) // Not a pricing dimension on this contract.
 			}
 			continue
 		}
@@ -348,7 +356,7 @@ func normalizeRawMediaQuoteParameters(capability string, raw json.RawMessage, al
 	return json.Marshal(requested)
 }
 
-func bindVideoPrompt(body map[string]json.RawMessage, contract dispatchContract, hasFiles, hasSkill bool) error {
+func bindVideoPrompt(body map[string]json.RawMessage, contract dispatchContract, hasSkill bool) error {
 	var value string
 	if raw := body["prompt"]; raw != nil {
 		if contract.PlatformVideoPrompt == "disabled" || json.Unmarshal(raw, &value) != nil {
@@ -367,9 +375,6 @@ func bindVideoPrompt(body map[string]json.RawMessage, contract dispatchContract,
 		return nil
 	}
 	if contract.PlatformVideoPrompt == "" || contract.PlatformVideoPrompt == "required" || hasSkill {
-		return ErrStoreInput
-	}
-	if !hasFiles {
 		return ErrStoreInput
 	}
 	return nil
@@ -437,6 +442,8 @@ func bindRawMediaContract(ctx context.Context, req SubmitRequest, body map[strin
 			body["duration"] = count
 		}
 		delete(body, "seconds")
+	} else if contract.PlatformVideoPrompt != "" && frozen["count"] != nil && body["duration"] == nil {
+		body["seconds"] = frozen["count"]
 	}
 	if contract.MediaInputTransport == "url" && (req.rawVideoFormExtensions || len(req.videoFiles) > 0) {
 		for name := range body {
@@ -506,6 +513,9 @@ func validateRawVideoSources(body map[string]json.RawMessage, contract dispatchC
 			continue
 		}
 		limit := contract.RawVideoSources[field]
+		if contract.PlatformVideoUploads != nil {
+			max = models.ConfiguredVideoSlotCount(field)
+		}
 		if contract.VideoReferenceImage && limit == 0 && (field == "image" || field == "images") {
 			limit = 1
 		}
@@ -563,9 +573,9 @@ func validateRawVideoSources(body map[string]json.RawMessage, contract dispatchC
 	}
 	ordinary := used["image"] || used["images"] || used["reference_images"]
 	frames := used["start_frame"] || used["end_frame"]
-	if frames && (ordinary || counts["video"] > 0 || counts["audio"] > 0) ||
+	if contract.PlatformVideoUploads == nil && (frames && (ordinary || counts["video"] > 0 || counts["audio"] > 0) ||
 		!frames && counts["image"] > 1 || counts["audio"] > 1 ||
-		used["audio_reference"] && !used["reference_images"] {
+		used["audio_reference"] && !used["reference_images"]) {
 		return ErrStoreInput
 	}
 	// For contracts frozen before the raw surface was added, normalize either

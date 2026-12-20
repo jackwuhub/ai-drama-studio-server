@@ -16,7 +16,10 @@ import (
 func projectPublicCapabilities(item *PublicModel, frozen []byte, upscale bool) {
 	parameters := make(map[string]any)
 	q, quoteErr := parseQuoteContract(frozen, item.OfferingID, pricing.Unit(item.Price.Unit), item.Price.MaxPoints)
-	if item.Capability == "video_generation" && !upscale && quoteErr == nil {
+	var videoConfig struct {
+		Prompt string `json:"platform_video_prompt"`
+	}
+	if item.Capability == "video_generation" && !upscale && quoteErr == nil && json.Unmarshal(frozen, &videoConfig) == nil && videoConfig.Prompt == "" {
 		if count, ok := q.AllowedParameters["count"]; ok && len(count.Values) == 0 &&
 			(count.Maximum < videoduration.MinimumSeconds || count.Minimum > videoduration.MaximumSeconds) {
 			// A published offering is still discoverable, but no duration can
@@ -57,7 +60,7 @@ func projectPublicCapabilities(item *PublicModel, frozen []byte, upscale bool) {
 	}
 	if len(item.API) > 0 {
 		for _, name := range names {
-			if value := publicParameterValue(name, item.Parameters[name]); value != nil {
+			if value := publicParameterValueForConfiguration(name, item.Parameters[name], item.Capability == "video_generation" && videoConfig.Prompt != ""); value != nil {
 				parameters[name] = value
 			}
 		}
@@ -170,6 +173,10 @@ func publicValueMatchesQuote(name string, raw any, spec pricing.ParameterSpec) b
 }
 
 func publicParameterValue(name string, raw any) any {
+	return publicParameterValueForConfiguration(name, raw, false)
+}
+
+func publicParameterValueForConfiguration(name string, raw any, configuredVideo bool) any {
 	if name == "prompt" {
 		if value, ok := raw.(string); ok && value == "text" {
 			return value
@@ -184,6 +191,9 @@ func publicParameterValue(name string, raw any) any {
 		case "n", "videos":
 			return value == 1
 		default:
+			if configuredVideo {
+				return duration && value >= 1 && value <= 1<<53-1 && float64(uint64(value)) == value
+			}
 			return duration && validPublicDuration(value)
 		}
 	}
@@ -225,7 +235,7 @@ func publicParameterValue(name string, raw any) any {
 					}) {
 						spec["values"] = values
 					}
-					if n, ok := value["step"].(float64); ok && n >= 1 && n <= 15 && n == float64(int(n)) {
+					if n, ok := value["step"].(float64); ok && n >= 1 && (n <= 15 || configuredVideo && n <= 1<<53-1) && n == float64(uint64(n)) {
 						spec["step"] = n
 					}
 					if n, ok := value["default"].(float64); ok && n >= minimum && n <= maximum && validNumber(n) {

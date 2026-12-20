@@ -33,6 +33,29 @@ func TestPublishedLocalVideoUploadLimits(t *testing.T) {
 	}
 }
 
+func TestConfiguredVideoAcceptsNinetyReferencesAndConfiguredDuration(t *testing.T) {
+	contract := dispatchContract{RawVideoSources: map[string]int{"images": 90},
+		PlatformVideoUploads: map[string]models.VideoUploadInput{"images": {Name: "images", MaxCount: 90, MaxBytes: 1024, MIMETypes: []string{"image/png"}}}}
+	file := aicost.VideoUpload{Field: "images", ContentType: "image/png", Data: []byte{1}}
+	files := make([]aicost.VideoUpload, 91)
+	for i := range files {
+		files[i] = file
+	}
+	if err := validatePublishedVideoUploads(nil, files[:90], contract); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateVideoWithFiles(nil, files[:90], contract); err != nil {
+		t.Fatal(err)
+	}
+	if validatePublishedVideoUploads(nil, files, contract) == nil || validateVideoWithFiles(nil, files, contract) == nil {
+		t.Fatal("the saved model count, not the catalog count, must control requests")
+	}
+	params := map[string]pricing.ParameterSpec{"count": {Minimum: 2, Maximum: 30}}
+	if raw, err := normalizeRawMediaQuoteParameters("video_generation", []byte(`{"count":30}`), params, true); err != nil || string(raw) != `{"count":30}` {
+		t.Fatalf("configured duration was rejected: %s, %v", raw, err)
+	}
+}
+
 func TestConfiguredVideoAdmissionUsesDefaultsWithoutQuotingExtensions(t *testing.T) {
 	params := map[string]pricing.ParameterSpec{
 		"count":      {Minimum: 5, Maximum: 10, Numbers: []uint64{5, 10}, Default: "5"},
@@ -46,18 +69,18 @@ func TestConfiguredVideoAdmissionUsesDefaultsWithoutQuotingExtensions(t *testing
 		t.Fatalf("unconfigured aspect_ratio altered quote: %s %v", normalized, err)
 	}
 	for _, tc := range []struct {
-		policy                   string
-		files, skill, prompt, ok bool
+		policy            string
+		skill, prompt, ok bool
 	}{
-		{"optional", true, false, false, true}, {"optional", false, false, false, false}, {"required", true, false, false, false},
-		{"disabled", true, false, true, false}, {"disabled", true, true, false, false}, {"disabled", true, false, false, true},
-		{"", true, false, false, false},
+		{"optional", false, false, true}, {"required", false, false, false},
+		{"disabled", false, true, false}, {"disabled", true, false, false}, {"disabled", false, false, true},
+		{"", false, false, false},
 	} {
 		body := map[string]json.RawMessage{}
 		if tc.prompt {
 			body["prompt"] = json.RawMessage(`"reference"`)
 		}
-		if err := bindVideoPrompt(body, dispatchContract{PlatformVideoPrompt: tc.policy}, tc.files, tc.skill); (err == nil) != tc.ok {
+		if err := bindVideoPrompt(body, dispatchContract{PlatformVideoPrompt: tc.policy}, tc.skill); (err == nil) != tc.ok {
 			t.Fatalf("%+v: %v", tc, err)
 		}
 	}

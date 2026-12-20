@@ -225,7 +225,11 @@ func readContract(d dispatchRecord) (dispatchContract, models.AICostUSDPricing, 
 		return contract, models.AICostUSDPricing{}, ErrAdmission
 	}
 	for field, limit := range contract.RawVideoSources {
-		if d.Capability != "video_generation" || limit < 1 || limit > rawVideoSourceMaximum[field] {
+		maxCount := rawVideoSourceMaximum[field]
+		if contract.PlatformVideoUploads != nil {
+			maxCount = models.ConfiguredVideoSlotCount(field)
+		}
+		if d.Capability != "video_generation" || limit < 1 || limit > maxCount {
 			return contract, models.AICostUSDPricing{}, ErrAdmission
 		}
 	}
@@ -234,7 +238,7 @@ func readContract(d dispatchRecord) (dispatchContract, models.AICostUSDPricing, 
 			return contract, models.AICostUSDPricing{}, ErrAdmission
 		}
 		for name, input := range contract.PlatformVideoUploads {
-			if name != input.Name || !input.Valid() || input.MaxCount != contract.RawVideoSources[name] {
+			if name != input.Name || !input.ValidConfiguredVideo() || input.MaxCount != contract.RawVideoSources[name] {
 				return contract, models.AICostUSDPricing{}, ErrAdmission
 			}
 		}
@@ -559,7 +563,7 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 		return SubmitResult{}, ErrAdmission
 	}
 	if req.Capability == "video_generation" && contract.VideoUpscale == "" {
-		if err := bindVideoPrompt(body, contract, len(req.videoFiles) > 0, req.Skill != nil); err != nil {
+		if err := bindVideoPrompt(body, contract, req.Skill != nil); err != nil {
 			return SubmitResult{}, err
 		}
 	}

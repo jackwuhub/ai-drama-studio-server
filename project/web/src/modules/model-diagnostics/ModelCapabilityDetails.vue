@@ -4,6 +4,7 @@ import type { CapabilityDraft, CapabilitySuggestion } from '../../api/model-temp
 import type { UpstreamOffering } from '../../api/types'
 import type { WorkspaceState } from '../../workspace/use-workspace'
 import { modelModeLabels, protocolLabels } from '../../shared/model-catalog'
+import { withoutTextImageFields } from './text-model-fields'
 
 const props = defineProps<{ state: WorkspaceState; modelId: string; offering?: UpstreamOffering; snapshotId?: string; upstreamId?: string }>()
 const saved = ref<CapabilityDraft>(), suggested = ref<CapabilitySuggestion>()
@@ -56,7 +57,7 @@ watch(() => [props.modelId, props.snapshotId, props.upstreamId, props.offering?.
         { title: 'AICost 目录建议', capabilities: suggested?.capabilities, note: suggestionFailed ? '目录建议读取失败' : '仅供预填参考，不代表当前可调用' },
       ]" :key="group.title">
         <h4>{{ group.title }}</h4><p class="muted">{{ group.note }}</p>
-        <details v-for="cap in group.capabilities ?? []" :key="cap.id" class="cap-group" open>
+        <details v-for="cap in group.capabilities?.map(withoutTextImageFields) ?? []" :key="cap.id" class="cap-group" open>
           <summary><strong>{{ cap.label || cap.id }}</strong> · {{ protocolLabels[cap.adapter] ?? cap.adapter }}</summary>
           <p v-if="cap.media_input_transport">素材传输：{{ cap.media_input_transport === 'url' ? 'URL' : '表单上传' }}</p>
           <dl v-if="cap.parameters?.length" class="cap-fields">

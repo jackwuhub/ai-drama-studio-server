@@ -47,9 +47,14 @@ func freezeConfiguredVideo(p *preparedActivation, version int64, raw []byte) err
 		return block("视频配置无法映射到平台调用协议。")
 	}
 	c := template.Capabilities[0]
-	if (c.ID != "video_generation" && c.ID != "video_image_to_video" && c.ID != "video_to_video") || c.Adapter != "aicost_video" ||
-		!freezeConfiguredVideoUploads(frozen, c.Inputs, c.Transport) || len(c.Rules) > 8 {
-		return block("视频素材类型、数量、格式或传输方式不符合平台接口限制。")
+	if (c.ID != "video_generation" && c.ID != "video_image_to_video" && c.ID != "video_to_video") || c.Adapter != "aicost_video" {
+		return block("视频能力无法映射到当前调用协议。")
+	}
+	if !freezeConfiguredVideoUploads(frozen, c.Inputs, c.Transport) {
+		return block("视频素材配置无法映射到当前调用协议，请检查素材字段是否重复、格式及传输方式。")
+	}
+	if len(c.Rules) > 8 {
+		return block("视频参数联动规则最多可配置 8 条。")
 	}
 	public := map[string]any{}
 	params := map[string]pricing.ParameterSpec{}
@@ -93,13 +98,13 @@ func freezeConfiguredVideo(p *preparedActivation, version int64, raw []byte) err
 				spec.Maximum = *field.Maximum
 			}
 			if field.Step != nil {
-				if *field.Step == 0 || *field.Step > videoduration.MaximumSeconds {
+				if *field.Step == 0 {
 					return block("视频时长步长无效。")
 				}
 				spec.Step = *field.Step
 			}
-			if spec.Minimum < videoduration.MinimumSeconds || spec.Maximum > videoduration.MaximumSeconds || spec.Minimum > spec.Maximum {
-				return block("视频时长必须在平台支持的 5–15 秒内。")
+			if spec.Minimum < 1 || spec.Maximum > 1<<53-1 || spec.Minimum > spec.Maximum {
+				return block("视频时长须为可表示的正整数，且最小值不能大于最大值。")
 			}
 			spec.Numbers = field.Numbers
 			for _, n := range spec.Numbers {
@@ -107,8 +112,10 @@ func freezeConfiguredVideo(p *preparedActivation, version int64, raw []byte) err
 					return block("视频时长选项与范围或步长不一致。")
 				}
 			}
-			for spec.Maximum > spec.Minimum && !spec.AcceptsNumber(spec.Maximum) {
-				spec.Maximum--
+			if len(spec.Numbers) > 0 {
+				spec.Maximum = slices.Max(spec.Numbers)
+			} else if spec.Step > 0 {
+				spec.Maximum -= (spec.Maximum - spec.Minimum) % spec.Step
 			}
 			if !spec.AcceptsNumber(spec.Maximum) {
 				return block("视频时长没有可用选项。")
@@ -126,6 +133,12 @@ func freezeConfiguredVideo(p *preparedActivation, version int64, raw []byte) err
 				}
 				spec.Optional = false
 				quote["fixed_maximum"], _ = json.Marshal(spec.Maximum)
+				quote["platform_maximum"] = quote["fixed_maximum"]
+				ceiling, err := pricing.Calculate(p.Activation.Price.Rule, pricing.Usage{Seconds: spec.Maximum})
+				if err != nil || !validPoints(ceiling.String()) {
+					return block("按配置时长计算的最高积分超出可表示范围。")
+				}
+				p.Activation.MaxPoints = ceiling.String()
 			}
 			projected := map[string]any{"minimum": spec.Minimum, "maximum": spec.Maximum, "required": !spec.Optional && spec.Default == ""}
 			if len(spec.Numbers) != 0 {
@@ -162,9 +175,6 @@ func freezeConfiguredVideo(p *preparedActivation, version int64, raw []byte) err
 	}
 	if p.Activation.Price.Rule.Unit == pricing.Second && seen["duration_seconds"] == "" {
 		return block("按秒计费的视频必须启用时长参数，才能确定本次调用的计费上限。")
-	}
-	if len(c.Inputs) == 0 && prompt == "disabled" {
-		return block("请至少启用提示词或一种素材。")
 	}
 	var pairs []pricing.ParameterPairRule
 	for _, rule := range c.Rules {

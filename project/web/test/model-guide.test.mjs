@@ -126,7 +126,7 @@ test('upscale instructions advertise only local video, fixed resolution and FPS'
 const field = (route, key) => route.fields.find(field => field.key === key)
 const slot = (name, mime_types, max_count, max_bytes, required = false) => ({ name, mime_types, max_count, max_bytes, required })
 
-test('published text routes show the real image wire fields and token defaults', () => {
+test('published text routes ignore legacy image options but keep token defaults', () => {
   const text = guideModel({ capability: 'text', max_output_tokens: 256,
     parameters: { max_output_tokens: { maximum: 256, default: 128 }, stream: true }, api: [
       route('openai_chat', '/v1/chat/completions', { streaming: true, text_image_input: slot('images', ['image/webp'], 2, 128 * 1024, true) }),
@@ -136,11 +136,8 @@ test('published text routes show the real image wire fields and token defaults',
     ] }, value => value)
   const [chat, responses, claude, gemini] = text.routes
   assert.equal(text.parameters.find(row => row.key === 'max_output_tokens').defaultValue, '128')
-  assert.equal(field(chat, 'messages').example, undefined, 'Do not suggest a text-only example when images are required')
-  assert.match(field(chat, 'messages[].content[].image_url.url').example, /"image_url":\{"url":"data:image\/webp;base64,/)
-  assert.match(field(chat, 'messages[].content[].image_url.url').condition, /必填.*2 张.*128 KiB.*image\/webp.*1 MiB/)
-  assert.match(field(responses, 'input[].content[].image_url').example, /"type":"input_image","image_url":"data:image\/png;base64,/)
-  assert.match(field(responses, 'input[].content[].image_url').condition, /可选.*1 张.*512 KiB.*image\/png/)
+  assert.match(field(chat, 'messages').example, /"role":"user"/)
+  assert.equal(field(responses, 'input').purpose, '传入文字提示。')
   assert.match(field(responses, 'max_output_tokens').condition, /上限 256.*省略时使用默认值 128/)
   assert.match(field(chat, 'max_tokens').condition, /max_completion_tokens.*不能同时/)
   assert.match(field(claude, 'max_tokens').condition, /必填.*默认值 128/)
@@ -148,7 +145,7 @@ test('published text routes show the real image wire fields and token defaults',
   assert.equal(field(gemini, 'generationConfig.maxOutputTokens').example, '128')
   assert.ok(field(chat, 'stream'))
   for (const other of [responses, claude, gemini]) assert.equal(field(other, 'stream'), undefined)
-  for (const other of [claude, gemini]) assert.doesNotMatch(JSON.stringify(other), /image_url|inlineData/)
+  for (const other of [chat, responses, claude, gemini]) assert.doesNotMatch(JSON.stringify(other), /image_url|inlineData|图片/)
 })
 
 test('published image edit uses the same restrictions on distinct wire formats', () => {
@@ -169,8 +166,9 @@ test('published image edit uses the same restrictions on distinct wire formats',
 
 test('published video local slots and allowed pairs override the count-only legacy guide', () => {
   const api = [route('openai_videos', '/v1/videos', { async: true, media_inputs: { reference_images: 3, audio_reference: 1, image: 1 }, video_uploads: {
-    reference_images: slot('reference_images', ['image/jpeg'], 3, 2 * 1024 * 1024, true),
-    audio_reference: slot('audio_reference', ['audio/mpeg'], 1, 1024),
+    reference_images: slot('reference_images', ['image/jpeg'], 100, 2 * 1024 * 1024, true),
+    audio_reference: slot('audio_reference', ['audio/mpeg'], 12, 1024),
+    start_frame: slot('start_frame', ['image/png'], 2, 1024),
   } })]
   const model = { capability: 'video_generation', parameters: { count: { minimum: 5, maximum: 8, required: true }, resolution: ['720p', '1080p'], fps: { values: [30], gateway_only: true }, internal_cost: 'secret' },
     parameter_pairs: [{ fields: ['count', 'resolution'], pairs: [['5', '720p'], [8, '1080p'], ['4', '1080p'], [7, 'https://example.invalid']] },
@@ -178,8 +176,10 @@ test('published video local slots and allowed pairs override the count-only lega
   const [video] = guideModel(model, value => value.includes('https://') ? '' : value).routes
   assert.match(video.body, /multipart\/form-data.*本地素材.*不接受 URL 或内联 Base64.*24 MiB/)
   assert.doesNotMatch(video.body, /不传素材时可用 JSON/)
-  assert.match(field(video, 'reference_images').condition, /必填.*3 个文件.*2 MiB.*image\/jpeg.*重复同名/)
-  assert.match(field(video, 'audio_reference').condition, /可选.*1 个文件.*1 KiB.*audio\/mpeg.*同时传 reference_images/)
+  assert.match(field(video, 'reference_images').condition, /必填.*100 个文件.*2 MiB.*image\/jpeg.*重复同名/)
+  assert.match(field(video, 'audio_reference').condition, /可选.*12 个文件.*1 KiB.*audio\/mpeg.*重复同名/)
+  assert.doesNotMatch(field(video, 'audio_reference').condition, /同时传 reference_images/)
+  assert.equal(field(video, 'start_frame'), undefined, 'single frame cannot declare multiples')
   assert.equal(field(video, 'image'), undefined)
   assert.deepEqual(video.pairs, [{ fields: ['seconds', 'resolution'], pairs: [['5', '720p'], ['8', '1080p']] }])
   assert.doesNotMatch(JSON.stringify(video), /"count"|"fps"|secret|example.invalid/)

@@ -448,7 +448,6 @@ export interface ModelProtocol {
   streaming: boolean
   async: boolean
   media_inputs?: Record<string, number>
-  text_image_input?: { name: 'images'; required: boolean; max_count: number; max_bytes: number; mime_types: string[] }
   image_upload?: PublishedModelInput
   video_uploads?: Record<string, PublishedModelInput>
   video_prompt?: 'required' | 'optional' | 'disabled'

@@ -172,6 +172,31 @@ func TestDraftModelTypeOnlyAllowsMatchingModes(t *testing.T) {
 	}
 }
 
+func TestLegacyTextImageSlotsAreReadableButNotEditable(t *testing.T) {
+	chat := Capability{ID: "text_chat", Adapter: "openai_chat", Label: "Chat",
+		Parameters: []Field{{Name: "prompt", Type: "text", Label: "Prompt"}},
+		Inputs:     []MediaInput{referenceImage(true)},
+		FieldOrder: []string{"images", "prompt"},
+		Rules:      []Rule{{Type: "requires", Fields: []string{"prompt", "images"}}}}
+	legacy := templateWith(chat)
+	if err := Validate(legacy); err != nil {
+		t.Fatalf("historical configuration no longer readable: %v", err)
+	}
+	if err := ValidateEditable(legacy); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("text image configuration accepted in a new save: %v", err)
+	}
+	projected := legacy.WithoutTextImageInputs()
+	if err := ValidateEditable(projected); err != nil {
+		t.Fatalf("projected configuration cannot be edited: %v", err)
+	}
+	if got := legacy.Public()[0]; len(got.Inputs) != 0 || len(got.Rules) != 0 || strings.Join(got.FieldOrder, ",") != "prompt" {
+		t.Fatalf("legacy image fields leaked: %+v", got)
+	}
+	if got := legacy.Capabilities[0]; len(got.Inputs) != 1 || len(got.Rules) != 1 || got.FieldOrder[0] != "images" {
+		t.Fatalf("historical input mutated: %+v", got)
+	}
+}
+
 func TestUnifiedVideoAllowsOptionalSourcesAndKeepsLegacyReadable(t *testing.T) {
 	c := Presets()[1]
 	c.Inputs = []MediaInput{referenceImage(false), {Name: "videos", Label: "参考视频", MaxCount: 1, MaxBytes: 20 << 20, MIMETypes: []string{"video/mp4"}}}

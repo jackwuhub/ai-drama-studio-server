@@ -191,12 +191,16 @@ func summarize(cfg models.CurrentConfiguration) (projection, videoContract, map[
 	}
 	maximum := map[string]uint{"image": 1, "images": 30, "videos": 10, "audios": 10, "reference_images": 30, "start_frame": 1, "end_frame": 1, "audio_reference": 3}
 	for name, count := range c.Sources {
-		if count == 0 || count > maximum[name] {
+		limit := maximum[name]
+		if c.Uploads != nil {
+			limit = uint(models.ConfiguredVideoSlotCount(name))
+		}
+		if count == 0 || count > limit {
 			return p, c, fields
 		}
 		inputs[name] = count
 	}
-	if inputs["reference_images"] == 0 {
+	if c.Uploads == nil && inputs["reference_images"] == 0 {
 		delete(inputs, "audio_reference")
 	}
 	if c.Uploads != nil {
@@ -204,12 +208,12 @@ func summarize(cfg models.CurrentConfiguration) (projection, videoContract, map[
 			return p, c, fields
 		}
 		for name, slot := range c.Uploads {
-			if !slot.Valid() || slot.Name != name || uint(slot.MaxCount) != inputs[name] {
+			if !slot.ValidConfiguredVideo() || slot.Name != name || uint(slot.MaxCount) != inputs[name] {
 				return p, c, fields
 			}
 		}
 	}
-	if count, ok := c.Quote.Parameters["count"]; ok && len(count.Values) == 0 &&
+	if count, ok := c.Quote.Parameters["count"]; c.Prompt == "" && ok && len(count.Values) == 0 &&
 		(count.Maximum < videoduration.MinimumSeconds || count.Minimum > videoduration.MaximumSeconds) {
 		return p, c, fields
 	}

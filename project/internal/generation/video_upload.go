@@ -62,7 +62,7 @@ func validateVideoUpscaleUpload(files []aicost.VideoUpload) error {
 // Do not trust the client's filename or MIME declaration. All bytes are
 // bounded, validated before the durable intent, and sent only to the pinned upstream.
 func validateVideoUploads(files []aicost.VideoUpload) error {
-	if len(files) > 52 {
+	if len(files) > aicost.MaxVideoMultipartParts {
 		return ErrStoreInput
 	}
 	total := 0

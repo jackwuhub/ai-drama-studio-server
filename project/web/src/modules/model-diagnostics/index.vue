@@ -620,7 +620,7 @@ async function acknowledgeChange(id: string) {
               <strong>{{ protocolLabels[route.protocol] ?? route.protocol }}</strong><span class="muted">{{ protocolSummary(route) }}</span>
               <code>{{ route.endpoint }}</code>
               <span v-if="route.media_inputs" class="muted">素材：{{ Object.entries(route.media_inputs).map(([field, count]) => `${field} × ${count}`).join('、') }}</span>
-              <span v-for="slot in [route.text_image_input, route.image_upload, ...Object.values(route.video_uploads ?? {})].filter(slot => !!slot)" :key="slot!.name" class="muted">
+              <span v-for="slot in [route.image_upload, ...Object.values(route.video_uploads ?? {})].filter(slot => !!slot)" :key="slot!.name" class="muted">
                 {{ slot!.name }} · {{ slot!.required ? '必填' : '选填' }} · 最多 {{ slot!.max_count }} 个，每个 {{ slot!.max_bytes.toLocaleString() }} 字节 · {{ slot!.mime_types.join('、') }}
               </span>
             </li>

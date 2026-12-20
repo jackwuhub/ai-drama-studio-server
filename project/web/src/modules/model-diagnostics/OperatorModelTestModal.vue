@@ -7,6 +7,7 @@ import CapabilityFields from '../../components/capabilities/CapabilityFields.vue
 import type { WorkspaceState } from '../../workspace/use-workspace'
 import { randomUUID } from '../../shared/uuid'
 import { canStartAnotherTest, configuredModeLabels, editingTestForms, modeLabels, operatorTestIssue, operatorTestProgress, pollOperatorTest, readOperatorTestAttempt, statusLabels, testInputIssue, testMediaType, type OperatorTestAttempt } from './operator-test'
+import { withoutTextImageFields } from './text-model-fields'
 
 const props = defineProps<{ state: WorkspaceState; modelId: string; blocker: string; offering?: UpstreamOffering; preferredMode?: 'text_to_image' | 'image_to_image'; draftRevision?: number; editingTemplate?: CapabilityTemplate; currentOnly?: boolean; candidateChannel?: string }>()
 const emit = defineEmits<{ readinessChanged: []; useSaved: [] }>()
@@ -180,7 +181,7 @@ watch(() => [mounted.value, props.blocker, props.draftRevision, optionsRevision.
           (preferred.value && !['image_generation', 'image_edit'].includes(item.id))) return []
       if (!(item.parameters === null || Array.isArray(item.parameters)) || !(item.inputs === null || Array.isArray(item.inputs))) return []
       seen.add(item.id)
-      return [{ ...item, parameters: item.parameters ?? [], inputs: item.inputs ?? [], rules: item.rules ?? [] }]
+      return [withoutTextImageFields({ ...item, parameters: item.parameters ?? [], inputs: item.inputs ?? [], rules: item.rules ?? [] })]
     })
     routes.value = options.routes
     templateVersion.value = options.template_version

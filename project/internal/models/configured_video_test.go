@@ -31,13 +31,14 @@ func TestConfiguredVideoProjectionAcceptsOperatorInputsWithoutCatalogSupport(t *
 		inputs   string
 		modes    []string
 		required bool
+		count    uint
 	}{
-		{`[{"name":"images","required":false,"max_count":1,"max_bytes":1048576,"mime_types":["image/png"]}]`, []string{"text_to_video", "image_to_video"}, false},
-		{`[{"name":"images","required":true,"max_count":1,"max_bytes":1048576,"mime_types":["image/png"]}]`, []string{"image_to_video"}, true},
-		{`[]`, []string{"text_to_video"}, false},
+		{`[{"name":"images","required":false,"max_count":90,"max_bytes":1048576,"mime_types":["image/png"]}]`, []string{"text_to_video", "image_to_video"}, false, 90},
+		{`[{"name":"images","required":true,"max_count":1,"max_bytes":1048576,"mime_types":["image/png"]}]`, []string{"image_to_video"}, true, 1},
+		{`[]`, []string{"text_to_video"}, false, 0},
 	} {
 		p := makeBase()
-		raw := []byte(`{"schema_version":1,"capabilities":[{"id":"video_generation","adapter":"aicost_video","parameters":[{"name":"prompt","type":"text"},{"name":"duration_seconds","type":"integer","default":5,"allowed_values":[5,10]},{"name":"resolution","type":"enum","default":"480p","options":["480p","540p"]},{"name":"aspect_ratio","type":"enum","options":["16:9","21:9"]}],"inputs":` + tc.inputs + `}]}`)
+		raw := []byte(`{"schema_version":1,"capabilities":[{"id":"video_generation","adapter":"aicost_video","parameters":[{"name":"prompt","type":"text"},{"name":"duration_seconds","type":"integer","minimum":2,"maximum":30,"default":2,"allowed_values":[2,30]},{"name":"resolution","type":"enum","default":"480p","options":["480p","540p"]},{"name":"aspect_ratio","type":"enum","options":["16:9","21:9"]}],"inputs":` + tc.inputs + `}]}`)
 		if err := freezeConfiguredVideo(&p, 2, raw); err != nil {
 			t.Fatal(err)
 		}
@@ -48,10 +49,10 @@ func TestConfiguredVideoProjectionAcceptsOperatorInputsWithoutCatalogSupport(t *
 			t.Fatal(err)
 		}
 		projectPublicCapabilities(&m, p.Activation.Constraints, false)
-		if !slices.Equal(tc.modes, m.Modes) || len(routes) != 1 || (routes[0].MediaInputs["images"] == 1) != (tc.inputs != `[]`) || routes[0].VideoUploads["images"].Required != tc.required {
+		if !slices.Equal(tc.modes, m.Modes) || len(routes) != 1 || routes[0].MediaInputs["images"] != tc.count || routes[0].VideoUploads["images"].Required != tc.required {
 			t.Fatalf("wrong public modes or uploads: %+v", m)
 		}
-		if count, ok := m.Parameters["count"].(map[string]any); !ok || count["default"] != float64(5) || len(count["values"].([]any)) != 2 {
+		if count, ok := m.Parameters["count"].(map[string]any); !ok || count["default"] != float64(2) || count["maximum"] != float64(30) || len(count["values"].([]any)) != 2 {
 			t.Fatalf("missing configured duration: %+v", m.Parameters)
 		}
 		p.Activation.ID = "current"
@@ -63,8 +64,8 @@ func TestConfiguredVideoProjectionAcceptsOperatorInputsWithoutCatalogSupport(t *
 			raw   string
 			valid bool
 		}{
-			{`{"count":5,"resolution":"480p"}`, true}, {`{"count":10,"resolution":"540p","aspect_ratio":"21:9"}`, true},
-			{`{"count":7,"resolution":"480p"}`, false}, {`{"count":5,"resolution":"720p"}`, false},
+			{`{"count":2,"resolution":"480p"}`, true}, {`{"count":30,"resolution":"540p","aspect_ratio":"21:9"}`, true},
+			{`{"count":7,"resolution":"480p"}`, false}, {`{"count":2,"resolution":"720p"}`, false},
 		} {
 			if _, err := pricing.DeriveBounds(contract, p.Activation.Price, []byte(tc.raw)); (err == nil) != tc.valid {
 				t.Fatalf("%s: %v", tc.raw, err)
@@ -73,7 +74,7 @@ func TestConfiguredVideoProjectionAcceptsOperatorInputsWithoutCatalogSupport(t *
 	}
 }
 
-func TestConfiguredVideoRejectsUnusableMixedFrames(t *testing.T) {
+func TestConfiguredVideoAcceptsOperatorSelectedMixedFrames(t *testing.T) {
 	images := VideoUploadInput{Name: "images", MaxCount: 1, MaxBytes: 1024, MIMETypes: []string{"image/png"}}
 	frame := VideoUploadInput{Name: "start_frame", MaxCount: 1, MaxBytes: 1024, MIMETypes: []string{"image/png"}}
 	for _, inputs := range [][]VideoUploadInput{
@@ -81,9 +82,24 @@ func TestConfiguredVideoRejectsUnusableMixedFrames(t *testing.T) {
 		{{Name: images.Name, Required: true, MaxCount: 1, MaxBytes: 1024, MIMETypes: images.MIMETypes}, frame},
 		{images, {Name: frame.Name, Required: true, MaxCount: 1, MaxBytes: 1024, MIMETypes: frame.MIMETypes}},
 	} {
-		want := !inputs[0].Required && !inputs[1].Required
-		if got := freezeConfiguredVideoUploads(map[string]json.RawMessage{}, inputs, "multipart"); got != want {
-			t.Fatalf("configured slots %+v, accepted=%v want=%v", inputs, got, want)
+		if !freezeConfiguredVideoUploads(map[string]json.RawMessage{}, inputs, "multipart") {
+			t.Fatalf("configured slots rejected: %+v", inputs)
 		}
+	}
+}
+
+func TestConfiguredVideoAudioDoesNotUseCatalogCountsOrCombinations(t *testing.T) {
+	frozen := map[string]json.RawMessage{"raw_video_sources": json.RawMessage(`{"reference_images":5,"audio_reference":3}`)}
+	chosen := []VideoUploadInput{
+		{Name: "audios", MaxCount: 20, MaxBytes: 40 << 20, MIMETypes: []string{"audio/wav"}},
+		{Name: "audio_reference", MaxCount: 27, MaxBytes: 8 << 20, MIMETypes: []string{"audio/mpeg"}},
+	}
+	if !freezeConfiguredVideoUploads(frozen, chosen, "multipart") {
+		t.Fatal("catalog defaults must not reject operator audio settings")
+	}
+	raw, _ := json.Marshal(frozen)
+	routes := apiCapabilities("video_generation", raw)
+	if len(routes) != 1 || routes[0].MediaInputs["audios"] != 20 || routes[0].MediaInputs["audio_reference"] != 27 || routes[0].MediaInputs["reference_images"] != 0 {
+		t.Fatalf("unexpected projected audio settings: %+v", routes)
 	}
 }

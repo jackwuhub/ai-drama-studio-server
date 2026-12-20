@@ -237,7 +237,7 @@ func (s *Store) asset(m Metadata, field string) Asset {
 // PutBatch is internal: the generation adapter must validate actual media bytes
 // before calling it. Fields are kept for upstream assembly, never in filenames.
 func (s *Store) PutBatch(ctx context.Context, owner, job string, files []Upload) ([]Asset, error) {
-	if !jobIDPattern.MatchString(owner) || !jobIDPattern.MatchString(job) || len(files) == 0 || len(files) > 64 {
+	if !jobIDPattern.MatchString(owner) || !jobIDPattern.MatchString(job) || len(files) == 0 || len(files) > 256 {
 		return nil, ErrUnavailable
 	}
 	unlock, err := s.lock(ctx)

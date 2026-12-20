@@ -208,6 +208,10 @@ func TestConfiguredProbeVideoUsesConfiguredFilesAndDuration(t *testing.T) {
 		t.Fatalf("incorrect frame or duration binding: %+v %v", plan, err)
 	}
 	input.Parameters["duration_seconds"] = json.RawMessage(`21`)
+	if plan, err := s.buildConfiguredProbe(tmpl, choice, input); err != nil || string(plan.prepared.body["duration"]) != "21" {
+		t.Fatalf("configured duration was rejected or replaced: %+v %v", plan, err)
+	}
+	input.Parameters["duration_seconds"] = json.RawMessage(`0`)
 	if _, err := s.buildConfiguredProbe(tmpl, choice, input); !errors.Is(err, modeltemplate.ErrInvalid) {
 		t.Fatalf("invalid duration accepted or silently replaced: %v", err)
 	}

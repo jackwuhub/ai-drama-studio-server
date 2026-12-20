@@ -14,7 +14,6 @@ import (
 	"ai-drama-studio-server/internal/models"
 	"ai-drama-studio-server/internal/modeltemplate"
 	"ai-drama-studio-server/internal/textstream"
-	"ai-drama-studio-server/internal/videoduration"
 )
 
 var (
@@ -75,6 +74,7 @@ func (s *Service) configuredProbeChoices(ctx context.Context, model, price strin
 	if draft.Version < 1 || wantVersion != 0 && wantVersion != draft.Version || len(draft.Template.Capabilities) == 0 {
 		return draft, nil, ErrOperatorProbeTemplate
 	}
+	draft.Template = draft.Template.WithoutTextImageInputs()
 	target, err := configuredProbeIdentity(ctx, tx, model)
 	if err != nil {
 		return draft, nil, err
@@ -235,6 +235,7 @@ func (s *Service) planUnsavedProbe(ctx context.Context, model, mode string, inpu
 }
 
 func (s *Service) planDraftProbe(ctx context.Context, t modeltemplate.Template, mode string, target dispatchRecord, input ConfiguredProbeInput) (OperatorProbePlan, error) {
+	t = t.WithoutTextImageInputs()
 	hasLegacyEdit := slices.ContainsFunc(t.Capabilities, func(c modeltemplate.Capability) bool { return c.ID == "image_edit" })
 	for _, capability := range t.Capabilities {
 		for _, form := range configuredProbeForms(capability, hasLegacyEdit) {
@@ -343,14 +344,14 @@ func (s *Service) configuredProbeChoice(publicID string, target dispatchRecord, 
 		}
 	case ProbeTextToVideo, ProbeImageToVideo, "video_to_video":
 		config.contract.VideoDurationAs = "duration"
-		config.contract.RawVideoSources = map[string]int{"images": rawVideoSourceMaximum["images"], "start_frame": 1, "end_frame": 1, "videos": rawVideoSourceMaximum["videos"]}
-		switch model {
-		case "minimax-h3-768p-930-8-22":
-			delete(config.contract.RawVideoSources, "images")
-			config.contract.RawVideoSources["reference_images"] = 5
-		}
-		if slices.ContainsFunc(c.Inputs, func(in modeltemplate.MediaInput) bool { return in.Name == "audios" }) {
-			config.contract.RawVideoSources["audios"] = rawVideoSourceMaximum["audios"]
+		config.contract.RawVideoSources = make(map[string]int)
+		config.contract.PlatformVideoUploads = make(map[string]models.VideoUploadInput)
+		for _, in := range c.Inputs {
+			name := in.Name
+			if name == "images" && model == "minimax-h3-768p-930-8-22" {
+				name = "reference_images" // Wire spelling only, not a capability cap.
+			}
+			config.contract.RawVideoSources[name] = in.MaxCount
 		}
 	case ProbeVideoUpscale:
 		config.contract.VideoUpscale = models.VideoUpscaleResolution(model)
@@ -527,7 +528,7 @@ func (s *Service) buildConfiguredProbeWithContext(ctx context.Context, t modelte
 					}
 				}
 				plan.ReferenceVideo = true
-			} else if in.Name == "audios" {
+			} else if in.Name == "audios" || in.Name == "audio_reference" {
 				if validUploadedWAV(data) {
 					mime, suffix = "audio/wav", "wav"
 				} else if validUploadedMP3(data) {
@@ -610,9 +611,9 @@ func (p *operatorProbePrepared) prepareConfiguredPayload(choice configuredProbeC
 	if raw := fields["prompt"]; raw != nil && json.Unmarshal(raw, &prompt) != nil {
 		return probeProblem("prompt", "提示词必须是文本")
 	}
-	// Free-form configuration may omit prompt; an actual test must still
-	// send content, and a media input is enough for a reference-based probe.
-	if strings.TrimSpace(prompt) == "" && (p.mode == ProbeTextToImage || p.mode == ProbeText && len(p.textImages) == 0 || p.mode == ProbeTextToVideo && len(p.videoFile) == 0) {
+	// Video probes follow configured required fields; the supplier determines
+	// whether a call with omitted optional inputs is usable.
+	if strings.TrimSpace(prompt) == "" && (p.mode == ProbeTextToImage || p.mode == ProbeText && len(p.textImages) == 0) {
 		return probeProblem("prompt", "此测试没有文字或参考素材。请填写提示词，或在模型配置中添加可用的输入字段")
 	}
 	var err error
@@ -841,8 +842,8 @@ func (p *operatorProbePrepared) prepareConfiguredMedia(fields map[string]json.Ra
 	if p.target.Capability == "video_generation" {
 		if raw := p.body["count"]; raw != nil {
 			var seconds int
-			if json.Unmarshal(raw, &seconds) != nil || !videoduration.Valid(seconds) {
-				return probeProblem("duration_seconds", "视频时长必须为 5–15 秒的整数")
+			if json.Unmarshal(raw, &seconds) != nil || seconds < 1 {
+				return probeProblem("duration_seconds", "视频时长必须为正整数")
 			}
 			key := "seconds"
 			if p.contract.VideoDurationAs == "duration" {

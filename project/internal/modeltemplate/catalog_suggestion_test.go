@@ -193,7 +193,7 @@ func TestCatalogSuggestionMergesOnlyDeclaredImageRoutes(t *testing.T) {
 	}
 }
 
-func TestOfficialBaselineKeepsAdapterLimitsAndExactModelIDs(t *testing.T) {
+func TestOfficialBaselinePrefillsExactModelReferenceValues(t *testing.T) {
 	const catalog = `{"success":true,"data":{"catalog_version":"official-fixture","supported_endpoint":{"openai":{"method":"POST","path":"/v1/chat/completions"},"image-generation":{"method":"POST","path":"/v1/images/generations"}},"models":[
 		{"model_name":"wan3.0-720p-3","model_type":"video","supported_endpoint_types":["openai"]},
 		{"model_name":"wan3.0-720p-3-unknown","model_type":"video","supported_endpoint_types":["openai"]},
@@ -209,13 +209,14 @@ func TestOfficialBaselineKeepsAdapterLimitsAndExactModelIDs(t *testing.T) {
 		return s
 	}
 	wan := get("wan3.0-720p-3")
-	if len(wan.OfficialSpecs) != 1 || len(wan.Capabilities[0].Inputs) != 2 || wan.Capabilities[0].Inputs[0].MaxCount != 10 {
+	if len(wan.OfficialSpecs) != 1 || len(wan.Capabilities[0].Inputs) != 3 || wan.Capabilities[0].Inputs[0].MaxCount != 10 ||
+		wan.Capabilities[0].Inputs[2].Name != "audios" || wan.Capabilities[0].Inputs[2].MaxCount != 5 || wan.Capabilities[0].Inputs[2].Required {
 		t.Fatalf("missing video baseline: %+v", wan)
 	}
 	cap := wan.Capabilities[0]
 	duration := cap.Parameters[len(cap.Parameters)-1]
-	if duration.Name != "duration_seconds" || duration.Maximum == nil || *duration.Maximum != 15 {
-		t.Fatalf("upstream duration escaped platform limits: %+v", duration)
+	if duration.Name != "duration_seconds" || duration.Maximum == nil || *duration.Maximum != 30 {
+		t.Fatalf("documented duration not prefilled: %+v", duration)
 	}
 	image := get("gpt-image-2")
 	if len(image.OfficialSpecs) != 1 || !slices.Contains(image.Capabilities[0].Parameters[1].Options, "3840x2160") || len(image.Capabilities[0].Inputs) != 0 {

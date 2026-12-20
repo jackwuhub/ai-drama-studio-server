@@ -427,6 +427,28 @@ test('optional Skill selection resets on mode change and keeps only a marker in 
   }
 })
 
+test('saved text connectivity does not show a legacy required image upload', async () => {
+  const { component, renderer } = await loadTestModal()
+  const options = configuredOptions(['text_chat'])
+  options.capabilities[0].inputs = [{ name: 'images', label: '参考图片', required: true, max_count: 1, max_bytes: 1024, mime_types: ['image/png'] }]
+  options.capabilities[0].rules = [{ type: 'requires', fields: ['prompt', 'images'] }]
+  const prior = globalThis.window
+  globalThis.window = { sessionStorage: { getItem: () => null } }
+  const state = { mockMode: false, explain: error => error.message, api: { operatorModelTestOptions: async () => options } }
+  const app = renderer.createApp({ ...component, render: () => null }, { state, modelId: 'legacy-chat', blocker: '' })
+  try {
+    const modal = app.mount({}).$.setupState
+    await new Promise(setImmediate)
+    assert.equal(modal.mode, 'text_chat')
+    assert.deepEqual(modal.capability.inputs, [])
+    assert.deepEqual(modal.capability.rules, [])
+  } finally {
+    app.unmount()
+    if (prior === undefined) delete globalThis.window
+    else globalThis.window = prior
+  }
+})
+
 test('saved Gemini connectivity can disable streaming and recover the exact attempt', async () => {
   const { component, renderer } = await loadTestModal()
   const modelId = 'gemini-fixture', storage = new Map(), submissions = []

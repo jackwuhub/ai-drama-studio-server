@@ -72,7 +72,7 @@ func (s *CatalogSuggestion) applyOfficialBaseline(model string) {
 	case "KL-magi-2-1080p-2":
 		s.OfficialSpecs = append(s.OfficialSpecs, OfficialSpec{"", "确切型号 · 平台已有实测", "文生视频；已有纯提示词样例为 1080p／16:9／4 秒。该样例不是可选时长范围，也不代表参考图或视频输入已验证。"})
 	case "wan3.0-720p-3", "wan3.0-1080p-4":
-		add("确切型号 · 统一视频接口 §5.3 + 主目录", "对应 720p／1080p，官方时长 5–30 秒；目录声明最多 10 图／5 视频／5 音频，不与首帧模式混用。基础表单只预填平台允许的 5–15 秒；音频参考不导入运营表单。")
+		add("确切型号 · 统一视频接口 §5.3 + 主目录", "对应 720p／1080p，官方时长 5–30 秒；目录声明最多 10 图／5 视频／5 音频。表单只预填参考值，运营可修改或关闭。")
 		resolution := "720p"
 		if model == "wan3.0-1080p-4" {
 			resolution = "1080p"
@@ -82,11 +82,12 @@ func (s *CatalogSuggestion) applyOfficialBaseline(model string) {
 				return
 			}
 			setReviewedVideo(c, resolution, true)
+			setSuggestedDuration(c, 5, 30)
 			c.Inputs[0].MaxCount = 10
-			c.Inputs = append(c.Inputs, MediaInput{Name: "videos", Label: "参考视频", MaxCount: 5, MaxBytes: 20 << 20, MIMETypes: []string{"video/mp4"}})
+			c.Inputs = append(c.Inputs, MediaInput{Name: "videos", Label: "参考视频", MaxCount: 5, MaxBytes: 20 << 20, MIMETypes: []string{"video/mp4"}}, audioSuggestion("audios", 5))
 		}
 	case "seedance-2.5-480p-2", "seedance-2.5-720p-2":
-		add("系列接口 §5 + 确切型号主目录", "目录标注 4–30 秒、30 图／10 音频、不支持视频参考。表单只预填平台 5–15 秒，不自动扩展已适配的参考素材数量。")
+		add("系列接口 §5 + 确切型号主目录", "目录标注 4–30 秒、30 图／10 音频、不支持视频参考；仅作预填参考。")
 		resolution := "480p"
 		if model == "seedance-2.5-720p-2" {
 			resolution = "720p"
@@ -94,6 +95,8 @@ func (s *CatalogSuggestion) applyOfficialBaseline(model string) {
 		apply = func(c *Capability) {
 			if c.ID == "video_generation" {
 				setReviewedVideo(c, resolution, true)
+				setSuggestedDuration(c, 4, 30)
+				c.Inputs = append(c.Inputs, audioSuggestion("audios", 10))
 			}
 		}
 	case "seedance-2.0-lec-720p":
@@ -104,14 +107,26 @@ func (s *CatalogSuggestion) applyOfficialBaseline(model string) {
 			}
 		}
 	case "seedance2.0-cc-720p":
-		add("系列接口 + 确切型号主目录", "目录标注 720p、4–15 秒、9 图／3 视频／3 音频。媒体数量未联调，不自动开放额外素材。")
+		add("系列接口 + 确切型号主目录", "目录标注 720p、4–15 秒、9 图／3 视频／3 音频。音频仅按目录预填，未经实测。")
 		apply = func(c *Capability) {
 			if c.ID == "video_generation" {
 				setReviewedVideo(c, "720p", true)
+				setSuggestedDuration(c, 4, 15)
+				c.Inputs = append(c.Inputs, audioSuggestion("audios", 3))
 			}
 		}
 	case "seedance2.5-full-720p", "seedance2.5-kk-720p", "minimax-h3-768p-930-8-22":
-		add("系列接口 + 确切型号主目录", "具体素材上限及组合以本型号目录说明为准。系列示例不能覆盖具体渠道规格；音频、跨素材组合或冲突的分辨率留作参考。")
+		add("系列接口 + 确切型号主目录", "目录素材规格仅供预填参考。H3 参考音频用 audio_reference；与成品音轨开关 audio 不同。")
+		apply = func(c *Capability) {
+			if c.ID != "video_generation" {
+				return
+			}
+			if model == "minimax-h3-768p-930-8-22" {
+				c.Inputs = append(c.Inputs, audioSuggestion("audio_reference", 3))
+			} else {
+				c.Inputs = append(c.Inputs, audioSuggestion("audios", 10))
+			}
+		}
 	case "火山-超分-720p", "火山-超分-1080p":
 		add("确切型号 · 视频超分", "单一 MP4/MOV 源视频；匹配型号的目标分辨率；30／60／120／240 fps（默认 30）。官方单文件 128 MiB，平台仍按较严的 80 MB 限制。")
 	case "gpt-image-mj":
@@ -139,6 +154,18 @@ func (s *CatalogSuggestion) applyOfficialBaseline(model string) {
 		c := &s.Capabilities[i]
 		if apply != nil {
 			apply(c)
+		}
+	}
+}
+
+func audioSuggestion(name string, count int) MediaInput {
+	return MediaInput{Name: name, Label: "参考音频", MaxCount: count, MaxBytes: 8 << 20, MIMETypes: []string{"audio/wav", "audio/mpeg"}}
+}
+
+func setSuggestedDuration(c *Capability, lo, hi float64) {
+	for i := range c.Parameters {
+		if c.Parameters[i].Name == "duration_seconds" {
+			c.Parameters[i].Minimum, c.Parameters[i].Maximum = &lo, &hi
 		}
 	}
 }

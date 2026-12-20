@@ -9,6 +9,7 @@ import (
 	"math"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -153,7 +154,7 @@ func ValidateModelType(t Template, modelType string) error {
 	return nil
 }
 
-// ValidateEditable rejects legacy split modes in new saves while leaving
+// ValidateEditable rejects legacy fields and split modes in new saves while leaving
 // historical drafts and their execution evidence readable.
 func ValidateEditable(t Template) error {
 	if err := Validate(t); err != nil {
@@ -161,11 +162,37 @@ func ValidateEditable(t Template) error {
 	}
 	for _, c := range t.Capabilities {
 		switch c.ID {
+		case "text_chat", "text_responses":
+			if len(c.Inputs) != 0 {
+				return invalid("images", "文本模型不再配置独立图片素材")
+			}
 		case "image_edit", "video_image_to_video", "video_to_video":
 			return invalid(c.ID, "请将旧模式的参数与素材合并到图片生成或视频生成配置后，移除旧模式")
 		}
 	}
 	return nil
+}
+
+// WithoutTextImageInputs projects legacy slots out of operator forms without
+// modifying the stored template or the native text execution contract.
+func (t Template) WithoutTextImageInputs() Template {
+	var projected []Capability
+	for i, c := range t.Capabilities {
+		if (c.ID != "text_chat" && c.ID != "text_responses") || len(c.Inputs) == 0 {
+			continue
+		}
+		if projected == nil {
+			projected = slices.Clone(t.Capabilities)
+		}
+		c.Inputs = nil
+		c.FieldOrder = slices.DeleteFunc(slices.Clone(c.FieldOrder), func(name string) bool { return name == "images" })
+		c.Rules = slices.DeleteFunc(slices.Clone(c.Rules), func(rule Rule) bool { return slices.Contains(rule.Fields, "images") })
+		projected[i] = c
+	}
+	if projected != nil {
+		t.Capabilities = projected
+	}
+	return t
 }
 
 func allowsCapability(modelType, model, capability string) bool {
@@ -297,8 +324,8 @@ func Validate(t Template) error {
 						raw, _ := json.Marshal(value)
 						if field.Type == "integer" {
 							n, e := strconv.Atoi(value)
-							if e != nil || n < 5 || n > 15 || strconv.Itoa(n) != value {
-								return invalid(c.ID, "联动时长必须为 5–15 秒整数")
+							if e != nil || n < 1 || strconv.Itoa(n) != value {
+								return invalid(c.ID, "联动时长必须为正整数")
 							}
 							raw = json.RawMessage(value)
 						}
@@ -324,7 +351,7 @@ func allowsCapabilityInput(capability, input string) bool {
 	case "image_generation", "image_edit":
 		return input == "images"
 	case "video_generation":
-		return input == "images" || input == "start_frame" || input == "end_frame" || input == "videos" || input == "audios"
+		return input == "images" || input == "start_frame" || input == "end_frame" || input == "videos" || input == "audios" || input == "audio_reference"
 	case "video_image_to_video":
 		return input == "images" || input == "start_frame" || input == "end_frame"
 	case "video_to_video", "video_upscale":
@@ -349,7 +376,7 @@ func allowedParameter(capability, s string) bool {
 }
 func allowedInput(s string) bool {
 	switch s {
-	case "images", "videos", "audios", "start_frame", "end_frame":
+	case "images", "videos", "audios", "audio_reference", "start_frame", "end_frame":
 		return true
 	}
 	return false
@@ -360,7 +387,7 @@ func allowedMIME(name, mime string) bool {
 		return mime == "image/png" || mime == "image/jpeg" || mime == "image/webp"
 	case "videos":
 		return mime == "video/mp4" || mime == "video/quicktime" || mime == "video/webm"
-	case "audios":
+	case "audios", "audio_reference":
 		return mime == "audio/mpeg" || mime == "audio/wav" || mime == "audio/x-wav" || mime == "audio/mp4" || mime == "audio/ogg"
 	}
 	return false
@@ -595,6 +622,7 @@ func Check(t Template, values Values) (Validation, error) {
 	return Validation{}, invalid("capability", "模型未配置该能力")
 }
 func (t Template) Public() []PublicCapability {
+	t = t.WithoutTextImageInputs()
 	out := make([]PublicCapability, 0, len(t.Capabilities))
 	for _, c := range t.Capabilities {
 		out = append(out, PublicCapability{c.ID, c.Label, c.Parameters, c.Inputs, c.Rules, c.FieldOrder})

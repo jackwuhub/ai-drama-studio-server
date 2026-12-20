@@ -75,7 +75,7 @@ func TestCreateVideoMultipartRejectsInvalidInputBeforeRequest(t *testing.T) {
 	for _, payload := range []string{
 		`[]`, `{"x":null}`, `{"x":{}}`, `{"x":[null]}`, `{"x":[2]}`, `{"x":[true]}`, `{"x":[[]]}`, `{"x":[{}]}`,
 		`{"x":"first","x":"last"}`, `{"x\r\n":"bad"}`, `{"too":"` + strings.Repeat("x", maxVideoRequestBytes) + `"}`,
-		`{"too":[` + strings.Repeat(`"",`, maxVideoMultipartParts) + `""]}`,
+		`{"too":[` + strings.Repeat(`"",`, MaxVideoMultipartParts) + `""]}`,
 	} {
 		if _, err := c.CreateVideoMultipartTracked(context.Background(), []byte(payload), nil); err != ErrVideoInput {
 			t.Errorf("malformed payload accepted: %v", err)

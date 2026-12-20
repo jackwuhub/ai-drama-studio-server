@@ -11,16 +11,15 @@ import (
 // supports every optional field in the protocol. Native means protocol fields
 // are relayed; translated endpoints support only the documented subset.
 type APICapability struct {
-	TextImageInput *TextImageInput             `json:"text_image_input,omitempty"`
-	Protocol       string                      `json:"protocol"`
-	Endpoint       string                      `json:"endpoint"`
-	Mode           string                      `json:"mode"`
-	Streaming      bool                        `json:"streaming"`
-	Async          bool                        `json:"async"`
-	MediaInputs    map[string]uint             `json:"media_inputs,omitempty"`
-	VideoUploads   map[string]VideoUploadInput `json:"video_uploads,omitempty"`
-	ImageUpload    *VideoUploadInput           `json:"image_upload,omitempty"`
-	VideoPrompt    string                      `json:"video_prompt,omitempty"`
+	Protocol     string                      `json:"protocol"`
+	Endpoint     string                      `json:"endpoint"`
+	Mode         string                      `json:"mode"`
+	Streaming    bool                        `json:"streaming"`
+	Async        bool                        `json:"async"`
+	MediaInputs  map[string]uint             `json:"media_inputs,omitempty"`
+	VideoUploads map[string]VideoUploadInput `json:"video_uploads,omitempty"`
+	ImageUpload  *VideoUploadInput           `json:"image_upload,omitempty"`
+	VideoPrompt  string                      `json:"video_prompt,omitempty"`
 }
 
 func publicationOnly(frozen []byte) bool {
@@ -38,7 +37,6 @@ func apiCapabilities(capability string, frozen []byte) []APICapability {
 		TextWire       string                      `json:"text_wire_protocol"`
 		TextWires      []string                    `json:"text_wire_protocols"`
 		TextVersion    int64                       `json:"platform_text_config_version"`
-		TextImages     map[string]TextImageInput   `json:"platform_text_images"`
 		ImageWire      string                      `json:"image_wire_protocol"`
 		ImageUpload    *VideoUploadInput           `json:"platform_image_upload"`
 		VideoReference bool                        `json:"video_reference_image"`
@@ -62,9 +60,6 @@ func apiCapabilities(capability string, frozen []byte) []APICapability {
 			var out = []APICapability{}
 			for _, route := range append([]APICapability{chat, messages, responses}, gemini...) {
 				if slices.Contains(contract.TextWires, route.Protocol) {
-					if input, ok := contract.TextImages[route.Protocol]; ok && input.Valid() {
-						route.TextImageInput = &input
-					}
 					out = append(out, route)
 				}
 			}
@@ -142,12 +137,16 @@ func apiCapabilities(capability string, frozen []byte) []APICapability {
 		}
 		maximum := map[string]uint{"image": 1, "images": 30, "videos": 10, "audios": 10, "reference_images": 30, "start_frame": 1, "end_frame": 1, "audio_reference": 3}
 		for field, count := range contract.VideoSources {
-			if count == 0 || count > maximum[field] {
+			limit := maximum[field]
+			if contract.VideoUploads != nil {
+				limit = uint(ConfiguredVideoSlotCount(field))
+			}
+			if count == 0 || count > limit {
 				return []APICapability{}
 			}
 			inputs[field] = count
 		}
-		if inputs["reference_images"] == 0 {
+		if contract.VideoUploads == nil && inputs["reference_images"] == 0 {
 			delete(inputs, "audio_reference") // This field requires reference_images.
 		}
 		if contract.VideoUploads != nil {
@@ -155,7 +154,7 @@ func apiCapabilities(capability string, frozen []byte) []APICapability {
 				return []APICapability{}
 			}
 			for name, slot := range contract.VideoUploads {
-				if !slot.Valid() || slot.Name != name || uint(slot.MaxCount) != inputs[name] {
+				if !slot.ValidConfiguredVideo() || slot.Name != name || uint(slot.MaxCount) != inputs[name] {
 					return []APICapability{}
 				}
 			}

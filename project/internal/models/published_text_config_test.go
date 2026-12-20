@@ -3,6 +3,7 @@ package models
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -139,7 +140,7 @@ func TestPublishedTextConfigurationProjectsTemperatureOnlyForSelectedWire(t *tes
 	}
 }
 
-func TestPublishedTextConfigurationProjectsPerProtocolImages(t *testing.T) {
+func TestLegacyTextImageLimitsStayPrivateToExecution(t *testing.T) {
 	base := []byte(`{"text_wire_protocols":["openai_responses"],"activation_max_output_tokens":4096}`)
 	config := []byte(`{"schema_version":1,"capabilities":[{"id":"text_chat","adapter":"openai_chat","inputs":[{"name":"images","max_count":2,"max_bytes":4096,"mime_types":["image/png"]}]},{"id":"text_responses","adapter":"openai_responses"}]}`)
 	frozen, err := freezeTextConfiguration(base, 1, config)
@@ -147,8 +148,12 @@ func TestPublishedTextConfigurationProjectsPerProtocolImages(t *testing.T) {
 		t.Fatal(err)
 	}
 	routes := apiCapabilities("text", frozen)
-	if len(routes) != 2 || routes[0].Protocol != "openai_chat" || routes[0].TextImageInput == nil || routes[0].TextImageInput.MaxCount != 2 || routes[1].TextImageInput != nil {
+	if len(routes) != 2 || routes[0].Protocol != "openai_chat" || routes[1].Protocol != "openai_responses" {
 		t.Fatalf("wrong public routes: %+v", routes)
+	}
+	public, err := json.Marshal(routes)
+	if err != nil || strings.Contains(string(public), "text_image_input") || !strings.Contains(string(frozen), `"platform_text_images"`) {
+		t.Fatalf("legacy configured image rules must remain private; public %s, frozen %s (%v)", public, frozen, err)
 	}
 }
 

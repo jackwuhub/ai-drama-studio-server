@@ -17,7 +17,7 @@ import (
 const (
 	maxVideoUploadBytes        = 24 << 20
 	maxVideoMultipartBytes     = 26 << 20
-	maxVideoMultipartParts     = 256
+	MaxVideoMultipartParts     = 256 // Total form parts, including scalar fields and files.
 	maxVideoPartAttributeBytes = 256
 	// Covers the boundary, fixed headers, and the escaped name and filename.
 	maxVideoPartOverhead = 1536
@@ -38,7 +38,7 @@ type VideoUpload struct {
 // arrays are omitted. Files follow the text parts, in the supplied order.
 // As with CreateVideoTracked, do not retry an unknown submission outcome.
 func (c *Client) CreateVideoMultipartTracked(ctx context.Context, payload json.RawMessage, files []VideoUpload) (VideoResult, error) {
-	if ctx == nil || !validVideoPayload(payload) || len(files) > maxVideoMultipartParts {
+	if ctx == nil || !validVideoPayload(payload) || len(files) > MaxVideoMultipartParts {
 		return VideoResult{}, ErrVideoInput
 	}
 	if err := ctx.Err(); err != nil {
@@ -59,7 +59,7 @@ func (c *Client) CreateVideoMultipartTracked(ctx context.Context, payload json.R
 
 	var body bytes.Buffer
 	w := multipart.NewWriter(&body)
-	if err := writeVideoFormFields(w, payload, maxVideoMultipartParts-len(files)); err != nil {
+	if err := writeVideoFormFields(w, payload, MaxVideoMultipartParts-len(files)); err != nil {
 		return VideoResult{}, err
 	}
 	body.Grow(totalFiles + len(files)*maxVideoPartOverhead + 128)
@@ -106,7 +106,7 @@ func writeVideoFormFields(w *multipart.Writer, payload json.RawMessage, partsLef
 	for d.More() {
 		field, err := d.Token()
 		name, ok := field.(string)
-		if err != nil || !ok || !validVideoPartAttribute(name) || seen[name] || len(seen) >= maxVideoMultipartParts {
+		if err != nil || !ok || !validVideoPartAttribute(name) || seen[name] || len(seen) >= MaxVideoMultipartParts {
 			return ErrVideoInput
 		}
 		seen[name] = true
