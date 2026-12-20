@@ -16,13 +16,15 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"ai-drama-studio-server/internal/requestlimit"
 )
 
 const (
 	DefaultTokenEnv  = "AICOST_API_KEY"
 	trustedOrigin    = "https://www.aicost.me"
 	chatPath         = "/v1/chat/completions"
-	maxRequestBytes  = 1 << 20
+	maxRequestBytes  = requestlimit.GenerationBytes
 	maxResponseBytes = 8 << 20
 	maxFrameBytes    = 256 << 10
 	requestTimeout   = 120 * time.Second

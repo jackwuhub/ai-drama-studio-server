@@ -230,10 +230,9 @@ test('unified existing configuration does not materialize suggestions during a p
     assert.deepEqual(calls, [setupTemplate([])])
     finishSuggestion(suggest([image]))
     await settle()
+    assert.equal(editor.catalogEvidence.snapshot_id, snapshotId)
     assert.equal(editor.current, undefined)
-    editor.restoreCatalogDefault()
-    assert.equal(editor.current.id, 'image_generation')
-    assert.equal(editor.unsaved, true)
+    assert.equal(editor.unsaved, false)
   } finally { app.unmount() }
 })
 
@@ -447,7 +446,7 @@ test('only text models choose multiple protocols and older null lists remain edi
   } finally { app.unmount() }
 })
 
-test('competing snapshot evidence never replaces local edits; explicit restore preserves expected version', async () => {
+test('competing snapshot evidence never replaces local edits or changes the expected save version', async () => {
   const catalog = suggest([video], { snapshot_id:'latest-primary', model_type:'video' })
   let resolveSuggestion
   const { editor, app, saves, suggestions } = await mountModal({ current:saved(2, [{ ...video, parameters:[] }], 'video', catalog),
@@ -462,13 +461,28 @@ test('competing snapshot evidence never replaces local edits; explicit restore p
     assert.equal(editor.modelType, 'video')
     assert.deepEqual(editor.fieldRows.map(row => row.name), ['videos'])
     assert.deepEqual(suggestions, [[modelId,snapshotId]])
-    editor.restoreCatalogDefault()
-    assert.deepEqual(editor.fieldRows.map(row => row.name), ['prompt'])
     assert.deepEqual(saves, [])
     assert.equal(editor.unsaved, true)
     await editor.save()
     assert.equal(saves[0].expected, 2)
     assert.equal(editor.unsaved, false)
+  } finally { app.unmount() }
+})
+
+test('text configuration omits advanced settings and catalog actions while keeping catalog evidence', async () => {
+  const catalog = suggest([chat], { snapshot_id:'latest-primary', model_type:'text' })
+  const { app, nodes } = await mountModal({ current:saved(2, [chat], 'text', catalog), render:true })
+  try {
+    const snapshotButton = nodes().find(node => node.type === 'a-button' && nodeText(node) === '查看所选快照')
+    assert.ok(snapshotButton)
+    await snapshotButton.props.onClick()
+    await settle()
+    const text = nodes().map(nodeText).join('\n')
+    assert.match(text, /生成参数/)
+    assert.match(text, /目录参考/)
+    assert.match(text, /目录版本 catalog-v1/)
+    assert.ok(text.includes(snapshotId))
+    assert.doesNotMatch(text, /高级设置|组合规则|恢复目录默认|返回最新主目录/)
   } finally { app.unmount() }
 })
 

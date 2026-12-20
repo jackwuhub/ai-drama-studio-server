@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"mime"
 	"net/http"
 	"strings"
@@ -87,9 +86,14 @@ func submitGeminiText(c *gin.Context, service protocolTextSubmitter, model strin
 		}
 		idem = values[0]
 	}
-	raw, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, 1<<20))
+	raw, err := readGenerationBody(c)
 	if err != nil {
-		geminiGatewayError(c, 400, "INVALID_ARGUMENT", "Request body could not be read or exceeded 1 MiB.")
+		var limit *http.MaxBytesError
+		if errors.As(err, &limit) {
+			geminiGatewayError(c, http.StatusRequestEntityTooLarge, "RESOURCE_EXHAUSTED", generationBodyTooLarge)
+		} else {
+			geminiGatewayError(c, http.StatusBadRequest, "INVALID_ARGUMENT", "Request body could not be read.")
+		}
 		return
 	}
 	body, err := generation.DecodeRawMediaObject(raw)

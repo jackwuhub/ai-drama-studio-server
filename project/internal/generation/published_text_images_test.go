@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"image"
 	"image/jpeg"
 	"image/png"
@@ -167,12 +166,11 @@ func TestNativeTextImagePolicyUsesResolvedWire(t *testing.T) {
 	}
 }
 
-func TestNativeTextImagePolicyKeepsTextBodyLimit(t *testing.T) {
-	// This image is valid and well below the individual decoded-byte limit;
-	// the aggregate JSON is still subject to the existing request limit.
+func TestNativeTextImagePolicyAcceptsBodyLargerThanOneMiB(t *testing.T) {
 	encoding := textImageTestPNG(t)
 	body := []byte(`{"stream":false,"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,` + encoding + `"}},{"type":"text","text":"` + strings.Repeat("x", 1<<20) + `"}]}]}`)
-	if _, _, err := prepareGeneration(SubmitRequest{Capability: "text", KeyID: "test", TextProtocol: TextOpenAI, Body: body}); !errors.Is(err, ErrStoreInput) {
-		t.Fatalf("expected total body size rejection, got %v", err)
+	prepared, admission, err := prepareGeneration(SubmitRequest{Capability: "text", KeyID: "test", TextProtocol: TextOpenAI, Body: body})
+	if err != nil || len(prepared["messages"]) <= 1<<20 || string(admission.RequestParameters) != "{}" {
+		t.Fatalf("expected large body with no stored content, got %v", err)
 	}
 }

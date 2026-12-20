@@ -13,8 +13,7 @@ type VideoUploadInput struct {
 	MIMETypes []string `json:"mime_types"`
 }
 
-// Allow enough room for base64 expansion and ordinary metadata under the
-// image request's existing 1 MiB JSON limit.
+// MaxImageEditBytes is the independent size limit of a published image slot.
 const MaxImageEditBytes = 764 << 10
 
 // Configured arrays use the template's representable count, not the old

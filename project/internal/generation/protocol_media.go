@@ -18,6 +18,7 @@ import (
 	"ai-drama-studio-server/internal/media"
 	"ai-drama-studio-server/internal/models"
 	"ai-drama-studio-server/internal/pricing"
+	"ai-drama-studio-server/internal/requestlimit"
 	"ai-drama-studio-server/internal/videoduration"
 )
 
@@ -130,7 +131,7 @@ func (s *Service) SubmitRawMedia(ctx context.Context, in RawMediaRequest) (Submi
 // DecodeRawMediaObject refuses duplicate fields and trailing documents before
 // a model is selected or any billing parameters are evaluated.
 func DecodeRawMediaObject(raw []byte) (map[string]json.RawMessage, error) {
-	if len(raw) == 0 || len(raw) > 1<<20 || !utf8.Valid(raw) || !json.Valid(raw) {
+	if len(raw) == 0 || len(raw) > requestlimit.GenerationBytes || !utf8.Valid(raw) || !json.Valid(raw) {
 		return nil, ErrStoreInput
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
@@ -494,8 +495,11 @@ func nativeGeminiImagePayload(raw, prompt json.RawMessage) (json.RawMessage, err
 	contents[0]["parts"], _ = json.Marshal(parts)
 	fields["contents"], _ = json.Marshal(contents)
 	payload, err := json.Marshal(fields)
-	if err != nil || len(payload) > 1<<20 {
+	if err != nil {
 		return nil, ErrStoreInput
+	}
+	if len(payload) > requestlimit.GenerationBytes {
+		return nil, aicost.ErrImageRequestTooLarge
 	}
 	return payload, nil
 }

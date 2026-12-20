@@ -99,8 +99,13 @@ onMounted(() => {
 function requestSignal(timeout = 15_000) { return AbortSignal.any([lifecycle.signal, AbortSignal.timeout(timeout)]) }
 
 function apiErrorDetails(failure: unknown) {
-  if (!(failure instanceof ApiError)) return ''
-  return [failure.status ? `平台 HTTP ${failure.status}` : '', failure.code ? `错误码：${failure.code}` : ''].filter(Boolean).join(' · ')
+	if (!(failure instanceof ApiError)) return ''
+	if (messageOnlyInputError(failure)) return ''
+	return [failure.status ? `平台 HTTP ${failure.status}` : '', failure.code ? `错误码：${failure.code}` : ''].filter(Boolean).join(' · ')
+}
+
+function messageOnlyInputError(failure: unknown): boolean {
+  return failure instanceof ApiError && (failure.status === 413 || failure.code === 'MODEL_TEST_INPUT_INVALID')
 }
 
 function resetForm() {
@@ -331,7 +336,7 @@ async function startTest() {
       try { persist(null) } catch { storageBlocked.value = true }
     }
     if (failure instanceof ApiError && failure.code === 'MODEL_TEST_TEMPLATE_UNAVAILABLE') optionsRevision.value++
-    const message = props.state.explain(failure)
+    const message = failure instanceof ApiError && messageOnlyInputError(failure) ? failure.message : props.state.explain(failure)
     error.value = definitelyRejected ? message : `${message}。正在自动确认本次测试，未再次提交。`
     errorDetails.value = apiErrorDetails(failure)
   } finally {

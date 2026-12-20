@@ -13,6 +13,7 @@ import (
 
 	"ai-drama-studio-server/internal/apikey"
 	"ai-drama-studio-server/internal/generation"
+	"ai-drama-studio-server/internal/requestlimit"
 	"github.com/gin-gonic/gin"
 )
 
@@ -262,7 +263,7 @@ func TestTextProtocolAuthenticationValidationAndReplay(t *testing.T) {
 		{"/v1/messages", messagesRequest, "Anthropic-Beta", "foo", http.StatusBadRequest},
 		{"/v1/chat/completions", `{"model":"a","model":"b","messages":[{}]}`, "", "", http.StatusBadRequest},
 		{"/v1/chat/completions", `{"model":"a","Model":"b","messages":[{}]}`, "", "", http.StatusBadRequest},
-		{"/v1/chat/completions", strings.Repeat("x", (1<<20)+1), "", "", http.StatusRequestEntityTooLarge},
+		{"/v1/chat/completions", chatRequest, "", "", http.StatusRequestEntityTooLarge},
 		{"/v1/chat/completions", chatRequest, "Idempotency-Key", "bad,combined", http.StatusBadRequest},
 		{"/v1/chat/completions", chatRequest, "Idempotency-Key", "stable", http.StatusConflict},
 	} {
@@ -270,6 +271,9 @@ func TestTextProtocolAuthenticationValidationAndReplay(t *testing.T) {
 		req := protocolTestRequest(tc.path, tc.body)
 		if tc.badHeader != "" {
 			req.Header.Set(tc.badHeader, tc.value)
+		}
+		if tc.status == http.StatusRequestEntityTooLarge {
+			req.ContentLength = requestlimit.GenerationBytes + 1
 		}
 		r.ServeHTTP(response, req)
 		if response.Code != tc.status || !strings.Contains(response.Body.String(), `"error"`) ||
@@ -279,5 +283,19 @@ func TestTextProtocolAuthenticationValidationAndReplay(t *testing.T) {
 	}
 	if called != 1 {
 		t.Fatalf("invalid requests reached generation: %d", called)
+	}
+}
+
+func TestTextProtocolPassesJSONLargerThanOneMiB(t *testing.T) {
+	called := false
+	r := protocolTestRouter(t, func(_ context.Context, req generation.SubmitRequest, _ func([]byte) error) (generation.SubmitResult, error) {
+		called = len(req.Body) > 1<<20
+		return generation.SubmitResult{JobID: "prior-job", Replayed: true}, nil
+	})
+	body := `{"model":"public-model","messages":[{"role":"user","content":"` + strings.Repeat("x", (1<<20)+8) + `"}]}`
+	response := httptest.NewRecorder()
+	r.ServeHTTP(response, protocolTestRequest("/v1/chat/completions", body))
+	if !called || response.Code != http.StatusConflict {
+		t.Fatalf("large request did not reach generation: %d %s", response.Code, response.Body)
 	}
 }

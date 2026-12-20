@@ -207,13 +207,6 @@ function seedNewProtocol() {
   }
   template.value.capabilities = [capability]
 }
-function restoreCatalogDefault() {
-  if (busy.value || !loaded.value || !eligibleDefaults.value.length) return
-  template.value = editableTemplate({ ...template.value, capabilities: copy(eligibleDefaults.value) })
-  detachedCapabilities.clear(); detachedFields.clear()
-  selectInitial()
-  error.value = ''; success.value = ''
-}
 async function loadSuggestion() {
   if (!snapshotId || suggestionLoading.value) return
   suggestionLoading.value = true; suggestionFailed.value = false
@@ -646,7 +639,7 @@ defineExpose({ save, canSave, canTest, currentTestTemplate, error, success })
             </div>
           </div>
         </section>
-          <details class="advanced-setting advanced-pane">
+          <details v-if="modelType !== 'text'" class="advanced-setting advanced-pane">
             <summary>高级设置 <small v-if="current.rules.length">· {{ current.rules.length }} 条组合规则</small></summary>
             <a-form layout="vertical" :disabled="busy">
               <div class="settings-grid">
@@ -680,11 +673,7 @@ defineExpose({ save, canSave, canTest, currentTestTemplate, error, success })
       </template>
         <details v-if="catalogEvidence || showHistoricalEvidence" class="advanced-setting catalog-pane">
           <summary>目录参考</summary>
-          <a-popconfirm v-if="eligibleDefaults.length" title="用目录默认值替换当前编辑内容？" ok-text="恢复默认" cancel-text="取消" @confirm="restoreCatalogDefault">
-            <a-button size="small" :disabled="busy || !loaded">恢复目录默认</a-button>
-          </a-popconfirm>
           <a-button v-if="showHistoricalEvidence && !suggestion" size="small" :loading="suggestionLoading" :disabled="!loaded" @click="loadSuggestion">查看所选快照</a-button>
-          <a-button v-if="suggestion" size="small" @click="suggestion = null">返回最新主目录</a-button>
           <p v-if="suggestionFailed" class="inline-warning" role="status">所选快照加载失败，未改动配置。</p>
           <template v-if="catalogEvidence">
             <p class="muted">目录版本 {{ catalogEvidence.catalog_version }}<br>解析器 {{ catalogEvidence.parser_version }}<br>快照 {{ catalogEvidence.snapshot_id }}</p>

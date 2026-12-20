@@ -21,6 +21,7 @@ import (
 	"ai-drama-studio-server/internal/media"
 	"ai-drama-studio-server/internal/models"
 	"ai-drama-studio-server/internal/pricing"
+	"ai-drama-studio-server/internal/requestlimit"
 	"ai-drama-studio-server/internal/skills"
 	"ai-drama-studio-server/internal/tempassets"
 	"ai-drama-studio-server/internal/textstream"
@@ -304,7 +305,7 @@ func prepareGeneration(req SubmitRequest) (map[string]json.RawMessage, PostpayRe
 		!validTextProtocol(req.TextProtocol)) {
 		return nil, PostpayRequest{}, ErrStoreInput
 	}
-	if len(req.Body) > 1<<20 || json.Unmarshal(req.Body, &body) != nil || body == nil || body["model"] != nil {
+	if len(req.Body) > requestlimit.GenerationBytes || json.Unmarshal(req.Body, &body) != nil || body == nil || body["model"] != nil {
 		return nil, PostpayRequest{}, ErrStoreInput
 	}
 	params := make(map[string]json.RawMessage)
@@ -698,7 +699,10 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 		req.videoFiles = nil
 	}
 	payload, _ := json.Marshal(body)
-	if len(payload) > 1<<20 {
+	if len(payload) > requestlimit.GenerationBytes {
+		if req.rawMedia == RawImageEdit || req.rawMedia == RawImageGeneration || req.rawMedia == RawGeminiImage {
+			return SubmitResult{}, aicost.ErrImageRequestTooLarge
+		}
 		return SubmitResult{}, ErrStoreInput
 	}
 	var nativeGemini geminiImageNativeUpstream

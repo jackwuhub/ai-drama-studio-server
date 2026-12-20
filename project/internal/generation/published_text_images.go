@@ -12,8 +12,8 @@ import (
 
 // Validate the native wire's inline media without rewriting the upstream body.
 // A published slot, when present, narrows the default MIME/size policy and may
-// additionally require images or limit their count. The text request as a whole
-// is already bounded by the generation service's 1 MiB JSON limit.
+// additionally require images or limit their count, independently of the
+// generation service's aggregate request limit.
 func validatePublishedTextImages(protocol TextProtocol, body map[string]json.RawMessage, configured map[string]models.TextImageInput) error {
 	var field, partName, wire string
 	switch protocol {

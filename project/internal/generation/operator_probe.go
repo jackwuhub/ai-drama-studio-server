@@ -15,6 +15,7 @@ import (
 	"ai-drama-studio-server/internal/media"
 	"ai-drama-studio-server/internal/models"
 	"ai-drama-studio-server/internal/modeltemplate"
+	"ai-drama-studio-server/internal/requestlimit"
 	"ai-drama-studio-server/internal/textstream"
 	"ai-drama-studio-server/internal/videoduration"
 	"github.com/jackc/pgx/v5"
@@ -353,7 +354,7 @@ func newOperatorProbePlan(s *Service, config operatorProbeConfig, mode string) (
 		}
 	}
 	p.payload, err = json.Marshal(p.body)
-	if err != nil || len(p.payload) > 1<<20 {
+	if err != nil || len(p.payload) > requestlimit.GenerationBytes {
 		return empty, models.ErrReviewUnavailable
 	}
 	if config.contract.TextWireProtocol == "anthropic_messages" && textstream.ValidateMessages(p.payload) != nil {

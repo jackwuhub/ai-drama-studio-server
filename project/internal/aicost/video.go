@@ -8,10 +8,12 @@ import (
 	"io"
 	"net/http"
 	"strings"
+
+	"ai-drama-studio-server/internal/requestlimit"
 )
 
 const (
-	maxVideoRequestBytes = 1 << 20
+	maxVideoRequestBytes = requestlimit.GenerationBytes
 	maxVideoContentBytes = 128 << 20
 )
 

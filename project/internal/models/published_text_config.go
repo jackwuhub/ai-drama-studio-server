@@ -100,7 +100,7 @@ type TextTemperatureRule struct {
 	Required bool     `json:"required,omitempty"`
 }
 
-// The full text request is capped at 1 MiB after JSON and base64 encoding.
+// MaxTextImageBytes bounds one decoded inline image, not the whole request.
 const MaxTextImageBytes = 512 << 10
 
 func (i TextImageInput) Valid() bool {

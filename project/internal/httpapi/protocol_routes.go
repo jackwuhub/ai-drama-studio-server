@@ -81,12 +81,11 @@ func serveTextProtocol(service protocolTextSubmitter, keys protocolKeyAuthentica
 			}
 			idempotencyKey = header[0]
 		}
-		body := http.MaxBytesReader(c.Writer, c.Request.Body, 1<<20)
-		raw, err := io.ReadAll(body)
+		raw, err := readGenerationBody(c)
 		if err != nil {
 			var limit *http.MaxBytesError
 			if errors.As(err, &limit) {
-				writeProtocolError(c, protocol, http.StatusRequestEntityTooLarge, "request_too_large", "The request exceeds 1 MiB.")
+				writeProtocolError(c, protocol, http.StatusRequestEntityTooLarge, "request_too_large", generationBodyTooLarge)
 			} else {
 				rejectInput("invalid_request", "The request could not be read.")
 			}

@@ -3,6 +3,7 @@ package httpapi
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -11,9 +12,11 @@ import (
 	"strings"
 	"testing"
 
+	"ai-drama-studio-server/internal/aicost"
 	"ai-drama-studio-server/internal/apikey"
 	"ai-drama-studio-server/internal/generation"
 	"ai-drama-studio-server/internal/jobs"
+	"ai-drama-studio-server/internal/requestlimit"
 	"github.com/gin-gonic/gin"
 )
 
@@ -42,6 +45,60 @@ func (*rawMediaRoutesFake) RawMediaContent(_ context.Context, user, key, id stri
 		return nil, "", jobs.ErrNotFound
 	}
 	return []byte("test video bytes"), "video/mp4", nil
+}
+
+func TestRawImageSizeErrorsDistinguishFileAndRequestLimits(t *testing.T) {
+	router := gin.New()
+	service := &rawMediaRoutesFake{}
+	RegisterKeyRawMediaRoutes(router.Group("/v1", func(c *gin.Context) {
+		c.Set(generationKeyContext, apikey.Key{UserID: "owner-user", ID: "owner-key"})
+	}), service)
+	var form bytes.Buffer
+	w := multipart.NewWriter(&form)
+	part, err := w.CreateFormFile("image", "test.png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := part.Write(bytes.Repeat([]byte("x"), 800<<10)); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		path, contentType, body, message string
+		length                           int64
+	}{
+		{"/v1/images/edits", w.FormDataContentType(), form.String(), "图片编辑单文件不能超过 764 KiB", int64(form.Len())},
+		{"/v1/images/generations", "application/json", "{}", aicost.ImageRequestTooLargeMessage, requestlimit.GenerationBytes + 1},
+	} {
+		req := httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(tc.body))
+		req.ContentLength = tc.length
+		req.Header.Set("Content-Type", tc.contentType)
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, req)
+		var payload map[string]map[string]string
+		if response.Code != 413 || json.Unmarshal(response.Body.Bytes(), &payload) != nil || len(payload) != 1 ||
+			len(payload["error"]) != 1 || payload["error"]["message"] != tc.message || len(service.submission) != 0 {
+			t.Fatalf("%s: status=%d body=%s submissions=%d", tc.path, response.Code, response.Body, len(service.submission))
+		}
+	}
+}
+
+func TestRawMediaPassesJSONLargerThanOneMiB(t *testing.T) {
+	for _, path := range []string{"/v1/images/generations", "/v1/videos"} {
+		t.Run(path, func(t *testing.T) {
+			service := &rawMediaRoutesFake{}
+			body := `{"model":"model","prompt":"` + strings.Repeat("x", (1<<20)+8) + `"}`
+			req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			resp := httptest.NewRecorder()
+			rawVideoTestRouter(service).ServeHTTP(resp, req)
+			if len(service.submission) != 1 || len(service.submission[0].Body) != len(body) {
+				t.Fatalf("large request did not reach generation: %d %s", resp.Code, resp.Body)
+			}
+		})
+	}
 }
 
 func TestRawMediaRoutesActorWireIdempotencyAndFixedPaths(t *testing.T) {
@@ -170,7 +227,7 @@ func TestRawVideoMultipartAcceptsConfiguredNinetyFiles(t *testing.T) {
 		writeVideoTestFile(t, w, "images[]", "reference.png", "image/png", "test")
 	}
 	closeVideoTestForm(t, w)
-	_, files, err := readRawVideoMultipart(&body, w.Boundary(), int64(body.Len()), func(model string) (string, error) { return model, nil })
+	_, files, err := readRawVideoMultipart(&body, w.Boundary(), func(model string) (string, error) { return model, nil })
 	if err != nil || len(files) != 90 || files[89].Field != "images" {
 		t.Fatalf("parser silently capped configured uploads: %d, %v", len(files), err)
 	}
@@ -228,14 +285,12 @@ func TestRawVideoMultipartRejectsMalformedAndOverLimitForms(t *testing.T) {
 	}
 }
 
-func TestRawVideoLimitsJSONAndMultipartWireBody(t *testing.T) {
-	assertRawVideoRejected(t, strings.NewReader(strings.Repeat("x", rawMediaBodyLimit+1)), "application/json", 413)
-
+func TestRawVideoLimitsMultipartFilesAndWireBody(t *testing.T) {
 	var body bytes.Buffer
 	w := multipart.NewWriter(&body)
 	writeVideoTestField(t, w, "model", "model")
-	writeVideoTestFile(t, w, "videos", "one.mp4", "video/mp4", strings.Repeat("a", rawVideoMultipartMax/2))
-	writeVideoTestFile(t, w, "videos", "two.mp4", "video/mp4", strings.Repeat("b", rawVideoMultipartMax/2))
+	writeVideoTestFile(t, w, "videos", "one.mp4", "video/mp4", strings.Repeat("a", rawVideoTotalFileMax/2))
+	writeVideoTestFile(t, w, "videos", "two.mp4", "video/mp4", strings.Repeat("b", rawVideoTotalFileMax/2+1))
 	closeVideoTestForm(t, w)
 	wire := body.Bytes()
 	assertRawVideoRejected(t, bytes.NewReader(wire), w.FormDataContentType(), 413)                 // known Content-Length
@@ -245,7 +300,7 @@ func TestRawVideoLimitsJSONAndMultipartWireBody(t *testing.T) {
 	epilogueForm := multipart.NewWriter(&closedForm)
 	writeVideoTestField(t, epilogueForm, "model", "model")
 	closeVideoTestForm(t, epilogueForm)
-	assertRawVideoRejected(t, io.MultiReader(&closedForm, strings.NewReader(strings.Repeat("x", rawVideoMultipartMax))), epilogueForm.FormDataContentType(), 413)
+	assertRawVideoRejected(t, io.MultiReader(&closedForm, io.LimitReader(zeroGenerationReader{}, requestlimit.GenerationBytes)), epilogueForm.FormDataContentType(), 413)
 }
 
 func TestRawVideoUpscaleMultipartUsesExactModelAndOneLocalFile(t *testing.T) {
@@ -305,8 +360,8 @@ func TestRawVideoUpscaleMultipartUsesExactModelAndOneLocalFile(t *testing.T) {
 }
 
 func TestRawVideoUpscaleMultipartRaisesLegacyUploadCapOnlyAfterModel(t *testing.T) {
-	// This is above both legacy byte caps, and still far below the upscale cap.
-	source := strings.Repeat("x", rawVideoMultipartMax+1)
+	// The ordinary per-file policy still applies unless the exact upscale model came first.
+	source := strings.Repeat("x", rawVideoTotalFileMax+1)
 	for _, tc := range []struct {
 		model      string
 		modelFirst bool

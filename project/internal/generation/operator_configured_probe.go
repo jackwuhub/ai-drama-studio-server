@@ -13,6 +13,7 @@ import (
 	"ai-drama-studio-server/internal/media"
 	"ai-drama-studio-server/internal/models"
 	"ai-drama-studio-server/internal/modeltemplate"
+	"ai-drama-studio-server/internal/requestlimit"
 	"ai-drama-studio-server/internal/textstream"
 )
 
@@ -627,7 +628,7 @@ func (p *operatorProbePrepared) prepareConfiguredPayload(choice configuredProbeC
 	}
 	p.body["model"], _ = json.Marshal(p.target.Model)
 	p.payload, err = json.Marshal(p.body)
-	if err != nil || len(p.payload) > 1<<20 {
+	if err != nil || len(p.payload) > requestlimit.GenerationBytes {
 		return ErrOperatorProbeInput
 	}
 	if p.mode == ProbeImageToImage && p.contract.MediaInputTransport != "url" {
@@ -635,8 +636,8 @@ func (p *operatorProbePrepared) prepareConfiguredPayload(choice configuredProbeC
 		if p.contract.ImageWireProtocol != "" {
 			wireSize = base64.StdEncoding.EncodedLen(wireSize)
 		}
-		if wireSize+len(p.payload)+4096 > 1<<20 {
-			return probeProblem("images", "图片与参数的请求体超过当前图片适配器的 1 MiB 限制")
+		if wireSize+len(p.payload)+4096 > requestlimit.GenerationBytes {
+			return probeProblem("images", aicost.ImageRequestTooLargeMessage)
 		}
 	}
 	return nil

@@ -139,6 +139,14 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(nginx.count("error_log /var/log/test-api/nginx/error.log"), 3)
         self.assertNotIn("ai_drama_http_preview_blocked", nginx)
 
+    def test_sites_share_one_request_body_limit_without_route_overrides(self):
+        config = Path(__file__).resolve().parents[1] / "config"
+        sites = load_nginx(config, {"deploy_dir": "/srv/test", "api_port": 8081, "service_name": "test-api"})
+        for filename, hosts in (("api.conf", ("api",)), ("web.conf", ("console", "ops"))):
+            for host in hosts:
+                self.assertIn(f"server_name {host}.yuchuangworks.com;\n    client_max_body_size 100m;", sites[filename])
+            self.assertEqual(sites[filename].count("client_max_body_size"), len(hosts))
+
     def test_sites_separate_web_entries_from_the_public_gateway(self):
         config = Path(__file__).resolve().parents[1] / "config"
         sites = load_nginx(config, {"deploy_dir": "/srv/test", "api_port": 8081, "service_name": "test-api"})

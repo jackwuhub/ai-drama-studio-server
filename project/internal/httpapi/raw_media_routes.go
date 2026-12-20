@@ -22,19 +22,21 @@ import (
 	"ai-drama-studio-server/internal/jobs"
 	"ai-drama-studio-server/internal/media"
 	"ai-drama-studio-server/internal/models"
+	"ai-drama-studio-server/internal/requestlimit"
 	"github.com/gin-gonic/gin"
 )
 
 const (
-	rawMediaBodyLimit           = 1 << 20
-	rawVideoMultipartMax        = 24 << 20
-	rawVideoFilePartMax         = 20 << 20
-	rawVideoTextPartMax         = 64 << 10
-	rawVideoMultipartParts      = aicost.MaxVideoMultipartParts
-	rawVideoUpscaleMultipartMax = generation.VideoUpscaleMaxFileBytes + 1<<20
+	rawVideoFilePartMax    = 20 << 20
+	rawVideoTotalFileMax   = 24 << 20
+	rawVideoTextPartMax    = 64 << 10
+	rawVideoMultipartParts = aicost.MaxVideoMultipartParts
 )
 
-var errRawVideoPartTooLarge = errors.New("video multipart part too large")
+var (
+	errRawVideoPartTooLarge = errors.New("video multipart part too large")
+	errRawImageFileTooLarge = errors.New("image edit file exceeds 764 KiB")
+)
 
 type RawMediaService interface {
 	SubmitRawMedia(context.Context, generation.RawMediaRequest) (generation.SubmitResult, error)
@@ -120,19 +122,23 @@ func rawMediaSubmitForModel(service RawMediaService, protocol generation.RawMedi
 		var payload []byte
 		var videoFiles []aicost.VideoUpload
 		var responseFormat string
-		bodyLimit, limitMessage := int64(rawMediaBodyLimit), "媒体请求不得超过 1 MiB"
 		videoMultipart := contentType == "multipart/form-data" && protocol == generation.RawVideo
-		if videoMultipart {
-			bodyLimit, limitMessage = rawVideoUpscaleMultipartMax, "超分视频表单请求不得超过 80 MB 加 1 MiB 表单开销"
+		body, err := limitGenerationBody(c)
+		if err != nil {
+			if protocol == generation.RawVideo {
+				authError(c, http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE", generationBodyTooLarge)
+			} else {
+				writeImageSizeError(c, "")
+			}
+			return
 		}
-		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, bodyLimit)
 		switch contentType {
 		case "application/json":
 			if protocol == generation.RawImageEdit {
 				authError(c, http.StatusUnsupportedMediaType, "UNSUPPORTED_MEDIA_TYPE", "该图片编辑协议需要 multipart/form-data")
 				return
 			}
-			payload, err = io.ReadAll(c.Request.Body)
+			payload, err = io.ReadAll(body)
 		case "multipart/form-data":
 			if !videoMultipart && protocol != generation.RawImageEdit {
 				authError(c, http.StatusUnsupportedMediaType, "UNSUPPORTED_MEDIA_TYPE", "此接口不接受文件代上传，请使用已有公网素材地址")
@@ -143,15 +149,11 @@ func rawMediaSubmitForModel(service RawMediaService, protocol generation.RawMedi
 				return
 			}
 			if videoMultipart {
-				if c.Request.ContentLength > bodyLimit {
-					err = &http.MaxBytesError{Limit: bodyLimit}
-				} else {
-					payload, videoFiles, err = readRawVideoMultipart(c.Request.Body, params["boundary"], c.Request.ContentLength, func(model string) (string, error) {
-						return resolvePublicModelName(c, model)
-					})
-				}
+				payload, videoFiles, err = readRawVideoMultipart(body, params["boundary"], func(model string) (string, error) {
+					return resolvePublicModelName(c, model)
+				})
 			} else {
-				payload, err = readRawImageEdit(c.Request.Body, params["boundary"])
+				payload, err = readRawImageEdit(body, params["boundary"])
 			}
 		default:
 			authError(c, http.StatusUnsupportedMediaType, "UNSUPPORTED_MEDIA_TYPE", "此接口不接受该内容类型")
@@ -159,11 +161,16 @@ func rawMediaSubmitForModel(service RawMediaService, protocol generation.RawMedi
 		}
 		if err != nil {
 			var limit *http.MaxBytesError
+			if errors.Is(err, errRawImageFileTooLarge) {
+				writeImageSizeMessage(c, "", "图片编辑单文件不能超过 764 KiB")
+				return
+			}
+			if protocol != generation.RawVideo && (errors.As(err, &limit) || errors.Is(err, aicost.ErrImageRequestTooLarge)) {
+				writeImageSizeError(c, "")
+				return
+			}
 			if errors.As(err, &limit) {
-				if videoMultipart && limit.Limit == rawVideoMultipartMax {
-					limitMessage = "普通视频表单请求不得超过 24 MiB；超分大文件须先提交 model 字段"
-				}
-				authError(c, http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE", limitMessage)
+				authError(c, http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE", generationBodyTooLarge)
 			} else if errors.Is(err, errRawVideoPartTooLarge) {
 				authError(c, http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE", "视频表单分段过大")
 			} else if errors.Is(err, models.ErrCatalogStorage) || errors.Is(err, models.ErrPublicModelNotFound) {
@@ -171,6 +178,10 @@ func rawMediaSubmitForModel(service RawMediaService, protocol generation.RawMedi
 			} else {
 				generationError(c, generation.ErrStoreInput)
 			}
+			return
+		}
+		if protocol != generation.RawVideo && len(payload) > requestlimit.GenerationBytes {
+			writeImageSizeError(c, "")
 			return
 		}
 		fields, err := generation.DecodeRawMediaObject(payload)
@@ -229,50 +240,15 @@ func validRawMediaModelName(name string) bool {
 	return name != "" && len(name) <= 160 && strings.TrimSpace(name) == name && !strings.ContainsRune(name, 0)
 }
 
-// Keep the legacy wire cap until the parser has read an exact upscale model.
-// A form that needs the enlarged limits must send model before the large file.
-type rawVideoMultipartBody struct {
-	input        io.Reader
-	limit, count int64
-	overflow     bool
-}
-
-func (r *rawVideoMultipartBody) Read(p []byte) (int, error) {
-	if r.overflow {
-		return 0, &http.MaxBytesError{Limit: r.limit}
-	}
-	remaining := r.limit - r.count
-	if int64(len(p)) > remaining+1 {
-		p = p[:remaining+1]
-	}
-	n, err := r.input.Read(p)
-	if int64(n) > remaining {
-		r.count = r.limit
-		r.overflow = true
-		return int(remaining), &http.MaxBytesError{Limit: r.limit}
-	}
-	var exceeded *http.MaxBytesError
-	if errors.As(err, &exceeded) {
-		r.overflow = true
-	}
-	r.count += int64(n)
-	return n, err
-}
-
-func readRawVideoMultipart(input io.Reader, boundary string, contentLength int64, resolveModel func(string) (string, error)) (_ []byte, _ []aicost.VideoUpload, resultErr error) {
-	bounded := &rawVideoMultipartBody{input: input, limit: rawVideoMultipartMax}
-	defer func() {
-		// The multipart parser can replace a read error with a syntax error.
-		// Preserve the HTTP 413 result if the reader hit the wire cap.
-		if bounded.overflow {
-			resultErr = &http.MaxBytesError{Limit: bounded.limit}
-		}
-	}()
-	reader := multipart.NewReader(bounded, boundary)
+func readRawVideoMultipart(input io.Reader, boundary string, resolveModel func(string) (string, error)) (_ []byte, _ []aicost.VideoUpload, resultErr error) {
+	body := &multipartGenerationBody{input: input}
+	defer body.preserveLimitError(&resultErr)
+	reader := multipart.NewReader(body, boundary)
 	fields := make(map[string]any)
 	fileFields := make(map[string]bool)
 	var files []aicost.VideoUpload
 	var upscale bool
+	var totalFileBytes int64
 	for parts := 0; ; parts++ {
 		part, err := reader.NextRawPart()
 		if err == io.EOF {
@@ -310,7 +286,7 @@ func readRawVideoMultipart(input io.Reader, boundary string, contentLength int64
 			if !reference || filename == "" || len(part.Header.Values("Content-Type")) > 1 || fields[field] != nil || fileFields[field] && !list {
 				return nil, nil, generation.ErrStoreInput
 			}
-			limit = rawVideoFilePartMax
+			limit = min(rawVideoFilePartMax, rawVideoTotalFileMax-totalFileBytes)
 			if upscale {
 				limit = generation.VideoUpscaleMaxFileBytes
 			}
@@ -328,6 +304,7 @@ func readRawVideoMultipart(input io.Reader, boundary string, contentLength int64
 			return nil, nil, generation.ErrStoreInput
 		}
 		if file {
+			totalFileBytes += int64(len(data))
 			fileFields[field] = true
 			// Leave the media type, file contents and model limits to the service.
 			files = append(files, aicost.VideoUpload{Field: field, Filename: filename, ContentType: part.Header.Get("Content-Type"), Data: data})
@@ -370,9 +347,6 @@ func readRawVideoMultipart(input io.Reader, boundary string, contentLength int64
 				if len(files) > 1 || len(files) == 1 && files[0].Field != "videos" {
 					return nil, nil, generation.ErrStoreInput
 				}
-				bounded.limit = rawVideoUpscaleMultipartMax
-			} else if contentLength > rawVideoMultipartMax {
-				return nil, nil, &http.MaxBytesError{Limit: rawVideoMultipartMax}
 			}
 		case "prompt", "size", "aspect_ratio", "resolution", "response_format", "fps":
 			fields[field] = value
@@ -406,16 +380,18 @@ func readRawVideoMultipart(input io.Reader, boundary string, contentLength int64
 		fields["fps"] = fps
 	}
 	// Count any epilogue in the wire-size limit. Bytes buffered by reader have
-	// already been counted by bounded, and need not be visited again.
-	if _, err := io.Copy(io.Discard, bounded); err != nil {
+	// already passed through the body limit, and need not be visited again.
+	if _, err := io.Copy(io.Discard, body); err != nil {
 		return nil, nil, err
 	}
 	payload, err := json.Marshal(fields)
 	return payload, files, err
 }
 
-func readRawImageEdit(input io.Reader, boundary string) ([]byte, error) {
-	reader := multipart.NewReader(input, boundary)
+func readRawImageEdit(input io.Reader, boundary string) (_ []byte, resultErr error) {
+	body := &multipartGenerationBody{input: input}
+	defer body.preserveLimitError(&resultErr)
+	reader := multipart.NewReader(body, boundary)
 	fields := make(map[string]json.RawMessage)
 	for {
 		p, err := reader.NextRawPart()
@@ -442,11 +418,14 @@ func readRawImageEdit(input io.Reader, boundary string) ([]byte, error) {
 		}
 		limit := int64(64 << 10)
 		if field == "image" {
-			limit = (rawMediaBodyLimit * 3 / 4) - 4096
+			limit = models.MaxImageEditBytes
 		}
 		data, err := io.ReadAll(io.LimitReader(p, limit+1))
 		if err != nil {
 			return nil, err
+		}
+		if field == "image" && int64(len(data)) > limit {
+			return nil, errRawImageFileTooLarge
 		}
 		if len(data) == 0 || int64(len(data)) > limit {
 			return nil, generation.ErrStoreInput
@@ -471,6 +450,9 @@ func readRawImageEdit(input io.Reader, boundary string) ([]byte, error) {
 	}
 	if fields["image"] == nil {
 		return nil, generation.ErrStoreInput
+	}
+	if _, err := io.Copy(io.Discard, body); err != nil {
+		return nil, err
 	}
 	return json.Marshal(fields)
 }
@@ -511,7 +493,22 @@ func rawMediaDownload(service RawMediaService, protocol generation.RawMediaProto
 	}
 }
 
+func writeImageSizeError(c *gin.Context, jobID string) {
+	writeImageSizeMessage(c, jobID, aicost.ImageRequestTooLargeMessage)
+}
+
+func writeImageSizeMessage(c *gin.Context, jobID, message string) {
+	if jobID != "" {
+		c.Header("X-Generation-Job-Id", jobID)
+	}
+	c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": gin.H{"message": message}})
+}
+
 func writeRawMedia(c *gin.Context, service RawMediaService, userID, keyID string, protocol generation.RawMediaProtocol, res generation.SubmitResult, err error, responseFormat string) {
+	if errors.Is(err, aicost.ErrImageRequestTooLarge) {
+		writeImageSizeError(c, res.JobID)
+		return
+	}
 	knownPending := errors.Is(err, generation.ErrReconciliation) && (res.Status == "running" || res.Status == "settlement_pending")
 	if res.JobID == "" || err != nil && !knownPending {
 		if err == nil {

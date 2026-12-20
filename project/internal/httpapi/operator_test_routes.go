@@ -16,6 +16,7 @@ import (
 	"ai-drama-studio-server/internal/models"
 	"ai-drama-studio-server/internal/modeltemplate"
 	"ai-drama-studio-server/internal/operatortest"
+	"ai-drama-studio-server/internal/requestlimit"
 	"github.com/gin-gonic/gin"
 )
 
@@ -141,7 +142,7 @@ func registerOperatorTestRoutes(admin *gin.RouterGroup, service *operatortest.Se
 
 const (
 	operatorTestMaxFileBytes    = 80_000_000
-	operatorTestMaxBodyBytes    = operatorTestMaxFileBytes + 1<<20
+	operatorTestMaxBodyBytes    = requestlimit.GenerationBytes
 	operatorTestMaxRequestBytes = 128 << 10
 	operatorTestMaxParts        = 501 // 5 supported file field types, up to 100 each, plus request
 )

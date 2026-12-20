@@ -12,11 +12,13 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"ai-drama-studio-server/internal/requestlimit"
 )
 
 const (
 	maxVideoUploadBytes        = 24 << 20
-	maxVideoMultipartBytes     = 26 << 20
+	maxVideoMultipartBytes     = requestlimit.GenerationBytes
 	MaxVideoMultipartParts     = 256 // Total form parts, including scalar fields and files.
 	maxVideoPartAttributeBytes = 256
 	// Covers the boundary, fixed headers, and the escaped name and filename.
@@ -61,6 +63,9 @@ func (c *Client) CreateVideoMultipartTracked(ctx context.Context, payload json.R
 	w := multipart.NewWriter(&body)
 	if err := writeVideoFormFields(w, payload, MaxVideoMultipartParts-len(files)); err != nil {
 		return VideoResult{}, err
+	}
+	if body.Len()+totalFiles > maxVideoMultipartBytes {
+		return VideoResult{}, ErrVideoInput
 	}
 	body.Grow(totalFiles + len(files)*maxVideoPartOverhead + 128)
 	for _, file := range files {

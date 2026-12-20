@@ -50,7 +50,10 @@ func ValidGeminiImageModel(model string, hasReference bool) bool {
 // request without dropping provider extensions. It shares the same fixed route
 // and verified single-output response/reconciliation as the standard adapter.
 func (c *Client) CreateGeminiImageNative(ctx context.Context, model string, payload json.RawMessage, hasReference bool) (ImageResult, error) {
-	if ctx == nil || !ValidGeminiImageModel(model, hasReference) || len(payload) > maxImageRequestBytes || !utf8.Valid(payload) || !json.Valid(payload) || bytes.TrimSpace(payload)[0] != '{' {
+	if len(payload) > maxImageRequestBytes {
+		return ImageResult{}, ErrImageRequestTooLarge
+	}
+	if ctx == nil || !ValidGeminiImageModel(model, hasReference) || !utf8.Valid(payload) || !json.Valid(payload) || bytes.TrimSpace(payload)[0] != '{' {
 		return ImageResult{}, ErrImageInput
 	}
 	return c.submitGeminiImage(ctx, "/v1beta/models/"+model+":generateContent", payload)
@@ -68,7 +71,7 @@ func (c *Client) createGeminiImage(ctx context.Context, model, prompt string, re
 		// Bound both validation and encoding before allocating the JSON body.
 		if len(reference) > base64.StdEncoding.DecodedLen(maxImageRequestBytes) ||
 			base64.StdEncoding.EncodedLen(len(reference))+len(prompt) > maxImageRequestBytes {
-			return ImageResult{}, ErrImageInput
+			return ImageResult{}, ErrImageRequestTooLarge
 		}
 		mime, err := media.ValidateImage(reference)
 		if err != nil || mime != "image/png" && mime != "image/jpeg" && mime != "image/webp" {
@@ -89,7 +92,7 @@ func (c *Client) createGeminiImage(ctx context.Context, model, prompt string, re
 			"imageConfig":        map[string]string{"imageSize": GeminiImageSize, "aspectRatio": GeminiImageAspectRatio},
 		},
 	})
-	if err != nil || len(payload) > maxImageRequestBytes {
+	if err != nil {
 		return ImageResult{}, ErrImageInput
 	}
 	return c.CreateGeminiImageNative(ctx, model, payload, len(reference) > 0)

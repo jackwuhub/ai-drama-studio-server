@@ -15,10 +15,12 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"ai-drama-studio-server/internal/requestlimit"
 )
 
 const (
-	maxImageRequestBytes  = 1 << 20
+	maxImageRequestBytes  = requestlimit.GenerationBytes
 	maxImageResponseBytes = 16 << 20 // synchronous responses can contain a base64-encoded image
 	imageSubmitTimeout    = 160 * time.Second
 	maxImageIDBytes       = 128
@@ -26,6 +28,11 @@ const (
 )
 
 var ErrImageInput = errors.New("aicost image input invalid or too large")
+
+// ErrImageRequestTooLarge is safe to display verbatim to the caller.
+var ErrImageRequestTooLarge = fmt.Errorf("%s: %w", ImageRequestTooLargeMessage, ErrImageInput)
+
+const ImageRequestTooLargeMessage = "图片与参数的请求体超过 100 MiB 限制"
 
 // ImageResult contains reconciliation metadata and at most one synchronous
 // result. Use TaskID and Status to distinguish an asynchronous task response.
@@ -111,12 +118,18 @@ func (c *Client) EditImage(ctx context.Context, fields map[string]json.RawMessag
 		if len(raw) != 0 && raw[0] == '"' && json.Unmarshal(raw, &value) != nil {
 			return ImageResult{}, ErrImageInput
 		}
-		if err := form.WriteField(name, value); err != nil || payload.Len() > maxImageRequestBytes {
+		if err := form.WriteField(name, value); err != nil {
 			return ImageResult{}, ErrImageInput
 		}
+		if payload.Len() > maxImageRequestBytes {
+			return ImageResult{}, ErrImageRequestTooLarge
+		}
 	}
-	if err := form.Close(); err != nil || payload.Len() > maxImageRequestBytes {
+	if err := form.Close(); err != nil {
 		return ImageResult{}, ErrImageInput
+	}
+	if payload.Len() > maxImageRequestBytes {
+		return ImageResult{}, ErrImageRequestTooLarge
 	}
 	return c.submitImage(ctx, "/v1/images/edits", form.FormDataContentType(), payload.Bytes())
 }

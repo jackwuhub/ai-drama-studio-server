@@ -161,10 +161,25 @@ func submitGenerationFor(c *gin.Context, service GenerationService, userID, keyI
 		Skill      *generation.SkillContext `json:"skill"`
 		SkillID    string                   `json:"validation_skill_id"`
 	}
-	const maxGenerationBody = (1 << 20) + (6 << 10)
-	decoder := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, maxGenerationBody))
-	decoder.DisallowUnknownFields()
-	if decoder.Decode(&input) != nil || decoder.Decode(new(any)) != io.EOF || input.ModelID == "" ||
+	body, err := limitGenerationBody(c)
+	if err == nil {
+		decoder := json.NewDecoder(body)
+		decoder.DisallowUnknownFields()
+		if err = decoder.Decode(&input); err == nil {
+			switch err = decoder.Decode(new(any)); err {
+			case nil:
+				err = generation.ErrStoreInput
+			case io.EOF:
+				err = nil
+			}
+		}
+	}
+	var limit *http.MaxBytesError
+	if errors.As(err, &limit) {
+		authError(c, http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE", generationBodyTooLarge)
+		return
+	}
+	if err != nil || input.ModelID == "" ||
 		len(input.Body) == 0 || input.Body[0] != '{' {
 		authError(c, http.StatusUnprocessableEntity, "INVALID_INPUT", "需要模型、生成类型和请求参数")
 		return
