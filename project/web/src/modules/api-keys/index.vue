@@ -7,6 +7,7 @@ import { notify } from '../../components/feedback/notify'
 import type { WorkspaceState } from '../../workspace/use-workspace'
 import KeyModelPicker from './KeyModelPicker.vue'
 import KeyModels from './KeyModels.vue'
+import KeySecret from './KeySecret.vue'
 import { keyModelPublicId, keyModelSelection } from './model-picker'
 
 const props = defineProps<{ state: WorkspaceState }>()
@@ -14,6 +15,7 @@ const createOpen = ref(false)
 const secretOpen = ref(false)
 const keyModelsPanel = ref<InstanceType<typeof KeyModels>>()
 const showDeleted = ref(false)
+const revealedKeyId = ref('')
 const visibleKeys = computed(() => props.state.keys.filter(item => (item.status === 'revoked') === showDeleted.value))
 const keyCount = computed(() => props.state.keys.filter(item => item.status !== 'revoked' && (!item.expires_at || Date.parse(item.expires_at) > Date.now())).length)
 const keyStatusLabel: Record<string, string> = { active: '启用', paused: '已暂停', revoked: '已删除' }
@@ -42,6 +44,10 @@ watch(() => props.state.freshKey, result => {
   if (result) createOpen.value = false
   secretOpen.value = !!result?.secret
 })
+
+watch(() => [props.state.profile?.id, props.state.selectedKey?.key_id, showDeleted.value], () => {
+  revealedKeyId.value = ''
+}, { flush: 'sync' })
 
 function updateKeySettings(keyId: string, count: number, pointsLimit: string | undefined, mode: ModelAccessMode) {
   const { state } = props
@@ -76,9 +82,25 @@ function remaining(key: KeySummary) {
   <a-card :title="`我的 Key（${keyCount} / 10）`">
     <template #extra><a-space wrap><a-button :aria-pressed="showDeleted" @click="showDeleted = !showDeleted">{{ showDeleted ? '返回 Key 列表' : '查看已删除 Key' }}</a-button><a-button type="primary" :disabled="state.busy || keyCount >= 10" @click="openCreate">创建 Key</a-button></a-space></template>
     <p v-if="showDeleted">已删除的 Key 无法再调用，但仍可查看历史用量。</p>
-    <p v-else>完整密钥仅在创建成功时显示，请妥善保存。</p>
-    <a-table v-if="visibleKeys.length" :data-source="visibleKeys" :pagination="false" row-key="key_id" :scroll="{ x: 1080 }">
+    <p v-else>列表默认显示密钥前缀。可点「显示」查看并复制完整密钥，请勿分享给他人。</p>
+    <a-table v-if="visibleKeys.length" :data-source="visibleKeys" :pagination="false" row-key="key_id" :scroll="{ x: 1280 }">
       <a-table-column key="alias" data-index="alias" title="别名" />
+      <a-table-column key="credential" title="API Key" :width="260">
+        <template #default="{ record }">
+          <div class="key-list-value">
+            <div class="key-list-actions">
+              <code v-if="record.prefix && revealedKeyId !== record.key_id" :title="'仅显示密钥前缀'">{{ `${record.prefix}…` }}</code>
+              <span v-else-if="!record.prefix && revealedKeyId !== record.key_id">—</span>
+              <a-button v-if="state.profile?.id && record.status !== 'revoked'" size="small" type="link"
+                :aria-expanded="revealedKeyId === record.key_id" @click="revealedKeyId = revealedKeyId === record.key_id ? '' : record.key_id">
+                {{ revealedKeyId === record.key_id ? '隐藏' : '显示' }}
+              </a-button>
+            </div>
+            <KeySecret v-if="state.profile?.id && revealedKeyId === record.key_id && record.status !== 'revoked'"
+              :key="record.key_id" :api="state.api" :owner-id="state.profile.id" :key-id="record.key_id" :revoked="false" />
+          </div>
+        </template>
+      </a-table-column>
       <a-table-column key="created_at" title="创建时间"><template #default="{ record }">{{ state.formatTime(record.created_at) }}</template></a-table-column><a-table-column key="expires_at" title="到期"><template #default="{ record }">{{ record.expires_at ? state.formatTime(record.expires_at) : '永久' }}</template></a-table-column><a-table-column key="points" title="消耗 / 限额"><template #default="{ record }">{{ state.formatPoints(record.consumed_points) }} / {{ limitLabel(record.points_limit) }}</template></a-table-column><a-table-column key="consumed_this_month" title="本月消耗"><template #default="{ record }">{{ state.formatPoints(record.consumed_this_month) }}</template></a-table-column>
       <a-table-column key="status" title="状态"><template #default="{ record }"><a-tag :color="record.status === 'active' ? 'green' : record.status === 'paused' ? 'orange' : 'default'">{{ keyStatusLabel[record.status] ?? record.status }}</a-tag></template></a-table-column>
       <a-table-column key="model_access" title="授权模型"><template #default="{ record }">{{ modelAccessLabel(record) }}</template></a-table-column>
@@ -125,6 +147,10 @@ function remaining(key: KeySummary) {
   <a-drawer :open="!!state.selectedKey" title="API Key 详情" width="min(720px, 100vw)" @close="state.closeKey">
     <template #extra><a-button v-if="state.selectedKey && state.selectedKey.status !== 'revoked'" type="primary" :disabled="!keyModelsPanel?.editable || state.busy" @click="keyModelsPanel?.openEdit()">编辑 Key</a-button></template>
     <div v-if="state.selectedKey" class="key-detail">
+      <section v-if="state.profile?.id" class="key-detail-credential" aria-label="API Key">
+        <h3>API Key</h3>
+        <KeySecret :key="state.selectedKey.key_id" :api="state.api" :owner-id="state.profile.id" :key-id="state.selectedKey.key_id" :revoked="state.selectedKey.status === 'revoked'" />
+      </section>
       <a-descriptions bordered :column="{ xs: 1, sm: 2 }">
         <a-descriptions-item label="别名">{{ state.selectedKey.alias }}</a-descriptions-item>
         <a-descriptions-item label="Key 状态"><a-tag :color="state.selectedKey.status === 'active' ? 'green' : state.selectedKey.status === 'paused' ? 'orange' : 'default'">{{ keyStatusLabel[state.selectedKey.status] ?? state.selectedKey.status }}</a-tag></a-descriptions-item>
@@ -164,6 +190,8 @@ function remaining(key: KeySummary) {
 }
 .key-detail { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
 .key-detail h3 { margin: 8px 0 0; font-size: 14px; font-weight: 600; }
+.key-list-value, .key-detail-credential { display: grid; gap: 6px; min-width: 0; }
+.key-list-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
 .usage-action { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
 .key-detail .more { justify-self: start; }
 .model-label { display: inline-flex; align-items: center; gap: 6px; overflow-wrap: anywhere; }
