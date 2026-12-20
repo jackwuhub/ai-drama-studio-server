@@ -43,3 +43,17 @@ test('table shows the saved dynamic price estimate without an upstream catalog r
   assert.deepEqual(listingPriceSummary(model), { markup: '25', rates: [{ label: '/百万 Token 示例', upstream: 4, marked: 5, pinned: true }] })
   assert.deepEqual(listingPriceSummary({ ...model, price_preview: undefined }), { markup: '25', rates: [] })
 })
+
+test('legacy factors explain saved prices but never multiply new AICost estimates', () => {
+  const offering = { current_configuration_revision: 1, pricing_rule: { unit: 'second', per_second: '18' },
+    aicost_billing: { markup_percent: '25', points_per_usd: '7.2' } }
+  const price_preview = { points_per_yuan: '1', upstream_rates: { unit: 'second', per_second: '2' } }
+  const config = { supports_markup_edit: true, markup_percent: '25', pricing_rule: offering.pricing_rule }
+  assert.deepEqual(currentModelPriceEstimate({ ...config, price_preview }, '50', offering), [{ field: 'per_second', upstream: 2, estimated: 3 }])
+  const [fallback] = currentModelPriceEstimate(config, '50', offering)
+  assert.ok(Math.abs(fallback.estimated - 3) < 1e-12)
+  assert.equal(fallback.current, '18')
+  assert.deepEqual(listingPriceSummary({ ...offering, price_preview }).rates, [{ label: '/秒', upstream: 2, marked: 18, pinned: true }])
+  assert.deepEqual(listingPriceSummary({ ...offering, current_configuration_revision: undefined }, { billing_unit: 'second',
+    channel_prices: [{ group: 'g', usd_rates: { per_second: '2' } }] }).rates, [{ label: '/秒', upstream: 2, marked: 2.5 }])
+})

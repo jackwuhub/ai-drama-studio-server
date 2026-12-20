@@ -256,7 +256,7 @@ GET /api/v1/wallet
 Authorization: Bearer <access_token>
 ```
 
-`available_points` 是可用积分，`reserved_points` 是预占积分，按十进制字符串处理。生成结果可用与最终扣费是两个状态。
+`available_points` 是可用积分，`reserved_points` 是预占积分，按十进制字符串处理。生成结果可用与最终扣费是两个状态。客户端使用平台返回的积分及消费记录，不按上游标价、币种标签、汇率或 quota 自行计算实扣。
 
 ## 7. 激活
 

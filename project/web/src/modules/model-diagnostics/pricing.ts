@@ -22,12 +22,13 @@ function nonnegativeRate(raw: unknown) {
 }
 
 export function channelRate(channel: UpstreamChannelPrice, field: PriceField) {
+  // AICost's legacy field name says USD; the amount is already yuan.
   return nonnegativeRate(channel.usd_rates?.[field])
 }
 
-export function estimateMarkedRate(upstream: number | undefined, factor: number | undefined, pointsPerYuan = 1) {
+function estimateMarkedRate(upstream: number | undefined, factor: number | undefined) {
   if (upstream === undefined || factor === undefined) return undefined
-  const estimate = upstream * factor * pointsPerYuan
+  const estimate = upstream * factor // AICost: 1 yuan = 1 point before markup.
   return Number.isFinite(estimate) ? estimate : undefined
 }
 
@@ -61,11 +62,10 @@ export function currentModelPriceEstimate(configuration: Pick<OperatorModelConfi
   const factor = markupFactor(markup)
   if (factor === undefined || !configuration.supports_markup_edit) return []
   const preview = configuration.price_preview
-  const points = nonnegativeRate(preview?.points_per_yuan)
-  if (preview && points) {
+  if (preview && nonnegativeRate(preview.points_per_yuan) === 1) {
     const makeRow = (field: PriceField | 'tiered_sample', raw?: string) => {
       const upstream = nonnegativeRate(raw)
-      const estimated = estimateMarkedRate(upstream, factor, points)
+      const estimated = estimateMarkedRate(upstream, factor)
       return upstream !== undefined && estimated !== undefined ? [{ field, upstream, estimated }] : []
     }
     if (preview.tiered_sample) return makeRow('tiered_sample', preview.tiered_sample.points)
@@ -87,7 +87,7 @@ export function savedMarkupComparison(offering: UpstreamOffering, markup: string
   if (actualLedgerOnly || !rule) return { actualLedgerOnly, rates: [] }
 
   const billing = offering.aicost_billing
-  const pointsPerYuan = nonnegativeRate(billing?.points_per_usd)
+  const savedPointsPerYuan = nonnegativeRate(billing?.points_per_usd)
   // The listing exposes the saved rule, not the frozen upstream price source.
   // Only reverse a known uniform markup; a different markup per group can
   // change the reference group when the draft is saved with uniform markup.
@@ -99,13 +99,13 @@ export function savedMarkupComparison(offering: UpstreamOffering, markup: string
     const currentRate = nonnegativeRate(current)
     // The backend rounds estimated prices up to six decimal places. Reversing
     // the conversion provides a reference estimate, not the exact upstream rate.
-    const upstream = currentRate !== undefined && previousFactor !== undefined && pointsPerYuan
-      ? currentRate / previousFactor / pointsPerYuan : undefined
+    const upstream = currentRate !== undefined && previousFactor !== undefined && savedPointsPerYuan
+      ? currentRate / previousFactor / savedPointsPerYuan : undefined
     return {
       field,
       current: currentRate === undefined ? undefined : current,
       upstream: upstream !== undefined && Number.isFinite(upstream) ? upstream : undefined,
-      estimated: estimateMarkedRate(upstream, nextFactor, pointsPerYuan),
+      estimated: estimateMarkedRate(upstream, nextFactor),
     }
   })
   return { actualLedgerOnly, rates }
@@ -143,11 +143,20 @@ export function listingPriceSummary(offering: UpstreamOffering, model?: Upstream
   if (offering.price_preview && markup !== undefined) {
     const preview = currentModelPriceEstimate({ supports_markup_edit: true, price_preview: offering.price_preview }, markup)
     if (preview.length) {
-      rates.push(...preview.map(row => ({ label: labels[row.field], upstream: row.upstream!, marked: row.estimated!, pinned: true })))
+      const legacy = points !== undefined && points !== 1
+      for (const row of preview) {
+        // Keep a saved legacy tariff distinct from the new 1:1 estimate in the editor.
+        let marked = row.estimated
+        if (legacy) {
+          if (row.field === 'tiered_sample') continue
+          marked = nonnegativeRate(offering.pricing_rule?.[row.field])
+        }
+        if (marked !== undefined && Number.isFinite(marked)) rates.push({ label: labels[row.field], upstream: row.upstream!, marked, pinned: true })
+      }
       return { markup, rates }
     }
   }
-  if (factor === undefined || !points || offering.ledger_only || !unit) return { markup, rates }
+  if (factor === undefined || offering.ledger_only || !unit) return { markup, rates }
   if (unit === 'tiered') {
     const expression = model?.upstream_spec.billing_expr
     if (model && typeof expression === 'string') {
@@ -165,8 +174,8 @@ export function listingPriceSummary(offering: UpstreamOffering, model?: Upstream
   const lowest = first ? channels?.reduce<UpstreamChannelPrice | undefined>((best, channel) => !best || channelRate(channel, first)! < channelRate(best, first)! ? channel : best, undefined) : undefined
   for (const field of required) {
     const saved = nonnegativeRate(offering.pricing_rule?.[field])
-    const upstream = lowest ? channelRate(lowest, field) : saved === undefined ? undefined : saved / factor / points
-    const marked = lowest ? estimateMarkedRate(upstream, factor, points) : saved
+    const upstream = lowest ? channelRate(lowest, field) : saved === undefined || !points ? undefined : saved / factor / points
+    const marked = lowest ? estimateMarkedRate(upstream, factor) : saved
     if (upstream === undefined || marked === undefined) return { markup, rates: [] }
     rates.push({ label: labels[field], upstream, marked, ...(!lowest ? { saved: true } : {}) })
   }

@@ -189,11 +189,12 @@ test('model lists keep pricing inside the unified editor instead of the action c
   assert.match(operationsModal, /expected_revision: configuration\.revision, expected_status: configuration\.status/)
 })
 
-test('listing price shows reference rates directly when available', () => {
+test('listing price shows the lowest rate pair and collapses remaining dimensions', () => {
   const listing = readFileSync(new URL('../src/modules/model-diagnostics/ModelListingPrice.vue', import.meta.url), 'utf8')
-  assert.match(listing, /加价 \{\{ price\.markup \}\}%[\s\S]*v-for="rate in price\.rates"[\s\S]*加价后参考/)
+  assert.match(listing, /rate\.upstream < best\.upstream/)
+  assert.match(listing, /加价 \{\{ price\.markup \}\}%[\s\S]*最低原价参考[\s\S]*对应加价后[\s\S]*<details v-if="remaining\.length"[^>]*>[\s\S]*v-for="rate in remaining"/)
   assert.match(listing, /!price\.rates\.length[^>]*>暂无可核实预估/)
-  assert.doesNotMatch(listing, /<details\b/)
+  assert.doesNotMatch(listing, /<details\b[^>]*\sopen\b/)
 })
 
 test('user model detail is read-only and never requests quotes or submits jobs', () => {
@@ -446,13 +447,13 @@ test('operator edits user-facing copy in its own tab and saves or clears it with
 })
 
 test('saved markup comparisons use the pinned billing source without fabricating prices', () => {
-  for (const [points_per_usd, saved] of [['1', '0.600000'], ['2', '1.200000']]) {
+  for (const [points_per_usd, saved] of [['1', '0.600000'], ['7.2', '4.320000']]) {
     const item = { ...draft, price_multiplier: '1',
       aicost_billing: { markup_percent: '50', points_per_usd }, pricing_rule: { unit: 'request', per_request: saved } }
     const [rate] = savedMarkupComparison(item, '25').rates
     assert.equal(rate.current, saved)
     assert.ok(Math.abs(rate.upstream - 0.4) < 1e-12)
-    assert.ok(Math.abs(rate.estimated - 0.5 * Number(points_per_usd)) < 1e-12)
+    assert.ok(Math.abs(rate.estimated - 0.5) < 1e-12)
     assert.equal(savedMarkupComparison(item, 'bad').rates[0].estimated, undefined)
   }
   const item = { ...draft, model_id: 'same-upstream-id', price_multiplier: '1',

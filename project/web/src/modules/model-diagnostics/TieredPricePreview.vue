@@ -48,14 +48,14 @@ function serviceName(value: string) {
   <div v-else class="tiered-preview" aria-label="动态计费示例">
     <template v-if="preview && preview.rows.length">
       <strong>示例 · 约 100 万 Token</strong>
-      <p class="muted">每次 {{ amount(preview.example.inputTokens) }} 输入 + {{ amount(preview.example.outputTokens) }} 输出，无缓存。以下是按目录参数算出的参考值，未确认货币换算，不是报价。</p>
+      <p class="muted">每次 {{ amount(preview.example.inputTokens) }} 输入 + {{ amount(preview.example.outputTokens) }} 输出，无缓存。AICost 上游金额按人民币元计，不换汇；示例不代表实际结算。</p>
       <div class="scenario">
         <label>上下文 <select v-model="branch"><option value="lower">短档</option><option value="upper">长档</option></select></label>
         <label>服务档位 <select v-model="serviceTier"><option value="">默认</option><option v-for="tier in preview.serviceTiers" :key="tier.value" :value="tier.value">{{ serviceName(tier.value) }} · {{ amount(tier.multiplier) }}×</option></select></label>
       </div>
       <p class="muted">以 {{ amount(preview.threshold) }} Token 为上下文分档点。本例按 {{ amount(preview.example.repetitions) }} 次请求折算至 {{ amount(preview.example.totalTokens) }} Token；不同分组、上下文与服务档位结果不同。</p>
       <table class="tiered-table">
-        <thead><tr><th>分组</th><th>示例参考值</th><th v-if="markup != null">加价后参考值</th></tr></thead>
+        <thead><tr><th>分组</th><th>示例参考（元）</th><th v-if="markup != null">加价后参考（积分）</th></tr></thead>
         <tbody>
           <tr v-for="row in preview.rows" :key="row.group">
             <th scope="row">{{ row.group }}</th><td>{{ amount(row.example.total) }}</td>

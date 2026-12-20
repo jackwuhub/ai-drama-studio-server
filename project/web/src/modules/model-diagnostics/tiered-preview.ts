@@ -150,7 +150,7 @@ function exampleFor(
 /**
  * An approximate, read-only comparison. Assume coefficients are normalized per
  * million tokens and scale them by the catalog group and exact service tier.
- * These are expression reference values, not USD, quota, points or quotes.
+ * AICost expression reference amounts are in yuan, not FX-converted or quoted prices.
  * The independent million-token rates do not determine the request's len tier.
  * No markups, settlement rounding or ledger data are part of the preview.
  */

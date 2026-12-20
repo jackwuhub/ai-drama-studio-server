@@ -151,7 +151,7 @@ const popupContainer = (trigger?: HTMLElement) => trigger?.closest<HTMLElement>(
                 <dl v-if="priceUnit || priceRows.length || newModel?.price.operator_declared" class="price-facts">
                   <div v-if="priceUnit"><dt>计费方式</dt><dd>{{ priceUnitLabels[priceUnit] }}</dd></div>
                   <div v-if="newModel?.price.operator_declared"><dt>计费组</dt><dd>{{ newModel.price.operator_declared.billing_group }}</dd></div>
-                  <div v-if="newModel?.price.operator_declared?.upstream_usd"><dt>声明的上游单价</dt><dd>{{ newModel.price.operator_declared.upstream_usd }}</dd></div>
+                  <div v-if="newModel?.price.operator_declared?.upstream_usd"><dt>声明的上游单价（元）</dt><dd>{{ newModel.price.operator_declared.upstream_usd }}</dd></div>
                   <div v-for="row in priceRows" :key="row.field"><dt>{{ priceFieldLabels[row.field] }}（积分）</dt><dd>{{ row.value }}</dd></div>
                 </dl>
                 <label v-if="supportsMarkup" for="model-price-markup">加价百分比</label>
