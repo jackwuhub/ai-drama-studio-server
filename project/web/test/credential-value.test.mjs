@@ -48,6 +48,8 @@ test('credential pages show authorized original values and never substitute a Ke
   const table = keys.match(/<a-table\b[\s\S]+?<\/a-table>/)[0]
   assert.match(table, /state\.viewKey\(record\)/)
   assert.match(table, /<a-table-column key="actions" title="操作" fixed="right" :width="190"/)
+  assert.match(table, /<div class="key-row-actions">[\s\S]*?>详情<\/a-button>[\s\S]*?>暂停<\/a-button>[\s\S]*?>恢复<\/a-button>[\s\S]*?>删除<\/a-button>/)
+  assert.match(keys, /\.key-row-actions\s*\{[^}]*flex-wrap: nowrap;[^}]*white-space: nowrap;/)
   assert.match(table, /title="API Key"[\s\S]*record\.prefix[\s\S]*<KeySecret v-if="state\.profile\?\.id && revealedKeyId === record\.key_id && record\.status !== 'revoked'"/)
   assert.doesNotMatch(table, /CredentialValue|freshKey|record\.secret/)
   assert.doesNotMatch(keys, /查看最近创建的 Key|label="Key ID"/)

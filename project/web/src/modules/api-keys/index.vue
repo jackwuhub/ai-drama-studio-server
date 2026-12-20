@@ -104,7 +104,20 @@ function remaining(key: KeySummary) {
       <a-table-column key="created_at" title="创建时间"><template #default="{ record }">{{ state.formatTime(record.created_at) }}</template></a-table-column><a-table-column key="expires_at" title="到期"><template #default="{ record }">{{ record.expires_at ? state.formatTime(record.expires_at) : '永久' }}</template></a-table-column><a-table-column key="points" title="消耗 / 限额"><template #default="{ record }">{{ state.formatPoints(record.consumed_points) }} / {{ limitLabel(record.points_limit) }}</template></a-table-column><a-table-column key="consumed_this_month" title="本月消耗"><template #default="{ record }">{{ state.formatPoints(record.consumed_this_month) }}</template></a-table-column>
       <a-table-column key="status" title="状态"><template #default="{ record }"><a-tag :color="record.status === 'active' ? 'green' : record.status === 'paused' ? 'orange' : 'default'">{{ keyStatusLabel[record.status] ?? record.status }}</a-tag></template></a-table-column>
       <a-table-column key="model_access" title="授权模型"><template #default="{ record }">{{ modelAccessLabel(record) }}</template></a-table-column>
-      <a-table-column key="actions" title="操作" fixed="right" :width="190"><template #default="{ record }"><a-space wrap><a-button type="link" @click="state.viewKey(record)">详情</a-button><a-popconfirm v-if="record.status === 'active'" title="确定暂停此 Key？暂停后将无法使用。" ok-text="暂停" cancel-text="取消" @confirm="state.updateKey(record, 'pause')"><a-button type="link" :disabled="state.busy">暂停</a-button></a-popconfirm><a-button v-if="record.status === 'paused'" type="link" :disabled="state.busy" @click="state.updateKey(record, 'resume')">恢复</a-button><a-popconfirm v-if="record.status !== 'revoked'" title="删除后此 Key 将无法恢复，历史任务和用量统计会保留。" ok-text="删除" cancel-text="取消" @confirm="state.updateKey(record, 'delete')"><a-button danger type="link" :disabled="state.busy">删除</a-button></a-popconfirm></a-space></template></a-table-column>
+      <a-table-column key="actions" title="操作" fixed="right" :width="190">
+        <template #default="{ record }">
+          <div class="key-row-actions">
+            <a-button size="small" type="link" @click="state.viewKey(record)">详情</a-button>
+            <a-popconfirm v-if="record.status === 'active'" title="确定暂停此 Key？暂停后将无法使用。" ok-text="暂停" cancel-text="取消" @confirm="state.updateKey(record, 'pause')">
+              <a-button size="small" type="link" :disabled="state.busy">暂停</a-button>
+            </a-popconfirm>
+            <a-button v-if="record.status === 'paused'" size="small" type="link" :disabled="state.busy" @click="state.updateKey(record, 'resume')">恢复</a-button>
+            <a-popconfirm v-if="record.status !== 'revoked'" title="删除后此 Key 将无法恢复，历史任务和用量统计会保留。" ok-text="删除" cancel-text="取消" @confirm="state.updateKey(record, 'delete')">
+              <a-button size="small" danger type="link" :disabled="state.busy">删除</a-button>
+            </a-popconfirm>
+          </div>
+        </template>
+      </a-table-column>
     </a-table>
     <a-empty v-else :description="showDeleted ? '暂无已删除的 API Key' : '暂无 API Key'" />
   </a-card>
@@ -192,6 +205,8 @@ function remaining(key: KeySummary) {
 .key-detail h3 { margin: 8px 0 0; font-size: 14px; font-weight: 600; }
 .key-list-value, .key-detail-credential { display: grid; gap: 6px; min-width: 0; }
 .key-list-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
+.key-row-actions { display: inline-flex; align-items: center; flex-wrap: nowrap; gap: 8px; white-space: nowrap; }
+.key-row-actions :deep(.ant-btn-link) { flex: none; padding-inline: 2px; }
 .usage-action { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
 .key-detail .more { justify-self: start; }
 .model-label { display: inline-flex; align-items: center; gap: 6px; overflow-wrap: anywhere; }
