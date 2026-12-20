@@ -122,9 +122,9 @@ async function confirmClose() {
     <a-table-column key="username" title="用户" :width="136"><template #default="{ record }"><span class="cell-ellipsis" :title="record.username">{{ record.username || '—' }}</span></template></a-table-column>
     <a-table-column key="model" title="模型" :width="260">
       <template #default="{ record }">
-        <span v-if="record.model" class="model-identity">
+        <span v-if="record.model || record.model_id" class="model-identity">
           <ModelIcon :model-id="record.model_id || record.model" :upstream="record.icon" />
-          <span class="cell-ellipsis" :title="record.model">{{ record.model }}</span>
+          <span class="cell-ellipsis" :title="record.model || record.model_id">{{ record.model || record.model_id }}</span>
         </span>
         <span v-else>—</span>
       </template>

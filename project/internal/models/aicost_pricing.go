@@ -17,12 +17,16 @@ var (
 	ErrAICostPoints  = errors.New("AICost price cannot be converted exactly to a points rule")
 )
 
+// AICost labels its RMB amounts as USD. New prices use one point per yuan.
+// Historic task snapshots continue to use their locked billing inputs.
+const AICostPointsPerYuan = "1"
+
 // AICostBilling carries the locked billing inputs and operator-selected uplift.
 // EvidenceReference identifies reconciled test evidence on legacy price paths.
 type AICostBilling struct {
 	Group             string            `json:"group"`
 	QuotaPerUSD       uint64            `json:"quota_per_usd"`
-	PointsPerUSD      string            `json:"points_per_usd"`
+	PointsPerUSD      string            `json:"points_per_usd"` // Legacy wire name; new configurations use AICostPointsPerYuan.
 	EvidenceReference string            `json:"evidence_reference"`
 	ChannelMarkups    map[string]string `json:"channel_markups,omitempty"`
 	MarkupPercent     string            `json:"markup_percent,omitempty"`

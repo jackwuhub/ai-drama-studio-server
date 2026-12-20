@@ -226,6 +226,10 @@ func registerCatalogRoutes(router *gin.Engine, authentication *auth.Service, pri
 			return
 		}
 		input.PriceDraftInput.ExpectedVersion = *input.ExpectedVersion
+		if billing := input.PriceDraftInput.AICostBilling; billing != nil && billing.PointsPerUSD != models.AICostPointsPerYuan {
+			catalogError(c, models.ErrCatalogInput)
+			return
+		}
 		if importsDisabled && !input.PriceDraftInput.ReusePriceSource {
 			rejectModelImport(c)
 			return
@@ -247,6 +251,10 @@ func registerCatalogRoutes(router *gin.Engine, authentication *auth.Service, pri
 		dec := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, 16<<10))
 		dec.DisallowUnknownFields()
 		if dec.Decode(&input) != nil || dec.Decode(new(any)) != io.EOF || input.ExpectedVersion != 0 {
+			catalogError(c, models.ErrCatalogInput)
+			return
+		}
+		if input.AICostBilling != nil && input.AICostBilling.PointsPerUSD != models.AICostPointsPerYuan {
 			catalogError(c, models.ErrCatalogInput)
 			return
 		}

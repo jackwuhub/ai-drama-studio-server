@@ -56,6 +56,7 @@ func (s CatalogStore) PrepareOperatorModelCreation(ctx context.Context, operator
 	} else {
 		input = *catalog
 		if input.ExpectedVersion != 0 || input.ApplyToPublished || input.ReusePriceSource ||
+			(input.AICostBilling != nil && input.AICostBilling.PointsPerUSD != AICostPointsPerYuan) ||
 			(scope != AICostPrimaryScope && VideoUpscaleResolution(input.ModelID) != "") {
 			return prepared, ErrCatalogInput
 		}

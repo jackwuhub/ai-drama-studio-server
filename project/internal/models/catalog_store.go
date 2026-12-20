@@ -397,7 +397,6 @@ func (s CatalogStore) resolveOperatorPriceDraft(ctx context.Context, operatorID,
 		if previous.Source.AICostBilling == nil {
 			return PriceDraft{}, ErrPriceDraftConflict
 		}
-		input.AICostBilling.PointsPerUSD = previous.Source.AICostBilling.PointsPerUSD
 		manual = &aicostCatalogData{CatalogVersion: previous.Source.CatalogVersion, Models: []json.RawMessage{previous.Source.Specification}}
 	}
 	var data aicostCatalogData
@@ -557,8 +556,8 @@ func (s CatalogStore) writeOperatorPriceDraft(ctx context.Context, operatorID, p
 	return draft, err
 }
 
-// Live pricing changes only the markup of the pinned source, never the
-// execution configuration, channel, catalog receipt or billing conversion.
+// Live pricing recomputes a new version at one point per yuan while retaining
+// the execution configuration, channel and catalog receipt.
 func (s CatalogStore) savePublishedMarkup(ctx context.Context, operatorID, publicModelID, expectedScope string, input PriceDraftInput, previous PriceDraft, markup string) (PriceDraft, error) {
 	source := previous.Source
 	if !validIdentifier(publicModelID, 160) || !strings.EqualFold(input.SnapshotID, source.SnapshotID) || input.ModelID != source.ModelID ||
@@ -578,6 +577,7 @@ func (s CatalogStore) savePublishedMarkup(ctx context.Context, operatorID, publi
 	billing := *source.AICostBilling
 	billing.MarkupPercent = markup
 	billing.ChannelMarkups = nil
+	billing.PointsPerUSD = AICostPointsPerYuan
 	source.AICostBilling = &billing
 	price, err := DecodeAICostDispatchPricing(source.Specification, source.Group, billing.QuotaPerUSD, source.LedgerOnly)
 	if err != nil || price.Unit() != previous.Rule.Unit {

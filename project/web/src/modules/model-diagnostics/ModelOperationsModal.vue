@@ -162,7 +162,7 @@ const popupContainer = (trigger?: HTMLElement) => trigger?.closest<HTMLElement>(
                 </p>
                 <p v-else-if="current" class="muted">{{ current.markup_percent != null ? `当前加价 ${current.markup_percent}%；` : '' }}当前价源不支持修改加价。</p>
                 <table v-if="priceEstimate.length" class="price-estimate">
-                  <caption>参考估算（按价源和当前加价计算，不代表实际结算）</caption>
+                  <caption>参考估算（AiCost 标注的 $ 按人民币元计，1 元 = 1 积分，不换汇；不代表实际结算）</caption>
                   <thead><tr><th scope="col">计费维度</th><th scope="col">上游参考成本（元）</th><th scope="col">新平台预估（积分）</th></tr></thead>
                   <tbody><tr v-for="row in priceEstimate" :key="row.field">
                     <th scope="row">{{ row.field === 'tiered_sample' ? '每百万 Token 示例' : priceFieldLabels[row.field] }}</th><td>{{ row.upstream?.toPrecision(6) }}</td><td>{{ row.estimated?.toPrecision(6) }}</td>

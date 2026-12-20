@@ -135,7 +135,7 @@ test('model table has two listing tabs and keeps category, search and media filt
 test('model identity icons are shared across task and diagnostic displays', () => {
   for (const module of ['admin-generations', 'overview']) {
     const page = readFileSync(new URL(`../src/modules/${module}/index.vue`, import.meta.url), 'utf8')
-    assert.match(page, /<ModelIcon :model-id="record\.model_id \|\| record\.model" :upstream="record\.icon" \/>\s*<span(?: [^>]*)?>\{\{ record\.model \}\}<\/span>/)
+    assert.match(page, /<ModelIcon :model-id="record\.model_id \|\| record\.model" :upstream="record\.icon" \/>\s*<span(?: [^>]*)?>\{\{ record\.model(?: \|\| record\.model_id)? \}\}<\/span>/)
   }
   assert.match(modelPage, /<ModelIcon :model-id="change\.model_id" :upstream="change\.icon"/)
   assert.match(modelPage, /<ModelIcon :model-id="selectedRow\.model_id" :upstream="selectedRow\.catalog\?\.upstream_spec\.icon"/)

@@ -213,9 +213,11 @@ func (s *Service) UpdateOperatorModel(ctx context.Context, operator, publicModel
 		next := current
 		if input.MarkupPercent != nil {
 			next, err = models.UpdateCurrentPriceMarkup(current, *input.MarkupPercent)
-			if err != nil {
-				return err
-			}
+		} else {
+			next, _, err = models.NormalizeCurrentAICostPrice(current)
+		}
+		if err != nil {
+			return err
 		}
 		next.Specification = raw
 		next, err = models.PrepareCurrentConfiguration(ctx, tx, current, next, id.status == "published")

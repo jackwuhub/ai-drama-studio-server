@@ -121,7 +121,7 @@ const adminListScopeSQL = ` WHERE ($1='' OR u.account_normalized=lower($1))` + t
   AND ($5='' OR o.public_model_id=$5)`
 
 const adminListSQL = `SELECT j.id::text,u.account,j.capability,o.display_name,j.status,j.charged_points::text,j.created_at` + billingColumns + `,
-  (j.refunded_points<j.charged_points AND ` + postedChargeSQL + `),upstream.consume_raw,upstream.refund_raw,upstream.net_usd` + modelIdentityColumns + `,
+  (j.refunded_points<j.charged_points AND ` + postedChargeSQL + `),upstream.consume_raw,upstream.refund_raw,upstream.net_usd` + modelIdentityColumns + `,o.upstream_model_id,
    CASE WHEN j.status='expired' AND j.error_code='OPERATOR_CLOSED' THEN 'operator_closed'
         WHEN j.status='submit_unknown' AND j.error_code='UPSTREAM_RESPONSE_INCOMPLETE' THEN 'response_incomplete' ELSE '' END
 ` + adminJobsFromSQL + `
@@ -225,12 +225,14 @@ func (r readRepository) adminList(ctx context.Context, f AdminFilter, anchor *pa
 	items := []AdminJob{}
 	for rows.Next() {
 		var j AdminJob
+		var upstreamModel string
 		if err := rows.Scan(&j.ID, &j.Username, &j.Type, &j.Model, &j.Status, &j.ChargedPoints, &j.CreatedAt,
 			&j.ActualChargedPoints, &j.ReservedPoints, &j.DuePoints, &j.RefundedPoints, &j.Refundable,
-			&j.UpstreamConsumeRaw, &j.UpstreamRefundRaw, &j.UpstreamNetUSD, &j.ModelID, &j.Icon, &j.StatusReason); err != nil {
+			&j.UpstreamConsumeRaw, &j.UpstreamRefundRaw, &j.UpstreamNetUSD, &j.ModelID, &j.Icon, &upstreamModel, &j.StatusReason); err != nil {
 			return nil, err
 		}
-		j.Icon = modelicon.Public(j.Icon)
+		// Platform IDs are opaque. Use the upstream name only to choose a known icon.
+		j.Icon = modelicon.ForModel(j.Icon, upstreamModel)
 		items = append(items, j)
 	}
 	return items, rows.Err()

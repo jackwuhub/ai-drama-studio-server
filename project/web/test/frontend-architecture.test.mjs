@@ -103,7 +103,7 @@ test('task lists preserve column widths and move operator billing detail out of 
   const admin = read('../src/modules/admin-generations/index.vue')
   const table = admin.slice(admin.indexOf('<a-table '), admin.indexOf('</a-table>'))
   assert.match(table, /table-layout="fixed"[^>]+:scroll=/)
-  assert.match(table, /class="cell-ellipsis" :title="record.model"/)
+  assert.match(table, /class="cell-ellipsis" :title="record\.model \|\| record\.model_id"/)
   assert.doesNotMatch(table, /upstream_consume_raw|reserved_points|data-index="id"/)
   assert.match(admin, /<a-drawer title="任务摘要"[\s\S]*inspectedTask\.upstream_consume_raw[\s\S]*退还积分/)
   assert.match(table, /title="上游净成本（元）"[^>]*>[\s\S]*:title="upstreamNetCost\(record\)"/)

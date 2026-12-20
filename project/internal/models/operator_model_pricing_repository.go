@@ -65,7 +65,7 @@ func CurrentOperatorPricePreview(c CurrentConfiguration) *OperatorPricePreview {
 		return nil
 	}
 	billing := *source.AICostBilling
-	preview := &OperatorPricePreview{PointsPerYuan: billing.PointsPerUSD}
+	preview := &OperatorPricePreview{PointsPerYuan: AICostPointsPerYuan}
 	if c.BillingUnit == string(pricing.Tiered) {
 		billing.MarkupPercent, billing.PointsPerUSD = "0", "1"
 		source.AICostBilling = &billing
@@ -96,17 +96,49 @@ func UpdateCurrentPriceMarkup(c CurrentConfiguration, markup string) (CurrentCon
 	if _, ok := CurrentPriceMarkup(c); !ok {
 		return CurrentConfiguration{}, ErrPriceDraftConflict
 	}
-	factor := aicostMarkupFactor(markup)
-	if factor == nil {
+	if aicostMarkupFactor(markup) == nil {
 		return CurrentConfiguration{}, ErrCatalogInput
 	}
 	var source PriceSource
-	var rule pricing.Rule
-	if strictJSON(c.UpstreamReference, &source) != nil || strictJSON(c.PricingRule, &rule) != nil || string(rule.Unit) != c.BillingUnit {
+	if strictJSON(c.UpstreamReference, &source) != nil {
 		return CurrentConfiguration{}, ErrCatalogStorage
 	}
 	billing := *source.AICostBilling
 	billing.MarkupPercent = aicostUSDDecimal(aicostCatalogDecimal(markup))
+	return repriceCurrentAICost(c, source, billing)
+}
+
+// NormalizeCurrentAICostPrice rebuilds a mutable current price from its pinned
+// quote basis and original markup, replacing only the old FX conversion.
+// Callers must prepare and save the new publication projection in a transaction.
+func NormalizeCurrentAICostPrice(c CurrentConfiguration) (CurrentConfiguration, bool, error) {
+	var source PriceSource
+	if len(c.UpstreamReference) == 0 {
+		return c, false, nil
+	}
+	if strictJSON(c.UpstreamReference, &source) != nil {
+		return CurrentConfiguration{}, false, ErrCatalogStorage
+	}
+	if source.Provider != "aicost" || source.AICostBilling == nil || source.AICostBilling.PointsPerUSD == AICostPointsPerYuan {
+		return c, false, nil
+	}
+	if c.VerifiedChannelScope == "" || source.PriceMultiplier == "" {
+		return CurrentConfiguration{}, false, ErrPriceDraftConflict
+	}
+	next, err := repriceCurrentAICost(c, source, *source.AICostBilling)
+	return next, err == nil, err
+}
+
+func repriceCurrentAICost(c CurrentConfiguration, source PriceSource, billing AICostBilling) (CurrentConfiguration, error) {
+	var rule pricing.Rule
+	if strictJSON(c.PricingRule, &rule) != nil || string(rule.Unit) != c.BillingUnit {
+		return CurrentConfiguration{}, ErrCatalogStorage
+	}
+	billing.PointsPerUSD = AICostPointsPerYuan
+	factor, err := billing.MarkupMultiplier(source.Group, source.PriceMultiplier)
+	if err != nil {
+		return CurrentConfiguration{}, err
+	}
 	source.AICostBilling = &billing
 	price, err := DecodeAICostDispatchPricing(source.Specification, source.Group, billing.QuotaPerUSD, source.LedgerOnly)
 	if err != nil {
@@ -119,7 +151,7 @@ func UpdateCurrentPriceMarkup(c CurrentConfiguration, markup string) (CurrentCon
 	} else if price.Unit() != rule.Unit {
 		return CurrentConfiguration{}, ErrPriceDraftConflict
 	} else if price.Unit() != pricing.Tiered {
-		rule, err = price.pricingRuleForEstimate(billing.PointsPerUSD, factor, true)
+		rule, err = price.pricingRuleForEstimate(AICostPointsPerYuan, factor, true)
 		if err != nil {
 			return CurrentConfiguration{}, ErrCatalogInput
 		}
