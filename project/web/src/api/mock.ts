@@ -1,5 +1,5 @@
 import type { Generation, GenerationListOptions, MediaGenerationInput, TextGenerationInput, Domain, AdminGenerationFilters, RechargeFilters, SkillCatalog, SkillRun, OperatorCode, KeySummary, AdminRecharge, Redemption, ReverseResult, UserRechargeResult, ModelReviewGap, ModelTestImport, PriceDraftInput, QuoteInput, QuoteParameters, UpstreamCatalog, UpstreamCatalogChanges, UpstreamOffering } from './types'
-import type { AdminGeneration, AdminGenerationClose, DraftModelProbePlan, DraftModelProbeResult, OperationLog, OperatorConfiguredTestMode, OperatorModelTest, OperatorModelTestOptions, OperatorModelTestRequest, OperatorModelTestSkillOptions } from './types'
+import type { AdminGeneration, AdminGenerationClose, AdminOverviewAiPressure, DraftModelProbePlan, DraftModelProbeResult, OperationLog, OperatorConfiguredTestMode, OperatorModelTest, OperatorModelTestOptions, OperatorModelTestRequest, OperatorModelTestSkillOptions } from './types'
 import type { CapabilityDraft, CapabilitySaveStatus, CapabilitySuggestion, CapabilityTemplate, ModelCapability } from './model-templates'
 import { randomUUID } from '../shared/uuid.ts'
 import { BUSINESS_TIME_ZONE, businessFilterInstant } from '../shared/business-time.ts'
@@ -317,35 +317,25 @@ export function createMockApi(domain: Domain, { canRevealAdminKeys = true } = {}
     return { ...redemption }
   }
   const job = { id: 'job-demo-001', type: 'image' as const, model: '示例图片模型', model_id: 'demo-image', status: 'succeeded', charged_points: '1.000000', actual_charged_points: '1.000000', refunded_points: zeroPoints, reserved_points: '0.000000', due_points: '1.000000', created_at: now, updated_at: now, download_available: false }
-  const unknownJob: AdminGeneration = { id: 'job-demo-unconfirmed', username: adminUser.username, type: 'text', model: '示例文字模型', model_id: 'demo-text', status: 'submit_unknown', charged_points: zeroPoints, actual_charged_points: null, refunded_points: zeroPoints, reserved_points: zeroPoints, due_points: zeroPoints, refundable: false, created_at: now, upstream_consume_raw: null, upstream_refund_raw: null }
+  const unknownJob: AdminGeneration = { id: 'job-demo-unconfirmed', username: adminUser.username, type: 'text', model: '示例文字模型', model_id: 'demo-text', status: 'submit_unknown', settlement_status: 'unknown', charged_points: zeroPoints, actual_charged_points: null, refunded_points: zeroPoints, reserved_points: zeroPoints, due_points: null, refundable: false, created_at: now, upstream_consume_raw: null, upstream_refund_raw: null }
   const userJobs: Generation[] = browserFlow ? [] : [job]
   const submittedJobs = new Map<string, string>()
   const fixtureConsumption: Consumption[] = []
   const fixtureQuotes = new Map<string, { quote: Quote; parameters: QuoteInput['parameters'] }>()
   const operatorTests = new Map<string, OperatorModelTest>()
   const operatorTestInputs = new Map<string, string>()
-  const operatorTestMappings = new Map<string, string>()
-  const offeringMediaTransports = new Map<string, PriceDraftInput['media_input_transport']>()
   const mockTemplateVersion = 1
-  const templateExecutionScope = 'standard' // The fixture templates all use the standard channel.
-  const templateMediaTransport = 'multipart'
-  const mockExecutionMapping = (mode: string, scope: string, transport: string) => JSON.stringify([mockTemplateVersion, mode, scope, transport])
   const standardModelBinding = (offering: UpstreamOffering) => !!offering.current_configuration_revision || offering.public_model_id === offering.model_id ||
     offering.credential_scope === AICOST_PRIMARY_SCOPE && /^mdl-[0-9a-f]{32}$/.test(offering.public_model_id)
   function mockReadiness(offering: UpstreamOffering): Pick<UpstreamOffering, 'price_version_id' | 'price_ready' | 'connectivity_status' | 'can_publish'> {
     const price_version_id = mockPriceVersionId(offering)
     const price_ready = !!price_version_id && (offering.current_configuration_revision ? true : hasSourceModel(offering) && standardModelBinding(offering))
-    const mode = offering.capability === 'text' ? 'text_chat' : offering.capability
-    const transport = mode === 'image_edit' ? offeringMediaTransports.get(offering.offering_id) ?? templateMediaTransport : ''
-    const mapping = mockExecutionMapping(mode, offering.group ?? templateExecutionScope, transport)
-    const tests = [...operatorTests.values()].filter(test => !test.unsaved_configuration && test.model_id === offering.public_model_id && test.mode === mode)
-    const passed = tests.some(test => operatorTestMappings.get(test.id) === mapping && test.connectivity_status === 'passed')
-    return { price_version_id, price_ready, connectivity_status: passed ? 'passed' : tests.length ? 'stale' : 'untested',
+    return { price_version_id, price_ready, connectivity_status: 'untested',
        can_publish: price_ready && ['draft', 'unpublished'].includes(offering.status) }
   }
   function mockModelTestOptions(model: string): OperatorModelTestOptions {
     if (domain !== 'admin' || !session.hasSession()) throw new ApiError('请先登录运营后台', 401)
-    const offering = offerings.find(item => item.public_model_id === model)
+    const offering = offerings.find(item => item.offering_id === model || item.public_model_id === model)
     const catalogModel = Object.values(catalog).flat().find(item => item.model_id === (offering?.model_id ?? model))
     const modes: OperatorConfiguredTestMode[] = []
     if (offering?.status !== 'retired') {
@@ -451,13 +441,14 @@ export function createMockApi(domain: Domain, { canRevealAdminKeys = true } = {}
     clearToken: () => session.clearToken(),
     async modelConfiguration(model: string) {
       requireOperator()
-      const item = offerings.find(row => row.public_model_id === model)
+      const item = offerings.find(row => row.offering_id === model || row.public_model_id === model)
       if (!item) throw new ApiError('模型不存在', 404)
+      model = item.public_model_id
       const saved = capabilityDrafts.get(model) ?? mockCapabilityDraft(model)
       return {
         public_model_id: model, offering_id: item.offering_id, upstream_model_id: item.model_id,
         model_type: item.capability === 'text' ? 'text' : item.capability === 'video_generation' ? 'video' : 'image',
-        status: item.status, revision: saved.version, template: structuredClone(saved.template), public_description: item.public_description ?? '',
+        status: item.status, revision: saved.version, template: { ...structuredClone(saved.template), model_id: item.offering_id }, public_description: item.public_description ?? '',
         billing_unit: item.pricing_rule?.unit, pricing_rule: item.pricing_rule, markup_percent: item.aicost_billing?.markup_percent,
         supports_markup_edit: !!item.aicost_billing && !!item.pricing_rule,
         legacy_price_version_id: saved.version ? undefined : mockPriceVersionId(item), updated_at: now,
@@ -465,8 +456,9 @@ export function createMockApi(domain: Domain, { canRevealAdminKeys = true } = {}
     },
     async saveModelConfiguration(model: string, input: import('./model-templates').UpdateOperatorModelInput) {
       requireOperator()
-      const item = offerings.find(row => row.public_model_id === model)
+      const item = offerings.find(row => row.offering_id === model || row.public_model_id === model)
       if (!item) throw new ApiError('模型不存在', 404)
+      model = item.public_model_id
       const current = capabilityDrafts.get(model) ?? mockCapabilityDraft(model)
       if (input.expected_revision !== current.version || input.expected_status !== item.status) throw new ApiError('模型配置或状态已变化', 409, 'MODEL_CONFIGURATION_CONFLICT')
       const saved = { ...current, version: current.version + 1, source: 'saved' as const, template: structuredClone(input.template), status: item.status === 'published' ? 'published' as const : 'draft' as const }
@@ -486,23 +478,39 @@ export function createMockApi(domain: Domain, { canRevealAdminKeys = true } = {}
     async createModelConfiguration(input: import('./model-templates').CreateOperatorModelInput, channel: string) {
       requireOperator()
       const source = input.catalog_price ?? input.operator_declared
-      if (!source || offerings.some(item => item.model_id === source.model_id && item.credential_scope === (channel === 'aicost' ? AICOST_PRIMARY_SCOPE : channel))) {
+      const scope = channel === 'aicost' ? AICOST_PRIMARY_SCOPE : channel.startsWith('channel:') ? channel : `channel:${channel}`
+      const existing = source && offerings.find(item => item.model_id === source.model_id && item.credential_scope === scope)
+      if (!source || existing && existing.status !== 'retired') {
         throw new ApiError('该渠道模型已有配置', 409, 'MODEL_CONFIGURATION_CONFLICT')
       }
-      const id = nextId('model')
+      const id = existing?.public_model_id ?? nextId('model')
       const template = structuredClone(input.template)
       template.model_id = id
       const price = 'catalog_price' in input ? input.catalog_price : undefined
       const cap = template.capabilities[0]?.id ?? ''
-      const item: UpstreamOffering = { offering_id: nextId('offering'), source_snapshot_id: snapshotId, public_model_id: id, model_id: source.model_id, display_name: source.model_id,
+      let base = (source.model_id.split(/[/\\:]/).at(-1) ?? '').toLowerCase().replace(/[^a-z0-9._㐀-鿿-]+/g, '-').replace(/^[-.]+|[-.]+$/g, '') || 'model'
+      if (/^(mdl[-_]|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$)/.test(base)) base = `model-${base}`
+      const textEncoder = new TextEncoder()
+      while (textEncoder.encode(base).length > 128) base = base.slice(0, -1)
+      base = base.replace(/[-.]+$/g, '')
+      let callName = existing?.call_name
+      for (let suffix = 0; !callName; suffix++) {
+        const candidate = suffix ? `${base}-backup-${String(suffix).padStart(2, '0')}` : base
+        const owner = offerings.find(other => (other.call_name ?? (other.status === 'published' ? other.model_id : undefined)) === candidate)
+        if (owner && (owner.status !== 'retired' || owner.model_id !== source.model_id)) continue
+        if (owner) delete owner.call_name
+        callName = candidate
+      }
+      const item: UpstreamOffering = { offering_id: existing?.offering_id ?? nextId('offering'), source_snapshot_id: snapshotId, public_model_id: id, model_id: source.model_id, display_name: source.model_id, call_name: callName,
         capability: cap.startsWith('video_') ? 'video_generation' : cap.startsWith('text_') ? 'text' : 'image_generation',
-        status: 'draft', available: false, version: 1, credential_scope: channel === 'aicost' ? AICOST_PRIMARY_SCOPE : channel,
+        status: 'unpublished', available: false, version: 1, credential_scope: scope,
         current_configuration_revision: 1,
         pricing_rule: price?.pricing_rule ?? { unit: 'request', per_request: '0.1' }, public_description: input.public_description,
         aicost_billing: { markup_percent: source.markup_percent ?? '0', points_per_usd: '1', quota_per_usd: 1, evidence_reference: 'mock' },
         test_passed: 0, test_total: 0,
       }
-      offerings.push(item)
+      if (existing) Object.assign(existing, item)
+      else offerings.push(item)
       capabilityDrafts.set(id, { version: 1, status: 'draft', source: 'saved', template, updated_at: now, model_type: item.capability === 'text' ? 'text' : item.capability === 'video_generation' ? 'video' : 'image' })
       return this.modelConfiguration(id)
     },
@@ -991,14 +999,12 @@ export function createMockApi(domain: Domain, { canRevealAdminKeys = true } = {}
       const receipt: OperatorModelTest = {
         id: nextId('operator-model-test'), model_id: model, mode, status: 'succeeded', template_version: version,
         route: options?.routes?.[mode], ...(template ? { unsaved_configuration: true } : {}),
-        ...(skill ? { skill_applied: true } : !template ? { connectivity_status: 'passed' } : {}),
+        ...(skill ? { skill_applied: true } : {}),
         ...(text ? { stream: stream ?? true, ...(skill ? {} : { text: '这是模拟文字结果，未调用上游。' }) } : {}),
         media_ready: !text && !skill, billing: { status: 'unavailable' },
       }
       operatorTests.set(key, receipt)
       operatorTestInputs.set(key, signature)
-      const usedMedia = capability.inputs.some(input => (files[input.name]?.length ?? 0) > 0)
-      if (!skill && !template) operatorTestMappings.set(receipt.id, mockExecutionMapping(mode, templateExecutionScope, usedMedia ? templateMediaTransport : ''))
       return mockTestReceipt(receipt)
     },
     async operatorModelTestAttempt(key: string, signal?: AbortSignal) {
@@ -1086,6 +1092,20 @@ export function createMockApi(domain: Domain, { canRevealAdminKeys = true } = {}
       // This fixture has no aggregation worker or system sampler.
       return { stats: null, host: null, queue: null }
     },
+    async adminOverviewAiPressure(signal?: AbortSignal): Promise<AdminOverviewAiPressure> {
+      if (domain !== 'admin') throw new ApiError('仅运营人员可查看 AI 接口压力', 403)
+      requireFixtureSession()
+      signal?.throwIfAborted()
+      const sampled = Date.now()
+      const bucket = Math.floor(sampled / 5_000) * 5_000
+      const points = [6, 4, 7, 5, 3, 6, 8, 2, 4, 3, 1]
+      return {
+        scope: 'local_process', sampled_at: new Date(sampled).toISOString(),
+        active: { text: 3, image: 2, video: 1, total: 6 },
+        peak: 8, requests: 80, p95_ms: 2_480, timeout_rate: 0.025,
+        trend: Array.from({ length: 60 }, (_, index) => ({ time: new Date(bucket - (59 - index) * 5_000).toISOString(), active: points[(59 - index) % points.length] })),
+      }
+    },
     async triggerAdminWorker() { throw new ApiError('开发模拟数据不支持控制 Worker', 503, 'WORKER_CONTROL_UNAVAILABLE') },
     async restartAdminWorker() { throw new ApiError('开发模拟数据不支持控制 Worker', 503, 'WORKER_CONTROL_UNAVAILABLE') },
     async adminGenerations(filters: AdminGenerationFilters = {}, cursor = '') {
@@ -1094,7 +1114,8 @@ export function createMockApi(domain: Domain, { canRevealAdminKeys = true } = {}
       const from = filters.from ? businessFilterInstant(filters.from) : -Infinity
       const to = filters.to ? businessFilterInstant(filters.to) : Infinity
       const scope = [item, { ...unknownJob }].filter(task => (!filters.username || filters.username.toLowerCase() === task.username) && (!filters.model_id || filters.model_id === task.model_id) && (!filters.type || filters.type === task.type) && Date.parse(task.created_at) >= from && Date.parse(task.created_at) < to)
-      return generationPage(scope, filters.status ?? '', cursor)
+      const scopedTasks = filters.status === 'expired' ? scope.filter(task => task.status === 'expired') : scope
+      return generationPage(scopedTasks.map(task => task.status === 'expired' ? { ...task, status: 'failed' } : task), filters.status === 'expired' ? 'failed' : filters.status ?? '', cursor)
     },
     async adminMediaDetail(id: string, _signal?: AbortSignal) {
       if (domain !== 'admin') throw new ApiError('仅运营人员可查看运营任务', 403)
@@ -1371,7 +1392,6 @@ export function createMockApi(domain: Domain, { canRevealAdminKeys = true } = {}
       }
       if (existing) Object.assign(existing, result)
       else offerings.push(result)
-      if (input.media_input_transport) offeringMediaTransports.set(result.offering_id, input.media_input_transport)
       return { ...result, price_version_id: mockPriceVersionId(result), upstream_reference: { group, price_multiplier: multiplier, aicost_billing: savedBilling } }
     },
     async removeUpstreamDraft(id: string) {
@@ -1381,14 +1401,13 @@ export function createMockApi(domain: Domain, { canRevealAdminKeys = true } = {}
       const item = offerings[position]
       if (item.status === 'retired') return
       if (!['draft', 'unpublished'].includes(item.status) || item.listed_only) throw new ApiError('无法移除该模型，请刷新并确认模型已下架。', 409, 'MODEL_DRAFT_REMOVAL_BLOCKED')
-      if (item.status === 'unpublished' || previouslyPublishedOfferings.has(id) || item.test_total) {
-        item.status = 'retired'
-        item.available = false
-        return
-      }
-      offerings.splice(position, 1)
+      item.status = 'retired'
+      item.available = false
+      delete item.current_configuration_revision
+      delete item.pricing_rule
+      delete item.public_description
       capabilityDrafts.delete(item.public_model_id)
-      offeringMediaTransports.delete(id)
+      liveTemplates.delete(item.public_model_id)
     },
     async setUpstreamOfferingEnabled(id: string, enabled: boolean) {
       const offering = offerings.find(item => item.offering_id === id)

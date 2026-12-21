@@ -71,7 +71,7 @@ func currentTestIdentity(t *testing.T, status string, verify bool) currentTestDB
 				t.Fatalf("unexpected offering identity arguments: %v", args)
 			}
 			return currentTestRow{values: []any{currentTestOffering, "text", currentTestSnapshot, AICostPrimaryScope,
-				"text", "Example", "", "public-example", status, true}}
+				"text", "Example", "", status, true}}
 		case currentConfigurationVerifySourceSQL:
 			if !verify || len(args) != 4 || args[0] != currentTestSnapshot || args[1] != AICostPrimaryScope || args[2] != "text" {
 				t.Fatalf("unexpected verification of retained source: %v", args)
@@ -194,12 +194,15 @@ func TestReadCurrentActivationRejectsInvalidWithoutLegacyFallback(t *testing.T) 
 		name     string
 		row      currentTestRow
 		expected error
+		priceID  string
 	}{
-		{"absent", currentTestRow{err: pgx.ErrNoRows}, ErrReviewUnavailable},
+		{"absent", currentTestRow{err: pgx.ErrNoRows}, ErrReviewUnavailable, ""},
 		{"hidden", currentTestRow{values: []any{currentTestToken, "text", "chat", AICostPrimaryScope, "text", "", prepared.ExecutionConstraints,
-			[]byte(source.Specification), price.PricingRule, currentTestOffering, 3, now, price.UpstreamReference, price.BillingUnit, false}}, ErrActivationConfiguration},
-		{"visible", currentTestRow{values: []any{currentTestToken, "text", "chat", AICostPrimaryScope, "text", "", prepared.ExecutionConstraints,
-			[]byte(source.Specification), price.PricingRule, currentTestOffering, 3, now, price.UpstreamReference, price.BillingUnit, true}}, nil},
+			[]byte(source.Specification), price.PricingRule, currentTestOffering, 3, now, price.UpstreamReference, price.BillingUnit, false, currentTestToken, nil}}, ErrActivationConfiguration, ""},
+		{"snapshot fallback", currentTestRow{values: []any{currentTestToken, "text", "chat", AICostPrimaryScope, "text", "", prepared.ExecutionConstraints,
+			[]byte(source.Specification), price.PricingRule, currentTestOffering, 3, now, price.UpstreamReference, price.BillingUnit, true, currentTestToken, nil}}, nil, currentTestToken},
+		{"persistent price", currentTestRow{values: []any{currentTestToken, "text", "chat", AICostPrimaryScope, "text", "", prepared.ExecutionConstraints,
+			[]byte(source.Specification), price.PricingRule, currentTestOffering, 2, now, price.UpstreamReference, price.BillingUnit, true, currentTestSnapshot, nil}}, nil, currentTestSnapshot},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db := currentTestDB(func(query string, args ...any) pgx.Row {
@@ -209,7 +212,7 @@ func TestReadCurrentActivationRejectsInvalidWithoutLegacyFallback(t *testing.T) 
 				return tc.row
 			})
 			got, err := readCurrentActivation(t.Context(), db, "public-example", now)
-			if !errors.Is(err, tc.expected) || err == nil && (!got.CurrentConfiguration || got.ID != currentTestToken || got.Price.ID != got.ID || got.Price.OfferingID != currentTestOffering) {
+			if !errors.Is(err, tc.expected) || err == nil && (!got.CurrentConfiguration || got.ID != currentTestToken || got.Price.ID != tc.priceID || got.Price.OfferingID != currentTestOffering) {
 				t.Fatalf("unexpected activation provenance: %+v; %v", got, err)
 			}
 		})

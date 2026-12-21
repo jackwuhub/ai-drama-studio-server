@@ -3,15 +3,11 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
-	"slices"
-	"strings"
 
 	"ai-drama-studio-server/internal/auth"
 	"ai-drama-studio-server/internal/generation"
-	"ai-drama-studio-server/internal/skills"
 	"github.com/gin-gonic/gin"
 )
 
@@ -37,18 +33,18 @@ func validationUser(c *gin.Context, authentication validationAuthentication) (st
 	return user.ID, true
 }
 
-func registerModelValidationRoute(admin *gin.RouterGroup, authentication *auth.Service, service GenerationService, skillCatalog skills.Service) {
+func registerModelValidationRoute(admin *gin.RouterGroup, authentication *auth.Service, service GenerationService) {
 	if service == nil {
 		return
 	}
 	admin.POST("/model-validation/generations", func(c *gin.Context) {
 		if userID, ok := validationUser(c, authentication); ok {
-			submitGenerationFor(c, service, userID, "", &skillCatalog)
+			submitGenerationFor(c, service, userID, "", true)
 		}
 	})
 }
 
-func registerOneClickModelValidationRoute(admin *gin.RouterGroup, authentication validationAuthentication, service modelValidationService, skillCatalog skills.Service) {
+func registerOneClickModelValidationRoute(admin *gin.RouterGroup, authentication validationAuthentication, service modelValidationService) {
 	admin.POST("/model-validation/one-click", func(c *gin.Context) {
 		userID, ok := validationUser(c, authentication)
 		if !ok {
@@ -72,12 +68,6 @@ func registerOneClickModelValidationRoute(admin *gin.RouterGroup, authentication
 			return
 		}
 		request := generation.ValidationRequest{UserID: userID, ModelID: input.ModelID, SkillID: input.SkillID, IdempotencyKey: key}
-		if input.SkillID != "" {
-			skill, err := skillCatalog.Detail(c.Request.Context(), strings.ToLower(input.SkillID))
-			request.ValidationSkill = func(capability string) (string, error) {
-				return validationSkill(skill, err, input.ModelID, capability)
-			}
-		}
 		emit := generationEmitter(c)
 		result, streaming, err := service.SubmitValidation(c.Request.Context(), request, emit)
 		if !streaming {
@@ -85,18 +75,4 @@ func registerOneClickModelValidationRoute(admin *gin.RouterGroup, authentication
 		}
 		writeGenerationResponse(c, result, err, emit)
 	})
-}
-
-func validationSkill(skill skills.Skill, err error, modelID, capability string) (string, error) {
-	if errors.Is(err, skills.ErrMissing) {
-		return "", generation.ErrValidationSkill
-	}
-	if err != nil {
-		return "", generation.ErrServiceUnavailable
-	}
-	if skill.Status != "published" || !slices.Contains(skill.ApplicableCapabilities, capability) ||
-		(len(skill.ApplicableModels) > 0 && !slices.Contains(skill.ApplicableModels, modelID)) || strings.TrimSpace(skill.Markdown) == "" {
-		return "", generation.ErrValidationSkill
-	}
-	return skill.Markdown, nil
 }

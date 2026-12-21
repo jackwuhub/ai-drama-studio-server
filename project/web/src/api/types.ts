@@ -19,7 +19,7 @@ export interface UserOverviewDay {
 export interface UserOverview { days: UserOverviewDay[] }
 export type UsageWindow = '24h' | '7d'
 export interface UsageMetrics { calls: number; charged_points: string; refunded_points: string; net_points: string }
-export interface UsageSeries { model_id: string | null; model_name: string; other: boolean }
+export interface UsageSeries { model_id: string | null; model_name: string; other: boolean; model_filter?: string }
 export interface UsageBucket {
   start: string; end: string; source: 'snapshot' | 'live' | 'missing'
   metrics: UsageMetrics | null
@@ -45,6 +45,7 @@ export interface UsageDetailFilter {
   start: string
   end: string
   model_id?: string
+  model_filter?: string
   key_id?: string
 }
 export interface UsageDetailItem {
@@ -78,7 +79,7 @@ export interface Referral { user_id: string; account: string; bound_at: string }
 export interface AdminReferral { upstream_user_id: string; upstream_account: string; downstream_user_id: string; downstream_account: string; bound_at: string }
 export interface AdminReferralFilters { upstream_username?: string; from?: string; to?: string }
 export interface Wallet { available_points: string; reserved_points: string; version: number }
-export interface TaskBilling { actual_charged_points: string | null; reserved_points: string; due_points: string | null }
+export interface TaskBilling { settlement_status?: 'charged' | 'pending' | 'unknown'; actual_charged_points: string | null; reserved_points: string; due_points: string | null }
 export interface Consumption extends TaskBilling { job_id: string; model: string; icon?: string; type: string; status: string; called_at: string; input_tokens?: number; output_tokens?: number; charged_points: string; refunded_points: string; billing_unit?: string; prepaid_points?: string }
 export interface ConsumptionPage extends Page<Consumption> { available_points: string; reserved_points?: string; total_recharged_points: string; total_consumed_points: string; usage_by_type?: { text: string; image: string; video: string }; usage_by_model?: { type: string; model: string; points: string }[]; model_filters?: { offering_id: string; model: string }[] }
 export interface Membership { active: boolean; expires_at: string | null; redeemed_count: number }
@@ -197,11 +198,11 @@ export interface GenerationDetails {
 }
 export interface GenerationProgress { percent?: number; stage?: string; updated_at?: string }
 export interface Generation extends TaskBilling { id: string; type: 'text' | 'image' | 'video'; model: string; model_id?: string; icon?: string; status: string; charged_points: string; refunded_points?: string; created_at: string; updated_at: string; download_available: boolean; result_state?: 'pending' | 'available' | 'expired' | 'unavailable'; result_expires_at?: string; details?: GenerationDetails; progress?: GenerationProgress }
-export interface AdminGeneration extends TaskBilling { id: string; username: string; type: 'text' | 'image' | 'video'; model: string; model_id?: string; icon?: string; status: string; status_reason?: 'response_incomplete' | 'operator_closed'; charged_points: string; refunded_points: string; refundable: boolean; created_at: string; upstream_consume_raw: string | null; upstream_refund_raw: string | null; upstream_net_usd?: string | null }
+export interface AdminGeneration extends TaskBilling { id: string; username: string; type: 'text' | 'image' | 'video'; model: string; model_id?: string; icon?: string; status: string; status_reason?: 'response_incomplete' | 'operator_closed' | 'submit_timeout_unconfirmed' | 'legacy_expired'; charged_points: string; refunded_points: string; refundable: boolean; created_at: string; upstream_consume_raw: string | null; upstream_refund_raw: string | null; upstream_net_usd?: string | null }
 export interface AdminMediaDetail { id: string; type: 'image' | 'video'; details?: GenerationDetails }
 export interface GenerationRefund { id: string; refunded_points: string; refund_amount: string; replayed: boolean }
 export interface AdminGenerationClose { id: string; status: 'expired'; status_reason: 'operator_closed'; replayed: boolean }
-export interface AdminGenerationFilters { username?: string; model_id?: string; type?: 'text' | 'image' | 'video' | ''; status?: string; from?: string; to?: string }
+export interface AdminGenerationFilters { username?: string; model_id?: string; offering_id?: string; type?: 'text' | 'image' | 'video' | ''; status?: string; from?: string; to?: string }
 export interface AdminOverview {
   stats: AdminOverviewStats | null
   host: AdminOverviewHost | null
@@ -209,8 +210,18 @@ export interface AdminOverview {
   runtime?: AdminOverviewRuntime | null
   stats_unavailable?: boolean
 }
+export interface AdminOverviewAiPressure {
+  scope: 'local_process'
+  sampled_at: string
+  active: { text: number; image: number; video: number; total: number }
+  peak: number
+  requests: number
+  p95_ms?: number
+  timeout_rate?: number
+  trend: { time: string; active: number }[]
+}
 export interface AdminOverviewRuntime {
-  model_stability?: { from: string; to: string; finished: number; models: { model_id: string; model_name: string; failed: number; finished: number }[] } | null
+  model_stability?: { from: string; to: string; finished: number; models: { offering_id?: string; model_id?: string; model_name: string; failed: number; finished: number }[] } | null
   worker?: {
     scope: 'local_api'
     kind: 'reconciliation'
@@ -234,7 +245,8 @@ export interface AdminOverviewRuntime {
 export type AdminOverviewTaskFilter = 'all' | 'failed' | 'settlement_pending' | 'submit_unknown'
 export interface AdminOverviewTask {
   id: string
-  model_id: string
+  offering_id?: string
+  model_id?: string
   model_name: string
   capability: string
   status: string
@@ -254,12 +266,13 @@ export interface AdminOverviewStats {
   trend: AdminOverviewDay[]
   models: AdminOverviewModel[]
   model_rankings?: Record<AdminOverviewRankMetric, AdminOverviewModel[]>
-  finance: AdminOverviewFinance
+  finance: AdminOverviewFinanceTotals
   queue: AdminOverviewQueue | null
 }
 export type AdminOverviewRankMetric = 'calls' | 'failed' | 'net_points'
 export interface AdminOverviewModel {
-  model_id: string
+  offering_id?: string
+  model_id?: string
   model_name: string
   capability: string
   calls: number
@@ -281,17 +294,15 @@ export interface AdminOverviewDay extends Partial<AdminOverviewFinance> {
   active_users?: number
   calls_by_type?: Record<string, number> | null
 }
-export interface AdminOverviewFinance {
+export interface AdminOverviewFinanceTotals {
+  net_points: string
+  matched_upstream_usd: string | null
+  verified_difference_usd: string | null
+}
+export interface AdminOverviewFinance extends AdminOverviewFinanceTotals {
   charged_points?: string
   refunded_points?: string
-  net_points: string
-  matched_net_points: string
-  unknown_net_points: string
-  matched_upstream_usd: string | null
   matched_points_usd: string | null
-  verified_difference_usd: string | null
-  matched_jobs: number
-  unknown_jobs: number
   coverage_ratio: number | null
 }
 export interface AdminOverviewQueue {
@@ -497,6 +508,7 @@ export interface UpstreamOffering {
   manual_source?: boolean
   source_snapshot_id: string
   public_model_id: string
+  call_name?: string
   model_id: string
   display_name: string
   capability: string

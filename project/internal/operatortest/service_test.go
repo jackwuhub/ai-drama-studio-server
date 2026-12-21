@@ -75,116 +75,19 @@ func TestRestartRetainsIdempotencyAndReceipt(t *testing.T) {
 	}
 }
 
-type stubConnectivityRunner struct {
+type stubDiagnosticRunner struct {
 	stubRunner
-	begin  func(string, string) error
-	finish func(string, string) error
-	stage  string
-	task   string
+	stage string
+	task  string
 }
 
-func (s *stubConnectivityRunner) ConnectivityProbeModes(context.Context, string, string) ([]string, error) {
-	return []string{generation.ProbeText}, nil
-}
-func (s *stubConnectivityRunner) PlanConnectivityProbe(context.Context, string, string, string) (generation.OperatorProbePlan, error) {
-	return generation.OperatorProbePlan{Mode: generation.ProbeText, Prompt: "fixed"}, nil
-}
-func (s *stubConnectivityRunner) BeginConnectivityProbe(_ context.Context, _ generation.OperatorProbePlan, operator, id string) error {
-	return s.begin(operator, id)
-}
-func (s *stubConnectivityRunner) FinishConnectivityProbe(_ context.Context, _ generation.OperatorProbePlan, id, status string) error {
-	return s.finish(id, status)
-}
-func (s *stubConnectivityRunner) RunOperatorProbe(ctx context.Context, _ generation.OperatorProbePlan, report func(generation.OperatorProbeUpdate)) {
+func (s *stubDiagnosticRunner) RunOperatorProbe(ctx context.Context, _ generation.OperatorProbePlan, report func(generation.OperatorProbeUpdate)) {
 	s.runs.Add(1)
 	if ctx.Err() != nil {
 		return
 	}
 	report(generation.OperatorProbeUpdate{Stage: s.stage, Text: "sample", BillingStatus: "unavailable", UpstreamTaskID: s.task})
 	close(s.done)
-}
-
-func TestSavedPriceConnectivityUsesDurableBoundReceipt(t *testing.T) {
-	for _, tc := range []struct{ stage, evidence, receiptStatus string }{
-		{"succeeded", "passed", "passed"}, {"failed", "failed", "failed"}, {"submit_unknown", "failed", "failed"}, {"succeeded", "passed", "unavailable"},
-	} {
-		t.Run(tc.stage+"/"+tc.receiptStatus, func(t *testing.T) {
-			const operator, key, model, price = "operator", "key", "model", "saved-price"
-			runner := &stubConnectivityRunner{stubRunner: stubRunner{done: make(chan struct{})}, stage: tc.stage}
-			dir := filepath.Join(t.TempDir(), "journal")
-			s, err := New(dir, runner)
-			if err != nil {
-				t.Fatal(err)
-			}
-			readFile := func(id string) (journal, error) {
-				var j journal
-				raw, err := os.ReadFile(s.path(operator, id))
-				if err == nil {
-					err = json.Unmarshal(raw, &j)
-				}
-				return j, err
-			}
-			runner.begin = func(gotOperator, id string) error {
-				j, err := readFile(id)
-				if err != nil || j.Status != "submitting" || j.Connectivity != "pending" || j.PriceVersionID != price || gotOperator != operator {
-					t.Errorf("reservation was not durable before evidence: %+v %v", j, err)
-					return ErrStorage
-				}
-				return nil
-			}
-			runner.finish = func(id, status string) error {
-				j, err := readFile(id)
-				if err != nil || j.Status != tc.stage || status != tc.evidence || j.Connectivity != "pending" || j.PriceVersionID != price {
-					t.Errorf("terminal observation was not durable before evidence: %+v %v status %s", j, err, status)
-					return ErrStorage
-				}
-				if tc.receiptStatus == "unavailable" {
-					return ErrStorage
-				}
-				return nil
-			}
-			request, disconnect := context.WithCancel(t.Context())
-			defer disconnect()
-			r, err := s.StartWithPrice(request, operator, key, model, generation.ProbeText, price)
-			disconnect()
-			if err != nil || r.Connectivity != "pending" || r.PriceVersionID != price {
-				t.Fatalf("start: %+v %v", r, err)
-			}
-			select {
-			case <-runner.done:
-			case <-time.After(3 * time.Second):
-				t.Fatal("detached runner did not finish")
-			}
-			reopened, err := New(dir, runner)
-			if err != nil {
-				t.Fatal(err)
-			}
-			got, err := reopened.StartWithPrice(t.Context(), operator, key, model, generation.ProbeText, price)
-			if err != nil || got.Status != tc.stage || got.Connectivity != tc.receiptStatus || runner.runs.Load() != 1 {
-				t.Fatalf("replay: %+v %v", got, err)
-			}
-			for _, other := range []string{"", "another-price"} {
-				if _, err := reopened.StartWithPrice(t.Context(), operator, key, model, generation.ProbeText, other); !errors.Is(err, ErrConflict) {
-					t.Fatalf("different price %q did not conflict: %v", other, err)
-				}
-			}
-		})
-	}
-}
-
-func TestSavedPriceConnectivityNeverDispatchesWithoutReservation(t *testing.T) {
-	runner := &stubConnectivityRunner{begin: func(string, string) error { return generation.ErrOperatorProbePrice }}
-	s, err := New(filepath.Join(t.TempDir(), "journal"), runner)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.StartWithPrice(t.Context(), "operator", "key", "model", "", "saved-price"); !errors.Is(err, generation.ErrOperatorProbePrice) {
-		t.Fatal(err)
-	}
-	r, err := s.StartWithPrice(t.Context(), "operator", "key", "model", "", "saved-price")
-	if err != nil || r.Status != "failed" || r.Connectivity != "unavailable" || runner.runs.Load() != 0 {
-		t.Fatalf("failed begin must be final and dispatch nothing: %+v %v", r, err)
-	}
 }
 
 func TestKnownTaskWithoutResultSurvivesReopenWithoutDispatchOrVerdict(t *testing.T) {
@@ -196,12 +99,7 @@ func TestKnownTaskWithoutResultSurvivesReopenWithoutDispatchOrVerdict(t *testing
 		t.Run(tc.stage+"/"+tc.task, func(t *testing.T) {
 			const operator, key, model, mode = "operator", "key", "model", "video_generation"
 			runner := &stubConfiguredRunner{
-				stubConnectivityRunner: &stubConnectivityRunner{stubRunner: stubRunner{done: make(chan struct{})}, stage: tc.stage, task: tc.task,
-					begin: func(string, string) error { return nil },
-					finish: func(string, string) error {
-						t.Error("an unobserved result must not be recorded as connectivity evidence")
-						return nil
-					}}, recordsConnectivity: true,
+				stubDiagnosticRunner: &stubDiagnosticRunner{stubRunner: stubRunner{done: make(chan struct{})}, stage: tc.stage, task: tc.task},
 			}
 			dir := filepath.Join(t.TempDir(), "journal")
 			s, err := New(dir, runner)
@@ -223,7 +121,7 @@ func TestKnownTaskWithoutResultSurvivesReopenWithoutDispatchOrVerdict(t *testing
 				t.Fatal(err)
 			}
 			byID, err := reopened.Status(operator, started.ID)
-			if err != nil || byID.Status != tc.want || byID.Connectivity != "unavailable" || byID.MediaReady {
+			if err != nil || byID.Status != tc.want || byID.Connectivity != "" || byID.MediaReady {
 				t.Fatalf("unexpected persisted status: %+v %v", byID, err)
 			}
 			byKey, err := reopened.Lookup(operator, key)
@@ -269,11 +167,10 @@ func TestLegacyOperatorObservationTimeoutDoesNotMaskDefiniteFailure(t *testing.T
 }
 
 type stubConfiguredRunner struct {
-	*stubConnectivityRunner
-	plans               int
-	bind                func(string, string) error
-	route               *modeltemplate.Route
-	recordsConnectivity bool
+	*stubDiagnosticRunner
+	plans int
+	bind  func(string, string) error
+	route *modeltemplate.Route
 }
 
 func (s *stubConfiguredRunner) ConfiguredProbeOptions(context.Context, string, string) (generation.ConfiguredProbeOptions, error) {
@@ -285,11 +182,14 @@ func (s *stubConfiguredRunner) PlanConfiguredProbe(_ context.Context, _, price, 
 		return generation.OperatorProbePlan{}, generation.ErrOperatorProbePrice
 	}
 	s.plans++
-	return generation.OperatorProbePlan{Mode: mode, Prompt: "operator-private-prompt", ReferenceImage: true, Route: s.route, RecordsConnectivity: s.recordsConnectivity}, nil
+	return generation.OperatorProbePlan{Mode: mode, Prompt: "operator-private-prompt", ReferenceImage: true, Route: s.route}, nil
 }
 
-func (s *stubConfiguredRunner) BindConfiguredProbeSource(_ generation.OperatorProbePlan, operator, id string) error {
-	return s.bind(operator, id)
+func (s *stubConfiguredRunner) BindConfiguredProbeReceipt(_ context.Context, _ generation.OperatorProbePlan, operator, id string) error {
+	if s.bind != nil {
+		return s.bind(operator, id)
+	}
+	return nil
 }
 
 const privateEcho = "echo-of-private-stage-content"
@@ -307,8 +207,7 @@ func (s skillEchoRunner) RunOperatorProbe(_ context.Context, _ generation.Operat
 func TestOperatorSkillReceiptAndJournalNeverKeepEchoedContent(t *testing.T) {
 	const operator, key, model, mode = "operator", "key", "model", "image_generation"
 	runner := skillEchoRunner{&stubConfiguredRunner{
-		stubConnectivityRunner: &stubConnectivityRunner{stubRunner: stubRunner{done: make(chan struct{})}},
-		bind:                   func(string, string) error { return nil },
+		stubDiagnosticRunner: &stubDiagnosticRunner{stubRunner: stubRunner{done: make(chan struct{})}},
 	}}
 	dir := filepath.Join(t.TempDir(), "journal")
 	s, err := New(dir, runner)
@@ -357,9 +256,8 @@ func TestConfiguredOperatorProbeDigestBindsFilesParametersAndVersion(t *testing.
 	const privateFile = "private-input-contents"
 	route := modeltemplate.Route{Method: http.MethodPost, Path: "/v1/images/edits"}
 	runner := &stubConfiguredRunner{
-		stubConnectivityRunner: &stubConnectivityRunner{stubRunner: stubRunner{done: make(chan struct{})}, stage: "succeeded"},
-		route:                  &route,
-		recordsConnectivity:    true,
+		stubDiagnosticRunner: &stubDiagnosticRunner{stubRunner: stubRunner{done: make(chan struct{})}, stage: "succeeded"},
+		route:                &route,
 	}
 	dir := filepath.Join(t.TempDir(), "journal")
 	s, err := New(dir, runner)
@@ -372,29 +270,21 @@ func TestConfiguredOperatorProbeDigestBindsFilesParametersAndVersion(t *testing.
 			Files:      map[string][][]byte{"images": {[]byte(privateFile), []byte("second-file")}},
 		}
 	}
-	runner.begin = func(owner, id string) error {
+	runner.bind = func(owner, id string) error {
 		raw, err := os.ReadFile(s.path(owner, id))
 		var j journal
 		if err != nil || json.Unmarshal(raw, &j) != nil || !idPattern.MatchString(j.InputDigest) || j.Input.Prompt != "" || j.TemplateVersion != 3 ||
-			j.Route == nil || *j.Route != route || j.Status != "submitting" || j.Connectivity != "pending" || j.PriceVersionID != "" ||
+			j.Route == nil || *j.Route != route || j.Status != "submitting" || j.Connectivity != "" || j.PriceVersionID != "" ||
 			strings.Contains(string(raw), privateFile) || strings.Contains(string(raw), "operator-private-prompt") {
 			t.Errorf("reservation failed to keep input private: %+v %v", j, err)
 			return ErrStorage
 		}
 		return nil
 	}
-	runner.finish = func(id string, status string) error {
-		raw, err := os.ReadFile(s.path(operator, id))
-		var j journal
-		if err != nil || json.Unmarshal(raw, &j) != nil || status != "passed" || j.Status != "succeeded" || j.Connectivity != "pending" ||
-			j.PriceVersionID != "" || j.Route == nil || *j.Route != route {
-			t.Errorf("terminal observation was not durable before evidence: %+v %v status %s", j, err, status)
-			return ErrStorage
-		}
-		return nil
-	}
-	r, err := s.StartConfigured(t.Context(), operator, key, model, mode, input())
-	if err != nil || r.Input.Prompt != "" || !r.Input.Image || r.Connectivity != "pending" || r.PriceVersionID != "" || r.Route == nil || *r.Route != route {
+	request, disconnect := context.WithCancel(t.Context())
+	r, err := s.StartConfigured(request, operator, key, model, mode, input())
+	disconnect()
+	if err != nil || r.Input.Prompt != "" || !r.Input.Image || r.Connectivity != "" || r.PriceVersionID != "" || r.Route == nil || *r.Route != route {
 		t.Fatalf("start: %+v %v", r, err)
 	}
 	select {
@@ -407,7 +297,7 @@ func TestConfiguredOperatorProbeDigestBindsFilesParametersAndVersion(t *testing.
 		t.Fatal(err)
 	}
 	got, err := reopened.StartConfigured(t.Context(), operator, key, model, mode, input())
-	if err != nil || got.ID != r.ID || got.Connectivity != "passed" || got.Status != "succeeded" || got.TemplateVersion != 3 || got.Route == nil || *got.Route != route {
+	if err != nil || got.ID != r.ID || got.Connectivity != "" || got.Status != "succeeded" || got.TemplateVersion != 3 || got.Route == nil || *got.Route != route {
 		t.Fatalf("replay: %+v %v", got, err)
 	}
 	for _, tc := range []struct {
@@ -434,10 +324,8 @@ func TestConfiguredOperatorProbeDigestBindsFilesParametersAndVersion(t *testing.
 			}
 		})
 	}
-	for _, price := range []string{"", "saved-price"} {
-		if _, err := reopened.StartWithPrice(t.Context(), operator, key, model, mode, price); !errors.Is(err, ErrConflict) {
-			t.Fatalf("legacy dispatch should never replay configured attempt: %v", err)
-		}
+	if _, err := reopened.Start(t.Context(), operator, key, model, mode); !errors.Is(err, ErrConflict) {
+		t.Fatalf("legacy dispatch should never replay configured attempt: %v", err)
 	}
 	if runner.plans != 1 || runner.runs.Load() != 1 {
 		t.Fatalf("replay or conflict started planner or runner: %d, %d", runner.plans, runner.runs.Load())
@@ -446,7 +334,7 @@ func TestConfiguredOperatorProbeDigestBindsFilesParametersAndVersion(t *testing.
 
 func TestConfiguredDiagnosticBindsSourceAfterReservationAndFailsClosed(t *testing.T) {
 	const operator, key = "operator", "key"
-	runner := &stubConfiguredRunner{stubConnectivityRunner: &stubConnectivityRunner{}}
+	runner := &stubConfiguredRunner{stubDiagnosticRunner: &stubDiagnosticRunner{}}
 	s, err := New(filepath.Join(t.TempDir(), "journal"), runner)
 	if err != nil {
 		t.Fatal(err)
@@ -469,10 +357,10 @@ func TestConfiguredDiagnosticBindsSourceAfterReservationAndFailsClosed(t *testin
 	}
 }
 
-func TestConfiguredEvidenceDoesNotDispatchIfBeginRejectsStaleTemplate(t *testing.T) {
+func TestConfiguredReceiptDoesNotDispatchIfBindingRejectsStaleTemplate(t *testing.T) {
 	runner := &stubConfiguredRunner{
-		stubConnectivityRunner: &stubConnectivityRunner{begin: func(_, _ string) error { return generation.ErrOperatorProbeTemplate }},
-		recordsConnectivity:    true,
+		stubDiagnosticRunner: &stubDiagnosticRunner{},
+		bind:                 func(_, _ string) error { return generation.ErrOperatorProbeTemplate },
 	}
 	s, err := New(filepath.Join(t.TempDir(), "journal"), runner)
 	if err != nil {
@@ -483,8 +371,8 @@ func TestConfiguredEvidenceDoesNotDispatchIfBeginRejectsStaleTemplate(t *testing
 		t.Fatalf("got %v", err)
 	}
 	got, err := s.Lookup("operator", "key")
-	if err != nil || got.Status != "failed" || got.Connectivity != "unavailable" || runner.runs.Load() != 0 {
-		t.Fatalf("failed reserve dispatched or left misleading evidence: %+v %v", got, err)
+	if err != nil || got.Status != "failed" || got.Connectivity != "" || runner.runs.Load() != 0 {
+		t.Fatalf("failed binding dispatched or left misleading result: %+v %v", got, err)
 	}
 }
 
@@ -496,7 +384,7 @@ func TestConfiguredReceiptsReadLegacyAndRejectCrossContractReplay(t *testing.T) 
 		{"configured-interrupted", "", "pending", "unavailable"},
 	} {
 		t.Run(tc.key, func(t *testing.T) {
-			runner := &stubConfiguredRunner{stubConnectivityRunner: &stubConnectivityRunner{}}
+			runner := &stubConfiguredRunner{stubDiagnosticRunner: &stubDiagnosticRunner{}}
 			s, err := New(filepath.Join(t.TempDir(), "journal"), runner)
 			if err != nil {
 				t.Fatal(err)

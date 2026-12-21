@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, useId } from 'vue'
 import type { Model } from '../../api/types'
+import { formatBusinessNumber } from '../../shared/business-number.ts'
 import KeyModelInfo from './KeyModelInfo.vue'
 import { keyModelCategories, keyModelLimit, keyModelName, keyModelSelection, type KeyModelCategory } from './model-picker'
 
@@ -34,7 +35,7 @@ function removeModel(id: string) {
   <div class="model-picker">
     <section class="model-panel" :aria-labelledby="`${headingId}-available`">
       <header class="model-panel-header">
-        <div class="model-panel-heading"><h4 :id="`${headingId}-available`">可加入模型</h4><span>{{ selection.available.length }} 个可加入</span></div>
+        <div class="model-panel-heading"><h4 :id="`${headingId}-available`">可加入模型</h4><span>{{ formatBusinessNumber(selection.available.length) }} 个可加入</span></div>
         <a-input v-model:value="search" allow-clear placeholder="搜索模型名称" aria-label="搜索可加入模型" @press-enter.prevent />
         <div class="model-filters" role="group" aria-label="按模型类型筛选">
           <a-button v-for="item in keyModelCategories" :key="item.value" size="small" :type="category === item.value ? 'primary' : 'default'" :aria-pressed="category === item.value" @click="category = item.value">{{ item.label }}</a-button>

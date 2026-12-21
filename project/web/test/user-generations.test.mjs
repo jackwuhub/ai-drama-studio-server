@@ -13,7 +13,7 @@ const js = ts.transpileModule(script, { compilerOptions: { module: ts.ModuleKind
 const linked = js.replace(/from ['"](vue|@ant-design\/icons-vue|\.\.?\/[^'"]+)['"]/g, (_, name) => {
   const path = name === 'vue' ? import.meta.resolve(name)
     : name === '@ant-design/icons-vue' ? 'data:text/javascript,export const DownloadOutlined = {}, EyeOutlined = {}, ReloadOutlined = {}'
-    : name.endsWith('.vue') ? 'data:text/javascript,export default {}' : new URL(`${name}.ts`, url).href
+    : name.endsWith('.vue') ? 'data:text/javascript,export default {}' : new URL(name.endsWith('.ts') ? name : `${name}.ts`, url).href
   return `from ${JSON.stringify(path)}`
 })
 const { default: component } = await import(`data:text/javascript,${encodeURIComponent(linked)}`)
@@ -61,12 +61,12 @@ test('four cards show server totals, not the current list page or active status'
   const cardCounts = () => view.filters.map(filter => view.filterCount(filter.countKey))
   try {
     assert.deepEqual(cardCounts(), ['—', '—', '—', '—'])
-    state.generationSummary = { all: 1523, in_progress: 0, download_available: 37, unfinished: 16 }
-    assert.deepEqual(cardCounts(), ['1,523', '0', '37', '16'])
+    state.generationSummary = { all: 15234, in_progress: 0, download_available: 1537, unfinished: 16 }
+    assert.deepEqual(cardCounts(), ['1.52万', '0', '1537', '16'])
     state.generationStatus = 'in_progress'
     state.generations = []
     assert.equal(view.activeFilter, 'running')
-    assert.deepEqual(cardCounts(), ['1,523', '0', '37', '16'])
+    assert.deepEqual(cardCounts(), ['1.52万', '0', '1537', '16'])
     state.generationType = 'image'
     state.generationSummary = { all: 12, in_progress: 0, download_available: 1, unfinished: 8 }
     assert.deepEqual(cardCounts(), ['12', '0', '1', '8'])

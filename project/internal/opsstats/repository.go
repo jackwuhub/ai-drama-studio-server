@@ -16,7 +16,7 @@ type Report struct {
 	Trend         []Day         `json:"trend"`
 	Models        []Model       `json:"models"`
 	ModelRankings ModelRankings `json:"model_rankings"`
-	Finance       Finance       `json:"finance"`
+	Finance       FinanceTotals `json:"finance"`
 	Queue         *Queue        `json:"queue"`
 }
 
@@ -40,7 +40,7 @@ type ModelRankings struct {
 }
 
 type Model struct {
-	ModelID    string `json:"model_id"`
+	OfferingID string `json:"offering_id"`
 	ModelName  string `json:"model_name"`
 	Capability string `json:"capability"`
 	Calls      int64  `json:"calls"`
@@ -50,18 +50,18 @@ type Model struct {
 	NetPoints  string `json:"net_points"`
 }
 
+type FinanceTotals struct {
+	NetPoints             string  `json:"net_points"`
+	MatchedUpstreamUSD    *string `json:"matched_upstream_usd"`
+	VerifiedDifferenceUSD *string `json:"verified_difference_usd"`
+}
+
 type Finance struct {
-	ChargedPoints         string   `json:"charged_points"`
-	RefundedPoints        string   `json:"refunded_points"`
-	NetPoints             string   `json:"net_points"`
-	MatchedNetPoints      string   `json:"matched_net_points"`
-	UnknownNetPoints      string   `json:"unknown_net_points"`
-	MatchedUpstreamUSD    *string  `json:"matched_upstream_usd"`
-	MatchedPointsUSD      *string  `json:"matched_points_usd"`
-	VerifiedDifferenceUSD *string  `json:"verified_difference_usd"`
-	MatchedJobs           int64    `json:"matched_jobs"`
-	UnknownJobs           int64    `json:"unknown_jobs"`
-	CoverageRatio         *float64 `json:"coverage_ratio"`
+	FinanceTotals
+	ChargedPoints    string   `json:"charged_points"`
+	RefundedPoints   string   `json:"refunded_points"`
+	MatchedPointsUSD *string  `json:"matched_points_usd"`
+	CoverageRatio    *float64 `json:"coverage_ratio"`
 }
 
 type Queue struct {
@@ -148,7 +148,7 @@ func (s *Service) readHistory(ctx context.Context, days int) (Report, error) {
 	}
 	models, err := selectRows(ctx, tx, modelsSQL, func(row pgx.CollectableRow) (rankedModel, error) {
 		var m rankedModel
-		err := row.Scan(&m.ModelID, &m.ModelName, &m.Capability, &m.Calls, &m.Jobs, &m.Succeeded, &m.Failed, &m.NetPoints, &m.metric)
+		err := row.Scan(&m.OfferingID, &m.ModelName, &m.Capability, &m.Calls, &m.Jobs, &m.Succeeded, &m.Failed, &m.NetPoints, &m.metric)
 		return m, err
 	}, days)
 	if err != nil {
@@ -165,7 +165,7 @@ func (s *Service) readHistory(ctx context.Context, days int) (Report, error) {
 		}
 	}
 	result.Models = result.ModelRankings.Calls
-	if err := tx.QueryRow(ctx, financeSQL, days).Scan(result.Finance.scanDestinations()...); err != nil {
+	if err := tx.QueryRow(ctx, financeSQL, days).Scan(&result.Finance.NetPoints, &result.Finance.MatchedUpstreamUSD, &result.Finance.VerifiedDifferenceUSD); err != nil {
 		return Report{}, fmt.Errorf("read statistics finance: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -175,8 +175,8 @@ func (s *Service) readHistory(ctx context.Context, days int) (Report, error) {
 }
 
 func (f *Finance) scanDestinations() []any {
-	return []any{&f.ChargedPoints, &f.RefundedPoints, &f.NetPoints, &f.MatchedNetPoints, &f.UnknownNetPoints,
-		&f.MatchedUpstreamUSD, &f.MatchedPointsUSD, &f.VerifiedDifferenceUSD, &f.MatchedJobs, &f.UnknownJobs, &f.CoverageRatio}
+	return []any{&f.NetPoints, &f.MatchedUpstreamUSD, &f.VerifiedDifferenceUSD, &f.ChargedPoints, &f.RefundedPoints,
+		&f.MatchedPointsUSD, &f.CoverageRatio}
 }
 
 func selectRows[T any](ctx context.Context, tx pgx.Tx, sql string, scan pgx.RowToFunc[T], args ...any) ([]T, error) {

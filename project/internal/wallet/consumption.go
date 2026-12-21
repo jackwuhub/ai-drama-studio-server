@@ -12,6 +12,7 @@ import (
 // private prompts, upstream costs and per-ledger balance snapshots.
 type Consumption struct {
 	JobID               string    `json:"job_id"`
+	OfferingID          string    `json:"-"`
 	Model               string    `json:"model"`
 	Icon                string    `json:"icon,omitempty"`
 	Type                string    `json:"type"`
@@ -39,15 +40,15 @@ type ConsumptionPage struct {
 }
 
 type ConsumptionModelFilter struct {
-	OfferingID    string `json:"offering_id"`
-	Model         string `json:"model"`
-	PublicModelID string `json:"-"` // Catalog lookup key, never a display fallback.
+	OfferingID string `json:"offering_id"`
+	Model      string `json:"model"`
 }
 
 type ModelConsumption struct {
-	Type   string `json:"type"`
-	Model  string `json:"model"`
-	Points string `json:"points"`
+	OfferingID string `json:"-"`
+	Type       string `json:"type"`
+	Model      string `json:"model"`
+	Points     string `json:"points"`
 }
 
 type ConsumptionByType struct {

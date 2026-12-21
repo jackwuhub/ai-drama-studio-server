@@ -57,9 +57,15 @@ onMounted(load)
 
 <template>
   <a-card title="运营操作记录">
-    <a-form layout="inline" class="operation-filter" @submit.prevent="search">
-      <a-form-item label="运营账号"><a-input v-model:value="account" allow-clear maxlength="32" placeholder="留空查看全部运营记录" /></a-form-item>
-      <a-form-item><a-button type="primary" html-type="submit" :loading="loading">查询</a-button></a-form-item>
+    <a-form layout="vertical" class="filter-form" @submit.prevent="search">
+      <a-row :gutter="12" align="bottom">
+        <a-col :xs="24" :sm="16" :lg="10">
+          <a-form-item label="运营账号"><a-input v-model:value="account" allow-clear maxlength="32" placeholder="留空查看全部运营记录" /></a-form-item>
+        </a-col>
+        <a-col :xs="24" :sm="8" :lg="4">
+          <a-form-item><a-button type="primary" html-type="submit" :loading="loading">查询</a-button></a-form-item>
+        </a-col>
+      </a-row>
     </a-form>
     <a-alert v-if="error" type="error" :message="error" show-icon>
       <template #action><a-button size="small" @click="load">重试</a-button></template>
@@ -84,11 +90,6 @@ onMounted(load)
         </template>
       </a-table-column>
     </a-table>
-    <a-button v-if="cursor && !error" class="more-operations" :loading="loading" @click="load">加载更多</a-button>
+    <a-button v-if="cursor && !error" class="more" :loading="loading" @click="load">加载更多</a-button>
   </a-card>
 </template>
-
-<style scoped>
-.more-operations { margin-top: 16px; }
-.operation-filter { margin-bottom: 16px; }
-</style>

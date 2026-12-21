@@ -1,83 +1,48 @@
 package httpapi
 
 import (
-	"context"
-	"errors"
+	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 
 	"ai-drama-studio-server/internal/apikey"
 	"ai-drama-studio-server/internal/jobs"
 )
 
-const (
-	userTestInternalModel = "mdl-0123456789abcdef0123456789abcdef"
-	userTestUnknownModel  = "mdl-abcdef0123456789abcdef0123456789"
-	userTestCallName      = "image-v2+preview"
-)
-
-type userModelCatalogSpy struct {
-	names    map[string]string
-	lookups  [][]string
-	resolves []string
-	err      error
-}
-
-func (s *userModelCatalogSpy) Available() bool { return true }
-
-func (s *userModelCatalogSpy) PublicCallNames(_ context.Context, ids []string) (map[string]string, error) {
-	s.lookups = append(s.lookups, ids)
-	return s.names, s.err
-}
-
-func (s *userModelCatalogSpy) ResolveCallName(_ context.Context, name string) (string, error) {
-	s.resolves = append(s.resolves, name)
-	if s.err != nil {
-		return "", s.err
+func TestOfferingHistoryProjectsNamesWithoutLeakingUUID(t *testing.T) {
+	const old = "11111111-1111-4111-8111-111111111111"
+	const current = "22222222-2222-4222-8222-222222222222"
+	catalog := &walletOfferingCatalog{names: map[string]string{current: userTestCallName}}
+	rows := []jobs.Generation{
+		{OfferingID: old, Model: "Old " + userTestInternalModel},
+		{OfferingID: current, Model: "Current model"},
+		{OfferingID: old, Model: old},
 	}
-	for id, candidate := range s.names {
-		if candidate == name {
-			return id, nil
-		}
-	}
-	return name, nil
-}
-
-func TestProjectUserModelRows(t *testing.T) {
-	catalog := &userModelCatalogSpy{names: map[string]string{userTestInternalModel: userTestCallName, userTestUnknownModel: userTestUnknownModel}}
-	items := []jobs.Generation{
-		{ModelID: userTestInternalModel, Model: "Image " + userTestInternalModel},
-		{ModelID: userTestInternalModel, Model: "Image display name"},
-		{ModelID: userTestUnknownModel, Model: userTestUnknownModel},
-		{ModelID: "historic", Model: "Legacy display name"},
-		{},
-	}
-	fields := func(row *jobs.Generation) (*string, *string) { return &row.ModelID, &row.Model }
-	if err := projectUserModelRows(context.Background(), catalog, items, fields); err != nil {
+	if err := projectOfferingHistory(t.Context(), catalog, rows, generationModelFields); err != nil {
 		t.Fatal(err)
 	}
-	want := []jobs.Generation{
-		{ModelID: userTestCallName, Model: userTestCallName},
-		{ModelID: userTestCallName, Model: "Image display name"},
-		{Model: "model"},
-		{ModelID: "historic", Model: "Legacy display name"},
-		{},
+	if !reflect.DeepEqual(catalog.lookups, [][]string{{old, current}}) || rows[0].ModelID != "" || rows[0].Model != "model" ||
+		rows[1].ModelID != userTestCallName || rows[2].Model != "model" {
+		t.Fatalf("wrong historical projection: %v %+v", catalog.lookups, rows)
 	}
-	if !reflect.DeepEqual(catalog.lookups, [][]string{{userTestInternalModel, userTestUnknownModel, "historic"}}) || !reflect.DeepEqual(items, want) {
-		t.Fatalf("lookups=%v items=%+v", catalog.lookups, items)
+	wire, err := json.Marshal(rows)
+	if err != nil || strings.Contains(string(wire), old) || strings.Contains(string(wire), current) || strings.Contains(string(wire), userTestInternalModel) {
+		t.Fatalf("private offering identity in public tasks: %s (%v)", wire, err)
 	}
-
-	usage := []apikey.ModelUsage{{OfferingID: "stays-uuid", PublicModelID: userTestUnknownModel, Jobs: 7}}
-	usageFields := func(row *apikey.ModelUsage) (*string, *string) { return &row.PublicModelID, nil }
-	if err := projectUserModelRows(context.Background(), nil, usage, usageFields); err != nil || usage[0].PublicModelID != userTestUnknownModel {
-		t.Fatalf("absent catalog must not change old installations: %+v %v", usage, err)
+	keys := []apikey.JobSummary{{OfferingID: current}}
+	if err := projectOfferingHistory(t.Context(), catalog, keys, func(row *apikey.JobSummary) (string, *string, *string) {
+		return row.OfferingID, &row.PublicModelID, nil
+	}); err != nil {
+		t.Fatal(err)
 	}
-	if err := projectUserModelRows(context.Background(), catalog, usage, usageFields); err != nil || usage[0] != (apikey.ModelUsage{OfferingID: "stays-uuid", Jobs: 7}) {
-		t.Fatalf("unexpected key usage: %+v %v", usage, err)
-	}
-	catalog.err = errors.New("lookup failed")
-	usage[0].PublicModelID = userTestUnknownModel
-	if err := projectUserModelRows(context.Background(), catalog, usage, usageFields); err != catalog.err {
-		t.Fatalf("lookup error masked: %v", err)
+	wire, err = json.Marshal(keys)
+	if err != nil || strings.Contains(string(wire), current) || !strings.Contains(string(wire), userTestCallName) {
+		t.Fatalf("key history shape changed: %s (%v)", wire, err)
 	}
 }
+
+const (
+	userTestInternalModel = "mdl-0123456789abcdef0123456789abcdef"
+	userTestCallName      = "image-v2+preview"
+)

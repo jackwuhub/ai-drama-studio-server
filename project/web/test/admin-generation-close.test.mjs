@@ -12,7 +12,7 @@ const { descriptor } = parse(readFileSync(url, 'utf8'), { filename: 'index.vue' 
 const { content } = compileScript(descriptor, { id: 'admin-generation-close-test', inlineTemplate: true })
 const stub = dataModule('export default { render() { return null } }')
 const linked = content.replace(/from ['"]([^'"]+)['"]/g, (_, spec) =>
-  `from ${JSON.stringify(spec === 'vue' ? import.meta.resolve('vue') : spec.endsWith('.vue') ? stub : new URL(`${spec}.ts`, url).href)}`)
+  `from ${JSON.stringify(spec === 'vue' ? import.meta.resolve('vue') : spec.endsWith('.vue') ? stub : new URL(spec.endsWith('.ts') ? spec : `${spec}.ts`, url).href)}`)
 const js = ts.transpileModule(linked, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText
 const { default: component } = await import(dataModule(js))
 
@@ -67,8 +67,8 @@ test('only unconfirmed tasks can open the close confirmation, which validates an
   const edit = async value => { all(modal()).find(node => node.type === 'stub-textarea').props['onUpdate:value'](value); await nextTick() }
 
   for (const id of ['running', 'expired', 'closed']) assert.equal(button(id, '结束任务'), undefined)
-  assert.match(text(row('expired')), /已过期/)
-  assert.match(text(row('closed')), /运营已结束/)
+  assert.match(text(row('expired')), /失败/)
+  assert.match(text(row('closed')), /失败/)
   button('pending', '结束任务').props.onClick()
   await nextTick()
   assert.equal(modal().props.open, true)
@@ -102,7 +102,7 @@ test('only unconfirmed tasks can open the close confirmation, which validates an
   assert.equal(button('pending', '结束任务'), undefined)
   button('pending', '查看摘要').props.onClick()
   await nextTick()
-  assert.match(text(all().find(node => node.type === 'stub-drawer')), /运营已结束/)
+  assert.match(text(all().find(node => node.type === 'stub-drawer')), /运营结束/)
 })
 
 test('the development fixture reflects a closed task in scoped reads and replays without a duplicate change', async () => {
@@ -118,5 +118,5 @@ test('the development fixture reflects a closed task in scoped reads and replays
   assert.deepEqual(await api.closeGeneration(id, '结束验收'), { ...closed, replayed: true })
   assert.deepEqual((await api.adminGenerations({ status: 'submit_unknown' })).items, [])
   const [item] = (await api.adminGenerations({ status: 'expired' })).items
-  assert.deepEqual({ id: item.id, status: item.status, status_reason: item.status_reason }, closed)
+  assert.deepEqual({ id: item.id, status: item.status, status_reason: item.status_reason }, { ...closed, status: 'failed' })
 })

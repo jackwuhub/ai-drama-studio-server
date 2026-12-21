@@ -22,7 +22,6 @@ var validationReference []byte
 
 type ValidationRequest struct {
 	UserID, ModelID, IdempotencyKey, SkillID string
-	ValidationSkill                          func(capability string) (string, error)
 }
 
 // SubmitValidation prepares the fixed test in the same transaction that admits
@@ -34,7 +33,7 @@ func (s *Service) SubmitValidation(ctx context.Context, in ValidationRequest, em
 	}
 	if !storeUUID.MatchString(in.UserID) || len(in.ModelID) == 0 || len(in.ModelID) > 160 ||
 		len(in.IdempotencyKey) == 0 || len(in.IdempotencyKey) > 128 || strings.ContainsRune(in.IdempotencyKey, 0) ||
-		(in.SkillID != "" && (!storeUUID.MatchString(in.SkillID) || in.ValidationSkill == nil)) {
+		(in.SkillID != "" && !storeUUID.MatchString(in.SkillID)) {
 		return SubmitResult{}, false, ErrStoreInput
 	}
 	in.UserID, in.SkillID = strings.ToLower(in.UserID), strings.ToLower(in.SkillID)
@@ -66,7 +65,14 @@ func (s *Service) SubmitValidation(ctx context.Context, in ValidationRequest, em
 	if err != nil {
 		return SubmitResult{}, false, err
 	}
-	contract, err := models.ReadValidationContract(ctx, tx, in.ModelID, now)
+	offeringID, err := internalOfferingID(ctx, tx, in.ModelID)
+	if err != nil {
+		return SubmitResult{}, false, models.ErrCatalogStorage
+	}
+	if offeringID == "" {
+		return SubmitResult{}, false, models.ErrReviewUnavailable
+	}
+	contract, err := models.ReadValidationContractByOffering(ctx, tx, offeringID, now)
 	if err != nil {
 		return SubmitResult{}, false, err
 	}
@@ -76,13 +82,8 @@ func (s *Service) SubmitValidation(ctx context.Context, in ValidationRequest, em
 	}
 	streaming := contract.Capability == "text"
 	req := SubmitRequest{
-		UserID: in.UserID, ModelID: in.ModelID, Capability: contract.Capability, Body: body,
+		UserID: in.UserID, ModelID: in.ModelID, AcceptedModel: models.AcceptedModel{OfferingID: offeringID, LegacyID: in.ModelID}, Capability: contract.Capability, Body: body,
 		IdempotencyKey: in.IdempotencyKey, ValidationSkillID: in.SkillID, autoQuote: !streaming, validationDigest: fingerprint,
-	}
-	if in.SkillID != "" {
-		req.ValidationSkill = func(context.Context) (string, error) {
-			return in.ValidationSkill(contract.Capability)
-		}
 	}
 	if !streaming {
 		emit = nil

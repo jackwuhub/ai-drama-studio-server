@@ -30,25 +30,13 @@ type Runner interface {
 }
 
 type legacyProbeRunner interface {
-	OperatorProbeModes(context.Context, string) ([]string, error)
 	PlanOperatorProbe(context.Context, string, string) (generation.OperatorProbePlan, error)
-}
-
-type connectivityRecorder interface {
-	BeginConnectivityProbe(context.Context, generation.OperatorProbePlan, string, string) error
-	FinishConnectivityProbe(context.Context, generation.OperatorProbePlan, string, string) error
-}
-
-type connectivityRunner interface {
-	connectivityRecorder
-	ConnectivityProbeModes(context.Context, string, string) ([]string, error)
-	PlanConnectivityProbe(context.Context, string, string, string) (generation.OperatorProbePlan, error)
 }
 
 type configuredRunner interface {
 	ConfiguredProbeOptions(context.Context, string, string) (generation.ConfiguredProbeOptions, error)
 	PlanConfiguredProbe(context.Context, string, string, string, generation.ConfiguredProbeInput) (generation.OperatorProbePlan, error)
-	BindConfiguredProbeSource(generation.OperatorProbePlan, string, string) error
+	BindConfiguredProbeReceipt(context.Context, generation.OperatorProbePlan, string, string) error
 }
 
 type configuredSkillReader interface {
@@ -102,6 +90,7 @@ type journal struct {
 	Observation       *generation.OperatorProbeObservation `json:"observation,omitempty"`
 	ResumeUntil       *time.Time                           `json:"resume_until,omitempty"`
 	RecoveryAttempted bool                                 `json:"recovery_attempted,omitempty"`
+	Compacted         bool                                 `json:"compacted,omitempty"`
 }
 
 type Service struct {
@@ -123,13 +112,7 @@ func New(dir string, runner Runner) (*Service, error) {
 		return nil, ErrStorage
 	}
 	s := &Service{dir: dir, Runner: runner, active: map[string]string{}}
-	if dirs, err := os.ReadDir(dir); err == nil {
-		for _, d := range dirs {
-			if d.IsDir() && idPattern.MatchString(d.Name()) {
-				purgeExpiredMedia(filepath.Join(dir, d.Name()))
-			}
-		}
-	}
+	s.cleanupReceipts(time.Now())
 	s.startRecovery()
 	return s, nil
 }
@@ -245,22 +228,7 @@ func (s *Service) Content(operator, id string) ([]byte, string, error) {
 }
 
 func (s *Service) Start(ctx context.Context, operator, key, model, mode string) (Receipt, error) {
-	return s.StartWithPrice(ctx, operator, key, model, mode, "")
-}
-
-func (s *Service) Modes(ctx context.Context, model, priceVersion string) ([]string, error) {
-	if priceVersion == "" {
-		runner, ok := s.Runner.(legacyProbeRunner)
-		if !ok {
-			return nil, generation.ErrServiceUnavailable
-		}
-		return runner.OperatorProbeModes(ctx, model)
-	}
-	runner, ok := s.Runner.(connectivityRunner)
-	if !ok {
-		return nil, generation.ErrServiceUnavailable
-	}
-	return runner.ConnectivityProbeModes(ctx, model, priceVersion)
+	return s.start(ctx, operator, key, model, mode, "", nil)
 }
 
 func (s *Service) Options(ctx context.Context, model string) (generation.ConfiguredProbeOptions, error) {
@@ -298,7 +266,7 @@ func (s *Service) StartConfigured(ctx context.Context, operator, key, model, mod
 	if err != nil {
 		return Receipt{}, generation.ErrOperatorProbeInput
 	}
-	return s.start(ctx, operator, key, model, mode, "", digest, &input)
+	return s.start(ctx, operator, key, model, mode, digest, &input)
 }
 
 func configuredInputDigest(input generation.ConfiguredProbeInput) (string, error) {
@@ -336,19 +304,14 @@ func configuredInputDigest(input generation.ConfiguredProbeInput) (string, error
 	return hex.EncodeToString(digest[:]), nil
 }
 
-// StartWithPrice fsyncs an exclusive reservation before recording a pending
-// exact activation test and before allowing a paid POST. The same operator
-// and request key replay the local journal, even after restart.
-func (s *Service) StartWithPrice(ctx context.Context, operator, key, model, mode, priceVersion string) (Receipt, error) {
-	return s.start(ctx, operator, key, model, mode, priceVersion, "", nil)
-}
-
-func (s *Service) start(ctx context.Context, operator, key, model, mode, priceVersion, digest string, input *generation.ConfiguredProbeInput) (Receipt, error) {
+// Fsync an exclusive local reservation before permitting a paid POST. The
+// same operator and request key replay the journal, even after restart.
+func (s *Service) start(ctx context.Context, operator, key, model, mode, digest string, input *generation.ConfiguredProbeInput) (Receipt, error) {
 	id := testID(operator, key)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if j, err := s.read(operator, id); err == nil {
-		if j.ModelID != model || j.RequestedMode != mode || j.PriceVersionID != priceVersion || j.InputDigest != digest {
+		if j.ModelID != model || j.RequestedMode != mode || j.PriceVersionID != "" || j.InputDigest != digest {
 			return Receipt{}, ErrConflict
 		}
 		return j.Receipt, nil
@@ -365,7 +328,6 @@ func (s *Service) start(ctx context.Context, operator, key, model, mode, priceVe
 	}
 	var plan generation.OperatorProbePlan
 	var err error
-	var connectivity connectivityRecorder
 	var configured configuredRunner
 	if input != nil {
 		var ok bool
@@ -373,27 +335,12 @@ func (s *Service) start(ctx context.Context, operator, key, model, mode, priceVe
 			return Receipt{}, generation.ErrServiceUnavailable
 		}
 		plan, err = configured.PlanConfiguredProbe(ctx, model, "", mode, *input)
-		if err == nil && (input.Template != nil || input.Skill != nil) && plan.RecordsConnectivity {
-			return Receipt{}, generation.ErrOperatorProbeInput
-		}
-		if err == nil && plan.RecordsConnectivity {
-			if connectivity, ok = s.Runner.(connectivityRecorder); !ok {
-				return Receipt{}, generation.ErrServiceUnavailable
-			}
-		}
-	} else if priceVersion == "" {
+	} else {
 		legacy, ok := s.Runner.(legacyProbeRunner)
 		if !ok {
 			return Receipt{}, generation.ErrServiceUnavailable
 		}
 		plan, err = legacy.PlanOperatorProbe(ctx, model, mode)
-	} else {
-		legacy, ok := s.Runner.(connectivityRunner)
-		if !ok {
-			return Receipt{}, generation.ErrServiceUnavailable
-		}
-		connectivity = legacy
-		plan, err = legacy.PlanConnectivityProbe(ctx, model, priceVersion, mode)
 	}
 	if err != nil {
 		return Receipt{}, err
@@ -401,9 +348,8 @@ func (s *Service) start(ctx context.Context, operator, key, model, mode, priceVe
 	if err = os.MkdirAll(s.operatorDir(operator), 0700); err != nil {
 		return Receipt{}, ErrStorage
 	}
-	purgeExpiredMedia(s.operatorDir(operator))
 	j := journal{Receipt: Receipt{ID: id, ModelID: model, Mode: plan.Mode, Status: "submitting",
-		Input: Input{Image: plan.ReferenceImage, Video: plan.ReferenceVideo}, Billing: Billing{Status: "pending"}, PriceVersionID: priceVersion}, RequestedMode: mode, InputDigest: digest}
+		Input: Input{Image: plan.ReferenceImage, Video: plan.ReferenceVideo}, Billing: Billing{Status: "pending"}}, RequestedMode: mode, InputDigest: digest}
 	if input == nil {
 		j.Input.Prompt = plan.Prompt
 	} else {
@@ -419,23 +365,14 @@ func (s *Service) start(ctx context.Context, operator, key, model, mode, priceVe
 			j.Route = &route
 		}
 	}
-	if connectivity != nil {
-		j.Connectivity = "pending"
-	}
 	path := s.path(operator, id)
 	if err := reserveFile(path, j); err != nil {
 		return Receipt{}, ErrStorage
 	}
-	if connectivity != nil {
-		err = connectivity.BeginConnectivityProbe(ctx, plan, operator, id)
+	if configured != nil {
+		err = configured.BindConfiguredProbeReceipt(ctx, plan, operator, id)
 		if err != nil {
-			j.Connectivity = "unavailable"
-			j.Message = "未提交：无法确认当前配置的连通性测试记录。"
-		}
-	} else if configured != nil {
-		err = configured.BindConfiguredProbeSource(plan, operator, id)
-		if err != nil {
-			j.Message = "未提交：无法绑定本次测试的临时素材。"
+			j.Message = "未提交：无法确认当前配置或绑定本次测试回执。"
 		}
 	}
 	if err != nil {
@@ -446,7 +383,7 @@ func (s *Service) start(ctx context.Context, operator, key, model, mode, priceVe
 		return Receipt{}, err
 	}
 	s.active[id] = operator
-	go s.run(operator, j, plan, connectivity)
+	go s.run(operator, j, plan)
 	return j.Receipt, nil
 }
 
@@ -481,7 +418,7 @@ func reserveFile(path string, j journal) error {
 	return dir.Sync()
 }
 
-func (s *Service) run(operator string, j journal, plan generation.OperatorProbePlan, connectivity connectivityRecorder) {
+func (s *Service) run(operator string, j journal, plan generation.OperatorProbePlan) {
 	defer func() {
 		_ = recover() // a runner panic must not allow automatic redispatch
 		s.mu.Lock()
@@ -520,7 +457,7 @@ func (s *Service) run(operator string, j journal, plan generation.OperatorProbeP
 			if j.Observation == nil {
 				j.Observation = plan.Observation()
 				if j.Observation != nil {
-					until := time.Now().Add(30 * time.Minute)
+					until := time.Now().Add(receiptLifetime)
 					j.ResumeUntil = &until
 				}
 			}
@@ -528,30 +465,11 @@ func (s *Service) run(operator string, j journal, plan generation.OperatorProbeP
 		if u.BillingStatus != "" {
 			j.Billing = Billing{Status: u.BillingStatus, Consume: u.ConsumeUSD, Refund: u.RefundUSD, Net: u.NetUSD}
 		}
-		if j.Status == generation.ProbeObservationPending && j.Connectivity == "pending" {
-			// No provider verdict: do not write connectivity failure evidence.
-			j.Connectivity = "unavailable"
-		}
 		path := s.path(operator, j.ID)
 		if !j.MediaReady && len(u.Media) > 0 && len(u.Media) <= 128<<20 && validMIME(u.MIME) && os.WriteFile(path+".media", u.Media, 0600) == nil {
 			j.MediaReady = true
 			j.MIME = u.MIME
-			j.Expires = time.Now().Add(20 * time.Minute)
-		}
-		raw, err := json.Marshal(j)
-		if err != nil || persistCheckpoint(path, raw) != nil || connectivity == nil || !terminal(j.Status) {
-			return
-		}
-		status := "failed"
-		if j.Status == "succeeded" {
-			status = "passed" // generation already verified complete provider output
-		}
-		finish, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer stop()
-		if err := connectivity.FinishConnectivityProbe(finish, plan, j.ID, status); err != nil {
-			j.Connectivity = "unavailable"
-		} else {
-			j.Connectivity = status
+			j.Expires = time.Now().Add(mediaLifetime)
 		}
 		if raw, err := json.Marshal(j); err == nil {
 			_ = persistCheckpoint(path, raw)
@@ -568,10 +486,11 @@ func privateSkillUpdate(applied bool, u generation.OperatorProbeUpdate) generati
 }
 
 func persistCheckpoint(path string, raw []byte) error {
-	f, err := os.OpenFile(path+".tmp", os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0600)
+	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp-*")
 	if err != nil {
 		return err
 	}
+	defer os.Remove(f.Name())
 	_, err = f.Write(raw)
 	if err == nil {
 		err = f.Sync()
@@ -582,7 +501,7 @@ func persistCheckpoint(path string, raw []byte) error {
 	if err != nil {
 		return err
 	}
-	if err := os.Rename(path+".tmp", path); err != nil {
+	if err := os.Rename(f.Name(), path); err != nil {
 		return err
 	}
 	dir, err := os.Open(filepath.Dir(path))
@@ -595,16 +514,4 @@ func persistCheckpoint(path string, raw []byte) error {
 
 func validMIME(s string) bool {
 	return s == "image/png" || s == "image/jpeg" || s == "image/gif" || s == "image/webp" || s == "video/mp4"
-}
-
-func purgeExpiredMedia(dir string) {
-	items, _ := os.ReadDir(dir)
-	for _, item := range items {
-		if filepath.Ext(item.Name()) != ".media" {
-			continue
-		}
-		if info, err := item.Info(); err == nil && time.Since(info.ModTime()) >= 20*time.Minute {
-			_ = os.Remove(filepath.Join(dir, item.Name()))
-		}
-	}
 }

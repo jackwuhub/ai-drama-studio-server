@@ -92,7 +92,7 @@ const (
 )
 
 func TestJobSummarySQLOnlyExposesScopedPublicFields(t *testing.T) {
-	for _, condition := range []string{"WHERE j.user_id=$1::uuid AND j.api_key_id=$2::uuid", "(j.created_at,j.id)<($3::timestamptz,$4::uuid)", "ORDER BY j.created_at DESC,j.id DESC LIMIT $5", "m.public_model_id", "j.charged_points::text", "j.refunded_points::text"} {
+	for _, condition := range []string{"WHERE j.user_id=$1::uuid AND j.api_key_id=$2::uuid", "(j.created_at,j.id)<($3::timestamptz,$4::uuid)", "ORDER BY j.created_at DESC,j.id DESC LIMIT $5", "j.offering_id::text", "j.charged_points::text", "j.refunded_points::text"} {
 		if !strings.Contains(jobSummariesSQL, condition) {
 			t.Fatalf("missing SQL clause %q", condition)
 		}
@@ -203,7 +203,7 @@ func (r *testJobSummaryRows) Next() bool {
 
 func (r *testJobSummaryRows) Scan(dest ...any) error {
 	*dest[0].(*string) = jobID
-	*dest[1].(*string) = "public-model"
+	*dest[1].(*string) = jobID
 	*dest[2].(*string) = "image"
 	*dest[3].(*string) = "succeeded"
 	*dest[4].(*time.Time) = time.Date(2026, 12, 10, 8, 9, 10, 0, time.UTC)
@@ -248,7 +248,7 @@ func TestJobSummariesInjectedQueryerUsesProductionReadPath(t *testing.T) {
 	if err != nil || reader.ownerCalls != 1 || reader.jobCalls != 1 || !rows.closed {
 		t.Fatalf("production read path not exercised through injected queryer: page=%+v err=%v reader=%+v rows=%+v", page, err, reader, rows)
 	}
-	if len(page.Items) != 1 || page.Items[0].ID != jobID || page.Items[0].PublicModelID != "public-model" || page.NextCursor != "" {
+	if len(page.Items) != 1 || page.Items[0].ID != jobID || page.Items[0].OfferingID != jobID || page.Items[0].PublicModelID != "" || page.NextCursor != "" {
 		t.Fatalf("unexpected job metadata: %+v", page)
 	}
 	if normal := New(service.db).jobReader(); normal != service.db {
@@ -366,9 +366,9 @@ func TestReadRepositoryScopedProjectionAndClose(t *testing.T) {
 			}
 			return err
 		}},
-		{"usage", usageSQL, []any{jobOwner, jobKey}, []any{jobID, "public-model", int64(1), "2", "1"}, func(r readRepository) error {
+		{"usage", usageSQL, []any{jobOwner, jobKey}, []any{jobID, int64(1), "2", "1"}, func(r readRepository) error {
 			items, err := r.usage(ctx, jobOwner, jobKey)
-			if err == nil && (len(items) != 1 || items[0].PublicModelID != "public-model") {
+			if err == nil && (len(items) != 1 || items[0].OfferingID != jobID || items[0].PublicModelID != "") {
 				return errors.New("usage projection mismatch")
 			}
 			return err

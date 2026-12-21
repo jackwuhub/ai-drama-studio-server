@@ -2,6 +2,7 @@ package generation
 
 import (
 	"math/big"
+	"strings"
 	"testing"
 
 	"ai-drama-studio-server/internal/aicosttest"
@@ -24,5 +25,34 @@ func TestUnconfirmedLedgerAmountsPreserveEvidence(t *testing.T) {
 				t.Fatalf("consume=%s refund=%s ok=%v", consume, refund, ok)
 			}
 		})
+	}
+}
+
+func TestOutstandingLedgerClaimUsesSubmissionAgeAndNeverClaimsPostedCharge(t *testing.T) {
+	for _, want := range []string{
+		`j.status='submit_unknown' AND c.status='unknown' AND c.submitted_at <= statement_timestamp()-interval '10 minutes'`,
+		`j.status='running' AND c.submitted_at <= statement_timestamp()-interval '5 minutes'`,
+		`j.status='settlement_pending' AND c.status='succeeded'`,
+		`NULLIF(c.upstream_request_id,'') IS NOT NULL`,
+		`l.entry_type='generation_charge' AND l.source_id=j.id`,
+		`a.checked_at <= statement_timestamp()-interval '5 minutes'`,
+	} {
+		if !strings.Contains(claimUnconfirmedLedgerSQL, want) {
+			t.Errorf("missing eligibility predicate %s", want)
+		}
+	}
+	if strings.Contains(claimUnconfirmedLedgerSQL, "j.capability='text'") {
+		t.Fatal("claim inadvertently excludes media tasks")
+	}
+}
+
+func TestWorkerBillRejectsMissingOrMismatchedQuota(t *testing.T) {
+	u := aicosttest.UsageSummary{LogCount: 1, ConsumeUSD: big.NewRat(1, 10), RefundUSD: new(big.Rat)}
+	for _, quota := range []*big.Int{nil, big.NewInt(500001), big.NewInt(500000)} {
+		u.QuotaPerUSD = quota
+		_, _, ok := verifiedLedgerBill(u, 500000)
+		if ok != (quota != nil && quota.Int64() == 500000) {
+			t.Fatalf("quota %v: verified=%t", quota, ok)
+		}
 	}
 }

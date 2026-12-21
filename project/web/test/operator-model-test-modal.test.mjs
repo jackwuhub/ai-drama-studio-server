@@ -91,7 +91,7 @@ test('connectivity options and receipt carry route metadata without forwarding p
   const options = { ...configuredOptions(['video_upscale']), routes: { video_upscale: route } }
   const client = new ApiClient('admin', async (url, opts) => {
     requests.push([url, opts])
-    return Response.json(opts.method === 'GET' ? options : { ...receipt, route, connectivity_status: 'passed' })
+    return Response.json(opts.method === 'GET' ? options : { ...receipt, route })
   }, 'https://api.example.test/gateway', undefined, false)
   client.setToken('operator-bearer')
   assert.deepEqual(await client.operatorModelTestOptions(receipt.model_id), options)
@@ -165,8 +165,8 @@ test('generation is separate from billing, and ambiguous attempts never enable a
   assert.equal(testMediaType('text_responses'), null)
   assert.equal(testMediaType('image_generation'), 'image')
   assert.equal(testMediaType('video_to_video'), 'video')
-  assert.ok(pollOperatorTest({ ...receipt, connectivity_status: 'pending' }))
-  assert.equal(canStartAnotherTest({ ...receipt, connectivity_status: 'pending' }), false)
+  assert.equal(pollOperatorTest({ ...receipt, connectivity_status: 'pending' }), false)
+  assert.equal(canStartAnotherTest({ ...receipt, connectivity_status: 'pending' }), true)
 })
 
 test('media progress uses the real upstream number or falls back to the current stage', () => {
@@ -222,7 +222,8 @@ test('test actions are outside the scrollable form and results', () => {
 test('test panel renders real receipt fields and provides only read-only ambiguous recovery', () => {
   const source = readFileSync(new URL('../src/modules/model-diagnostics/OperatorModelTestModal.vue', import.meta.url), 'utf8')
   assert.doesNotMatch(source, /<a-modal\b/)
-  assert.match(source, /不会保存配置、改变上架状态或写入连通性证据/)
+  assert.match(source, /不会保存配置或改变上架状态/)
+  assert.doesNotMatch(source, /连通性记录尚未确认|readinessChanged/)
   assert.match(source, /开始测试会发起真实上游请求/)
   assert.doesNotMatch(source, /费用|账单|消费|退款|净额|价[格钱]|USD/)
   assert.doesNotMatch(source, /测试用户账号|测试用户密码|oneClickModelValidation/)
@@ -257,12 +258,12 @@ async function loadTestModal() {
   return { component, renderer }
 }
 
-test('picture modal uses only the saved template and refreshes listing as connectivity changes', async () => {
+test('picture modal uses the saved template and reads only its local receipt after submission', async () => {
   const { component, renderer } = await loadTestModal()
   const modelId = 'catalog/image'
   const editRoute = { method: 'POST', path: '/v1beta/models/catalog%2Fimage:generateContent' }
   const generationRoute = { method: 'POST', path: '/v1/images/generations' }
-  const result = { ...receipt, model_id: modelId, mode: 'image_generation', media_ready: false, connectivity_status: 'passed', template_version: 2, route: generationRoute }
+  const result = { ...receipt, model_id: modelId, mode: 'image_generation', media_ready: false, template_version: 2, route: generationRoute }
   const requests = [], readinessChanges = [], storage = new Map()
   const state = { mockMode: false, profile: { id: 'operator' }, explain: error => error.message, api: {
     async operatorModelTestOptions(model, ...args) {
@@ -270,7 +271,7 @@ test('picture modal uses only the saved template and refreshes listing as connec
       requests.push(['options', model]); return { ...configuredOptions(['text_chat', 'image_generation', 'image_edit'], 2), routes: { image_edit: editRoute, image_generation: generationRoute } }
     },
     async startOperatorModelTest(submission, files, key) {
-      requests.push(['submit', submission, files]); assert.deepEqual(JSON.parse([...storage.values()][0]), { key, mode: submission.mode, templateVersion: submission.template_version }); return { ...result, connectivity_status: 'pending' }
+      requests.push(['submit', submission, files]); assert.deepEqual(JSON.parse([...storage.values()][0]), { key, mode: submission.mode, templateVersion: submission.template_version }); return { ...result, status: 'running', billing: { status: 'pending' } }
     },
     async operatorModelTest(id) { requests.push(['status', id]); return result },
   } }
@@ -304,14 +305,13 @@ test('picture modal uses only the saved template and refreshes listing as connec
     assert.deepEqual(modal.values, { stream: false })
     modal.setValue('prompt', 'test of saved template')
     await Promise.all([modal.startTest(), modal.startTest()])
-    assert.equal(modal.test.status, 'succeeded')
-    assert.equal(modal.test.connectivity_status, 'pending')
+    assert.equal(modal.test.status, 'running')
     assert.deepEqual(modal.test.route, generationRoute)
-    assert.deepEqual(readinessChanges, ['refresh'])
+    assert.deepEqual(readinessChanges, [])
     await modal.checkTest(true)
-    assert.equal(modal.test.connectivity_status, 'passed')
+    assert.equal(modal.test.status, 'succeeded')
     await modal.checkTest(true)
-    assert.deepEqual(readinessChanges, ['refresh', 'refresh'])
+    assert.deepEqual(readinessChanges, [])
     app.unmount()
     ;[app, modal] = mount()
     await new Promise(setImmediate)
@@ -518,6 +518,31 @@ test('legacy price-bound attempt still polls the original receipt without sendin
   }
 })
 
+test('switching saved probes to offering UUID still recovers the prior internal-ID receipt', async () => {
+  const { component, renderer } = await loadTestModal()
+  const offeringID = '11111111-1111-4111-8111-111111111111'
+  const legacy = { ...receipt, status: 'running', media_ready: false }
+  const oldKey = `drama-studio:operator-model-test:${JSON.stringify([false, null, legacy.model_id])}`
+  const state = { mockMode: false, explain: error => error.message, api: {
+    async operatorModelTest(id) { assert.equal(id, legacy.id); return legacy },
+    async startOperatorModelTest() { assert.fail('must not resubmit an existing test') },
+  } }
+  const previousWindow = globalThis.window
+  const storage = new Map([[oldKey, JSON.stringify({ key: 'old-key', mode: legacy.mode, id: legacy.id })]])
+  globalThis.window = { sessionStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key) } }
+  const app = renderer.createApp({ ...component, render: () => null }, { state, modelId: offeringID, legacyModelId: legacy.model_id, blocker: '', currentOnly: true })
+  try {
+    const modal = app.mount({}).$.setupState
+    await new Promise(setImmediate)
+    assert.deepEqual(modal.test, legacy)
+    assert.equal(modal.error, '')
+  } finally {
+    app.unmount()
+    if (previousWindow === undefined) delete globalThis.window
+    else globalThis.window = previousWindow
+  }
+})
+
 test('unresolved media is observed automatically and retest returns to the form without another POST', async () => {
   const { component, renderer } = await loadTestModal()
   const results = ['observation_pending', 'submit_unknown']
@@ -655,7 +680,7 @@ test('mock tests run independently of price and do not gate model listing', asyn
   const tested = await api.startOperatorModelTest(submission, {}, 'attempt')
   assert.equal(tested.status, 'succeeded')
   assert.equal(tested.stream, true)
-  assert.equal(tested.connectivity_status, 'passed')
+  assert.equal(tested.connectivity_status, undefined)
   assert.equal(tested.price_version_id, undefined)
   assert.deepEqual(tested.route, { method: 'POST', path: '/v1/chat/completions' })
   assert.equal(tested.template_version, 1)
@@ -671,7 +696,8 @@ test('mock tests run independently of price and do not gate model listing', asyn
   assert.ok(!(await api.publicModels()).items.some(item => item.id === model))
   await api.setUpstreamOfferingEnabled(draft.offering_id, true)
   const liveTest = await api.startOperatorModelTest(request(model, 'text_chat'), {}, 'published-test')
-  assert.equal(liveTest.connectivity_status, 'passed')
+  assert.equal(liveTest.status, 'succeeded')
+  assert.equal(liveTest.connectivity_status, undefined)
   const imageModel = 'demo-image'
   assert.ok((await api.upstreamOfferings()).items.every(item => item.model_id !== imageModel || item.status === 'draft'))
   assert.deepEqual((await api.operatorModelTestOptions(imageModel)).modes, ['image_generation', 'image_edit'])

@@ -2,8 +2,8 @@ package creatorinsights
 
 import (
 	"context"
+	"errors"
 
-	"ai-drama-studio-server/internal/models"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -22,16 +22,29 @@ func (r repository) keyOwned(ctx context.Context, owner, keyID string) (bool, er
 	return owned, err
 }
 
+// Resolve against the offering registry once; filtering jobs/postings then
+// uses the indexed UUID, not a hash expression on each historical row.
+const resolveModelFilterSQL = `SELECT id::text FROM public.model_offerings
+ WHERE encode(sha256(convert_to($1::uuid::text || ':' || id::text,'UTF8')),'hex')=$2`
+
+func (r repository) resolveModelFilter(ctx context.Context, owner, selector string) (string, error) {
+	var id string
+	err := r.q.QueryRow(ctx, resolveModelFilterSQL, owner, selector).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return id, err
+}
+
 // The API-only calls trend counts submissions (one per job), rather than
 // individual upstream attempts, retries or observations.
-const callDetailsSQL = `SELECT j.id::text,j.created_at,j.id::text,m.public_model_id,m.display_name,
+const callDetailsSQL = `SELECT j.id::text,j.created_at,j.id::text,j.offering_id::text,
   k.alias,j.capability,j.status,''::text,''::text
 FROM public.generation_jobs j
-JOIN public.model_offerings m ON m.id=j.offering_id
 JOIN public.api_keys k ON k.id=j.api_key_id AND k.user_id=j.user_id
 WHERE j.user_id=$1::uuid AND j.created_at >= $2::timestamptz AND j.created_at < $3::timestamptz
   AND j.created_at < statement_timestamp()
-  AND ($4::text='' OR m.public_model_id=$4)
+   AND ($4::uuid IS NULL OR j.offering_id=$4)
   AND ($5::uuid IS NULL OR j.api_key_id=$5)
   AND ($6::timestamptz IS NULL OR (j.created_at,j.id)<($6,$7::uuid))
 ORDER BY j.created_at DESC,j.id DESC LIMIT $8`
@@ -41,7 +54,7 @@ ORDER BY j.created_at DESC,j.id DESC LIMIT $8`
 // Match audit-backed refunds by successful refund event, job and ledger owner.
 // Older/unlinked postings are legitimate wallet events; they contribute only
 // to the unfiltered series and are never guessed into a job, key or model.
-const pointDetailsSQL = `SELECT l.id::text,l.occurred_at,COALESCE(legacy.id,j.id)::text,m.public_model_id,m.display_name,
+const pointDetailsSQL = `SELECT l.id::text,l.occurred_at,COALESCE(legacy.id,j.id)::text,COALESCE(legacy.offering_id,j.offering_id)::text,
   k.alias,COALESCE(legacy.capability,j.capability),COALESCE(legacy.status,j.status),
   CASE l.entry_type WHEN 'generation_charge' THEN 'charge' ELSE 'refund' END,
   (-(l.delta_available+l.delta_reserved))::text
@@ -52,14 +65,13 @@ LEFT JOIN public.generation_jobs legacy ON l.entry_type='generation_charge' AND 
 LEFT JOIN public.generation_jobs j ON legacy.id IS NULL AND j.user_id=l.user_id
   AND j.id=CASE WHEN l.entry_type='generation_charge' THEN l.source_id ELSE a.resource_id END
   AND (l.entry_type='generation_refund' OR j.reservation_id IS NULL)
-LEFT JOIN public.model_offerings m ON m.id=COALESCE(legacy.offering_id,j.offering_id)
 LEFT JOIN public.api_keys k ON k.id=COALESCE(legacy.api_key_id,j.api_key_id) AND k.user_id=l.user_id
 WHERE l.user_id=$1::uuid AND l.occurred_at >= $2::timestamptz AND l.occurred_at < $3::timestamptz
   AND l.occurred_at < statement_timestamp()
   AND ((l.entry_type='generation_charge' AND l.delta_available+l.delta_reserved<0)
     OR (l.entry_type='generation_refund' AND l.delta_available+l.delta_reserved>0
       AND l.delta_available+l.delta_reserved<'NaN'::numeric))
-  AND ($4::text='' OR m.public_model_id=$4)
+   AND ($4::uuid IS NULL OR COALESCE(legacy.offering_id,j.offering_id)=$4)
   AND ($5::uuid IS NULL OR k.id=$5)
   AND ($6::timestamptz IS NULL OR (l.occurred_at,l.id)<($6,$7::uuid))
 ORDER BY l.occurred_at DESC,l.id DESC LIMIT $8`
@@ -74,11 +86,14 @@ func (r repository) details(ctx context.Context, owner string, q DetailQuery, an
 	if q.Kind == "points" {
 		sql = pointDetailsSQL
 	}
-	var key *string
+	var offering, key *string
+	if q.OfferingID != "" {
+		offering = &q.OfferingID
+	}
 	if q.KeyID != "" {
 		key = &q.KeyID
 	}
-	rows, err := r.q.Query(ctx, sql, owner, q.Start, q.End, q.ModelID, key, anchor.at, anchor.id, q.Limit+1)
+	rows, err := r.q.Query(ctx, sql, owner, q.Start, q.End, offering, key, anchor.at, anchor.id, q.Limit+1)
 	if err != nil {
 		return nil, err
 	}
@@ -86,14 +101,11 @@ func (r repository) details(ctx context.Context, owner string, q DetailQuery, an
 	items := make([]detailRow, 0, q.Limit+1)
 	for rows.Next() {
 		item := detailRow{Detail: Detail{Kind: q.Kind}}
-		var job, modelID, model, alias, capability, status *string
-		if err := rows.Scan(&item.rowID, &item.OccurredAt, &job, &modelID, &model, &alias, &capability, &status, &item.EntryType, &item.Points); err != nil {
+		var job, offeringID, alias, capability, status *string
+		if err := rows.Scan(&item.rowID, &item.OccurredAt, &job, &offeringID, &alias, &capability, &status, &item.EntryType, &item.Points); err != nil {
 			return nil, err
 		}
-		item.JobID, item.ModelID, item.KeyAlias = deref(job), deref(modelID), deref(alias)
-		if model != nil {
-			item.Model = models.PublicModelDisplayName(*model)
-		}
+		item.JobID, item.OfferingID, item.KeyAlias = deref(job), deref(offeringID), deref(alias)
 		item.Type, item.Status = deref(capability), deref(status)
 		item.OccurredAt = item.OccurredAt.UTC()
 		items = append(items, item)

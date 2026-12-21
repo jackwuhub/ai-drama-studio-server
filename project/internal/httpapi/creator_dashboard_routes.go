@@ -11,6 +11,7 @@ import (
 	"ai-drama-studio-server/internal/auth"
 	"ai-drama-studio-server/internal/creatorinsights"
 	"ai-drama-studio-server/internal/creatorstats"
+	"ai-drama-studio-server/internal/models"
 	"github.com/gin-gonic/gin"
 )
 
@@ -23,33 +24,36 @@ type creatorDashboardDetails interface {
 	Alerts(context.Context, string) (creatorinsights.AlertList, error)
 }
 
+type dashboardModelCatalog interface {
+	Available() bool
+	PublicCallNamesByOffering(context.Context, []string) (map[string]string, error)
+	ResolveCallNameOffering(context.Context, string) (string, error)
+}
+
+func dashboardCatalog(catalogs []dashboardModelCatalog) dashboardModelCatalog {
+	if len(catalogs) > 0 && catalogs[0] != nil && catalogs[0].Available() {
+		return catalogs[0]
+	}
+	return nil
+}
+
 // RegisterCreatorDashboardRoutes mounts private dashboard reads behind the
 // ordinary-user session guard. Platform API Keys and operator sessions are
 // not accepted, even though owners can filter their history by key ID.
-func RegisterCreatorDashboardRoutes(router *gin.Engine, authentication *auth.Service, chart *creatorstats.Service, detail *creatorinsights.Service, catalogs ...userModelNameCatalog) {
+func RegisterCreatorDashboardRoutes(router *gin.Engine, authentication *auth.Service, chart *creatorstats.Service, detail *creatorinsights.Service, catalogs ...dashboardModelCatalog) {
 	if authentication == nil || chart == nil || detail == nil {
 		return
 	}
 	g := router.Group("/api/v1/me/usage-dashboard")
 	g.Use(func(c *gin.Context) { c.Header("Cache-Control", "no-store") }, RequireUser(authentication))
-	if catalog := activeUserModelCatalog(catalogs); catalog != nil {
-		chart = chart.WithPublicModelNames(func(ctx context.Context, ids []string) (map[string]string, error) {
-			names, err := catalog.PublicCallNames(ctx, ids)
-			if err != nil {
-				return nil, err
-			}
-			public := make(map[string]string, len(ids))
-			for _, id := range ids {
-				public[id] = projectUserModelID(id, names)
-			}
-			return public, nil
-		})
+	if catalog := dashboardCatalog(catalogs); catalog != nil {
+		chart = chart.WithPublicModelNames(catalog.PublicCallNamesByOffering)
 	}
 	registerCreatorDashboardRoutes(g, chart, detail, catalogs...)
 }
 
-func registerCreatorDashboardRoutes(g *gin.RouterGroup, chart creatorDashboardChart, detail creatorDashboardDetails, catalogs ...userModelNameCatalog) {
-	catalog := activeUserModelCatalog(catalogs)
+func registerCreatorDashboardRoutes(g *gin.RouterGroup, chart creatorDashboardChart, detail creatorDashboardDetails, catalogs ...dashboardModelCatalog) {
+	catalog := dashboardCatalog(catalogs)
 	g.GET("", func(c *gin.Context) {
 		q, ok := dashboardQuery(c, "window", "key_id")
 		if !ok {
@@ -63,7 +67,7 @@ func registerCreatorDashboardRoutes(g *gin.RouterGroup, chart creatorDashboardCh
 		c.JSON(http.StatusOK, v)
 	})
 	g.GET("/details", func(c *gin.Context) {
-		q, ok := dashboardQuery(c, "kind", "start", "end", "model_id", "key_id", "limit", "cursor")
+		q, ok := dashboardQuery(c, "kind", "start", "end", "model_id", "model_filter", "key_id", "limit", "cursor")
 		if !ok {
 			return
 		}
@@ -79,29 +83,37 @@ func registerCreatorDashboardRoutes(g *gin.RouterGroup, chart creatorDashboardCh
 			return
 		}
 		query := creatorinsights.DetailQuery{
-			Kind: q.Get("kind"), Start: start, End: end, ModelID: q.Get("model_id"), KeyID: q.Get("key_id"),
+			Kind: q.Get("kind"), Start: start, End: end, ModelFilter: q.Get("model_filter"), KeyID: q.Get("key_id"),
 			Limit: limit, Cursor: q.Get("cursor"),
 		}
 		ctx := c.Request.Context()
-		if catalog != nil && query.ModelID != "" {
-			if !query.Valid() {
+		if !query.Valid() || (q.Has("model_filter") && (query.ModelFilter == "" || q.Has("model_id"))) {
+			dashboardError(c, creatorinsights.ErrInvalid)
+			return
+		}
+		if name := q.Get("model_id"); name != "" {
+			if !creatorinsights.ValidCallNameFilter(name) || opaqueModelName(name) {
 				dashboardError(c, creatorinsights.ErrInvalid)
 				return
 			}
-			id, err := catalog.ResolveCallName(ctx, query.ModelID)
+			if catalog == nil {
+				dashboardError(c, models.ErrPublicModelNotFound)
+				return
+			}
+			id, err := catalog.ResolveCallNameOffering(ctx, name)
 			if err != nil {
 				dashboardError(c, err)
 				return
 			}
-			if id != "" {
-				query.ModelID = id
+			if id == "" {
+				dashboardError(c, models.ErrPublicModelNotFound)
+				return
 			}
+			query.OfferingID = id
 		}
 		v, err := detail.Details(ctx, UserID(c), query)
 		if err == nil {
-			err = projectUserModelRows(ctx, catalog, v.Items, func(row *creatorinsights.Detail) (*string, *string) {
-				return &row.ModelID, &row.Model
-			})
+			err = projectDashboardDetails(ctx, catalog, v.Items)
 		}
 		if err != nil {
 			dashboardError(c, err)
@@ -120,6 +132,36 @@ func registerCreatorDashboardRoutes(g *gin.RouterGroup, chart creatorDashboardCh
 		}
 		c.JSON(http.StatusOK, v)
 	})
+}
+
+func projectDashboardDetails(ctx context.Context, catalog dashboardModelCatalog, items []creatorinsights.Detail) error {
+	if catalog == nil || len(items) == 0 {
+		return nil
+	}
+	ids := make([]string, 0, len(items))
+	seen := make(map[string]bool, len(items))
+	for _, item := range items {
+		if item.OfferingID != "" && !seen[item.OfferingID] {
+			ids = append(ids, item.OfferingID)
+			seen[item.OfferingID] = true
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	names, err := catalog.PublicCallNamesByOffering(ctx, ids)
+	if err != nil {
+		return err
+	}
+	for i := range items {
+		row := &items[i]
+		name := names[row.OfferingID]
+		if opaqueModelName(name) {
+			name = ""
+		}
+		row.ModelID, row.Model = name, name
+	}
+	return nil
 }
 
 func dashboardQuery(c *gin.Context, allowed ...string) (url.Values, bool) {
@@ -152,7 +194,7 @@ func dashboardError(c *gin.Context, err error) {
 	switch {
 	case errors.Is(err, creatorstats.ErrInvalid), errors.Is(err, creatorinsights.ErrInvalid):
 		authError(c, http.StatusUnprocessableEntity, "INVALID_INPUT", "查询条件无效")
-	case errors.Is(err, creatorstats.ErrKeyNotFound), errors.Is(err, creatorinsights.ErrKeyNotFound):
+	case errors.Is(err, creatorstats.ErrKeyNotFound), errors.Is(err, creatorinsights.ErrKeyNotFound), errors.Is(err, models.ErrPublicModelNotFound):
 		authError(c, http.StatusNotFound, "NOT_FOUND", "资源不存在")
 	default:
 		authError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "服务暂时不可用")

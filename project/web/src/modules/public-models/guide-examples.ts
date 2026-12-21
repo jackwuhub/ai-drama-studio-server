@@ -1,4 +1,5 @@
 import type { ModelProtocol, PublicModel, PublishedModelInput } from '../../api/types.ts'
+import { formatBusinessNumber } from '../../shared/business-number.ts'
 import { protocolLabels, publicModelParameters } from '../../shared/model-catalog.ts'
 
 export const PUBLIC_GATEWAY = 'https://api.yuchuangworks.com'
@@ -57,11 +58,12 @@ function uploadSlot(slot: PublishedModelInput | undefined, name: string, mimes: 
 
 function byteLimit(bytes: number) {
   const mib = 1024 * 1024
-  return bytes % mib === 0 ? `${bytes / mib} MiB` : bytes % 1024 === 0 ? `${bytes / 1024} KiB` : `${bytes} 字节`
+  return bytes % mib === 0 ? `${formatBusinessNumber(bytes / mib)} MiB`
+    : bytes % 1024 === 0 ? `${formatBusinessNumber(bytes / 1024)} KiB` : `${formatBusinessNumber(bytes)} 字节`
 }
 
 function slotLimit(slot: PublishedModelInput, item: string) {
-  return `${slot.required ? '必填' : '可选'} · 最多 ${slot.max_count} ${item} · 每个不超过 ${byteLimit(slot.max_bytes)} · ${slot.mime_types.join('、')}。`
+  return `${slot.required ? '必填' : '可选'} · 最多 ${formatBusinessNumber(slot.max_count)} ${item} · 每个不超过 ${byteLimit(slot.max_bytes)} · ${slot.mime_types.join('、')}。`
 }
 
 function tokenParameters(model: GuideModel, parameters: Parameter[]) {
@@ -75,7 +77,13 @@ function tokenParameters(model: GuideModel, parameters: Parameter[]) {
 function publicSetting(key: string, parameter: Parameter, purpose: string, numeric = false, note = ''): GuideField {
   const value = parameter.defaultValue || parameter.value.split(numeric ? /–|、/ : '、')[0]
   return { key, example: numeric ? value : JSON.stringify(value), purpose,
-    condition: `公布规格：${parameter.value}。${parameter.required ? '必填。' : ''}${parameter.defaultValue ? `默认 ${parameter.defaultValue}。` : ''}${note}` }
+    condition: `公布规格：${numeric ? numericSpecLabel(parameter.value) : parameter.value}。${parameter.required ? '必填。' : ''}${parameter.defaultValue ? `默认 ${numeric ? formatBusinessNumber(parameter.defaultValue) : parameter.defaultValue}。` : ''}${note}` }
+}
+
+// The guide uses the raw specification to validate choices and generate JSON.
+// Only format its numeric labels, leaving the example inputs unchanged.
+function numericSpecLabel(value: string) {
+  return value.split(/(–|、|（步长 |）)/).map(part => /^-?\d+(?:\.\d+)?$/.test(part) ? formatBusinessNumber(part) : part).join('')
 }
 
 function publicPairs(model: GuideModel, fields: GuideField[], find: (key: string) => Parameter | undefined, sanitize: (text: string) => string): GuidePair[] {
@@ -143,9 +151,10 @@ function textFields(protocol: string, streaming: boolean, cap: Parameter | undef
   const fields = [input]
   if (cap || protocol === 'anthropic_messages') {
     const alias = protocol === 'openai_chat' ? '也可用 max_completion_tokens，但不能同时填写两者。' : ''
-    const limit = cap ? `公布上限 ${cap.value}。` : ''
-    const omission = protocol === 'anthropic_messages' ? `必填。${cap?.defaultValue ? `可显式填写公布的默认值 ${cap.defaultValue}。` : ''}`
-      : cap?.defaultValue ? `省略时使用默认值 ${cap.defaultValue}。` : ''
+    const limit = cap ? `公布上限 ${formatBusinessNumber(cap.value)}。` : ''
+    const defaultValue = cap?.defaultValue ? formatBusinessNumber(cap.defaultValue) : ''
+    const omission = protocol === 'anthropic_messages' ? `必填。${defaultValue ? `可显式填写公布的默认值 ${defaultValue}。` : ''}`
+      : defaultValue ? `省略时使用默认值 ${defaultValue}。` : ''
     fields.push({ key: outputKey, example: cap?.defaultValue || cap?.value, purpose: '限制输出 Token 数量，不是上下文窗口。', condition: `${limit}${omission}${alias}` })
   }
   if (streaming && protocol !== 'gemini_generate_content') fields.push({ key: 'stream', example: 'true', purpose: '设置为 true 接收 SSE。' })
@@ -183,7 +192,7 @@ function publishedVideoSlots(uploads: ModelProtocol['video_uploads']) {
 }
 
 function videoMediaFields(uploads: PublishedModelInput[], legacy: [string, number][]) {
-  if (!uploads.length) return legacy.map(([field, count]) => ({ ...videoFields[field], condition: `最多 ${count} 个。${videoFields[field].condition ?? ''}` }))
+  if (!uploads.length) return legacy.map(([field, count]) => ({ ...videoFields[field], condition: `最多 ${formatBusinessNumber(count)} 个。${videoFields[field].condition ?? ''}` }))
   return uploads.map(slot => {
     const field = videoFields[slot.name]
     const purpose = field.purpose.replace('以数组传入参考图片；即使只有一张也使用数组。', '上传参考图片。')
@@ -214,7 +223,7 @@ export function guideModel(model: GuideModel, sanitize: (text: string) => string
           { ...videoFields.model, condition: '必须放在文件之前。' },
           { key: 'videos', example: 'input.mp4', purpose: '必传一个不超过 80 MB 的本地 MP4 或 MOV 文件。' },
           ...(resolution ? [{ key: 'resolution', example: resolution, purpose: `可选；只能使用固定分辨率 ${resolution}。` }] : []),
-          ...(fps ? [{ key: 'fps', example: fps.defaultValue || fps.value.split('、')[0], purpose: `${fps.required ? '必填' : '可选'}；取值为 ${fps.value}${fps.defaultValue ? `，默认 ${fps.defaultValue}` : ''}。` }] : []),
+          ...(fps ? [{ key: 'fps', example: fps.defaultValue || fps.value.split('、')[0], purpose: `${fps.required ? '必填' : '可选'}；取值为 ${numericSpecLabel(fps.value)}${fps.defaultValue ? `，默认 ${formatBusinessNumber(fps.defaultValue)}` : ''}。` }] : []),
         ],
       }]
     }
@@ -224,7 +233,7 @@ export function guideModel(model: GuideModel, sanitize: (text: string) => string
     if (!format) return []
     const streaming = route.streaming === true
     let fields: GuideField[] = []
-    let media = model.capability === 'text' ? '' : mediaSpec.map(([field, count]) => `${field}（最多 ${count} 个）`).join('、')
+    let media = model.capability === 'text' ? '' : mediaSpec.map(([field, count]) => `${field}（最多 ${formatBusinessNumber(count)} 个）`).join('、')
     const notes: string[] = []
     let files: GuideFile[] = []
     let inlineImage: string | undefined
@@ -243,7 +252,7 @@ export function guideModel(model: GuideModel, sanitize: (text: string) => string
       const hasUploadSpec = route.video_uploads != null
       const uploads = publishedVideoSlots(route.video_uploads)
       files = uploads.map(slot => ({ field: slot.name, filename: `input.${fileExtensions[slot.mime_types[0]]}`, required: slot.required }))
-      if (hasUploadSpec) media = uploads.map(slot => `${slot.name}（最多 ${slot.max_count} 个）`).join('、')
+      if (hasUploadSpec) media = uploads.map(slot => `${slot.name}（最多 ${formatBusinessNumber(slot.max_count)} 个）`).join('、')
       const prompt = route.video_prompt === 'disabled' ? [] : [route.video_prompt === 'optional' ? { ...videoFields.prompt, purpose: '可选；未提交时，使用已保存的默认提示词（如有）。' } : videoFields.prompt]
       fields = [videoFields.model, ...prompt, ...['seconds', 'aspect_ratio', 'resolution', 'size'].flatMap(key => {
         const spec = key === 'seconds' ? duration : find(key)

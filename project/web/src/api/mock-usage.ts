@@ -3,9 +3,9 @@ import type { UsageDashboard, UsageDetailFilter, UsageDetailItem, UsageMetrics, 
 const hour = 3_600_000
 const day = 24 * hour
 const models = [
-  { model_id: 'demo-text', model_name: '示例文字模型', other: false },
-  { model_id: 'demo-image', model_name: '示例图片模型', other: false },
-  { model_id: 'demo-video', model_name: '示例视频模型', other: false },
+  { model_id: 'demo-text', model_name: '示例文字模型', other: false, model_filter: '1'.repeat(64) },
+  { model_id: 'demo-image', model_name: '示例图片模型', other: false, model_filter: '2'.repeat(64) },
+  { model_id: 'demo-video', model_name: '示例视频模型', other: false, model_filter: '3'.repeat(64) },
 ]
 type FixtureKey = UsageDashboard['key_options'][number]
 type FixtureEvent = { at: number; model: number; key: FixtureKey; calls: number; charge: number; refund: number }
@@ -53,7 +53,8 @@ export function mockUsageReport(window: UsageWindow, keyID: string, keys: Fixtur
 export function mockUsageDetails(filter: UsageDetailFilter, keys: FixtureKey[], withExamples: boolean, cursor: string) {
   const entries = (withExamples ? demoEvents(keys, Date.now()) : []).filter(e =>
     e.at >= Date.parse(filter.start) && e.at < Date.parse(filter.end) && (!filter.key_id || filter.key_id === e.key.key_id)
-    && (!filter.model_id || filter.model_id === models[e.model].model_id))
+    && (!filter.model_id || filter.model_id === models[e.model].model_id)
+    && (!filter.model_filter || filter.model_filter === models[e.model].model_filter))
   const items = entries.flatMap((e): UsageDetailItem[] => {
     const base = { kind: filter.kind, job_id: `usage-demo-${e.at}-${e.model}`, occurred_at: new Date(e.at).toISOString(), model_id: models[e.model].model_id, model: models[e.model].model_name, key_alias: e.key.alias,
       type: ['text', 'image', 'video'][e.model], status: 'succeeded' }

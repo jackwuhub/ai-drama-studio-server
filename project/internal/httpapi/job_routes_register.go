@@ -6,7 +6,7 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-func RegisterBusinessRoutes(router *gin.Engine, authentication *auth.Service, jobService *jobs.Service, catalogs ...userModelNameCatalog) {
+func RegisterBusinessRoutes(router *gin.Engine, authentication *auth.Service, jobService *jobs.Service, catalogs ...offeringNameCatalog) {
 	if authentication == nil {
 		return
 	}

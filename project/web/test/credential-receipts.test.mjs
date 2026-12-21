@@ -12,6 +12,7 @@ const imports = {
   '../api/mock': toModule('export function createMockApi() { return { hasSession: () => false } }'),
   '../api/types': src('api/types'),
   '../shared/sensitive-attempt': src('shared/sensitive-attempt'),
+  '../shared/points.ts': src('shared/points'),
   '../shared/business-time.ts': src('shared/business-time'),
   '../utils/referral-groups': src('utils/referral-groups'),
 }

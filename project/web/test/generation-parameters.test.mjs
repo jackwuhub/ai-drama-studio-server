@@ -9,7 +9,9 @@ const vueSource = name => readFileSync(new URL(`../src/modules/${name}`, import.
 const { descriptor } = parse(vueSource('generations/GenerationParameters.vue'))
 const script = compileScript(descriptor, { id: 'generation-parameters-test' }).content
 const js = ts.transpileModule(script, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText
-const { default: component } = await import(`data:text/javascript,${encodeURIComponent(js.replaceAll('from \'vue\'', `from '${import.meta.resolve('vue')}'`))}`)
+const linked = js.replaceAll('from \'vue\'', `from '${import.meta.resolve('vue')}'`)
+  .replace('from \'../../shared/business-number.ts\'', `from '${new URL('../src/shared/business-number.ts', import.meta.url)}'`)
+const { default: component } = await import(`data:text/javascript,${encodeURIComponent(linked)}`)
 const renderer = createRenderer({ createComment: () => ({}), insert() {}, remove() {} })
 
 function rows(type, details) {
@@ -31,6 +33,16 @@ test('only explicit request settings render, separately from observed output', (
     尺寸: '1k', 参考图片数量: '1', 输出格式: 'PNG',
   })
   assert.match(descriptor.template.content, /暂无已记录的请求参数/)
+})
+
+test('usage and measured quantities use business formatting without changing raw settings', () => {
+  assert.deepEqual(rows('text', { input_tokens: 12345, output_tokens: 1137 }).observed, {
+    '输入 Token': '1.23万', '输出 Token': '1137',
+  })
+  assert.deepEqual(rows('video', { requested_resolution: '1080p', requested_fps: 103.257, actual_seconds: 0.000125 }), {
+    request: { 分辨率: '1080p', 帧率: '103.26 FPS' },
+    observed: { 实际视频时长: '0.000125 秒', 实际视频分辨率: undefined },
+  })
 })
 
 test('the owner modal and operator drawer share the safe detail view', () => {

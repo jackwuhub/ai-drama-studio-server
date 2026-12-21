@@ -68,6 +68,17 @@ func (s Store) SettlePostpayTx(ctx context.Context, tx pgx.Tx, req PostpaySettle
 	if err != nil {
 		return PostpaySettlementResult{}, err
 	}
+	// An earlier worker pass can post a bill before a result exists. A later
+	// validated result must attach to that posting, not create another charge.
+	if job.due != nil && job.callStatus != "succeeded" && (job.status == string(Running) || job.status == string(SubmitUnknown)) {
+		posted, err := r.hasPostpayCharge(ctx, req)
+		if err != nil {
+			return PostpaySettlementResult{}, err
+		}
+		if posted {
+			return r.finishPreviouslyBilledResult(ctx, req, job, usage, evidence)
+		}
+	}
 	var rule pricing.Rule
 	if err := json.Unmarshal(job.priceRule, &rule); err != nil || string(rule.Unit) != job.billingUnit {
 		return PostpaySettlementResult{}, pricing.ErrRule
@@ -93,6 +104,11 @@ func (s Store) SettlePostpayTx(ctx context.Context, tx pgx.Tx, req PostpaySettle
 		if job.status == string(Succeeded) {
 			return PostpaySettlementResult{Status: Succeeded, DuePoints: charge, ChargedPoints: charge, Replayed: true}, nil
 		}
+		if job.requestID != "" && evidence.Source == "upstream_log" {
+			// A status refresh may have raced with a transition to pending.
+			// Do not retry a traceable frozen charge without the worker's recheck.
+			return PostpaySettlementResult{Status: SettlementPending, DuePoints: charge, Replayed: true}, nil
+		}
 	case Submitting, Running, SubmitUnknown:
 		switch job.callStatus {
 		case "submitting", "accepted", "running", "unknown":
@@ -106,15 +122,7 @@ func (s Store) SettlePostpayTx(ctx context.Context, tx pgx.Tx, req PostpaySettle
 		return PostpaySettlementResult{}, ErrTransition
 	}
 
-	var chargeKey func() error
-	if job.keyID != "" {
-		chargeKey = func() error { return apikey.ChargePostpayTx(ctx, tx, req.UserID, job.keyID, charge) }
-	}
-	if job.priceSource.PriceMultiplier != "" {
-		err = wallet.SettleHeldPostpayTx(ctx, tx, req.UserID, req.JobID, hold, charge, chargeKey)
-	} else {
-		err = wallet.ChargePostpayTx(ctx, tx, req.UserID, req.JobID, charge, chargeKey)
-	}
+	err = postCustomerCharge(ctx, tx, req, job, hold, charge)
 	if errors.Is(err, wallet.ErrInsufficientPoints) || errors.Is(err, apikey.ErrLimit) {
 		if job.status == string(SettlementPending) {
 			return PostpaySettlementResult{Status: SettlementPending, DuePoints: charge, Replayed: true}, nil
@@ -136,6 +144,17 @@ func (s Store) SettlePostpayTx(ctx context.Context, tx pgx.Tx, req PostpaySettle
 	return PostpaySettlementResult{Status: Succeeded, DuePoints: charge, ChargedPoints: charge}, nil
 }
 
+func postCustomerCharge(ctx context.Context, tx pgx.Tx, req PostpaySettlementRequest, job postpayJob, hold, charge wallet.Amount) error {
+	var chargeKey func() error
+	if job.keyID != "" {
+		chargeKey = func() error { return apikey.ChargePostpayTx(ctx, tx, req.UserID, job.keyID, charge) }
+	}
+	if job.priceSource.PriceMultiplier != "" {
+		return wallet.SettleHeldPostpayTx(ctx, tx, req.UserID, req.JobID, hold, charge, chargeKey)
+	}
+	return wallet.ChargePostpayTx(ctx, tx, req.UserID, req.JobID, charge, chargeKey)
+}
+
 func ledgerCharge(job postpayJob, evidence PostpayEvidence) (wallet.Amount, error) {
 	if evidence.Source != "upstream_log" || job.requestID == "" || evidence.UpstreamEventID != job.requestID {
 		return wallet.Amount{}, ErrEvidence
@@ -149,9 +168,7 @@ func ledgerCharge(job postpayJob, evidence PostpayEvidence) (wallet.Amount, erro
 	if err != nil || !rateOK || pointsPerUSD.Sign() <= 0 {
 		return wallet.Amount{}, pricing.ErrRule
 	}
-	consume, _ := new(big.Rat).SetString(evidence.ConsumeRaw)
-	refund, _ := new(big.Rat).SetString(evidence.RefundRaw)
-	points := new(big.Rat).Sub(consume, refund)
+	points := netUpstreamAmount(evidence)
 	if points.Sign() < 0 {
 		return wallet.Amount{}, ErrEvidence
 	}
@@ -160,6 +177,13 @@ func ledgerCharge(job postpayJob, evidence PostpayEvidence) (wallet.Amount, erro
 	points.Mul(points, big.NewRat(1_000_000, 1))
 	micropoints := new(big.Int).Quo(points.Num(), points.Denom())
 	return wallet.ParseAmount(new(big.Rat).SetFrac(micropoints, big.NewInt(1_000_000)).FloatString(6))
+}
+
+// netUpstreamAmount accepts only amounts already checked by the evidence verifier.
+func netUpstreamAmount(e PostpayEvidence) *big.Rat {
+	consume, _ := new(big.Rat).SetString(e.ConsumeRaw)
+	refund, _ := new(big.Rat).SetString(e.RefundRaw)
+	return consume.Sub(consume, refund)
 }
 
 func normalizePostpayEvidence(in *PostpayEvidence) (PostpayEvidence, error) {

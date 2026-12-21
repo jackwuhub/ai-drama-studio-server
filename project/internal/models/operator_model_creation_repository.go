@@ -3,10 +3,12 @@ package models
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // PreparedOperatorModelCreation is a validated first-save candidate. The
@@ -72,9 +74,9 @@ func (s CatalogStore) PrepareOperatorModelCreation(ctx context.Context, operator
 	return prepared, nil
 }
 
-// WriteInitialConfiguration inserts the offering and its sole current
-// configuration in the caller's transaction. No legacy version is appended.
-// A competing first save always conflicts; it never modifies the winner.
+// WriteInitialConfiguration creates the sole current configuration, reusing
+// the model identity when a removed offering is re-added. A competing save of
+// an active offering conflicts rather than overwriting its configuration.
 func (p PreparedOperatorModelCreation) WriteInitialConfiguration(ctx context.Context, tx pgx.Tx, specification []byte, publicDescription string) (CurrentConfiguration, error) {
 	var empty CurrentConfiguration
 	if tx == nil || !validCatalogUUID(p.operator) || p.price.PublicModelID == "" || !json.Valid(specification) {
@@ -87,7 +89,10 @@ func (p PreparedOperatorModelCreation) WriteInitialConfiguration(ctx context.Con
 	if err != nil || !available {
 		return empty, ErrCatalogStorage
 	}
-	if _, err := tx.Exec(ctx, `SELECT public.lock_model_execution_configuration($1)`, p.price.PublicModelID); err != nil {
+	source := p.price.Source
+	// Serialize saves of an exact upstream model across channels (including
+	// claims on retired names), without locking another upstream model's saves.
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('operator-model-save:' || $1, 0))`, source.ModelID); err != nil {
 		return empty, err
 	}
 	var operator string
@@ -97,7 +102,6 @@ func (p PreparedOperatorModelCreation) WriteInitialConfiguration(ctx context.Con
 		}
 		return empty, err
 	}
-	source := p.price.Source
 	groupLock := source.ModelID
 	if strings.HasPrefix(p.scope, "channel:") {
 		groupLock = p.scope + "/" + source.ModelID
@@ -107,35 +111,21 @@ func (p PreparedOperatorModelCreation) WriteInitialConfiguration(ctx context.Con
 	}
 	var exists bool
 	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM public.model_offerings o
-		LEFT JOIN public.model_source_receipts r ON r.id=o.upstream_snapshot_id
-		WHERE o.status<>'retired' AND COALESCE(o.channel_scope,r.source_scope)=$1 AND o.upstream_model_id=$2)`,
+		WHERE o.channel_scope=$1 AND o.upstream_model_id=$2 AND o.status<>'retired')`,
 		p.scope, source.ModelID).Scan(&exists); err != nil {
 		return empty, err
 	}
 	if exists {
 		return empty, ErrPriceDraftConflict
 	}
-	publicID := p.price.PublicModelID
-	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM public.model_offerings WHERE public_model_id=$1)`, publicID).Scan(&exists); err != nil {
+	var archivedID string
+	// Legacy duplicates remain independent. Restore the most recently removed
+	// row, with deterministic tie-breaks, without moving any history or ACL.
+	err = tx.QueryRow(ctx, `SELECT o.id::text FROM public.model_offerings o
+		WHERE o.channel_scope=$1 AND o.upstream_model_id=$2 AND o.status='retired'
+		ORDER BY o.updated_at DESC,o.created_at DESC,o.id LIMIT 1`, p.scope, source.ModelID).Scan(&archivedID)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return empty, err
-	}
-	if exists {
-		// Keep the retired model's public identity for its references. The
-		// replacement is a new model, not a resurrection of the archived one.
-		fresh, err := catalogUUID()
-		if err != nil {
-			return empty, err
-		}
-		publicID = "mdl-" + strings.ReplaceAll(fresh, "-", "")
-		var template map[string]json.RawMessage
-		if err := json.Unmarshal(specification, &template); err != nil || template == nil {
-			return empty, ErrCatalogInput
-		}
-		template["model_id"], _ = json.Marshal(publicID)
-		specification, err = json.Marshal(template)
-		if err != nil {
-			return empty, err
-		}
 	}
 	if !MatchesAICostExitScope(p.scope, p.price.Capability, source.Group) {
 		return empty, ErrPriceGroupConflict
@@ -169,19 +159,32 @@ func (p PreparedOperatorModelCreation) WriteInitialConfiguration(ctx context.Con
 			return empty, err
 		}
 	}
-	id, err := catalogUUID()
-	if err != nil {
-		return empty, err
+	id := archivedID
+	var inserted pgconn.CommandTag
+	if id != "" {
+		inserted, err = tx.Exec(ctx, `UPDATE public.model_offerings SET upstream_snapshot_id=$2,display_name=$3,capability=$4,
+			operator_public_description=$5,status='unpublished',listed_at=NULL,updated_by=$6,updated_at=clock_timestamp()
+			WHERE id=$1 AND status='retired'`, id, source.SnapshotID, p.price.DisplayName, p.price.Capability, publicDescription, p.operator)
+	} else {
+		id, err = catalogUUID()
+		if err != nil {
+			return empty, err
+		}
+		// Formal offerings have only their UUID, with no historical key.
+		inserted, err = tx.Exec(ctx, `INSERT INTO public.model_offerings
+			(id,upstream_snapshot_id,upstream_model_id,display_name,capability,created_by,updated_by,channel_scope,operator_public_description,status)
+			VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,'unpublished') ON CONFLICT DO NOTHING`,
+			id, source.SnapshotID, source.ModelID, p.price.DisplayName, p.price.Capability, p.operator, p.scope, publicDescription)
 	}
-	inserted, err := tx.Exec(ctx, `INSERT INTO public.model_offerings
-		(id,upstream_snapshot_id,public_model_id,upstream_model_id,display_name,capability,created_by,updated_by,channel_scope,operator_public_description)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$7,$8,$9) ON CONFLICT DO NOTHING`,
-		id, source.SnapshotID, publicID, source.ModelID, p.price.DisplayName, p.price.Capability, p.operator, p.scope, publicDescription)
 	if err != nil {
 		return empty, err
 	}
 	if inserted.RowsAffected() != 1 {
 		return empty, ErrPriceDraftConflict
+	}
+	specification, err = BindCurrentConfigurationOffering(specification, id)
+	if err != nil {
+		return empty, err
 	}
 	rule, err := json.Marshal(p.price.Rule)
 	if err != nil {
@@ -198,4 +201,15 @@ func (p PreparedOperatorModelCreation) WriteInitialConfiguration(ctx context.Con
 		return empty, err
 	}
 	return WriteCurrentConfiguration(ctx, tx, p.operator, 0, next)
+}
+
+// BindCurrentConfigurationOffering stores the same UUID as the row FK,
+// not an independently mutable model identity supplied by a consumer.
+func BindCurrentConfigurationOffering(raw []byte, offeringID string) ([]byte, error) {
+	var template map[string]json.RawMessage
+	if !validCatalogUUID(offeringID) || json.Unmarshal(raw, &template) != nil || template == nil {
+		return nil, ErrCatalogInput
+	}
+	template["model_id"], _ = json.Marshal(offeringID)
+	return json.Marshal(template)
 }

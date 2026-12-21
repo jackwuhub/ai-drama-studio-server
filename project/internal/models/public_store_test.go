@@ -76,7 +76,7 @@ func TestReviewQueryScopesPublishedAndMatchingEvidence(t *testing.T) {
 
 func TestPublicQueryRequiresLatestDecisionAndCurrentEvidence(t *testing.T) {
 	for _, clause := range []string{
-		"SELECT o.id::text, o.public_model_id",
+		"SELECT o.id::text, public.offering_legacy_model_key(o.id)",
 		"ORDER BY r.reviewed_at DESC, r.id DESC LIMIT 1", "r ON r.decision='approved'",
 		"o.upstream_snapshot_id=r.source_snapshot_id", "s.fetch_status='succeeded'",
 		"JOIN public.model_source_receipts s ON s.id=r.source_snapshot_id",

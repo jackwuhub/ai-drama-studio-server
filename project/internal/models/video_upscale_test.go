@@ -57,6 +57,13 @@ func TestUpscaleDraftActivationAndPublicProjection(t *testing.T) {
 			if _, ok := reviewedPublicModel(reviewedOfferingUUID, "other-video", id, "", "video_generation", params, "second", rule, ""); ok {
 				t.Fatal("ordinary models must not qualify for unbounded Second visibility")
 			}
+			uuidPublic, ok := reviewedPublicModelWithUpscale(reviewedOfferingUUID, reviewedOfferingUUID, id, "", "video_generation", params, "second", rule, "", resolvedPublicUpscale(id, frozen))
+			if !ok || !slices.Equal(uuidPublic.Modes, []string{videoUpscaleMode}) || uuidPublic.Price.MaxPoints != "" {
+				t.Fatalf("UUID-backed upscale lost its unbounded public capability: %+v %v", uuidPublic, ok)
+			}
+			if resolvedPublicUpscale(id, []byte(`{"video_upscale":"wrong-resolution"}`)) != "" || resolvedPublicUpscale("other-video", frozen) != "" {
+				t.Fatal("an unrelated model or frozen resolution must not qualify as upscale")
+			}
 			draft.Source.MediaInputTransport = "multipart"
 			if _, _, _, _, _, err := activationConfiguration("video_generation", AICostPrimaryScope, draft.Source, draft.Rule); !errors.Is(err, ErrActivationConfiguration) {
 				t.Fatalf("unexpected upstream multipart support: %v", err)

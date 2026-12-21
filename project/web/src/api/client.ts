@@ -2,7 +2,7 @@ import type { CapabilityDraft, CapabilitySuggestion, CapabilityTemplate, Capabil
 import { randomUUID } from '../shared/uuid.ts'
 import { businessFilterISO } from '../shared/business-time.ts'
 import type {
-  ActivationCode, AdminGeneration, AdminGenerationClose, AdminGenerationFilters, AdminMediaDetail, AdminOverview, AdminOverviewTask, AdminOverviewTaskFilter, AdminRecharge, AdminRedemption,
+  ActivationCode, AdminGeneration, AdminGenerationClose, AdminGenerationFilters, AdminMediaDetail, AdminOverview, AdminOverviewAiPressure, AdminOverviewTask, AdminOverviewTaskFilter, AdminRecharge, AdminRedemption,
   AdminReferral, AdminReferralFilters, AdminUser, AdminUserKeys, BoundActivation, ConsumptionPage,
   CreatedInviteCode, CreatedKey, Domain, Generation, GenerationListOptions, GenerationPage, GenerationRefund, GenerationSubmission, InviteCode, KeyJob, KeyModels, KeySummary, LoginResult,
   MediaGenerationInput, Membership, Model, ModelReviewGap, ModelUsage, OperatorCode, Page, PendingModelSnapshot, TextGenerationInput,
@@ -13,7 +13,7 @@ import type {
   OperationLog, OperatorConfiguredTestMode, OperatorModelTest, OperatorModelTestOptions, OperatorModelTestRequest, OperatorModelTestSkillOptions,
 } from './types'
 import { SKILL_RUN_PAGE_SIZE } from './types.ts'
-import { formatPoints } from '../shared/points.ts'
+import { canonicalPoints, formatPoints } from '../shared/points.ts'
 export { formatPoints } from '../shared/points.ts'
 
 /** Transport error with safe public details, shared by feature modules. */
@@ -418,6 +418,7 @@ export class ApiClient {
   }
   usageDetails(filter: UsageDetailFilter, cursor = '', signal?: AbortSignal) {
     const q = new URLSearchParams({ kind: filter.kind, start: filter.start, end: filter.end })
+    if (filter.model_filter) q.set('model_filter', filter.model_filter)
     if (filter.model_id) q.set('model_id', filter.model_id)
     if (filter.key_id) q.set('key_id', filter.key_id)
     if (cursor) q.set('cursor', cursor)
@@ -496,6 +497,9 @@ export class ApiClient {
   adminOverview(days = 7, signal?: AbortSignal) {
     return this.request<AdminOverview>(`/admin/overview?${new URLSearchParams({ days: String(days) })}`, 'GET', undefined, true, undefined, signal)
   }
+  adminOverviewAiPressure(signal?: AbortSignal) {
+    return this.request<AdminOverviewAiPressure>('/admin/overview/ai-pressure', 'GET', undefined, true, undefined, signal)
+  }
   adminOverviewRecentTasks(status: AdminOverviewTaskFilter = 'all', signal?: AbortSignal) {
     return this.request<{ items: AdminOverviewTask[] }>(`/admin/overview/recent-tasks?${new URLSearchParams({ status })}`, 'GET', undefined, true, undefined, signal)
   }
@@ -509,7 +513,7 @@ export class ApiClient {
       q.set(key, (key === 'from' || key === 'to') && !/(?:Z|[+-]\d\d:\d\d)$/.test(value) ? businessFilterISO(value) : value)
     }
     if (cursor) q.set('cursor', cursor)
-    return this.request<GenerationPage<AdminGeneration>>(`/admin/generations?${q}`)
+    return this.request<GenerationPage<AdminGeneration>>(`/admin/generations?${q}`, 'GET', undefined, true, undefined, undefined, 'no-store')
   }
   async adminMediaDetail(id: string, signal?: AbortSignal) {
     if (this.domain !== 'admin') throw new ApiError('资源不存在', 404)
@@ -622,7 +626,7 @@ export function refundablePoints(charged: string | null, refunded: string): stri
     return BigInt(whole + fraction.padEnd(6, '0'))
   }
   const remaining = micros(charged) - micros(refunded)
-  return remaining > 0n ? formatPoints(`${remaining / 1000000n}.${String(remaining % 1000000n).padStart(6, '0')}`) : '0'
+  return remaining > 0n ? canonicalPoints(`${remaining / 1000000n}.${String(remaining % 1000000n).padStart(6, '0')}`) : '0'
 }
 
 export function formatActualCharge(task: { actual_charged_points: string | null; status: string }): string {

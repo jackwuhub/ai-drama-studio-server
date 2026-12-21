@@ -12,6 +12,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"ai-drama-studio-server/internal/models"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -21,7 +22,7 @@ var (
 	ErrModelUnavailable = errors.New("one or more applicable models are not publicly approved")
 )
 
-type ModelIDValidator func(context.Context, []string) (bool, error)
+type modelIDResolver func(context.Context, string, time.Time) (string, error)
 
 type Draft struct {
 	Name, Category, Purpose, Markdown string
@@ -38,44 +39,65 @@ type Skill struct {
 	CreatedAt, UpdatedAt                          time.Time
 }
 type Service struct {
-	repo          repository
-	modelValidate ModelIDValidator
+	repo         repository
+	resolveModel modelIDResolver
 }
 
 func NewPostgresService(pool *pgxpool.Pool) Service {
 	if pool == nil {
 		return Service{}
 	}
-	return Service{repo: postgresRepository{pool: pool}}
+	catalog := models.NewPublicStore(pool)
+	return Service{repo: postgresRepository{pool: pool}, resolveModel: func(ctx context.Context, input string, now time.Time) (string, error) {
+		// The operator can select an offering UUID, or supply an exact legacy
+		// platform ID. Never turn a mutable call name into a saved grant.
+		var item models.PublicModel
+		var err error
+		if snapshotUUID.MatchString(input) {
+			item, err = catalog.FindPublicByOffering(ctx, "", nil, now, input)
+		} else {
+			item, err = catalog.FindPublic(ctx, "", nil, now, input)
+		}
+		if errors.Is(err, models.ErrPublicModelNotFound) {
+			return "", ErrModelUnavailable
+		}
+		return item.OfferingID, err
+	}}
 }
 
 func (s Service) Available() bool { return s.repo != nil }
 
 func (s Service) repository() repository { return s.repo }
 
-// WithModelIDValidator binds the reviewed public catalog check used by
-// operator CRUD. A Skill with model-scoped applicability cannot be persisted
-// unless this validator is configured and approves every public model ID.
-func (s Service) WithModelIDValidator(validate ModelIDValidator) Service {
-	s.modelValidate = validate
-	return s
-}
-
-func (s Service) validateModels(ctx context.Context, modelIDs []string) error {
+func (s Service) normalizeModels(ctx context.Context, modelIDs []string) ([]string, error) {
 	if len(modelIDs) == 0 {
-		return nil
+		return nil, nil
 	}
-	if s.modelValidate == nil {
-		return ErrModelUnavailable
+	if s.resolveModel == nil {
+		return nil, ErrModelUnavailable
 	}
-	approved, err := s.modelValidate(ctx, modelIDs)
-	if err != nil {
-		return err
+	now := time.Now().UTC()
+	result := make([]string, 0, len(modelIDs))
+	seen := make(map[string]bool, len(modelIDs))
+	for _, input := range modelIDs {
+		offeringID, err := s.resolveModel(ctx, input, now)
+		if err != nil {
+			return nil, err
+		}
+		if !snapshotUUID.MatchString(offeringID) {
+			return nil, ErrModelUnavailable
+		}
+		offeringID = strings.ToLower(offeringID)
+		if snapshotUUID.MatchString(input) && !strings.EqualFold(input, offeringID) {
+			return nil, ErrModelUnavailable
+		}
+		if seen[offeringID] {
+			return nil, ErrInvalid
+		}
+		seen[offeringID] = true
+		result = append(result, offeringID)
 	}
-	if !approved {
-		return ErrModelUnavailable
-	}
-	return nil
+	return result, nil
 }
 
 func valid(d Draft) error {
@@ -153,9 +175,11 @@ func (s Service) CreateWithStatus(ctx context.Context, operatorID string, d Draf
 	if err := valid(d); err != nil {
 		return "", err
 	}
-	if err := s.validateModels(ctx, d.ApplicableModels); err != nil {
+	applicableModels, err := s.normalizeModels(ctx, d.ApplicableModels)
+	if err != nil {
 		return "", err
 	}
+	d.ApplicableModels = applicableModels
 	id, err := uuid()
 	if err != nil {
 		return "", err
@@ -187,9 +211,11 @@ func (s Service) UpdateAndGet(ctx context.Context, operatorID, id string, d Draf
 	if err := valid(d); err != nil {
 		return Skill{}, err
 	}
-	if err := s.validateModels(ctx, d.ApplicableModels); err != nil {
+	applicableModels, err := s.normalizeModels(ctx, d.ApplicableModels)
+	if err != nil {
 		return Skill{}, err
 	}
+	d.ApplicableModels = applicableModels
 	next := "draft"
 	if publish {
 		next = "published"
@@ -214,7 +240,7 @@ func (s Service) Detail(ctx context.Context, id string) (Skill, error) {
 
 // Select preserves the original smoke/service call surface. It remains a
 // server-internal helper and must not be used for generation admission because
-// it does not receive a resolved model ID for applicable_models checks.
+// it only considers unrestricted Skills without a resolved offering UUID.
 func (s Service) Select(ctx context.Context, category, description string) (string, []Skill, error) {
 	if !s.Available() {
 		return "", nil, ErrMissing
@@ -226,7 +252,7 @@ func (s Service) Select(ctx context.Context, category, description string) (stri
 	if err != nil {
 		return "", nil, err
 	}
-	selected := selectPromptSkillsForCategory(description, category, candidates)
+	selected := selectPromptSkillsForCategory(description, category, unrestrictedSkills(candidates))
 	if len(selected) == 0 {
 		return description, nil, nil
 	}
@@ -254,7 +280,7 @@ func (s Service) SetStatus(ctx context.Context, operatorID, id, action string) e
 func Match(description string, candidates []Skill) *Skill {
 	input := strings.ToLower(description)
 	for i := range candidates {
-		if candidates[i].Status != "published" {
+		if candidates[i].Status != "published" || !candidates[i].appliesToOffering("") {
 			continue
 		}
 		for _, tag := range candidates[i].Tags {

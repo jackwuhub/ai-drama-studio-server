@@ -4,8 +4,9 @@ import { DownloadOutlined, EyeOutlined, ReloadOutlined } from '@ant-design/icons
 import { formatActualCharge } from '../../api/client'
 import type { Generation, GenerationDetails } from '../../api/types'
 import ModelIcon from '../../components/ModelIcon.vue'
+import { formatBusinessNumber } from '../../shared/business-number.ts'
 import type { WorkspaceState } from '../../workspace/use-workspace'
-import { generationStatusLabel } from '../generations/status'
+import { generationStatusLabel, taskSettlementLabel } from '../generations/status'
 import GenerationParameters from '../generations/GenerationParameters.vue'
 import GenerationProgress from '../generations/GenerationProgress.vue'
 
@@ -20,11 +21,9 @@ type FilterKey = typeof filters[number]['key']
 type CountKey = typeof filters[number]['countKey']
 const activeFilter = computed<FilterKey>(() => props.state.generationDownloadable ? 'downloadable'
   : props.state.generationUnfinished ? 'unfinished' : props.state.generationStatus === 'in_progress' ? 'running' : 'all')
-const countFormat = new Intl.NumberFormat('zh-CN')
 
 function filterCount(key: CountKey) {
-  const count = props.state.generationSummary?.[key]
-  return count == null ? '—' : countFormat.format(count)
+  return formatBusinessNumber(props.state.generationSummary?.[key])
 }
 
 function selectFilter(key: FilterKey) {
@@ -160,6 +159,7 @@ onScopeDispose(clearPreview)
         <a-table-column key="status" title="进度 / 最后更新" :width="190">
           <template #default="{ record }">
             <GenerationProgress :task="record" />
+            <a-tag v-if="taskSettlementLabel(record) !== '—'" class="row-secondary">{{ taskSettlementLabel(record) }}</a-tag>
             <div class="muted row-secondary task-cell-ellipsis" :title="state.formatTime(record.updated_at)">{{ state.formatTime(record.updated_at) }}</div>
           </template>
         </a-table-column>
@@ -212,6 +212,7 @@ onScopeDispose(clearPreview)
             <span class="model-label"><ModelIcon :model-id="state.selectedGeneration.model_id || state.selectedGeneration.model" :upstream="state.selectedGeneration.icon" />{{ state.publicText(state.selectedGeneration.model, 120) }}</span>
           </a-descriptions-item>
           <a-descriptions-item label="当前阶段"><a-tag :color="statusColor(state.selectedGeneration.status)">{{ statusLabel(state.selectedGeneration.status) }}</a-tag></a-descriptions-item>
+          <a-descriptions-item label="计费状态">{{ taskSettlementLabel(state.selectedGeneration) }}</a-descriptions-item>
           <a-descriptions-item label="创建时间">{{ state.formatTime(state.selectedGeneration.created_at) }}</a-descriptions-item>
           <a-descriptions-item label="最后更新">{{ state.formatTime(state.selectedGeneration.updated_at) }}</a-descriptions-item>
           <a-descriptions-item label="任务 ID"><code class="task-id">{{ state.publicText(state.selectedGeneration.id, 120) }}</code></a-descriptions-item>
@@ -226,7 +227,7 @@ onScopeDispose(clearPreview)
             <a-descriptions-item label="实扣积分">{{ formatActualCharge(state.selectedGeneration) }}</a-descriptions-item>
             <a-descriptions-item label="已退积分">{{ state.formatPoints(state.selectedGeneration.refunded_points) }}</a-descriptions-item>
             <a-descriptions-item label="预占积分">{{ state.formatPoints(state.selectedGeneration.reserved_points) }}</a-descriptions-item>
-            <a-descriptions-item v-if="state.selectedGeneration.status === 'settlement_pending'" label="待扣积分">{{ state.formatPoints(state.selectedGeneration.due_points) }}</a-descriptions-item>
+            <a-descriptions-item v-if="taskSettlementLabel(state.selectedGeneration) === '待结算'" label="待扣积分">{{ state.formatPoints(state.selectedGeneration.due_points) }}</a-descriptions-item>
           </a-descriptions>
         </details>
       </template>

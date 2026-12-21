@@ -54,7 +54,7 @@ func TestReviewPreflightOnlyProjectsSafeSummaries(t *testing.T) {
 			}
 		}
 	}
-	for _, clause := range []string{"ORDER BY r.reviewed_at DESC, r.id DESC LIMIT 1", "o.public_model_id=r.reviewed_public_model_id", "o.capability=r.reviewed_capability", "c.endpoint_type=r.reviewed_endpoint_type", "other_c.offering_id=o.id", "t.evidence->>'usage_reconciled'='true'", "t.evidence->>'result_verified'='true'", "newer.offering_id=o.id", "p.pricing_rule=r.reviewed_pricing_rule", "p.billing_unit=r.reviewed_billing_unit", "LIMIT $3"} {
+	for _, clause := range []string{"ORDER BY r.reviewed_at DESC, r.id DESC LIMIT 1", "public.offering_legacy_model_key(o.id)=r.reviewed_public_model_id", "o.capability=r.reviewed_capability", "c.endpoint_type=r.reviewed_endpoint_type", "other_c.offering_id=o.id", "t.evidence->>'usage_reconciled'='true'", "t.evidence->>'result_verified'='true'", "newer.offering_id=o.id", "p.pricing_rule=r.reviewed_pricing_rule", "p.billing_unit=r.reviewed_billing_unit", "LIMIT $3"} {
 		if !strings.Contains(modelReviewPreflightQuery, clause) {
 			t.Fatalf("evidence predicate missing %q", clause)
 		}

@@ -1,8 +1,6 @@
 import type { AdminOverview, AdminOverviewDay, AdminOverviewQueue } from '../../api/types'
-import { formatPoints } from '../../shared/points.ts'
+import { formatBusinessNumber, formatBusinessPercent } from '../../shared/business-number.ts'
 import { toBusinessWallTime } from '../../shared/business-time.ts'
-
-const countFormat = new Intl.NumberFormat('zh-CN')
 
 export const queueStages = [
   { key: 'reserved', label: '已预占' },
@@ -18,14 +16,11 @@ export function validCount(value: unknown): value is number {
 }
 
 export function count(value: unknown) {
-  return validCount(value) ? countFormat.format(value) : '—'
+  return formatBusinessNumber(validCount(value) ? value : null)
 }
 
 export function decimal(value?: string | null) {
-  if (typeof value !== 'string' || !/^-?\d+(?:\.\d+)?$/.test(value)) return '—'
-  const [whole, fraction] = formatPoints(value).split('.')
-  const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ',')
-  return fraction ? `${grouped}.${fraction}` : grouped
+  return formatBusinessNumber(value)
 }
 
 export function percentValue(value: unknown): value is number {
@@ -33,11 +28,27 @@ export function percentValue(value: unknown): value is number {
 }
 
 export function percent(value?: number | null) {
-  return percentValue(value) ? `${value.toLocaleString('zh-CN', { maximumFractionDigits: 1 })}%` : '—'
+  return percentValue(value) ? formatBusinessPercent(value) : '—'
 }
 
+export function pressureLatency(value?: number | null) {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0
+    ? `${formatBusinessNumber(value)} ms` : '—'
+}
+
+export function ratioPercent(ratio?: number | null) {
+  if (typeof ratio !== 'number' || !percentValue(ratio * 100)) return '—'
+  // Shift the original decimal instead of displaying binary multiplication residue.
+  const [fraction, exponent = '0'] = String(ratio).split('e')
+  return formatBusinessPercent(`${fraction}e${Number(exponent) + 2}`)
+}
+
+export const pressureTimeoutRate = ratioPercent
+
+const capacityFormat = new Intl.NumberFormat('en-US', { useGrouping: false, maximumFractionDigits: 2 })
+
 export function gib(bytes?: number | null) {
-  return validCount(bytes) ? `${(bytes / 2 ** 30).toLocaleString('zh-CN', { maximumFractionDigits: 2 })} GiB` : '—'
+  return validCount(bytes) ? `${capacityFormat.format(bytes / 2 ** 30)} GiB` : '—'
 }
 
 export function totalCalls(trend?: AdminOverviewDay[]) {

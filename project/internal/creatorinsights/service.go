@@ -20,6 +20,7 @@ var (
 	ErrInvalid     = errors.New("invalid dashboard drill-down query")
 	ErrKeyNotFound = errors.New("dashboard API key not found")
 	uuidPattern    = regexp.MustCompile(`^[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}$`)
+	filterPattern  = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
 const (
@@ -37,11 +38,11 @@ func New(pool *pgxpool.Pool) *Service {
 }
 
 type DetailQuery struct {
-	Kind           string
-	Start, End     time.Time
-	ModelID, KeyID string
-	Limit          int
-	Cursor         string
+	Kind                           string
+	Start, End                     time.Time
+	OfferingID, ModelFilter, KeyID string
+	Limit                          int
+	Cursor                         string
 }
 
 // Detail is one API task submission or one wallet ledger posting, not an
@@ -52,6 +53,7 @@ type Detail struct {
 	OccurredAt time.Time `json:"occurred_at"`
 	ModelID    string    `json:"model_id,omitempty"`
 	Model      string    `json:"model,omitempty"`
+	OfferingID string    `json:"-"`
 	KeyAlias   string    `json:"key_alias,omitempty"`
 	Type       string    `json:"type,omitempty"`
 	Status     string    `json:"status,omitempty"`
@@ -88,14 +90,22 @@ func (s *Service) Details(ctx context.Context, owner string, q DetailQuery) (Det
 		q.Limit = 20
 	}
 	q.Start, q.End, q.KeyID = q.Start.UTC(), q.End.UTC(), strings.ToLower(q.KeyID)
+	q.OfferingID = strings.ToLower(q.OfferingID)
+	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
+	defer cancel()
+	repo := repository{s.q}
+	if q.ModelFilter != "" {
+		var err error
+		q.OfferingID, err = repo.resolveModelFilter(ctx, owner, q.ModelFilter)
+		if err != nil {
+			return DetailPage{}, err
+		}
+	}
 	scope := cursorScope(strings.ToLower(owner), q)
 	anchor, err := decodeCursor(q.Cursor, scope, q.Start, q.End)
 	if err != nil {
 		return DetailPage{}, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
-	defer cancel()
-	repo := repository{s.q}
 	if q.KeyID != "" {
 		owned, err := repo.keyOwned(ctx, owner, q.KeyID)
 		if err != nil {
@@ -104,6 +114,9 @@ func (s *Service) Details(ctx context.Context, owner string, q DetailQuery) (Det
 		if !owned {
 			return DetailPage{}, ErrKeyNotFound
 		}
+	}
+	if q.ModelFilter != "" && q.OfferingID == "" {
+		return DetailPage{Items: []Detail{}}, nil
 	}
 	items, err := repo.details(ctx, owner, q, anchor)
 	if err != nil {
@@ -133,13 +146,18 @@ func (s *Service) Alerts(ctx context.Context, owner string) (AlertList, error) {
 func validDetailQuery(q DetailQuery) bool {
 	return (q.Kind == "calls" || q.Kind == "points") && q.Limit >= 0 && q.Limit <= 100 &&
 		(q.KeyID == "" || uuidPattern.MatchString(q.KeyID)) &&
-		utf8.ValidString(q.ModelID) && utf8.RuneCountInString(q.ModelID) <= 160 &&
-		strings.TrimSpace(q.ModelID) == q.ModelID && strings.IndexFunc(q.ModelID, unicode.IsControl) == -1 &&
+		(q.OfferingID == "" || uuidPattern.MatchString(q.OfferingID)) &&
+		(q.ModelFilter == "" || (q.OfferingID == "" && filterPattern.MatchString(q.ModelFilter))) &&
 		!q.Start.IsZero() && q.Start.Before(q.End) && q.End.Sub(q.Start) <= 24*time.Hour
 }
 
-// Valid is used before resolving an untrusted model filter against the catalog.
 func (q DetailQuery) Valid() bool { return validDetailQuery(q) }
+
+// ValidCallNameFilter checks the legacy public filter before catalog lookup.
+func ValidCallNameFilter(name string) bool {
+	return utf8.ValidString(name) && utf8.RuneCountInString(name) <= 160 &&
+		strings.TrimSpace(name) == name && strings.IndexFunc(name, unicode.IsControl) == -1
+}
 
 type cursorAnchor struct {
 	at *time.Time
@@ -148,7 +166,7 @@ type cursorAnchor struct {
 
 func cursorScope(owner string, q DetailQuery) string {
 	v := sha256.Sum256([]byte(strings.Join([]string{owner, q.Kind, q.Start.Format(time.RFC3339Nano),
-		q.End.Format(time.RFC3339Nano), q.ModelID, q.KeyID}, "\n")))
+		q.End.Format(time.RFC3339Nano), q.OfferingID, q.ModelFilter, q.KeyID}, "\n")))
 	return hex.EncodeToString(v[:16])
 }
 

@@ -171,7 +171,7 @@ func (c *testConnection) QueryRow(_ context.Context, sql string, args ...any) pg
 		return row("operator", testOperator)
 	case sql == lockOfferingSQL:
 		return row("offering", "published")
-	case strings.Contains(sql, "FROM public.model_current_configurations c WHERE c.offering_id"):
+	case strings.Contains(sql, "FROM public.model_current_configurations c") && strings.Contains(sql, "WHERE c.offering_id=$1"):
 		parameters := []byte(`{"stream":true}`)
 		if c.fail == "drift" {
 			parameters = []byte(`{"stream":false}`)
@@ -182,7 +182,7 @@ func (c *testConnection) QueryRow(_ context.Context, sql string, args ...any) pg
 			scope, "chat", []byte(`{"aicost_billing":{"group":"g","quota_per_usd":500000},"activation_max_output_tokens":4096,"platform_text_config_version":2,"text_wire_protocols":["openai_chat"]}`),
 			parameters, "before", "", time.Time{}, testOperator)
 	case strings.Contains(sql, "FROM public.model_offerings o LEFT JOIN public.model_source_receipts"):
-		return row("prepare", testOffering, "text", testSnapshot, scope, "text", "Example", "", testModel, "published", true)
+		return row("prepare", testOffering, "text", testSnapshot, scope, "text", "Example", "", "published", true)
 	case strings.HasPrefix(sql, "UPDATE public.model_current_configurations"):
 		if len(args) != 13 || args[0] != testOffering || args[1] != testOperator || args[12] != int64(2) {
 			c.t.Fatalf("expected compare-and-swap of current row 2 by operator, got %v", args)

@@ -73,6 +73,7 @@ func serveTextProtocol(service protocolTextSubmitter, keys protocolKeyAuthentica
 			rejectInput("unsupported_version", "Use anthropic-version: 2023-06-01. Anthropic beta headers are not supported.")
 			return
 		}
+		defer trackAIRequest(c, "text")()
 		idempotencyKey := "protocol_" + requestID
 		if header := c.Request.Header.Values("Idempotency-Key"); len(header) != 0 {
 			if len(header) != 1 || header[0] == "" || len(header[0]) > 128 || strings.TrimSpace(header[0]) != header[0] || strings.ContainsAny(header[0], "\r\n\x00,") {
@@ -96,13 +97,13 @@ func serveTextProtocol(service protocolTextSubmitter, keys protocolKeyAuthentica
 			rejectInput("invalid_request", err.Error())
 			return
 		}
-		modelID, err := resolvePublicModelName(c, input.model)
+		model, err := resolveAcceptedPublicModel(c, input.model)
 		if err != nil {
 			status, code, message := protocolGenerationError(err)
 			writeProtocolError(c, protocol, status, code, message)
 			return
 		}
-		publicModel, err := displayPublicModelName(c, input.model, modelID)
+		publicModel, err := displayAcceptedModelName(c, input.model, model)
 		if err != nil {
 			status, code, message := protocolGenerationError(err)
 			writeProtocolError(c, protocol, status, code, message)
@@ -117,7 +118,7 @@ func serveTextProtocol(service protocolTextSubmitter, keys protocolKeyAuthentica
 		}
 		out := &protocolOutput{c: c, protocol: protocol, stream: input.stream, includeUsage: input.includeUsage, privateSkill: input.skill != nil, model: publicModel, id: id, created: time.Now().Unix()}
 		result, err := service.Submit(c.Request.Context(), generation.SubmitRequest{
-			UserID: actor.UserID, KeyID: actor.ID, ModelID: modelID, Capability: "text", IdempotencyKey: idempotencyKey,
+			UserID: actor.UserID, KeyID: actor.ID, ModelID: model.LegacyID, AcceptedModel: model, Capability: "text", IdempotencyKey: idempotencyKey,
 			Body: input.body, TextProtocol: protocol, Skill: input.skill,
 			TextProtocolJob:  func(jobID string) { c.Header("X-Generation-Job-Id", jobID) },
 			TextOutputCapped: func(limit uint64) { c.Header("X-Effective-Max-Output-Tokens", strconv.FormatUint(limit, 10)) },

@@ -33,6 +33,7 @@ const (
 
 type RawMediaRequest struct {
 	UserID, KeyID, IdempotencyKey, ModelID string
+	AcceptedModel                          models.AcceptedModel `json:"-"`
 	Protocol                               RawMediaProtocol
 	Body                                   json.RawMessage
 	VideoFiles                             []aicost.VideoUpload
@@ -84,7 +85,7 @@ func (s *Service) SubmitRawMedia(ctx context.Context, in RawMediaRequest) (Submi
 			capability = "image_edit"
 		case RawVideo:
 			capability = "video_generation"
-			if resolution := models.VideoUpscaleResolution(modelID); resolution != "" {
+			if resolution := in.AcceptedModel.VideoUpscale(modelID); resolution != "" {
 				if in.Skill != nil {
 					return SubmitResult{}, ErrStoreInput // upscaling has no prompt to compose
 				}
@@ -124,7 +125,7 @@ func (s *Service) SubmitRawMedia(ctx context.Context, in RawMediaRequest) (Submi
 		return SubmitResult{}, ErrAdmission
 	}
 	payload, _ := json.Marshal(body)
-	return s.submit(ctx, nil, SubmitRequest{UserID: in.UserID, KeyID: in.KeyID, ModelID: modelID,
+	return s.submit(ctx, nil, SubmitRequest{UserID: in.UserID, KeyID: in.KeyID, ModelID: modelID, AcceptedModel: in.AcceptedModel,
 		Capability: capability, IdempotencyKey: in.IdempotencyKey, Body: payload, autoQuote: true, rawMedia: in.Protocol, videoFiles: in.VideoFiles, rawVideoFormExtensions: videoFormExtensions, rawGeminiImageBody: geminiImageBody, Skill: in.Skill}, nil)
 }
 
@@ -389,7 +390,7 @@ func bindRawMediaContract(ctx context.Context, req SubmitRequest, body map[strin
 	if json.Unmarshal(params, &frozen) != nil || frozen == nil {
 		return ErrAdmission
 	}
-	if resolution := models.VideoUpscaleResolution(req.ModelID); resolution != "" || contract.VideoUpscale != "" {
+	if resolution := req.AcceptedModel.VideoUpscale(req.ModelID); resolution != "" || contract.VideoUpscale != "" {
 		if resolution == "" || contract.VideoUpscale != resolution || contract.MediaInputTransport != "url" || req.rawMedia != RawVideo || req.Capability != "video_generation" {
 			return ErrAdmission
 		}

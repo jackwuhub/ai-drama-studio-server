@@ -9,7 +9,9 @@ const source = readFileSync(new URL('../src/modules/generations/GenerationProgre
 const { descriptor } = parse(source)
 const script = compileScript(descriptor, { id: 'generation-progress-test' }).content
 const js = ts.transpileModule(script, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText
-const { default: component } = await import(`data:text/javascript,${encodeURIComponent(js.replaceAll('from \'vue\'', `from '${import.meta.resolve('vue')}'`))}`)
+const linked = js.replaceAll('from \'vue\'', `from '${import.meta.resolve('vue')}'`)
+  .replace('from \'../../shared/business-number.ts\'', `from '${new URL('../src/shared/business-number.ts', import.meta.url)}'`)
+const { default: component } = await import(`data:text/javascript,${encodeURIComponent(linked)}`)
 const renderer = createRenderer({ createComment: () => ({}), insert() {}, remove() {} })
 function mount(options = {}) {
   const task = reactive({ status: 'running', created_at: new Date(Date.now() - 65000).toISOString(), ...options })
@@ -32,6 +34,7 @@ test('only supplied valid percentages produce determinate generation progress', 
       task.progress = { percent: value }
       assert.equal(view.percent, undefined)
     }
+    assert.match(descriptor.template.content, /\{\{ formatBusinessPercent\(percent\) \}\}/)
     assert.match(descriptor.template.content, /<progress[^>]*:value="percent"[^>]*max="100"[^>]*:aria-label="label"/)
   } finally { app.unmount() }
 })
@@ -91,4 +94,18 @@ test('waiting time uses creation time, hides invalid dates and releases its time
     assert.equal(view.elapsed, '已等待 10 秒')
   } finally { app.unmount() }
   assert.equal(cleared, 321)
+})
+
+test('a posted bill does not finish a submission with an unconfirmed result', () => {
+  const { app, task, view } = mount({ status: 'submit_unknown', progress: { percent: 100 } })
+  try {
+    task.settlement_status = 'charged'
+    task.actual_charged_points = '1.500000'
+    assert.equal(view.label, '提交待确认')
+    assert.equal(view.resultReady, false)
+    assert.equal(view.percent, undefined)
+    task.status = 'succeeded'
+    assert.equal(view.label, '生成完成')
+    assert.equal(view.percent, 100)
+  } finally { app.unmount() }
 })

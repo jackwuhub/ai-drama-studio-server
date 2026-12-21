@@ -1,6 +1,6 @@
 import type { PublicModel } from '../../api/types'
 import { billingUnitLabels, modelModeLabels, protocolLabels } from '../../shared/model-catalog'
-import { formatPoints } from '../../shared/points.ts'
+import { formatBusinessNumber, formatBusinessPercent } from '../../shared/business-number.ts'
 
 export const supplierCopy = /a[\s_.-]*i[\s_.-]*c[\s_.-]*o[\s_.-]*s[\s_.-]*t|上游|供应商|渠道(?:价|倍率|账单|计费)|实际账单|\bupstream\b|\b(?:supplier|provider|channel)\s+(?:billing|invoic\w*|costs?|rates?|prices?)\b|\b(?:billing_expr|group_ratios|group_model_prices|quota_per_usd|points_per_usd)\b/i
 
@@ -28,7 +28,6 @@ const tokenDimensions = ['未缓存输入', '输出', '缓存读取', '缓存写
 const decimal = '\\d+(?:\\.\\d{1,6})?'
 const tokenRatePattern = new RegExp(`^(${tokenDimensions.join('|')}) (${decimal})$`)
 const fixedRatePattern = new RegExp(`^(?:约 )?(${decimal}) 积分 / (次|张|秒)(?:；按实际用量结算)?$`)
-const tokenCount = new Intl.NumberFormat('zh-CN')
 
 export function publicPriceView(price?: PublicModel['price']) {
   const unit = price?.unit ?? ''
@@ -40,8 +39,8 @@ export function publicPriceView(price?: PublicModel['price']) {
     if (!sample || typeof sample.points !== 'string' || !/^(?:0|[1-9]\d{0,17})(?:\.\d{1,8})?$/.test(sample.points) || Number(sample.points) <= 0) return { ...view, note: noEstimate }
     const { input_tokens_per_request: input, output_tokens_per_request: output, requests } = sample
     if (![input, output, requests].every(n => Number.isSafeInteger(n) && n > 0 && n <= 1_000_000) || input !== 4 * output || (input + output) * requests !== 1_000_000) return { ...view, note: noEstimate }
-    return { ...view, rates: [{ label: '最低参考价', points: `${formatPoints(sample.points)} 积分 / 100 万 Token` }],
-      note: `短上下文、默认服务档、无缓存：${tokenCount.format(requests)} 次，每次 ${tokenCount.format(input)} 输入 + ${tokenCount.format(output)} 输出。仅为示例，实际按用量结算。` }
+    return { ...view, rates: [{ label: '最低参考价', points: `${formatBusinessNumber(sample.points)} 积分 / 100 万 Token` }],
+      note: `短上下文、默认服务档、无缓存：${formatBusinessNumber(requests)} 次，每次 ${formatBusinessNumber(input)} 输入 + ${formatBusinessNumber(output)} 输出。仅为示例，实际按用量结算。` }
   }
   if (rule && (supplierCopy.test(rule) || /https?:\/\/|\bbearer\b|ads_sk_|\bsk-|[¥￥$]|\b(?:usd|cny)\b/i.test(rule))) return { ...view, note: noEstimate }
   if (!rule) return { ...view, note: '暂无公开售价' }
@@ -52,18 +51,19 @@ export function publicPriceView(price?: PublicModel['price']) {
       for (const part of match[1].split('，')) {
         const rate = tokenRatePattern.exec(part)
         if (!rate || rates.has(rate[1])) return { ...view, note: noEstimate }
-        rates.set(rate[1], formatPoints(rate[2]))
+        rates.set(rate[1], formatBusinessNumber(rate[2]))
       }
       return { ...view, unitLabel: '积分 / 百万 Token', rates: tokenDimensions.flatMap(label => rates.has(label) ? [{ label, points: rates.get(label)! }] : []) }
     }
   }
   const fixed = fixedRatePattern.exec(rule)
   if (fixed) return fixed[2] === fixedUnits[unit]
-    ? { ...view, unitLabel: `积分 / ${fixed[2]}`, rates: [{ label: '参考价', points: formatPoints(fixed[1]) }] }
+    ? { ...view, unitLabel: `积分 / ${fixed[2]}`, rates: [{ label: '参考价', points: formatBusinessNumber(fixed[1]) }] }
     : { ...view, note: noEstimate }
   // Older deployments may return a plain-text public rule. Keep it as copy,
   // never infer rates from it or from the internal preauthorization ceiling.
-  return { ...view, note: rule.replace(/-?\d+\.\d+(?=\s*(?:模拟)?积分)/g, formatPoints).slice(0, 240) }
+  return { ...view, note: rule.replace(/(?<![\w.,+-])[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:e[+-]?\d+)?(?=\s*(?:模拟)?积分)/gi,
+    value => formatBusinessNumber(value.replaceAll(',', ''))).slice(0, 240) }
 }
 
 export function publicConnectivity(model: Pick<PublicModel, 'connectivity_rate' | 'connectivity_window_minutes'>) {
@@ -71,6 +71,6 @@ export function publicConnectivity(model: Pick<PublicModel, 'connectivity_rate' 
   if (typeof rate !== 'number' || !Number.isFinite(rate) || rate < 0 || rate > 100) return null
   const minutes = model.connectivity_window_minutes
   const window = minutes && Number.isInteger(minutes) && minutes > 0
-    ? (minutes % 60 === 0 ? `近 ${minutes / 60} 小时` : `近 ${minutes} 分钟`) : ''
-  return { rate, label: `${Number(rate.toFixed(1))}%`, window, color: rate >= 95 ? 'var(--pro-good)' : rate >= 75 ? 'var(--pro-warning-text)' : 'var(--pro-danger)' }
+    ? (minutes % 60 === 0 ? `近 ${formatBusinessNumber(minutes / 60)} 小时` : `近 ${formatBusinessNumber(minutes)} 分钟`) : ''
+  return { rate, label: formatBusinessPercent(rate), window, color: rate >= 95 ? 'var(--pro-good)' : rate >= 75 ? 'var(--pro-warning-text)' : 'var(--pro-danger)' }
 }

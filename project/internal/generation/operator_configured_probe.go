@@ -20,6 +20,7 @@ import (
 var (
 	ErrOperatorProbeTemplate = errors.New("operator probe requires the latest saved capability template")
 	ErrOperatorProbeInput    = errors.New("invalid operator probe input")
+	ErrOperatorProbePrice    = errors.New("operator probe does not accept a price version")
 )
 
 type ConfiguredProbeOptions struct {
@@ -54,6 +55,11 @@ type configuredProbeChoice struct {
 	config     operatorProbeConfig
 	mode, wire string
 	route      modeltemplate.Route
+}
+
+type savedProbeRevision struct {
+	model, token string
+	version      int64
 }
 
 func (s *Service) configuredProbeChoices(ctx context.Context, model, price string, wantVersion int64) (modeltemplate.Draft, []configuredProbeChoice, error) {
@@ -188,17 +194,7 @@ func (s *Service) PlanConfiguredProbe(ctx context.Context, model, price, mode st
 			if err != nil {
 				return OperatorProbePlan{}, err
 			}
-			// Legacy evidence is indexed by raw model ID. A channel alias
-			// must not write evidence for a different platform model.
-			if input.Skill == nil && choice.config.target.Scope == models.AICostPrimaryScope && choice.config.target.Model == model && !(choice.mode == ProbeText && plan.ReferenceImage) {
-				if err := plan.attachExecutionEvidence(choice, draft.Version, input.Files); err != nil {
-					return OperatorProbePlan{}, err
-				}
-				if draft.CurrentConfigurationToken != "" {
-					plan.prepared.configuredEvidence.ModelID = draft.Template.ModelID
-					plan.prepared.configuredEvidence.CurrentConfigurationToken = draft.CurrentConfigurationToken
-				}
-			}
+			plan.prepared.savedRevision = &savedProbeRevision{model: model, version: draft.Version, token: draft.CurrentConfigurationToken}
 			return plan, nil
 		}
 	}
@@ -252,24 +248,27 @@ func (s *Service) planDraftProbe(ctx context.Context, t modeltemplate.Template, 
 				return OperatorProbePlan{}, err
 			}
 			choice.templateID = capability.ID
-			return s.buildConfiguredProbeWithContext(ctx, t, choice, input) // Diagnostic only: never attach execution evidence.
+			return s.buildConfiguredProbeWithContext(ctx, t, choice, input)
 		}
 	}
 	return OperatorProbePlan{}, ErrOperatorProbeMode
 }
 
-// BindConfiguredProbeSource only gives a durable diagnostic receipt a private
-// temporary-storage namespace. It does not record publication evidence.
-func (s *Service) BindConfiguredProbeSource(plan OperatorProbePlan, operator, receipt string) error {
+// BindConfiguredProbeReceipt binds a durable local receipt to the plan and
+// gives hosted media a private temporary-storage namespace. Saved plans also
+// recheck the current business configuration without any diagnostic storage.
+func (s *Service) BindConfiguredProbeReceipt(ctx context.Context, plan OperatorProbePlan, operator, receipt string) error {
 	p := plan.prepared
-	if s == nil || p == nil || p.owner != s || p.connectivity != nil || p.configuredEvidence != nil {
+	if s == nil || p == nil || p.owner != s {
 		return ErrServiceUnavailable
-	}
-	if p.contract.MediaInputTransport != "url" {
-		return nil
 	}
 	if !storeUUID.MatchString(operator) || len(receipt) != 64 || !isLowerHex(receipt) {
 		return ErrOperatorProbeSource
+	}
+	if revision := p.savedRevision; revision != nil {
+		if err := s.recheckSavedProbeConfiguration(ctx, *revision, p.target, operator); err != nil {
+			return err
+		}
 	}
 	p.sourceOwner, p.sourceReceipt = operator, receipt
 	return nil
@@ -277,6 +276,25 @@ func (s *Service) BindConfiguredProbeSource(plan OperatorProbePlan, operator, re
 
 func isLowerHex(value string) bool {
 	return strings.Trim(value, "0123456789abcdef") == ""
+}
+
+func (p *operatorProbePrepared) stageSource(ctx context.Context) ([]string, error) {
+	operator, receipt := p.sourceOwner, p.sourceReceipt
+	if !storeUUID.MatchString(operator) || len(receipt) != 64 {
+		return nil, ErrOperatorProbeSource
+	}
+	// This names private metadata only; signed URLs use independent random IDs.
+	job := receipt[:8] + "-" + receipt[8:12] + "-" + receipt[12:16] + "-" + receipt[16:20] + "-" + receipt[20:32]
+	ids, err := stageHostedInputs(ctx, p.owner.TemporaryAssets, strings.ToLower(operator), job, p.target.Capability,
+		p.body, p.videoFile, p.reference, p.extension)
+	if err != nil || len(ids) == 0 {
+		return nil, ErrOperatorProbeSource
+	}
+	p.payload, err = json.Marshal(p.body)
+	if err != nil {
+		return nil, ErrOperatorProbeSource
+	}
+	return ids, nil
 }
 
 func (s *Service) configuredProbeChoice(publicID string, target dispatchRecord, c modeltemplate.Capability) (configuredProbeChoice, error) {
@@ -389,78 +407,6 @@ func videoProbeInputField(contract dispatchContract, name string) string {
 		return "image"
 	}
 	return ""
-}
-
-func (plan *OperatorProbePlan) attachExecutionEvidence(choice configuredProbeChoice, version int64, files map[string][][]byte) error {
-	p := plan.prepared
-	if p == nil || version <= 0 || choice.route.Path == "" {
-		return ErrOperatorProbeInput
-	}
-	endpoint := p.target.Capability
-	if endpoint == "text" {
-		endpoint = "chat"
-	}
-	mapping := struct {
-		Mode                string            `json:"mode"`
-		MediaInputTransport string            `json:"media_input_transport,omitempty"`
-		VideoDurationAs     string            `json:"video_duration_as,omitempty"`
-		VideoUpscale        string            `json:"video_upscale,omitempty"`
-		VideoInputs         map[string]string `json:"video_inputs,omitempty"`
-		VideoInputCounts    map[string]int    `json:"video_input_counts,omitempty"`
-	}{Mode: choice.savedID()}
-	if plan.ReferenceImage || plan.ReferenceVideo {
-		mapping.MediaInputTransport = p.contract.MediaInputTransport
-		if mapping.MediaInputTransport == "" {
-			mapping.MediaInputTransport = "multipart"
-		}
-	}
-	if endpoint == "video_generation" {
-		mapping.VideoUpscale = p.contract.VideoUpscale
-		mapping.VideoDurationAs = p.contract.VideoDurationAs
-		for _, input := range choice.capability.Inputs {
-			if count := len(files[input.Name]); count != 0 {
-				if mapping.VideoInputs == nil {
-					mapping.VideoInputs = make(map[string]string)
-					mapping.VideoInputCounts = make(map[string]int)
-				}
-				mapping.VideoInputs[input.Name] = videoProbeInputField(p.contract, input.Name)
-				mapping.VideoInputCounts[input.Name] = count
-			}
-		}
-	}
-	parameters := make(map[string]json.RawMessage)
-	if endpoint == "chat" {
-		parameters["max_output_tokens"], _ = json.Marshal(p.testedTextLimit)
-		if p.testedTextTemperature != nil {
-			parameters["temperature"] = p.testedTextTemperature
-		}
-	} else {
-		// Only declared wire settings can enter evidence: never keep prompts,
-		// credentials, user uploads, upstream URLs or generated content here.
-		for _, key := range []string{"n", "size", "resolution", "quality", "output_format", "moderation", "aspect_ratio", "fps"} {
-			if value := p.body[key]; value != nil {
-				parameters[key] = value
-			}
-		}
-		if key := mapping.VideoDurationAs; key != "" && p.body[key] != nil {
-			parameters["count"] = p.body[key]
-		}
-		if p.contract.ImageWireProtocol == "gemini_generate_content" {
-			parameters["n"] = json.RawMessage("1")
-		}
-	}
-	mapJSON, err := json.Marshal(mapping)
-	if err != nil {
-		return ErrOperatorProbeInput
-	}
-	paramJSON, err := json.Marshal(parameters)
-	if err != nil {
-		return ErrOperatorProbeInput
-	}
-	p.configuredEvidence = &models.ConfiguredConnectivityTarget{ModelID: p.target.Model, Endpoint: endpoint, Wire: choice.wire,
-		Scope: p.target.Scope, TemplateVersion: version, Mapping: mapJSON, Parameters: paramJSON}
-	plan.RecordsConnectivity = true
-	return nil
 }
 
 func probeProblem(field, message string) error {
@@ -580,7 +526,7 @@ func (s *Service) buildConfiguredProbeWithContext(ctx context.Context, t modelte
 		}
 	}
 	prepared := &operatorProbePrepared{owner: s, mode: mode, target: config.target, contract: config.contract,
-		connectivity: config.connectivity, upstream: config.clients, reference: reference, extension: extension, videoFile: files, textImages: textImages,
+		upstream: config.clients, reference: reference, extension: extension, videoFile: files, textImages: textImages,
 		nonStreamingText: nonStreamingText}
 	var composed string
 	if input.Skill != nil {
@@ -655,7 +601,6 @@ func (p *operatorProbePrepared) prepareConfiguredText(choice configuredProbeChoi
 		}
 		limit = supplied
 	}
-	p.testedTextLimit = limit
 	stream := !p.nonStreamingText
 	p.body = map[string]json.RawMessage{"stream": json.RawMessage(strconv.FormatBool(stream))}
 	p.body["messages"], _ = json.Marshal([]map[string]string{{"role": "user", "content": prompt}})
@@ -670,7 +615,6 @@ func (p *operatorProbePrepared) prepareConfiguredText(choice configuredProbeChoi
 			return probeProblem("temperature", "采样温度超出当前协议允许范围")
 		}
 		p.body["temperature"] = raw
-		p.testedTextTemperature = raw
 	}
 	wire := choice.wire
 	if len(p.textImages) > 0 {

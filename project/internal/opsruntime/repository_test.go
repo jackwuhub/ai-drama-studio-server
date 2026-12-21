@@ -64,7 +64,8 @@ func TestPostgresRuntime(t *testing.T) {
 		t.Fatal(err)
 	}
 	stability, err := r.Stability(ctx, now)
-	if err != nil || stability.Finished != 3 || len(stability.Models) != 1 || stability.Models[0].ModelID != "test-model" || stability.Models[0].Failed != 1 || stability.Models[0].Finished != 3 || stability.To.Sub(stability.From) != 24*time.Hour {
+	const offering = "00000000-0000-0000-0000-000000000003"
+	if err != nil || stability.Finished != 3 || len(stability.Models) != 1 || stability.Models[0].OfferingID != offering || stability.Models[0].ModelName != "Test Model" || stability.Models[0].Failed != 1 || stability.Models[0].Finished != 3 || stability.To.Sub(stability.From) != 24*time.Hour {
 		t.Fatalf("unexpected stability: %+v %v", stability, err)
 	}
 	timing, err := r.Timing(ctx)
@@ -75,7 +76,7 @@ func TestPostgresRuntime(t *testing.T) {
 		t.Fatalf("unexpected live wallet/reconciliation snapshot: %+v", timing)
 	}
 	failed, err := r.Recent(ctx, "failed")
-	if err != nil || len(failed) != 1 || failed[0].Settlement != "not_charged" || failed[0].ChargedPoints != nil {
+	if err != nil || len(failed) != 1 || failed[0].OfferingID != offering || failed[0].Settlement != "not_charged" || failed[0].ChargedPoints != nil {
 		t.Fatalf("unexpected failure filter: %+v %v", failed, err)
 	}
 	pending, err := r.Recent(ctx, "settlement_pending")

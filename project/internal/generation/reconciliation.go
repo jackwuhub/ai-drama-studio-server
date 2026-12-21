@@ -31,7 +31,7 @@ func (s *Service) runMonitoredReconciliation(ctx context.Context, logger *slog.L
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			s.runUnconfirmedLedgerChecks(auditCtx, logger, auditRequests)
+			s.runOutstandingLedgerChecks(auditCtx, logger, auditRequests)
 		}()
 		defer func() { cancelAudit(); <-done }()
 	}

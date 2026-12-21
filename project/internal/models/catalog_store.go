@@ -625,6 +625,7 @@ type OperatorOffering struct {
 	ManualSource                 bool                  `json:"manual_source,omitempty"`
 	OfferingID                   string                `json:"offering_id"`
 	PublicID                     string                `json:"public_model_id"`
+	CallName                     string                `json:"call_name,omitempty"`
 	ModelID                      string                `json:"model_id"`
 	Name                         string                `json:"display_name"`
 	PublicDescription            string                `json:"public_description"`

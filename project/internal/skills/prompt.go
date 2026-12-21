@@ -25,7 +25,7 @@ const (
 // it has validated the offering and request. The HTTP client must never supply
 // Markdown or an upstream system prompt directly.
 type PromptInput struct {
-	Stage, Category, ModelID, Capability, UserText, BaseSystem, HardRules string
+	Stage, Category, OfferingID, Capability, UserText, BaseSystem, HardRules string
 }
 
 type PromptResult struct {
@@ -61,7 +61,7 @@ func (s Service) ComposeSystem(ctx context.Context, in PromptInput) (PromptResul
 	if in.Capability == "" || !validCapability(in.Capability) {
 		return PromptResult{}, ErrPrompt
 	}
-	if in.ModelID != "" && !validPromptToken(in.ModelID) || in.Capability != "" && !validPromptToken(in.Capability) {
+	if in.OfferingID != "" && !snapshotUUID.MatchString(in.OfferingID) {
 		return PromptResult{}, ErrPrompt
 	}
 	if !s.Available() {
@@ -73,14 +73,17 @@ func (s Service) ComposeSystem(ctx context.Context, in PromptInput) (PromptResul
 	return s.composeMatchingSystem(ctx, in)
 }
 
-func (s Service) ComposeTextKeywords(ctx context.Context, modelID, userText string) (PromptResult, error) {
+func (s Service) ComposeTextKeywords(ctx context.Context, offeringID, userText string) (PromptResult, error) {
+	if offeringID != "" && !snapshotUUID.MatchString(offeringID) {
+		return PromptResult{}, ErrPrompt
+	}
 	if strings.TrimSpace(userText) == "" {
 		return PromptResult{}, nil
 	}
 	if !s.Available() {
 		return PromptResult{}, ErrMissing
 	}
-	return s.composeMatchingSystem(ctx, PromptInput{ModelID: modelID, Capability: "text", UserText: userText})
+	return s.composeMatchingSystem(ctx, PromptInput{OfferingID: offeringID, Capability: "text", UserText: userText})
 }
 
 func (s Service) composeMatchingSystem(ctx context.Context, in PromptInput) (PromptResult, error) {
@@ -88,7 +91,7 @@ func (s Service) composeMatchingSystem(ctx context.Context, in PromptInput) (Pro
 	if err != nil {
 		return PromptResult{}, err
 	}
-	selected := selectApplicablePromptSkills(in.UserText, in.Category, in.ModelID, in.Capability, candidates)
+	selected := selectApplicablePromptSkills(in.UserText, in.Category, in.OfferingID, in.Capability, candidates)
 	if in.BaseSystem != "" && in.HardRules != "" && len(in.BaseSystem)+len(in.HardRules)+8*1024 > maxPromptBytes {
 		return PromptResult{}, ErrPrompt
 	}
@@ -165,9 +168,9 @@ func (s Service) AppendVideoPromptSkill(ctx context.Context, baseSystem, userTex
 
 // AppendVideoPromptSkillForModel applies the same video writing Skill after the
 // caller's reviewed model/performance manuals, while honoring model allow-lists.
-// The model ID must come from an admitted offering, never from a public request.
-func (s Service) AppendVideoPromptSkillForModel(ctx context.Context, modelID, baseSystem, userText string) (PromptResult, error) {
-	if !validPromptToken(modelID) || len(baseSystem) > maxPromptBytes || strings.TrimSpace(userText) == "" || len(userText) > 32*1024 || !validPromptText(baseSystem) || !validPromptText(userText) || !containsVideoMarker(baseSystem) {
+// The UUID must come from an admitted offering, never from a public request.
+func (s Service) AppendVideoPromptSkillForModel(ctx context.Context, offeringID, baseSystem, userText string) (PromptResult, error) {
+	if !snapshotUUID.MatchString(offeringID) || len(baseSystem) > maxPromptBytes || strings.TrimSpace(userText) == "" || len(userText) > 32*1024 || !validPromptText(baseSystem) || !validPromptText(userText) || !containsVideoMarker(baseSystem) {
 		return PromptResult{}, ErrPrompt
 	}
 	if !s.Available() {
@@ -177,7 +180,7 @@ func (s Service) AppendVideoPromptSkillForModel(ctx context.Context, modelID, ba
 	if err != nil {
 		return PromptResult{}, err
 	}
-	selected := selectApplicablePromptSkills(userText, "filter", modelID, "video_generation", candidates)
+	selected := selectApplicablePromptSkills(userText, "filter", offeringID, "video_generation", candidates)
 	var b strings.Builder
 	b.WriteString(strings.TrimSpace(baseSystem))
 	result := PromptResult{SkillIDs: make([]string, 0, len(selected))}
@@ -208,7 +211,7 @@ func contentHash(markdown string) string {
 }
 
 func selectPromptSkills(text string, candidates []Skill) []Skill {
-	return selectPromptSkillsForCategory(text, "", candidates)
+	return selectPromptSkillsForCategory(text, "", unrestrictedSkills(candidates))
 }
 
 func selectPromptSkillsForCategory(text, category string, candidates []Skill) []Skill {
@@ -252,17 +255,25 @@ func selectPromptSkillsForCategory(text, category string, candidates []Skill) []
 	return selected
 }
 
-func selectApplicablePromptSkills(text, category, modelID, capability string, candidates []Skill) []Skill {
+func unrestrictedSkills(candidates []Skill) []Skill {
+	eligible := make([]Skill, 0, len(candidates))
+	for _, candidate := range candidates {
+		if candidate.appliesToOffering("") {
+			eligible = append(eligible, candidate)
+		}
+	}
+	return eligible
+}
+
+// appliesToOffering compares only the trusted UUID; non-empty unresolved
+// lists are still restricted and a name can never be used as a lookup key.
+func (s Skill) appliesToOffering(offeringID string) bool {
+	return len(s.ApplicableModels) == 0 || snapshotUUID.MatchString(offeringID) && contains(s.ApplicableModels, strings.ToLower(offeringID))
+}
+
+func selectApplicablePromptSkills(text, category, offeringID, capability string, candidates []Skill) []Skill {
 	if capability == "" || !validCapability(capability) {
 		return nil
-	}
-	if modelID == "" {
-		candidates = append([]Skill(nil), candidates...)
-		for i := range candidates {
-			if len(candidates[i].ApplicableModels) != 0 {
-				candidates[i].Status = "not-applicable"
-			}
-		}
 	}
 	eligible := make([]Skill, 0, len(candidates))
 	for _, candidate := range candidates {
@@ -272,10 +283,9 @@ func selectApplicablePromptSkills(text, category, modelID, capability string, ca
 		if len(candidate.ApplicableCapabilities) != 0 && !contains(candidate.ApplicableCapabilities, capability) {
 			continue
 		}
-		if len(candidate.ApplicableModels) != 0 && !contains(candidate.ApplicableModels, modelID) {
+		if !candidate.appliesToOffering(offeringID) {
 			continue
 		}
-		_ = capability // endpoint specificity is reserved until schema records it.
 		eligible = append(eligible, candidate)
 	}
 	return selectPromptSkillsForCategory(text, category, eligible)

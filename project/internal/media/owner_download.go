@@ -36,10 +36,10 @@ func (d *OwnerDownloader) Download(ctx context.Context, userID, jobID string) ([
 		return nil, "", err
 	}
 	endpoint := Endpoint(result.Capability)
-	if !validEndpoint(endpoint) || d.downloader.registry.ValidateResultURL(result.PublicModelID, endpoint, result.Reference) != nil {
+	if !validEndpoint(endpoint) || d.downloader.registry.ValidateResultURL(result.OfferingID, endpoint, result.Reference) != nil {
 		return nil, "", ErrDenied
 	}
-	data, typ, err := d.downloader.DownloadResult(ctx, result.PublicModelID, endpoint, func(context.Context) (string, error) {
+	data, typ, err := d.downloader.DownloadResult(ctx, result.OfferingID, endpoint, func(context.Context) (string, error) {
 		return result.Reference, nil
 	})
 	if err != nil {

@@ -10,6 +10,8 @@ const dataUrl = source => `data:text/javascript,${encodeURIComponent(source)}`
 const imports = {
   vue: import.meta.resolve('vue'),
   '../../api/client': new URL('../src/api/client.ts', import.meta.url).href,
+  '../../shared/points.ts': new URL('../src/shared/points.ts', import.meta.url).href,
+  '../../shared/business-number.ts': new URL('../src/shared/business-number.ts', import.meta.url).href,
   './model-picker': new URL('../src/modules/api-keys/model-picker.ts', import.meta.url).href,
   './KeyModelInfo.vue': dataUrl(`import { h } from ${JSON.stringify(import.meta.resolve('vue'))}; export default { props: ['model'], setup: props => () => h('span', props.model.name) };`),
 }

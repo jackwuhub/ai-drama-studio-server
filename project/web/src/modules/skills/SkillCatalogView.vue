@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, ref } from 'vue'
 import { ApiError } from '../../api/client'
 import { SKILL_CUSTOM_KINDS, SKILL_MARKDOWN_LIMIT } from '../../api/types'
 import type { SkillCatalogItem, SkillCatalogUpload, SkillManual } from '../../api/types'
+import { formatBusinessNumber } from '../../shared/business-number.ts'
 import type { WorkspaceState } from '../../workspace/use-workspace'
 import SkillCatalogCard from './SkillCatalogCard.vue'
 import SkillCatalogEditModal from './SkillCatalogEditModal.vue'
@@ -142,7 +143,7 @@ onBeforeUnmount(closeManuals)
   </a-alert>
   <a-skeleton v-if="state.busy && !state.skillCatalog" active :paragraph="{ rows: 4 }" />
   <a-tabs v-else-if="activeCategory" :active-key="activeCategory.id" aria-label="Skill 分类" @change="selection = String($event)">
-    <a-tab-pane v-for="category in categories" :key="category.id" :tab="`${category.label}（${category.items.length}）`">
+    <a-tab-pane v-for="category in categories" :key="category.id" :tab="`${category.label}（${formatBusinessNumber(category.items.length)}）`">
       <template v-if="category.id === activeCategory.id">
         <p v-if="category.description" class="catalog-description">{{ category.description }}</p>
         <ul v-if="category.items.length" class="catalog-grid">

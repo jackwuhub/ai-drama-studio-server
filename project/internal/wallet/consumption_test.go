@@ -2,6 +2,7 @@ package wallet
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -142,8 +143,8 @@ func TestReadRepositoryOwnerAndSafeFields(t *testing.T) {
 	charge, due := "0.000000", "1.000001"
 	const pendingJob = "00000000-0000-4000-8000-000000000003"
 	m.rows = &readRows{values: [][]any{
-		{cursor, "public-model", "image_edit", "succeeded", now, charge, "0.000000", &charge, "0.000000", &charge, "request", "0.500000", "openai"},
-		{pendingJob, "public-model", "image_edit", "settlement_pending", now, "0.000000", "0.000000", (*string)(nil), "0.500000", &due, "request", "0.500000", "https://invalid.example/icon.jpg"},
+		{cursor, offering, "image_edit", "succeeded", now, charge, "0.000000", &charge, "0.000000", &charge, "request", "0.500000", "openai"},
+		{pendingJob, offering, "image_edit", "settlement_pending", now, "0.000000", "0.000000", (*string)(nil), "0.500000", &due, "request", "0.500000", "https://invalid.example/icon.jpg"},
 	}}
 	items, err := repo.jobs(t.Context(), user, filter, &now, cursor, 21)
 	if err != nil || len(items) != 2 || !m.rows.closed {
@@ -166,11 +167,12 @@ func TestReadRepositoryOwnerAndSafeFields(t *testing.T) {
 		!strings.Contains(jobCall.sql, "(j.created_at,j.id)<($7,$8::uuid)") ||
 		!strings.Contains(jobCall.sql, "ORDER BY j.created_at DESC,j.id DESC LIMIT $9") ||
 		strings.Contains(strings.ToLower(jobCall.sql), "prompt") || strings.Contains(jobCall.sql, "upstream_cost") ||
-		strings.Contains(jobCall.sql, "available_after") {
+		strings.Contains(jobCall.sql, "available_after") || strings.Contains(jobCall.sql, "public_model_id") {
 		t.Fatalf("jobs query must be owner-scoped and contain only public fields: %+v", jobCall)
 	}
-	if len(reflect.VisibleFields(reflect.TypeOf(items[0]))) != 13 {
-		t.Fatalf("unexpected private consumption fields: %+v", items[0])
+	wire, err := json.Marshal(items[0])
+	if err != nil || items[0].OfferingID != offering || strings.Contains(string(wire), offering) || strings.Contains(string(wire), "offering_id") {
+		t.Fatalf("offering UUID must be available internally but never written into task JSON: %s, %v", wire, err)
 	}
 }
 

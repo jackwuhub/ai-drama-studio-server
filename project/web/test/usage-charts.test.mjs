@@ -69,7 +69,7 @@ test('the chart offers button and range controls as alternatives to SVG interact
   const individualModule = compileScript(parse(individual, { filename: 'KeyTrendChart.vue' }).descriptor, { id: 'individual-key-trend', inlineTemplate: true }).content
   const iconStub = `data:text/javascript,${encodeURIComponent(`import { h } from ${JSON.stringify(import.meta.resolve('vue'))}; export default { props: ['modelId', 'size'], render() { return h('model-icon', { modelId: this.modelId, size: this.size }) } }`)}`
   const specifiers = { vue: import.meta.resolve('vue'), './presentation': new URL('../src/modules/overview/presentation.ts', import.meta.url).href,
-    '../../shared/points': new URL('../src/shared/points.ts', import.meta.url).href, '../../components/ModelIcon.vue': iconStub }
+    '../../shared/business-number.ts': new URL('../src/shared/business-number.ts', import.meta.url).href, '../../components/ModelIcon.vue': iconStub }
   const moduleURL = source => {
     const linked = source.replace(/from ['"]([^'"]+)['"]/g, (original, name) => specifiers[name] ? `from ${JSON.stringify(specifiers[name])}` : original)
     const js = ts.transpileModule(linked, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText
@@ -100,11 +100,11 @@ test('the chart offers button and range controls as alternatives to SVG interact
   const individualKeys = ref(undefined)
   const buckets = []
   const app = renderer.createApp({ render: () => h(component, {
-    modelCalls: [{ model: 'm-1', label: '模型一', count: 3 }, { model: otherModel, count: 5 },
+    modelCalls: [{ model: 'm-1', label: '模型一', count: 12345 }, { model: otherModel, count: 5 },
       ...Array.from({ length: 5 }, (_, i) => ({ model: `tail-${i}`, label: `其他示例 ${i}`, count: 1 }))],
-    keyTrend: [{ bucket: 'missing', label: '12 月 17 日', count: null, previousCount: 5 }, { bucket: 'key-start', label: '12 月 18 日', count: 0, previousCount: 2 }], keyTrends: individualKeys.value, compare: true,
+    keyTrend: [{ bucket: 'missing', label: '12 月 17 日', count: null, previousCount: 12500 }, { bucket: 'key-start', label: '12 月 18 日', count: 0, previousCount: 2 }], keyTrends: individualKeys.value, compare: true,
     modelNet: [{ bucket: 'net-start', models: [
-      { model: 'm-1', charge: '0.000001', refund: '4.000000', net: '-3.999999' },
+      { model: 'm-1', charge: '0.000001', refund: '12345.000000', net: '-12344.999999' },
       { model: otherModel, charge: '2.0', refund: '0.0', net: '2.0' },
     ] }], selectedModel: selected.value,
     onSelectModel: value => { selected.value = value }, onSelectBucket: value => { buckets.push(value) },
@@ -123,6 +123,8 @@ test('the chart offers button and range controls as alternatives to SVG interact
   const button = (value, index = 0) => collect(root).filter(node => node.type === 'button' && text(node).includes(value))[index]
   const icons = (node = root) => collect(node).filter(child => child.type === 'model-icon')
   assert.deepEqual(icons(button('模型一')).map(icon => icon.props), [{ modelId: 'm-1', size: 'small' }])
+  assert.match(text(button('模型一')), /模型一.*1\.23万.*%/)
+  assert.ok(collect(root).some(node => node.props.title === '-1.23万' && node.text === '-1.23万'))
   assert.deepEqual(icons(button('其他模型')), [])
   const modelOptions = collect(root).filter(node => node.props.class === 'model-option')
   assert.deepEqual(modelOptions.map(option => icons(option).map(icon => icon.props.modelId)), [['m-1'], []])
@@ -139,7 +141,7 @@ test('the chart offers button and range controls as alternatives to SVG interact
   assert.equal(tooltip(), undefined)
   keyTargets[0].props.onPointerenter()
   await nextTick()
-  assert.match(text(tooltip()), /12 月 17 日.*当前周期.*数据不完整.*前一周期.*5/)
+  assert.match(text(tooltip()), /12 月 17 日.*当前周期.*—.*前一周期.*1\.25万/)
   keyTargets[1].props.onPointerenter()
   await nextTick()
   assert.match(text(tooltip()), /12 月 18 日.*当前周期.*0.*前一周期.*2/)
@@ -156,7 +158,7 @@ test('the chart offers button and range controls as alternatives to SVG interact
   await nextTick()
   assert.equal(selected.value, 'm-1')
   assert.equal(button('模型一').props['aria-pressed'], true)
-  assert.match(text(root), /净消耗 -3\.999999.*实扣 0\.000001.*已退 4/)
+  assert.match(text(root), /净消耗 -1\.23万.*实扣 0\.000001.*已退 1\.23万/)
   const focus = collect(root).find(node => node.props.class === 'focused-model')
   assert.equal(icons(focus)[0].props.modelId, 'm-1')
   button('查看明细', 1).props.onClick()
@@ -172,17 +174,18 @@ test('the chart offers button and range controls as alternatives to SVG interact
   button('查看时段明细').props.onClick()
   assert.deepEqual(buckets, [{ bucket: 'net-start', source: 'model-net' }])
   individualKeys.value = [
-    { id: 'own-a', alias: '创作测试', points: [{ bucket: 'key-start', label: '12 月 18 日', count: 7 }] },
+    { id: 'own-a', alias: '创作测试', points: [{ bucket: 'key-start', label: '12 月 18 日', count: 12345 }] },
     { id: 'own-b', alias: '视频测试', points: [{ bucket: 'key-start', label: '12 月 18 日', count: 2 }] },
   ]
   await nextTick()
   const charts = collect(root).filter(node => node.props.class === 'key-trend')
   assert.equal(charts.length, 1)
   assert.equal(collect(charts[0]).filter(node => node.type === 'svg').length, 1)
+  assert.equal(collect(charts[0]).find(node => node.props.class === 'axis top').text, '1.23万')
   const hit = collect(collect(charts[0]).find(node => node.props.class === 'hit')).find(node => typeof node.props.onPointerenter === 'function')
   hit.props.onPointerenter()
   await nextTick()
-  assert.match(text(collect(charts[0]).find(node => String(node.props.class).includes('tooltip'))), /创作测试.*7 次.*视频测试.*2 次/)
+  assert.match(text(collect(charts[0]).find(node => String(node.props.class).includes('tooltip'))), /创作测试.*1\.23万 次.*视频测试.*2 次/)
   button('视频测试').props.onClick()
   await nextTick()
   hit.props.onClick()

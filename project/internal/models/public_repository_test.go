@@ -118,6 +118,164 @@ func TestPublicRepositoryReviewMigrationGuard(t *testing.T) {
 	}
 }
 
+func TestPublicCallNamesByOfferingUsesOnlyStoredPrimaryBindings(t *testing.T) {
+	const retired = "00000000-0000-4000-8000-000000000002"
+	const uuidShapedRegisteredName = "00000000-0000-4000-8000-000000000003"
+	const uppercase = "ABC00000-0000-4000-8000-000000000001"
+	wanted := strings.ToLower(uppercase)
+	rows := &publishedReviewRows{values: [][]any{{wanted, uuidShapedRegisteredName}}}
+	db := &publishedReviewDB{row: publishedReviewRow{value: true}, rows: rows}
+	store := PublicStore{repo: readRepository{db: db}}
+	ids := []string{uppercase, retired}
+	names, err := store.PublicCallNamesByOffering(t.Context(), ids)
+	if err != nil || !reflect.DeepEqual(names, map[string]string{uppercase: uuidShapedRegisteredName}) {
+		t.Fatalf("primary names = %v, %v; retired offering must not inherit a reused name", names, err)
+	}
+	if db.rowSQL != offeringCallNamesAvailableSQL || db.querySQL != offeringCallNamesSQL ||
+		!strings.Contains(db.querySQL, "AND is_primary") || strings.Contains(db.querySQL, "model_id") ||
+		!reflect.DeepEqual(db.queryArgs, []any{[]string{wanted, retired}}) || !rows.closed {
+		t.Fatalf("unexpected name query %q with %v (closed=%t)", db.querySQL, db.queryArgs, rows.closed)
+	}
+	if _, err = store.PublicCallNamesByOffering(t.Context(), []string{"not-an-offering"}); !errors.Is(err, ErrCatalogInput) {
+		t.Fatalf("invalid offering must not be passed to a UUID cast: %v", err)
+	}
+}
+
+func TestPublicCallNamesByOfferingLegacyFallbackDoesNotEchoOpaqueIDs(t *testing.T) {
+	const noAlias = "00000000-0000-4000-8000-000000000002"
+	const legacyUUID = "00000000-0000-4000-8000-000000000003"
+	db := &publishedReviewDB{row: publishedReviewRow{}, rows: &publishedReviewRows{values: [][]any{
+		{reviewedOfferingUUID, "old-readable-name"}, {noAlias, "mdl-0123456789abcdef0123456789abcdef"}, {legacyUUID, legacyUUID},
+	}}}
+	store := PublicStore{repo: readRepository{db: db}}
+	names, err := store.PublicCallNamesByOffering(t.Context(), []string{reviewedOfferingUUID, noAlias, legacyUUID})
+	if err != nil || !reflect.DeepEqual(names, map[string]string{reviewedOfferingUUID: "old-readable-name"}) || db.querySQL != preCallNamesOfferingSQL {
+		t.Fatalf("legacy projection=%v err=%v sql=%q", names, err, db.querySQL)
+	}
+}
+
+type exactOfferingNameDB struct {
+	publishedReviewDB
+	offering    string
+	lookupErr   error
+	nameLookups int
+}
+
+func (d *exactOfferingNameDB) QueryRow(ctx context.Context, query string, args ...any) pgx.Row {
+	if query != offeringIDByCallNameSQL {
+		return d.publishedReviewDB.QueryRow(ctx, query, args...)
+	}
+	d.rowSQL, d.rowArgs = query, args
+	d.nameLookups++
+	return offeringNameRow{d.offering, d.lookupErr}
+}
+
+type offeringNameRow struct {
+	value string
+	err   error
+}
+
+type acceptedModelFixture struct {
+	publishedReviewDB
+	registered, legacy string
+}
+
+func (d *acceptedModelFixture) QueryRow(ctx context.Context, query string, args ...any) pgx.Row {
+	if query != acceptedModelSQL {
+		return d.publishedReviewDB.QueryRow(ctx, query, args...)
+	}
+	d.rowSQL, d.rowArgs = query, args
+	if args[0] != d.registered {
+		return offeringNameRow{err: pgx.ErrNoRows}
+	}
+	return acceptedModelFixtureRow{[]string{reviewedOfferingUUID, d.legacy, d.registered, "火山-超分-720p", AICostPrimaryScope}}
+}
+
+type acceptedModelFixtureRow struct{ values []string }
+
+func (r acceptedModelFixtureRow) Scan(dest ...any) error {
+	for i, value := range r.values {
+		*dest[i].(*string) = value
+	}
+	return nil
+}
+
+func TestPublicAcceptedModelUsesRegisteredNameNotLegacyID(t *testing.T) {
+	db := &acceptedModelFixture{
+		publishedReviewDB: publishedReviewDB{row: publishedReviewRow{value: true}},
+		registered:        "image-backup-01", legacy: "mdl-0123456789abcdef0123456789abcdef",
+	}
+	store := NewPublicStore(db)
+	got, err := store.ResolveAcceptedModel(t.Context(), db.registered)
+	if err != nil || got != (AcceptedModel{OfferingID: reviewedOfferingUUID, LegacyID: db.legacy, CallName: db.registered, UpscaleResolution: "720p"}) {
+		t.Fatalf("registered alias must retain the old fingerprint ID: %+v, %v", got, err)
+	}
+	if !strings.Contains(db.rowSQL, "FROM public.model_public_call_names n JOIN public.model_offerings o ON o.id=n.offering_id") ||
+		strings.Contains(db.rowSQL, "public_model_id=") || !strings.HasSuffix(db.rowSQL, "WHERE n.call_name=$1") {
+		t.Fatalf("unexpected external lookup predicate: %s", db.rowSQL)
+	}
+	for _, input := range []string{db.legacy, reviewedOfferingUUID} {
+		if _, err := store.ResolveAcceptedModel(t.Context(), input); !errors.Is(err, ErrPublicModelNotFound) {
+			t.Fatalf("unregistered identifier accepted: %q, %v", input, err)
+		}
+	}
+}
+
+func (r offeringNameRow) Scan(dest ...any) error {
+	if r.err != nil {
+		return r.err
+	}
+	*dest[0].(*string) = r.value
+	return nil
+}
+
+func TestResolveCallNameOfferingUsesExactRegisteredName(t *testing.T) {
+	db := &exactOfferingNameDB{publishedReviewDB: publishedReviewDB{row: publishedReviewRow{value: true}}, offering: reviewedOfferingUUID}
+	store := NewPublicStore(db)
+	const name = "vendor-name-BACKUP-01"
+	got, err := store.ResolveCallNameOffering(t.Context(), name)
+	if err != nil || got != reviewedOfferingUUID || db.rowSQL != offeringIDByCallNameSQL || !reflect.DeepEqual(db.rowArgs, []any{name}) {
+		t.Fatalf("exact lookup yielded %q, %v using %q %v", got, err, db.rowSQL, db.rowArgs)
+	}
+	db.lookupErr = pgx.ErrNoRows
+	if _, err = store.ResolveCallNameOffering(t.Context(), reviewedOfferingUUID); !errors.Is(err, ErrPublicModelNotFound) {
+		t.Fatalf("unregistered UUID was not rejected: %v", err)
+	}
+	if _, err = store.ResolveCallNameOffering(t.Context(), ""); !errors.Is(err, ErrPublicModelNotFound) || db.nameLookups != 2 {
+		t.Fatalf("empty name reached storage: %v, %d", err, db.nameLookups)
+	}
+}
+
+func TestFindPublicByOfferingUsesIndexedFilterAndPreservesACL(t *testing.T) {
+	const modelID = "mdl-0123456789abcdef0123456789abcdef"
+	const alias = "alias-backup-01"
+	now := time.Now()
+	rows := func() pgx.Rows {
+		return &publishedReviewRows{values: [][]any{{reviewedOfferingUUID, modelID, "Public text model", "", "text", []byte(`{"temperature":1}`), "request", "two points", "2.000000", []byte(`{}`), now, []byte(`{}`), true, "", "upstream-model", []byte(nil), (*string)(nil)}}}
+	}
+	db := &publishedReviewDB{row: publishedReviewRow{value: true}, rows: rows()}
+	store := NewPublicStore(db)
+	if _, err := store.FindPublicByOffering(t.Context(), "key", nil, now, reviewedOfferingUUID); !errors.Is(err, ErrPublicModelNotFound) || db.querySQL != "" {
+		t.Fatalf("unauthorized UUID should not query eligibility: %q %v", db.querySQL, err)
+	}
+	allow := map[string]bool{reviewedOfferingUUID: true}
+	item, err := store.FindPublicByOffering(t.Context(), "key", allow, now, reviewedOfferingUUID)
+	if err != nil || item.OfferingID != reviewedOfferingUUID || item.ID != modelID ||
+		strings.Count(db.querySQL, publicOfferingIDFilter) != 3 || !reflect.DeepEqual(db.queryArgs, []any{now, reviewedOfferingUUID}) {
+		t.Fatalf("UUID filter must constrain all three eligibility branches: %+v %v, args=%v, sql=%q", item, err, db.queryArgs, db.querySQL)
+	}
+	db.rows = rows()
+	if _, err := store.FindPublicByCallName(t.Context(), "key", map[string]bool{"different": true}, now, alias); !errors.Is(err, ErrPublicModelNotFound) ||
+		strings.Count(db.querySQL, publicCallNameFilter) != 3 || !reflect.DeepEqual(db.queryArgs, []any{now, alias}) {
+		t.Fatalf("name resolution must not bypass the offering ACL: %v, args=%v, sql=%q", err, db.queryArgs, db.querySQL)
+	}
+	db.rows = &publishedReviewRows{}
+	if _, err := store.FindPublicByCallName(t.Context(), "key", allow, now, modelID); !errors.Is(err, ErrPublicModelNotFound) ||
+		strings.Contains(db.querySQL, "legacy.public_model_id") || !strings.Contains(publicCallNameFilter, "WHERE n.call_name=$2") {
+		t.Fatalf("public detail must not fall back to legacy internal ID: %v", err)
+	}
+}
+
 func TestPublicModelListAndDetailUseBrandIconForOpaqueID(t *testing.T) {
 	const id = "mdl-0123456789abcdef0123456789abcdef"
 	const upstream = "gpt-private-deployment-name"

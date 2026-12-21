@@ -25,7 +25,7 @@ func SaveSnapshotsTx(ctx context.Context, tx SnapshotTx, jobID, ownerID string, 
 	if ctx == nil || tx == nil || !snapshotUUID.MatchString(jobID) || !snapshotUUID.MatchString(ownerID) || len(items) > maxPromptSkills {
 		return ErrSnapshot
 	}
-	modelID, capability, err := lockSnapshotJob(ctx, tx, jobID, ownerID)
+	offeringID, capability, err := lockSnapshotJob(ctx, tx, jobID, ownerID)
 	if err != nil {
 		return ErrSnapshot
 	}
@@ -38,7 +38,7 @@ func SaveSnapshotsTx(ctx context.Context, tx SnapshotTx, jobID, ownerID string, 
 		}
 		seen[item.ID] = true
 		var digest string
-		if err := snapshotRevisionDigest(ctx, tx, item, modelID, capability, &digest); err != nil || digest != item.SHA256 {
+		if err := snapshotRevisionDigest(ctx, tx, item, offeringID, capability, &digest); err != nil || digest != item.SHA256 {
 			return ErrSnapshot
 		}
 	}

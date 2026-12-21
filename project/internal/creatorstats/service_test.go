@@ -57,7 +57,7 @@ func TestReportSeriesAndExactTotals(t *testing.T) {
 	rows := map[int64][]*reportRow{}
 	add := func(at time.Time, model, key, charge, refund string, calls int64) {
 		t.Helper()
-		r := &reportRow{bucket: at, modelID: model, modelName: "Model " + model, keyID: key, alias: "owned key"}
+		r := &reportRow{bucket: at, offeringID: model, callName: model, keyID: key, alias: "owned key"}
 		r.value.calls = calls
 		if err := r.setPoints(charge, refund); err != nil {
 			t.Fatal(err)
@@ -74,7 +74,7 @@ func TestReportSeriesAndExactTotals(t *testing.T) {
 	add(p.start, "b", "", "1.000000", "0.000000", 1)
 	current := buildPeriod(p, p.currentStart, p.end, days, rows)
 	previous := buildPeriod(p, p.start, p.currentStart, days, rows)
-	series := attachSeries(&current, &previous)
+	series := attachSeries(&current, &previous, "owner")
 	if len(series) != 6 || *series[0].ModelID != "first" || *series[1].ModelID != "b" ||
 		*series[2].ModelID != "a" || *series[4].ModelID != "d" || !series[5].Other || series[5].ModelID != nil {
 		t.Fatalf("unstable series ranks: %+v", series)
@@ -112,13 +112,14 @@ func TestReportPublicModelNamesKeepUnnamedUsageInOther(t *testing.T) {
 	for day := p.start; day.Before(p.today); day = day.AddDate(0, 0, 1) {
 		days[day.Unix()] = true
 	}
-	const known = "mdl-0123456789abcdef0123456789abcdef"
-	const hidden = "mdl-abcdef0123456789abcdef0123456789"
-	const hiddenToo = "mdl-11111111111111111111111111111111"
+	const known = "10000000-0000-0000-0000-000000000001"
+	const hidden = "10000000-0000-0000-0000-000000000002"
+	const hiddenToo = "10000000-0000-0000-0000-000000000003"
+	const legacy = "10000000-0000-0000-0000-000000000004"
 	slots := map[int64][]*reportRow{}
 	add := func(at time.Time, id, amount string, calls int64) {
 		t.Helper()
-		r := &reportRow{bucket: at, modelID: id, modelName: "Model " + id}
+		r := &reportRow{bucket: at, offeringID: id}
 		r.value.calls = calls
 		if err := r.setPoints(amount, "0.000000"); err != nil {
 			t.Fatal(err)
@@ -131,20 +132,24 @@ func TestReportPublicModelNamesKeepUnnamedUsageInOther(t *testing.T) {
 	add(p.today, hiddenToo, "4.100001", 2)
 	add(p.start, known, "2.500000", 1)
 	add(p.start, hidden, "0.250000", 1)
-	add(p.start, "legacy", "3.000000", 1)
+	add(p.start, legacy, "3.000000", 1)
 	const callName = "image-preview"
 	err := projectReportModels(context.Background(), slots, func(_ context.Context, ids []string) (map[string]string, error) {
 		if len(ids) != 4 {
 			t.Fatalf("expected distinct IDs across both periods: %v", ids)
 		}
-		return map[string]string{known: callName, hidden: "", hiddenToo: "", "legacy": "legacy"}, nil
+		// hidden previously owned callName before it was rebound to known.
+		// An unmapped offering and a bad UUID-as-label are both private.
+		return map[string]string{known: callName, hiddenToo: hiddenToo, legacy: "legacy"}, nil
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	report := (reportData{plan: p, days: days, bySlot: slots}).report("7d", now)
+	const owner = "10000000-0000-0000-0000-000000000005"
+	data := reportData{plan: p, days: days, bySlot: slots}
+	report := data.report("7d", now, owner)
 	body, err := json.Marshal(report)
-	if err != nil || strings.Contains(string(body), "mdl-") {
+	if err != nil || strings.Contains(string(body), "10000000-0000-") {
 		t.Fatalf("internal ID escaped into report: %v %s", err, body)
 	}
 	if len(report.Series) != 3 || *report.Series[0].ModelID != callName || report.Series[0].ModelName != callName || !report.Series[2].Other || report.Series[2].ModelID != nil {
@@ -158,5 +163,22 @@ func TestReportPublicModelNamesKeepUnnamedUsageInOther(t *testing.T) {
 	}
 	if other := report.Previous.Trend[0].Series[2]; other.ModelID != nil || other.Metrics.Calls != 1 || other.Metrics.ChargedPoints != "0.250000" {
 		t.Fatalf("previous period unresolved model totals lost: %+v", other)
+	}
+	if selected := report.Series[0].ModelFilter; len(selected) != 64 || report.Series[2].ModelFilter != "" ||
+		selected == data.report("7d", now, legacy).Series[0].ModelFilter || report.Current.Trend[6].Series[0].Metrics.Calls != 1 {
+		t.Fatalf("selector is not scoped to the offering and owner: %+v", report.Series)
+	}
+	// The public name can move to another offering while an open chart still
+	// holds its original selector. The new name still maps to the old selector.
+	if err := projectReportModels(t.Context(), slots, func(context.Context, []string) (map[string]string, error) {
+		return map[string]string{known: "renamed-image", hidden: callName}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rename := data.report("7d", now, owner)
+	if *rename.Series[0].ModelID != callName || rename.Series[0].ModelFilter == report.Series[0].ModelFilter ||
+		*rename.Series[1].ModelID != "renamed-image" || rename.Series[1].ModelFilter != report.Series[0].ModelFilter ||
+		rename.Current.Trend[6].Series[0].Metrics.Calls != 8 || rename.Current.Trend[6].Series[1].Metrics.Calls != 1 {
+		t.Fatalf("name rebind merged or redirected model history: %+v", rename.Series)
 	}
 }

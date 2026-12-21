@@ -27,7 +27,7 @@ func isConfigObject(raw []byte) bool {
 
 const currentConfigurationIdentitySQL = `SELECT o.id::text,o.capability,COALESCE(o.upstream_snapshot_id::text,''),
 	COALESCE(o.channel_scope,s.source_scope,''),o.upstream_model_id,o.display_name,COALESCE(o.public_description,''),
-	o.public_model_id,o.status,COALESCE(s.fetch_status='succeeded' AND s.source_scope=COALESCE(o.channel_scope,s.source_scope),false)
+	o.status,COALESCE(s.fetch_status='succeeded' AND s.source_scope=COALESCE(o.channel_scope,s.source_scope),false)
 	FROM public.model_offerings o LEFT JOIN public.model_source_receipts s ON s.id=o.upstream_snapshot_id WHERE o.id=$1`
 
 // Provenance is earned either by the exact spec already saved for the trusted
@@ -57,7 +57,7 @@ func PrepareCurrentConfiguration(ctx context.Context, db quoteReader, current, n
 	var status string
 	var receiptMatches bool
 	err := db.QueryRow(ctx, currentConfigurationIdentitySQL, next.OfferingID).Scan(&c.OfferingID, &c.Capability, &c.SnapshotID,
-		&c.Scope, &c.UpstreamModel, &c.Name, &c.Description, &c.PublicID, &status, &receiptMatches)
+		&c.Scope, &c.UpstreamModel, &c.Name, &c.Description, &status, &receiptMatches)
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && status != "draft" && status != "unpublished" && status != "published" {
 		return CurrentConfiguration{}, ErrOfferingUnavailable
 	}
@@ -78,7 +78,7 @@ func PrepareCurrentConfiguration(ctx context.Context, db quoteReader, current, n
 	// The price identity expected by the legacy projection helpers is used
 	// only for in-memory validation. It is not a price_version key or the
 	// runtime token; the database creates that token when the row is saved.
-	c.PriceID, c.PriceNumber, c.PriceMatches = c.OfferingID, int(current.Revision+1), receiptMatches
+	c.PublicID, c.PriceID, c.PriceNumber, c.PriceMatches = c.OfferingID, c.OfferingID, int(current.Revision+1), receiptMatches
 	c.Unit, c.RuleJSON, c.SourceJSON = next.BillingUnit, next.PricingRule, next.UpstreamReference
 	source, _, err := c.publicationPrice()
 	if err != nil {

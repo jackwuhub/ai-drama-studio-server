@@ -4,6 +4,7 @@ import type { UpstreamCatalogModel, UpstreamChannel, UpstreamModelType, Upstream
 import type { NewOperatorModelSelection } from '../../api/model-templates'
 import type { WorkspaceState } from '../../workspace/use-workspace'
 import ModelIcon from '../../components/ModelIcon.vue'
+import { formatBusinessNumber, formatBusinessPercent } from '../../shared/business-number'
 import { filterPickerModels, pickerCatalogCapabilityMatches, pickerModelType, unlistedModels, type PickerCatalogModel } from './model-picker'
 import { validMarkup } from './pricing'
 
@@ -61,6 +62,10 @@ const ready = computed(() => !!picked.value && (!!picked.value.offering || canCr
   (!media.value || !upstreamRate.value.trim() || validMarkup(upstreamRate.value.trim()) && Number(upstreamRate.value) > 0))))
 const description = (item?: UpstreamCatalogModel) => typeof item?.upstream_spec.description === 'string' ? item.upstream_spec.description : ''
 const statistics = computed(() => new Map(state.upstreamModelStatistics?.models.filter(item => item.success_rate_available).map(item => [item.model_name, item.success_rate])))
+function connectivityLabel(modelId: string) {
+  const rate = statistics.value.get(modelId)
+  return formatBusinessPercent(rate)
+}
 
 async function run(fn: () => Promise<void>) {
   if (busy.value) return
@@ -139,11 +144,12 @@ function continueConfiguration() {
         <a-button :disabled="busy || !channel || state.modelImportsDisabled" @click="refresh">同步目录</a-button>
       </div>
       <a-radio-group v-model:value="category" class="picker-categories" size="small" aria-label="未添加模型分类" :disabled="busy">
-        <a-radio-button v-for="key in categoryKeys" :key="key" :value="key">{{ categories[key] }} ({{ counts[key] }})</a-radio-button>
+        <a-radio-button v-for="key in categoryKeys" :key="key" :value="key">{{ categories[key] }} ({{ formatBusinessNumber(counts[key]) }})</a-radio-button>
       </a-radio-group>
       <p class="picker-hint">这里显示尚未保存正式配置的型号。选择不会创建记录；在配置窗口保存后，型号才会进入「未上架」。</p>
-      <a-table :data-source="matches" :loading="busy" row-key="model_id" size="small" table-layout="fixed"
-        :pagination="{ current: page, pageSize: 5, showSizeChanger: false, hideOnSinglePage: true, size: 'small', onChange: (value: number) => { page = value } }" :scroll="{ y: 'min(31dvh, 260px)' }">
+       <div class="picker-table-scroll" tabindex="0" role="region" aria-label="可添加模型列表">
+       <a-table :data-source="matches" :loading="busy" row-key="model_id" size="small" table-layout="fixed"
+         :pagination="{ current: page, pageSize: 5, showSizeChanger: false, hideOnSinglePage: true, size: 'small', onChange: (value: number) => { page = value } }">
         <template #emptyText>{{ channel ? '当前分类没有匹配的未添加模型' : '暂无可用渠道' }}</template>
         <a-table-column key="model" title="模型" :width="'34%'">
           <template #default="{ record }">
@@ -162,10 +168,11 @@ function continueConfiguration() {
             <span v-else class="picker-description" :title="description(record.catalog)">{{ description(record.catalog) || '上游未提供说明' }}</span>
           </template>
         </a-table-column>
-        <a-table-column key="connectivity" title="连通率" :width="74">
-          <template #default="{ record }">{{ typeof statistics.get(record.model_id) === 'number' ? `${statistics.get(record.model_id)}%` : '—' }}</template>
+        <a-table-column key="connectivity" title="连通率" :width="92">
+          <template #default="{ record }">{{ connectivityLabel(record.model_id) }}</template>
         </a-table-column>
-      </a-table>
+       </a-table>
+       </div>
       <template v-if="picked && !picked.offering && canCreate">
         <a-checkbox v-if="hasCatalogPrice" v-model:checked="useOperatorDeclaration">使用运营填写的请求配置</a-checkbox>
         <a-form v-if="needsDeclaration" layout="vertical" class="picker-declaration">
@@ -188,6 +195,7 @@ function continueConfiguration() {
 .picker-filters { display:grid; grid-template-columns:minmax(105px, 1fr) minmax(100px, 2fr) auto; gap:8px; margin-top:8px }
 .picker-categories { display:flex; flex-wrap:wrap; row-gap:4px; margin-top:8px }
 .picker-hint { margin:8px 0; color:var(--pro-muted, #666) }
+.picker-table-scroll { max-height: min(31dvh, 260px); overflow: auto; }
 .picker-declaration { margin-top: 12px }
 .picker-name { display:flex; align-items:center; gap:6px; overflow-wrap:anywhere; cursor:pointer }
 .picker-description { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden }

@@ -49,7 +49,11 @@ const (
 	lockOperatorSQL      = `SELECT id::text FROM public.operators WHERE id=$1 AND status='active' FOR SHARE`
 	findOfferingSQL      = `SELECT o.id::text, o.upstream_model_id FROM public.model_offerings o
 		JOIN public.model_current_configurations c ON c.offering_id=o.id
-		WHERE o.public_model_id=$1 AND o.status='published' AND o.capability='video_generation'
+		WHERE o.id=public.offering_id_for_legacy_model_key($1) AND o.status='published' AND o.capability='video_generation'
+		AND o.published_at<=statement_timestamp() AND c.updated_at<=statement_timestamp()`
+	findOfferingUUIDSQL = `SELECT o.id::text, o.upstream_model_id FROM public.model_offerings o
+		JOIN public.model_current_configurations c ON c.offering_id=o.id
+		WHERE o.id=$1::uuid AND o.status='published' AND o.capability='video_generation'
 		AND o.published_at<=statement_timestamp() AND c.updated_at<=statement_timestamp()`
 )
 
@@ -66,7 +70,7 @@ func parseOptions(args []string, diagnostics io.Writer) (options, error) {
 	var opts options
 	flags := flag.NewFlagSet("video-config-refresh", flag.ContinueOnError)
 	flags.SetOutput(diagnostics)
-	flags.Func("model-id", "exact public model ID (repeat for each selected model)", func(id string) error {
+	flags.Func("model-id", "exact offering UUID (legacy platform IDs also accepted)", func(id string) error {
 		if id == "" || len(id) > 160 || !utf8.ValidString(id) || strings.TrimSpace(id) != id || strings.ContainsAny(id, "*?") || strings.ContainsFunc(id, func(r rune) bool { return r < 0x21 || r == 0x7f }) {
 			return errors.New("expected an exact public model ID, not a pattern")
 		}
@@ -193,6 +197,13 @@ func refresh(ctx context.Context, conn interface {
 			return fmt.Errorf("apply blocked; no changes saved: %s (review a preview)", strings.Join(blocked, "; "))
 		}
 		for i, write := range writes {
+			if len(write.next.Specification) > 0 {
+				bound, err := models.BindCurrentConfigurationOffering(write.next.Specification, write.next.OfferingID)
+				if err != nil {
+					return fmt.Errorf("bind configuration %q: %w", modelIDs[i], err)
+				}
+				write.next.Specification = bound
+			}
 			saved, err := models.WriteCurrentConfiguration(ctx, tx, operator, write.expected, write.next)
 			if err != nil {
 				return fmt.Errorf("save %q: %w", modelIDs[i], err)
@@ -211,6 +222,10 @@ func refresh(ctx context.Context, conn interface {
 
 func prepareRefresh(ctx context.Context, tx pgx.Tx, modelID string, apply bool) (change, models.CurrentConfiguration, error) {
 	query := findOfferingSQL
+	var id pgtype.UUID
+	if len(modelID) == 36 && id.Scan(modelID) == nil && id.Valid {
+		query = findOfferingUUIDSQL
+	}
 	if apply {
 		query += ` FOR UPDATE OF o`
 	}

@@ -26,13 +26,13 @@ async function enterFixture() {
       <a-alert v-if="browserFixture" type="warning" show-icon message="隔离浏览器验收 · 使用模拟积分，不发起真实调用" />
       <a-button v-if="browserFixture" type="primary" block :loading="state.busy" @click="enterFixture">进入模拟验收</a-button>
       <a-form v-else layout="vertical" @submit.prevent="state.authenticate">
-        <a-form-item label="账号"><a-input v-model:value="state.account" autocomplete="username" :placeholder="state.mode === 'register' ? ACCOUNT_REQUIREMENTS : '请输入账号'" size="large" /></a-form-item>
-        <a-form-item label="密码"><a-input-password v-model:value="state.password" :autocomplete="state.mode === 'register' ? 'new-password' : 'current-password'" placeholder="6–16 个字符" size="large" @press-enter="state.authenticate" /></a-form-item>
+        <a-form-item label="账号"><a-input v-model:value="state.account" autocomplete="username" :placeholder="state.mode === 'register' ? ACCOUNT_REQUIREMENTS : '请输入账号'" /></a-form-item>
+        <a-form-item label="密码"><a-input-password v-model:value="state.password" :autocomplete="state.mode === 'register' ? 'new-password' : 'current-password'" placeholder="6–16 个字符" @press-enter="state.authenticate" /></a-form-item>
         <template v-if="state.mode === 'register'">
-          <a-form-item label="确认密码"><a-input-password v-model:value="state.confirmPassword" autocomplete="new-password" size="large" /></a-form-item>
-          <a-form-item label="邀请码（可选）"><a-input v-model:value="state.inviteCode" autocomplete="off" placeholder="6 位字母或数字，也支持旧版邀请码" size="large" /></a-form-item>
+          <a-form-item label="确认密码"><a-input-password v-model:value="state.confirmPassword" autocomplete="new-password" /></a-form-item>
+          <a-form-item label="邀请码（可选）"><a-input v-model:value="state.inviteCode" autocomplete="off" placeholder="6 位字母或数字，也支持旧版邀请码" /></a-form-item>
         </template>
-        <a-button type="primary" html-type="submit" :loading="state.busy" block size="large">{{ state.mode === 'register' ? '注册并登录' : '登录工作空间' }}</a-button>
+        <a-button type="primary" html-type="submit" :loading="state.busy" block>{{ state.mode === 'register' ? '注册并登录' : '登录工作空间' }}</a-button>
       </a-form>
       <a-button v-if="!browserFixture && !state.admin" type="link" block @click="state.mode = state.mode === 'login' ? 'register' : 'login'; state.clearMessages()">{{ state.mode === 'login' ? '没有账户？立即注册' : '已有账户？返回登录' }}</a-button>
     </a-card>

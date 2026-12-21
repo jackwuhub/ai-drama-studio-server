@@ -68,7 +68,7 @@ export function operatorTestIssue(test: OperatorModelTest | null) {
 
 export function pollOperatorTest(test: OperatorModelTest) {
   if (test.status === 'observation_pending') return false // The bounded server-side watcher has stopped.
-  return !['succeeded', 'failed', 'submit_unknown'].includes(test.status) || test.billing.status === 'pending' || test.connectivity_status === 'pending'
+  return !['succeeded', 'failed', 'submit_unknown'].includes(test.status) || test.billing.status === 'pending'
 }
 
 export function canStartAnotherTest(test: OperatorModelTest | null) {

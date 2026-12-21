@@ -40,20 +40,26 @@ func EligibleIDs(ctx context.Context, db EligibilityReader, requested []string, 
 	for _, id := range requested {
 		wanted[id] = true
 	}
-	rows, err := repo.publicRows(ctx, now)
+	rows, err := repo.publicRows(ctx, now, requested)
 	if err != nil {
 		return eligible, ErrReviewUnavailable
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var offeringID, modelID, name, description, capability, unit, rule, maxPoints string
-		var parameters []byte
+		var parameters, constraints []byte
+		var priceRule, tieredSource []byte
+		var publishedAt time.Time
+		var legacyAlias bool
+		var icon, upstreamModel string
+		var publicOverride *string
 		if err := rows.Scan(&offeringID, &modelID, &name, &description, &capability,
-			&parameters, &unit, &rule, &maxPoints); err != nil {
+			&parameters, &unit, &rule, &maxPoints, &priceRule, &publishedAt, &constraints, &legacyAlias, &icon, &upstreamModel, &tieredSource, &publicOverride); err != nil {
 			return nil, ErrReviewUnavailable
 		}
 		if len(requested) == 0 || wanted[offeringID] {
-			if _, ok := reviewedPublicModel(offeringID, modelID, name, description, capability, parameters, unit, rule, maxPoints); ok {
+			if _, ok := reviewedPublicModelWithUpscale(offeringID, modelID, name, description, capability, parameters, unit, rule, maxPoints,
+				resolvedPublicUpscale(upstreamModel, constraints)); ok {
 				eligible[offeringID] = true
 			}
 		}

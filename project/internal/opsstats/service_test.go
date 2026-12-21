@@ -3,7 +3,6 @@ package opsstats
 import (
 	"context"
 	"encoding/json"
-	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -24,8 +23,35 @@ func TestNormalizeDays(t *testing.T) {
 	}
 }
 
+func TestFinanceResponseKeepsOnlyUsedTotalsAndDailyFields(t *testing.T) {
+	raw, err := json.Marshal(Report{Trend: []Day{{}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out struct {
+		Finance map[string]json.RawMessage
+		Trend   []map[string]json.RawMessage
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Finance) != 3 || out.Finance["net_points"] == nil || out.Finance["matched_upstream_usd"] == nil || out.Finance["verified_difference_usd"] == nil {
+		t.Fatalf("unexpected totals: %s", raw)
+	}
+	for _, key := range []string{"matched_jobs", "unknown_jobs", "matched_net_points", "unknown_net_points"} {
+		if _, exists := out.Trend[0][key]; exists {
+			t.Fatalf("unused field %s in daily report", key)
+		}
+	}
+	for _, key := range []string{"matched_points_usd", "coverage_ratio"} {
+		if _, exists := out.Trend[0][key]; !exists {
+			t.Fatalf("missing daily chart field %s", key)
+		}
+	}
+}
+
 func TestUnknownValuesEncodeAsNull(t *testing.T) {
-	data, err := json.Marshal(Report{Trend: []Day{}, Models: []Model{}})
+	data, err := json.Marshal(Report{Trend: []Day{{}}, Models: []Model{}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,9 +65,17 @@ func TestUnknownValuesEncodeAsNull(t *testing.T) {
 		}
 	}
 	finance := m["finance"].(map[string]any)
-	for _, key := range []string{"matched_upstream_usd", "matched_points_usd", "verified_difference_usd", "coverage_ratio"} {
-		if value, ok := finance[key]; !ok || value != nil {
-			t.Errorf("%s: want explicit null, got %v (present=%v)", key, value, ok)
+	for _, fields := range []struct {
+		values map[string]any
+		keys   []string
+	}{
+		{finance, []string{"matched_upstream_usd", "verified_difference_usd"}},
+		{m["trend"].([]any)[0].(map[string]any), []string{"matched_points_usd", "coverage_ratio"}},
+	} {
+		for _, key := range fields.keys {
+			if value, ok := fields.values[key]; !ok || value != nil {
+				t.Errorf("%s: want explicit null, got %v (present=%v)", key, value, ok)
+			}
 		}
 	}
 }
@@ -49,9 +83,8 @@ func TestUnknownValuesEncodeAsNull(t *testing.T) {
 func TestRefreshUsesFrozenConversionForCurrentAndLegacyJobs(t *testing.T) {
 	for _, required := range []string{
 		`LEFT JOIN public.price_versions p ON p.id=j.price_version_id AND p.offering_id=j.offering_id`,
-		`CASE WHEN to_jsonb(j)->>'model_billing_snapshot' IS NOT NULL`,
-		`THEN to_jsonb(j) #>> '{model_billing_snapshot,upstream_reference,aicost_billing,points_per_usd}'`,
-		`ELSE p.upstream_reference #>> '{aicost_billing,points_per_usd}'`,
+		`CASE WHEN p.id IS NOT NULL THEN p.upstream_reference #>> '{aicost_billing,points_per_usd}'`,
+		`ELSE to_jsonb(j) #>> '{model_billing_snapshot,upstream_reference,aicost_billing,points_per_usd}'`,
 		`WHEN billing.rate ~ '^[0-9]{1,30}(\.[0-9]{1,30})?$'`,
 	} {
 		if !strings.Contains(refreshSQL, required) {
@@ -131,7 +164,7 @@ func TestPostgresReport(t *testing.T) {
 		}
 		return report
 	}
-	if blank := read(); blank.GeneratedAt != nil || len(blank.Trend) != 0 || blank.Finance.CoverageRatio != nil ||
+	if blank := read(); blank.GeneratedAt != nil || len(blank.Trend) != 0 || blank.Finance.VerifiedDifferenceUSD != nil ||
 		blank.ModelRankings.Calls == nil || blank.ModelRankings.Failed == nil || blank.ModelRankings.NetPoints == nil {
 		t.Fatalf("report before collection: %+v", blank)
 	}
@@ -153,7 +186,8 @@ func TestPostgresReport(t *testing.T) {
 	if first.GeneratedAt == nil || !first.GeneratedAt.Equal(stamp) || len(first.Trend) != 2 || first.Trend[0].Jobs != 4 || first.Trend[0].Calls != 1 || first.Trend[0].Failed != 1 || first.Trend[1].Calls != 3 || first.Trend[1].SettlementPending != 1 {
 		t.Fatalf("unexpected Beijing buckets: generated=%v trend=%+v", first.GeneratedAt, first.Trend)
 	}
-	if len(first.Models) != 1 || first.Models[0].Calls != 4 || first.Models[0].ModelID != "test-model" {
+	const offering = "00000000-0000-0000-0000-000000000003"
+	if len(first.Models) != 1 || first.Models[0].Calls != 4 || first.Models[0].ModelName != "Test Model" || first.Models[0].OfferingID != offering {
 		t.Fatalf("upstream calls ranking: %+v", first.Models)
 	}
 	if first.Trend[0].ActiveUsers != 1 || first.Trend[1].ActiveUsers != 1 || first.Trend[1].CallsByType["text"] != 3 ||
@@ -164,9 +198,7 @@ func TestPostgresReport(t *testing.T) {
 		t.Fatalf("chart cohorts: %+v", first.Trend)
 	}
 	f := first.Finance
-	if f.NetPoints != "18.000000" || f.MatchedNetPoints != "10.000000" || f.UnknownNetPoints != "8.000000" ||
-		f.MatchedJobs != 1 || f.UnknownJobs != 3 || f.CoverageRatio == nil || math.Abs(*f.CoverageRatio-0.25) > 1e-12 ||
-		deref(f.MatchedUpstreamUSD) != "2.500000000000" || deref(f.MatchedPointsUSD) != "10.000000000000" || deref(f.VerifiedDifferenceUSD) != "7.500000000000" {
+	if f.NetPoints != "18.000000" || deref(f.MatchedUpstreamUSD) != "2.500000000000" || deref(f.VerifiedDifferenceUSD) != "7.500000000000" {
 		t.Fatalf("partial match finance: %+v", f)
 	}
 	q := first.Queue
@@ -174,16 +206,15 @@ func TestPostgresReport(t *testing.T) {
 		t.Fatalf("live queue including old job outside reporting dates: %+v", q)
 	}
 	execFile("testdata/late.sql")
-	if interim := read(); interim.Finance.MatchedJobs != 1 || interim.Queue == nil || interim.Queue.SettlementPending != 0 {
+	if interim := read(); deref(interim.Finance.MatchedUpstreamUSD) != "2.500000000000" || interim.Queue == nil || interim.Queue.SettlementPending != 0 {
 		t.Fatalf("live queue should change before materialized history: %+v", interim)
 	}
 	refresh()
 	second := read()
 	f = second.Finance
 	if second.Trend[0].NetPoints != "14.000000" || second.Trend[0].RefundedPoints != "4.000000" ||
-		second.Trend[1].NetPoints != "4.000000" || f.NetPoints != "18.000000" || f.ChargedPoints != "22.000000" || f.RefundedPoints != "4.000000" ||
-		f.MatchedJobs != 3 || f.UnknownJobs != 1 || f.CoverageRatio == nil || *f.CoverageRatio != 0.75 ||
-		deref(f.MatchedUpstreamUSD) != "7.500000000000" || deref(f.MatchedPointsUSD) != "18.000000000000" || deref(f.VerifiedDifferenceUSD) != "10.500000000000" {
+		second.Trend[1].NetPoints != "4.000000" || f.NetPoints != "18.000000" ||
+		deref(f.MatchedUpstreamUSD) != "7.500000000000" || deref(f.VerifiedDifferenceUSD) != "10.500000000000" {
 		t.Fatalf("late settlement/refund did not revise original cohorts: %+v, %+v", second.Trend, f)
 	}
 	refresh()
@@ -204,15 +235,18 @@ func TestPostgresReport(t *testing.T) {
 		t.Fatalf("daily exact deduplication across model/half-hour and mixed call types: %+v", charts.Trend)
 	}
 	callsBefore := charts.ModelRankings.Calls
-	if !reflect.DeepEqual(callsBefore, charts.Models) || len(callsBefore) != 20 || callsBefore[0].ModelID != "test-model" ||
-		callsBefore[1].ModelID != "chart-model-01" || callsBefore[1].Jobs != 2 || callsBefore[1].Succeeded != 2 ||
-		callsBefore[19].ModelID != "chart-model-19" {
+	if !reflect.DeepEqual(callsBefore, charts.Models) || len(callsBefore) != 20 || callsBefore[0].OfferingID != offering {
 		t.Fatalf("calls Top 20 across all buckets: %+v", callsBefore)
 	}
+	for i, m := range callsBefore[1:] {
+		if m.Jobs != 2 || (i > 0 && m.OfferingID <= callsBefore[i].OfferingID) {
+			t.Fatalf("tied calls must stay distinct and sort by UUID: %+v", callsBefore)
+		}
+	}
 	failed, points := charts.ModelRankings.Failed, charts.ModelRankings.NetPoints
-	if len(failed) != 2 || failed[0].ModelID != "chart-model-22" || failed[0].Failed != 2 || failed[0].Jobs != 2 ||
-		failed[0].Calls != 0 || failed[0].Succeeded != 0 || len(points) != 20 || points[0].ModelID != "chart-model-22" ||
-		points[0].NetPoints != "50.000000" || points[1].ModelID != "test-model" || points[1].NetPoints != "18.000000" {
+	if len(failed) != 2 || failed[0].OfferingID == offering || failed[0].Failed != 2 || failed[0].Jobs != 2 ||
+		failed[0].Calls != 0 || failed[0].Succeeded != 0 || len(points) != 20 || points[0].OfferingID != failed[0].OfferingID ||
+		points[0].NetPoints != "50.000000" || points[1].OfferingID != offering || points[1].NetPoints != "18.000000" {
 		t.Fatalf("independent rankings cannot be cut from calls Top 20: failed=%+v points=%+v", failed, points)
 	}
 	// Queue does not depend on the history tables being present.

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { ApiClient, formatPoints } from '../src/api/client.ts'
+import { ApiClient } from '../src/api/client.ts'
 import { trendPlot } from '../src/modules/overview/trend.ts'
 import { inProgressCount } from '../src/modules/generations/status.ts'
 import { dashboardBucketLabel, periodChange, sumPointValues } from '../src/modules/overview/dashboard-format.ts'
@@ -27,7 +27,7 @@ test('daily charts stack task types and place refunds below zero without changin
   const points = trendPlot(days, 'points')
   assert.ok(points.y(points.values[0]) < points.baseline)
   assert.ok(points.y(points.values[1]) > points.baseline)
-  assert.deepEqual(points.ticks.map(tick => formatPoints(tick.label)), ['90071992547409.12345', '0', '-10.125'])
+  assert.deepEqual(points.ticks.map(tick => tick.label), ['90071992547409.123450', '0', '-10.125000'])
   const tasks = trendPlot(days, 'tasks')
   assert.equal(tasks.values[0], 6)
   assert.deepEqual(tasks.bars.map(bar => bar.key), ['text', 'image', 'video'])
@@ -62,14 +62,17 @@ test('aggregate overview and its chart details send no Key filter', async () => 
   api.setToken('user-session')
   const signal = new AbortController().signal
   const start = '2026-12-18T16:00:00Z', end = '2026-12-19T16:00:00Z'
+  const model_filter = 'c'.repeat(64)
   await api.usageDashboard('7d', undefined, signal)
   await api.usageDetails({ kind: 'calls', start, end })
-  await api.usageDetails({ kind: 'points', start, end, model_id: 'example/model' })
-  assert.deepEqual(queries, [{ window: '7d' }, { kind: 'calls', start, end }, { kind: 'points', start, end, model_id: 'example/model' }])
+  await api.usageDetails({ kind: 'points', start, end, model_filter })
+  assert.deepEqual(queries, [{ window: '7d' }, { kind: 'calls', start, end }, { kind: 'points', start, end, model_filter }])
 })
 
 test('dashboard arithmetic preserves precision, skips unavailable comparison and formats Shanghai buckets', () => {
   assert.equal(periodChange(125, 100), '+25%')
+  assert.equal(periodChange(100, 128), '−21.88%')
+  assert.equal(periodChange(125, 1), '+12400%')
   assert.equal(periodChange('80000.000000', '100000'), '−20%')
   assert.equal(periodChange(10, 0), null)
   assert.equal(periodChange('-1.000000', '1.000000'), null)

@@ -5,8 +5,9 @@ import { ApiError, formatActualCharge } from '../../api/client'
 import type { Generation, UsageAlert, UsageAlerts, UsageDashboard, UsageDetailFilter, UsageDetailItem, UsageWindow, Wallet } from '../../api/types'
 import ModelIcon from '../../components/ModelIcon.vue'
 import type { WorkspaceState } from '../../workspace/use-workspace'
+import { formatBusinessNumber } from '../../shared/business-number.ts'
 import { BUSINESS_TIME_LABEL, BUSINESS_TIME_ZONE, toBusinessWallTime } from '../../shared/business-time.ts'
-import { generationStatusLabel, inProgressStatuses } from '../generations/status'
+import { generationStatusLabel, inProgressStatuses, taskSettlementLabel } from '../generations/status'
 import UsageCharts from './UsageCharts.vue'
 import { otherModel } from './presentation'
 import { dashboardBucketLabel, dashboardTimestamp, periodChange, sumPointValues } from './dashboard-format'
@@ -19,7 +20,7 @@ const tasks = ref<Generation[]>([])
 const loadedAt = ref('')
 let epoch = 0
 const range = ref<UsageWindow>('7d')
-const ranges = [{ value: '24h', label: '最近 24 小时' }, { value: '7d', label: '近 7 天' }] as const
+const ranges: { value: UsageWindow; label: string }[] = [{ value: '24h', label: '最近 24 小时' }, { value: '7d', label: '近 7 天' }]
 const report = ref<UsageDashboard | null>(null)
 const compare = ref(false)
 const selectedModel = ref<string | null>(null)
@@ -29,6 +30,7 @@ let trendRequest: AbortController | undefined
 let detailRequest: AbortController | undefined
 const alerts = ref<UsageAlerts | null>(null)
 const details = ref<UsageDetailFilter | null>(null)
+const detailModel = ref('')
 const detailItems = ref<UsageDetailItem[]>([])
 const detailCursor = ref('')
 const detailError = ref('')
@@ -88,10 +90,10 @@ const comparison = computed(() => {
   }
 })
 const cards = computed(() => [
-  { key: 'calls', icon: ThunderboltOutlined, title: 'API Key 调用', value: report.value?.current.api?.calls?.toLocaleString('zh-CN') ?? '—', note: '所有 API Key', compare: comparison.value.calls },
-  { key: 'models', icon: AppstoreOutlined, title: '使用模型', value: report.value?.current.totals ? (report.value.current.model_count ?? '—') : '—', note: '全渠道 · 有调用的模型' },
-  { key: 'points', icon: FundOutlined, title: '净消耗积分', value: props.state.formatPoints(report.value?.current.totals?.net_points), note: report.value?.current.totals ? `实扣 ${props.state.formatPoints(report.value.current.totals.charged_points)} · 已退 ${props.state.formatPoints(report.value.current.totals.refunded_points)}` : '实扣 − 已退', compare: comparison.value.points },
-  { key: 'wallet', icon: WalletOutlined, title: '当前可用积分', value: props.state.formatPoints(wallet.value?.available_points), note: `预占 ${props.state.formatPoints(wallet.value?.reserved_points)} 积分 · 不受范围影响`, open: () => props.state.chooseTab('积分钱包') },
+  { key: 'calls', icon: ThunderboltOutlined, title: 'API Key 调用', value: formatBusinessNumber(report.value?.current.api?.calls), note: '所有 API Key', compare: comparison.value.calls },
+  { key: 'models', icon: AppstoreOutlined, title: '使用模型', value: formatBusinessNumber(report.value?.current.totals ? report.value.current.model_count : null), note: '全渠道 · 有调用的模型' },
+  { key: 'points', icon: FundOutlined, title: '净消耗积分', value: formatBusinessNumber(report.value?.current.totals?.net_points), note: report.value?.current.totals ? `实扣 ${formatBusinessNumber(report.value.current.totals.charged_points)} · 已退 ${formatBusinessNumber(report.value.current.totals.refunded_points)}` : '实扣 − 已退', compare: comparison.value.points },
+  { key: 'wallet', icon: WalletOutlined, title: '当前可用积分', value: formatBusinessNumber(wallet.value?.available_points), note: `预占 ${formatBusinessNumber(wallet.value?.reserved_points)} 积分 · 不受范围影响`, open: () => props.state.chooseTab('积分钱包') },
 ])
 const userLinks = [
   { label: '管理 API Key', tab: 'API Key' },
@@ -128,6 +130,7 @@ async function loadTrends(nextRange = range.value) {
 function closeDetails() {
   detailRequest?.abort()
   details.value = null
+  detailModel.value = ''
   detailItems.value = []; detailCursor.value = ''; detailError.value = ''; detailLoading.value = false
 }
 
@@ -156,11 +159,14 @@ function openBucket(selection: { bucket: string; model?: string; keyId?: string;
   const data = report.value
   const bucket = data?.current.trend.find(row => row.start === selection.bucket)
   if (!data || !bucket || bucket.source === 'missing') return
+  const modelFilter = selection.model ? data.series.find(row => row.model_id === selection.model)?.model_filter : undefined
+  if (selection.model && !modelFilter) return
   closeDetails()
+  detailModel.value = selection.model ?? ''
   details.value = {
     kind: selection.source === 'key-trend' ? 'calls' : 'points', start: bucket.start,
     end: Date.parse(bucket.end) <= Date.parse(data.as_of) ? bucket.end : data.as_of,
-    ...(selection.model ? { model_id: selection.model } : {}),
+    ...(modelFilter ? { model_filter: modelFilter } : {}),
     ...(selection.keyId ? { key_id: selection.keyId } : {}),
   }
   if (Date.parse(details.value.end) <= Date.parse(bucket.start)) { closeDetails(); return }
@@ -170,7 +176,7 @@ function openBucket(selection: { bucket: string; model?: string; keyId?: string;
 function alertTitle(row: UsageAlert) {
   if (row.kind === 'settlement_pending') return '任务待结算'
   if (row.kind === 'media_expiring') return `结果即将到期${row.expires_at ? ` · ${dashboardTimestamp(row.expires_at, timezone)}` : ''}`
-  return `${row.key_alias || 'API Key'} · 剩余 ${props.state.formatPoints(row.remaining_points)} 积分`
+  return `${row.key_alias || 'API Key'} · 剩余 ${formatBusinessNumber(row.remaining_points)} 积分`
 }
 
 async function openAlert(row: UsageAlert) {
@@ -249,9 +255,8 @@ onBeforeUnmount(() => { epoch++; trendRequest?.abort(); detailRequest?.abort() }
       <div class="section-heading">
         <div><h2 id="overview-trends">使用分析</h2><p class="muted">{{ BUSINESS_TIME_LABEL }} · 今天实时统计，历史读取汇总；仅对比已结束的时段。</p></div>
         <div class="range-buttons">
-          <div class="range-options" role="group" aria-label="选择统计范围">
-            <a-button v-for="option in ranges" :key="option.value" :aria-pressed="range === option.value" :type="range === option.value ? 'primary' : 'text'" @click="range !== option.value && loadTrends(option.value)">{{ option.label }}</a-button>
-          </div>
+           <a-segmented :value="range" :options="ranges" aria-label="选择统计范围"
+             @change="(value: string | number) => (value === '24h' || value === '7d') && range !== value && loadTrends(value)" />
           <a-checkbox v-model:checked="compare">显示上一周期</a-checkbox>
         </div>
       </div>
@@ -269,10 +274,10 @@ onBeforeUnmount(() => { epoch++; trendRequest?.abort(); detailRequest?.abort() }
       <template v-if="details">
         <a-space wrap class="detail-filters">
           <a-tag>{{ dashboardTimestamp(details.start, timezone) }} – {{ dashboardTimestamp(details.end, timezone) }}</a-tag>
-          <a-tag v-if="details.model_id">
+          <a-tag v-if="detailModel">
             <span class="model-identity">
-              <ModelIcon :model-id="details.model_id" size="small" />
-              <span>{{ modelNames.get(details.model_id) || details.model_id }}</span>
+              <ModelIcon :model-id="detailModel" size="small" />
+              <span>{{ modelNames.get(detailModel) || detailModel }}</span>
             </span>
           </a-tag>
           <a-tag>{{ details.kind === 'points' ? '全部渠道' : '全部 API Key' }}</a-tag>
@@ -289,7 +294,7 @@ onBeforeUnmount(() => { epoch++; trendRequest?.abort(); detailRequest?.abort() }
                 </strong>
                 <span class="muted">{{ dashboardTimestamp(item.occurred_at, timezone) }} · {{ item.key_alias || (item.job_id ? '非 Key 调用' : '无任务归属') }}</span>
               </div>
-              <div class="detail-amount"><strong v-if="item.entry_type">{{ item.entry_type === 'refund' ? '退还' : '实扣' }} {{ state.formatPoints(item.entry_type === 'refund' ? item.points?.replace(/^-/, '') : item.points) }}</strong><span v-else>{{ item.status ? generationStatusLabel(item.status) : '—' }}</span></div>
+              <div class="detail-amount"><strong v-if="item.entry_type">{{ item.entry_type === 'refund' ? '退还' : '实扣' }} {{ formatBusinessNumber(item.entry_type === 'refund' ? item.points?.replace(/^-/, '') : item.points) }}</strong><span v-else>{{ item.status ? generationStatusLabel(item.status) : '—' }}</span></div>
             </li>
           </ul>
           <a-button v-if="detailCursor && !detailError" :loading="detailLoading" @click="readDetails(true)">加载更多</a-button>
@@ -311,9 +316,9 @@ onBeforeUnmount(() => { epoch++; trendRequest?.abort(); detailRequest?.abort() }
           </template>
         </a-table-column>
         <a-table-column key="type" title="类型"><template #default="{ record }">{{ record.type === 'image' ? '图片' : '视频' }}</template></a-table-column>
-        <a-table-column key="status" title="状态"><template #default="{ record }"><a-tag :color="statusColor(record.status)">{{ generationStatusLabel(record.status) }}</a-tag></template></a-table-column>
+        <a-table-column key="status" title="状态"><template #default="{ record }"><a-tag :color="statusColor(record.status)">{{ generationStatusLabel(record.status) }}</a-tag> <a-tag v-if="taskSettlementLabel(record) !== '—'">{{ taskSettlementLabel(record) }}</a-tag></template></a-table-column>
         <a-table-column key="actual_charged_points" title="实扣积分"><template #default="{ record }">{{ formatActualCharge(record) }}</template></a-table-column>
-        <a-table-column key="refunded_points" title="已退积分"><template #default="{ record }">{{ state.formatPoints(record.refunded_points) }}</template></a-table-column>
+        <a-table-column key="refunded_points" title="已退积分"><template #default="{ record }">{{ formatBusinessNumber(record.refunded_points) }}</template></a-table-column>
         <a-table-column key="created_at" title="创建时间"><template #default="{ record }">{{ state.formatTime(record.created_at) }}</template></a-table-column>
         <a-table-column key="actions" title="操作"><template #default="{ record }">
           <a-button type="link" size="small" :disabled="state.busy" @click="state.openRecentGeneration(record.id)">详情</a-button>
@@ -347,12 +352,11 @@ onBeforeUnmount(() => { epoch++; trendRequest?.abort(); detailRequest?.abort() }
 .summary-title { display: flex; align-items: center; gap: 9px; font-weight: 600; }
 .summary-icon { display: grid; flex: none; place-items: center; width: 30px; height: 30px; border-radius: 8px; color: var(--metric-accent); background: color-mix(in srgb, var(--metric-accent) 14%, var(--pro-surface)); font-size: 16px; }
 .summary-value { font-size: clamp(20px, 2.3vw, 29px); line-height: 1.2; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-.summary-note { color: var(--pro-muted); flex: 1; }
+.summary-note { color: var(--pro-muted); flex: 1; overflow-wrap: anywhere; }
 .summary-action { color: var(--pro-info-text); align-self: flex-start; padding-inline: 0; }
 .summary-comparison { align-self: flex-start; padding: 2px 7px; border-radius: 6px; background: var(--pro-info-bg); color: var(--pro-info-text); font-size: 12px; }
 .trend-section { display: grid; gap: 14px; }
-.range-buttons, .range-options { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
-.range-options { gap: 3px; padding: 3px; border-radius: 9px; border: 1px solid var(--pro-line); background: var(--pro-surface); }
+.range-buttons { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .detail-filters { margin-bottom: 12px; }
 .detail-filters :deep(.ant-tag) { white-space: normal; }
 .detail-list { margin: 0 0 16px; padding: 0; list-style: none; }

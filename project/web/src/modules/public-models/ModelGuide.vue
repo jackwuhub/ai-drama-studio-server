@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import type { PublicModel } from '../../api/types'
+import { formatBusinessNumber } from '../../shared/business-number'
 import { guideBaseURL, guideConnection, guideModel, PUBLIC_GATEWAY } from './guide-examples'
 import { supplierCopy } from './presentation'
 
@@ -15,6 +16,8 @@ const routes = computed(() => guideModel(props.model, text =>
     connection: guideConnection(route, props.publicId ?? '', PUBLIC_GATEWAY),
   })))
 const selected = computed(() => routes.value.find(route => route.endpoint === activeRoute.value) ?? routes.value[0])
+const numericFields = new Set(['n', 'seconds', 'fps'])
+const pairLabel = (field: string, value: string) => numericFields.has(field) ? formatBusinessNumber(value) : value
 async function copy(field: string, value: string) {
   try {
     await navigator.clipboard.writeText(value)
@@ -60,7 +63,7 @@ async function copy(field: string, value: string) {
         </dl>
         <p v-for="note in selected.notes" :key="note">{{ note }}</p>
         <p v-for="pair in selected.pairs" :key="pair.fields.join(':')">
-          允许的参数组合：<code>{{ pair.fields.join(' + ') }}</code> · {{ pair.pairs.map(values => values.join(' + ')).join('、') }}
+          允许的参数组合：<code>{{ pair.fields.join(' + ') }}</code> · {{ pair.pairs.map(values => values.map((value, i) => pairLabel(pair.fields[i], value)).join(' + ')).join('、') }}
         </p>
       </div>
       <div v-if="selected.connection?.json">

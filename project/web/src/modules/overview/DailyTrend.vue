@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import type { UserOverviewDay } from '../../api/types'
-import { formatPoints } from '../../shared/points'
+import { formatBusinessNumber } from '../../shared/business-number.ts'
 import { taskSeries, trendPlot } from './trend'
 
 const props = defineProps<{ days: UserOverviewDay[]; kind: 'tasks' | 'points'; busy?: boolean }>()
@@ -25,7 +25,7 @@ const dayTicks = computed(() => [...new Set([0, Math.floor(props.days.length / 2
     <div v-else class="chart-legend"><span><i class="point-dot" />净消耗（实扣 − 退还）</span></div>
     <div v-if="activeDay" class="plot-layout" aria-hidden="true">
       <div class="plot-scale">
-        <span v-for="tick in plot.ticks" :key="tick.position" :style="{ top: `${tick.position}%` }" :title="formatPoints(tick.label)">{{ formatPoints(tick.label) }}</span>
+        <span v-for="tick in plot.ticks" :key="tick.position" :style="{ top: `${tick.position}%` }" :title="formatBusinessNumber(tick.label)">{{ formatBusinessNumber(tick.label) }}</span>
       </div>
       <div class="plot-frame">
         <svg viewBox="0 0 100 100" preserveAspectRatio="none">
@@ -50,15 +50,15 @@ const dayTicks = computed(() => [...new Set([0, Math.floor(props.days.length / 2
       </label>
       <div class="chart-values">
         <strong>{{ activeDay.date }}</strong>
-        <template v-if="isTask"><span v-for="series in taskSeries" :key="series.key">{{ series.label }} {{ activeDay[series.key] }}</span></template>
-        <template v-else><span>净消耗 {{ formatPoints(activeDay.net_points) }}</span><span>实扣 {{ formatPoints(activeDay.charged_points) }}</span><span>已退 {{ formatPoints(activeDay.refunded_points) }}</span></template>
+        <template v-if="isTask"><span v-for="series in taskSeries" :key="series.key">{{ series.label }} {{ formatBusinessNumber(activeDay[series.key]) }}</span></template>
+        <template v-else><span>净消耗 {{ formatBusinessNumber(activeDay.net_points) }}</span><span>实扣 {{ formatBusinessNumber(activeDay.charged_points) }}</span><span>已退 {{ formatBusinessNumber(activeDay.refunded_points) }}</span></template>
       </div>
     </div>
     <a-empty v-else description="暂无趋势数据" />
     <button v-if="days.length" class="data-toggle" type="button" :aria-expanded="showData" @click="showData = !showData">{{ showData ? '收起明细' : '查看每日明细' }}</button>
     <table v-if="showData && days.length" class="trend-table" :aria-label="isTask ? '每日生成明细' : '每日积分明细'">
       <thead><tr><th scope="col">日期</th><template v-if="isTask"><th v-for="series in taskSeries" :key="series.key" scope="col">{{ series.label }}</th></template><template v-else><th scope="col">净消耗</th><th scope="col">实扣</th><th scope="col">已退</th></template></tr></thead>
-      <tbody><tr v-for="day in days" :key="day.date"><th scope="row">{{ day.date }}</th><template v-if="isTask"><td v-for="series in taskSeries" :key="series.key">{{ day[series.key] }}</td></template><template v-else><td>{{ formatPoints(day.net_points) }}</td><td>{{ formatPoints(day.charged_points) }}</td><td>{{ formatPoints(day.refunded_points) }}</td></template></tr></tbody>
+      <tbody><tr v-for="day in days" :key="day.date"><th scope="row">{{ day.date }}</th><template v-if="isTask"><td v-for="series in taskSeries" :key="series.key">{{ formatBusinessNumber(day[series.key]) }}</td></template><template v-else><td>{{ formatBusinessNumber(day.net_points) }}</td><td>{{ formatBusinessNumber(day.charged_points) }}</td><td>{{ formatBusinessNumber(day.refunded_points) }}</td></template></tr></tbody>
     </table>
   </a-card>
 </template>

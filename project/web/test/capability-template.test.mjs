@@ -102,7 +102,7 @@ const settle = async () => { await new Promise(resolve => setImmediate(resolve))
 const modalSource = readFileSync(new URL('../src/modules/model-diagnostics/CapabilityTemplateModal.vue', import.meta.url), 'utf8')
 async function loadComponent(source, filename, inlineTemplate = false) {
   const compiled = compileScript(parse(source, { filename }).descriptor, { id:filename, inlineTemplate })
-  const linked = compiled.content.replace(/from ['"](vue|\.\/text-model-fields)['"]/g, (_, name) =>
+  const linked = compiled.content.replace(/from ['"](vue|\.\/text-model-fields|\.\.\/\.\.\/shared\/business-number)['"]/g, (_, name) =>
     'from ' + JSON.stringify(name === 'vue' ? import.meta.resolve(name) : new URL(`../src/modules/model-diagnostics/${name}.ts`, import.meta.url).href))
   const js = ts.transpileModule(linked, { compilerOptions:{ module:ts.ModuleKind.ESNext, target:ts.ScriptTarget.ES2022 } }).outputText
   return (await import('data:text/javascript,' + encodeURIComponent(js))).default

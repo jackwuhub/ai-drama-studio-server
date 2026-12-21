@@ -60,7 +60,7 @@ async function price(f) {
   return reference
 }
 
-async function reviewedPublication(f) {
+async function reviewedPublication(f, identity = f.model, publish = true) {
   await db.query(`INSERT INTO public.model_capabilities
     (id,offering_id,endpoint_type,request_schema,response_schema,constraints_json,test_status,tested_at,updated_by)
     VALUES ($1,$2,'image_generation','{}','{}','{}','passed',$3,$4)`, [f.capability, f.id, past, operator])
@@ -78,8 +78,8 @@ async function reviewedPublication(f) {
     VALUES ($1,$2,'approved',$3,true,true,true,$4,$5,$5,$6,'image_generation','image_generation',
      $7,true,true,'{"size":{"enum":["1024x1024"]}}','{}','{}','{}',$8,$4,$5,true,true,$9,
      'request','{"rule":"one point per request"}',$10,1,true,true,true,'reviewed fixture',$11)`,
-  [f.review, f.id, source, scope, f.upstream, f.model, f.capability, f.test, f.price, priceRule, operator])
-  await db.query(`UPDATE public.model_offerings SET status='published',published_at=clock_timestamp() WHERE id=$1`, [f.id])
+   [f.review, f.id, source, scope, f.upstream, identity, f.capability, f.test, f.price, priceRule, operator])
+   if (publish) await db.query(`UPDATE public.model_offerings SET status='published',published_at=clock_timestamp() WHERE id=$1`, [f.id])
 }
 
 async function directPublication(f, { withdrawn = false, newerEdit = false } = {}) {
@@ -231,6 +231,22 @@ try {
   await assert.rejects(republish(directWithdrawnEdited),
     /published model requires matching saved configuration/, 'an edited model cannot republish with a superseded activation')
   await republish(directWithdrawnMatching)
+  const reviewIdentityMigration = files.find(name => version(name) === 87)
+  if (reviewIdentityMigration) {
+    // Exercise the real legacy review gate without the unrelated direct
+    // activation gate, on fresh unpublished records that have no current config.
+    await apply(reviewIdentityMigration)
+    await db.exec(`ALTER TABLE public.model_offerings DISABLE TRIGGER model_offerings_connectivity_gate`)
+    for (const [index, identity] of [[15, 'self'], [16, 'other'], [17, 'legacy']]) {
+      const f = fixture(index, linked.upstream)
+      await offering(f, { status: 'unpublished' })
+      await price(f)
+      await reviewedPublication(f, identity === 'self' ? f.id : identity === 'other' ? linked.id : f.model, false)
+      const publish = () => db.query(`UPDATE public.model_offerings SET status='published',published_at=clock_timestamp() WHERE id=$1`, [f.id])
+      if (identity === 'other') await assert.rejects(publish(), /matching approved review and current evidence/)
+      else await publish()
+    }
+  }
   console.log('Formal model configuration backfill and preserved legacy evidence passed on isolated PostgreSQL.')
 } finally {
   await db.close()

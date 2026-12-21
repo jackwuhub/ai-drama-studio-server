@@ -26,8 +26,8 @@ test('gpt-5.6-sol dynamic pricing is initially compact and can expand and collap
   const url = new URL('../src/modules/model-diagnostics/TieredPricePreview.vue', import.meta.url)
   const { descriptor } = parse(readFileSync(url, 'utf8'), { filename:'TieredPricePreview.vue' })
   const script = compileScript(descriptor, { id:'tiered-preview-test', inlineTemplate:true }).content
-  const linked = script.replace(/from ['"](vue|\.\/tiered-preview)['"]/g, (_, specifier) =>
-    `from ${JSON.stringify(specifier === 'vue' ? import.meta.resolve('vue') : new URL('./tiered-preview.ts', url).href)}`)
+  const linked = script.replace(/from ['"](vue|\.\/tiered-preview|\.\.\/\.\.\/shared\/business-number)['"]/g, (_, specifier) =>
+    `from ${JSON.stringify(specifier === 'vue' ? import.meta.resolve('vue') : new URL(`${specifier}.ts`, url).href)}`)
   const js = ts.transpileModule(linked, { compilerOptions:{ module:ts.ModuleKind.ESNext, target:ts.ScriptTarget.ES2022 } }).outputText
   const { default: component } = await import(`data:text/javascript,${encodeURIComponent(js)}`)
   const node = (type, text = '') => ({ type, text, props:{}, children:[], options:[], addEventListener(){} })

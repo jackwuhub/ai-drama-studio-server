@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import CredentialValue from '../../components/CredentialValue.vue'
+import { formatBusinessNumber } from '../../shared/business-number.ts'
 import type { WorkspaceState } from '../../workspace/use-workspace'
 import AdminUserKeys from './AdminUserKeys.vue'
 defineProps<{ state: WorkspaceState }>()
@@ -8,13 +9,13 @@ defineProps<{ state: WorkspaceState }>()
   <a-card title="用户列表">
     <a-form layout="vertical" class="filter-form" @submit.prevent="state.loadTab">
       <a-row :gutter="12" align="bottom"><a-col :xs="24" :sm="16" :lg="10"><a-form-item label="用户名搜索"><a-input v-model:value="state.userSearch" placeholder="留空查看全部" /></a-form-item></a-col>
-      <a-col :xs="24" :sm="8" :lg="4"><a-form-item><a-button type="primary" html-type="submit" :loading="state.busy">查询用户</a-button></a-form-item></a-col></a-row>
+      <a-col :xs="24" :sm="8" :lg="4"><a-form-item><a-button type="primary" html-type="submit" :loading="state.busy">查询</a-button></a-form-item></a-col></a-row>
     </a-form>
     <a-table v-if="state.users.length" :data-source="state.users" :pagination="false" row-key="id" :scroll="{ x: 720 }">
       <a-table-column key="username" data-index="username" title="用户名" />
       <a-table-column key="available_points" title="可用积分"><template #default="{ record }">{{ state.formatPoints(record.available_points) }}</template></a-table-column>
-      <a-table-column key="remaining_effective_keys" data-index="remaining_effective_keys" title="有效 Key 剩余 / 10" />
-      <a-table-column key="redeemed_activation_codes" data-index="redeemed_activation_codes" title="已用激活码" />
+      <a-table-column key="remaining_effective_keys" title="有效 Key 剩余 / 10"><template #default="{ record }">{{ formatBusinessNumber(record.remaining_effective_keys) }}</template></a-table-column>
+      <a-table-column key="redeemed_activation_codes" title="已用激活码"><template #default="{ record }">{{ formatBusinessNumber(record.redeemed_activation_codes) }}</template></a-table-column>
       <a-table-column key="created_at" title="注册时间"><template #default="{ record }">{{ state.formatTime(record.created_at) }}</template></a-table-column>
       <a-table-column key="actions" title="操作"><template #default="{ record }"><a-button type="link" :disabled="state.busy" @click="state.viewUser(record)">详情</a-button></template></a-table-column>
     </a-table>
@@ -26,8 +27,8 @@ defineProps<{ state: WorkspaceState }>()
     <template v-if="state.selectedUser">
       <a-descriptions bordered :column="{ xs: 1, sm: 2 }">
         <a-descriptions-item label="可用 / 预占积分">{{ state.formatPoints(state.selectedUser.available_points) }} / {{ state.formatPoints(state.selectedUser.reserved_points) }}</a-descriptions-item>
-        <a-descriptions-item label="剩余有效 Key 名额">{{ state.selectedUser.remaining_effective_keys }} / 10</a-descriptions-item>
-        <a-descriptions-item label="已用激活码">{{ state.selectedUser.redeemed_activation_codes }} 张</a-descriptions-item>
+        <a-descriptions-item label="剩余有效 Key 名额">{{ formatBusinessNumber(state.selectedUser.remaining_effective_keys) }} / 10</a-descriptions-item>
+        <a-descriptions-item label="已用激活码">{{ formatBusinessNumber(state.selectedUser.redeemed_activation_codes) }} 张</a-descriptions-item>
         <a-descriptions-item label="注册时间">{{ state.formatTime(state.selectedUser.created_at) }}</a-descriptions-item>
       </a-descriptions>
       <AdminUserKeys v-if="state.profile?.id" :api="state.api" :operator-id="state.profile.id" :user-id="state.selectedUser.id" />

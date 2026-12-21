@@ -56,6 +56,7 @@ func TestKeyLiabilitiesUnidentifiedSubmissionsPostgres(t *testing.T) {
 		`CREATE TEMP TABLE api_key_allowed_models (api_key_id uuid, offering_id uuid)`,
 		`CREATE TEMP TABLE users (id uuid)`,
 		`CREATE TEMP TABLE usage_records (job_id uuid)`,
+		`CREATE TEMP TABLE wallet_ledger (entry_type text, source_id uuid)`,
 		`CREATE TEMP TABLE generation_jobs (id uuid DEFAULT gen_random_uuid(), user_id uuid, api_key_id uuid, reservation_id uuid,
 			status text DEFAULT 'submit_unknown', capability text DEFAULT 'video_generation', due_points numeric, quote_id uuid, upstream_request_id text,
 			upstream_task_id text, result_reference text, error_code text, completed_at timestamptz, updated_at timestamptz DEFAULT now(),

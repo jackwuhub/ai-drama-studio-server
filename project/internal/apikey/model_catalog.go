@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"strings"
 	"time"
 
 	"ai-drama-studio-server/internal/models"
@@ -46,16 +45,16 @@ func (s *Service) ListModelsWithSecret(ctx context.Context, secret string, catal
 	}
 	ids := make([]string, 0, len(public))
 	for _, item := range public {
-		ids = append(ids, item.ID)
+		ids = append(ids, item.OfferingID)
 	}
-	names, err := catalog.PublicCallNames(ctx, ids)
+	names, err := catalog.PublicCallNamesByOffering(ctx, ids)
 	if err != nil {
 		return nil, ErrCatalogUnavailable
 	}
 	result := make([]ModelEntry, 0, len(public))
 	for _, item := range public {
-		item.ID = names[item.ID]
-		if !displayableCallName(item.ID) {
+		item.ID = names[item.OfferingID]
+		if item.ID == "" {
 			continue
 		}
 		result = append(result, catalogEntry(item))
@@ -117,27 +116,19 @@ func (s *Service) FindModelWithSecret(ctx context.Context, secret, publicID stri
 	if err != nil {
 		return ModelEntry{}, err
 	}
-	internal, err := catalog.ResolveCallName(ctx, publicID)
-	if err != nil {
-		return ModelEntry{}, ErrCatalogUnavailable
-	}
-	item, err := catalog.FindPublic(ctx, key.ID, allowed, time.Now().UTC(), internal)
+	item, err := catalog.FindPublicByCallName(ctx, key.ID, allowed, time.Now().UTC(), publicID)
 	if errors.Is(err, models.ErrPublicModelNotFound) {
 		return ModelEntry{}, ErrPublicModelNotFound
 	}
 	if err != nil {
 		return ModelEntry{}, ErrCatalogUnavailable
 	}
-	item.ID, err = catalog.PublicCallName(ctx, item.ID)
+	item.ID, err = catalog.PublicCallNameByOffering(ctx, item.OfferingID)
 	if err != nil {
 		return ModelEntry{}, ErrCatalogUnavailable
 	}
-	if !displayableCallName(item.ID) {
+	if item.ID == "" {
 		return ModelEntry{}, ErrPublicModelNotFound
 	}
 	return catalogEntry(item), nil
-}
-
-func displayableCallName(name string) bool {
-	return name != "" && !strings.HasPrefix(strings.ToLower(name), "mdl-")
 }

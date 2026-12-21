@@ -96,9 +96,10 @@ func TestUserDetailPostgres(t *testing.T) {
 	}
 	defer tx.Rollback(context.Background())
 	for _, sql := range []string{
-		`CREATE TEMP TABLE generation_jobs(id uuid,user_id uuid,capability text,status text,offering_id integer,price_version_id integer,created_at timestamptz DEFAULT now(),updated_at timestamptz DEFAULT now(),charged_points numeric DEFAULT 0,reserved_points numeric DEFAULT 0,due_points numeric,refunded_points numeric DEFAULT 0,validated_parameters jsonb,result_reference text,result_expires_at timestamptz)`,
+		`CREATE TEMP TABLE generation_jobs(id uuid,user_id uuid,capability text,status text,offering_id integer,price_version_id integer,created_at timestamptz DEFAULT now(),updated_at timestamptz DEFAULT now(),charged_points numeric DEFAULT 0,reserved_points numeric DEFAULT 0,due_points numeric,refunded_points numeric DEFAULT 0,validated_parameters jsonb,result_reference text,result_expires_at timestamptz,reservation_id uuid)`,
+		`CREATE TEMP TABLE wallet_ledger(user_id uuid,source_id uuid,entry_type text,delta_available numeric,delta_reserved numeric)`,
 		`CREATE TEMP TABLE model_offerings(id integer,display_name text,public_model_id text)`,
-		`CREATE TEMP TABLE price_versions(id integer,upstream_reference jsonb)`,
+		`CREATE TEMP TABLE price_versions(id integer,offering_id integer,upstream_reference jsonb)`,
 		`CREATE TEMP TABLE upstream_calls(id integer,job_id uuid,sequence_no integer,status text,dispatch_review_id uuid,observed_result jsonb)`,
 		`CREATE TEMP TABLE usage_records(job_id uuid,upstream_call_id integer,sequence_no integer,source text,usage_dimensions jsonb)`,
 		`INSERT INTO model_offerings VALUES (1,'Example','example')`,
@@ -109,7 +110,7 @@ func TestUserDetailPostgres(t *testing.T) {
 		`INSERT INTO upstream_calls VALUES
 	 (10,'00000000-0000-0000-0000-000000000010',1,'succeeded',NULL,'{"Reference":"private-result","result_width":1280,"result_height":720}'),
 	 (11,'00000000-0000-0000-0000-000000000011',1,'succeeded',NULL,NULL)`,
-		`INSERT INTO price_versions VALUES (1,'{"upstream_spec":{"icon":"gemini"}}')`,
+		`INSERT INTO price_versions VALUES (1,1,'{"upstream_spec":{"icon":"gemini"}}')`,
 		`UPDATE generation_jobs SET price_version_id=1,result_reference='aicost-video:task',result_expires_at=statement_timestamp()+interval '1 day' WHERE id='00000000-0000-0000-0000-000000000010'`,
 		`UPDATE upstream_calls SET dispatch_review_id='00000000-0000-0000-0000-000000000123' WHERE id=10`,
 		`INSERT INTO usage_records VALUES ('00000000-0000-0000-0000-000000000011',11,1,'upstream_log','{"uncached_input":6,"output":2,"cache_read":3,"cache_write":5,"private":"must not appear"}')`,
@@ -178,5 +179,13 @@ func TestUserDetailPostgres(t *testing.T) {
 	job, err = s.UserDetail(ctx, owner, video)
 	if err != nil || !job.DownloadAvailable || job.ResultState != "available" || job.ResultExpiresAt == nil || job.Icon != "openai" {
 		t.Fatalf("current result without review, activation or price version: %+v, %v", job, err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE generation_jobs SET price_version_id=1,
+		model_billing_snapshot='{"config_token":"fixture","max_points":null}' WHERE id=$1`, video); err != nil {
+		t.Fatal(err)
+	}
+	job, err = s.UserDetail(ctx, owner, video)
+	if err != nil || !job.DownloadAvailable || job.ResultState != "available" || job.Icon != "gemini" {
+		t.Fatalf("compact result and versioned icon: %+v, %v", job, err)
 	}
 }

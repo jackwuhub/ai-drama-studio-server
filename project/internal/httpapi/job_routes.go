@@ -12,12 +12,11 @@ import (
 // groups already protected with RequireUser and RequireOperator respectively.
 // Platform API Key task reads require an independently reviewed whitelist
 // middleware and are intentionally not registered here.
-func RegisterJobRoutes(user, admin *gin.RouterGroup, service *jobs.Service, catalogs ...userModelNameCatalog) {
+func RegisterJobRoutes(user, admin *gin.RouterGroup, service *jobs.Service, catalogs ...offeringNameCatalog) {
 	if service == nil || !service.Available() {
 		return
 	}
-	catalog := activeUserModelCatalog(catalogs)
-	modelFields := func(row *jobs.Generation) (*string, *string) { return &row.ModelID, &row.Model }
+	catalog := firstOfferingNameCatalog(catalogs)
 	registerUserOverviewRoute(user, service.UserOverview)
 	user.GET("/generations", func(c *gin.Context) {
 		cursor, limit, ok := jobPage(c)
@@ -33,7 +32,7 @@ func RegisterJobRoutes(user, admin *gin.RouterGroup, service *jobs.Service, cata
 		f := jobs.UserFilter{Type: c.Query("type"), Status: c.Query("status"), DownloadAvailable: available == "true", APIKeyID: c.Query("api_key_id"), IncludeSummary: summary == "true"}
 		v, err := service.UserList(c.Request.Context(), UserID(c), f, cursor, limit)
 		if err == nil {
-			err = projectUserModelRows(c.Request.Context(), catalog, v.Items, modelFields)
+			err = projectOfferingHistory(c.Request.Context(), catalog, v.Items, generationModelFields)
 		}
 		if err != nil {
 			jobError(c, err)
@@ -51,7 +50,7 @@ func RegisterJobRoutes(user, admin *gin.RouterGroup, service *jobs.Service, cata
 			return
 		}
 		items := []jobs.Generation{v}
-		if err := projectUserModelRows(c.Request.Context(), catalog, items, modelFields); err != nil {
+		if err := projectOfferingHistory(c.Request.Context(), catalog, items, generationModelFields); err != nil {
 			jobError(c, err)
 			return
 		}
@@ -62,11 +61,11 @@ func RegisterJobRoutes(user, admin *gin.RouterGroup, service *jobs.Service, cata
 		if !ok {
 			return
 		}
-		if len(c.QueryArray("model_id")) > 1 {
+		if len(c.QueryArray("model_id")) > 1 || len(c.QueryArray("offering_id")) > 1 {
 			jobError(c, jobs.ErrInvalid)
 			return
 		}
-		f := jobs.AdminFilter{Username: c.Query("username"), Type: c.Query("type"), Status: c.Query("status"), ModelID: c.Query("model_id")}
+		f := jobs.AdminFilter{Username: c.Query("username"), Type: c.Query("type"), Status: c.Query("status"), ModelID: c.Query("model_id"), OfferingID: c.Query("offering_id")}
 		for _, p := range []struct {
 			raw string
 			dst **time.Time
@@ -99,6 +98,10 @@ func RegisterJobRoutes(user, admin *gin.RouterGroup, service *jobs.Service, cata
 		}
 		c.JSON(200, v)
 	})
+}
+
+func generationModelFields(row *jobs.Generation) (string, *string, *string) {
+	return row.OfferingID, &row.ModelID, &row.Model
 }
 
 func jobPage(c *gin.Context) (string, int, bool) {

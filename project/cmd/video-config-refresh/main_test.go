@@ -57,6 +57,7 @@ func TestRefreshTransactions(t *testing.T) {
 		requested []string
 	}{
 		{name: "preview optional", requested: []string{model}, want: []string{"available", "find:" + model, "read:" + offering, "prepare:" + offering, "commit"}},
+		{name: "preview by offering UUID", requested: []string{offering}, want: []string{"available", "find:" + offering, "read:" + offering, "prepare:" + offering, "commit"}},
 		{name: "preview required", required: true, requested: []string{model}, want: []string{"available", "find:" + model, "read:" + offering, "prepare:" + offering, "commit"}},
 		{name: "preview reports material drift", fail: "price", block: "public_price_rule", requested: []string{model},
 			want: []string{"available", "find:" + model, "read:" + offering, "prepare:" + offering, "commit"}},
@@ -271,24 +272,27 @@ func (db *testDB) QueryRow(_ context.Context, sql string, args ...any) pgx.Row {
 			db.t.Fatalf("read an unrequested model: %v", args)
 		}
 		return log(kind+id, offering, upstream)
-	case strings.Contains(sql, "FROM public.model_current_configurations c WHERE c.offering_id"):
+	case sql == findOfferingUUIDSQL:
+		if args[0] != offering {
+			db.t.Fatalf("unexpected UUID query arguments: %v", args)
+		}
+		return log("find:"+offering, offering, upstream)
+	case strings.Contains(sql, "FROM public.model_current_configurations c") && strings.Contains(sql, "WHERE c.offering_id=$1"):
 		id := args[0].(string)
 		c := db.fixture(id)
 		return log("read:"+id, c.OfferingID, c.Token, c.Revision, c.Specification, c.BillingUnit, c.PricingRule, c.UpstreamReference,
 			c.VerifiedChannelScope, c.EndpointType, c.ExecutionConstraints, c.PublicParameters, c.PublicPriceRule, c.MaxPoints, time.Time{}, operator)
 	case strings.Contains(sql, "FROM public.model_offerings o LEFT JOIN public.model_source_receipts"):
-		id, publicID := args[0].(string), model
-		if id == second {
-			publicID = model2
-		}
-		return log("prepare:"+id, id, "video_generation", snapshot, scope, upstream, "Example", "", publicID, "published", true)
+		id := args[0].(string)
+		return log("prepare:"+id, id, "video_generation", snapshot, scope, upstream, "Example", "", "published", true)
 	case strings.HasPrefix(sql, "UPDATE public.model_current_configurations"):
 		if len(args) != 13 || args[1] != operator || args[12] != int64(2) {
 			db.t.Fatalf("expected CAS against current revision by active operator, got %v", args)
 		}
 		id := args[0].(string)
 		c := db.fixture(id)
-		if !equalJSON(args[2].(json.RawMessage), c.Specification) || !equalJSON(args[4].(json.RawMessage), c.PricingRule) || !equalJSON(args[5].(json.RawMessage), c.UpstreamReference) {
+		spec, err := models.BindCurrentConfigurationOffering(c.Specification, id)
+		if err != nil || !equalJSON(args[2].(json.RawMessage), spec) || !equalJSON(args[4].(json.RawMessage), c.PricingRule) || !equalJSON(args[5].(json.RawMessage), c.UpstreamReference) {
 			db.t.Fatal("a protected field changed on write")
 		}
 		if db.fail == "write" && id == second {

@@ -346,12 +346,13 @@ func (r pgCatalogRepository) authorizeOperator(ctx context.Context, operatorID s
 	return nil
 }
 
-// All versions participate so retiring a price does not release the model's group.
+// All published price revisions, even retired ones, bind the model's group.
+// Job-only billing evidence never participates in catalog selection.
 const fixedAICostGroupQuery = `SELECT p.upstream_reference->>'group' AS group_name
 	FROM public.model_offerings candidate JOIN public.price_versions p ON p.offering_id=candidate.id
 	LEFT JOIN public.model_source_receipts source ON source.id=candidate.upstream_snapshot_id
 	CROSS JOIN LATERAL (SELECT COALESCE(to_jsonb(candidate)->>'channel_scope',source.source_scope,'')) binding(scope)
-        WHERE candidate.upstream_model_id = $1 AND candidate.status<>'retired' AND p.upstream_reference->>'provider'='aicost'
+        WHERE candidate.upstream_model_id = $1 AND candidate.status<>'retired' AND p.version_no IS NOT NULL AND p.upstream_reference->>'provider'='aicost'
 	AND p.upstream_reference->>'catalog_version' IS DISTINCT FROM '` + manualCatalogVersion + `'
 	AND CASE WHEN $2 LIKE 'channel:%' THEN binding.scope=$2 ELSE binding.scope NOT LIKE 'channel:%' END
 	AND jsonb_typeof(p.upstream_reference->'group')='string' AND p.upstream_reference->>'group' <> ''
@@ -411,15 +412,16 @@ func (r pgCatalogRepository) savePriceDraft(ctx context.Context, operatorID, pub
 			var existingBinding bool
 			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM public.model_offerings o
 				LEFT JOIN public.model_source_receipts r ON r.id=o.upstream_snapshot_id
-				WHERE COALESCE(o.channel_scope,r.source_scope)=$1 AND o.upstream_model_id=$2 AND o.public_model_id<>$3)`, scope, input.ModelID, publicModelID).Scan(&existingBinding); err != nil {
+				WHERE COALESCE(o.channel_scope,r.source_scope)=$1 AND o.upstream_model_id=$2
+				AND o.id IS DISTINCT FROM public.offering_id_for_legacy_model_key($3))`, scope, input.ModelID, publicModelID).Scan(&existingBinding); err != nil {
 				return err
 			}
 			if existingBinding {
 				return ErrPriceDraftConflict
 			}
 			if _, err := tx.Exec(ctx, `INSERT INTO public.model_offerings
-				(id, upstream_snapshot_id, public_model_id, upstream_model_id, display_name, capability, created_by, updated_by, channel_scope)
-				VALUES ($1,$2,$3,$4,$5,$6,$7,$7,$8) ON CONFLICT (public_model_id) DO NOTHING`,
+				(id, upstream_snapshot_id, historical_model_key, upstream_model_id, display_name, capability, created_by, updated_by, channel_scope)
+				VALUES ($1,$2,$3,$4,$5,$6,$7,$7,$8) ON CONFLICT (historical_model_key) DO NOTHING`,
 				offeringID, source.SnapshotID, publicModelID, input.ModelID, input.DisplayName, input.Capability, operatorID, scope); err != nil {
 				return err
 			}
@@ -427,7 +429,7 @@ func (r pgCatalogRepository) savePriceDraft(ctx context.Context, operatorID, pub
 		// Serializes edits for this public ID, including edits racing with publication.
 		var storedModel, storedCapability, storedScope string
 		err = tx.QueryRow(ctx, `SELECT id::text, upstream_model_id, capability, COALESCE(channel_scope,'') FROM public.model_offerings
-			WHERE public_model_id=$1 AND (($2 AND status='published') OR (NOT $2 AND status IN ('draft', 'unpublished'))) FOR UPDATE`,
+			WHERE id=public.offering_id_for_legacy_model_key($1) AND (($2 AND status='published') OR (NOT $2 AND status IN ('draft', 'unpublished'))) FOR UPDATE`,
 			publicModelID, input.ApplyToPublished).Scan(&offeringID, &storedModel, &storedCapability, &storedScope)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrPriceDraftConflict
@@ -449,7 +451,7 @@ func (r pgCatalogRepository) savePriceDraft(ctx context.Context, operatorID, pub
 			COALESCE(p.verified_channel_scope=o.channel_scope
 				AND (p.upstream_reference - 'aicost_billing')=($5::jsonb - 'aicost_billing'),false)
 			FROM public.price_versions p JOIN public.model_offerings o ON o.id=p.offering_id
-			WHERE p.offering_id=$1 ORDER BY p.version_no DESC LIMIT 1 FOR UPDATE OF p`,
+			WHERE p.offering_id=$1 AND p.version_no IS NOT NULL ORDER BY p.version_no DESC LIMIT 1 FOR UPDATE OF p`,
 			offeringID, operatorID, input.DisplayName, input.Rule, source).Scan(&current, &previousBilling, &previousWire, &replay, &sourceMatches)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
@@ -509,7 +511,7 @@ func (r pgCatalogRepository) savePriceDraft(ctx context.Context, operatorID, pub
 		err = tx.QueryRow(ctx, `UPDATE public.price_versions
 			SET retired_at=GREATEST(clock_timestamp() + CASE WHEN $2 THEN interval '0' ELSE interval '1 second' END,
 				effective_at + interval '1 microsecond')
-			WHERE offering_id=$1 AND retired_at IS NULL RETURNING retired_at`, offeringID, input.ApplyToPublished).Scan(&boundary)
+			WHERE offering_id=$1 AND retired_at IS NULL AND version_no IS NOT NULL RETURNING retired_at`, offeringID, input.ApplyToPublished).Scan(&boundary)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
@@ -549,11 +551,11 @@ func readPriceDraft(ctx context.Context, db interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }, publicModelID string) (PriceDraft, error) {
 	var draft PriceDraft
-	err := db.QueryRow(ctx, `SELECT o.id::text, o.public_model_id, o.display_name, o.capability,
+	err := db.QueryRow(ctx, `SELECT o.id::text, public.offering_legacy_model_key(o.id), o.display_name, o.capability,
 		p.id::text, p.version_no, p.pricing_rule, p.upstream_reference, p.created_at
 		FROM public.model_offerings o JOIN public.price_versions p ON p.offering_id=o.id
-		WHERE o.public_model_id=$1 AND o.status IN ('draft', 'unpublished', 'published')
-		AND p.retired_at IS NULL AND p.upstream_reference->>'provider'='aicost'`, publicModelID).
+		WHERE o.id=public.offering_id_for_legacy_model_key($1) AND o.status IN ('draft', 'unpublished', 'published')
+		AND p.retired_at IS NULL AND p.version_no IS NOT NULL AND p.upstream_reference->>'provider'='aicost'`, publicModelID).
 		Scan(&draft.OfferingID, &draft.PublicModelID, &draft.DisplayName, &draft.Capability,
 			&draft.VersionID, &draft.Version, &draft.Rule, &draft.Source, &draft.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -563,18 +565,13 @@ func readPriceDraft(ctx context.Context, db interface {
 }
 
 func (r pgCatalogRepository) listOfferings(ctx context.Context, now time.Time) ([]OperatorOffering, error) {
-	// Keep the price projection and optional connectivity reporting in one
-	// snapshot so they describe the same configuration revision.
+	// Keep schema detection and the price projection in one snapshot.
 	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
 	query, err := publicCatalogQuery(ctx, tx)
-	if err != nil {
-		return nil, err
-	}
-	connectivity, err := configuredConnectivityAvailable(ctx, tx)
 	if err != nil {
 		return nil, err
 	}
@@ -595,23 +592,37 @@ func (r pgCatalogRepository) listOfferings(ctx context.Context, now time.Time) (
 	currentProjection := `0::bigint, false, NULL::jsonb, false, ''`
 	statusFilter := ``
 	priceJoin := latestOfferingPriceJoin
+	var hasSavedNames bool
+	if err := tx.QueryRow(ctx, `SELECT to_regprocedure('public.allocate_saved_model_call_name(uuid,boolean)') IS NOT NULL`).Scan(&hasSavedNames); err != nil {
+		return nil, err
+	}
+	nameProjection := `''::text`
+	if hasSavedNames {
+		nameProjection = `COALESCE((SELECT n.call_name FROM public.model_public_call_names n WHERE n.offering_id=o.id AND n.is_primary),'')`
+	}
 	if single {
 		statusFilter = ` AND o.status<>'retired'`
 		currentJoin = `LEFT JOIN public.model_current_configurations cfg ON cfg.offering_id=o.id`
 		currentProjection = `COALESCE(cfg.revision,0), cfg.endpoint_type IS NOT NULL, cfg.execution_constraints, cfg.specification IS NOT NULL,
-			COALESCE(cfg.verified_channel_scope,'')`
+			COALESCE(CASE WHEN pinned.id IS NULL THEN cfg.verified_channel_scope ELSE pinned.verified_channel_scope END,'')`
 		// Reuse the existing safe projection for fields common to old and current
 		// prices. Current rows always win, even when the saved price is incomplete.
-		priceJoin = `LEFT JOIN LATERAL (
-			SELECT cfg.config_token id,cfg.revision version_no,cfg.billing_unit,cfg.pricing_rule,cfg.upstream_reference,
-			       cfg.updated_at effective_at,NULL::timestamptz retired_at,cfg.verified_channel_scope WHERE cfg.offering_id IS NOT NULL
+		priceJoin = `LEFT JOIN public.price_versions pinned ON pinned.offering_id=cfg.offering_id
+			AND pinned.id=(to_jsonb(cfg)->>'price_version_id')::uuid
+			AND EXISTS (SELECT 1 FROM public.schema_migrations WHERE version=76)
+		LEFT JOIN LATERAL (
+			SELECT cfg.config_token id,cfg.revision version_no,COALESCE(pinned.billing_unit,cfg.billing_unit),
+			       COALESCE(pinned.pricing_rule,cfg.pricing_rule),COALESCE(pinned.upstream_reference,cfg.upstream_reference),
+			       cfg.updated_at effective_at,NULL::timestamptz retired_at,
+			       CASE WHEN pinned.id IS NULL THEN cfg.verified_channel_scope ELSE pinned.verified_channel_scope END verified_channel_scope
+			WHERE cfg.offering_id IS NOT NULL
 			UNION ALL
 			(SELECT id,version_no,billing_unit,pricing_rule,upstream_reference,effective_at,retired_at,verified_channel_scope
-			 FROM public.price_versions WHERE offering_id=o.id AND cfg.offering_id IS NULL ORDER BY version_no DESC LIMIT 1)
-		) p ON true`
+			 FROM public.price_versions WHERE offering_id=o.id AND cfg.offering_id IS NULL AND version_no IS NOT NULL ORDER BY version_no DESC LIMIT 1)
+		) p(id,version_no,billing_unit,pricing_rule,upstream_reference,effective_at,retired_at,verified_channel_scope) ON true`
 	}
 	rows, err := tx.Query(ctx, `WITH visible(id, model_id, name, description, capability, parameters, unit, rule, max_points) AS (`+query+`)
-		SELECT o.id::text, o.upstream_snapshot_id::text, o.public_model_id, o.upstream_model_id, o.display_name, o.capability,
+		SELECT o.id::text, o.upstream_snapshot_id::text, public.offering_legacy_model_key(o.id), `+nameProjection+`, o.upstream_model_id, o.display_name, o.capability,
 			`+operatorListingStatus+`, o.listed_at IS NOT NULL, v.id IS NOT NULL, o.published_at IS NOT NULL,
 			COALESCE(p.version_no, 0), p.pricing_rule, COALESCE(p.upstream_reference->>'group', ''),
 			CASE WHEN COALESCE(p.upstream_reference->>'price_multiplier','')='' THEN COALESCE(fixed.group_name, '') ELSE '' END,
@@ -638,13 +649,12 @@ func (r pgCatalogRepository) listOfferings(ctx context.Context, now time.Time) (
 			WHERE t.offering_id=o.id AND t.evidence->>'credential_scope'=COALESCE(o.channel_scope,s.source_scope)
 			AND t.evidence->>'upstream_model_id'=o.upstream_model_id) checks
 		WHERE o.upstream_snapshot_id IS NOT NULL`+statusFilter+`
-		ORDER BY o.public_model_id`, now)
+		ORDER BY o.id`, now)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	items := make([]OperatorOffering, 0)
-	checks := make([]configuredConnectivityCheck, 0)
 	for rows.Next() {
 		var item OperatorOffering
 		var description, unit, rule, maxPoints string
@@ -654,7 +664,7 @@ func (r pgCatalogRepository) listOfferings(ctx context.Context, now time.Time) (
 		var currentReady, currentTemplate bool
 		var currentConstraints []byte
 		var currentVerifiedScope string
-		if err := rows.Scan(&item.OfferingID, &item.SourceSnapshotID, &item.PublicID, &item.ModelID, &item.Name,
+		if err := rows.Scan(&item.OfferingID, &item.SourceSnapshotID, &item.PublicID, &item.CallName, &item.ModelID, &item.Name,
 			&item.Capability, &item.Status, &item.ListedOnly, &item.Available, &item.PreviouslyPublished, &item.Version, &item.Rule,
 			&item.Group, &item.FixedGroup, &item.PriceMultiplier, &item.AICostBilling, &item.LedgerOnly, &item.TextWireProtocol, &constraints, &item.ExecutionGroup, &item.TestPassed, &item.TestTotal, &item.UserInvocationVerified, &description, &parameters, &unit, &rule, &maxPoints,
 			&item.PriceVersionID, &candidate.Unit, &candidate.SourceJSON, &candidate.Scope, &candidate.Description, &candidate.PriceMatches, &config,
@@ -693,29 +703,14 @@ func (r pgCatalogRepository) listOfferings(ctx context.Context, now time.Time) (
 				item.ConfigurationVersion = item.CurrentConfigurationRevision
 			}
 			constraints = currentConstraints
-			prepared.Activation.Constraints = currentConstraints
 		} else if single && item.Status != "published" {
 			item.CanPublish = false
 			item.PublicationIssue = "请先保存模型配置。"
 		}
 		item.ConnectivityStatus = "untested"
-		if connectivity {
-			endpoint := candidate.Capability
-			if endpoint == "text" {
-				endpoint = "chat"
-			}
-			check := configuredConnectivityCheck{Model: candidate.UpstreamModel, Endpoint: endpoint, Scope: candidate.Scope}
-			if item.CurrentConfigurationRevision > 0 {
-				check.Model = item.PublicID
-			}
-			if item.PriceReady {
-				check.Constraints = prepared.Activation.Constraints
-			}
-			checks = append(checks, check)
-		}
 		if item.Available {
-			public, available := reviewedPublicModel(item.OfferingID, item.PublicID, item.Name,
-				description, item.Capability, parameters, unit, rule, maxPoints)
+			public, available := reviewedPublicModelWithUpscale(item.OfferingID, item.PublicID, item.Name,
+				description, item.Capability, parameters, unit, rule, maxPoints, resolvedPublicUpscale(item.ModelID, constraints))
 			item.Available = available && !publicationOnly(constraints)
 			if item.Available {
 				public.API = apiCapabilities(item.Capability, constraints)
@@ -730,21 +725,6 @@ func (r pgCatalogRepository) listOfferings(ctx context.Context, now time.Time) (
 		return nil, err
 	}
 	rows.Close()
-	if len(checks) > 0 {
-		var statuses []string
-		if err := tx.QueryRow(ctx, `SELECT ARRAY(SELECT `+configuredConnectivityStatusQuery+`(
-			c->>'model',c->>'endpoint',CASE WHEN c ? 'constraints' THEN public.model_connectivity_wire(c->>'endpoint', c->'constraints') END,
-			c->>'scope',c->'constraints',statement_timestamp())
-			FROM jsonb_array_elements($1::jsonb) WITH ORDINALITY AS checks(c, n) ORDER BY n)`, checks).Scan(&statuses); err != nil {
-			return nil, err
-		}
-		if len(statuses) != len(items) {
-			return nil, ErrCatalogStorage
-		}
-		for i, status := range statuses {
-			items[i].ConnectivityStatus = status
-		}
-	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}

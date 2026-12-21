@@ -44,11 +44,11 @@ func (s PublicStore) ReviewPreflight() ReviewPreflightStore {
 // actual credential scope and model and attest reconciliation and result
 // verification: review flags alone cannot establish that a real call ran.
 // Any newer test, including a failed one, invalidates the reviewed test.
-const publicModelColumns = `SELECT o.id::text, o.public_model_id, o.display_name,
+const publicModelColumns = `SELECT o.id::text, public.offering_legacy_model_key(o.id) AS public_model_id, o.display_name,
     COALESCE(o.public_description,''), o.capability,
     r.reviewed_public_parameters, p.billing_unit,
     r.public_price_rule->>'rule', r.max_points::text`
-const publicModelOrder = ` ORDER BY o.public_model_id, o.id`
+const publicModelOrder = ` ORDER BY o.id`
 const publicModelsQuery = publicModelColumns + publicModelEligibility + publicModelOrder
 
 const publicModelEligibility = `
@@ -69,7 +69,7 @@ WHERE o.status='published' AND o.published_at IS NOT NULL AND o.published_at <= 
     AND o.upstream_model_id=r.upstream_model_id
     AND o.display_name=r.reviewed_display_name
     AND o.public_description IS NOT DISTINCT FROM r.reviewed_public_description
-    AND o.public_model_id=r.reviewed_public_model_id
+    AND (o.id::text=r.reviewed_public_model_id OR public.offering_legacy_model_key(o.id)=r.reviewed_public_model_id)
     AND o.capability=r.reviewed_capability
     AND r.source_reviewed AND r.public_copy_reviewed AND r.upstream_visible
     AND r.adapter_reviewed AND r.contract_passed
@@ -112,7 +112,7 @@ WHERE o.status='published' AND o.published_at IS NOT NULL AND o.published_at <= 
 // installations. The caller authenticates the Key; its whitelist is keyed by
 // offering UUID, never by the public model name or upstream model identifier.
 func (s PublicStore) ListPublic(ctx context.Context, keyID string, allowedOfferingIDs map[string]bool, now time.Time) ([]PublicModel, error) {
-	return s.readPublic(ctx, keyID, allowedOfferingIDs, now, "")
+	return s.readPublic(ctx, keyID, allowedOfferingIDs, now, "", "", false)
 }
 
 // FindPublic allows an explicit lookup of an existing alias (including for
@@ -121,7 +121,49 @@ func (s PublicStore) FindPublic(ctx context.Context, keyID string, allowedOfferi
 	if !validIdentifier(id, 160) {
 		return PublicModel{}, ErrPublicModelNotFound
 	}
-	items, err := s.readPublic(ctx, keyID, allowedOfferingIDs, now, id)
+	return s.findPublic(ctx, keyID, allowedOfferingIDs, now, legacyPublicModelIDFilter, id)
+}
+
+// FindPublicByOffering verifies the same publication and Key eligibility as
+// public discovery, but selects an exact offering and permits legacy aliases.
+// An offering ID must come from a trusted lookup, not directly from a public
+// model field.
+func (s PublicStore) FindPublicByOffering(ctx context.Context, keyID string, allowedOfferingIDs map[string]bool, now time.Time, offeringID string) (PublicModel, error) {
+	if !validCatalogUUID(offeringID) {
+		return PublicModel{}, ErrPublicModelNotFound
+	}
+	offeringID = strings.ToLower(offeringID)
+	if keyID != "" && !allowedOfferingIDs[offeringID] {
+		return PublicModel{}, ErrPublicModelNotFound
+	}
+	return s.findPublic(ctx, keyID, allowedOfferingIDs, now, publicOfferingIDFilter, offeringID)
+}
+
+// FindPublicByCallName resolves an exact registered name to its offering
+// inside the eligibility statement, with legacy fallback only before 072.
+func (s PublicStore) FindPublicByCallName(ctx context.Context, keyID string, allowedOfferingIDs map[string]bool, now time.Time, name string) (PublicModel, error) {
+	if !validIdentifier(name, 160) {
+		return PublicModel{}, ErrPublicModelNotFound
+	}
+	if !s.Available() {
+		return PublicModel{}, ErrReviewUnavailable
+	}
+	available, err := s.repo.offeringCallNamesAvailable(ctx)
+	if err != nil {
+		return PublicModel{}, ErrCatalogStorage
+	}
+	if available {
+		return s.findPublic(ctx, keyID, allowedOfferingIDs, now, publicCallNameFilter, name)
+	}
+	internalID, err := s.ResolveCallName(ctx, name)
+	if err != nil {
+		return PublicModel{}, err
+	}
+	return s.FindPublic(ctx, keyID, allowedOfferingIDs, now, internalID)
+}
+
+func (s PublicStore) findPublic(ctx context.Context, keyID string, allowedOfferingIDs map[string]bool, now time.Time, filter, input string) (PublicModel, error) {
+	items, err := s.readPublic(ctx, keyID, allowedOfferingIDs, now, filter, input, true)
 	if err != nil {
 		return PublicModel{}, err
 	}
@@ -131,7 +173,7 @@ func (s PublicStore) FindPublic(ctx context.Context, keyID string, allowedOfferi
 	return items[0], nil
 }
 
-func (s PublicStore) readPublic(ctx context.Context, keyID string, allowedOfferingIDs map[string]bool, now time.Time, id string) ([]PublicModel, error) {
+func (s PublicStore) readPublic(ctx context.Context, keyID string, allowedOfferingIDs map[string]bool, now time.Time, filter, input string, explicit bool) ([]PublicModel, error) {
 	result := make([]PublicModel, 0)
 	if !s.Available() {
 		return result, ErrReviewUnavailable
@@ -150,19 +192,20 @@ func (s PublicStore) readPublic(ctx context.Context, keyID string, allowedOfferi
 	if keyID != "" && len(allowedOfferingIDs) == 0 {
 		return result, nil
 	}
-	rows, err := repository.listPublic(ctx, now)
+	rows, err := repository.listPublic(ctx, now, filter, input)
 	if err != nil {
 		return result, ErrCatalogStorage
 	}
 	for _, row := range rows {
-		if (id == "" && row.legacyAlias) || (id != "" && row.modelID != id) {
+		if (!explicit && row.legacyAlias) || (filter == legacyPublicModelIDFilter && row.modelID != input) ||
+			(filter == publicOfferingIDFilter && row.offeringID != input) {
 			continue
 		}
 		if keyID != "" && !allowedOfferingIDs[row.offeringID] {
 			continue
 		}
-		item, ok := reviewedPublicModel(row.offeringID, row.modelID, row.name, row.description, row.capability,
-			row.rawParameters, row.unit, row.rule, row.maxPoints)
+		item, ok := reviewedPublicModelWithUpscale(row.offeringID, row.modelID, row.name, row.description, row.capability,
+			row.rawParameters, row.unit, row.rule, row.maxPoints, resolvedPublicUpscale(row.upstreamModel, row.constraints))
 		if ok {
 			if row.publicOverride != nil {
 				item.Description = ""
@@ -240,6 +283,26 @@ func (s PublicStore) ValidatePublicModelIDs(ctx context.Context, modelIDs []stri
 }
 
 func reviewedPublicModel(offeringID, id, name, description, capability string, rawParameters []byte, unit, rule, maxPoints string) (PublicModel, bool) {
+	return reviewedPublicModelWithUpscale(offeringID, id, name, description, capability, rawParameters, unit, rule, maxPoints, VideoUpscaleResolution(id))
+}
+
+// UUID-backed offerings cannot convey protocol affinity. Check the raw model
+// against the fixed resolution derived from the published execution contract.
+func resolvedPublicUpscale(upstreamModel string, constraints []byte) string {
+	resolution := VideoUpscaleResolution(upstreamModel)
+	if resolution == "" || publicationOnly(constraints) {
+		return ""
+	}
+	var contract struct {
+		Resolution string `json:"video_upscale"`
+	}
+	if json.Unmarshal(constraints, &contract) == nil && contract.Resolution == resolution {
+		return resolution
+	}
+	return ""
+}
+
+func reviewedPublicModelWithUpscale(offeringID, id, name, description, capability string, rawParameters []byte, unit, rule, maxPoints, resolution string) (PublicModel, bool) {
 	var params map[string]any
 	if !validPublicText(name, 256, true) || (unit != "tiered" && !validPublicText(rule, 4096, true)) {
 		return PublicModel{}, false
@@ -258,7 +321,6 @@ func reviewedPublicModel(offeringID, id, name, description, capability string, r
 	// Reviewed Second contracts require a numeric cap. An exact upscale with
 	// its generated public mode and fixed resolution is the sole exception;
 	// the existing SQL gate also requires current activation provenance.
-	resolution := VideoUpscaleResolution(id)
 	upscale := resolution != "" && capability == "video_generation" && unit == string(pricing.Second) &&
 		rule == videoUpscalePublicRule && price.MaxPoints == "" && params["mode"] == videoUpscaleMode && params["resolution"] == resolution
 	postpay := unit == "tiered" || unit == "token" || upscale
@@ -385,7 +447,7 @@ var missingReviewFields = []string{
 // nonempty upstream request ID and test no older than the capability. These
 // checks are necessary, but not sufficient, to publish: the audit always lists
 // the unpersisted review fields as missing, even when every SQL check passes.
-const publishedReviewQuery = `SELECT o.id::text, o.public_model_id,
+const publishedReviewQuery = `SELECT o.id::text, public.offering_legacy_model_key(o.id),
     o.upstream_snapshot_id IS NOT NULL AND EXISTS (
         SELECT 1 FROM public.model_source_receipts s
         WHERE s.id=o.upstream_snapshot_id AND s.fetch_status='succeeded'),
@@ -403,7 +465,7 @@ const publishedReviewQuery = `SELECT o.id::text, o.public_model_id,
         AND p.effective_at <= $1 AND (p.retired_at IS NULL OR p.retired_at > $1))
 FROM public.model_offerings o
 WHERE o.status='published'
-ORDER BY o.public_model_id, o.id LIMIT $2`
+ ORDER BY o.id LIMIT $2`
 
 // ListPublishedReviewGaps is a read-only operator checklist. The caller must
 // supply an authenticated operator UUID; this method verifies the active

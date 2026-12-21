@@ -11,7 +11,6 @@ import (
 	"ai-drama-studio-server/internal/auth"
 	"ai-drama-studio-server/internal/generation"
 	"ai-drama-studio-server/internal/models"
-	"ai-drama-studio-server/internal/skills"
 	"github.com/gin-gonic/gin"
 )
 
@@ -40,6 +39,8 @@ func TestOneClickValidationOnlyAcceptsOwnedUserAndControlledInput(t *testing.T) 
 		{"missing key", "user-session", "", `{"model_id":"reviewed"}`, 422, "INVALID_INPUT", false, false},
 		{"arbitrary actor", "user-session", "attempt", `{"model_id":"reviewed","user_id":"other"}`, 422, "INVALID_INPUT", false, false},
 		{"arbitrary body", "user-session", "attempt", `{"model_id":"reviewed","body":{"prompt":"arbitrary"}}`, 422, "INVALID_INPUT", false, false},
+		{"invalid skill", "user-session", "attempt", `{"model_id":"reviewed","validation_skill_id":"alias"}`, 422, "INVALID_INPUT", false, false},
+		{"selected skill", "user-session", "attempt", `{"model_id":"reviewed","validation_skill_id":"12345678-0000-4000-8000-000000000009"}`, 200, `"job_id":"job"`, false, true},
 		{"draft", "user-session", "attempt", `{"model_id":"draft"}`, 422, "GENERATION_UNAVAILABLE", false, true},
 		{"media", "user-session", "attempt", `{"model_id":"reviewed"}`, 200, `"job_id":"job"`, false, true},
 		{"text", "user-session", "attempt", `{"model_id":"reviewed"}`, 200, `event: result`, true, true},
@@ -60,6 +61,9 @@ func TestOneClickValidationOnlyAcceptsOwnedUserAndControlledInput(t *testing.T) 
 				if in.UserID != "owned-test-user" || in.IdempotencyKey != "attempt" {
 					t.Fatalf("unexpected submission: %+v", in)
 				}
+				if tt.name == "selected skill" && in.SkillID != "12345678-0000-4000-8000-000000000009" {
+					t.Fatalf("explicit Skill ID was not forwarded: %+v", in)
+				}
 				if in.ModelID == "draft" {
 					return generation.SubmitResult{}, false, models.ErrReviewUnavailable
 				}
@@ -69,7 +73,7 @@ func TestOneClickValidationOnlyAcceptsOwnedUserAndControlledInput(t *testing.T) 
 				return generation.SubmitResult{JobID: "job", Status: "running"}, tt.stream, nil
 			})
 			router := gin.New()
-			registerOneClickModelValidationRoute(router.Group("/api/v1/admin"), authenticate, service, skills.Service{})
+			registerOneClickModelValidationRoute(router.Group("/api/v1/admin"), authenticate, service)
 			request := httptest.NewRequest(http.MethodPost, "/api/v1/admin/model-validation/one-click", strings.NewReader(tt.body))
 			for _, token := range strings.Split(tt.tokens, ",") {
 				request.Header.Add("X-Validation-User-Session", token)

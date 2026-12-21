@@ -39,9 +39,11 @@ type ReservedJob struct {
 type PostpayRequest struct {
 	ReserveRequest
 	ModelID, Capability, Endpoint, CredentialScope string
+	AcceptedModel                                  models.AcceptedModel
 	autoQuote                                      bool
 	rawMedia                                       bool
 	videoUpscale                                   string
+	legacyRequestFingerprint                       string // compare only for same-offering replay; never write
 }
 
 type PostpayJob struct {
@@ -69,8 +71,14 @@ func (s Store) AdmitPostpayTx(ctx context.Context, tx pgx.Tx, req PostpayRequest
 	var job PostpayJob
 	parameters := strings.TrimSpace(string(req.RequestParameters))
 	upscale := req.videoUpscale != ""
-	if (models.VideoUpscaleResolution(req.ModelID) != "") != upscale || upscale &&
-		(req.videoUpscale != models.VideoUpscaleResolution(req.ModelID) || req.Capability != "video_generation" ||
+	target := req.AcceptedModel
+	if target.OfferingID != "" && (!storeUUID.MatchString(target.OfferingID) || target.LegacyID != req.ModelID) ||
+		target.OfferingID == "" && target.CallName != "" {
+		return job, ErrStoreInput
+	}
+	resolvedUpscale := target.VideoUpscale(req.ModelID)
+	if (resolvedUpscale != "") != upscale || upscale &&
+		(req.videoUpscale != resolvedUpscale || req.Capability != "video_generation" ||
 			req.Endpoint != "video_generation" || !req.rawMedia || req.KeyID == "" || req.autoQuote || req.QuoteID != "") {
 		return job, ErrStoreInput
 	}
@@ -89,7 +97,7 @@ func (s Store) AdmitPostpayTx(ctx context.Context, tx pgx.Tx, req PostpayRequest
 	if err := r.lockUser(ctx, req.UserID); err != nil {
 		return job, err
 	}
-	old, err := r.findReplay(ctx, req.ReserveRequest)
+	old, err := r.findReplayForOffering(ctx, req.ReserveRequest, target.OfferingID)
 	if err == nil {
 		quoteMatches := old.QuoteID == req.QuoteID && old.ParametersMatch
 		// The gateway creates its quote inside this transaction; only the full
@@ -97,8 +105,14 @@ func (s Store) AdmitPostpayTx(ctx context.Context, tx pgx.Tx, req PostpayRequest
 		if req.rawMedia && !upscale {
 			quoteMatches = old.QuoteID != ""
 		}
-		if old.ReservationID != "" || old.CallID == "" || old.RequestFingerprint != req.RequestFingerprint || old.KeyID != req.KeyID || !quoteMatches {
+		fingerprintMatches := old.RequestFingerprint == req.RequestFingerprint || target.OfferingID != "" && old.OfferingMatches &&
+			req.legacyRequestFingerprint != "" && old.RequestFingerprint == req.legacyRequestFingerprint
+		if old.ReservationID != "" || old.CallID == "" || !fingerprintMatches || old.KeyID != req.KeyID || !quoteMatches ||
+			(target.OfferingID != "" && !old.OfferingMatches) {
 			return job, ErrStoreConflict
+		}
+		if err := r.lockAcceptedCallName(ctx, target); err != nil {
+			return job, err
 		}
 		job.ReservedJob = ReservedJob{JobID: old.JobID, CallID: old.CallID, Replayed: true}
 		return job, nil
@@ -109,7 +123,12 @@ func (s Store) AdmitPostpayTx(ctx context.Context, tx pgx.Tx, req PostpayRequest
 	if err = models.CheckQuoteAvailability(ctx, tx); err != nil {
 		return job, err
 	}
-	offeringID, err := r.postpayOffering(ctx, req.ModelID, req.Capability)
+	offeringID := target.OfferingID
+	if offeringID != "" {
+		err = r.lockAcceptedOffering(ctx, target, req.Capability)
+	} else {
+		offeringID, err = r.postpayOffering(ctx, req.ModelID, req.Capability)
+	}
 	if err != nil {
 		return job, err
 	}
@@ -119,7 +138,7 @@ func (s Store) AdmitPostpayTx(ctx context.Context, tx pgx.Tx, req PostpayRequest
 	}
 	quoted := "0"
 	maximum := ""
-	activation, err := models.ReadActivation(ctx, tx, req.ModelID, now)
+	activation, err := models.ReadActivationByOffering(ctx, tx, offeringID, now)
 	configured := err == nil
 	if err != nil && !errors.Is(err, models.ErrReviewUnavailable) {
 		return job, err
@@ -136,7 +155,7 @@ func (s Store) AdmitPostpayTx(ctx context.Context, tx pgx.Tx, req PostpayRequest
 		job.rawParameters = req.RequestParameters
 	} else if req.Capability == "text" {
 		if !configured {
-			job.Price, _, err = models.ReadTextPrice(ctx, tx, req.ModelID, now)
+			job.Price, _, err = models.ReadTextPriceByOffering(ctx, tx, offeringID, now)
 			if err != nil {
 				return job, err
 			}
@@ -144,7 +163,7 @@ func (s Store) AdmitPostpayTx(ctx context.Context, tx pgx.Tx, req PostpayRequest
 	} else {
 		if req.autoQuote {
 			if req.rawMedia {
-				contract, _, _, err := models.ReadReservationQuoteModel(ctx, tx, req.ModelID, now)
+				contract, _, _, err := models.ReadReservationQuoteModelByOffering(ctx, tx, offeringID, now)
 				if err != nil {
 					return job, err
 				}
@@ -160,7 +179,7 @@ func (s Store) AdmitPostpayTx(ctx context.Context, tx pgx.Tx, req PostpayRequest
 				}
 				job.rawParameters = req.RequestParameters
 			}
-			quote, err := models.CreateReviewedQuoteTx(ctx, tx, req.UserID, req.KeyID, offeringID, req.ModelID, req.RequestParameters, now)
+			quote, err := models.CreateReviewedQuoteByOfferingTx(ctx, tx, req.UserID, req.KeyID, offeringID, req.RequestParameters, now)
 			if err != nil {
 				return job, err
 			}
@@ -176,7 +195,7 @@ func (s Store) AdmitPostpayTx(ctx context.Context, tx pgx.Tx, req PostpayRequest
 		if quote.OfferingID != offeringID || !now.Before(quote.ExpiresAt) {
 			return job, ErrAdmission
 		}
-		verified, err := r.verifyQuote(ctx, req.ReserveRequest, quote, req.ModelID, now, true, job.activationID)
+		verified, err := r.verifyQuote(ctx, req.ReserveRequest, quote, now, true, job.activationID)
 		if err != nil {
 			return job, err
 		}
@@ -253,8 +272,12 @@ func (job *PostpayJob) useActivation(req PostpayRequest, a models.Activation, of
 	var kind struct {
 		Upscale string `json:"video_upscale"`
 	}
+	upscaleTarget := a.UpstreamModel == req.ModelID
+	if req.AcceptedModel.OfferingID != "" {
+		upscaleTarget = a.CredentialScope == models.AICostPrimaryScope && models.VideoUpscaleResolution(a.UpstreamModel) == req.videoUpscale
+	}
 	if json.Unmarshal(a.Constraints, &kind) != nil || kind.Upscale != req.videoUpscale || req.videoUpscale != "" &&
-		(a.UpstreamModel != req.ModelID || a.Price.Rule.Unit != pricing.Second || a.MaxPoints != "") {
+		(!upscaleTarget || a.Price.Rule.Unit != pricing.Second || a.MaxPoints != "") {
 		return ErrAdmission
 	}
 	if kind.Upscale != "" {
@@ -314,7 +337,7 @@ func (s Store) ReserveTx(ctx context.Context, tx pgx.Tx, req ReserveRequest) (Re
 	if quote.consumed {
 		return ReservedJob{}, ErrStoreConflict
 	}
-	modelID, capability, err := r.lockOffering(ctx, quote.OfferingID)
+	capability, err := r.lockOffering(ctx, quote.OfferingID)
 	if err != nil {
 		return ReservedJob{}, err
 	}
@@ -325,7 +348,7 @@ func (s Store) ReserveTx(ctx context.Context, tx pgx.Tx, req ReserveRequest) (Re
 	if !now.Before(quote.ExpiresAt) {
 		return ReservedJob{}, ErrAdmission
 	}
-	verified, err := r.verifyQuote(ctx, req, quote, modelID, now, false, "")
+	verified, err := r.verifyQuote(ctx, req, quote, now, false, "")
 	if err != nil {
 		return ReservedJob{}, err
 	}

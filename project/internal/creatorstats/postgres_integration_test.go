@@ -67,16 +67,13 @@ CREATE TEMP TABLE generation_jobs(id uuid PRIMARY KEY,user_id uuid NOT NULL,offe
 CREATE TEMP TABLE wallet_ledger(user_id uuid,entry_type text,source_id uuid,occurred_at timestamptz,
   delta_available numeric(20,6),delta_reserved numeric(20,6));
 CREATE TEMP TABLE audit_events(id uuid PRIMARY KEY,resource_id uuid,action text,resource_type text,outcome text,metadata jsonb);
-CREATE TEMP TABLE api_keys(id uuid PRIMARY KEY,user_id uuid,alias text,status text,created_at timestamptz,revoked_at timestamptz);
-CREATE TEMP TABLE model_offerings(id uuid PRIMARY KEY,public_model_id text,display_name text);`)
+ CREATE TEMP TABLE api_keys(id uuid PRIMARY KEY,user_id uuid,alias text,status text,created_at timestamptz,revoked_at timestamptz);`)
 	migration, err := os.ReadFile("../../migrations/000029_creator_stats.sql")
 	if err != nil {
 		t.Fatal(err)
 	}
 	exec(strings.Replace(string(migration), "CREATE TABLE ", "CREATE TEMP TABLE ", 1))
-	exec(`INSERT INTO model_offerings VALUES
- ('00000000-0000-0000-0000-000000000030','public-model','Public model');
-INSERT INTO api_keys VALUES
+	exec(`INSERT INTO api_keys VALUES
  ('00000000-0000-0000-0000-000000000010','00000000-0000-0000-0000-000000000001','owner key','revoked','2026-10-01Z','2026-11-18Z'),
  ('00000000-0000-0000-0000-000000000011','00000000-0000-0000-0000-000000000001','unused owned','active','2026-12-03Z',NULL),
  ('00000000-0000-0000-0000-000000000012','00000000-0000-0000-0000-000000000002','foreign','active','2026-12-03Z',NULL);
@@ -103,15 +100,18 @@ INSERT INTO wallet_ledger VALUES
 	parseUUID("00000000-0000-0000-0000-000000000001", &owner)
 	parseUUID("00000000-0000-0000-0000-000000000010", &key)
 	parseUUID("00000000-0000-0000-0000-000000000012", &foreign)
+	project := func(context.Context, []string) (map[string]string, error) {
+		return map[string]string{"00000000-0000-0000-0000-000000000030": "public-model"}, nil
+	}
 	read := func(window string, key pgtype.UUID) Report {
 		t.Helper()
-		report, err := readAt(ctx, q, owner, key, window, now)
+		report, err := readAt(ctx, q, owner, key, window, now, project)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return report
 	}
-	if _, err := readAt(ctx, q, owner, foreign, "24h", now); !errors.Is(err, ErrKeyNotFound) {
+	if _, err := readAt(ctx, q, owner, foreign, "24h", now, project); !errors.Is(err, ErrKeyNotFound) {
 		t.Fatalf("foreign key: %v", err)
 	}
 	got := read("24h", noKey)

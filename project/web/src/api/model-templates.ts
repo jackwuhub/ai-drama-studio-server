@@ -35,6 +35,7 @@ export interface OperatorModelConfiguration {
   model_type: UpstreamModelType
   status: OperatorModelStatus
   revision: number
+  config_token?: string
   template: CapabilityTemplate
   public_description: string
   billing_unit?: PricingUnit
@@ -47,6 +48,7 @@ export interface OperatorModelConfiguration {
 }
 export interface UpdateOperatorModelInput {
   expected_revision: number
+  expected_config_token?: string
   expected_status: OperatorModelStatus
   legacy_price_version_id?: string
   template: CapabilityTemplate
@@ -56,7 +58,7 @@ export interface UpdateOperatorModelInput {
 export type OperatorModelPriceInput = { catalog_price: PriceDraftInput; operator_declared?: never } |
   { operator_declared: ManualAICostModelInput; catalog_price?: never }
 export type CreateOperatorModelInput = OperatorModelPriceInput & { template: CapabilityTemplate; public_description?: string }
-export type CreateOperatorModelResult = OperatorModelConfiguration & { status: 'draft' }
+export type CreateOperatorModelResult = OperatorModelConfiguration & { status: 'unpublished' }
 export interface NewOperatorModelSelection {
   channel: UpstreamChannel
   price: OperatorModelPriceInput

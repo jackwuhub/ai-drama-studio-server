@@ -16,7 +16,7 @@ const testKey = "20000000-0000-0000-0000-000000000001"
 
 func TestDetailsValidationAndCursorScope(t *testing.T) {
 	start := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
-	q := DetailQuery{Kind: "points", Start: start, End: start.Add(24 * time.Hour), ModelID: "public-model", KeyID: testKey, Limit: 20}
+	q := DetailQuery{Kind: "points", Start: start, End: start.Add(24 * time.Hour), OfferingID: testForeign, KeyID: testKey, Limit: 20}
 	if !validDetailQuery(q) {
 		t.Fatal("valid 24h window rejected")
 	}
@@ -25,8 +25,9 @@ func TestDetailsValidationAndCursorScope(t *testing.T) {
 		func(q *DetailQuery) { q.End = q.Start },
 		func(q *DetailQuery) { q.Kind = "wallet" },
 		func(q *DetailQuery) { q.KeyID = "bad" },
-		func(q *DetailQuery) { q.ModelID = "unsafe\x00" },
-		func(q *DetailQuery) { q.ModelID = strings.Repeat("模", 161) },
+		func(q *DetailQuery) { q.OfferingID = "unsafe\x00" },
+		func(q *DetailQuery) { q.ModelFilter = strings.Repeat("a", 64) }, // cannot supply both selectors
+		func(q *DetailQuery) { q.OfferingID, q.ModelFilter = "", strings.Repeat("X", 64) },
 		func(q *DetailQuery) { q.Limit = 101 },
 	} {
 		bad := q

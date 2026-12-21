@@ -68,10 +68,17 @@ func (s *Service) CreateOperatorModel(ctx context.Context, catalog models.Catalo
 		if err := json.Unmarshal(result.Configuration.Specification, &template); err != nil {
 			return ErrStorage
 		}
-		publicID = template.ModelID
+		if template.ModelID != result.Configuration.OfferingID {
+			return ErrStorage
+		}
+		identity, err := readOperatorModelIdentity(ctx, tx, result.Configuration.OfferingID, false)
+		if err != nil {
+			return err
+		}
+		publicID = identity.modelID
 		result.View, err = operatorModelView(operatorModelIdentity{
 			offeringID: result.Configuration.OfferingID, modelID: publicID, upstreamID: candidate.UpstreamModelID(),
-			status: "draft", modelType: candidate.ModelType(), description: description,
+			status: "unpublished", modelType: candidate.ModelType(), description: description,
 		}, result.Configuration, "")
 		return err
 	})
@@ -79,6 +86,7 @@ func (s *Service) CreateOperatorModel(ctx context.Context, catalog models.Catalo
 		return CreatedOperatorModel{}, err
 	}
 	result.PublicModelID = publicID
+	template.ModelID = publicID // Legacy editor DTO; persisted configuration stores only the offering UUID.
 	result.Template = Draft{
 		Version: result.Configuration.Revision, Status: "draft", Source: "saved", ModelType: candidate.ModelType(), Template: template,
 		UpdatedAt: result.Configuration.SavedAt, PublicDescription: &description,

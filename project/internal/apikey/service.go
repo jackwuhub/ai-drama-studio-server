@@ -499,6 +499,7 @@ func (s *Service) Usage(ctx context.Context, userID, keyID string) ([]ModelUsage
 // public_input_summary is not safe to expose because it may describe user input.
 type JobSummary struct {
 	ID             string    `json:"id"`
+	OfferingID     string    `json:"-"`
 	PublicModelID  string    `json:"public_model_id"`
 	Type           string    `json:"type"`
 	Status         string    `json:"status"`

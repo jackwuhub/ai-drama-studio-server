@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onScopeDispose, ref } from 'vue'
 import type { Generation } from '../../api/types'
+import { formatBusinessNumber, formatBusinessPercent } from '../../shared/business-number.ts'
 
 const props = defineProps<{ task: Generation }>()
 const activeStatuses = new Set(['reserved', 'submitting', 'queued', 'pending', 'running', 'processing', 'in_progress', 'submit_unknown', 'settlement_pending'])
@@ -24,7 +25,7 @@ const label = computed(() => {
 const percent = computed(() => {
   if (resultReady.value) return 100
   if (!active.value) return undefined
-  if (props.task.progress?.stage === 'reconciling') return undefined
+  if (props.task.status === 'submit_unknown' || props.task.progress?.stage === 'reconciling') return undefined
   const value = props.task.progress?.percent
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 100 ? value : undefined
 })
@@ -38,15 +39,15 @@ const elapsed = computed(() => {
   const start = Date.parse(props.task.created_at)
   if (!Number.isFinite(start) || start > now.value) return ''
   const seconds = Math.floor((now.value - start) / 1000)
-  if (seconds < 60) return `已等待 ${seconds} 秒`
-  if (seconds < 3600) return `已等待 ${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`
-  return `已等待 ${Math.floor(seconds / 3600)} 小时 ${Math.floor(seconds % 3600 / 60)} 分`
+  if (seconds < 60) return `已等待 ${formatBusinessNumber(seconds)} 秒`
+  if (seconds < 3600) return `已等待 ${formatBusinessNumber(Math.floor(seconds / 60))} 分 ${formatBusinessNumber(seconds % 60)} 秒`
+  return `已等待 ${formatBusinessNumber(Math.floor(seconds / 3600))} 小时 ${formatBusinessNumber(Math.floor(seconds % 3600 / 60))} 分`
 })
 </script>
 
 <template>
   <div class="generation-progress" :class="{ failed: task.status === 'failed' }">
-    <div class="progress-label"><span>{{ label }}</span><span v-if="percent !== undefined">{{ percent }}%</span></div>
+    <div class="progress-label"><span>{{ label }}</span><span v-if="percent !== undefined">{{ formatBusinessPercent(percent) }}</span></div>
     <progress v-if="showBar" :value="percent" max="100" :aria-label="label" />
     <div v-if="elapsed" class="muted progress-elapsed">{{ elapsed }}</div>
   </div>

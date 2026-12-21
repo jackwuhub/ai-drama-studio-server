@@ -31,16 +31,16 @@ func (r repository) lockPostpayJob(ctx context.Context, req PostpaySettlementReq
 	var j postpayJob
 	err = r.tx.QueryRow(ctx, `SELECT j.status,c.status,COALESCE(j.api_key_id::text,''),
 		COALESCE(c.upstream_request_id,j.upstream_request_id,''),
-		COALESCE(`+jobBillingSnapshotSQL+`->>'billing_unit',p.billing_unit),
-		COALESCE(`+jobBillingSnapshotSQL+`->'pricing_rule',p.pricing_rule),j.due_points::text,j.charged_points::text,
+		COALESCE(p.billing_unit,`+jobBillingSnapshotSQL+`->>'billing_unit'),
+		COALESCE(p.pricing_rule,`+jobBillingSnapshotSQL+`->'pricing_rule'),j.due_points::text,j.charged_points::text,
 		`+dispatchPriceSourceSQL+`,j.reserved_points::text,
 		COALESCE(c.dispatch_constraints #>> '{aicost_billing,group}','')
 		FROM public.generation_jobs j
 		JOIN public.upstream_calls c ON c.job_id=j.id AND c.sequence_no=1
-		LEFT JOIN public.price_versions p ON `+legacyDispatchPriceSQL+` AND p.offering_id=j.offering_id
+		LEFT JOIN public.price_versions p ON `+dispatchPriceJoinSQL+`
 		WHERE j.id=$1 AND j.user_id=$2 AND c.id=$3 AND j.reservation_id IS NULL
 		AND `+dispatchPriceAvailableSQL+` AND (j.reserved_points=0 OR `+dispatchLedgerPricedSQL+`)
-		AND (j.status='succeeded' OR j.refunded_points=0) AND c.request_fingerprint=j.request_fingerprint
+		AND c.request_fingerprint=j.request_fingerprint
 		AND (c.upstream_request_id IS NULL OR j.upstream_request_id IS NULL OR c.upstream_request_id=j.upstream_request_id)
 		AND (c.upstream_task_id IS NULL OR j.upstream_task_id IS NULL OR c.upstream_task_id=j.upstream_task_id)
 		FOR UPDATE OF j,c`, req.JobID, req.UserID, req.CallID).
@@ -49,6 +49,46 @@ func (r repository) lockPostpayJob(ctx context.Context, req PostpaySettlementReq
 		return j, ErrTransition
 	}
 	return j, err
+}
+
+func (r repository) hasPostpayCharge(ctx context.Context, req PostpaySettlementRequest) (bool, error) {
+	var posted bool
+	err := r.tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM public.wallet_ledger
+		WHERE entry_type='generation_charge' AND source_id=$1 AND user_id=$2)`, req.JobID, req.UserID).Scan(&posted)
+	return posted, err
+}
+
+func (r repository) finishPreviouslyBilledResult(ctx context.Context, req PostpaySettlementRequest, job postpayJob, usage []byte, evidence PostpayEvidence) (PostpaySettlementResult, error) {
+	if evidence.Source != "upstream_log" || job.requestID == "" || evidence.UpstreamEventID != job.requestID {
+		return PostpaySettlementResult{}, ErrEvidence
+	}
+	if job.charged == nil || job.due == nil || *job.charged != *job.due {
+		return PostpaySettlementResult{}, ErrStoreConflict
+	}
+	charge, err := wallet.ParseAmount(*job.charged)
+	if err != nil {
+		return PostpaySettlementResult{}, err
+	}
+	tag, err := r.tx.Exec(ctx, `UPDATE public.upstream_calls SET status='succeeded',completed_at=clock_timestamp()
+		WHERE id=$1 AND reconciliation_status='matched' AND observed_result IS NOT NULL AND status IN ('accepted','running','unknown')
+		AND consume_raw=$2::text::numeric AND refund_raw=$3::text::numeric`, req.CallID, evidence.ConsumeRaw, evidence.RefundRaw)
+	if err != nil || tag.RowsAffected() != 1 {
+		if err == nil {
+			err = ErrTransition
+		}
+		return PostpaySettlementResult{}, err
+	}
+	tag, err = r.tx.Exec(ctx, `UPDATE public.usage_records SET usage_dimensions=$3::jsonb
+		WHERE job_id=$1 AND upstream_call_id=$2 AND sequence_no=1 AND source='upstream_log'
+		AND upstream_event_id=$4 AND user_charged_points=$5::text::numeric`, req.JobID, req.CallID, usage, job.requestID, charge.String())
+	if err != nil || tag.RowsAffected() != 1 {
+		if err == nil {
+			err = ErrStoreConflict
+		}
+		return PostpaySettlementResult{}, err
+	}
+	err = r.finishPostpayJob(ctx, req.JobID, Succeeded, charge, evidence)
+	return PostpaySettlementResult{Status: Succeeded, DuePoints: charge, ChargedPoints: charge, Replayed: true}, err
 }
 
 func (r repository) checkPostpayReplay(ctx context.Context, req PostpaySettlementRequest, job postpayJob, usage []byte, e PostpayEvidence, charge wallet.Amount) error {
@@ -94,12 +134,20 @@ func (r repository) recordPostpayUsage(ctx context.Context, req PostpaySettlemen
 	if err != nil {
 		return err
 	}
-	_, err = r.tx.Exec(ctx, `INSERT INTO public.usage_records
+	tag, err := r.tx.Exec(ctx, `INSERT INTO public.usage_records
 		(id,job_id,upstream_call_id,sequence_no,source,upstream_request_id,upstream_event_id,
 		usage_dimensions,upstream_consume,upstream_refund,reconciliation_status,occurred_at)
 		VALUES (gen_random_uuid(),$1,$2,1,$3,NULLIF($4,''),NULLIF($5,''),$6::jsonb,
-		trunc($7::text::numeric,6),trunc($8::text::numeric,6),$9,clock_timestamp())`,
+		trunc($7::text::numeric,6),trunc($8::text::numeric,6),$9,clock_timestamp())
+		ON CONFLICT (job_id,sequence_no) DO UPDATE SET usage_dimensions=EXCLUDED.usage_dimensions,
+		 upstream_consume=EXCLUDED.upstream_consume,upstream_refund=EXCLUDED.upstream_refund
+		WHERE usage_records.upstream_call_id=EXCLUDED.upstream_call_id AND usage_records.source='upstream_log'
+		 AND EXCLUDED.source='upstream_log' AND usage_records.upstream_event_id=EXCLUDED.upstream_event_id
+		 AND usage_records.user_charged_points=0`,
 		req.JobID, req.CallID, e.Source, requestID, e.UpstreamEventID, usage, e.ConsumeRaw, e.RefundRaw, reconciliation)
+	if err == nil && tag.RowsAffected() != 1 {
+		return ErrStoreConflict
+	}
 	return err
 }
 

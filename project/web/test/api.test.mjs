@@ -106,12 +106,12 @@ test('reload restores each domain independently and 401 or logout removes its st
   assert.equal(mockClient('admin', [], storage).client.hasSession(), false)
 })
 
-test('points display removes only trailing fractional zeros without rounding', () => {
+test('points display uses the shared business number thresholds', () => {
   assert.equal(formatPoints('10'), '10')
   assert.equal(formatPoints('10.000000'), '10')
   assert.equal(formatPoints('0.000100'), '0.0001')
   assert.equal(formatPoints('0.000001'), '0.000001')
-  assert.equal(formatPoints('-12345678901234567890.123450'), '-12345678901234567890.12345')
+  assert.equal(formatPoints('-12345678901234567890.123450'), '-1234567890123456.79万')
   assert.equal(formatPoints(undefined), '—')
 })
 

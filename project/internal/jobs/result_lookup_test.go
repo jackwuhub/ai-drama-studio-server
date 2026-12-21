@@ -136,9 +136,10 @@ func TestResultLookupNilDBFailsClosed(t *testing.T) {
 }
 
 func TestLookupMediaSingleOwnerScopedProjection(t *testing.T) {
-	db := &resultDB{row: mediaResultRow{values: [3]string{"https://media.example/result.png", "public-image-v1", "image_edit"}}}
+	const offering = "33333333-3333-4333-8333-333333333333"
+	db := &resultDB{row: mediaResultRow{values: [3]string{"https://media.example/result.png", offering, "image_edit"}}}
 	result, err := NewResultLookup(db).LookupMedia(context.Background(), owner, lookupJobID)
-	if err != nil || result != (MediaResult{Reference: "https://media.example/result.png", PublicModelID: "public-image-v1", Capability: "image_edit"}) {
+	if err != nil || result != (MediaResult{Reference: "https://media.example/result.png", OfferingID: offering, Capability: "image_edit"}) {
 		t.Fatalf("result = %#v, %v", result, err)
 	}
 	if !db.called || len(db.args) != 2 || db.args[0] != lookupJobID || db.args[1] != owner {
@@ -148,9 +149,8 @@ func TestLookupMediaSingleOwnerScopedProjection(t *testing.T) {
 		t.Fatalf("media lookup SQL changed: %q", got)
 	}
 	for _, clause := range []string{
-		"SELECT j.result_reference,o.public_model_id,j.capability",
+		"SELECT j.result_reference,j.offering_id::text,j.capability",
 		"FROM public.generation_jobs j",
-		"JOIN public.model_offerings o ON o.id=j.offering_id",
 		"j.id=$1::uuid AND j.user_id=$2::uuid",
 		"j.status='succeeded'",
 		"j.capability IN ('image_generation','image_edit','video_generation')",
@@ -161,7 +161,7 @@ func TestLookupMediaSingleOwnerScopedProjection(t *testing.T) {
 			t.Errorf("SQL missing database-side clause %q", clause)
 		}
 	}
-	if strings.Contains(db.query, "SELECT *") {
+	if strings.Contains(db.query, "SELECT *") || strings.Contains(db.query, "public_model_id") {
 		t.Fatal("media lookup must project only the three requested fields")
 	}
 }

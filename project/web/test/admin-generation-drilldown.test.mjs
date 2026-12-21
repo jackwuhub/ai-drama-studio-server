@@ -3,7 +3,6 @@ import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import ts from 'typescript'
 import { createRenderer } from 'vue'
-import { generationStatusTrend } from '../src/modules/admin-overview/charts.ts'
 
 const toModule = source => `data:text/javascript,${encodeURIComponent(source)}`
 const sourceURL = path => new URL(`../src/${path}.ts`, import.meta.url)
@@ -18,12 +17,39 @@ const workspaceImports = {
   '../api/types': sourceURL('api/types').href,
   '../shared/sensitive-attempt': sourceURL('shared/sensitive-attempt').href,
   '../shared/business-time.ts': sourceURL('shared/business-time').href,
+  '../shared/points.ts': sourceURL('shared/points').href,
   '../utils/referral-groups': sourceURL('utils/referral-groups').href,
 }
 const workspaceSource = transpile('workspace/use-workspace')
   .replaceAll('import.meta.env.', 'env.')
   .replace(/from ['"]([^'"]+)['"]/g, (_, name) => `from ${JSON.stringify(workspaceImports[name])}`)
 const { useWorkspace } = await import(toModule(`const env = { VITE_API_MODE: 'mock' }; ${workspaceSource}`))
+
+test('task flow groups historically expired jobs under failure', () => {
+  const flow = readFileSync(new URL('../src/modules/admin-generations/GenerationFlow.vue', import.meta.url), 'utf8')
+  assert.doesNotMatch(flow, /id: 'expired'/)
+  assert.match(flow, /id: 'resume-to-result', from: 'resume', to: 'result'/)
+  assert.match(flow, /props\.counts\.expired/)
+  assert.match(flow, /id: 'succeeded', column: 7, row: 1/)
+  assert.match(flow, /id: 'failed', column: 4, row: 2/)
+  assert.match(flow, /id: 'resume', column: 5, row: 2/)
+  assert.doesNotMatch(flow, /resume-outcomes|recovery-label/)
+  assert.match(flow, /上游明确失败/)
+  assert.match(flow, /id: 'submitting-timeout-to-failed', from: 'submitting', to: 'failed'/)
+  assert.match(flow, /id: 'resume-to-failed', from: 'resume', to: 'failed'/)
+  assert.doesNotMatch(flow, /emit\('select'/)
+  const list = readFileSync(new URL('../src/modules/admin-generations/index.vue', import.meta.url), 'utf8')
+  assert.match(list, /v-model:value="state\.adminGenerationFilters\.status"/)
+  assert.doesNotMatch(list, /@select="state\.selectAdminGenerationStatus"/)
+})
+
+test('task flow animates from a positive source count, never from the destination count alone', () => {
+  const flow = readFileSync(new URL('../src/modules/admin-generations/GenerationFlow.vue', import.meta.url), 'utf8')
+  assert.match(flow, /const hasFlow = \(edge: FlowEdge\) => \(count\(edge\.from\) \?\? 0\) > 0\n/)
+  assert.match(flow, /\{\{ formatBusinessNumber\(count\(node\.id\)\) \}\}/)
+  assert.match(flow, /<path v-if="hasFlow\(edge\)"[^>]*class="branch-light"/)
+  assert.doesNotMatch(flow, /\bambient\b/)
+})
 
 test('model failure drill-down transitions operator workspace with prefilled filters, keeps exact bounds and uses the scoped cursor', async () => {
   const renderer = createRenderer({ createComment: () => ({}), insert() {}, remove() {} })
@@ -42,7 +68,7 @@ test('model failure drill-down transitions operator workspace with prefilled fil
   try {
     const operator = mount('admin')
     const creator = mount('user')
-    const filters = { username: '', type: '', status: 'failed', model_id: 'Vendor/Model+1', from: '2026-12-15T10:10:01.123456+08:00', to: '2026-12-22T02:10:01.123456Z' }
+    const filters = { username: '', type: '', status: 'failed', model_id: '', offering_id: 'a0000000-0000-0000-0000-000000000001', from: '2026-12-15T10:10:01.123456+08:00', to: '2026-12-22T02:10:01.123456Z' }
     const calls = []
     operator.api.adminGenerations = async (request, cursor) => {
       calls.push([request, cursor])
@@ -51,7 +77,7 @@ test('model failure drill-down transitions operator workspace with prefilled fil
     creator.profile.value = { id: 'creator' }
     creator.api.adminGenerations = () => assert.fail('creator queried the operator list')
 
-    const open = state => state.openModelFailureTasks(filters.model_id, filters.from, filters.to)
+    const open = state => state.openModelFailureTasks(filters.offering_id, filters.from, filters.to)
     open(creator)
     open(operator)
     assert.equal(creator.currentTab.value, '概览')
@@ -64,7 +90,7 @@ test('model failure drill-down transitions operator workspace with prefilled fil
     open(operator)
     assert.equal(operator.currentTab.value, '生成任务')
     assert.equal(operator.adminGenerationStatus.value, 'failed')
-    assert.equal(operator.adminGenerationFilters.value.model_id, filters.model_id)
+    assert.equal(operator.adminGenerationFilters.value.offering_id, filters.offering_id)
     for (const bound of ['from', 'to']) {
       const local = operator.adminGenerationFilters.value[bound]
       assert.match(local, /^2026-12-\d\dT\d\d:\d\d:\d\d$/)
@@ -76,9 +102,17 @@ test('model failure drill-down transitions operator workspace with prefilled fil
     await operator.nextAdminGenerations()
     assert.deepEqual(calls.at(-1), [filters, 'next'])
     assert.deepEqual(operator.adminGenerations.value.map(task => task.id), ['task-1', 'task-2'])
+    operator.adminGenerationFilters.value.username = 'unsubmitted_draft'
     await operator.selectAdminGenerationStatus('succeeded')
     assert.deepEqual(calls.at(-1), [{ ...filters, status: 'succeeded' }, ''])
-    operator.adminGenerationFilters.value.model_id = ''
+    assert.deepEqual(operator.adminGenerations.value.map(task => task.id), ['task-3'])
+    await operator.selectAdminGenerationStatus('')
+    assert.deepEqual(calls.at(-1), [{ ...filters, status: '' }, ''])
+    assert.equal(operator.adminGenerationStatus.value, '')
+    await operator.selectAdminGenerationStatus('succeeded')
+    operator.adminGenerationFilters.value.username = ''
+    operator.adminGenerationFilters.value.offering_id = ''
+    filters.offering_id = ''
     await operator.applyAdminGenerationFilters()
     assert.deepEqual(calls.at(-1), [{ ...filters, status: 'succeeded', model_id: '' }, ''])
     operator.adminGenerationFilters.value.username = 'creator'
@@ -86,24 +120,39 @@ test('model failure drill-down transitions operator workspace with prefilled fil
     assert.deepEqual(calls.at(-1), [{ ...filters, status: 'running', username: 'creator', model_id: '' }, ''])
     await operator.nextAdminGenerations()
     assert.deepEqual(calls.at(-1), [{ ...filters, status: 'running', username: 'creator', model_id: '' }, 'next'])
+    operator.adminGenerationFilters.value.username = 'unsubmitted_draft'
+    operator.adminGenerationFilters.value.status = 'reserved'
+    await operator.applyAdminGenerationQuickFilter({ type: 'image' })
+    assert.deepEqual(calls.at(-1), [{ ...filters, status: 'running', username: 'creator', model_id: '', type: 'image' }, ''])
+    assert.equal(operator.adminGenerationAppliedType.value, 'image')
+    assert.equal(operator.adminGenerationFilters.value.username, 'unsubmitted_draft')
+    assert.equal(operator.adminGenerationFilters.value.status, 'reserved')
+    await operator.applyAdminGenerationQuickFilter({ status: 'failed' })
+    assert.deepEqual(calls.at(-1), [{ ...filters, status: 'failed', username: 'creator', model_id: '', type: 'image' }, ''])
+    await operator.applyAdminGenerationQuickFilter({ type: '' })
+    assert.equal(operator.adminGenerationAppliedType.value, '')
+    for (const status of ['submit_unknown', 'expired', 'failed']) {
+      await operator.selectAdminGenerationStatus(status)
+      assert.deepEqual(calls.at(-1), [{ ...filters, status, username: 'creator', model_id: '' }, ''])
+      assert.equal(operator.adminGenerationStatus.value, status)
+    }
+    await operator.nextAdminGenerations()
+    operator.adminGenerationFilters.value.username = 'still_a_draft'
+    operator.api.adminGenerations = async (request, cursor) => {
+      calls.push([request, cursor])
+      return { items: [{ id: 'fresh-task' }], status_counts: { failed: 5, succeeded: 3 } }
+    }
+    await operator.refreshAdminGenerations()
+    assert.deepEqual(calls.at(-1), [{ ...filters, username: 'creator', model_id: '' }, ''])
+    assert.equal(operator.adminGenerationStatus.value, 'failed')
+    assert.deepEqual(operator.adminGenerations.value.map(task => task.id), ['fresh-task'])
+    assert.deepEqual(operator.adminGenerationCounts.value, { failed: 5, succeeded: 3 })
+    assert.equal(operator.adminGenerationFilters.value.username, 'still_a_draft')
   } finally {
     for (const app of apps) app.unmount()
     globalThis.document = previousDocument
     globalThis.window = previousWindow
   }
-})
-
-test('task trend displays seven days of status lines without an all-task series', () => {
-  const days = Array.from({ length: 8 }, (_, i) => ({
-    date: `2026-12-${14 + i}`, jobs: 42, succeeded: i, failed: 0, submit_unknown: 1, settlement_pending: 2,
-  }))
-  assert.equal(generationStatusTrend(days, null), null)
-  const chart = generationStatusTrend(days, '2026-12-20T16:00:00Z')
-  assert.deepEqual(chart.xAxis.data, days.slice(1).map(day => day.date))
-  assert.deepEqual(chart.series.map(series => series.name), ['已完成', '失败', '提交待确认', '待结算'])
-  assert.ok(chart.series.every(series => series.type === 'line'))
-  assert.deepEqual(chart.series[0].data, [1, 2, 3, 4, 5, 6, null])
-  assert.deepEqual(chart.series[1].data, [0, 0, 0, 0, 0, 0, null])
 })
 
 test('closing an operator task refreshes the first page using the submitted filters', async () => {

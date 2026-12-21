@@ -126,8 +126,7 @@ func writeOperatorRequestField(t *testing.T, w *multipart.Writer, payload string
 type configuredHTTPProbe struct {
 	options func(model, price string) (generation.ConfiguredProbeOptions, error)
 	plan    func(model, price, mode string, in generation.ConfiguredProbeInput) (generation.OperatorProbePlan, error)
-	begin   func(id string) error
-	finish  func(id, status string) error
+	bind    func(id string) error
 	run     chan struct{}
 	report  func(func(generation.OperatorProbeUpdate))
 }
@@ -140,16 +139,11 @@ func (r *configuredHTTPProbe) PlanConfiguredProbe(_ context.Context, model, pric
 	return r.plan(model, price, mode, in)
 }
 
-func (r *configuredHTTPProbe) BindConfiguredProbeSource(generation.OperatorProbePlan, string, string) error {
+func (r *configuredHTTPProbe) BindConfiguredProbeReceipt(_ context.Context, _ generation.OperatorProbePlan, _, id string) error {
+	if r.bind != nil {
+		return r.bind(id)
+	}
 	return nil
-}
-
-func (r *configuredHTTPProbe) BeginConnectivityProbe(_ context.Context, _ generation.OperatorProbePlan, _, id string) error {
-	return r.begin(id)
-}
-
-func (r *configuredHTTPProbe) FinishConnectivityProbe(_ context.Context, _ generation.OperatorProbePlan, id, status string) error {
-	return r.finish(id, status)
 }
 
 func (r *configuredHTTPProbe) RunOperatorProbe(_ context.Context, _ generation.OperatorProbePlan, update func(generation.OperatorProbeUpdate)) {
@@ -250,17 +244,11 @@ func TestOperatorModelTestConfiguredOptionsAndMultipart(t *testing.T) {
 			len(in.Files) != 1 || len(ordered) != 2 || string(ordered[0]) != "first" || string(ordered[1]) != "second" {
 			t.Fatalf("incorrect configured request: %q %q %q %+v", model, price, mode, in)
 		}
-		return generation.OperatorProbePlan{Mode: mode, ReferenceImage: true, Route: &route, RecordsConnectivity: true}, nil
+		return generation.OperatorProbePlan{Mode: mode, ReferenceImage: true, Route: &route}, nil
 	}
-	var begunID string
-	runner.begin = func(id string) error {
-		begunID = id
-		return nil
-	}
-	runner.finish = func(id, status string) error {
-		if id == "" || id != begunID || status != "passed" {
-			t.Errorf("incorrect finish: %q %q", id, status)
-		}
+	var boundID string
+	runner.bind = func(id string) error {
+		boundID = id
 		return nil
 	}
 	router := operatorProbeRouter(t, runner)
@@ -295,7 +283,7 @@ func TestOperatorModelTestConfiguredOptionsAndMultipart(t *testing.T) {
 	}))
 	var receipt operatortest.Receipt
 	if res.Code != http.StatusAccepted || json.Unmarshal(res.Body.Bytes(), &receipt) != nil || receipt.Mode != "image_edit" || !receipt.Input.Image || receipt.Status != "submitting" || receipt.TemplateVersion != 2 ||
-		receipt.Connectivity != "pending" || receipt.ID != begunID || receipt.Route == nil || *receipt.Route != route || strings.Contains(res.Body.String(), `"price_version_id"`) {
+		receipt.ID == "" || receipt.ID != boundID || receipt.Route == nil || *receipt.Route != route || strings.Contains(res.Body.String(), `"price_version_id"`) || strings.Contains(res.Body.String(), `"connectivity_status"`) {
 		t.Fatalf("receipt: %d %s", res.Code, res.Body.String())
 	}
 	select {
@@ -307,8 +295,8 @@ func TestOperatorModelTestConfiguredOptionsAndMultipart(t *testing.T) {
 	router.ServeHTTP(res, httptest.NewRequest(http.MethodGet, path+"?attempt_key=operator-test", nil))
 	var finished operatortest.Receipt
 	if res.Code != http.StatusOK || res.Header().Get("Cache-Control") != "private, no-store" ||
-		json.Unmarshal(res.Body.Bytes(), &finished) != nil || finished.ID != receipt.ID || finished.Connectivity != "passed" ||
-		finished.Route == nil || *finished.Route != route || strings.Contains(res.Body.String(), `"price_version_id"`) {
+		json.Unmarshal(res.Body.Bytes(), &finished) != nil || finished.ID != receipt.ID || finished.Status != "succeeded" ||
+		finished.Route == nil || *finished.Route != route || strings.Contains(res.Body.String(), `"price_version_id"`) || strings.Contains(res.Body.String(), `"connectivity_status"`) {
 		t.Fatalf("finished receipt: %d %s", res.Code, res.Body.String())
 	}
 	res = httptest.NewRecorder()
@@ -490,7 +478,7 @@ func TestOperatorModelTestRejectsMalformedMultipartAndValidationProblems(t *test
 	}
 }
 
-func TestOperatorModelTestTemplateAndEvidenceStorageErrors(t *testing.T) {
+func TestOperatorModelTestTemplateAndConfigurationStorageErrors(t *testing.T) {
 	const path = "/admin/model-tests"
 	for _, tc := range []struct {
 		method, message string
@@ -498,7 +486,7 @@ func TestOperatorModelTestTemplateAndEvidenceStorageErrors(t *testing.T) {
 		err             error
 	}{
 		{http.MethodGet, "MODEL_TEST_TEMPLATE_UNAVAILABLE", http.StatusConflict, generation.ErrOperatorProbeTemplate},
-		{http.MethodPost, "MODEL_TEST_STORAGE_UNAVAILABLE", http.StatusServiceUnavailable, models.ErrActivationMigrationRequired},
+		{http.MethodPost, "MODEL_TEST_STORAGE_UNAVAILABLE", http.StatusServiceUnavailable, models.ErrCatalogStorage},
 	} {
 		t.Run(tc.method, func(t *testing.T) {
 			router := operatorProbeRouter(t, &configuredHTTPProbe{
@@ -518,7 +506,7 @@ func TestOperatorModelTestTemplateAndEvidenceStorageErrors(t *testing.T) {
 			}
 			router.ServeHTTP(res, req)
 			if res.Code != tc.status || !strings.Contains(res.Body.String(), tc.message) ||
-				(tc.method == http.MethodPost && !strings.Contains(res.Body.String(), "迁移39")) {
+				(tc.method == http.MethodPost && !strings.Contains(res.Body.String(), "模型配置暂不可用")) {
 				t.Fatalf("got %d %s", res.Code, res.Body.String())
 			}
 		})

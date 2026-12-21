@@ -33,15 +33,15 @@ func TestOperatorSkillSavedPlanUsesFormalSelectionAndNativeRoles(t *testing.T) {
 			}}
 			s := &Service{DB: rawMediaMockDB{tx: &storeTx{Tx: rawMediaLookupTx{}, t: t, steps: []storeStep{
 				rowStep("model_capability_template_versions", int64(9), template),
-				rowStep("WHERE model_id=o.public_model_id", "text", int64(0), []byte(nil), (*time.Time)(nil)),
+				rowStep("WHERE model_id=$1 AND (offering_id=o.id OR offering_id IS NULL)", "text", int64(0), []byte(nil), (*time.Time)(nil)),
 				rowStep("o.upstream_model_id", model, PrimaryCredentialScope, "published", "text"),
 			}}}, Manuals: &skills.ManualStore{DB: manuals}, Exits: map[string]UpstreamClients{PrimaryCredentialScope: {Text: &textstream.Client{}}}}
 			plan, err := s.PlanConfiguredProbe(t.Context(), model, "", tc.mode, ConfiguredProbeInput{
 				TemplateVersion: 9, Skill: &OperatorProbeSkill{Stage: "outline", OptionIDs: []string{"story.wuxia"}},
 				Parameters: map[string]json.RawMessage{"prompt": json.RawMessage(`"story input"`)},
 			})
-			if err != nil || len(manuals.steps) != 0 || plan.RecordsConnectivity || plan.Prompt != "" || plan.prepared.configuredEvidence != nil {
-				t.Fatalf("invalid Skill diagnostic plan: records=%t err=%v", plan.RecordsConnectivity, err)
+			if err != nil || len(manuals.steps) != 0 || plan.Prompt != "" || plan.prepared.savedRevision == nil || plan.prepared.savedRevision.version != 9 {
+				t.Fatalf("invalid Skill diagnostic plan: %v", err)
 			}
 			if !strings.Contains(string(plan.prepared.body[tc.field]), private) || !strings.Contains(string(plan.prepared.payload), "story input") {
 				t.Fatal("private system text or public input is missing from native request")

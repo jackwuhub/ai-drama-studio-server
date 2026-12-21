@@ -19,12 +19,13 @@ const rowActions = readFileSync(new URL('../src/modules/model-diagnostics/ModelR
 const descriptionPreview = readFileSync(new URL('../src/modules/model-diagnostics/ModelDescriptionPreview.vue', import.meta.url), 'utf8')
 const capabilityDetails = readFileSync(new URL('../src/modules/model-diagnostics/ModelCapabilityDetails.vue', import.meta.url), 'utf8')
 
-test('capability drawer keeps published parameters, saved templates and catalog suggestions distinct', () => {
+test('capability drawer shows effective public capabilities, parameters and endpoints in bordered grids', () => {
   assert.match(modelPage, /<ModelCapabilityDetails[\s\S]*:offering="officialOffering\(selectedRow\)"/)
   assert.match(capabilityDetails, /当前已上架生效[\s\S]*published_capability\.parameters/)
-  assert.match(capabilityDetails, /draft\.value\.source === 'saved' && draft\.value\.version > 0/)
-  assert.match(capabilityDetails, /已保存能力配置[\s\S]*AICost 目录建议[\s\S]*仅供预填参考/)
-  assert.match(capabilityDetails, /cap\.parameters[\s\S]*input\.max_count[\s\S]*input\.mime_types[\s\S]*rule\.pairs/)
+  assert.match(capabilityDetails, /title="公开能力与参数" bordered size="small" :column="\{ xs: 1, sm: 2 \}"/)
+  assert.match(capabilityDetails, /<a-descriptions v-for="route in offering\.api[\s\S]*?bordered size="small"/)
+  assert.doesNotMatch(capabilityDetails, /已保存能力配置|AICost 目录建议|目录声明|capabilityDraft|capabilitySuggestion/)
+  assert.doesNotMatch(modelPage, /平台可配置|当前公开接口/)
 })
 
 test('channel picker includes only models without saved configuration for the selected channel', () => {
@@ -73,21 +74,25 @@ test('empty public catalog still allows creating a Key for all models', () => {
 })
 
 test('model configuration shows upstream information and supports pricing and availability', () => {
-  assert.match(modelPage, /title="上游说明"/)
+  assert.doesNotMatch(modelPage, /title="上游说明"/)
+  assert.match(operationsModal, /<h3>上游说明<\/h3>/)
   assert.match(modelPage, /title="价格"/)
   assert.match(modelPage, /text: '文本', image: '图片', video: '视频'/)
   assert.match(modelPage, /key="connectivity" :title="connectivityTitle"/)
+  assert.doesNotMatch(modelPage, /AICost 连通率/)
+  assert.equal((modelPage.match(/class="model-channel">渠道：/g) ?? []).length, 3)
+  assert.match(modelPage, /if \(!offering \|\| !isPrimaryOffering\(offering\)\) return undefined/)
   assert.match(modelPage, /props\.state\.upstreamModelStatistics\?\.models\.map\(item => \[item\.model_name, item\]\)/)
   assert.match(modelPage, /item\?\.success_rate_available === true/)
   assert.match(modelPage, /<ModelIcon :model-id="record.model_id"/)
   assert.match(publicCard, /<ModelIcon :model-id="model.id"/)
-  assert.match(modelPage, /class="model-id">\{\{ record\.model_id \}\}/)
+  assert.match(modelPage, /class="model-id">\{\{ officialOffering\(record\)\?\.call_name \|\| record\.model_id \}\}/)
   assert.match(modelPage, /table-layout="fixed" :scroll=/)
-  assert.match(modelPage, /title="上游说明" :width="155"[\s\S]*<ModelDescriptionPreview/)
   assert.match(modelPage, /title="下游说明" :width="155"[\s\S]*<ModelDescriptionPreview/)
   assert.match(descriptionPreview, /\['hover', 'focus'\][\s\S]*#title[\s\S]*\{\{ text \}\}/)
   assert.match(descriptionPreview, /white-space:nowrap; text-overflow:ellipsis/)
-  assert.match(modelPage, /grid-template-columns: 72px 42px/)
+  assert.match(modelPage, /grid-template-columns: minmax\(0, 1fr\) 7ch; align-items: center/)
+  assert.match(modelPage, /\.model-connectivity > span \{ text-align: start; white-space: nowrap;/)
   assert.match(modelPage, /:show-info="false"/)
   assert.match(modelPage, /listingPriceSummary\(item,/)
   assert.doesNotMatch(modelPage, /title="分组价格"|个有报价的渠道/)
@@ -101,7 +106,7 @@ test('model configuration shows upstream information and supports pricing and av
   assert.match(modelPage, /@configure="openOperations\(record\)"/)
   assert.match(modelPage, /<ModelOperationsModal v-if="operationsEditor"/)
   assert.match(modelPage, /<a-progress/)
-  assert.match(modelPage, /<template #extra>\s*<div class="model-header-actions">[\s\S]*?@click="updatesOpen = true"[\s\S]*?v-if="pendingChanges.length" class="update-count"[\s\S]*?@click="addingChannelModel = true">添加模型/)
+  assert.match(modelPage, /<a-card title="模型列表" class="model-card">\s*<template #extra>\s*<div class="model-header-actions">[\s\S]*?@click="updatesOpen = true"[\s\S]*?v-if="pendingChanges.length" class="update-count"[\s\S]*?@click="addingChannelModel = true">添加模型/)
   assert.doesNotMatch(modelPage, /<a-badge :count="pendingChanges.length"/)
   assert.match(modelPage, /@click="acknowledgeChange\(change\.id\)">标为已读/)
   assert.match(modelPage, /compareChannelPrices\(change\.before_pricing, change\.after_pricing\)/)
@@ -117,18 +122,18 @@ test('model table has two listing tabs and keeps category, search and media filt
   assert.doesNotMatch(rowActions, /<a-dropdown|更多操作/)
   assert.match(modelPage, /title="移除模型记录"[\s\S]*?@ok="draftToRemove && removeDraft\(draftToRemove\)"/)
   assert.match(modelPage, /<a-popover v-if="publicationBlocker\(record\)"[\s\S]*?查看原因/)
-  assert.match(modelPage, /<div class="model-filters">\s*<a-radio-group v-model:value="typeFilter" aria-label="模型类别"/)
-  const filters = modelPage.match(/<div class="model-filters">[\s\S]*?<\/div>/)?.[0] ?? ''
+  assert.match(modelPage, /<div v-if="listingTab === 'published'" class="model-filters">\s*<a-radio-group v-model:value="typeFilter" aria-label="模型类别"/)
+  const filters = modelPage.match(/<div v-if="listingTab === 'published'" class="model-filters">[\s\S]*?<\/div>/)?.[0] ?? ''
   const controls = filters.match(/<a-(?:radio-group|input)\b[^>]*>/g) ?? []
   assert.equal(controls.length, 4)
   assert.ok(controls.every(control => control.includes(':size="filterSize"')))
-  assert.match(modelPage, /\{\{ typeLabels\[type\] \}\} \(\{\{ categoryCounts\[type\] \}\}\)/)
+  assert.match(modelPage, /\{\{ typeLabels\[type\] \}\} \(\{\{ formatBusinessNumber\(categoryCounts\[type\]\) \}\}\)/)
   assert.doesNotMatch(modelPage, /<a-radio-group[^>]+aria-label="上架状态"/)
   assert.match(modelPage, /key="model"[^>]*fixed="left"/)
   assert.match(modelPage, /key="actions" title="操作" fixed="right" :width="190"/)
   assert.equal((modelPage.match(/title="操作" fixed="right" :width="144"/g) ?? []).length, 2)
   assert.match(modelPage, /@container catalog-card[\s\S]*--catalog-model-width: clamp\(/)
-  assert.match(modelPage, /class="model-table"[^>]+:scroll="\{ x: 1144 \}"/)
+  assert.match(modelPage, /class="model-table model-listing-table"[^>]+:scroll="\{ x: 989 \}"/)
   assert.doesNotMatch(modelPage, /channel-rates-scroll|\.description-body\s*\{[^}]*overflow/)
 })
 
@@ -138,16 +143,20 @@ test('model identity icons are shared across task and diagnostic displays', () =
     assert.match(page, /<ModelIcon :model-id="record\.model_id \|\| record\.model" :upstream="record\.icon" \/>\s*<span(?: [^>]*)?>\{\{ record\.model(?: \|\| record\.model_id)? \}\}<\/span>/)
   }
   assert.match(modelPage, /<ModelIcon :model-id="change\.model_id" :upstream="change\.icon"/)
-  assert.match(modelPage, /<ModelIcon :model-id="selectedRow\.model_id" :upstream="selectedRow\.catalog\?\.upstream_spec\.icon"/)
+  assert.match(modelPage, /modelId: offering\?\.model_id \?\? row\.model_id, upstream: catalog\?\.upstream_spec\.icon/)
+  assert.match(modelPage, /<ModelIcon v-if="detailIcon" :model-id="detailIcon\.modelId" :upstream="detailIcon\.upstream"/)
+  assert.doesNotMatch(capabilityDetails, /版本 \$\{saved\.version\}/)
   assert.match(operationsModal, /<ModelIcon :model-id="offering\?\.model_id \|\| modelId"/)
 })
 
 test('unpublished model names show an icon without the platform ID', () => {
   const pending = modelPage.match(/<a-table v-if="listingTab === 'unpublished'"[\s\S]*?<a-table-column key="model"[\s\S]*?<\/a-table-column>/)?.[0] ?? ''
   assert.match(pending, /<ModelIcon :model-id="record\.model_id"/)
-  assert.match(pending, /\{\{ record\.display_name \|\| record\.model_id \}\}/)
+  assert.match(pending, /\{\{ record\.call_name \|\| record\.display_name \|\| record\.model_id \}\}/)
   assert.match(pending, /type="link"[^>]*@click="detailOfferingId = record.offering_id">查看能力/)
-  assert.match(modelPage, /\.model-details-link\s*\{[^}]*margin-top: 6px/)
+  assert.match(pending, /<a-tag :color="!publicationBlocker\(record\) \? 'gold' : undefined">/)
+  assert.doesNotMatch(modelPage, /<a-table-column[^>]*title="状态"/)
+  assert.match(modelPage, /\.model-summary\s*\{[^}]*gap: 6px/)
   assert.doesNotMatch(pending, /public_model_id|<code/)
 })
 
@@ -159,7 +168,7 @@ test('operator rows keep one status pill and move protocol details into the draw
   assert.match(modelColumn, /type="link"[^>]*@click="detailId = record.model_id">查看能力/)
   assert.match(modelPage, /key="channel-model"[\s\S]*?type="link"[^>]*@click="detailOfferingId = record.offering_id">查看能力/)
   assert.doesNotMatch(rowActions, /查看能力/)
-  assert.match(modelPage, /title="模型能力详情"[\s\S]*平台可配置[\s\S]*当前公开接口/)
+  assert.match(modelPage, /title="模型能力详情"[\s\S]*<ModelCapabilityDetails/)
   assert.doesNotMatch(actionsColumn, /configurableTextWires|配置.*Responses|配置.*Gemini/)
   assert.equal((actionsColumn.match(/@configure="openOperations\(record\)"/g) ?? []).length, 1)
   assert.doesNotMatch(actionsColumn, /open(Test|ImageTest|CapabilityEditor)|测试记录/)
@@ -168,7 +177,7 @@ test('operator rows keep one status pill and move protocol details into the draw
   assert.match(operationsModal, /tab="下游说明"[\s\S]*v-model:value="publicDescriptionInput"/)
   assert.match(operationsModal, /title="连通性测试"[\s\S]*<OperatorModelTestModal[^>]+:editing-template="testTemplate" current-only/)
   assert.doesNotMatch(operationsModal, /编辑预览|PublicModelCard|tab="连通性测试"|保存说明/)
-  assert.match(modelPage, /@readiness-changed="state\.refreshUpstreamOfferings\(\)"/)
+  assert.doesNotMatch(modelPage, /@readiness-changed/)
   assert.match(operationsModal, /:save-configuration="newModel \? undefined : saveConfiguration"[^>]+@saved="configurationSaved"/)
   const operationsBlock = modelPage.match(/<ModelOperationsModal v-if="operationsEditor"[\s\S]*?<\/ModelOperationsModal>/)?.[0]
   assert.ok(operationsBlock)
@@ -192,7 +201,7 @@ test('model lists keep pricing inside the unified editor instead of the action c
 test('listing price shows the lowest rate pair and collapses remaining dimensions', () => {
   const listing = readFileSync(new URL('../src/modules/model-diagnostics/ModelListingPrice.vue', import.meta.url), 'utf8')
   assert.match(listing, /rate\.upstream < best\.upstream/)
-  assert.match(listing, /加价 \{\{ price\.markup \}\}%[\s\S]*最低原价参考[\s\S]*对应加价后[\s\S]*<details v-if="remaining\.length"[^>]*>[\s\S]*v-for="rate in remaining"/)
+  assert.match(listing, /加价 \{\{ formatBusinessPercent\(price\.markup\) \}\}[\s\S]*最低原价参考[\s\S]*对应加价后[\s\S]*<details v-if="remaining\.length"[^>]*>[\s\S]*v-for="rate in remaining"/)
   assert.match(listing, /!price\.rates\.length[^>]*>暂无可核实预估/)
   assert.doesNotMatch(listing, /<details\b[^>]*\sopen\b/)
 })
@@ -241,6 +250,16 @@ async function loadModelSetup(state) {
   state.clearMessages ??= function () { this.alert = '' }
   return loadSetup('index.vue', modelPage, { state })
 }
+
+test('catalog price changes format read-only values without losing access to the exact comparison', async () => {
+  const page = await loadModelSetup({ upstreamOfferings: [] })
+  assert.equal(page.displayComparedPrice('0.000000000012345'), '¥0.000000000012345')
+  assert.equal(page.displayComparedPrice(undefined), '—')
+  assert.equal(page.displayCatalogValue('group_model_prices', { main: '12345.678', backup: '0' }), 'main：1.23万、backup：0')
+  assert.equal(page.rawCatalogValue({ main: '12345.678', backup: '0' }), '{"main":"12345.678","backup":"0"}')
+  assert.equal(page.displayCatalogValue('billing_expr', 'p*12000'), 'p*12000')
+  assert.match(modelPage, /:title="rate\.before">\{\{ displayComparedPrice\(rate\.before\) \}\}/)
+})
 
 async function loadSetup(filename, source, props, listeners = {}) {
   const sfcUrl = new URL(`../src/modules/model-diagnostics/${filename}`, import.meta.url)
@@ -312,7 +331,9 @@ test('picker hands off temporary catalog and manual selections without creating 
   assert.equal(state.upstreamOfferings.length, 3)
   assert.equal(refreshes, 0)
   page.configureAddedModel(catalogSelection)
-  await page.createdOperatorModel()
+  page.removedOfferings.add('created')
+  await page.createdOperatorModel({ offering_id: 'created' })
+  assert.equal(page.removedOfferings.has('created'), false)
   assert.equal(page.operationsEditor, null)
   assert.equal(page.listingTab, 'unpublished')
   assert.equal(refreshes, 1)
@@ -362,12 +383,12 @@ test('unified editor submits capability, markup and copy in one PUT and advances
   assert.equal(modal.markupInput, ' 15 ')
   assert.equal(modal.publicDescriptionInput, ' 新说明 ')
   const payload = { expected_revision: 0, expected_status: 'draft', legacy_price_version_id: 'legacy-pin', template, markup_percent: '15', public_description: '新说明' }
-  assert.deepEqual(calls[1], ['PUT', modelId, payload])
+  assert.deepEqual(calls[1], ['PUT', config.offering_id, payload])
   const saved = await modal.saveConfiguration(template)
-  assert.deepEqual(calls[2], ['PUT', modelId, payload])
+  assert.deepEqual(calls[2], ['PUT', config.offering_id, payload])
   modal.configurationSaved(saved.status, saved.public_description)
   await modal.saveConfiguration(template)
-  assert.deepEqual(calls[3], ['PUT', modelId, { expected_revision: 1, expected_status: 'draft', template }])
+  assert.deepEqual(calls[3], ['PUT', config.offering_id, { expected_revision: 1, expected_status: 'draft', template }])
 })
 
 test('new model price inputs are submitted atomically without modifying the transient picker selection', async () => {
@@ -439,7 +460,6 @@ test('operator edits user-facing copy in its own tab and saves or clears it with
   await save()
   assert.equal((await api.publicModel(item.public_model_id)).description, undefined)
   assert.equal(state.upstreamOfferings.find(row => row.offering_id === item.offering_id).status, 'published')
-  assert.match(modelPage, /title="上游说明"/)
   assert.doesNotMatch(modelPage, /编辑公开说明|添加公开说明/)
   assert.match(operationsModal, /<h3>上游说明<\/h3>[\s\S]*<label[^>]+>下游说明<\/label>[\s\S]*<a-textarea[\s\S]*>保存配置/)
   assert.match(publicCard, /props\.model\.description/)
@@ -486,7 +506,7 @@ test('configuration opens the exact stored offering without a catalog or a write
   for (const item of items) {
     page.openChannelOperations(item)
     assert.equal(page.operationsEditor.initialTab, 'configuration')
-    assert.equal(page.operationsEditor.modelId, item.public_model_id)
+    assert.equal(page.operationsEditor.modelId, item.offering_id)
     assert.equal(page.operationsOffering.offering_id, item.offering_id)
     assert.equal(page.operationsEditor.snapshotId, item.manual_source ? undefined : item.source_snapshot_id)
   }
@@ -525,7 +545,7 @@ test('111 priced but unconfigured rows stay out of pending; only saving configur
   assert.deepEqual(page.pendingRows, [])
   await page.configurationSaved('draft')
   assert.equal(page.listingTab, 'unpublished')
-  assert.equal(page.savedConfiguration, 'new-model')
+  assert.equal(page.savedConfiguration, 'new-draft')
   assert.equal(refreshes, 1)
   page.operationsEditor = null
   assert.deepEqual(page.pendingRows.map(row => row.offering_id), ['new-draft'])
@@ -583,12 +603,12 @@ test('the shared dialog pins the offering snapshot and derives current listing r
   const state = reactive({
     upstreamSnapshot:{ id:'historical', source_scope:'primary-token' },
     upstreamCatalog:{ image:[image] },
-    upstreamOfferings:[{ ...draft, ...testedPrice, model_id:image.model_id, source_snapshot_id:'newer-offering' }],
+    upstreamOfferings:[{ ...draft, ...testedPrice, model_id:image.model_id, offering_id:'image-offering', source_snapshot_id:'newer-offering' }],
     clearMessages() {},
   })
   const setup = await loadModelSetup(state)
   setup.openOperations(setup.modelRows.find(row => row.model_id === image.model_id))
-  assert.deepEqual(setup.operationsEditor, { modelId:image.model_id, importModelId:image.model_id, modelType:'image', initialTab:'configuration', snapshotId:'newer-offering', icon:undefined, preferredMode:'text_to_image' })
+  assert.deepEqual(setup.operationsEditor, { modelId:'image-offering', importModelId:image.model_id, modelType:'image', initialTab:'configuration', snapshotId:'newer-offering', icon:undefined, preferredMode:'text_to_image' })
   assert.equal(setup.operationsOffering.connectivity_status, 'passed')
   state.upstreamOfferings[0].connectivity_status = 'stale'
   assert.equal(setup.operationsOffering.connectivity_status, 'stale')
@@ -596,8 +616,8 @@ test('the shared dialog pins the offering snapshot and derives current listing r
   await nextTick()
   assert.equal(setup.operationsEditor.snapshotId, 'newer-offering')
   state.upstreamCatalog = null
-  setup.openOperations({ model_id:'text-model', type:'text', offerings:[{ ...draft, model_id:'text-model', public_model_id:'text-model', capability:'text' }] })
-  assert.deepEqual(setup.operationsEditor, { modelId:'text-model', importModelId:'text-model', modelType:'text', initialTab:'configuration', snapshotId:undefined, icon:undefined })
+  setup.openOperations({ model_id:'text-model', type:'text', offerings:[{ ...draft, offering_id:'text-offering', model_id:'text-model', public_model_id:'text-model', capability:'text' }] })
+  assert.deepEqual(setup.operationsEditor, { modelId:'text-offering', importModelId:'text-model', modelType:'text', initialTab:'configuration', snapshotId:undefined, icon:undefined })
 })
 
 test('catalog warnings do not override listing readiness from current configuration', async () => {
@@ -627,7 +647,7 @@ test('published picture filters compose with search', async () => {
   ]
   const page = await loadModelSetup(reactive({
     upstreamCatalog: { text: [{ ...image, model_id: 'text-model', capability: 'text' }], image: models },
-    upstreamOfferings: [...models, { ...image, model_id: 'text-model', capability: 'text' }].map(model => ({ ...draft, ...model, display_name: model.model_id, public_model_id: model.model_id, status: 'published' })),
+    upstreamOfferings: [...models, { ...image, model_id: 'text-model', capability: 'text' }].map(model => ({ ...draft, ...model, offering_id: `offering:${model.model_id}`, display_name: model.model_id, public_model_id: model.model_id, status: 'published' })),
     clearMessages() {},
   }))
   page.typeFilter = 'image'
@@ -640,7 +660,7 @@ test('published picture filters compose with search', async () => {
   page.search = 'both'
   assert.deepEqual(ids(), ['both'])
   page.openOperations(page.filteredRows[0])
-  assert.deepEqual(page.operationsEditor, { modelId: 'both', importModelId:'both', modelType:'image', initialTab:'configuration', snapshotId:undefined, icon: 'openai', preferredMode: 'image_to_image' })
+  assert.deepEqual(page.operationsEditor, { modelId: 'offering:both', importModelId:'both', modelType:'image', initialTab:'configuration', snapshotId:undefined, icon: 'openai', preferredMode: 'image_to_image' })
   assert.equal(page.operationsOffering.public_model_id, 'both')
   page.search = ''
   page.typeFilter = 'text'
@@ -899,7 +919,7 @@ test('mock live save changes the public capability without unlisting or changing
   assert.equal((await api.publicModel(id)).parameters.max_output_tokens.default, 128)
 })
 
-test('mock preserves connectivity on markup-only changes and publishes tiered pricing without a fixed quotation', async () => {
+test('mock keeps diagnostics independent of markup and publishes tiered pricing without a fixed quotation', async () => {
   const { createMockApi } = await import('../src/api/mock.ts')
   const api = createMockApi('admin')
   api.setToken('mock-admin')
@@ -916,7 +936,7 @@ test('mock preserves connectivity on markup-only changes and publishes tiered pr
   assert.equal(updated.upstream_reference.price_multiplier, '1.25')
   assert.notEqual(updated.price_version_id, saved.price_version_id)
   const id = saved.offering_id
-  assert.equal((await api.upstreamOfferings()).items.find(item => item.offering_id === id).connectivity_status, 'passed')
+  assert.equal((await api.upstreamOfferings()).items.find(item => item.offering_id === id).connectivity_status, 'untested')
   await api.setUpstreamOfferingEnabled(id, true)
   assert.equal((await api.upstreamOfferings()).items.find(item => item.offering_id === id).available, true)
   const publicModel = (await api.publicModels()).items.find(item => item.id === saved.public_model_id)
