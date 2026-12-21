@@ -122,18 +122,21 @@ class PackageTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "APP_AUTH_SECRET"):
             validate_release_secrets(b"APP_AUTH_SECRET=REPLACE_WITH_AT_LEAST_32_RANDOM_BYTES\n" + key + b64encode(b"b" * 32))
 
-    def test_site_renders_three_http_preview_hosts_without_certificates(self):
+    def test_site_renders_three_https_hosts_with_shared_certificate_and_redirects(self):
         config = Path(__file__).resolve().parents[1] / "config"
         sites = load_nginx(config, {"deploy_dir": "/srv/test", "api_port": 8081, "service_name": "test-api"})
         self.assertEqual(list(sites), ["api.conf", "web.conf"])
         self.assertEqual(sites["api.conf"].count("listen 80;"), 1)
         self.assertIn("server_name api.yuchuangworks.com;", sites["api.conf"])
-        self.assertEqual(sites["web.conf"].count("listen 80;"), 2)
+        self.assertEqual(sites["web.conf"].count("listen 80;"), 1)
         for label in ("console", "ops"):
             self.assertIn(f"server_name {label}.yuchuangworks.com;", sites["web.conf"])
         self.assertNotRegex(sites["web.conf"], r"server_name\s+(?:dev|admin)\.yuchuangworks\.com\b")
         nginx = "\n".join(sites.values())
-        self.assertNotRegex(nginx, r"listen\s+443|ssl_certificate|https://")
+        self.assertEqual(nginx.count("listen 443 ssl;"), 3)
+        self.assertEqual(nginx.count("include /etc/nginx/ssl/yuchuangworks/tls.conf;"), 3)
+        self.assertIn("return 308 https://api.yuchuangworks.com$request_uri;", sites["api.conf"])
+        self.assertIn("return 308 https://$host$request_uri;", sites["web.conf"])
         self.assertIn("server 127.0.0.1:8081;", nginx)
         self.assertEqual(nginx.count("access_log /var/log/test-api/nginx/access.log"), 3)
         self.assertEqual(nginx.count("error_log /var/log/test-api/nginx/error.log"), 3)

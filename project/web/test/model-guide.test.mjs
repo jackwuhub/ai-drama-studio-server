@@ -19,10 +19,10 @@ test('guide is only in model detail and copying never invokes the API', () => {
   assert.doesNotMatch(guide, /fetch\(|localStorage|sessionStorage|<input|sk-[a-zA-Z0-9]/)
 })
 
-test('guide separates protocol-specific Base URLs from the complete public HTTP request address', () => {
+test('guide separates protocol-specific Base URLs from the complete public HTTPS request address', () => {
   const [chat] = show('text', [route('openai_chat', '/v1/chat/completions')]).routes
   const example = guideConnection(chat, 'published-model', PUBLIC_GATEWAY)
-  assert.equal(example.url, 'http://api.yuchuangworks.com/v1/chat/completions')
+  assert.equal(example.url, 'https://api.yuchuangworks.com/v1/chat/completions')
   const guide = module('ModelGuide')
   for (const protocol of ['openai_chat', 'openai_responses', 'openai_images', 'openai_videos']) {
     assert.equal(guideBaseURL(protocol, PUBLIC_GATEWAY), `${PUBLIC_GATEWAY}/v1`)
@@ -32,7 +32,7 @@ test('guide separates protocol-specific Base URLs from the complete public HTTP 
   }
   assert.match(guide, /guideBaseURL\(route\.protocol, PUBLIC_GATEWAY\)/)
   assert.match(guide, /copy\('Base URL', selected\.baseURL\)/)
-  assert.match(guide, /当前使用 HTTP，不加密/)
+  assert.match(guide, /只通过证书校验通过的 HTTPS 连接发送 API Key/)
   assert.match(guide, /已授权该模型的<strong>平台 API Key/)
   assert.match(guide, /guideConnection\([^\n]*PUBLIC_GATEWAY\)/)
   assert.doesNotMatch(guide, /产品官网|cURL|window\.location|127\.0\.0\.1|localhost/)

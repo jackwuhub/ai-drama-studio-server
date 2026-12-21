@@ -40,13 +40,13 @@ async function copy(field: string, value: string) {
         </div>
         <code>{{ selected.baseURL }}</code>
         <span v-if="copyStatus?.field === 'Base URL'" role="status">{{ copyStatus.message }}</span>
-        <p v-if="selected.baseURL.startsWith('http://')">当前使用 HTTP，不加密。公网联调请勿发送生产 API Key。</p>
+        <p>只通过证书校验通过的 HTTPS 连接发送 API Key。</p>
         <p>只把上面的地址填到 Base URL，不要附加完整请求路径。<template v-if="selected.baseURL !== PUBLIC_GATEWAY">若平台会自动添加 <code>/v1</code>，请填 <code>{{ PUBLIC_GATEWAY }}</code>，避免重复。</template></p>
         <p v-if="publicId">模型 ID：<code>{{ publicId }}</code></p>
         <p>API Key：填写已授权该模型的<strong>平台 API Key</strong>。</p>
       </div>
       <div v-if="selected.connection">
-        <h4>完整请求地址（直接发 HTTP 请求时使用）</h4>
+        <h4>完整请求地址（直接发送请求时使用）</h4>
         <code>POST {{ selected.connection.url }}</code>
         <p>认证头：<code>{{ selected.auth }}</code></p>
       </div>

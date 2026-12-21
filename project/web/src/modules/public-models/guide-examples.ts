@@ -1,7 +1,7 @@
 import type { ModelProtocol, PublicModel, PublishedModelInput } from '../../api/types.ts'
 import { protocolLabels, publicModelParameters } from '../../shared/model-catalog.ts'
 
-export const PUBLIC_GATEWAY = 'http://api.yuchuangworks.com'
+export const PUBLIC_GATEWAY = 'https://api.yuchuangworks.com'
 
 export function guideBaseURL(protocol: string, root: string) {
   // OpenAI clients append resource paths to /v1; Anthropic and Gemini

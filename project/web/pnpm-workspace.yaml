@@ -1,2 +1,4 @@
 minimumReleaseAgeExclude:
   - vite@8.4.3
+allowBuilds:
+  core-js: false

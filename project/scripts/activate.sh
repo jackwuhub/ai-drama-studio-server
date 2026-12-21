@@ -141,23 +141,32 @@ fi
 nginx_touched=1
 sudo -n systemctl reload nginx
 expect_status() {
-  local code attempt
+  local host=$1 path=$2 expected=$3 site=$4 code attempt url
+  local -a route
+  # Older rollback targets have only HTTP; never fall back if an HTTPS check fails.
+  if test "$scope" != rollback || grep -Eq '^[[:space:]]*listen 443 ssl;' "$base/current/$site.conf"; then
+    route=(--resolve "$host:443:127.0.0.1")
+    url="https://$host$path"
+  else
+    route=(-H "Host: $host")
+    url="http://127.0.0.1$path"
+  fi
   for attempt in {1..6}; do
-    if code=$(curl --noproxy '*' -sS --max-time 3 -H "Host: $1" -o /dev/null -w '%{http_code}' "http://127.0.0.1$2") && test "$code" = "$3"; then
-      printf '%s%s -> %s\n' "$1" "$2" "$code"
+    if code=$(curl --noproxy '*' -sS --max-time 3 "${route[@]}" -o /dev/null -w '%{http_code}' "$url") && test "$code" = "$expected"; then
+      printf '%s%s -> %s\n' "$host" "$path" "$code"
       return 0
     fi
     sleep 1
   done
-  printf '%s%s expected %s, got %s\n' "$1" "$2" "$3" "${code:-000}" >&2
+  printf '%s%s expected %s, got %s\n' "$host" "$path" "$expected" "${code:-000}" >&2
   return 1
 }
 if test "$scope" != api; then
-  expect_status console.yuchuangworks.com / 200
-  expect_status ops.yuchuangworks.com / 200
+  expect_status console.yuchuangworks.com / 200 web
+  expect_status ops.yuchuangworks.com / 200 web
 fi
 if test "$scope" != web; then
-  expect_status api.yuchuangworks.com /v1/models 401
+  expect_status api.yuchuangworks.com /v1/models 401 api
 fi
 if test "$scope" = all; then sudo -n systemctl enable "$service.service" >/dev/null; fi
 trap - ERR

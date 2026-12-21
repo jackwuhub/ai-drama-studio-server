@@ -2,7 +2,7 @@
 
 本文只描述接口；操作步骤见[客户端使用说明书](客户端使用说明书.md)，环境与发布口径见[项目文档](项目文档.md)。仓库已实现的能力须以目标环境的实际发布版本为准。
 
-**当前线上地址：`http://api.yuchuangworks.com`。** 下文路径都拼接到这个地址。当前是 HTTP，公网联调请勿使用生产密码、Token 或 Key。示例中的 `<…>` 要替换为实际值。
+**公网 API 地址：`https://api.yuchuangworks.com`。** 下文路径都拼接到这个地址。只通过证书校验通过的 HTTPS 连接发送密码、Token 或 Key；不要改用 HTTP 或关闭证书校验。示例中的 `<…>` 要替换为实际值。
 
 客户端有两种独立凭证：**登录 Token** 用于账户、积分、激活、任务和 Skill 列表；**用户手动填写的平台 API Key** 用于获取模型、获取模型配置和发起生成。注册和创建 API Key 都在用户网页平台完成，客户端不做这两件事。
 
@@ -60,7 +60,7 @@ Authorization: Bearer <平台 API Key>
 
 AI 生成请求体上限为 100 MiB，包含 JSON、Base64 或 multipart 的开销；超限返回 HTTP 413。这个值不改变模型、上游或单个文件的限制。原生文本协议可提交符合协议格式的内联 Base64 图片，单图不超过 512 KiB，支持 PNG/JPEG/WebP，配置图片槽后还要遵守对应限制。不接受远程图片链接或上游 `file_id`。旧显式报价包装与视频超分继续遵循各自的业务契约。
 
-OpenAI SDK 的 `baseURL` 为 `http://api.yuchuangworks.com/v1`；Claude、Gemini SDK 的源地址为 `http://api.yuchuangworks.com`，由 SDK 拼接版本路径。
+OpenAI SDK 的 `baseURL` 为 `https://api.yuchuangworks.com/v1`；Claude、Gemini SDK 的源地址为 `https://api.yuchuangworks.com`，由 SDK 拼接版本路径。
 
 | 用户要做什么 | 必要输入 | 选择的接口 |
 |---|---|---|
@@ -143,7 +143,7 @@ Content-Type: application/json
 上传原图并描述要改什么。下面是 OpenAI Images 格式的 multipart 请求，不把本机文件路径写进 JSON。若模型公布的是 Gemini 图片端点，文生图和图生图都用 `:generateContent`，按其配置提交 `contents` 和 `generationConfig`；图生图在文本之后附加合规的 `inlineData` 源图，不调用 OpenAI 的编辑路径。
 
 ```bash
-curl 'http://api.yuchuangworks.com/v1/images/edits' \
+curl 'https://api.yuchuangworks.com/v1/images/edits' \
   -H "Authorization: Bearer $PLATFORM_KEY" \
   -F "model=$MODEL_ID" -F 'prompt=改为黄昏光线' -F 'image=@./source.png'
 ```
@@ -155,7 +155,7 @@ curl 'http://api.yuchuangworks.com/v1/images/edits' \
 以模型详情的 `modes` 为准：图片选填、且不传素材也可生成时，模型同时提供 `text_to_video` 和 `image_to_video`；图片必填时不显示 `text_to_video`。图片上传格式、单文件大小和数量上限以 `video_uploads` 为准，不从型号名推断。
 
 ```bash
-curl 'http://api.yuchuangworks.com/v1/videos' \
+curl 'https://api.yuchuangworks.com/v1/videos' \
   -H "Authorization: Bearer $PLATFORM_KEY" \
   -F "model=$IMAGE_TO_VIDEO_MODEL_ID" -F 'prompt=镜头从全景缓慢推近' \
   -F 'seconds=5' -F 'images=@./scene.png'
@@ -178,7 +178,7 @@ Content-Type: application/json
 上传源视频并描述要调整的内容。下面假设模型允许 `video_uploads.videos`，并要求可配置的输出秒数；是否传 `seconds` 以及可用值以模型配置为准。若只想提升源视频分辨率，应选择目录中的 `video_upscale`，它不是此模式，不使用本示例的 `prompt` 或 `seconds`。
 
 ```bash
-curl 'http://api.yuchuangworks.com/v1/videos' \
+curl 'https://api.yuchuangworks.com/v1/videos' \
   -H "Authorization: Bearer $PLATFORM_KEY" \
   -F "model=$VIDEO_TO_VIDEO_MODEL_ID" -F 'prompt=保留运动轨迹，将场景改为夜景' \
   -F 'seconds=5' -F 'videos=@./source.mp4'
