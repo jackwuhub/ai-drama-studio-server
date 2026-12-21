@@ -162,7 +162,7 @@ func (s ReviewPreflightStore) ImportDraftImagePilot(ctx context.Context, operato
 // A newer primary snapshot is fine only if its exact model spec is unchanged.
 // The model must be unique within both snapshots. Reject a version in the
 // retirement grace period rather than dispatching against a pending change.
-const readDraftImagePilotQuery = `SELECT o.id::text,o.public_model_id,o.upstream_model_id,s.id::text,
+const readDraftImagePilotQuery = `SELECT o.id::text,public.offering_legacy_model_key(o.id),o.upstream_model_id,s.id::text,
     p.id::text,s.source_scope,COALESCE(s.catalog_version,''),p.pricing_rule,p.upstream_reference,
     pinned.model,COALESCE(c.id::text,''),c.request_schema,c.response_schema,c.constraints_json,
     COALESCE(c.endpoint_type='image_generation' AND c.test_status='passed' AND c.tested_at<=statement_timestamp(),false),
@@ -184,7 +184,8 @@ JOIN LATERAL (SELECT id,billing_unit,retired_at,pricing_rule,upstream_reference 
     ORDER BY effective_at DESC,version_no DESC LIMIT 1) p ON p.billing_unit='request' AND p.retired_at IS NULL
 LEFT JOIN LATERAL (SELECT id,endpoint_type,test_status,tested_at,request_schema,response_schema,constraints_json
     FROM public.model_capabilities WHERE offering_id=o.id ORDER BY id LIMIT 1) c ON true
- WHERE o.id=$1 AND o.status IN ('draft','unpublished') AND o.public_model_id=$4 AND o.upstream_model_id=$3 AND o.capability='image_generation'
+ WHERE o.id=$1 AND o.status IN ('draft','unpublished') AND (o.id=public.offering_id_for_legacy_model_key($4) OR public.offering_legacy_model_key(o.id)=o.id::text)
+     AND o.upstream_model_id=$3 AND o.capability='image_generation'
     AND p.upstream_reference->'upstream_spec'=pinned.model
     AND 1=(SELECT count(*) FROM jsonb_array_elements(CASE WHEN jsonb_typeof(s.payload #> '{data,models}')='array'
         THEN s.payload #> '{data,models}' ELSE '[]'::jsonb END) AS entry(model) WHERE model->>'model_name'=$3)
@@ -218,7 +219,7 @@ func readDraftImagePilot(ctx context.Context, db interface {
 
 func validateDraftImagePilotRow(row draftImagePilotRow) (DraftImagePilotPlan, error) {
 	p := row.plan
-	if !validCatalogUUID(p.OfferingID) || p.PublicModelID != ChannelModelID(AICostPrimaryScope, draftImageModel) || p.UpstreamModelID != draftImageModel ||
+	if !validCatalogUUID(p.OfferingID) || p.PublicModelID != ChannelModelID(AICostPrimaryScope, draftImageModel) && p.PublicModelID != p.OfferingID || p.UpstreamModelID != draftImageModel ||
 		!validCatalogUUID(p.SourceSnapshotID) || !validCatalogUUID(p.PriceVersionID) || p.CredentialScope != AICostPrimaryScope || p.loadedAt.IsZero() || !row.singleCapability {
 		return DraftImagePilotPlan{}, ErrReviewConflict
 	}

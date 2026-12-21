@@ -14,11 +14,19 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-func RegisterWalletRoutes(user, admin *gin.RouterGroup, service wallet.Service, catalogs ...userModelNameCatalog) {
+type walletModelNameCatalog interface {
+	Available() bool
+	PublicCallNamesByOffering(context.Context, []string) (map[string]string, error)
+}
+
+func RegisterWalletRoutes(user, admin *gin.RouterGroup, service wallet.Service, catalogs ...walletModelNameCatalog) {
 	if !service.Available() {
 		return
 	}
-	catalog := activeUserModelCatalog(catalogs)
+	var catalog walletModelNameCatalog
+	if len(catalogs) != 0 && catalogs[0] != nil && catalogs[0].Available() {
+		catalog = catalogs[0]
+	}
 	user.GET("/wallet", func(c *gin.Context) {
 		value, err := service.GetBalance(c.Request.Context(), UserID(c))
 		if err != nil {
@@ -67,9 +75,6 @@ func RegisterWalletRoutes(user, admin *gin.RouterGroup, service wallet.Service, 
 			businessError(c, err)
 			return
 		}
-		if !result.Replayed {
-			c.Set(operationResource, result.RechargeID)
-		}
 		c.JSON(http.StatusOK, result)
 	})
 }
@@ -111,28 +116,41 @@ func walletConsumptionFilter(c *gin.Context) (wallet.ConsumptionFilter, bool) {
 	return filter, true
 }
 
-func projectWalletConsumption(ctx context.Context, catalog userModelNameCatalog, page *wallet.ConsumptionPage) error {
-	fields := make([]*string, 0, len(page.Items)+len(page.UsageByModel)+len(page.ModelFilters))
+func projectWalletConsumption(ctx context.Context, catalog walletModelNameCatalog, page *wallet.ConsumptionPage) error {
+	ids := make([]string, 0, len(page.Items)+len(page.UsageByModel)+len(page.ModelFilters))
+	seen := make(map[string]bool)
+	collect := func(id string) {
+		if id != "" && !seen[id] {
+			ids = append(ids, id)
+			seen[id] = true
+		}
+	}
+	for _, row := range page.Items {
+		collect(row.OfferingID)
+	}
+	for _, row := range page.UsageByModel {
+		collect(row.OfferingID)
+	}
+	for _, row := range page.ModelFilters {
+		collect(row.OfferingID)
+	}
+	var names map[string]string
+	if catalog != nil && len(ids) != 0 {
+		var err error
+		names, err = catalog.PublicCallNamesByOffering(ctx, ids)
+		if err != nil {
+			return err
+		}
+	}
 	for i := range page.Items {
-		fields = append(fields, &page.Items[i].Model)
-	}
-	for i := range page.UsageByModel {
-		fields = append(fields, &page.UsageByModel[i].Model)
-	}
-	callNames := make([]string, len(page.ModelFilters))
-	for i := range page.ModelFilters {
-		callNames[i] = page.ModelFilters[i].PublicModelID
-		fields = append(fields, &callNames[i])
-	}
-	if err := projectUserModelRows(ctx, catalog, fields, func(value **string) (*string, *string) { return *value, nil }); err != nil {
-		return err
+		row := &page.Items[i]
+		row.Model = walletCallName(names[row.OfferingID], row.OfferingID)
 	}
 	for i := range page.ModelFilters {
 		option := &page.ModelFilters[i]
-		label := safeWalletModelFilterLabel(option.Model, option.PublicModelID)
-		// The catalog can return the original ID when there is no public alias.
-		if label == "" && callNames[i] != option.PublicModelID {
-			label = safeWalletModelFilterLabel(callNames[i], option.PublicModelID)
+		label := safeWalletModelFilterLabel(option.Model)
+		if label == "" {
+			label = safeWalletModelFilterLabel(walletCallName(names[option.OfferingID], option.OfferingID))
 		}
 		if label == "" {
 			label = "平台模型"
@@ -141,13 +159,14 @@ func projectWalletConsumption(ctx context.Context, catalog userModelNameCatalog,
 	}
 	// Missing names belong to the existing Other row, not a duplicate row
 	// or a fake ID that would be mistaken for the name of another model.
-	if catalog == nil || len(page.UsageByModel) == 0 {
+	if len(page.UsageByModel) == 0 {
 		return nil
 	}
 	usage := make([]wallet.ModelConsumption, 0, len(page.UsageByModel))
 	other := make(map[string]*big.Rat)
 	var kinds []string
 	for _, row := range page.UsageByModel {
+		row.Model = walletCallName(names[row.OfferingID], row.OfferingID)
 		if row.Model != "" {
 			usage = append(usage, row)
 			continue
@@ -171,10 +190,17 @@ func projectWalletConsumption(ctx context.Context, catalog userModelNameCatalog,
 
 var walletModelUUID = regexp.MustCompile(`(?i)\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b`)
 
-func safeWalletModelFilterLabel(label, modelID string) string {
+func walletCallName(name, offeringID string) string {
+	if strings.EqualFold(name, offeringID) || legacyOpaqueModelName(name) {
+		return ""
+	}
+	return name
+}
+
+func safeWalletModelFilterLabel(label string) string {
 	label = strings.TrimSpace(label)
 	if internalUserModelToken.MatchString(label) || walletModelUUID.MatchString(label) ||
-		(modelID != "" && strings.EqualFold(label, modelID)) || models.PublicModelDisplayName(label) != label {
+		models.PublicModelDisplayName(label) != label {
 		return ""
 	}
 	return label

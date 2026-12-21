@@ -47,17 +47,11 @@ test('user and operator calls use different paths and bearer credentials', async
   assert.deepEqual(JSON.parse(operator.calls[2].body), { account: 'second' })
 })
 
-test('only operator clients can request operation logs', async () => {
-  const user = mockClient('user', [])
-  user.client.setToken('creator-session')
-  await assert.rejects(user.client.adminOperationLogs(), { status: 404 })
-  assert.deepEqual(user.calls, [])
-
-  const operator = mockClient('admin', [{ body: { items: [] } }])
-  operator.client.setToken('operator-session')
-  await operator.client.adminOperationLogs('cursor', 'staff')
-  assert.equal(operator.calls[0].url, '/api/v1/admin/operation-logs?limit=20&cursor=cursor&account=staff')
-  assert.equal(operator.calls[0].headers.Authorization, 'Bearer operator-session')
+test('neither workspace client exposes an operation log reader', () => {
+  for (const domain of ['user', 'admin']) {
+    const { client } = mockClient(domain, [])
+    assert.equal('adminOperationLogs' in client, false)
+  }
 })
 
 test('draft probe plans and receipt reads are non-mutating; the operator-only POST confirms a fixed version with its supplied key', async () => {
@@ -106,12 +100,12 @@ test('reload restores each domain independently and 401 or logout removes its st
   assert.equal(mockClient('admin', [], storage).client.hasSession(), false)
 })
 
-test('points display removes only trailing fractional zeros without rounding', () => {
+test('points display uses the shared business number thresholds', () => {
   assert.equal(formatPoints('10'), '10')
   assert.equal(formatPoints('10.000000'), '10')
   assert.equal(formatPoints('0.000100'), '0.0001')
   assert.equal(formatPoints('0.000001'), '0.000001')
-  assert.equal(formatPoints('-12345678901234567890.123450'), '-12345678901234567890.12345')
+  assert.equal(formatPoints('-12345678901234567890.123450'), '-1234567890123456.79万')
   assert.equal(formatPoints(undefined), '—')
 })
 

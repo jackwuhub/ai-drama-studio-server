@@ -16,6 +16,7 @@ import (
 
 	"ai-drama-studio-server/internal/aicost"
 	"ai-drama-studio-server/internal/aicosttest"
+	"ai-drama-studio-server/internal/models"
 	"ai-drama-studio-server/internal/modeltemplate"
 	"ai-drama-studio-server/internal/textstream"
 	"github.com/jackc/pgx/v5"
@@ -61,7 +62,7 @@ func TestConfiguredProbeOptionsOnlyUseExplicitSavedRevision(t *testing.T) {
 	savedSteps := func() []storeStep {
 		return []storeStep{
 			{sql: "model_capability_template_versions", row: storeRow{values: []any{int64(9), raw}}},
-			{sql: "WHERE model_id=o.public_model_id", row: storeRow{values: []any{"image", int64(0), []byte(nil), (*time.Time)(nil)}}},
+			{sql: "WHERE model_id=$1 AND (offering_id=o.id OR offering_id IS NULL)", row: storeRow{values: []any{"image", int64(0), []byte(nil), (*time.Time)(nil)}}},
 			{sql: "o.upstream_model_id", row: storeRow{values: []any{model, PrimaryCredentialScope, "published", "image_edit"}}},
 		}
 	}
@@ -86,7 +87,7 @@ func TestConfiguredProbeOptionsOnlyUseExplicitSavedRevision(t *testing.T) {
 	}
 }
 
-func TestConfiguredProbeAliasSelectsBoundConnectionWithoutLegacyEvidence(t *testing.T) {
+func TestConfiguredProbeAliasSelectsBoundConnection(t *testing.T) {
 	const alias, scope, raw = "mdl-alias", "channel:sandbox", "gemini-3-pro-image-preview"
 	c := configuredProbePreset("image_generation")
 	c.Adapter = "gemini_image"
@@ -100,7 +101,7 @@ func TestConfiguredProbeAliasSelectsBoundConnectionWithoutLegacyEvidence(t *test
 	}
 }
 
-func TestUnsavedProbeValidatesAgainstBoundModelWithoutCreatingEvidence(t *testing.T) {
+func TestUnsavedProbeValidatesAgainstBoundModel(t *testing.T) {
 	const model, scope = "mdl-example", "channel:test"
 	makeService := func() *Service {
 		return &Service{DB: rawMediaMockDB{tx: &storeTx{Tx: rawMediaLookupTx{}, t: t, steps: []storeStep{
@@ -109,7 +110,7 @@ func TestUnsavedProbeValidatesAgainstBoundModelWithoutCreatingEvidence(t *testin
 	}
 	tmpl := configuredProbeTemplate(model, configuredProbePreset("image_generation"))
 	plan, err := makeService().PlanConfiguredProbe(t.Context(), model, "", "image_generation", ConfiguredProbeInput{Template: &tmpl, Parameters: map[string]json.RawMessage{"prompt": json.RawMessage(`"fixture"`)}})
-	if err != nil || plan.prepared == nil || plan.prepared.target.Model != "raw-image" || plan.RecordsConnectivity || plan.prepared.configuredEvidence != nil {
+	if err != nil || plan.prepared == nil || plan.prepared.target.Model != "raw-image" || plan.prepared.savedRevision != nil {
 		t.Fatalf("plan=%+v err=%v", plan, err)
 	}
 	tmpl.ModelID = "other"
@@ -138,7 +139,7 @@ func TestConfiguredProbeDispatchUsesFilledImageEditAndRealSource(t *testing.T) {
 	choice := configuredProbeChoice{capability: c, config: config, mode: ProbeImageToImage}
 	input := ConfiguredProbeInput{TemplateVersion: 15, Parameters: map[string]json.RawMessage{"prompt": json.RawMessage(prompt), "size": json.RawMessage(`"1024x1024"`), "output_format": json.RawMessage(`"webp"`)}, Files: map[string][][]byte{"images": {data}}}
 	plan, err := s.buildConfiguredProbe(tmpl, choice, input)
-	if err != nil || plan.Mode != "image_edit" || !plan.ReferenceImage || plan.Prompt != "" || plan.prepared.connectivity != nil || plan.prepared.expectedImageMIME != "image/webp" {
+	if err != nil || plan.Mode != "image_edit" || !plan.ReferenceImage || plan.Prompt != "" || plan.prepared.expectedImageMIME != "image/webp" {
 		t.Fatalf("unexpected diagnostic plan: %+v %v", plan, err)
 	}
 	var status string
@@ -157,31 +158,84 @@ func TestConfiguredProbeDispatchUsesFilledImageEditAndRealSource(t *testing.T) {
 	}
 }
 
-func TestConfiguredProbeEvidenceBindsActualMappingWithoutPricingOrPrivateInput(t *testing.T) {
-	s := &Service{}
-	c := configuredProbePreset("image_edit")
-	c.Parameters = append(c.Parameters, modeltemplate.Field{Name: "output_format", Label: "格式", Type: "enum", Options: []string{"png", "webp"}, Required: true})
-	tmpl := configuredProbeTemplate("gpt-image-2", c)
-	route, _ := modeltemplate.ResolveRoute(c, tmpl.ModelID)
-	choice := configuredProbeChoice{mode: ProbeImageToImage, wire: "openai_images", route: route, capability: c,
-		config: operatorProbeConfig{target: dispatchRecord{Capability: "image_edit", Model: tmpl.ModelID, Scope: PrimaryCredentialScope}}}
-	input := ConfiguredProbeInput{Parameters: map[string]json.RawMessage{"prompt": json.RawMessage(`"operator prompt"`), "output_format": json.RawMessage(`"webp"`)}, Files: map[string][][]byte{"images": {configuredProbePNG(t)}}}
-	plan, err := s.buildConfiguredProbe(tmpl, choice, input)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := plan.attachExecutionEvidence(choice, 7, input.Files); err != nil {
-		t.Fatal(err)
-	}
-	evidence := plan.prepared.configuredEvidence
-	if !plan.RecordsConnectivity || *plan.Route != route || evidence.TemplateVersion != 7 || evidence.Wire != "openai_images" || evidence.Scope != PrimaryCredentialScope ||
-		string(evidence.Mapping) != `{"mode":"image_edit","media_input_transport":"multipart"}` || string(evidence.Parameters) != `{"n":1,"output_format":"webp"}` {
-		t.Fatalf("wrong evidence: %+v", evidence)
-	}
-	var result OperatorProbeUpdate
-	s.RunOperatorProbe(t.Context(), plan, func(u OperatorProbeUpdate) { result = u })
-	if result.Stage != "failed" || plan.prepared.used.Load() {
-		t.Fatalf("unreserved activation dispatched: %+v", result)
+type successfulSavedProbeText struct {
+	TextUpstream
+	stream func([]byte, func([]byte) error) (textstream.Result, error)
+}
+
+func (m successfulSavedProbeText) Native(_ context.Context, payload []byte, _, _ bool, emit func([]byte) error) (textstream.Result, error) {
+	return m.stream(payload, emit)
+}
+
+func TestSavedProbeUsesBusinessConfigAndLocalReceiptOnly(t *testing.T) {
+	const model, rawID, operator = "mdl-diagnostic", "raw-text", "11111111-1111-4111-8111-111111111111"
+	receipt := strings.Repeat("a", 64)
+	mode := "text_chat"
+	tmpl := configuredProbeTemplate(model, configuredProbePreset(mode))
+	raw, _ := json.Marshal(tmpl)
+	for _, tc := range []struct {
+		name         string
+		version      int64
+		token, scope string
+		inactive     bool
+		want         error
+	}{
+		{"current", 7, "token", PrimaryCredentialScope, false, nil},
+		{"old revision", 8, "token", PrimaryCredentialScope, false, ErrOperatorProbeTemplate},
+		{"changed token", 7, "new-token", PrimaryCredentialScope, false, ErrOperatorProbeTemplate},
+		{"changed scope", 7, "token", "channel:other", false, ErrOperatorProbeTemplate},
+		{"inactive operator", 7, "token", PrimaryCredentialScope, true, models.ErrCatalogForbidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config := func(version int64, token string) []storeStep {
+				return []storeStep{rowStep("to_regclass('public.model_current_configurations')", true),
+					rowStep("FROM public.model_current_configurations", version, token, raw, time.Now(), rawID, "text", "published", testOffering, model)}
+			}
+			identity := func(scope string) storeStep {
+				return rowStep("SELECT o.upstream_model_id", rawID, scope, "published", "text")
+			}
+			steps := append(config(7, "token"), identity(PrimaryCredentialScope), writeStep("SELECT public.lock_model_execution_configuration"))
+			steps = append(steps, config(tc.version, tc.token)...)
+			if tc.version == 7 && tc.token == "token" {
+				steps = append(steps, identity(tc.scope))
+				if tc.scope == PrimaryCredentialScope {
+					if tc.inactive {
+						steps = append(steps, storeStep{sql: "FROM public.operators", row: storeRow{err: pgx.ErrNoRows}})
+					} else {
+						steps = append(steps, rowStep("FROM public.operators", operator))
+					}
+				}
+			}
+			tx := &storeTx{Tx: rawMediaLookupTx{}, t: t, steps: steps}
+			posts := 0
+			text := successfulSavedProbeText{stream: func(body []byte, emit func([]byte) error) (textstream.Result, error) {
+				posts++
+				if !bytes.Contains(body, []byte(`"model":"raw-text"`)) || !bytes.Contains(body, []byte(`"content":"fixture"`)) {
+					t.Fatalf("unexpected upstream body: %s", body)
+				}
+				return textstream.Result{Complete: true}, emit([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"verified\"}}]}\n\n"))
+			}}
+			s := &Service{DB: rawMediaMockDB{tx: tx}, Exits: map[string]UpstreamClients{PrimaryCredentialScope: {Text: text}}}
+			plan, err := s.PlanConfiguredProbe(t.Context(), model, "", mode, ConfiguredProbeInput{TemplateVersion: 7, Parameters: map[string]json.RawMessage{"prompt": json.RawMessage(`"fixture"`)}})
+			if err != nil || plan.prepared.savedRevision == nil {
+				t.Fatalf("saved plan: %v", err)
+			}
+			var result OperatorProbeUpdate
+			s.RunOperatorProbe(t.Context(), plan, func(u OperatorProbeUpdate) { result = u })
+			if result.Stage != "failed" || plan.prepared.used.Load() {
+				t.Fatalf("unreserved plan dispatched: %+v", result)
+			}
+			if err := s.BindConfiguredProbeReceipt(t.Context(), plan, operator, receipt); !errors.Is(err, tc.want) || len(tx.steps) != 0 || (plan.prepared.sourceReceipt == receipt) != (tc.want == nil) {
+				t.Fatalf("bind: err=%v, SQL steps=%d, receipt=%q", err, len(tx.steps), plan.prepared.sourceReceipt)
+			}
+			if tc.want == nil {
+				s.RunOperatorProbe(t.Context(), plan, func(u OperatorProbeUpdate) { result = u })
+				s.RunOperatorProbe(t.Context(), plan, func(OperatorProbeUpdate) { t.Fatal("duplicate dispatch") })
+				if posts != 1 || result.Stage != "succeeded" || result.Text != "verified" {
+					t.Fatalf("unexpected result: posts=%d, stage=%s", posts, result.Stage)
+				}
+			}
+		})
 	}
 }
 
@@ -250,12 +304,8 @@ func TestConfiguredProbeProjectsImageRoutesFromOneSavedCapability(t *testing.T) 
 		if i == 1 && plan.prepared.body["prompt"] != nil {
 			t.Fatalf("reference-only request synthesized a prompt: %s", plan.prepared.body["prompt"])
 		}
-		if err := plan.attachExecutionEvidence(choice, 1, input.Files); err != nil {
-			t.Fatal(err)
-		}
-		evidence := plan.prepared.configuredEvidence
-		if evidence.Endpoint != id || !bytes.Contains(evidence.Mapping, []byte(`"mode":"image_generation"`)) {
-			t.Fatalf("incorrect endpoint or saved template ID: %+v", evidence)
+		if plan.Route == nil || *plan.Route != route || plan.prepared.target.Capability != id {
+			t.Fatalf("incorrect endpoint or route for %s", id)
 		}
 	}
 	referenceOnly := c

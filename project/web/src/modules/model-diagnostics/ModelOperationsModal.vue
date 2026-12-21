@@ -4,6 +4,7 @@ import { AICOST_PRIMARY_SCOPE } from '../../api/types'
 import type { UpstreamChannel, UpstreamModelType, UpstreamOffering } from '../../api/types'
 import type { CapabilitySaveStatus, CapabilityTemplate, CreateOperatorModelResult, NewOperatorModelSelection, OperatorModelConfiguration } from '../../api/model-templates'
 import ModelIcon from '../../components/ModelIcon.vue'
+import { formatBusinessNumber, formatBusinessPercent, formatPriceEstimate } from '../../shared/business-number'
 import type { WorkspaceState } from '../../workspace/use-workspace'
 import CapabilityTemplateModal from './CapabilityTemplateModal.vue'
 import OperatorModelTestModal from './OperatorModelTestModal.vue'
@@ -12,7 +13,7 @@ import { currentModelPriceEstimate, newModelPriceEstimate, priceFields, validMar
 const props = defineProps<{ state: WorkspaceState; modelId: string; modelType: UpstreamModelType; snapshotId?: string; importModelId?: string; icon?: unknown;
   blocker: string; offering?: UpstreamOffering; upstreamDescription?: string; preferredMode?: 'text_to_image' | 'image_to_image';
   newModel?: NewOperatorModelSelection; initialTab?: 'configuration' | 'price' }>()
-const emit = defineEmits<{ close: []; readinessChanged: []; configurationSaved: [status: CapabilitySaveStatus]; publicDescriptionSaved: [id: string, description: string]; created: [result: CreateOperatorModelResult] }>()
+const emit = defineEmits<{ close: []; configurationSaved: [status: CapabilitySaveStatus]; publicDescriptionSaved: [id: string, description: string]; created: [result: CreateOperatorModelResult] }>()
 const editor = ref<InstanceType<typeof CapabilityTemplateModal>>()
 const draftBusy = ref(false)
 const activeTab = ref<'configuration' | 'price' | 'description'>(props.initialTab ?? 'configuration')
@@ -73,7 +74,7 @@ function applyConfiguration(configuration: OperatorModelConfiguration) {
   publicDescriptionInput.value = configuration.public_description
 }
 async function loadConfiguration() {
-  const configuration = await props.state.api.modelConfiguration(props.modelId)
+  const configuration = await props.state.api.modelConfiguration(props.offering?.offering_id ?? props.modelId)
   applyConfiguration(configuration)
   savedDescription.value = configuration.public_description
   return configuration
@@ -82,8 +83,9 @@ async function saveConfiguration(template: CapabilityTemplate) {
   const configuration = current.value
   if (!configuration || saveBlocked.value) throw new Error('当前配置不可保存。')
   const markup = markupInput.value.trim()
-  const saved = await props.state.api.saveModelConfiguration(props.modelId, {
+  const saved = await props.state.api.saveModelConfiguration(configuration.offering_id || props.modelId, {
     expected_revision: configuration.revision, expected_status: configuration.status,
+    ...(configuration.config_token ? { expected_config_token: configuration.config_token } : {}),
     legacy_price_version_id: configuration.legacy_price_version_id, template,
     markup_percent: configuration.supports_markup_edit && markup !== configuration.markup_percent ? markup : undefined,
     public_description: descriptionChange.value,
@@ -112,7 +114,7 @@ function close() { if (!draftBusy.value) emit('close') }
 function openTest() {
   if (draftBusy.value || testBlocker.value) return
   const template = editor.value?.currentTestTemplate()
-  if (template) testTemplate.value = props.newModel ? { ...template, model_id: props.newModel.modelId } : template
+  if (template) testTemplate.value = { ...template, model_id: props.newModel?.modelId ?? props.offering?.offering_id ?? props.modelId }
 }
 const popupContainer = (trigger?: HTMLElement) => trigger?.closest<HTMLElement>('.ant-modal-content') ?? document.body
 </script>
@@ -151,8 +153,8 @@ const popupContainer = (trigger?: HTMLElement) => trigger?.closest<HTMLElement>(
                 <dl v-if="priceUnit || priceRows.length || newModel?.price.operator_declared" class="price-facts">
                   <div v-if="priceUnit"><dt>计费方式</dt><dd>{{ priceUnitLabels[priceUnit] }}</dd></div>
                   <div v-if="newModel?.price.operator_declared"><dt>计费组</dt><dd>{{ newModel.price.operator_declared.billing_group }}</dd></div>
-                  <div v-if="newModel?.price.operator_declared?.upstream_usd"><dt>声明的上游单价（元）</dt><dd>{{ newModel.price.operator_declared.upstream_usd }}</dd></div>
-                  <div v-for="row in priceRows" :key="row.field"><dt>{{ priceFieldLabels[row.field] }}（积分）</dt><dd>{{ row.value }}</dd></div>
+                   <div v-if="newModel?.price.operator_declared?.upstream_usd"><dt>声明的上游单价（元）</dt><dd>{{ formatBusinessNumber(newModel.price.operator_declared.upstream_usd) }}</dd></div>
+                   <div v-for="row in priceRows" :key="row.field"><dt>{{ priceFieldLabels[row.field] }}（积分）</dt><dd>{{ formatBusinessNumber(row.value) }}</dd></div>
                 </dl>
                 <label v-if="supportsMarkup" for="model-price-markup">加价百分比</label>
                 <a-input v-if="supportsMarkup" id="model-price-markup" v-model:value="markupInput" inputmode="decimal" suffix="%" :disabled="draftBusy"
@@ -160,15 +162,15 @@ const popupContainer = (trigger?: HTMLElement) => trigger?.closest<HTMLElement>(
                 <p v-if="supportsMarkup" id="model-price-markup-help" :class="markupValid ? 'muted' : 'inline-warning'">
                   {{ markupValid ? '与模型能力和下游说明一起保存。已保存的价源不会因调整加价而替换。' : '请输入有效的非负加价百分比。' }}
                 </p>
-                <p v-else-if="current" class="muted">{{ current.markup_percent != null ? `当前加价 ${current.markup_percent}%；` : '' }}当前价源不支持修改加价。</p>
+                  <p v-else-if="current" class="muted">{{ current.markup_percent != null ? `当前加价 ${formatBusinessPercent(current.markup_percent)}；` : '' }}当前价源不支持修改加价。</p>
                 <table v-if="priceEstimate.length" class="price-estimate">
                   <caption>参考估算（AiCost 标注的 $ 按人民币元计，1 元 = 1 积分，不换汇；不代表实际结算）</caption>
                   <thead><tr><th scope="col">计费维度</th><th scope="col">上游参考成本（元）</th><th scope="col">新平台预估（积分）</th></tr></thead>
                   <tbody><tr v-for="row in priceEstimate" :key="row.field">
-                    <th scope="row">{{ row.field === 'tiered_sample' ? '每百万 Token 示例' : priceFieldLabels[row.field] }}</th><td>{{ row.upstream?.toPrecision(6) }}</td><td>{{ row.estimated?.toPrecision(6) }}</td>
+                      <th scope="row">{{ row.field === 'tiered_sample' ? '每百万 Token 示例' : priceFieldLabels[row.field] }}</th><td>{{ formatPriceEstimate(row.upstream) }}</td><td>{{ formatPriceEstimate(row.estimated) }}</td>
                   </tr></tbody>
                 </table>
-                <p v-if="priceEstimate.length && current?.price_preview?.tiered_sample" class="muted">示例按 {{ current.price_preview.tiered_sample.requests }} 次请求计算，每次输入 {{ current.price_preview.tiered_sample.input_tokens_per_request }} Token、输出 {{ current.price_preview.tiered_sample.output_tokens_per_request }} Token，不计缓存。</p>
+                 <p v-if="priceEstimate.length && current?.price_preview?.tiered_sample" class="muted">示例按 {{ formatBusinessNumber(current.price_preview.tiered_sample.requests) }} 次请求计算，每次输入 {{ formatBusinessNumber(current.price_preview.tiered_sample.input_tokens_per_request) }} Token、输出 {{ formatBusinessNumber(current.price_preview.tiered_sample.output_tokens_per_request) }} Token，不计缓存。</p>
                 <p v-else-if="!priceEstimate.length && (newModel || current) && markupValid" class="muted">当前价源没有足够的可核实费率，暂无法预估；不代表免费。</p>
               </div>
             </section>
@@ -182,7 +184,7 @@ const popupContainer = (trigger?: HTMLElement) => trigger?.closest<HTMLElement>(
                 <p class="muted" id="model-downstream-description-help">用于用户端模型卡片和详情。点击「保存配置」一并更新；留空则清除。</p>
                 <a-textarea id="model-downstream-description" v-model:value="publicDescriptionInput" :rows="5" :disabled="!canEdit || draftBusy"
                   aria-describedby="model-downstream-description-help" placeholder="例如：适合长文摘要、中文写作和代码解释。" />
-                <span :class="descriptionLength > 1000 ? 'inline-warning' : 'muted'">{{ descriptionLength }} / 1000 字</span>
+                 <span :class="descriptionLength > 1000 ? 'inline-warning' : 'muted'">{{ formatBusinessNumber(descriptionLength) }} / {{ formatBusinessNumber(1000) }} 字</span>
               </section>
             </div>
           </a-tab-pane>
@@ -202,8 +204,8 @@ const popupContainer = (trigger?: HTMLElement) => trigger?.closest<HTMLElement>(
     </a-config-provider>
   </a-modal>
   <a-modal v-if="testTemplate" open centered title="连通性测试" width="min(980px, calc(100vw - 24px))" :footer="null" :mask-closable="false" @cancel="testTemplate = undefined">
-    <OperatorModelTestModal :state="state" :model-id="newModel?.modelId ?? modelId" :blocker="blocker" :preferred-mode="preferredMode" :offering="offering" :candidate-channel="newModel?.channel.id"
-      :editing-template="testTemplate" current-only @readiness-changed="emit('readinessChanged')" />
+    <OperatorModelTestModal :state="state" :model-id="testTemplate.model_id" :legacy-model-id="offering?.public_model_id" :blocker="blocker" :preferred-mode="preferredMode" :candidate-channel="newModel?.channel.id"
+      :editing-template="testTemplate" current-only />
   </a-modal>
 </template>
 

@@ -16,7 +16,7 @@ func TestAuthenticationRoutesRejectAbsentSessionAndAPIKey(t *testing.T) {
 	s := &auth.Service{}
 	r := gin.New()
 	RegisterAuthRoutes(r, s)
-	for _, path := range []string{"/api/v1/me", "/api/v1/admin/me", "/api/v1/admin/operation-logs"} {
+	for _, path := range []string{"/api/v1/me", "/api/v1/admin/me"} {
 		for _, token := range []string{"", "Bearer pk_fake", "Bearer ses_invalid"} {
 			request := httptest.NewRequest(http.MethodGet, path, nil)
 			if token != "" {

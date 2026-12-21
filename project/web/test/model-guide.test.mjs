@@ -50,6 +50,14 @@ test('request JSON uses the selected protocol body and no embedded credential', 
   assert.doesNotMatch(gemini.json, /"model"|API_KEY/)
 })
 
+test('guide token limits are formatted only in prose; the copied request stays exact', () => {
+  const [chat] = guideModel({ capability: 'text', max_output_tokens: 123456,
+    parameters: { max_output_tokens: { maximum: 123456, default: 87654 } },
+    api: [route('openai_chat', '/v1/chat/completions')] }, value => value).routes
+  assert.match(chat.fields.find(field => field.key === 'max_tokens').condition, /上限 12\.35万.*默认值 8\.77万/)
+  assert.equal(JSON.parse(guideConnection(chat, 'published-model', PUBLIC_GATEWAY).json).max_tokens, 87654)
+})
+
 test('media requests match valid paired settings and upload required local files', () => {
   const root = 'https://api.example.test'
   const video = guideModel({ capability: 'video_generation', parameters: { count: { minimum: 5, maximum: 15 }, resolution: { values: ['720p', '1080p'] } },

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import CredentialValue from '../../components/CredentialValue.vue'
+import { formatBusinessNumber } from '../../shared/business-number.ts'
 import type { WorkspaceState } from '../../workspace/use-workspace'
 defineProps<{ state: WorkspaceState }>()
 </script>
@@ -30,7 +31,7 @@ defineProps<{ state: WorkspaceState }>()
             </template>
           </a-table-column>
           <a-table-column key="note" data-index="note" title="备注" />
-          <a-table-column key="invited_count" data-index="invited_count" title="受邀人数" />
+          <a-table-column key="invited_count" title="受邀人数"><template #default="{ record }">{{ formatBusinessNumber(record.invited_count) }}</template></a-table-column>
           <a-table-column key="created_at" title="创建时间"><template #default="{ record }">{{ state.formatTime(record.created_at) }}</template></a-table-column>
           <a-table-column key="status" title="状态"><template #default="{ record }"><a-tag :color="record.status === 'active' ? 'green' : 'default'">{{ record.status }}</a-tag></template></a-table-column>
         </a-table>

@@ -159,14 +159,3 @@ func TestWorkerControlMethodRejectsUnknownActionPath(t *testing.T) {
 		t.Fatalf("unknown worker action accepted: %d %s", response.Code, response.Body)
 	}
 }
-
-func TestWorkerControlAuditUsesOnlyFixedResourceType(t *testing.T) {
-	run, ok := operationRoutes["POST /api/v1/admin/overview/worker/run"]
-	if !ok || run.resource != "reconciliation_worker" || run.parameter != "" || run.needsResult {
-		t.Fatalf("worker action audit route: %+v", run)
-	}
-	restart, ok := operationRoutes["POST /api/v1/admin/overview/worker/restart"]
-	if !ok || restart.resource != "reconciliation_worker" || restart.parameter != "" || restart.needsResult {
-		t.Fatalf("worker restart audit route: %+v", restart)
-	}
-}

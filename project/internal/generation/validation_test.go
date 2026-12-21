@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"image/png"
+	"slices"
 	"testing"
 	"time"
 
@@ -70,7 +71,7 @@ func TestValidationBodyUsesReviewedParametersAndReference(t *testing.T) {
 }
 
 func TestValidationRejectsDraftWithoutWriting(t *testing.T) {
-	steps := append(initialStoreSteps(), rowStep("user_activation_entitlements", time.Now()), rowStep("public.schema_migrations", true),
+	steps := append(initialStoreSteps(), rowStep("user_activation_entitlements", time.Now()), rowStep("offering_id_for_legacy_model_key", testOffering), rowStep("public.schema_migrations", true),
 		storeStep{sql: "status='published' FOR SHARE", row: storeRow{err: pgx.ErrNoRows}})
 	tx := &validationTx{storeTx: &storeTx{t: t, steps: steps}}
 	service := &Service{DB: validationDB{tx}}
@@ -84,20 +85,21 @@ func TestValidationRejectsDraftWithoutWriting(t *testing.T) {
 }
 
 func TestValidationReplayReturnsOriginalJobWithoutCatalogOrQuote(t *testing.T) {
+	const skill = "00000000-0000-4000-8000-000000000099"
 	for _, matching := range []bool{true, false} {
-		fingerprint := validationFingerprint("reviewed", "")
+		fingerprint := validationFingerprint("reviewed", skill)
 		if !matching {
-			fingerprint = validationFingerprint("other-model", "")
+			fingerprint = validationFingerprint("reviewed", "")
 		}
 		steps := []storeStep{rowStep("FROM public.users", true),
 			rowStep("LEFT JOIN public.upstream_calls", testJob, "", testCall, fingerprint, testQuote, "", false)}
 		if matching {
 			steps = append(steps, rowStep("OR to_jsonb(c)->>'dispatch_activation_id' IS NOT NULL", testCall, "image_edit", "upstream", "running", "", "", "scope",
-				json.RawMessage(nil), json.RawMessage(nil), json.RawMessage(`{"n":1}`), json.RawMessage(nil), []byte(nil), "", "", false, true))
+				json.RawMessage(nil), json.RawMessage(nil), json.RawMessage(`{"n":1}`), json.RawMessage(nil), []byte(nil), "", "", false, true, false, false))
 		}
 		tx := &validationTx{storeTx: &storeTx{t: t, steps: steps}}
 		service := &Service{DB: validationDB{tx}}
-		result, streaming, err := service.SubmitValidation(t.Context(), ValidationRequest{UserID: testUser, ModelID: "reviewed", IdempotencyKey: "validation"}, func([]byte) error {
+		result, streaming, err := service.SubmitValidation(t.Context(), ValidationRequest{UserID: testUser, ModelID: "reviewed", SkillID: skill, IdempotencyKey: "validation"}, func([]byte) error {
 			t.Fatal("replay emitted a frame")
 			return nil
 		})
@@ -107,14 +109,19 @@ func TestValidationReplayReturnsOriginalJobWithoutCatalogOrQuote(t *testing.T) {
 	}
 }
 
-func TestMediaValidationRollsBackQuoteAndIntentWhenWalletCannotCoverHold(t *testing.T) {
+func TestMediaValidationRollsBackQuoteAndIntent(t *testing.T) {
+	t.Run("insufficient wallet", func(t *testing.T) { testMediaValidationRollback(t, false) })
+	t.Run("offering rejects the selected Skill", func(t *testing.T) { testMediaValidationRollback(t, true) })
+}
+
+func testMediaValidationRollback(t *testing.T, skillEnabled bool) {
 	now := time.Now().UTC()
 	const modelID = "reviewed"
 	const capability = "image_edit"
 	const parameters = `{"n":1}`
 	constraints := []byte(`{"quote_contract":{"fixed_maximum":1,"platform_maximum":1,"parameters":{"n":{"maximum":1}}}}`)
 	rule := []byte(`{"unit":"request","per_request":"2"}`)
-	quoteModel := rowStep("AND o.public_model_id=$2", testOffering, modelID, "Test model", "", capability, []byte(parameters),
+	quoteModel := rowStep("AND o.id=($2::text)::uuid", testOffering, modelID, "Test model", "", capability, []byte(parameters),
 		"request", "2 points per request", "2.000000", testReview, constraints, testPrice, 1, now.Add(-time.Minute), (*time.Time)(nil), rule)
 	contract := pricing.Contract{ID: testReview, Reviewed: true, TestPassed: true, Unit: pricing.Request, FixedMaximum: 1,
 		PlatformMaximum: 1, ReviewMaxPoints: "2.000000", AllowedParameters: map[string]pricing.ParameterSpec{"n": {Maximum: 1}}}
@@ -125,10 +132,10 @@ func TestMediaValidationRollsBackQuoteAndIntentWhenWalletCannotCoverHold(t *test
 	}
 	var createdQuote string
 	usage := []byte(`{"requests":1}`)
-	steps := append(initialStoreSteps(), rowStep("user_activation_entitlements", now), rowStep("public.schema_migrations", true),
-		rowStep("status='published' FOR SHARE", testOffering), activationSchemaStep(false), rowStep("AND o.id=$2 FOR SHARE", capability, constraints), quoteModel)
-	steps = append(steps, initialStoreSteps()...)
-	steps = append(steps, rowStep("public.schema_migrations", true), rowStep("public.model_offerings", testOffering), rowStep("user_activation_entitlements", now), activationSchemaStep(false), activationSchemaStep(false), quoteModel,
+	steps := append(initialStoreSteps(), rowStep("user_activation_entitlements", now), rowStep("offering_id_for_legacy_model_key", testOffering), rowStep("public.schema_migrations", true),
+		rowStep("status='published' FOR SHARE", testOffering), activationSchemaStep(false), rowStep("AND o.id=$2 FOR SHARE", capability, constraints), activationSchemaStep(false), quoteModel)
+	steps = append(steps, rowStep("FROM public.users", true), storeStep{sql: "j.offering_id=($4::text)::uuid", row: storeRow{err: pgx.ErrNoRows}})
+	steps = append(steps, rowStep("public.schema_migrations", true), rowStep("SELECT 1 FROM public.model_offerings", 1), rowStep("user_activation_entitlements", now), activationSchemaStep(false), activationSchemaStep(false), quoteModel,
 		storeStep{sql: "INSERT INTO public.quotes", exec: func(args []any) (pgconn.CommandTag, error) {
 			createdQuote = args[0].(string)
 			if args[1] != testUser || args[2] != testOffering || args[4].(json.RawMessage) == nil || string(args[4].(json.RawMessage)) != parameters || args[5] != "2.000000" || args[6] != "2.000000" || args[9] != "" {
@@ -148,14 +155,27 @@ func TestMediaValidationRollsBackQuoteAndIntentWhenWalletCannotCoverHold(t *test
 		rowStep("SELECT available_points>0", true),
 		writeStep("UPDATE public.quotes"), rowStep("INSERT INTO public.generation_jobs", testJob), rowStep("INSERT INTO public.upstream_calls", testCall),
 	)
-	steps = append(steps, postpayWalletSteps("1.999999")...)
+	walletPoints := "1.999999"
+	var skillID string
+	wantErr := wallet.ErrInsufficientPoints
+	if skillEnabled {
+		skillID, walletPoints, wantErr = "00000000-0000-4000-8000-000000000099", "3.000000", ErrValidationSkill
+	}
+	steps = append(steps, postpayWalletSteps(walletPoints)...)
+	if skillEnabled {
+		steps = append(steps, writeStep("UPDATE public.wallets"), writeStep("INSERT INTO public.wallet_ledger"), storeStep{sql: "FROM public.skills s", row: storeRow{err: pgx.ErrNoRows}, queryArgs: func(args []any) {
+			if !slices.Equal(args, []any{skillID, testOffering, capability}) {
+				t.Fatalf("Skill must be checked against the admitted offering UUID and capability: %v", args)
+			}
+		}})
+	}
 	tx := &validationTx{storeTx: &storeTx{t: t, steps: steps}}
 	service := &Service{DB: validationDB{tx}}
-	result, streaming, err := service.SubmitValidation(t.Context(), ValidationRequest{UserID: testUser, ModelID: modelID, IdempotencyKey: "validation"}, func([]byte) error {
+	result, streaming, err := service.SubmitValidation(t.Context(), ValidationRequest{UserID: testUser, ModelID: modelID, SkillID: skillID, IdempotencyKey: "validation"}, func([]byte) error {
 		t.Fatal("media emitted a frame")
 		return nil
 	})
-	if !errors.Is(err, wallet.ErrInsufficientPoints) || result.JobID != "" || streaming || !tx.rolledBack || len(tx.steps) != 0 {
+	if !errors.Is(err, wantErr) || result.JobID != "" || streaming || !tx.rolledBack || len(tx.steps) != 0 {
 		t.Fatalf("result=%+v streaming=%v err=%v rollback=%v remaining=%d", result, streaming, err, tx.rolledBack, len(tx.steps))
 	}
 }

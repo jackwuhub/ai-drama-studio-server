@@ -137,13 +137,7 @@ func TestRemoveUnlistedOfferingPreservesReferencedHistory(t *testing.T) {
 		steps        []listingStep
 		want         error
 	}{
-		{name: "unused draft can be added again", status: "draft", steps: []listingStep{
-			row("model_draft_removal_allowed", true), {query: "set_config('app.discard_model_draft'"},
-			{query: "DELETE FROM public.model_capability_template_versions"}, {query: "DELETE FROM public.price_versions"}, {query: "DELETE FROM public.model_offerings"},
-		}},
-		{name: "draft with history archives", status: "draft", steps: []listingStep{
-			row("model_draft_removal_allowed", false), {query: "SET status='retired'"},
-		}},
+		{name: "draft archives without checking history", status: "draft", steps: []listingStep{{query: "SET status='retired', operator_public_description=NULL"}}},
 		{name: "withdrawn archives", status: "unpublished", steps: []listingStep{{query: "SET status='retired'"}}},
 		{name: "published blocked", status: "published", want: ErrModelDraftRemovalBlocked},
 		{name: "legacy listing blocked", status: "draft", listed: true, want: ErrModelDraftRemovalBlocked},
@@ -151,7 +145,6 @@ func TestRemoveUnlistedOfferingPreservesReferencedHistory(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			steps := []listingStep{
-				row("SELECT public_model_id", "model"), {query: "lock_model_execution_configuration"},
 				row("FOR UPDATE", tc.status, tc.listed),
 			}
 			tx := &listingTestTx{t: t, steps: append(steps, tc.steps...)}

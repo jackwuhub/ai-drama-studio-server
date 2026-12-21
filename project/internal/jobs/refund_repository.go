@@ -10,7 +10,7 @@ import (
 // A positive job amount is not enough: only return points actually posted in
 // the immutable wallet ledger. Each charge may have used a hold, so its net
 // effect is the sum of both deltas. Older jobs use their reservation as source.
-const postedChargeSQL = `(j.status='succeeded' AND j.charged_points>0 AND EXISTS (
+const postedChargeSQL = `(j.charged_points>0 AND EXISTS (
 	SELECT 1 FROM public.wallet_ledger l WHERE l.entry_type='generation_charge'
 	AND l.source_id=COALESCE(j.reservation_id,j.id) AND l.user_id=j.user_id
 	AND -(l.delta_available+l.delta_reserved)=j.charged_points))`

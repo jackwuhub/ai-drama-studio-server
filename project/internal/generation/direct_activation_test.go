@@ -60,7 +60,7 @@ func TestActivationTieredIntentHasNoQuoteOrWalletHold(t *testing.T) {
 	}
 }
 
-func TestSingleConfigurationAdmissionWritesOnlyTaskSnapshots(t *testing.T) {
+func TestSingleConfigurationAdmissionPinsPriceAndKeepsDispatchEvidence(t *testing.T) {
 	now := time.Now().UTC()
 	req := PostpayRequest{ReserveRequest: storeRequest(), ModelID: "current-text", Capability: "text", Endpoint: "chat"}
 	req.QuoteID, req.KeyID = "", testKey
@@ -68,11 +68,11 @@ func TestSingleConfigurationAdmissionWritesOnlyTaskSnapshots(t *testing.T) {
 		admissionTimeStep(req.KeyID, now), activationSchemaStep(true), rowStep("to_regclass('public.model_current_configurations')", true),
 		rowStep("FOR SHARE OF c", testActivation, "text", "chat", "scope", "upstream", "",
 			[]byte(`{"activation_max_output_tokens":4096,"text_wire_protocol":"openai_chat"}`), []byte(`{"model_name":"upstream"}`), []byte(`{"unit":"tiered"}`),
-			testOffering, 1, now.Add(-time.Minute), []byte(`{"provider":"aicost","price_multiplier":"1"}`), "tiered", true),
+			testOffering, 1, now.Add(-time.Minute), []byte(`{"provider":"aicost","price_multiplier":"1"}`), "tiered", true, testPrice, (*time.Time)(nil)),
 		activationSchemaStep(true), lockKeyForAdmissionStep(), rowStep("model_billing_snapshot", true), rowStep("SELECT available_points>0", true))
 	intent := rowStep("FROM public.model_current_configurations c WHERE c.offering_id=$4 AND c.config_token=$5", testJob)
 	intent.queryArgs = func(args []any) {
-		if args[4] != testActivation || args[2] != "" || args[10] != "0.000000" {
+		if args[4] != testActivation || args[2] != "" || args[10] != "0.000000" || args[11] != testPrice {
 			t.Errorf("unexpected snapshot admission: %v", args)
 		}
 	}
@@ -126,6 +126,48 @@ func TestActivationMediaRequiresEvidenceFromSameContract(t *testing.T) {
 			!matching && !errors.Is(err, ErrQuoteEvidence) || len(tx.steps) != 0 {
 			t.Fatalf("matching=%v job=%+v error=%v remaining=%d", matching, job, err, len(tx.steps))
 		}
+	}
+}
+
+func TestVersionedCurrentConfigurationAcceptsOriginalSnapshotQuoteFingerprint(t *testing.T) {
+	now := time.Now().UTC()
+	const maximum = "2.000000"
+	rule := []byte(`{"unit":"request","per_request":"2"}`)
+	constraints := []byte(`{"quote_contract":{"fixed_maximum":1,"platform_maximum":1,"parameters":{}}}`)
+	contract := pricing.Contract{ID: testActivation, Configured: true, CurrentConfiguration: true, Unit: pricing.Request,
+		FixedMaximum: 1, PlatformMaximum: 1, ReviewMaxPoints: maximum, AllowedParameters: map[string]pricing.ParameterSpec{}}
+	for _, test := range []struct {
+		name, quoteVersion, fingerprintVersion string
+		wantErr                                bool
+	}{
+		{"legacy snapshot", testActivation, testActivation, false},
+		{"pinned version", testPrice, testPrice, false},
+		{"copied legacy fingerprint", testPrice, testActivation, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			req := ReserveRequest{QuoteID: testQuote, RequestParameters: []byte(`{}`)}
+			price := pricing.Version{ID: test.fingerprintVersion, OfferingID: testOffering,
+				Number: 2, EffectiveAt: now.Add(-time.Minute), Rule: pricing.Rule{Unit: pricing.Request, PerRequest: "2"}}
+			q, fingerprint, err := pricing.NewBoundedQuote(contract, price, req.RequestParameters, now, now.Add(time.Minute))
+			if err != nil {
+				t.Fatal(err)
+			}
+			q.VersionID = test.quoteVersion
+			tx := &storeTx{t: t, steps: []storeStep{activationSchemaStep(true),
+				rowStep("to_regclass('public.model_current_configurations')", true),
+				rowStep("FOR SHARE OF c", testActivation, "image_generation", "image_generation", "scope", "upstream", maximum,
+					constraints, []byte(`{"model_name":"upstream"}`), rule, testOffering, 2, price.EffectiveAt,
+					[]byte(`{"provider":"aicost","price_multiplier":"1"}`), "request", true, testPrice, (*time.Time)(nil)),
+				rowStep("model_quote_snapshot->'expected_usage'", []byte(`{"requests":1}`), []byte(`{"requests":1}`), []byte(req.RequestParameters), fingerprint)}}
+			got, err := (repository{tx: tx}).verifyQuote(t.Context(), req, reservationQuote{Quote: q}, now, true, testActivation)
+			if test.wantErr {
+				if !errors.Is(err, ErrQuoteEvidence) {
+					t.Fatalf("mismatched fingerprint accepted: %+v, %v", got, err)
+				}
+			} else if err != nil || got.Price.ID != testPrice || got.StoredFingerprint != fingerprint {
+				t.Fatalf("quote did not verify against its original fingerprint and pin the current immutable price: %+v, %v", got, err)
+			}
+		})
 	}
 }
 
@@ -195,7 +237,7 @@ func TestPendingDispatchIncludesCurrentAndLegacyProvenance(t *testing.T) {
 			t.Errorf("pending dispatch SQL missing %q", predicate)
 		}
 	}
-	if strings.Contains(query, "OR (j.status='submit_unknown'") {
+	if !strings.Contains(query, "(c.observed_result IS NOT NULL OR (j.capability <> 'text' AND c.upstream_task_id IS NOT NULL))") {
 		t.Fatal("response-incomplete text tasks must not be treated as output-bearing reconciliations")
 	}
 }

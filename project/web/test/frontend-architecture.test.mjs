@@ -5,6 +5,43 @@ import { createMockApi } from '../src/api/mock.ts'
 
 const read = path => readFileSync(new URL(path, import.meta.url), 'utf8')
 
+test('both workspaces share the glass navigation insets and corner radius', () => {
+  const layout = read('../src/layouts/WorkspaceLayout.vue')
+  assert.match(layout, /class="pro-shell operator-glass"/)
+  assert.match(layout, /<header class="pro-header pro-header-glass">\s*<svg class="pro-glass-filter"/)
+  const styles = read('../src/styles/app.css')
+  assert.match(styles, /\.operator-glass \.pro-sider \{\s*inset-block: var\(--operator-glass-gap\);[^}]*border-radius: var\(--operator-glass-radius\)/)
+  assert.match(styles, /\.pro-header\.pro-header-glass::before \{[^}]*inset: var\(--operator-glass-gap\) var\(--operator-glass-side-gap\);[^}]*border-radius: var\(--operator-glass-radius\)/)
+})
+
+test('glass styling includes portalled overlays and preserves solid table backgrounds', () => {
+  const entry = read('../src/main.ts')
+  const glass = read('../src/styles/liquid-glass.css')
+  assert.match(entry, /import '\.\/styles\/liquid-glass\.css'/)
+  assert.match(entry, /document\.documentElement\.setAttribute\('data-workspace-glass'/)
+  for (const surface of ['.ant-card', '.catalog-card', '.summary-card', '.ops-block', '.ant-modal-content', '.ant-drawer-content', '.ant-dropdown-menu', '.ant-popover-inner', '.ant-select-dropdown', '.ant-picker-panel-container', '.ant-tooltip-inner']) {
+    assert.ok(glass.includes(surface), surface)
+  }
+  assert.match(glass, /\.ant-table\s*\{ background: var\(--pro-surface\)/)
+  assert.match(glass, /prefers-reduced-transparency: reduce[\s\S]*backdrop-filter: none/)
+  assert.match(glass, /:is\(\.pro-content, \.pro-auth-content, \.ant-modal, \.ant-drawer, \.ant-popover\) :is\(\s*\.ant-btn-default, \.ant-btn-dashed, \.ant-btn-primary/)
+  assert.match(glass, /@media \(prefers-reduced-motion: no-preference\)[\s\S]*animation: glass-modal-zoom-in/)
+  assert.match(glass, /@keyframes glass-modal-zoom-in \{ from \{ transform: scale\(\.86\); \} to \{ transform: none; \} \}/)
+  assert.match(glass, /\.ant-modal-content \{\s*-webkit-backdrop-filter: blur\(9px\);\s*backdrop-filter: blur\(9px\)/)
+  assert.match(glass, /:is\(\.ant-dropdown, \.ant-select-dropdown, \.ant-picker-dropdown, \.ant-popover, \.ant-tooltip\):is\([^)]+\.ant-slide-up-enter[^)]+\) \{[^}]+opacity: 1;/)
+  assert.match(glass, /@keyframes glass-popup-in \{ from \{ translate: 0 3px; \} to \{ translate: none; \} \}/)
+  assert.match(glass, /\.ant-segmented-item-selected:not\(\.ant-segmented-item-disabled\), \.ant-segmented-thumb,\s*\.ant-radio-group > \.ant-radio-button-wrapper-checked[^\n]+\n\) \{\s*background: var\(--material-option-fill\);\s*box-shadow: var\(--material-option-shadow\)/)
+})
+
+test('login and overview keep default sizing while other workspace pages use small controls', () => {
+  assert.doesNotMatch(read('../src/App.vue'), /component-size/)
+  const layout = read('../src/layouts/WorkspaceLayout.vue')
+  assert.match(layout, /<a-config-provider :component-size="!state\.profile \|\| state\.currentTab === '概览' \? undefined : 'small'"/)
+  assert.match(layout, /<header class="pro-auth-header">[^\n]*<a-tag v-if="state\.mockMode" color="orange">/)
+  assert.doesNotMatch(read('../src/components/auth/AuthPanel.vue'), /\bsize="large"/)
+  assert.doesNotMatch(read('../src/modules/model-diagnostics/index.vue'), /\.model-table[^{}]*\{[^}]*\bpadding(?:-inline)?:/)
+})
+
 test('mock mode is development-only and real API uses configurable base URL', () => {
   const workspace = read('../src/workspace/use-workspace.ts')
   const client = read('../src/api/client.ts')
@@ -63,13 +100,12 @@ test('only the user and operator HTML entries remain, with no API Key playground
   assert.equal(existsSync(new URL('../api-playground/index.html', import.meta.url)), false)
 })
 
-test('only the operator workspace exposes an operation log page and menu item', () => {
+test('neither workspace exposes an operation log page or menu item', () => {
   const layout = read('../src/layouts/WorkspaceLayout.vue')
-  assert.doesNotMatch(layout.slice(layout.indexOf('const userPages'), layout.indexOf('const adminPages')), /操作记录|modules\/operations/)
-  assert.match(layout.slice(layout.indexOf('const adminPages'), layout.indexOf('const pages')), /'操作记录': defineAsyncComponent\(\(\) => import\('\.\.\/modules\/operations\/index\.vue'\)\)/)
-  assert.doesNotMatch(layout.match(/title: '工作空间', items: \[[^\]]*\]/)?.[0] ?? '', /操作记录/)
-  assert.match(layout, /title: 'WORKSPACE \/ 工作空间', items: \[[^\]]*'操作记录'/)
+  assert.doesNotMatch(layout, /操作记录|modules\/operations/)
+  assert.equal(existsSync(new URL('../src/modules/operations/index.vue', import.meta.url)), false)
   assert.doesNotMatch(layout, /服务器错误日志|modules\/server-errors/)
+  assert.equal('adminOperationLogs' in createMockApi('admin'), false)
 })
 
 test('UTC+8 date pickers emit wall-clock string values for API filters', () => {
@@ -85,19 +121,41 @@ test('UTC+8 date pickers emit wall-clock string values for API filters', () => {
   assert.match(referrals, /new Set\(Array\.isArray\(keys\)/)
 })
 
-test('the operator task page shows a seven-day trend above the table and filters status in the form', () => {
+test('the operator task page shows a read-only flow and filters status in the list', () => {
   const view = read('../src/modules/admin-generations/index.vue')
-  assert.doesNotMatch(view, /<StatusCards|adminGenerationCounts/)
-  assert.match(view, /<a-table-column key="status"[^>]*><template[^>]*>\s*\{\{ adminStatusLabel\(record\) \}\}\s*<\/template>/)
+  assert.doesNotMatch(view, /<StatusCards|generationStatusOptions|<EChart|adminOverview\(|近 7 天任务趋势/)
+  assert.match(view, /<a-table-column key="status"[^>]*><template[^>]*>\s*\{\{ adminStatusLabel\(record\) \}\}\s*<div[^>]*>\{\{ taskSettlementLabel\(record\) \}\}<\/div>\s*<\/template>/)
   assert.match(view, /inspectedTask\.status_reason === 'response_incomplete'[^>]*>\s*<dt>状态原因<\/dt><dd>响应不完整/)
-  assert.match(view, /adminOverview\(7, trendRequest\.signal\)/)
-  assert.match(view, /<EChart[^>]+>[\s\S]*<a-form[^>]+applyAdminGenerationFilters\(selectedStatus\)[\s\S]*label="状态"><a-select[^>]+generationStatusOptions[\s\S]*<a-table/)
+  assert.match(view, /<\/script>\s*<template>\s*<GenerationFlow\b[^>]+:counts="state\.adminGenerationCounts"[^>]+@refresh="state\.refreshAdminGenerations"\s*\/>/)
+  assert.match(view, /<a-card title="生成任务运营列表"[\s\S]*?<a-form[^>]+@submit\.prevent="submitFilters"[\s\S]*?<\/a-form>[\s\S]*?<a-table class="task-table"/)
+  assert.match(view, /origins\.every\(origin => origin\.bottom <= boundary\)/)
+  assert.match(view, /<Teleport v-if="filterTarget && filterShortcut" :to="filterTarget">\s*<div[^>]*class="task-header-filters"[^>]*>\s*<a-select[^>]*@change="changeQuickType"[^>]*\/>\s*<a-select[^>]*@change="changeQuickStatus"[^>]*\/>\s*<\/div>\s*<\/Teleport>/)
+  assert.match(view, /prefers-reduced-motion: reduce[\s\S]*control\.animate/)
   assert.match(view, /label="模型 ID（精确匹配）"[^>]*><a-input v-model:value="state\.adminGenerationFilters\.model_id"/)
+  const flow = read('../src/modules/admin-generations/GenerationFlow.vue')
+  for (const step of ['start', 'reserved', 'submitting', 'queued', 'running', 'result', 'succeeded', 'submit_unknown', 'failed', 'settlement_pending', 'resume']) {
+    assert.match(flow, new RegExp(`id: '${step}', column:`))
+  }
+  for (const branch of ['submit_unknown', 'failed', 'timeout-to-failed', 'settlement_pending', 'settled', 'resume', 'resume-to-result', 'resume-to-failed']) {
+    assert.match(flow, new RegExp(`id: '${branch}', from:`))
+  }
+  assert.match(flow, /查到原任务并确认有结果，可进入结算[\s\S]*上游明确失败则归入失败/)
+  assert.match(flow, /class="branch-light" pathLength="100"/)
+  assert.match(flow, /class="flow-rail" tabindex="0" role="region"/)
+  assert.match(flow, /\.flow-rail \{[^}]*overflow-x: auto/)
+  assert.match(flow, /\.flow-map \{[^}]*min-width: 1000px/)
+  assert.doesNotMatch(flow, /\.paths\s*[^{}]*\{[^}]*display: none/)
+  assert.match(flow, /\.has-flow \.branch-light[^}]+animation: branch-sweep/)
+  assert.doesNotMatch(flow, /emit\('select'/)
+  assert.match(view, /v-model:value="state\.adminGenerationFilters\.status"/)
+  assert.match(flow, /v-if="node\.filter && node\.id !== 'succeeded'"/)
+  assert.match(flow, /:disabled="busy" @click="emit\('refresh'\)"/)
+  assert.match(flow, /@media \(prefers-reduced-motion: reduce\)/)
   const options = read('../src/modules/generations/status.ts')
   const cards = read('../src/modules/generations/StatusCards.vue')
   assert.match(options, /settlement_pending: '待结算'/)
   assert.match(cards, /:aria-pressed="status === option\.value"/)
-  assert.match(cards, /counts\[option\.value\] \?\? 0/)
+  assert.match(cards, /formatBusinessNumber\(statusCount\(option\.value\)\)/)
 })
 
 test('task lists preserve column widths and move operator billing detail out of rows', () => {
@@ -120,7 +178,6 @@ test('development mock writes remain visible through scoped reads', async () => 
   const creator = createMockApi('user')
   const creatorLogin = await creator.login('creator', 'demo password')
   creator.setToken(creatorLogin.access_token, creatorLogin.refresh_token)
-  await assert.rejects(creator.adminOperationLogs(), { status: 404 })
   const invite = await creator.createInviteCode('验收')
   const key = await creator.createKey('验收', [], '1', null)
   assert.match(invite.secret, /^[A-Z0-9]{6}$/)
@@ -175,9 +232,6 @@ test('development mock writes remain visible through scoped reads', async () => 
   await assert.rejects(api.refundGeneration(task.id, '测试退还'), { status: 401 })
   const login = await api.login('operator', 'demo password')
   api.setToken(login.access_token, login.refresh_token)
-  const operation = (await api.adminOperationLogs()).items.find(event => event.action === 'auth.login')
-  assert.equal(operation.actor_type, 'operator')
-  assert.ok((await api.adminOperationLogs('', operation.actor_account.toUpperCase())).items.some(event => event.id === operation.id))
   const walletBefore = await api.wallet()
   assert.equal((await api.refundGeneration(task.id, '测试退还')).refund_amount, '1.000000')
   assert.equal((await api.refundGeneration(task.id, '测试退还')).replayed, true)
@@ -254,7 +308,7 @@ test('development mock writes remain visible through scoped reads', async () => 
   assert.ok(candidates.price_version_id)
   assert.deepEqual(candidates.capability_ids, [evidence.capability_id])
   assert.deepEqual(candidates.test_ids, [evidence.test_id])
-  assert.equal(reviewed.connectivity_status, 'passed')
+  assert.equal(reviewed.connectivity_status, 'untested')
   await api.setUpstreamOfferingEnabled(offering_id, true)
   await assert.rejects(api.saveUpstreamPriceDraft(public_model_id, {
     snapshot_id: source_snapshot_id, model_id: offering.model_id, expected_version: cleared.version, markup_percent: '20',

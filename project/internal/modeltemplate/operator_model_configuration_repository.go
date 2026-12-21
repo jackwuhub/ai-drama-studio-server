@@ -9,10 +9,12 @@ import (
 	"ai-drama-studio-server/internal/models"
 	"ai-drama-studio-server/internal/pricing"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 type UpdateOperatorModelInput struct {
 	ExpectedRevision     int64    `json:"expected_revision"`
+	ExpectedConfigToken  string   `json:"expected_config_token,omitempty"`
 	ExpectedStatus       string   `json:"expected_status"`
 	LegacyPriceVersionID string   `json:"legacy_price_version_id,omitempty"`
 	Template             Template `json:"template"`
@@ -29,6 +31,7 @@ type OperatorModelConfigurationView struct {
 	ModelType            string                       `json:"model_type"`
 	Status               string                       `json:"status"`
 	Revision             int64                        `json:"revision"`
+	ConfigToken          string                       `json:"config_token,omitempty"`
 	Template             Template                     `json:"template"`
 	PublicDescription    string                       `json:"public_description"`
 	BillingUnit          string                       `json:"billing_unit,omitempty"`
@@ -45,14 +48,19 @@ type operatorModelIdentity struct {
 }
 
 func readOperatorModelIdentity(ctx context.Context, tx pgx.Tx, modelID string, lock bool) (operatorModelIdentity, error) {
-	id := operatorModelIdentity{modelID: modelID}
-	query := `SELECT id::text,upstream_model_id,status,CASE capability WHEN 'text' THEN 'text' WHEN 'video_generation' THEN 'video'
+	var id operatorModelIdentity
+	lookup := `id=public.offering_id_for_legacy_model_key($1)`
+	var uuid pgtype.UUID
+	if uuid.Scan(modelID) == nil && uuid.Valid {
+		lookup = `id=$1`
+	}
+	query := `SELECT id::text,public.offering_legacy_model_key(id),upstream_model_id,status,CASE capability WHEN 'text' THEN 'text' WHEN 'video_generation' THEN 'video'
 		WHEN 'image_generation' THEN 'image' WHEN 'image_edit' THEN 'image' ELSE 'other' END,
-		COALESCE(operator_public_description,'') FROM public.model_offerings WHERE public_model_id=$1 AND status<>'retired'`
+		COALESCE(operator_public_description,'') FROM public.model_offerings WHERE ` + lookup + ` AND status<>'retired'`
 	if lock {
 		query += ` FOR UPDATE`
 	}
-	err := tx.QueryRow(ctx, query, modelID).Scan(&id.offeringID, &id.upstreamID, &id.status, &id.modelType, &id.description)
+	err := tx.QueryRow(ctx, query, modelID).Scan(&id.offeringID, &id.modelID, &id.upstreamID, &id.status, &id.modelType, &id.description)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return id, ErrNotFound
 	}
@@ -61,13 +69,14 @@ func readOperatorModelIdentity(ctx context.Context, tx pgx.Tx, modelID string, l
 
 func operatorModelView(id operatorModelIdentity, c models.CurrentConfiguration, legacyPriceID string) (OperatorModelConfigurationView, error) {
 	v := OperatorModelConfigurationView{PublicModelID: id.modelID, OfferingID: id.offeringID, UpstreamModelID: id.upstreamID,
-		ModelType: id.modelType, Status: id.status, Revision: c.Revision, PublicDescription: id.description,
-		Template:    Template{SchemaVersion: SchemaVersion, ModelID: id.modelID, Capabilities: []Capability{}},
+		ModelType: id.modelType, Status: id.status, Revision: c.Revision, ConfigToken: c.Token, PublicDescription: id.description,
+		Template:    Template{SchemaVersion: SchemaVersion, ModelID: id.offeringID, Capabilities: []Capability{}},
 		BillingUnit: c.BillingUnit, LegacyPriceVersionID: legacyPriceID}
 	if len(c.Specification) > 0 {
-		if err := json.Unmarshal(c.Specification, &v.Template); err != nil || v.Template.ModelID != id.modelID {
+		if err := json.Unmarshal(c.Specification, &v.Template); err != nil || v.Template.ModelID != id.modelID && v.Template.ModelID != id.offeringID {
 			return OperatorModelConfigurationView{}, ErrStorage
 		}
+		v.Template.ModelID = id.offeringID
 		v.Template = editableLegacyDraft(v.Template)
 		if v.Template.Capabilities == nil {
 			v.Template.Capabilities = []Capability{}
@@ -142,10 +151,17 @@ func (s *Service) UpdateOperatorModel(ctx context.Context, operator, publicModel
 	if s == nil || s.pool == nil {
 		return OperatorModelConfigurationView{}, ErrStorage
 	}
-	if input.Template.ModelID != publicModelID || input.ExpectedRevision < 0 ||
+	if input.ExpectedRevision < 0 ||
 		(input.ExpectedRevision == 0) != (input.LegacyPriceVersionID != "") ||
 		(input.ExpectedStatus != "draft" && input.ExpectedStatus != "unpublished" && input.ExpectedStatus != "published") {
 		return OperatorModelConfigurationView{}, ErrInvalid
+	}
+	var offeringKey pgtype.UUID
+	if offeringKey.Scan(publicModelID) == nil && offeringKey.Valid && input.ExpectedRevision > 0 {
+		var token pgtype.UUID
+		if token.Scan(input.ExpectedConfigToken) != nil || !token.Valid {
+			return OperatorModelConfigurationView{}, ErrInvalid
+		}
 	}
 	if err := ValidateEditable(input.Template); err != nil {
 		return OperatorModelConfigurationView{}, err
@@ -168,7 +184,12 @@ func (s *Service) UpdateOperatorModel(ctx context.Context, operator, publicModel
 		if err != nil || !available {
 			return ErrStorage
 		}
-		if _, err := tx.Exec(ctx, `SELECT public.lock_model_execution_configuration($1)`, publicModelID); err != nil {
+		target, err := readOperatorModelIdentity(ctx, tx, publicModelID, false)
+		if err != nil {
+			return err
+		}
+		// Keep the same lock key as any remaining legacy writer until cutover.
+		if _, err := tx.Exec(ctx, `SELECT public.lock_model_execution_configuration($1)`, target.modelID); err != nil {
 			return err
 		}
 		var activeOperator string
@@ -182,8 +203,13 @@ func (s *Service) UpdateOperatorModel(ctx context.Context, operator, publicModel
 		if err != nil {
 			return err
 		}
-		if id.status != input.ExpectedStatus {
+		if id.status != input.ExpectedStatus || id.offeringID != target.offeringID {
 			return ErrConflict
+		}
+		// Older editor clients can still echo their legacy template marker;
+		// the current editor must use the already locked offering record.
+		if input.Template.ModelID != id.offeringID && input.Template.ModelID != id.modelID {
+			return ErrInvalid
 		}
 		for _, c := range input.Template.Capabilities {
 			if !allowsCapability(id.modelType, id.upstreamID, c.ID) {
@@ -204,7 +230,8 @@ func (s *Service) UpdateOperatorModel(ctx context.Context, operator, publicModel
 				return ErrConflict
 			}
 		}
-		if errors.Is(err, pgx.ErrNoRows) || err == nil && current.Revision != input.ExpectedRevision {
+		if errors.Is(err, pgx.ErrNoRows) || err == nil && (current.Revision != input.ExpectedRevision ||
+			input.ExpectedConfigToken != "" && current.Token != input.ExpectedConfigToken) {
 			return ErrConflict
 		}
 		if err != nil {
@@ -219,7 +246,10 @@ func (s *Service) UpdateOperatorModel(ctx context.Context, operator, publicModel
 		if err != nil {
 			return err
 		}
-		next.Specification = raw
+		next.Specification, err = models.BindCurrentConfigurationOffering(raw, id.offeringID)
+		if err != nil {
+			return err
+		}
 		next, err = models.PrepareCurrentConfiguration(ctx, tx, current, next, id.status == "published")
 		if err != nil {
 			return err

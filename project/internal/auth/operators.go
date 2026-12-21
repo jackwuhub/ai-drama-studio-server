@@ -49,7 +49,7 @@ func (s *Service) DisableOperator(ctx context.Context, actor Principal, targetID
 	if err := w.passwordRevoke(ctx, Operator, targetID); err != nil {
 		return err
 	}
-	if err := recordOperation(ctx, tx, actor, "operator.disabled", "operator", targetID); err != nil {
+	if err := recordOperatorAudit(ctx, tx, actor.ID, "operator.disabled", "operator", targetID); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)

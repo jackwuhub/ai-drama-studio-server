@@ -43,7 +43,7 @@ func (s *Service) startRecovery() {
 				continue
 			}
 			info, e := file.Info()
-			if e != nil || time.Since(info.ModTime()) > 30*time.Minute || info.Size() > 256<<10 {
+			if e != nil || time.Since(info.ModTime()) > receiptLifetime || info.Size() > 256<<10 {
 				continue
 			}
 			path := filepath.Join(base, file.Name())
@@ -111,7 +111,7 @@ func (s *Service) resume(path string, j journal, runner observationRunner) {
 			j.Billing = Billing{Status: u.BillingStatus, Consume: u.ConsumeUSD, Refund: u.RefundUSD, Net: u.NetUSD}
 		}
 		if j.Status == "succeeded" && len(u.Media) > 0 && len(u.Media) <= 128<<20 && validMIME(u.MIME) && persistCheckpoint(path+".media", u.Media) == nil {
-			j.MediaReady, j.MIME, j.Expires = true, u.MIME, time.Now().Add(20*time.Minute)
+			j.MediaReady, j.MIME, j.Expires = true, u.MIME, time.Now().Add(mediaLifetime)
 		}
 		if j.Status == "succeeded" && !j.MediaReady && !j.SkillApplied {
 			j.Status, j.Message = generation.ProbeObservationPending, "已查询到结果，但未能保存验证后的素材。"

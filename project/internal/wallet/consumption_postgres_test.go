@@ -58,13 +58,13 @@ func TestFilteredConsumptionPostgres(t *testing.T) {
 		`CREATE TABLE public.recharges (id uuid, user_id uuid, points numeric(20,6))`,
 		`CREATE TABLE public.recharge_reversals (recharge_id uuid, recovered_points numeric(20,6))`,
 		`CREATE TABLE public.api_keys (id uuid PRIMARY KEY, user_id uuid, status text, UNIQUE(id,user_id))`,
-		`CREATE TABLE public.model_offerings (id uuid PRIMARY KEY, public_model_id text, status text, display_name text, upstream_model_id text)`,
+		`CREATE TABLE public.model_offerings (id uuid PRIMARY KEY, status text, display_name text, upstream_model_id text)`,
 		`CREATE TABLE public.generation_jobs (id uuid PRIMARY KEY, user_id uuid, api_key_id uuid, offering_id uuid REFERENCES public.model_offerings(id),
 		 created_at timestamptz, capability text, status text DEFAULT 'succeeded', reservation_id uuid, price_version_id uuid,
 		 charged_points numeric(20,6) DEFAULT 1, refunded_points numeric(20,6) DEFAULT 0, reserved_points numeric(20,6) DEFAULT 0,
 		 due_points numeric(20,6), FOREIGN KEY(api_key_id,user_id) REFERENCES public.api_keys(id,user_id))`,
-		`CREATE TABLE public.price_versions (id uuid, billing_unit text, upstream_reference jsonb)`,
-		`CREATE TABLE public.wallet_ledger (user_id uuid, source_id uuid, entry_type text, delta_reserved numeric(20,6))`,
+		`CREATE TABLE public.price_versions (id uuid, offering_id uuid, billing_unit text, upstream_reference jsonb)`,
+		`CREATE TABLE public.wallet_ledger (user_id uuid, source_id uuid, entry_type text, delta_reserved numeric(20,6), delta_available numeric(20,6))`,
 	} {
 		exec(sql)
 	}
@@ -92,10 +92,10 @@ func TestFilteredConsumptionPostgres(t *testing.T) {
 	exec(`INSERT INTO public.users VALUES ($1), ($2), ($3)`, owner, otherOwner, idleOwner)
 	exec(`INSERT INTO public.api_keys VALUES ($1,$2,'revoked'), ($3,$2,'active'), ($4,$5,'active')`, retiredKey, owner, activeKey, foreignKey, otherOwner)
 	exec(`INSERT INTO public.model_offerings VALUES
-		($1,'old-model','retired','Shared model name','provider/old-model'),
-		($2,'other-model','published','Shared model name','provider/other-model'),
-		($3,'foreign-model','published','Foreign model','provider/foreign-model'),
-		($4,'unsafe-model','retired','Model provider/Test-Only-Unsafe','provider/test-only-unsafe')`, retiredModel, otherModel, foreignModel, unsafeModel)
+		($1,'retired','Shared model name','provider/old-model'),
+		($2,'published','Shared model name','provider/other-model'),
+		($3,'published','Foreign model','provider/foreign-model'),
+		($4,'retired','Model provider/Test-Only-Unsafe','provider/test-only-unsafe')`, retiredModel, otherModel, foreignModel, unsafeModel)
 	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	from, to := at, at.Add(time.Hour)
 	for _, row := range [][]any{
@@ -122,7 +122,7 @@ func TestFilteredConsumptionPostgres(t *testing.T) {
 	}
 	filter := ConsumptionFilter{Category: "image", APIKeyID: retiredKey, OfferingID: retiredModel, From: &from, To: &to}
 	first, all := read(filter, "", 1), read(ConsumptionFilter{}, "", 20)
-	if len(first.Items) != 1 || first.Items[0].JobID != newerMatch || first.Items[0].Model != "old-model" || first.NextCursor != newerMatch {
+	if len(first.Items) != 1 || first.Items[0].JobID != newerMatch || first.Items[0].OfferingID != retiredModel || first.Items[0].Model != "" || first.NextCursor != newerMatch {
 		t.Fatalf("first filtered page: %+v", first)
 	}
 	if len(all.Items) != 8 || first.TotalConsumedPoints != "6.000000" || first.TotalConsumedPoints != all.TotalConsumedPoints ||
@@ -130,9 +130,9 @@ func TestFilteredConsumptionPostgres(t *testing.T) {
 		t.Fatalf("filters changed owner scope or aggregate totals: filtered %+v; all %+v", first, all)
 	}
 	wantFilters := []ConsumptionModelFilter{
-		{OfferingID: unsafeModel, PublicModelID: "unsafe-model"},
-		{OfferingID: retiredModel, PublicModelID: "old-model", Model: "Shared model name"},
-		{OfferingID: otherModel, PublicModelID: "other-model", Model: "Shared model name"},
+		{OfferingID: unsafeModel},
+		{OfferingID: retiredModel, Model: "Shared model name"},
+		{OfferingID: otherModel, Model: "Shared model name"},
 	}
 	if !reflect.DeepEqual(first.ModelFilters, wantFilters) || !reflect.DeepEqual(all.ModelFilters, wantFilters) {
 		t.Fatalf("filters must retain all own distinct offerings (even retired, zero-charge or same name): filtered %+v; all %+v", first.ModelFilters, all.ModelFilters)
@@ -147,13 +147,17 @@ func TestFilteredConsumptionPostgres(t *testing.T) {
 	}
 	const price = "00000000-0000-4000-8000-000000000020"
 	exec(`ALTER TABLE public.generation_jobs ADD COLUMN model_billing_snapshot jsonb`)
-	exec(`INSERT INTO public.price_versions VALUES ($1,'image','{"upstream_spec":{"icon":"gemini"}}')`, price)
+	exec(`INSERT INTO public.price_versions VALUES ($1,$2,'image','{"upstream_spec":{"icon":"gemini"}}')`, price, retiredModel)
 	exec(`UPDATE public.generation_jobs SET price_version_id=$1 WHERE id=$2`, price, olderMatch)
 	exec(`UPDATE public.generation_jobs SET model_billing_snapshot='{"billing_unit":"request","upstream_reference":{"upstream_spec":{"icon":"openai"}}}' WHERE id=$1`, newerMatch)
 	withSnapshot := read(filter, "", 20)
 	if len(withSnapshot.Items) != 2 || withSnapshot.Items[0].BillingUnit != "request" || withSnapshot.Items[0].Icon != "openai" ||
 		withSnapshot.Items[1].BillingUnit != "image" || withSnapshot.Items[1].Icon != "gemini" {
 		t.Fatalf("current or legacy billing details missing: %+v", withSnapshot.Items)
+	}
+	exec(`UPDATE public.generation_jobs SET model_billing_snapshot='{"config_token":"fixture","max_points":6}' WHERE id=$1`, olderMatch)
+	if compact := read(filter, "", 20); !reflect.DeepEqual(compact.Items, withSnapshot.Items) {
+		t.Fatalf("compact admission lost its versioned billing fields: %+v", compact.Items)
 	}
 	for _, cursor := range []string{otherKeyJob, otherModelJob, foreignJob, directJob, otherTypeJob, outOfRangeJob} {
 		if _, err := consumptionHistory(ctx, consumptionFixture{tx}, owner, filter, cursor, 1); !errors.Is(err, ErrInput) {

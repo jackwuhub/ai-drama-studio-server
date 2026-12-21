@@ -5,6 +5,7 @@ import { createMockApi } from '../api/mock'
 import { AICOST_PRIMARY_SCOPE, SKILL_CUSTOM_KINDS, SKILL_RUN_PAGE_SIZE } from '../api/types'
 import { formatBusinessTime as formatTime, parseBusinessWallTime, toBusinessWallTime as businessWallTime } from '../shared/business-time.ts'
 import { SensitiveAttempt } from '../shared/sensitive-attempt'
+import { canonicalPoints } from '../shared/points.ts'
 import { groupLoadedReferrals } from '../utils/referral-groups'
 import type { Domain, Profile, InviteCode, Referral, AdminReferral, AdminReferralFilters, Wallet, Consumption, ConsumptionPage, OperatorCode, KeySummary, Model, PublicModel, ModelUsage, AdminUser, AdminRecharge, AdminRedemption, RechargeFilters, SkillCatalog, SkillRunPage, Generation, AdminGeneration, AdminGenerationFilters, PriceDraftInput, PriceDraftResult, UpstreamCatalog, UpstreamModelSnapshot, UpstreamModelStatistics, UpstreamOffering, UpstreamSyncExit } from '../api'
 import type { CreatedInviteCode, CreatedKey, GenerationSummary, SkillCatalogUpdate, SkillCatalogUpload, SkillManualUpdate } from '../api/types'
@@ -160,9 +161,10 @@ const adminGenerations = ref<AdminGeneration[]>([])
 const adminGenerationCursor = ref('')
 const adminGenerationStatus = ref('')
 const adminGenerationCounts = ref<Record<string, number> | null>(null)
-const emptyAdminGenerationFilters = (): AdminGenerationFilters => ({ username: '', model_id: '', type: '', from: '', to: '' })
+ const emptyAdminGenerationFilters = (): AdminGenerationFilters => ({ username: '', model_id: '', type: '', status: '', from: '', to: '' })
 const adminGenerationFilters = ref(emptyAdminGenerationFilters())
-let submittedAdminGenerationFilters = emptyAdminGenerationFilters()
+const submittedAdminGenerationFilters = ref(emptyAdminGenerationFilters())
+const adminGenerationAppliedType = computed(() => submittedAdminGenerationFilters.value.type ?? '')
 const upstreamSnapshot = ref<UpstreamModelSnapshot | null>(null)
 const upstreamSnapshots = ref<UpstreamModelSnapshot[]>([])
 const upstreamConfiguredExits = ref<UpstreamSyncExit[]>([])
@@ -240,7 +242,7 @@ function clearSession() {
   generationStatus.value = ''; generationType.value = ''; generationDownloadable.value = false; generationCounts.value = null
   generationSummary.value = null
   adminGenerationStatus.value = ''; adminGenerationCounts.value = null
-  adminGenerationFilters.value = emptyAdminGenerationFilters(); submittedAdminGenerationFilters = emptyAdminGenerationFilters()
+  adminGenerationFilters.value = emptyAdminGenerationFilters(); submittedAdminGenerationFilters.value = emptyAdminGenerationFilters()
   resetUpstreamCatalog()
   models.value = []; modelCatalogLoaded.value = false
   keyAlias.value = ''; keyLimit.value = ''; keyExpiry.value = ''; selectedModels.value = []
@@ -493,22 +495,22 @@ async function applyRechargeFilters() {
     rechargeRows.value = result.items; rechargeCursor.value = result.next_cursor || ''
   })
 }
-async function loadAdminGenerationPage(status = adminGenerationStatus.value, filters = submittedAdminGenerationFilters, append = false) {
+async function loadAdminGenerationPage(status = adminGenerationStatus.value, filters = submittedAdminGenerationFilters.value, append = false) {
   const operator = profile.value
   const page = await api.adminGenerations({ ...filters, status }, append ? adminGenerationCursor.value : '')
   if (profile.value !== operator || currentTab.value !== '生成任务') return
   adminGenerationStatus.value = status
-  submittedAdminGenerationFilters = filters
+  submittedAdminGenerationFilters.value = filters
   adminGenerations.value = append ? [...adminGenerations.value, ...page.items] : page.items
   adminGenerationCursor.value = page.next_cursor || ''
   adminGenerationCounts.value = page.status_counts ?? null
 }
-function openModelFailureTasks(modelId: string, fromISO: string, toISO: string): void {
+function openModelFailureTasks(offeringId: string, fromISO: string, toISO: string): void {
   if (!admin || !profile.value || busy.value) return
-  if (!modelId || !(Date.parse(fromISO) < Date.parse(toISO))) return
-  const next = { ...emptyAdminGenerationFilters(), model_id: modelId, from: fromISO, to: toISO }
-  submittedAdminGenerationFilters = next
-  adminGenerationFilters.value = { ...next, from: businessWallTime(fromISO), to: businessWallTime(toISO) }
+  if (!offeringId || !(Date.parse(fromISO) < Date.parse(toISO))) return
+  const next = { ...emptyAdminGenerationFilters(), offering_id: offeringId, from: fromISO, to: toISO }
+  submittedAdminGenerationFilters.value = next
+  adminGenerationFilters.value = { ...next, status: 'failed', from: businessWallTime(fromISO), to: businessWallTime(toISO) }
   adminGenerationStatus.value = 'failed'
   if (currentTab.value === '生成任务') {
     adminGenerations.value = []; adminGenerationCursor.value = ''; adminGenerationCounts.value = null
@@ -519,6 +521,18 @@ function openModelFailureTasks(modelId: string, fromISO: string, toISO: string):
 }
 async function selectAdminGenerationStatus(status: string) {
   if (adminGenerationStatus.value !== status) await run(() => loadAdminGenerationPage(status))
+}
+async function applyAdminGenerationQuickFilter(change: { type: NonNullable<AdminGenerationFilters['type']> } | { status: string }) {
+  await run(async () => {
+    const operator = profile.value
+    const status = 'status' in change ? change.status : adminGenerationStatus.value
+    const filters = { ...submittedAdminGenerationFilters.value, ...change }
+    await loadAdminGenerationPage(status, filters)
+    if (profile.value === operator && currentTab.value === '生成任务') Object.assign(adminGenerationFilters.value, change)
+  })
+}
+async function refreshAdminGenerations() {
+  await run(() => loadAdminGenerationPage())
 }
 async function refundAdminGeneration(id: string, reason: string) {
   let done = false
@@ -553,8 +567,8 @@ async function applyAdminGenerationFilters(status = adminGenerationStatus.value)
   await run(async () => {
     const draft = adminGenerationFilters.value
     // Keep the exact overview bounds unless the operator edits a picker.
-    const originalFrom = submittedAdminGenerationFilters.from
-    const originalTo = submittedAdminGenerationFilters.to
+    const originalFrom = submittedAdminGenerationFilters.value.from
+    const originalTo = submittedAdminGenerationFilters.value.to
     const fromValue = originalFrom && businessWallTime(originalFrom) === draft.from ? originalFrom : draft.from
     const toValue = originalTo && businessWallTime(originalTo) === draft.to ? originalTo : draft.to
     const from = fromValue && fromValue !== draft.from ? Date.parse(fromValue) : referralLocalTime(draft.from || '', '开始时间')
@@ -884,7 +898,7 @@ async function recharge() {
   const user = selectedUser.value
   if (!user || !rechargeOpen.value) return
   await run(async () => {
-    const username = user.username, points = formatPoints(rechargePoints.value.trim()), reason = rechargeReason.value.trim()
+    const username = user.username, points = canonicalPoints(rechargePoints.value.trim()), reason = rechargeReason.value.trim()
     if (!validPoints(points)) throw new Error('请输入有效的正数积分')
     if (!reason) throw new Error('请填写备注')
     if (new TextEncoder().encode(reason).length > 240) throw new Error('备注不能超过 240 字节')
@@ -1086,7 +1100,7 @@ function modelId(model: Model) { return model.offering_id || '' }
 
  return { consumptionFocus, consumptionModel, openConfiguredModelConsumption, openKeyConsumption, clearConsumptionFocus, userRecharges, userRechargeCursor, userRechargeError, refreshUserRecharges, moreUserRecharges, closeUser, openRecharge, closeRecharge,
    generationCounts, generationSummary, generationStatus, generationDownloadable, generationUnfinished, generationLastChecked, selectGenerationStatus, selectGenerationType, selectGenerationDownloadable, selectGenerationUnfinished, refreshGenerationProgress, loadGenerationPage, openRecentGeneration, downloadGeneration,
-  adminGenerationCounts, adminGenerationStatus, selectAdminGenerationStatus, refundAdminGeneration, closeAdminGeneration, openModelFailureTasks,
+    adminGenerationCounts, adminGenerationStatus, adminGenerationAppliedType, applyAdminGenerationQuickFilter, selectAdminGenerationStatus, refreshAdminGenerations, refundAdminGeneration, closeAdminGeneration, openModelFailureTasks,
   skillTab, skillCatalog, skillCatalogError, chooseSkillTab, viewSkillManuals, updateSkillManual, uploadSkillCatalogItem, updateSkillCatalogItem, removeSkillCatalogItem,
   skillRunPage, skillRunOffset, skillRunStage, loadSkillRuns, turnSkillRunPage, upstreamSnapshots, upstreamConfiguredExits, upstreamHasPrimary, modelImportsDisabled, selectUpstreamSnapshot, refreshUpstreamOfferings, props, api, environmentLabel, mockMode, consumptionFrom, consumptionTo, rechargeSubmittedFilters, rechargeAttempt, activationAttempt, bindingAttempt, reversalAttempt, admin, title, account, password, inviteCode, confirmPassword, mode, profile, restoringSession, currentTab, busy, alert, success, currentPassword, newPassword, newPasswordAgain, newAccount, inviteCodes, inviteCursor, referralCursor, inviteNote, freshInvite, referrals, adminReferrals, adminReferralCursor, groupedAdminReferrals, expandedReferralUpstreams, toggleReferralUpstream, adminReferralFilters, submittedReferralFilters, wallet, consumption, consumptionItems, consumptionCursor, consumptionType, operatorCodes, operatorCodeOffset, operatorCodeCursor, operatorCodeHasMore, operatorCodeEpoch, activationDuration, freshActivation, userSearch, userSearchSubmitted, users, userCursor, selectedUser, userActivations, userActivationOffset, userActivationCursor, userActivationHasMore, userActivationDuration, boundActivationCode, rechargeOpen, rechargeRows, rechargeCursor, rechargeFilters, rechargePoints, rechargeReason, rechargeResult, reverseId, reverseReason, keys, models, modelCatalogLoaded, publicModels, publicModelsLoading, publicModelsLoaded, publicModelsError, publicModelsEpoch, publicParameterNames, visibleParameterNames, publicText, freshKey, keyAlias, keyLimit, keyExpiry, selectedModels, selectedKey, keyUsage, keyUsageLoaded, keyUsageError, keyDetailEpoch, closeKey, generations, generationCursor, generationType, selectedGeneration, adminGenerations, adminGenerationCursor, adminGenerationFilters, upstreamSnapshot, upstreamCatalog, upstreamModelStatistics, upstreamOfferings, upstreamChanges, modelCatalogWarnings, tabs, displayName, clearMessages, explain, run, clearSession, logout, checkAccount, checkPassword, authenticate, refreshProfile, changePassword, rename, chooseTab, loadPublicModels, loadTab, loadOperatorCodes, moreOperatorCodes, queryAdminReferrals, applyRechargeFilters, applyAdminGenerationFilters, loadUpstreamCatalog, saveUpstreamPriceDraft, setUpstreamOfferingEnabled, syncUpstream, nextInvites, nextConsumption, nextGenerations, viewGeneration, nextAdminGenerations, nextReferrals, nextAdminReferrals, makeInvite, makeActivation, nextUsers, nextRecharges, viewUser, moreUserActivations, bindUserActivation, recharge, reverse, makeKey, updateKey, viewKey, modelId, formatTime, formatPoints }
 }

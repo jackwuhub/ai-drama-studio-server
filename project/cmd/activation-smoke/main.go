@@ -668,11 +668,6 @@ func cleanup(ctx context.Context, pool *pgxpool.Pool, user, op identity, boundKe
 	if err = deleteSessions(ctx, tx, "operator_sessions", "operator_id", op.id); err != nil {
 		return err
 	}
-	if _, err = tx.Exec(ctx, `DELETE FROM public.audit_events WHERE
-		(actor_type='operator' AND actor_id=$1 AND action IN ('auth.login','activation.bound','activation.created','activation.exported')) OR
-		(actor_type='user' AND actor_id=$2 AND action IN ('auth.registered','auth.login','activation.redeemed'))`, op.id, scopedUser); err != nil {
-		return errors.New("operation audit cleanup failed")
-	}
 	if user.id != "" {
 		command, e := tx.Exec(ctx, `DELETE FROM public.wallets WHERE user_id=$1 AND available_points=0 AND reserved_points=0 AND version=0`, user.id)
 		if e != nil || command.RowsAffected() != 1 {

@@ -87,11 +87,13 @@ type GenerationSummary struct {
 // result_reference as an arbitrary URL.
 type Generation struct {
 	ID                  string              `json:"id"`
+	OfferingID          string              `json:"-"`
 	Type                string              `json:"type"`
 	Model               string              `json:"model"`
 	ModelID             string              `json:"model_id,omitempty"`
 	Icon                string              `json:"icon,omitempty"`
 	Status              string              `json:"status"`
+	SettlementStatus    string              `json:"settlement_status"`
 	ChargedPoints       string              `json:"charged_points"`
 	ActualChargedPoints *string             `json:"actual_charged_points"`
 	RefundedPoints      string              `json:"refunded_points"`
@@ -115,6 +117,7 @@ type AdminJob struct {
 	Icon                string    `json:"icon,omitempty"`
 	Status              string    `json:"status"`
 	StatusReason        string    `json:"status_reason,omitempty"`
+	SettlementStatus    string    `json:"settlement_status"`
 	ChargedPoints       string    `json:"charged_points"`
 	ActualChargedPoints *string   `json:"actual_charged_points"`
 	RefundedPoints      string    `json:"refunded_points"`
@@ -144,7 +147,7 @@ type UserFilter struct {
 
 type AdminFilter struct {
 	Username, Type, Status string
-	ModelID                string
+	ModelID, OfferingID    string
 	From, To               *time.Time
 }
 
@@ -218,6 +221,9 @@ func adminCursorScope(f AdminFilter) cursorScope {
 		}
 		return t.UTC().Format(time.RFC3339Nano)
 	}
+	if f.OfferingID != "" {
+		return makeCursorScope("admin", strings.ToLower(f.Username), f.Type, f.Status, format(f.From), format(f.To), "offering", strings.ToLower(f.OfferingID))
+	}
 	if f.ModelID != "" {
 		return makeCursorScope("admin", strings.ToLower(f.Username), f.Type, f.Status, format(f.From), format(f.To), f.ModelID)
 	}
@@ -284,6 +290,7 @@ func validStatus(status string) bool {
 
 func validAdminFilter(f AdminFilter) bool {
 	return safeUsername(f.Username) && safeModelIDFilter(f.ModelID) && validType(f.Type) && validStatus(f.Status) &&
+		(f.OfferingID == "" || f.ModelID == "" && validID(f.OfferingID)) &&
 		(f.From == nil || f.To == nil || f.From.Before(*f.To))
 }
 
@@ -395,7 +402,7 @@ func (s *Service) AdminList(ctx context.Context, f AdminFilter, cursor string, l
 		return Page[AdminJob]{}, ErrInvalid
 	}
 	r := readRepository{q: s.reader()}
-	counts, err := r.statusCounts(ctx, adminStatusCountsSQL, f.Username, f.Type, f.From, f.To, f.ModelID)
+	counts, err := r.statusCounts(ctx, adminStatusCountsSQL, f.Username, f.Type, f.From, f.To, f.ModelID, f.OfferingID)
 	if err != nil {
 		return Page[AdminJob]{}, err
 	}

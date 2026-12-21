@@ -91,9 +91,10 @@ type KeyCall struct {
 }
 
 type Series struct {
-	ModelID   *string `json:"model_id"` // public ID; null is Other
-	ModelName string  `json:"model_name"`
-	Other     bool    `json:"other"`
+	ModelID     *string `json:"model_id"` // public call name; null is Other
+	ModelName   string  `json:"model_name"`
+	Other       bool    `json:"other"`
+	ModelFilter string  `json:"model_filter,omitempty"` // owner-scoped drill-down selector
 }
 
 type SeriesPoint struct {

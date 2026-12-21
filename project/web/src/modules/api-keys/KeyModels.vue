@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, useId, watch } from 'vue'
-import { ApiError, formatPoints, validPoints, type ApiClient } from '../../api/client'
+import { ApiError, validPoints, type ApiClient } from '../../api/client'
+import { canonicalPoints } from '../../shared/points.ts'
 import type { Model, ModelAccessMode } from '../../api/types'
 import KeyModelInfo from './KeyModelInfo.vue'
 import KeyModelPicker from './KeyModelPicker.vue'
@@ -50,7 +51,7 @@ const wideningToAll = computed(() => modelsChanged.value && accessMode.value ===
 watch(draft, () => { requestAll.value = false }, { flush: 'sync' })
 const trimmedLimit = computed(() => limit.value.trim())
 const limitError = computed(() => trimmedLimit.value && (!validPoints(trimmedLimit.value) || trimmedLimit.value.split('.')[0].length > 14) ? '请输入有效的正数积分（最多 14 位整数、6 位小数）。' : '')
-const changedLimit = computed(() => formatPoints(trimmedLimit.value) === originalLimit.value ? undefined : trimmedLimit.value)
+const changedLimit = computed(() => canonicalPoints(trimmedLimit.value) === originalLimit.value ? undefined : trimmedLimit.value)
 const missingDraftModels = computed(() => draft.value.filter(id => !modelById.value.has(id) && !saved.value.includes(id)))
 const canSave = computed(() => editOpen.value && editable.value && !saving.value && !props.catalogBusy && !limitError.value &&
   (modelsChanged.value || changedLimit.value !== undefined) && (!modelsChanged.value || !draft.value.length ||
@@ -85,7 +86,7 @@ watch(() => [props.api, props.ownerId, props.keyId, props.revoked, attempt.value
 function openEdit() {
   if (!editable.value || !props.api.hasSession()) return
   draft.value = [...saved.value]
-  originalLimit.value = formatPoints(props.pointsLimit ?? '')
+  originalLimit.value = canonicalPoints(props.pointsLimit ?? '')
   limit.value = originalLimit.value
   saveError.value = ''
   editOpen.value = true

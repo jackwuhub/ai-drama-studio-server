@@ -17,7 +17,6 @@ import (
 	"ai-drama-studio-server/internal/modeltemplate"
 	"ai-drama-studio-server/internal/requestlimit"
 	"ai-drama-studio-server/internal/textstream"
-	"ai-drama-studio-server/internal/videoduration"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -55,7 +54,6 @@ type OperatorProbePlan struct {
 	Mode, Prompt                   string
 	ReferenceImage, ReferenceVideo bool
 	Route                          *modeltemplate.Route
-	RecordsConnectivity            bool
 	prepared                       *operatorProbePrepared
 }
 
@@ -85,15 +83,12 @@ type operatorProbePrepared struct {
 	extension                  string
 	videoFile                  []aicost.VideoUpload
 	textImages                 []aicost.VideoUpload // validated inline parts; not persisted in receipts
-	connectivity               *operatorProbeConnectivity
-	configuredEvidence         *models.ConfiguredConnectivityTarget
+	savedRevision              *savedProbeRevision
 	upstream                   operatorProbeClients
 	nativeClaude               bool
 	nonStreamingText           bool
 	sourceOwner, sourceReceipt string
 	expectedImageMIME          string
-	testedTextLimit            uint64
-	testedTextTemperature      json.RawMessage
 }
 
 type operatorProbeMedia interface {
@@ -116,12 +111,11 @@ type operatorProbeClients struct {
 }
 
 type operatorProbeConfig struct {
-	target       dispatchRecord
-	validation   models.ValidationContract
-	contract     dispatchContract
-	clients      operatorProbeClients
-	text         TextUpstream
-	connectivity *operatorProbeConnectivity
+	target     dispatchRecord
+	validation models.ValidationContract
+	contract   dispatchContract
+	clients    operatorProbeClients
+	text       TextUpstream
 }
 
 // OperatorProbeModes returns only modes backed by a usable server-side
@@ -279,9 +273,6 @@ func probeModes(spec models.ValidationContract) []string {
 }
 
 func newOperatorProbePlan(s *Service, config operatorProbeConfig, mode string) (OperatorProbePlan, error) {
-	if config.connectivity != nil && config.contract.VideoUpscale != "" {
-		return newOperatorUpscalePlan(s, config, mode)
-	}
 	var empty OperatorProbePlan
 	validation := config.validation
 	modes := probeModes(validation)
@@ -303,16 +294,10 @@ func newOperatorProbePlan(s *Service, config operatorProbeConfig, mode string) (
 	if err != nil {
 		return empty, models.ErrReviewUnavailable
 	}
-	if config.connectivity != nil && validation.Capability == "video_generation" {
-		var seconds int
-		if json.Unmarshal(body["duration"], &seconds) != nil || !videoduration.Valid(seconds) {
-			return empty, &models.ActivationBlocker{Reason: "该价格版本的视频配置无法使用平台支持的测试时长。"}
-		}
-	}
 	plan := OperatorProbePlan{Mode: mode, ReferenceImage: mode == ProbeImageToImage || mode == ProbeImageToVideo}
-	p := &operatorProbePrepared{owner: s, mode: mode, target: config.target, contract: config.contract, body: body, upstream: config.clients, connectivity: config.connectivity}
+	p := &operatorProbePrepared{owner: s, mode: mode, target: config.target, contract: config.contract, body: body, upstream: config.clients}
 	if plan.ReferenceImage {
-		if config.contract.MediaInputTransport == "url" && (s.TemporaryAssets == nil || config.connectivity == nil) {
+		if config.contract.MediaInputTransport == "url" {
 			return empty, ErrOperatorProbeSource
 		}
 		p.reference, p.extension, err = decodeEditImage(body["image"])
@@ -321,21 +306,7 @@ func newOperatorProbePlan(s *Service, config operatorProbeConfig, mode string) (
 		}
 		delete(body, "image")
 		if mode == ProbeImageToVideo {
-			if config.connectivity != nil && config.contract.MediaInputTransport == "multipart" {
-				field := config.contract.VideoImageField
-				if field == "" {
-					field = "image"
-				}
-				p.videoFile = []aicost.VideoUpload{{Field: field, Data: p.reference}}
-				if validateVideoUploads(p.videoFile) != nil || validateVideoWithFiles(body, p.videoFile, p.contract) != nil {
-					return empty, models.ErrActivationConfiguration
-				}
-			} else {
-				putVideoReference(body, config.contract, p.reference, p.extension)
-				if config.connectivity != nil && validateRawVideoSources(body, p.contract) != nil {
-					return empty, models.ErrActivationConfiguration
-				}
-			}
+			putVideoReference(body, config.contract, p.reference, p.extension)
 		}
 	}
 	if mode == ProbeText {
@@ -348,11 +319,6 @@ func newOperatorProbePlan(s *Service, config operatorProbeConfig, mode string) (
 		return empty, models.ErrReviewUnavailable
 	}
 	body["model"], _ = json.Marshal(config.target.Model)
-	if mode == ProbeText && config.connectivity != nil {
-		if err := p.configureConnectivityText(config.text); err != nil {
-			return empty, err
-		}
-	}
 	p.payload, err = json.Marshal(p.body)
 	if err != nil || len(p.payload) > requestlimit.GenerationBytes {
 		return empty, models.ErrReviewUnavailable
@@ -376,8 +342,7 @@ func (s *Service) runOperatorProbeWithObservation(ctx context.Context, plan Oper
 		return
 	}
 	p := plan.prepared
-	if s == nil || p == nil || p.owner != s || ctx.Err() != nil || p.connectivity != nil && p.connectivity.receipt == "" ||
-		p.configuredEvidence != nil && p.sourceReceipt == "" {
+	if s == nil || p == nil || p.owner != s || ctx.Err() != nil || p.savedRevision != nil && p.sourceReceipt == "" {
 		report(OperatorProbeUpdate{Stage: "failed", BillingStatus: "unavailable", Message: "未提交：测试计划不可用。", Diagnostic: probeDiagnostic("TEST_PLAN_UNAVAILABLE")})
 		return
 	}

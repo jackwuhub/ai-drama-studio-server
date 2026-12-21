@@ -56,9 +56,7 @@ func registerKeyGenerationRoutes(router *gin.Engine, service GenerationService, 
 				return
 			}
 			rows := []jobs.Generation{result}
-			if err := projectUserModelRows(c.Request.Context(), activeUserModelCatalog([]userModelNameCatalog{catalog}), rows, func(row *jobs.Generation) (*string, *string) {
-				return &row.ModelID, &row.Model
-			}); err != nil {
+			if err := projectOfferingHistory(c.Request.Context(), catalog, rows, generationModelFields); err != nil {
 				generationError(c, err)
 				return
 			}
@@ -145,10 +143,10 @@ func RegisterGenerationRoutes(user *gin.RouterGroup, service GenerationService) 
 
 func submitGeneration(c *gin.Context, service GenerationService) {
 	userID, keyID := generationActor(c)
-	submitGenerationFor(c, service, userID, keyID, nil)
+	submitGenerationFor(c, service, userID, keyID, false)
 }
 
-func submitGenerationFor(c *gin.Context, service GenerationService, userID, keyID string, skillCatalog *skills.Service) {
+func submitGenerationFor(c *gin.Context, service GenerationService, userID, keyID string, operatorValidation bool) {
 	key := idempotency(c)
 	if key == "" {
 		return
@@ -203,17 +201,17 @@ func submitGenerationFor(c *gin.Context, service GenerationService, userID, keyI
 		authError(c, http.StatusUnprocessableEntity, "INVALID_INPUT", "无效生成类型")
 		return
 	}
-	if (skillCatalog == nil && input.SkillID != "") || (skillCatalog != nil && input.Skill != nil) {
+	if (!operatorValidation && input.SkillID != "") || (operatorValidation && input.Skill != nil) {
 		generationError(c, generation.ErrStoreInput)
 		return
 	}
-	modelID, err := resolvePublicModelName(c, input.ModelID)
+	model, err := resolveAcceptedPublicModel(c, input.ModelID)
 	if err != nil {
 		generationError(c, err)
 		return
 	}
 	request := generation.SubmitRequest{
-		UserID: userID, KeyID: keyID, ModelID: modelID, Capability: input.Capability,
+		UserID: userID, KeyID: keyID, ModelID: model.LegacyID, AcceptedModel: model, Capability: input.Capability,
 		QuoteID: input.QuoteID, IdempotencyKey: key, Body: input.Body, Skill: input.Skill,
 	}
 	if input.SkillID != "" {
@@ -221,11 +219,8 @@ func submitGenerationFor(c *gin.Context, service GenerationService, userID, keyI
 			return
 		}
 		request.ValidationSkillID = input.SkillID
-		request.ValidationSkill = func(ctx context.Context) (string, error) {
-			skill, err := skillCatalog.Detail(ctx, input.SkillID)
-			return validationSkill(skill, err, modelID, input.Capability)
-		}
 	}
+	defer trackAIRequest(c, input.Capability)()
 	result, err := service.Submit(c.Request.Context(), request, emit)
 	writeGenerationResponse(c, result, err, emit)
 }
@@ -259,9 +254,6 @@ func writeGenerationResponse(c *gin.Context, result generation.SubmitResult, err
 			_ = emit(fmt.Appendf(nil, "event: error\ndata: %s\n\n", data))
 		}
 		return
-	}
-	if !result.Replayed {
-		c.Set(operationResource, result.JobID)
 	}
 	if emit != nil {
 		data, err := json.Marshal(result)

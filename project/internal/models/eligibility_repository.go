@@ -21,10 +21,16 @@ func (r eligibilityRepository) available(ctx context.Context) (bool, error) {
 	return available, err
 }
 
-func (r eligibilityRepository) publicRows(ctx context.Context, now time.Time) (pgx.Rows, error) {
-	query, err := publicCatalogQuery(ctx, r.db)
+func (r eligibilityRepository) publicRows(ctx context.Context, now time.Time, requested []string) (pgx.Rows, error) {
+	filter := ""
+	args := []any{now}
+	if len(requested) > 0 {
+		filter = ` AND o.id=ANY(($2::text[])::uuid[])`
+		args = append(args, requested)
+	}
+	query, err := publicCatalogQueryFiltered(ctx, r.db, true, filter)
 	if err != nil {
 		return nil, err
 	}
-	return r.db.Query(ctx, query, now)
+	return r.db.Query(ctx, query, args...)
 }

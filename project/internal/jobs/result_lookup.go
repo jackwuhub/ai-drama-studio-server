@@ -34,18 +34,17 @@ AND j.result_reference IS NOT NULL AND btrim(j.result_reference)<>''
 AND j.result_expires_at > clock_timestamp()`
 
 // MediaResult is lookup metadata, not a reviewed media.Contract. In
-// particular, PublicModelID may be used to select a contract only after it is
-// bound to a trusted registry's public ID AND the capability's endpoint matches
+// particular, OfferingID may be used to select a contract only after it is
+// bound to a trusted registry's offering ID AND the capability's endpoint matches
 // that reviewed contract. A database value alone never establishes review.
 type MediaResult struct {
-	Reference     string
-	PublicModelID string
-	Capability    string
+	Reference  string
+	OfferingID string
+	Capability string
 }
 
-const resultLookupMediaSQL = `SELECT j.result_reference,o.public_model_id,j.capability
-FROM public.generation_jobs j
-JOIN public.model_offerings o ON o.id=j.offering_id
+const resultLookupMediaSQL = `SELECT j.result_reference,j.offering_id::text,j.capability
+ FROM public.generation_jobs j
 WHERE j.id=$1::uuid AND j.user_id=$2::uuid
 AND j.status='succeeded'
 AND j.capability IN ('image_generation','image_edit','video_generation')
@@ -55,7 +54,7 @@ AND j.result_expires_at > clock_timestamp()`
 // LookupMedia retrieves a media result and its offering metadata in one
 // owner-scoped query. userID MUST be the authenticated server-side identity.
 // Missing, denied, expired, malformed and database failures look identical.
-// Consumers must bind PublicModelID to a trusted reviewed media registry and
+// Consumers must bind OfferingID to a trusted reviewed media registry and
 // verify Capability matches that contract's endpoint before downloading.
 func (r *ResultLookup) LookupMedia(ctx context.Context, userID, jobID string) (MediaResult, error) {
 	if !validID(userID) || !validID(jobID) {
@@ -69,8 +68,8 @@ func (r *ResultLookup) LookupMedia(ctx context.Context, userID, jobID string) (M
 		return MediaResult{}, ErrNotFound
 	}
 	var result MediaResult
-	if err := row.Scan(&result.Reference, &result.PublicModelID, &result.Capability); err != nil ||
-		strings.TrimSpace(result.Reference) == "" || strings.TrimSpace(result.PublicModelID) == "" ||
+	if err := row.Scan(&result.Reference, &result.OfferingID, &result.Capability); err != nil ||
+		strings.TrimSpace(result.Reference) == "" || !validID(result.OfferingID) ||
 		!mediaCapability(result.Capability) {
 		return MediaResult{}, ErrNotFound
 	}

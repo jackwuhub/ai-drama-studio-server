@@ -47,10 +47,10 @@ func (r *Reader) Timing(ctx context.Context) (QueueTiming, error) {
 }
 
 type ModelFailure struct {
-	ModelID   string `json:"model_id"`
-	ModelName string `json:"model_name"`
-	Failed    int64  `json:"failed"`
-	Finished  int64  `json:"finished"`
+	OfferingID string `json:"offering_id"`
+	ModelName  string `json:"model_name"`
+	Failed     int64  `json:"failed"`
+	Finished   int64  `json:"finished"`
 }
 
 type ModelStability struct {
@@ -63,17 +63,18 @@ type ModelStability struct {
 // Rank the same created_at cohort used by the drill-down. Count only the
 // succeeded and failed generation states; outstanding jobs aren't failures.
 const modelStabilitySQL = `WITH grouped AS (
- SELECT o.public_model_id, max(o.display_name) AS name,
+  SELECT j.offering_id,
  count(*) FILTER (WHERE j.status='failed') AS failed, count(*) AS finished
- FROM public.generation_jobs j JOIN public.model_offerings o ON o.id=j.offering_id
+  FROM public.generation_jobs j
  WHERE j.created_at >= $1 AND j.created_at < $2 AND j.status IN ('succeeded','failed')
- GROUP BY o.public_model_id
+  GROUP BY j.offering_id
 ), ranked AS (
- SELECT * FROM grouped WHERE failed > 0 ORDER BY failed DESC,finished DESC,public_model_id LIMIT 5
+  SELECT * FROM grouped WHERE failed > 0 ORDER BY failed DESC,finished DESC,offering_id LIMIT 5
 )
 SELECT COALESCE((SELECT sum(finished) FROM grouped),0)::bigint,
- COALESCE((SELECT jsonb_agg(jsonb_build_object('model_id',public_model_id,'model_name',name,'failed',failed,'finished',finished)
- ORDER BY failed DESC,finished DESC,public_model_id) FROM ranked),'[]'::jsonb)`
+  COALESCE((SELECT jsonb_agg(jsonb_build_object('offering_id',r.offering_id,
+   'model_name',o.display_name,'failed',r.failed,'finished',r.finished)
+  ORDER BY r.failed DESC,r.finished DESC,r.offering_id) FROM ranked r JOIN public.model_offerings o ON o.id=r.offering_id),'[]'::jsonb)`
 
 func (r *Reader) Stability(ctx context.Context, now time.Time) (ModelStability, error) {
 	out := ModelStability{From: now.UTC().Add(-24 * time.Hour), To: now.UTC()}
@@ -83,7 +84,7 @@ func (r *Reader) Stability(ctx context.Context, now time.Time) (ModelStability, 
 
 type RecentTask struct {
 	ID             string     `json:"id"`
-	ModelID        string     `json:"model_id"`
+	OfferingID     string     `json:"offering_id"`
 	ModelName      string     `json:"model_name"`
 	Capability     string     `json:"capability"`
 	Status         string     `json:"status"`
@@ -97,8 +98,8 @@ type RecentTask struct {
 	PrepaidPoints  string     `json:"prepaid_points"`
 }
 
-const recentTasksSQL = `SELECT j.id::text,o.public_model_id,o.display_name,j.capability,j.status,
-	CASE WHEN posted.present IS TRUE THEN 'charged' WHEN j.status='settlement_pending' THEN 'pending'
+const recentTasksSQL = `SELECT j.id::text,j.offering_id::text,o.display_name,j.capability,j.status,
+	CASE WHEN posted.present IS TRUE THEN 'charged' WHEN j.status='settlement_pending' OR j.due_points IS NOT NULL THEN 'pending'
 	      WHEN j.status IN ('running','submit_unknown') AND EXISTS
 	       (SELECT 1 FROM public.upstream_calls c WHERE c.job_id=j.id AND c.observed_result IS NOT NULL) THEN 'awaiting_bill'
 	      WHEN j.status='submit_unknown' AND EXISTS (SELECT 1 FROM public.upstream_calls c WHERE c.job_id=j.id
@@ -121,7 +122,7 @@ func (r *Reader) Recent(ctx context.Context, status string) ([]RecentTask, error
 	}
 	return pgx.AppendRows([]RecentTask{}, rows, func(row pgx.CollectableRow) (RecentTask, error) {
 		var out RecentTask
-		err := row.Scan(&out.ID, &out.ModelID, &out.ModelName, &out.Capability, &out.Status, &out.Settlement, &out.CreatedAt, &out.SubmittedAt, &out.CompletedAt, &out.ElapsedSeconds, &out.ChargedPoints,
+		err := row.Scan(&out.ID, &out.OfferingID, &out.ModelName, &out.Capability, &out.Status, &out.Settlement, &out.CreatedAt, &out.SubmittedAt, &out.CompletedAt, &out.ElapsedSeconds, &out.ChargedPoints,
 			&out.ReservedPoints, &out.PrepaidPoints)
 		return out, err
 	})

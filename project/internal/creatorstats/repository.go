@@ -53,15 +53,20 @@ func (s *Service) read(ctx context.Context, owner, key pgtype.UUID, window strin
 			return Report{}, err
 		}
 	}
-	return data.report(window, now), nil
+	return data.report(window, now, owner.String()), nil
 }
 
-func readAt(ctx context.Context, q queryer, owner, key pgtype.UUID, window string, now time.Time) (Report, error) {
+func readAt(ctx context.Context, q queryer, owner, key pgtype.UUID, window string, now time.Time, project modelNameProjection) (Report, error) {
 	data, err := loadReportAt(ctx, q, owner, key, window, now)
 	if err != nil {
 		return Report{}, err
 	}
-	return data.report(window, now), nil
+	if project != nil {
+		if err := projectReportModels(ctx, data.bySlot, project); err != nil {
+			return Report{}, err
+		}
+	}
+	return data.report(window, now, owner.String()), nil
 }
 
 type reportData struct {
@@ -71,11 +76,11 @@ type reportData struct {
 	options []KeyOption
 }
 
-func (d reportData) report(window string, now time.Time) Report {
+func (d reportData) report(window string, now time.Time, ownerID string) Report {
 	p := d.plan
 	current := buildPeriod(p, p.currentStart, p.end, d.days, d.bySlot)
 	previous := buildPeriod(p, p.start, p.currentStart, d.days, d.bySlot)
-	series := attachSeries(&current, &previous)
+	series := attachSeries(&current, &previous, ownerID)
 	return Report{Timezone, window, now.In(reportingLocation), series, d.options, current.period, previous.period}
 }
 
@@ -107,7 +112,7 @@ func loadReportAt(ctx context.Context, q queryer, owner, key pgtype.UUID, window
 	rows, err := collect(ctx, q, stmt, func(row pgx.CollectableRow) (*reportRow, error) {
 		r := &reportRow{}
 		var charged, refunded string
-		if err := row.Scan(&r.bucket, &r.modelID, &r.modelName, &r.keyID, &r.alias, &r.value.calls, &charged, &refunded); err != nil {
+		if err := row.Scan(&r.bucket, &r.offeringID, &r.keyID, &r.alias, &r.value.calls, &charged, &refunded); err != nil {
 			return nil, err
 		}
 		return r, r.setPoints(charged, refunded)

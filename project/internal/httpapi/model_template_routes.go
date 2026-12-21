@@ -45,7 +45,6 @@ func registerModelTemplateRoutes(admin *gin.RouterGroup, store capabilityTemplat
 				operatorConfigurationError(c, err)
 				return
 			}
-			c.Set(operationResource, result.OfferingID)
 			c.JSON(http.StatusOK, result)
 		})
 	}

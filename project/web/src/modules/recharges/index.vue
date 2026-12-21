@@ -33,7 +33,7 @@ function closeReverse() {
         <a-col :xs="24" :sm="12" :xl="4"><a-form-item label="最低积分"><a-input v-model:value="state.rechargeFilters.amount_min" inputmode="decimal" /></a-form-item></a-col>
         <a-col :xs="24" :sm="12" :xl="4"><a-form-item label="最高积分"><a-input v-model:value="state.rechargeFilters.amount_max" inputmode="decimal" /></a-form-item></a-col>
         <a-col :xs="24" :sm="12" :xl="5"><a-form-item label="来源"><a-select v-model:value="state.rechargeFilters.source"><a-select-option value="">全部</a-select-option><a-select-option value="manual_recharge">人工</a-select-option><a-select-option value="self">用户自行充值（未接入）</a-select-option></a-select></a-form-item></a-col>
-        <a-col :xs="24" :sm="12" :xl="4"><a-form-item><a-button type="primary" html-type="submit" :loading="state.busy">筛选记录</a-button></a-form-item></a-col>
+        <a-col :xs="24" :sm="12" :xl="4"><a-form-item><a-button type="primary" html-type="submit" :loading="state.busy">查询</a-button></a-form-item></a-col>
       </a-row>
     </a-form>
     <a-table v-if="state.rechargeRows.length" :data-source="state.rechargeRows" :pagination="false" row-key="id" :scroll="{ x: 900 }">

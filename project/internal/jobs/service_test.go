@@ -279,7 +279,7 @@ func TestKeysetAnchorUnderInsertAndDelete(t *testing.T) {
 func TestListSQLKeysetPredicates(t *testing.T) {
 	for _, tc := range []struct{ sql, ownerOrFilter, cursor string }{
 		{userListSQL, "j.user_id=$1::uuid", "(j.created_at,j.id)<($4::timestamptz,$5::uuid)"},
-		{adminListSQL, "u.account_normalized=lower($1)", "(j.created_at,j.id)<($8::timestamptz,$9::uuid)"},
+		{adminListSQL, "u.account_normalized=lower($1)", "(j.created_at,j.id)<($9::timestamptz,$10::uuid)"},
 	} {
 		for _, required := range []string{tc.ownerOrFilter, tc.cursor, "ORDER BY j.created_at DESC,j.id DESC", "LIMIT"} {
 			if !strings.Contains(tc.sql, required) {
@@ -372,7 +372,7 @@ func TestInjectedReaderRunsProductionProjections(t *testing.T) {
 	const oldName = "A.I.Cost 示例模型"
 	pending := mockReadRow{id2, "image_edit", oldName, "settlement_pending", "0", stamp.Add(-time.Second), stamp, true, (*string)(nil), "1", &two, "0.000000", "demo-edit", "https://invalid.example/a.png", "available", &stamp, []byte(nil)}
 	q := &mockQueryer{rows: &mockReadRows{values: []mockReadRow{
-		{id1, "image_generation", "model", "succeeded", "0", stamp, stamp, true, &zero, "0", &zero, "0.000000", "gpt-image-2", "openai", "available", &stamp, []byte(nil)},
+		{id1, "image_generation", "model", "succeeded", "0", stamp, stamp, true, &zero, "0", &zero, "0.000000", id1, "openai", "available", &stamp, []byte(nil)},
 		pending,
 	}}}
 	s := NewWithQueryer(pool, q)
@@ -390,8 +390,8 @@ func TestInjectedReaderRunsProductionProjections(t *testing.T) {
 	if charge := user.Items[0].ActualChargedPoints; charge == nil || *charge != "0" {
 		t.Fatalf("settled zero charge: %+v", user.Items[0])
 	}
-	if user.Items[0].ModelID != "gpt-image-2" || user.Items[0].Icon != "openai" {
-		t.Fatal("missing public model identity")
+	if user.Items[0].OfferingID != id1 || user.Items[0].ModelID != "" || user.Items[0].Icon != "openai" {
+		t.Fatal("incorrect internal offering or premature public name")
 	}
 	q.rows = &mockReadRows{values: []mockReadRow{pending}}
 	second, err := s.UserList(context.Background(), owner, f, user.NextCursor, 1)
@@ -457,11 +457,11 @@ func TestInjectedReaderRunsProductionProjections(t *testing.T) {
 		t.Fatalf("missing detail must hide existence: %v", err)
 	}
 	upstreamCharge := "0.00000001"
-	settledAdmin := mockReadRow{id1, "account", "video_generation", oldName, "succeeded", "2", stamp, &two, "0", &two, "1.000000", true, &upstreamCharge, &zero, &upstreamCharge, "demo-video", "wan", "kling-video", ""}
-	pendingAdmin := mockReadRow{id2, "account", "text", "gpt-6.2-sol", "settlement_pending", "0", stamp.Add(-time.Second), (*string)(nil), "1", &two, "0.000000", false, (*string)(nil), (*string)(nil), (*string)(nil), "mdl-00000000000000000000000000000001", "", "gpt-6.2-sol-private-route", ""}
+	settledAdmin := mockReadRow{id1, "account", "video_generation", oldName, "succeeded", "2", stamp, &two, "0", &two, "1.000000", true, &upstreamCharge, &zero, &upstreamCharge, id1, "wan", "kling-video", ""}
+	pendingAdmin := mockReadRow{id2, "account", "text", "gpt-6.2-sol", "settlement_pending", "0", stamp.Add(-time.Second), (*string)(nil), "1", &two, "0.000000", false, (*string)(nil), (*string)(nil), (*string)(nil), id2, "", "gpt-6.2-sol-private-route", ""}
 	q.rows = &mockReadRows{values: []mockReadRow{settledAdmin}}
 	admin, err := s.AdminList(context.Background(), AdminFilter{Username: "account"}, "", 1)
-	if err != nil || len(admin.Items) != 1 || admin.Items[0].Type != "video" || q.query != adminListSQL || len(q.args) != 9 || q.args[0] != "account" || q.args[6] != 2 || !q.rows.closed {
+	if err != nil || len(admin.Items) != 1 || admin.Items[0].Type != "video" || admin.Items[0].ModelID != id1 || q.query != adminListSQL || len(q.args) != 10 || q.args[0] != "account" || q.args[7] != 2 || !q.rows.closed {
 		t.Fatalf("production admin list: %+v, %v, %q, %#v", admin, err, q.query, q.args)
 	}
 	if item := admin.Items[0]; item.Model != oldName || !item.Refundable || item.RefundedPoints != "1.000000" || item.UpstreamConsumeRaw == nil || *item.UpstreamConsumeRaw != upstreamCharge || item.UpstreamRefundRaw == nil || *item.UpstreamRefundRaw != "0" || item.UpstreamNetUSD == nil || *item.UpstreamNetUSD != upstreamCharge {
@@ -483,11 +483,11 @@ func TestInjectedReaderRunsProductionProjections(t *testing.T) {
 	if admin.Items[0].Icon != "wan" || adminNext.Items[0].Icon != "openai" {
 		t.Fatalf("task icons must preserve explicit metadata and fall back for opaque model IDs: %q, %q", admin.Items[0].Icon, adminNext.Items[0].Icon)
 	}
-	if a, ok := q.args[7].(*time.Time); !ok || !a.Equal(stamp) {
-		t.Fatalf("admin timestamp anchor absent: %#v", q.args[7])
+	if a, ok := q.args[8].(*time.Time); !ok || !a.Equal(stamp) {
+		t.Fatalf("admin timestamp anchor absent: %#v", q.args[8])
 	}
-	if a, ok := q.args[8].(*string); !ok || *a != id1 {
-		t.Fatalf("admin UUID anchor absent: %#v", q.args[8])
+	if a, ok := q.args[9].(*string); !ok || *a != id1 {
+		t.Fatalf("admin UUID anchor absent: %#v", q.args[9])
 	}
 	beforeAdminScope := q.calls
 	if _, err := s.AdminList(context.Background(), AdminFilter{Username: "account", Type: "video"}, admin.NextCursor, 1); !errors.Is(err, ErrInvalid) {
@@ -581,7 +581,7 @@ func TestRepositoryOwnerBoundsAdminFiltersAndScanClose(t *testing.T) {
 	if err != nil || len(admin.Items) != 1 || admin.Items[0].Type != "image" {
 		t.Fatalf("admin projection: %+v, %v", admin, err)
 	}
-	if !strings.Contains(q.query, "($5='' OR o.public_model_id=$5)") || !reflect.DeepEqual(q.args, []any{f.Username, f.Type, f.From, f.To, f.ModelID, f.Status, 101, (*time.Time)(nil), (*string)(nil)}) {
+	if !strings.Contains(q.query, "n.call_name=$5") || !strings.Contains(q.query, "j.offering_id=NULLIF($6::text,'')::uuid") || !reflect.DeepEqual(q.args, []any{f.Username, f.Type, f.From, f.To, f.ModelID, f.OfferingID, f.Status, 101, (*time.Time)(nil), (*string)(nil)}) {
 		t.Fatalf("admin bound filters: %#v", q.args)
 	}
 	for _, tc := range []struct {

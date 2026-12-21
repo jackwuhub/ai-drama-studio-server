@@ -118,7 +118,6 @@ func registerCatalogRoutes(router *gin.Engine, authentication *auth.Service, pri
 				operatorConfigurationError(c, err)
 				return
 			}
-			c.Set(operationResource, created.View.OfferingID)
 			c.JSON(http.StatusCreated, created.View)
 		})
 	}
@@ -239,7 +238,6 @@ func registerCatalogRoutes(router *gin.Engine, authentication *auth.Service, pri
 			catalogError(c, err)
 			return
 		}
-		c.Set(operationResource, draft.OfferingID)
 		c.JSON(http.StatusOK, draft)
 	})
 	imports.POST("/offerings", func(c *gin.Context) {
@@ -270,7 +268,6 @@ func registerCatalogRoutes(router *gin.Engine, authentication *auth.Service, pri
 			catalogError(c, err)
 			return
 		}
-		c.Set(operationResource, draft.OfferingID)
 		c.JSON(http.StatusCreated, draft)
 	})
 	imports.POST("/offerings/operator-declared", func(c *gin.Context) {
@@ -294,7 +291,6 @@ func registerCatalogRoutes(router *gin.Engine, authentication *auth.Service, pri
 			catalogError(c, err)
 			return
 		}
-		c.Set(operationResource, draft.OfferingID)
 		c.JSON(http.StatusCreated, draft)
 	})
 	group.GET("/offerings", func(c *gin.Context) {

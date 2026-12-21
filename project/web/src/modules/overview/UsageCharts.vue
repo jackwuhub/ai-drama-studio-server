@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import ModelIcon from '../../components/ModelIcon.vue'
+import { formatBusinessNumber, formatBusinessPercent } from '../../shared/business-number.ts'
 import KeyTrendChart from './KeyTrendChart.vue'
-import { formatPoints } from '../../shared/points'
 import {
   bucketSlots, bucketTicks, donutArc, keyCountTrend, modelCallDonut, modelNetStack, otherModel, usageModelColors,
   type KeyTrendPoint, type ModelCallSeries, type ModelNetBucket, type UsageBucketSelection,
@@ -22,9 +22,6 @@ const emit = defineEmits<{
   'select-bucket': [selection: UsageBucketSelection]
 }>()
 
-const countFormat = new Intl.NumberFormat('zh-CN')
-const percentFormat = new Intl.NumberFormat('zh-CN', { style: 'percent', maximumFractionDigits: 1 })
-const formatCount = (count: number | null | undefined) => count == null ? '—' : countFormat.format(count)
 const bucketLabel = (item: { bucket: string; label?: string }) => item.label || item.bucket
 const modelLabel = (item: { model: string; label?: string }) => item.label || (item.model === otherModel ? '其他模型' : item.model)
 const donut = computed(() => modelCallDonut(props.modelCalls))
@@ -121,7 +118,7 @@ const netTicks = computed(() => netPlot.value.ticks.filter(tick => tick.label ==
               @pointerenter="hoverModel = slice.model" @click="toggleModel(slice.model)" />
           </svg>
           <div class="donut-total">
-            <strong>{{ formatCount(donutFocus?.count ?? donut.total) }}</strong>
+            <strong>{{ formatBusinessNumber(donutFocus?.count ?? donut.total) }}</strong>
             <div class="donut-focus">
               <ModelIcon v-if="donutFocus && donutFocus.model !== otherModel" :model-id="donutFocus.model" size="small" />
               <span>{{ donutFocus ? modelLabel(donutFocus) : '总调用量' }}</span>
@@ -137,8 +134,8 @@ const netTicks = computed(() => netPlot.value.ticks.filter(tick => tick.label ==
             <i :style="{ background: color(slice.model) }" aria-hidden="true" />
             <ModelIcon v-if="slice.model !== otherModel" :model-id="slice.model" size="small" />
             <span class="legend-name">{{ slice.label || slice.model }}</span>
-            <strong>{{ formatCount(slice.count) }}</strong>
-            <span class="legend-share">{{ percentFormat.format(slice.count / donut.total) }}</span>
+            <strong>{{ formatBusinessNumber(slice.count) }}</strong>
+            <span class="legend-share">{{ formatBusinessPercent(slice.count * 100 / donut.total) }}</span>
           </button>
         </div>
       </div>
@@ -148,7 +145,7 @@ const netTicks = computed(() => netPlot.value.ticks.filter(tick => tick.label ==
           :aria-pressed="model.model === selectedModel" :title="modelLabel(model)" @click="toggleModel(model.model)">
           <i :style="{ background: color(model.model) }" aria-hidden="true" />
           <ModelIcon :model-id="model.model" size="small" />
-          <span class="legend-name">{{ modelLabel(model) }}</span><strong>{{ formatCount(model.count) }}</strong>
+          <span class="legend-name">{{ modelLabel(model) }}</span><strong>{{ formatBusinessNumber(model.count) }}</strong>
         </button>
       </div>
     </a-card>
@@ -163,7 +160,7 @@ const netTicks = computed(() => netPlot.value.ticks.filter(tick => tick.label ==
         <div class="series-legend"><span><i class="current-swatch" />当前周期</span><span v-if="compare"><i class="previous-swatch" />前一周期</span></div>
         <div class="plot-layout" aria-hidden="true">
           <div class="plot-scale">
-            <span v-for="tick in keyPlot.ticks" :key="tick.position" :style="{ top: `${tick.position}%` }">{{ formatCount(Number(tick.label)) }}</span>
+            <span v-for="tick in keyPlot.ticks" :key="tick.position" :style="{ top: `${tick.position}%` }">{{ formatBusinessNumber(tick.label) }}</span>
           </div>
           <div class="plot-frame key-frame" @pointerleave="keyHover = false">
             <svg viewBox="0 0 100 100" preserveAspectRatio="none">
@@ -182,7 +179,7 @@ const netTicks = computed(() => netPlot.value.ticks.filter(tick => tick.label ==
               <strong>{{ bucketLabel(keyPoint) }}</strong>
               <div v-for="series in keyValues" :key="series.label" class="key-tooltip-row">
                 <span :class="['series-name', series.className]">{{ series.label }}</span>
-                <span>{{ series.value == null ? '数据不完整' : formatCount(series.value) }}</span>
+                <span>{{ formatBusinessNumber(series.value) }}</span>
               </div>
             </div>
           </div>
@@ -193,7 +190,7 @@ const netTicks = computed(() => netPlot.value.ticks.filter(tick => tick.label ==
             <label>调用时段 <input v-model.number="keyIndex" type="range" min="0" :max="keyTrend.length - 1" :aria-valuetext="bucketLabel(keyPoint)" /></label>
             <button type="button" class="detail-action" :disabled="keyPoint.count == null" @click="openKey(keyIndex)">查看明细 →</button>
           </div>
-          <div class="chart-values"><strong>{{ bucketLabel(keyPoint) }}</strong><span>当前 {{ keyPoint.count == null ? '数据不完整' : formatCount(keyPoint.count) }}</span><span v-if="compare">前一周期 {{ formatCount(keyPoint.previousCount) }}</span></div>
+          <div class="chart-values"><strong>{{ bucketLabel(keyPoint) }}</strong><span>当前 {{ formatBusinessNumber(keyPoint.count) }}</span><span v-if="compare">前一周期 {{ formatBusinessNumber(keyPoint.previousCount) }}</span></div>
         </div>
       </template>
       <a-empty v-else description="暂无 API Key 调用趋势" />
@@ -205,7 +202,7 @@ const netTicks = computed(() => netPlot.value.ticks.filter(tick => tick.label ==
       <template v-if="netBucket">
         <div class="plot-layout" aria-hidden="true">
           <div class="plot-scale">
-            <span v-for="tick in netTicks" :key="tick.position" :style="{ top: `${tick.position}%` }" :title="tick.label">{{ tick.label }}</span>
+            <span v-for="tick in netTicks" :key="tick.position" :style="{ top: `${tick.position}%` }" :title="formatBusinessNumber(tick.label)">{{ formatBusinessNumber(tick.label) }}</span>
           </div>
           <div class="plot-frame net-frame" @pointerleave="netHover = false">
             <svg viewBox="0 0 100 100" preserveAspectRatio="none">
@@ -223,7 +220,7 @@ const netTicks = computed(() => netPlot.value.ticks.filter(tick => tick.label ==
                 <ModelIcon v-if="netPoint.model !== otherModel" :model-id="netPoint.model" size="small" />
                 <span>{{ modelLabel(netPoint) }}</span>
               </strong>
-              <span>实扣 {{ formatPoints(netPoint.charge) }} · 已退 {{ formatPoints(netPoint.refund) }} · 净消耗 {{ formatPoints(netPoint.net) }}</span>
+              <span>实扣 {{ formatBusinessNumber(netPoint.charge) }} · 已退 {{ formatBusinessNumber(netPoint.refund) }} · 净消耗 {{ formatBusinessNumber(netPoint.net) }}</span>
             </div>
           </div>
           <div class="chart-dates"><span v-for="i in bucketTicks(modelNet.length)" :key="i">{{ bucketLabel(modelNet[i]) }}</span></div>
@@ -255,7 +252,7 @@ const netTicks = computed(() => netPlot.value.ticks.filter(tick => tick.label ==
                 <ModelIcon v-if="netPoint.model !== otherModel" :model-id="netPoint.model" size="small" />
                 <span>{{ modelLabel(netPoint) }}</span>
               </span>
-              <span>净消耗 {{ formatPoints(netPoint.net) }}</span><span>实扣 {{ formatPoints(netPoint.charge) }}</span><span>已退 {{ formatPoints(netPoint.refund) }}</span>
+              <span>净消耗 {{ formatBusinessNumber(netPoint.net) }}</span><span>实扣 {{ formatBusinessNumber(netPoint.charge) }}</span><span>已退 {{ formatBusinessNumber(netPoint.refund) }}</span>
             </template>
             <span v-else-if="!netBucket.models.length && !netBucket.incomplete">无积分消耗</span>
             <span v-else-if="netBucket.models.length">选择模型查看实扣与退还。</span>
@@ -291,7 +288,7 @@ const netTicks = computed(() => netPlot.value.ticks.filter(tick => tick.label ==
 .legend-item i, .focused-model i { flex: none; width: 9px; height: 9px; border-radius: 2px; }
 .legend-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .legend-item strong, .legend-share { flex: none; font-variant-numeric: tabular-nums; }
-.legend-share { text-align: end; color: var(--pro-muted); }
+.legend-share { max-width: 100%; overflow-wrap: anywhere; text-align: end; color: var(--pro-muted); }
 .series-legend, .chart-dates, .chart-values { display: flex; flex-wrap: wrap; gap: 5px 14px; font-size: 12px; color: var(--pro-muted); }
 .series-legend span, .series-name, .focused-model { display: inline-flex; align-items: center; gap: 5px; }
 .focused-model { min-width: 0; overflow-wrap: anywhere; }

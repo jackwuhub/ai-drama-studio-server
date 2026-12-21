@@ -56,16 +56,10 @@ func (r pgCatalogRepository) removeDraft(ctx context.Context, operator, offering
 }
 
 func removeUnlistedOfferingTx(ctx context.Context, tx pgx.Tx, operator, offering string) error {
-	var model, status string
-	if err := tx.QueryRow(ctx, `SELECT public_model_id FROM public.model_offerings WHERE id=$1`, offering).Scan(&model); err != nil {
-		return err
-	}
-	// Configuration writers take the model advisory lock before touching the offering FK.
-	if _, err := tx.Exec(ctx, `SELECT public.lock_model_execution_configuration($1)`, model); err != nil {
-		return err
-	}
+	var status string
+	// Both saves and removal lock the offering before touching the current row.
 	var listed bool
-	if err := tx.QueryRow(ctx, `SELECT status, listed_at IS NOT NULL FROM public.model_offerings WHERE id=$1 AND public_model_id=$2 FOR UPDATE`, offering, model).Scan(&status, &listed); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT status, listed_at IS NOT NULL FROM public.model_offerings WHERE id=$1 FOR UPDATE`, offering).Scan(&status, &listed); err != nil {
 		return err
 	}
 	if status == "retired" {
@@ -74,25 +68,8 @@ func removeUnlistedOfferingTx(ctx context.Context, tx pgx.Tx, operator, offering
 	if listed || (status != "draft" && status != "unpublished") {
 		return ErrModelDraftRemovalBlocked
 	}
-	var discardable bool
-	if status == "draft" {
-		if err := tx.QueryRow(ctx, `SELECT public.model_draft_removal_allowed($1)`, offering).Scan(&discardable); err != nil {
-			return err
-		}
-	}
-	if !discardable {
-		// A retired offering is no longer selectable or publishable. Keep all
-		// identifiers, activation contracts, prices and historical references.
-		_, err := tx.Exec(ctx, `UPDATE public.model_offerings SET status='retired', updated_by=$2, updated_at=clock_timestamp() WHERE id=$1`, offering, operator)
-		return err
-	}
-	if _, err := tx.Exec(ctx, `SELECT set_config('app.discard_model_draft',$1,true)`, offering); err != nil {
-		return err
-	}
-	for _, query := range []string{`DELETE FROM public.model_capability_template_versions WHERE offering_id=$1`, `DELETE FROM public.price_versions WHERE offering_id=$1`, `DELETE FROM public.model_offerings WHERE id=$1`} {
-		if _, err := tx.Exec(ctx, query, offering); err != nil {
-			return err
-		}
-	}
-	return nil
+	// Keep model identity and immutable evidence, without reading historical tables.
+	_, err := tx.Exec(ctx, `UPDATE public.model_offerings SET status='retired', operator_public_description=NULL, public_description=NULL,
+		updated_by=$2, updated_at=clock_timestamp() WHERE id=$1`, offering, operator)
+	return err
 }

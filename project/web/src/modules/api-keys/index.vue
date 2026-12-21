@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import type { KeySummary, ModelAccessMode } from '../../api/types'
+import { formatBusinessNumber } from '../../shared/business-number.ts'
 import CredentialValue from '../../components/CredentialValue.vue'
 import BusinessDatePicker from '../../components/BusinessDatePicker.vue'
 import ModelIcon from '../../components/ModelIcon.vue'
@@ -183,7 +184,7 @@ function remaining(key: KeySummary) {
         <a-table-column key="public_model_id" title="模型">
           <template #default="{ record }"><span class="model-label"><ModelIcon v-if="record.public_model_id" :model-id="record.public_model_id" :upstream="modelIcons.get(record.public_model_id)" />{{ usageModelName(record.public_model_id) }}</span></template>
         </a-table-column>
-        <a-table-column key="jobs" title="任务数"><template #default="{ record }"><div class="usage-action"><span>{{ record.jobs }}</span><a-button v-if="record.jobs > 0" size="small" type="primary" ghost :disabled="state.busy" @click="state.openKeyConsumption(record, usageModelName(record.public_model_id))">查看积分明细</a-button></div></template></a-table-column>
+        <a-table-column key="jobs" title="任务数"><template #default="{ record }"><div class="usage-action"><span>{{ formatBusinessNumber(record.jobs) }}</span><a-button v-if="record.jobs > 0" size="small" type="primary" ghost :disabled="state.busy" @click="state.openKeyConsumption(record, usageModelName(record.public_model_id))">查看积分明细</a-button></div></template></a-table-column>
         <a-table-column key="charged_points" title="扣费"><template #default="{ record }">{{ state.formatPoints(record.charged_points) }}</template></a-table-column>
         <a-table-column key="refunded_points" title="退还"><template #default="{ record }">{{ state.formatPoints(record.refunded_points) }}</template></a-table-column>
       </a-table>

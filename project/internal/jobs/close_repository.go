@@ -22,6 +22,7 @@ func (r closeRepository) isReviewedForClose(ctx context.Context, id string) (boo
 		JOIN public.upstream_calls c ON c.job_id=j.id AND c.sequence_no=1
 		JOIN public.unconfirmed_submission_checks a ON a.call_id=c.id AND a.matched_at IS NOT NULL
 		WHERE j.id=$1 AND j.status='submit_unknown' AND j.capability='text'
+		AND a.matched_at >= a.checked_at AND a.consume_amount=a.refund_amount
 		AND j.updated_at < statement_timestamp()-interval '15 minutes')`, id).Scan(&reviewed)
 	return reviewed, err
 }
@@ -54,7 +55,10 @@ const closeGenerationSQL = `UPDATE public.generation_jobs j SET status='expired'
 	AND NOT EXISTS (SELECT 1 FROM public.upstream_calls c WHERE c.job_id=j.id AND (
 	  c.status<>'unknown' OR c.reconciliation_status<>'pending' OR c.completed_at IS NOT NULL
 	  OR c.observed_result IS NOT NULL OR c.inline_result IS NOT NULL OR NULLIF(c.upstream_task_id,'') IS NOT NULL
-	  OR c.consume_raw<>0 OR c.refund_raw<>0))
+	  OR c.consume_raw<>0 OR c.refund_raw<>0
+	  OR ((NULLIF(c.upstream_request_id,'') IS NOT NULL OR NULLIF(j.upstream_request_id,'') IS NOT NULL)
+	    AND NOT EXISTS (SELECT 1 FROM public.unconfirmed_submission_checks a WHERE a.call_id=c.id
+	      AND a.matched_at >= a.checked_at AND a.consume_amount=a.refund_amount))))
 	AND NOT EXISTS (SELECT 1 FROM public.usage_records u WHERE u.job_id=j.id)
 	AND NOT EXISTS (SELECT 1 FROM public.wallet_ledger l WHERE l.user_id=j.user_id AND l.source_id=j.id
 	  AND l.entry_type IN ('generation_charge','generation_reserve','generation_release','generation_refund'))

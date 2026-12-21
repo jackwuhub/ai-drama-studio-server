@@ -65,11 +65,10 @@ const reportRowsSQL = `WITH rows AS (
     round(sum(charged),6)::text AS charged,round(sum(refunded),6)::text AS refunded
   FROM rows GROUP BY 1,2,3
 )
-SELECT r.bucket,COALESCE(o.public_model_id,''),COALESCE(o.display_name,''),COALESCE(k.id::text,''),COALESCE(k.alias,''),
-  r.calls,r.charged,r.refunded
-FROM rolled r
-LEFT JOIN public.model_offerings o ON o.id=r.offering_id
-LEFT JOIN public.api_keys k ON k.id=r.api_key_id AND k.user_id=$3`
+ SELECT r.bucket,COALESCE(r.offering_id::text,''),COALESCE(k.id::text,''),COALESCE(k.alias,''),
+   r.calls,r.charged,r.refunded
+ FROM rolled r
+ LEFT JOIN public.api_keys k ON k.id=r.api_key_id AND k.user_id=$3`
 
 const tryRefreshLockSQL = `SELECT pg_try_advisory_xact_lock(653849256201)`
 

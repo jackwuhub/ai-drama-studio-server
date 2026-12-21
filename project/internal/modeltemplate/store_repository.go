@@ -9,6 +9,7 @@ import (
 
 	"ai-drama-studio-server/internal/models"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -50,8 +51,39 @@ const platformConfigurationSQL = `SELECT CASE o.capability WHEN 'text' THEN 'tex
 	COALESCE(v.version,0),v.specification,v.created_at
 	FROM public.model_offerings o LEFT JOIN LATERAL (
 		SELECT version,specification,created_at FROM public.model_capability_template_versions
-		WHERE model_id=o.public_model_id ORDER BY version DESC LIMIT 1
-	) v ON true WHERE o.public_model_id=$1 AND o.status<>'retired'`
+		WHERE model_id=$1 AND (offering_id=o.id OR offering_id IS NULL) ORDER BY version DESC LIMIT 1
+	) v ON true WHERE o.id=public.offering_id_for_legacy_model_key($1) AND o.status<>'retired'`
+
+const offeringTemplateHistorySQL = `SELECT CASE o.capability WHEN 'text' THEN 'text' WHEN 'video_generation' THEN 'video'
+	WHEN 'image_generation' THEN 'image' WHEN 'image_edit' THEN 'image' ELSE 'other' END,
+	COALESCE(v.version,0),v.specification,v.created_at,v.model_id
+	FROM public.model_offerings o LEFT JOIN LATERAL (
+		SELECT version,specification,created_at,model_id FROM public.model_capability_template_versions
+		WHERE offering_id=o.id ORDER BY version DESC LIMIT 1
+	) v ON true WHERE o.id=$1::uuid AND o.status<>'retired'`
+
+func readOfferingTemplateHistory(ctx context.Context, db modelTypeReader, offeringID string) (Draft, error) {
+	d := Draft{Status: "draft", Source: "empty", Template: Template{SchemaVersion: SchemaVersion, ModelID: offeringID, Capabilities: []Capability{}}}
+	var raw []byte
+	var updated *time.Time
+	var marker *string
+	err := db.QueryRow(ctx, offeringTemplateHistorySQL, offeringID).Scan(&d.ModelType, &d.Version, &raw, &updated, &marker)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Draft{}, ErrNotFound
+	}
+	if err != nil {
+		return Draft{}, ErrStorage
+	}
+	if d.Version > 0 {
+		if updated == nil || marker == nil || json.Unmarshal(raw, &d.Template) != nil || d.Template.ModelID != *marker {
+			return Draft{}, ErrStorage
+		}
+		d.Template.ModelID = offeringID
+		d.Source, d.UpdatedAt = "saved", *updated
+		d.Template = editableLegacyDraft(d.Template)
+	}
+	return d, nil
+}
 
 func readPlatformConfiguration(ctx context.Context, db modelTypeReader, model string) (Draft, error) {
 	d := Draft{Status: "draft", Source: "empty", Template: Template{SchemaVersion: SchemaVersion, ModelID: model, Capabilities: []Capability{}}}
@@ -81,7 +113,7 @@ const currentCatalogAndOfferingTypes = `WITH latest AS (
 	), offering_types AS (
 		SELECT DISTINCT CASE capability WHEN 'text' THEN 'text' WHEN 'video_generation' THEN 'video'
 			WHEN 'image_generation' THEN 'image' WHEN 'image_edit' THEN 'image' ELSE 'other' END AS kind
-		FROM public.model_offerings WHERE public_model_id=$1 AND status<>'retired'
+		FROM public.model_offerings WHERE id=public.offering_id_for_legacy_model_key($1) AND status<>'retired'
 	)`
 
 const offeringModelType = `(SELECT CASE WHEN count(*)=1 THEN min(kind) WHEN count(*)>1 THEN 'other' ELSE '' END FROM offering_types)`
@@ -114,6 +146,10 @@ func (s *Service) Read(ctx context.Context, model string) (Draft, error) {
 	if draft, found, err := readCurrentTemplate(ctx, s.pool, model); found || err != nil {
 		return draft, err
 	}
+	var offering pgtype.UUID
+	if offering.Scan(model) == nil && offering.Valid {
+		return readOfferingTemplateHistory(ctx, s.pool, model)
+	}
 	d, err := readPlatformConfiguration(ctx, s.pool, model)
 	if s.platformOnly || !errors.Is(err, ErrNotFound) {
 		return d, err
@@ -141,6 +177,18 @@ func ReadSavedProbeConfiguration(ctx context.Context, db modelTypeReader, model 
 	if draft, found, err := readCurrentTemplate(ctx, db, model); found || err != nil {
 		return draft, err
 	}
+	var offering pgtype.UUID
+	if offering.Scan(model) == nil && offering.Valid {
+		// A UUID names a saved offering, never an upstream catalog candidate.
+		d, err := readOfferingTemplateHistory(ctx, db, model)
+		if err != nil || d.Version == 0 {
+			return d, err
+		}
+		if err := ValidateModelType(d.Template, d.ModelType); err != nil {
+			return Draft{}, err
+		}
+		return d, nil
+	}
 	return readSavedDraft(ctx, db, model, platformOnly)
 }
 
@@ -155,13 +203,19 @@ func readCurrentTemplate(ctx context.Context, db modelTypeReader, model string) 
 	d := Draft{Status: "draft", Source: "empty", Template: Template{SchemaVersion: SchemaVersion, ModelID: model, Capabilities: []Capability{}}}
 	var specification []byte
 	var upstreamID string
+	var storedModelID, storedOfferingID string
+	predicate := `o.id=public.offering_id_for_legacy_model_key($1)`
+	var offering pgtype.UUID
+	if offering.Scan(model) == nil && offering.Valid {
+		predicate = `o.id=$1::uuid`
+	}
 	err = db.QueryRow(ctx, `SELECT c.revision,c.config_token::text,c.specification,c.updated_at,o.upstream_model_id,
 		CASE o.capability WHEN 'text' THEN 'text' WHEN 'video_generation' THEN 'video'
 		WHEN 'image_generation' THEN 'image' WHEN 'image_edit' THEN 'image' ELSE 'other' END,
-		CASE WHEN o.status='published' THEN 'published' ELSE 'draft' END
+		CASE WHEN o.status='published' THEN 'published' ELSE 'draft' END,o.id::text,public.offering_legacy_model_key(o.id)
 		FROM public.model_current_configurations c JOIN public.model_offerings o ON o.id=c.offering_id
-		WHERE o.public_model_id=$1 AND o.status<>'retired'`, model).Scan(
-		&d.Version, &d.CurrentConfigurationToken, &specification, &d.UpdatedAt, &upstreamID, &d.ModelType, &d.Status)
+		WHERE `+predicate+` AND o.status<>'retired'`, model).
+		Scan(&d.Version, &d.CurrentConfigurationToken, &specification, &d.UpdatedAt, &upstreamID, &d.ModelType, &d.Status, &storedOfferingID, &storedModelID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Draft{}, false, nil
 	}
@@ -171,9 +225,10 @@ func readCurrentTemplate(ctx context.Context, db modelTypeReader, model string) 
 	if len(specification) == 0 {
 		return d, true, nil
 	}
-	if json.Unmarshal(specification, &d.Template) != nil || d.Template.ModelID != model {
+	if json.Unmarshal(specification, &d.Template) != nil || d.Template.ModelID != storedModelID && d.Template.ModelID != storedOfferingID {
 		return Draft{}, true, ErrStorage
 	}
+	d.Template.ModelID = model
 	if err := Validate(d.Template); err != nil {
 		return Draft{}, true, err
 	}
@@ -394,7 +449,7 @@ func (s *Service) SaveWithDescription(ctx context.Context, operator string, expe
 		return Draft{}, ErrStorage
 	}
 	var offeringID, status string
-	if err = tx.QueryRow(ctx, `SELECT id::text,status FROM public.model_offerings WHERE public_model_id=$1 FOR UPDATE`, t.ModelID).Scan(&offeringID, &status); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	if err = tx.QueryRow(ctx, `SELECT id::text,status FROM public.model_offerings WHERE id=public.offering_id_for_legacy_model_key($1) FOR UPDATE`, t.ModelID).Scan(&offeringID, &status); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return Draft{}, ErrStorage
 	}
 	if status == "retired" {
@@ -432,8 +487,8 @@ func (s *Service) SaveWithDescription(ctx context.Context, operator string, expe
 	}
 	d := Draft{Version: current + 1, Status: "draft", Source: "saved", ModelType: modelType, Template: t}
 	err = tx.QueryRow(ctx, `INSERT INTO public.model_capability_template_versions(model_id,version,specification,created_by,offering_id)
-		SELECT $1,$2,$3,$4,(SELECT id FROM public.model_offerings WHERE public_model_id=$1 AND status<>'retired')
-		FROM public.operators WHERE id=$4 AND status='active' RETURNING created_at`, t.ModelID, d.Version, raw, operator).Scan(&d.UpdatedAt)
+		SELECT $1,$2,$3,$4,NULLIF($5::text,'')::uuid
+		FROM public.operators WHERE id=$4 AND status='active' RETURNING created_at`, t.ModelID, d.Version, raw, operator, offeringID).Scan(&d.UpdatedAt)
 	if err != nil {
 		return Draft{}, ErrStorage
 	}

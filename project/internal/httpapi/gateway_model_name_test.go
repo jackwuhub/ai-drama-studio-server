@@ -50,8 +50,81 @@ func (n *testGatewayNames) middleware(c *gin.Context) {
 	c.Set(publicModelNamesContext, n)
 }
 
+type acceptedGatewayNames struct {
+	*testGatewayNames
+	accepted models.AcceptedModel
+}
+
+func (n acceptedGatewayNames) ResolveAcceptedModel(_ context.Context, input string) (models.AcceptedModel, error) {
+	if input != n.accepted.CallName {
+		return models.AcceptedModel{}, models.ErrPublicModelNotFound
+	}
+	return n.accepted, nil
+}
+
+func TestAcceptedGatewayModelForwardsUUIDNotPublicInput(t *testing.T) {
+	target := models.AcceptedModel{OfferingID: "11111111-1111-4111-8111-111111111111", LegacyID: testInternalModel, CallName: testPublicModel}
+	resolver := acceptedGatewayNames{testGatewayNames: &testGatewayNames{}, accepted: target}
+	r := gin.New()
+	r.Use(func(c *gin.Context) { c.Set(publicModelNamesContext, resolver) })
+	calls := 0
+	RegisterTextProtocolRoutes(r, protocolSubmitFunc(func(_ context.Context, req generation.SubmitRequest, emit func([]byte) error) (generation.SubmitResult, error) {
+		calls++
+		if req.AcceptedModel != target || req.ModelID != testInternalModel {
+			t.Fatalf("expected server-selected offering and legacy fingerprint input, got %+v", req)
+		}
+		return generation.SubmitResult{Status: "succeeded"}, emit([]byte(`{"model":"upstream-secret"}`))
+	}), protocolAuthFunc(func(context.Context, string) (apikey.Key, error) { return apikey.Key{ID: "key", UserID: "owner"}, nil }))
+	for _, tc := range []struct {
+		input string
+		want  int
+	}{{testPublicModel, http.StatusOK}, {target.OfferingID, http.StatusNotFound}, {target.LegacyID, http.StatusNotFound}} {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, protocolTestRequest("/v1/chat/completions", `{"model":"`+tc.input+`","messages":[{"role":"user","content":"hello"}]}`))
+		if w.Code != tc.want || strings.Contains(w.Body.String(), target.OfferingID) || strings.Contains(w.Body.String(), target.LegacyID) {
+			t.Fatalf("unexpected public response %d %s", w.Code, w.Body)
+		}
+	}
+	if calls != 1 {
+		t.Fatalf("bare UUID and legacy ID must not dispatch, calls=%d", calls)
+	}
+}
+
 func testGatewayActor(c *gin.Context) {
 	c.Set(generationKeyContext, apikey.Key{ID: "owner-key", UserID: "owner-user"})
+}
+
+func TestGatewayDoesNotEchoRawOfferingUUID(t *testing.T) {
+	const uuid = "ABC00000-0000-4000-8000-000000000001"
+	for _, tc := range []struct {
+		input, internal, want string
+		catalog               *testGatewayNames
+	}{
+		{uuid, uuid, "model", nil},
+		{uuid, uuid, "model", &testGatewayNames{}},
+		{uuid, testInternalModel, uuid, &testGatewayNames{}}, // explicitly resolved call name
+		{testInternalModel, testInternalModel, uuid, &testGatewayNames{aliases: map[string]string{uuid: testInternalModel}}},
+		{testPublicModel, uuid, testPublicModel, &testGatewayNames{}},
+	} {
+		ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+		ctx.Request = httptest.NewRequest(http.MethodGet, "/", nil)
+		if tc.catalog != nil {
+			ctx.Set(publicModelNamesContext, tc.catalog)
+		}
+		if got, err := displayPublicModelName(ctx, tc.input, tc.internal); err != nil || got != tc.want {
+			t.Fatalf("display(%q, %q) = %q, %v; want %q", tc.input, tc.internal, got, err, tc.want)
+		}
+	}
+}
+
+func TestDisplayAcceptedNameDoesNotReResolveCompatibilityID(t *testing.T) {
+	const callName = "registered-alias"
+	target := models.AcceptedModel{OfferingID: "11111111-1111-4111-8111-111111111111", CallName: callName, LegacyID: callName}
+	// No request object: only the compatibility path would perform another lookup.
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	if got, err := displayAcceptedModelName(c, callName, target); err != nil || got != callName {
+		t.Fatalf("accepted response model = %q, %v", got, err)
+	}
 }
 
 func TestPublicModelNamesAcrossTextProtocols(t *testing.T) {

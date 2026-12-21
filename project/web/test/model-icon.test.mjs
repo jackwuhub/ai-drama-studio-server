@@ -48,7 +48,7 @@ test('compact icons use a local decorative image without exposing model identifi
 test('overview and task drawers use model IDs rather than branded display copy for icon lookup', () => {
   const readModule = path => readFileSync(new URL(`../src/modules/${path}.vue`, import.meta.url), 'utf8')
   const overview = readModule('overview/index')
-  assert.match(overview, /<a-tag v-if="details\.model_id">\s*<span[^>]*>\s*<ModelIcon :model-id="details\.model_id" size="small" \/>/)
+  assert.match(overview, /<a-tag v-if="detailModel">\s*<span[^>]*>\s*<ModelIcon :model-id="detailModel" size="small" \/>/)
   assert.match(overview, /<ModelIcon v-if="item\.model_id" :model-id="item\.model_id" size="small" \/>/)
   assert.match(overview, /<ModelIcon :model-id="record\.model_id \|\| record\.model" :upstream="record\.icon" \/>/)
   const adminTasks = readModule('admin-generations/index')

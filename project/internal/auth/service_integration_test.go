@@ -315,7 +315,7 @@ func TestBootstrapOnlyOnceAndOperatorIsolation(t *testing.T) {
 	}
 }
 
-func TestDisableOperatorRevokesSessionsAndPreservesActorHistory(t *testing.T) {
+func TestDisableOperatorRevokesSessionsAndRecordsAuditOnce(t *testing.T) {
 	s := integrationService(t)
 	ctx := context.Background()
 	const password = "operator pass123"
@@ -330,10 +330,6 @@ func TestDisableOperatorRevokesSessionsAndPreservesActorHistory(t *testing.T) {
 	}
 	tokens, err := s.Login(ctx, Operator, staff.Account, password)
 	if err != nil {
-		t.Fatal(err)
-	}
-	staffActor := Principal{Domain: Operator, ID: staff.ID}
-	if err := s.RecordOperation(ctx, staffActor, "auth.login", "operator", staff.ID); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.DisableOperator(ctx, actor, admin.ID); !errors.Is(err, ErrSelfDisable) {
@@ -357,62 +353,29 @@ func TestDisableOperatorRevokesSessionsAndPreservesActorHistory(t *testing.T) {
 	if err := s.db.QueryRow(ctx, `SELECT count(*) FROM operator_sessions WHERE operator_id=$1 AND revoked_at IS NULL`, staff.ID).Scan(&liveSessions); err != nil || liveSessions != 0 {
 		t.Fatalf("operator sessions not revoked: %d %v", liveSessions, err)
 	}
-	page, err := s.OperatorOperations(ctx, actor, "", 1, "")
-	if err != nil || len(page.Items) != 1 || page.Items[0].Action != "operator.disabled" || page.NextCursor == "" {
-		t.Fatalf("first operation page: %+v %v", page, err)
-	}
-	page, err = s.OperatorOperations(ctx, actor, page.NextCursor, 1, "")
-	if err != nil || len(page.Items) != 1 || page.Items[0].ActorAccount != staff.Account || page.NextCursor != "" {
-		t.Fatalf("disabled operator audit history: %+v %v", page, err)
-	}
-	userActor := Principal{Domain: User, ID: staff.ID}
-	if _, err = s.db.Exec(ctx, `INSERT INTO users(id, account, account_normalized, password_hash) VALUES($1,'Viewer','viewer','test-hash')`, userActor.ID); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.RecordOperation(ctx, userActor, "auth.login", "user", ""); err != nil {
-		t.Fatal(err)
-	}
 	var events int
-	if err := s.db.QueryRow(ctx, `SELECT count(*) FROM audit_events WHERE actor_type='user' AND actor_id=$1 AND action='auth.login'`, userActor.ID).Scan(&events); err != nil || events != 1 {
-		t.Fatalf("user audit event not preserved: %d %v", events, err)
+	if err := s.db.QueryRow(ctx, `SELECT count(*) FROM audit_events
+		WHERE actor_type='operator' AND actor_id=$1 AND action='operator.disabled'
+		AND resource_type='operator' AND resource_id=$2 AND outcome='succeeded'`, admin.ID, staff.ID).Scan(&events); err != nil || events != 1 {
+		t.Fatalf("expected one disable audit event: %d %v", events, err)
 	}
 }
 
-func TestOperatorOperationsIsolateActorsBeforePaginationAndAccountFiltering(t *testing.T) {
+func TestRecordAPIKeyDisclosureKeepsSensitiveAudit(t *testing.T) {
 	s := integrationService(t)
 	ctx := context.Background()
-	const staffID = "10000000-0000-4000-8000-000000000000"
-	const adminID = "20000000-0000-4000-8000-000000000000"
-	const viewerID = "30000000-0000-4000-8000-000000000000"
-	_, err := s.db.Exec(ctx, `
-INSERT INTO operators(id,account,account_normalized,password_hash,status) VALUES
-($1,'Support','support','test-hash','disabled'), ($2,'Admin','admin','test-hash','active');
-INSERT INTO users(id,account,account_normalized,password_hash) VALUES
-($1,'SUPPORT','support','test-hash'), ($3,'Viewer','viewer','test-hash');
-INSERT INTO audit_events(id,actor_type,actor_id,action,resource_type,outcome,occurred_at) VALUES
-(gen_random_uuid(),'operator',$1,'staff.event','operator','succeeded','2025-01-01T00:00:00Z'),
-(gen_random_uuid(),'user',$1,'user.event','user','succeeded','2025-01-01T00:00:01Z'),
-(gen_random_uuid(),'operator',$2,'admin.event','user','succeeded','2025-01-01T00:00:02Z'),
-(gen_random_uuid(),'user',$3,'viewer.event','user','succeeded','2025-01-01T00:00:03Z'),
-(gen_random_uuid(),'system',NULL,'system.event','user','succeeded','2025-01-01T00:00:04Z');`, pgx.QueryExecModeSimpleProtocol, staffID, adminID, viewerID)
+	admin, err := s.BootstrapOperator(ctx, "Admin1", "operator pass123")
 	if err != nil {
 		t.Fatal(err)
 	}
-	admin := Principal{Domain: Operator, ID: adminID}
-	page, err := s.OperatorOperations(ctx, admin, "", 1, "")
-	if err != nil || len(page.Items) != 1 || page.Items[0].Action != "admin.event" || page.Items[0].ActorType != Operator || page.Items[0].ResourceType != "user" || page.NextCursor == "" {
-		t.Fatalf("first operator page: %+v, %v", page, err)
+	const keyID = "20000000-0000-4000-8000-000000000000"
+	if err := s.RecordAPIKeyDisclosure(ctx, Principal{Domain: Operator, ID: admin.ID}, keyID); err != nil {
+		t.Fatal(err)
 	}
-	page, err = s.OperatorOperations(ctx, admin, page.NextCursor, 1, "")
-	if err != nil || len(page.Items) != 1 || page.Items[0].Action != "staff.event" || page.Items[0].ActorType != Operator || page.NextCursor != "" {
-		t.Fatalf("second operator page: %+v, %v", page, err)
-	}
-	page, err = s.OperatorOperations(ctx, admin, "", 1, "  sUpPoRt  ")
-	if err != nil || len(page.Items) != 1 || page.Items[0].Action != "staff.event" || page.Items[0].ActorAccount != "Support" || page.Items[0].ActorType != Operator || page.NextCursor != "" {
-		t.Fatalf("shared account/ID matched outside operator domain: %+v, %v", page, err)
-	}
-	page, err = s.OperatorOperations(ctx, admin, "", 20, "Viewer")
-	if err != nil || len(page.Items) != 0 || page.NextCursor != "" {
-		t.Fatalf("user-only account matched an operator query: %+v, %v", page, err)
+	var events int
+	if err := s.db.QueryRow(ctx, `SELECT count(*) FROM audit_events
+		WHERE actor_type='operator' AND actor_id=$1 AND action='api_key.admin_revealed'
+		AND resource_type='api_key' AND resource_id=$2 AND outcome='succeeded'`, admin.ID, keyID).Scan(&events); err != nil || events != 1 {
+		t.Fatalf("expected one disclosure audit event: %d %v", events, err)
 	}
 }

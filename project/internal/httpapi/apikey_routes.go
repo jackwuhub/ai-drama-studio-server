@@ -79,7 +79,7 @@ func registerOperatorAPIKeyRoutes(admin *gin.RouterGroup, service *apikey.Servic
 			authError(c, 503, "AUDIT_UNAVAILABLE", "审计服务不可用，暂不能查看原文")
 			return
 		}
-		if err := auditing.RecordOperation(c.Request.Context(), p, "api_key.admin_revealed", "api_key", c.Param("key_id")); err != nil {
+		if err := auditing.RecordAPIKeyDisclosure(c.Request.Context(), p, c.Param("key_id")); err != nil {
 			businessError(c, err)
 			return
 		}
@@ -87,11 +87,11 @@ func registerOperatorAPIKeyRoutes(admin *gin.RouterGroup, service *apikey.Servic
 	})
 }
 
-func RegisterAPIKeyRoutes(user *gin.RouterGroup, service *apikey.Service, catalogs ...userModelNameCatalog) {
+func RegisterAPIKeyRoutes(user *gin.RouterGroup, service *apikey.Service, catalogs ...offeringNameCatalog) {
 	if service == nil {
 		return
 	}
-	catalog := activeUserModelCatalog(catalogs)
+	catalog := firstOfferingNameCatalog(catalogs)
 	user.POST("/api-keys", func(c *gin.Context) {
 		c.Header("Cache-Control", "no-store")
 		var req struct {
@@ -113,7 +113,6 @@ func RegisterAPIKeyRoutes(user *gin.RouterGroup, service *apikey.Service, catalo
 			keyCreateError(c, err)
 			return
 		}
-		c.Set(operationResource, created.ID)
 		c.JSON(201, created)
 	})
 	user.GET("/api-keys", func(c *gin.Context) {
@@ -154,8 +153,8 @@ func RegisterAPIKeyRoutes(user *gin.RouterGroup, service *apikey.Service, catalo
 		}
 		items, err := service.Usage(c.Request.Context(), UserID(c), c.Param("id"))
 		if err == nil {
-			err = projectUserModelRows(c.Request.Context(), catalog, items, func(row *apikey.ModelUsage) (*string, *string) {
-				return &row.PublicModelID, nil
+			err = projectOfferingHistory(c.Request.Context(), catalog, items, func(row *apikey.ModelUsage) (string, *string, *string) {
+				return row.OfferingID, &row.PublicModelID, nil
 			})
 		}
 		if err != nil {
@@ -222,8 +221,8 @@ func RegisterAPIKeyRoutes(user *gin.RouterGroup, service *apikey.Service, catalo
 		}
 		page, err := service.JobSummaries(c.Request.Context(), UserID(c), c.Param("id"), c.Query("cursor"), limit)
 		if err == nil {
-			err = projectUserModelRows(c.Request.Context(), catalog, page.Items, func(row *apikey.JobSummary) (*string, *string) {
-				return &row.PublicModelID, nil
+			err = projectOfferingHistory(c.Request.Context(), catalog, page.Items, func(row *apikey.JobSummary) (string, *string, *string) {
+				return row.OfferingID, &row.PublicModelID, nil
 			})
 		}
 		if err != nil {

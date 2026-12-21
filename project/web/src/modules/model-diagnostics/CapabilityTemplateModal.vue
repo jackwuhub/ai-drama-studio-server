@@ -3,6 +3,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import type { ApiClient } from '../../api/client'
 import type { CapabilityField, CapabilityInput, CapabilityRule, CapabilitySaveStatus, CapabilitySuggestion, CapabilityTemplate, CreateOperatorModelResult, ModelCapability, OperatorModelConfiguration, OperatorModelStatus } from '../../api/model-templates'
 import type { UpstreamModelType } from '../../api/types'
+import { formatBusinessNumber } from '../../shared/business-number'
 import { withoutTextImageFields } from './text-model-fields'
 
 const props = defineProps<{
@@ -574,7 +575,7 @@ defineExpose({ save, canSave, canTest, currentTestTemplate, error, success })
         <a-button v-if="current && allowedIds.includes(current.id)" danger type="link" size="small" :disabled="busy" @click="removeCapability(current.id)">移除此协议</a-button>
       </div>
       <details v-if="incompatibleCapabilities.length" class="advanced-warning">
-        <summary>有 {{ incompatibleCapabilities.length }} 项历史配置需要核对</summary>
+        <summary>有 {{ formatBusinessNumber(incompatibleCapabilities.length) }} 项历史配置需要核对</summary>
         <div class="protocol-list">
           <a-button v-if="mediaPreset" size="small" :disabled="busy" @click="selected = mediaPreset.id">返回{{ capabilityLabel(mediaPreset) }}</a-button>
           <a-button v-for="old in incompatibleCapabilities" :key="old.id" size="small" :aria-pressed="selected === old.id" :disabled="busy" @click="selected = old.id">{{ capabilityLabel(old) }}</a-button>
@@ -640,7 +641,7 @@ defineExpose({ save, canSave, canTest, currentTestTemplate, error, success })
           </div>
         </section>
           <details v-if="modelType !== 'text'" class="advanced-setting advanced-pane">
-            <summary>高级设置 <small v-if="current.rules.length">· {{ current.rules.length }} 条组合规则</small></summary>
+            <summary>高级设置 <small v-if="current.rules.length">· {{ formatBusinessNumber(current.rules.length) }} 条组合规则</small></summary>
             <a-form layout="vertical" :disabled="busy">
               <div class="settings-grid">
                 <a-form-item label="配置名称"><a-input v-model:value="current.label" /></a-form-item>
@@ -652,7 +653,7 @@ defineExpose({ save, canSave, canTest, currentTestTemplate, error, success })
               <p v-if="current.id === 'video_upscale'" class="muted">视频超分固定使用临时 HTTPS 链接。</p>
               <p v-else-if="current.media_input_transport === 'url'" class="muted">需要服务端配置公网 HTTPS 临时素材托管。</p>
               <p v-for="route in routes" :key="route.path" class="route-note">POST <code>{{ route.path }}</code><template v-if="route.condition">（{{ route.condition }}）</template></p>
-              <h3 class="pane-heading">组合规则</h3>
+               <h3 v-if="current.rules.length" class="pane-heading">已有组合规则</h3>
               <a-space v-for="(rule, index) in current.rules" :key="index" class="rule-row" wrap>
                 <a-select v-model:value="rule.fields[0]" :options="fieldOptions" style="width:140px" placeholder="字段" />
                 <a-select v-model:value="rule.type" :options="[{ value:'requires',label:'需要同时提供' },{ value:'exclusive',label:'不能同时提供' },{ value:'allowed_pairs',label:'仅允许以下组合' }]" style="width:150px" @change="ruleTypeChanged(rule)" />
@@ -667,7 +668,6 @@ defineExpose({ save, canSave, canTest, currentTestTemplate, error, success })
                   <a-button @click="(rule.pairs ??= []).push(['',''])">添加允许组合</a-button>
                 </template>
               </a-space>
-              <a-button size="small" @click="current.rules.push({ type:'requires', fields:['',''] })">＋ 添加组合规则</a-button>
             </a-form>
           </details>
       </template>

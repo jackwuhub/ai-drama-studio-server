@@ -55,6 +55,7 @@ type BusinessServices struct {
 	OverviewRuntime     opsRuntimeReader
 	WorkerMetrics       *workermetrics.Reconciliation
 	WorkerControl       reconciliationController
+	aiPressure          *aiPressure
 	CreatorStats        *creatorstats.Service
 	CreatorInsights     *creatorinsights.Service
 }
@@ -62,12 +63,13 @@ type BusinessServices struct {
 func NewBusinessRouter(logger *slog.Logger, ping func(context.Context) error, authentication *auth.Service, services BusinessServices) http.Handler {
 	gin.SetMode(gin.ReleaseMode)
 	router := gin.New()
+	services.aiPressure = newAIPressure(time.Now())
 	_ = router.SetTrustedProxies(nil)
 	router.Use(gin.CustomRecoveryWithWriter(io.Discard, func(c *gin.Context, _ any) {
 		logger.Error("request panic recovered", "route", safeRoute(c))
 		authError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "服务暂时不可用")
 		c.Abort()
-	}), accessLog(logger), operationAudit(authentication, logger))
+	}), accessLog(logger), services.aiPressure.middleware)
 	router.NoRoute(func(c *gin.Context) { authError(c, http.StatusNotFound, "NOT_FOUND", "资源不存在") })
 	router.GET("/healthz", func(c *gin.Context) {
 		c.Header("Cache-Control", "no-store")
@@ -98,7 +100,7 @@ func NewBusinessRouter(logger *slog.Logger, ping func(context.Context) error, au
 	if services.Keys != nil && services.Generation != nil {
 		RegisterTextProtocolRoutes(router, services.Generation, services.Keys, services.PublicModels)
 		beta := router.Group("/v1beta", requireGenerationKey(services.Keys, "X-Goog-Api-Key"), withPublicModelNames(services.PublicModels))
-		lookup := func(ctx context.Context, userID, keyID, model string) (models.PublicModel, error) {
+		lookupModel := func(ctx context.Context, userID, keyID, model string, byOffering bool) (models.PublicModel, error) {
 			ids, err := services.Keys.AllowedOfferings(ctx, userID, keyID)
 			if err != nil {
 				return models.PublicModel{}, err
@@ -107,13 +109,22 @@ func NewBusinessRouter(logger *slog.Logger, ping func(context.Context) error, au
 			for _, id := range ids {
 				allowed[id] = true
 			}
+			if byOffering {
+				return services.PublicModels.FindPublicByOffering(ctx, keyID, allowed, time.Now().UTC(), model)
+			}
 			return services.PublicModels.FindPublic(ctx, keyID, allowed, time.Now().UTC(), model)
+		}
+		lookup := func(ctx context.Context, userID, keyID, model string) (models.PublicModel, error) {
+			return lookupModel(ctx, userID, keyID, model, false)
+		}
+		lookupOffering := func(ctx context.Context, userID, keyID, offeringID string) (models.PublicModel, error) {
+			return lookupModel(ctx, userID, keyID, offeringID, true)
 		}
 		if mediaService, ok := services.Generation.(RawMediaService); ok {
 			RegisterKeyRawMediaRoutes(keyGroup, mediaService)
-			registerGeminiGateway(beta, services.Generation, mediaService, lookup)
+			registerGeminiGateway(beta, services.Generation, mediaService, lookup, lookupOffering)
 		} else {
-			registerGeminiGateway(beta, services.Generation, nil, lookup)
+			registerGeminiGateway(beta, services.Generation, nil, lookup, lookupOffering)
 		}
 	}
 	if keyGroup != nil && services.Manuals != nil && services.Manuals.DB != nil {
@@ -153,6 +164,9 @@ func RegisterUserAdminDomainRoutes(router *gin.Engine, authentication *auth.Serv
 	}
 	registerOperatorAPIKeyRoutes(admin, services.Keys, authentication)
 	registerOverviewRoutes(admin, services.Overview, services.HostMetrics, services.OverviewRuntime, services.WorkerMetrics, services.WorkerControl)
+	if services.aiPressure != nil {
+		registerAIPressureRoute(admin, services.aiPressure)
+	}
 	RegisterInvitationRoutes(user, admin, services.Invitations)
 	RegisterWalletRoutes(user, admin, services.Wallet, services.PublicModels)
 	registerPublicModelRoutes(user, services.PublicModels, services.ModelMetrics)

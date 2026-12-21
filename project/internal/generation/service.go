@@ -125,6 +125,7 @@ type SkillContext struct {
 
 type SubmitRequest struct {
 	UserID, KeyID, ModelID, Capability, QuoteID, IdempotencyKey string
+	AcceptedModel                                               models.AcceptedModel `json:"-"` // ModelID remains the fingerprint input.
 	Body                                                        json.RawMessage
 	Skill                                                       *SkillContext
 	// TextProtocol selects the standard API Gateway input/output; empty keeps the platform API unchanged.
@@ -133,9 +134,8 @@ type SubmitRequest struct {
 	TextProtocolJob func(jobID string)
 	// TextOutputCapped reports the applied Chat limit after admission commits.
 	TextOutputCapped func(limit uint64)
-	// ValidationSkill resolves a selected Skill only for a new operator validation job.
+	// ValidationSkillID selects a Skill only for a new operator validation job.
 	ValidationSkillID      string
-	ValidationSkill        func(context.Context) (string, error)
 	autoQuote              bool
 	rawMedia               RawMediaProtocol
 	videoFiles             []aicost.VideoUpload
@@ -301,7 +301,10 @@ func prepareGeneration(req SubmitRequest) (map[string]json.RawMessage, PostpayRe
 	if req.Skill != nil && req.Capability != "text" && (req.Skill.SourceMode != "" || req.Skill.StoryStyle != "" || req.Skill.CinemaStyle != "") {
 		return nil, PostpayRequest{}, ErrStoreInput // media uses option IDs, not legacy text overrides
 	}
-	if req.TextProtocol != "" && (req.Capability != "text" || req.KeyID == "" || req.ValidationSkillID != "" || req.ValidationSkill != nil ||
+	if req.ValidationSkillID != "" && (!storeUUID.MatchString(req.ValidationSkillID) || req.KeyID != "" || req.Skill != nil) {
+		return nil, PostpayRequest{}, ErrStoreInput
+	}
+	if req.TextProtocol != "" && (req.Capability != "text" || req.KeyID == "" || req.ValidationSkillID != "" ||
 		!validTextProtocol(req.TextProtocol)) {
 		return nil, PostpayRequest{}, ErrStoreInput
 	}
@@ -310,9 +313,9 @@ func prepareGeneration(req SubmitRequest) (map[string]json.RawMessage, PostpayRe
 	}
 	params := make(map[string]json.RawMessage)
 	endpoint := req.Capability
-	upscale := models.VideoUpscaleResolution(req.ModelID)
+	upscale := req.AcceptedModel.VideoUpscale(req.ModelID)
 	if upscale != "" && (req.rawMedia != RawVideo || req.Capability != "video_generation" || req.KeyID == "" ||
-		req.QuoteID != "" || req.Skill != nil || req.ValidationSkillID != "" || req.ValidationSkill != nil || len(req.videoFiles) != 1) {
+		req.QuoteID != "" || req.Skill != nil || req.ValidationSkillID != "" || len(req.videoFiles) != 1) {
 		return nil, PostpayRequest{}, ErrStoreInput
 	}
 	switch req.Capability {
@@ -374,7 +377,7 @@ func prepareGeneration(req SubmitRequest) (map[string]json.RawMessage, PostpayRe
 	default:
 		return nil, PostpayRequest{}, ErrAdmission
 	}
-	canonical, _ := json.Marshal(struct {
+	intent := struct {
 		Model, Capability string
 		Body              map[string]json.RawMessage
 		Skill             *SkillContext            `json:"skill,omitempty"`
@@ -384,14 +387,23 @@ func prepareGeneration(req SubmitRequest) (map[string]json.RawMessage, PostpayRe
 		VideoFiles        []videoUploadFingerprint `json:"video_files,omitempty"`
 		RawGeminiImage    json.RawMessage          `json:"raw_gemini_image,omitempty"`
 		RawVideoForm      bool                     `json:"raw_video_form,omitempty"`
-	}{Model: req.ModelID, Capability: req.Capability, Body: body, Skill: req.Skill, ValidationSkillID: req.ValidationSkillID, TextProtocol: req.TextProtocol, RawMedia: req.rawMedia, VideoFiles: fingerprintVideoUploads(req.videoFiles), RawGeminiImage: req.rawGeminiImageBody, RawVideoForm: req.rawVideoFormExtensions && len(req.videoFiles) == 0})
-	digest := sha256.Sum256(canonical)
-	fingerprint := hex.EncodeToString(digest[:])
+	}{Model: req.ModelID, Capability: req.Capability, Body: body, Skill: req.Skill, ValidationSkillID: req.ValidationSkillID, TextProtocol: req.TextProtocol, RawMedia: req.rawMedia, VideoFiles: fingerprintVideoUploads(req.videoFiles), RawGeminiImage: req.rawGeminiImageBody, RawVideoForm: req.rawVideoFormExtensions && len(req.videoFiles) == 0}
+	digestIntent := func() string {
+		canonical, _ := json.Marshal(intent)
+		digest := sha256.Sum256(canonical)
+		return hex.EncodeToString(digest[:])
+	}
+	fingerprint, legacy := digestIntent(), ""
+	if req.AcceptedModel.OfferingID != "" && req.AcceptedModel.OfferingID != intent.Model {
+		legacy = fingerprint
+		intent.Model = req.AcceptedModel.OfferingID
+		fingerprint = digestIntent()
+	}
 	if req.validationDigest != "" {
-		fingerprint = req.validationDigest
+		fingerprint, legacy = req.validationDigest, ""
 	}
 	parameters, _ := json.Marshal(params)
-	return body, PostpayRequest{ModelID: req.ModelID, Capability: req.Capability, Endpoint: endpoint, autoQuote: req.autoQuote && upscale == "", rawMedia: req.rawMedia != "", videoUpscale: upscale, ReserveRequest: ReserveRequest{
+	return body, PostpayRequest{ModelID: req.ModelID, AcceptedModel: req.AcceptedModel, Capability: req.Capability, Endpoint: endpoint, autoQuote: req.autoQuote && upscale == "", rawMedia: req.rawMedia != "", videoUpscale: upscale, legacyRequestFingerprint: legacy, ReserveRequest: ReserveRequest{
 		UserID: req.UserID, KeyID: req.KeyID, QuoteID: req.QuoteID, IdempotencyKey: req.IdempotencyKey,
 		RequestFingerprint: fingerprint, RequestParameters: parameters,
 	}}, nil
@@ -532,11 +544,6 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 		}
 		delete(body, "image")
 	}
-	var validationPrompt string
-	var validationErr error
-	if req.ValidationSkill != nil {
-		validationPrompt, validationErr = req.ValidationSkill(ctx)
-	}
 	if tx == nil {
 		tx, err = s.DB.Begin(ctx)
 		if err != nil {
@@ -555,6 +562,13 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 			return SubmitResult{}, err
 		}
 		return d.result(true), nil
+	}
+	var validationPrompt string
+	if req.ValidationSkillID != "" {
+		validationPrompt, err = readValidationSkill(ctx, tx, req.ValidationSkillID, job.Price.OfferingID, req.Capability)
+		if err != nil {
+			return SubmitResult{}, err
+		}
 	}
 	d := dispatchRecord{JobID: job.JobID, CallID: job.CallID, Capability: req.Capability, Model: job.UpstreamModel,
 		Scope: job.CredentialScope, Catalog: job.catalogModel, Constraints: job.constraints, Status: "submitting",
@@ -634,10 +648,7 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 			return SubmitResult{}, err
 		}
 	}
-	if req.ValidationSkill != nil {
-		if validationErr != nil {
-			return SubmitResult{}, validationErr
-		}
+	if req.ValidationSkillID != "" {
 		if req.Capability == "text" {
 			var messages []json.RawMessage
 			if json.Unmarshal(body["messages"], &messages) != nil {

@@ -2,11 +2,15 @@ package creatorstats
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"math/big"
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const (
@@ -50,10 +54,9 @@ func points(n *big.Int) string {
 }
 
 type reportRow struct {
-	bucket                           time.Time
-	modelID, modelName, keyID, alias string
-	unnamedModelID                   string
-	value                            aggregate
+	bucket                             time.Time
+	offeringID, callName, keyID, alias string
+	value                              aggregate
 }
 
 // Project before ranking so unnamed historical models go into the existing
@@ -63,9 +66,9 @@ func projectReportModels(ctx context.Context, slots map[int64][]*reportRow, proj
 	seen := make(map[string]bool)
 	for _, rows := range slots {
 		for _, row := range rows {
-			if row.modelID != "" && !seen[row.modelID] {
-				seen[row.modelID] = true
-				ids = append(ids, row.modelID)
+			if row.offeringID != "" && !seen[row.offeringID] {
+				seen[row.offeringID] = true
+				ids = append(ids, row.offeringID)
 			}
 		}
 	}
@@ -78,15 +81,12 @@ func projectReportModels(ctx context.Context, slots map[int64][]*reportRow, proj
 	}
 	for _, rows := range slots {
 		for _, row := range rows {
-			if name, ok := names[row.modelID]; ok {
-				if name == "" {
-					row.unnamedModelID = row.modelID
-				}
-				// The series label is itself user-facing and historically may have
-				// been initialized from the storage ID. Use the resolved call name.
-				if name != row.modelID {
-					row.modelID, row.modelName = name, name
-				}
+			name := names[row.offeringID]
+			var uuid pgtype.UUID
+			lower := strings.ToLower(name)
+			row.callName = ""
+			if name != "" && !parseUUID(name, &uuid) && !strings.HasPrefix(lower, "mdl-") && !strings.HasPrefix(lower, "mdl_") {
+				row.callName = name
 			}
 		}
 	}
@@ -172,7 +172,7 @@ func buildPeriod(p windowPlan, start, end time.Time, days map[int64]bool, rows m
 		models: make(map[string]*dimension), keys: make(map[string]*dimension),
 		byBucket: make([]map[string]*dimension, 0, p.count),
 	}
-	unnamedWithCalls := make(map[string]bool)
+	offeringsWithCalls := make(map[string]bool)
 	for at := start; at.Before(end); at = p.next(at) {
 		row := Bucket{Start: at, End: p.next(at), Series: []SeriesPoint{}}
 		models := make(map[string]*dimension)
@@ -191,10 +191,16 @@ func buildPeriod(p windowPlan, start, end time.Time, days map[int64]bool, rows m
 			keyCalls := make(map[string]KeyCall)
 			for _, r := range rows[at.Unix()] {
 				metrics.add(&r.value)
-				accumDimension(models, r.modelID, r.modelName, &r.value)
-				accumDimension(b.models, r.modelID, r.modelName, &r.value)
-				if r.unnamedModelID != "" && r.value.calls > 0 {
-					unnamedWithCalls[r.unnamedModelID] = true
+				// Keep the offering key behind the DTO. Unnamed offerings share
+				// only the non-selectable Other display series, not the model count.
+				id := r.offeringID
+				if r.callName == "" {
+					id = ""
+				}
+				accumDimension(models, id, r.callName, &r.value)
+				accumDimension(b.models, id, r.callName, &r.value)
+				if r.offeringID != "" && r.value.calls > 0 {
+					offeringsWithCalls[r.offeringID] = true
 				}
 				if r.keyID != "" {
 					apiCalls += r.value.calls
@@ -223,16 +229,11 @@ func buildPeriod(p windowPlan, start, end time.Time, days map[int64]bool, rows m
 	if b.period.Complete {
 		metrics, api := b.all.metrics(), b.api.metrics()
 		b.period.Totals, b.period.API = &metrics, &api
-		modelCount := int64(len(unnamedWithCalls))
-		for id, d := range b.models {
-			if id != "" && d.calls > 0 {
-				modelCount++
-			}
-		}
+		modelCount := int64(len(offeringsWithCalls))
 		b.period.ModelCount = &modelCount
 		for _, id := range first(rankKeys(b.models, nil), rankLimit) {
 			m := b.models[id]
-			b.period.Models = append(b.period.Models, Model{id, m.label, m.metrics()})
+			b.period.Models = append(b.period.Models, Model{m.label, m.label, m.metrics()})
 		}
 		for _, id := range first(rankKeys(b.keys, nil), rankLimit) {
 			k := b.keys[id]
@@ -244,17 +245,22 @@ func buildPeriod(p windowPlan, start, end time.Time, days map[int64]bool, rows m
 
 func first(ids []string, n int) []string { return ids[:min(n, len(ids))] }
 
-func attachSeries(current, previous *periodBuilder) []Series {
+func attachSeries(current, previous *periodBuilder, ownerID string) []Series {
 	ids := rankKeys(current.models, previous.models)
 	other := len(ids) > seriesLimit || current.models[""] != nil || previous.models[""] != nil
+	selected := first(ids, seriesLimit)
 	series := make([]Series, 0, seriesLimit+1)
 	top := make(map[string]bool)
-	for _, id := range first(ids, seriesLimit) {
+	for _, id := range selected {
 		d := current.models[id]
 		if d == nil {
 			d = previous.models[id]
 		}
-		series = append(series, Series{ModelID: &id, ModelName: d.label})
+		name := d.label
+		// The selector is scoped to the owner and offering, not the current
+		// binding of the display name. It is not an authorization credential.
+		selector := sha256.Sum256([]byte(ownerID + ":" + id))
+		series = append(series, Series{ModelID: &name, ModelName: name, ModelFilter: hex.EncodeToString(selector[:])})
 		top[id] = true
 	}
 	if other {
@@ -273,11 +279,11 @@ func attachSeries(current, previous *periodBuilder) []Series {
 					}
 				}
 			}
-			for _, s := range series {
+			for j, s := range series {
 				m := &zero
 				if s.Other {
 					m = &remainder
-				} else if d := models[*s.ModelID]; d != nil {
+				} else if d := models[selected[j]]; d != nil {
 					m = &d.aggregate
 				}
 				b.period.Trend[i].Series = append(b.period.Trend[i].Series, SeriesPoint{s.ModelID, m.metrics()})

@@ -4,6 +4,7 @@ import { computed, nextTick, onMounted, ref } from 'vue'
 import { formatActualCharge } from '../../api/client'
 import BusinessDatePicker from '../../components/BusinessDatePicker.vue'
 import ModelIcon from '../../components/ModelIcon.vue'
+import { formatBusinessPercent } from '../../shared/business-number.ts'
 import type { WorkspaceState } from '../../workspace/use-workspace'
 const props = defineProps<{ state: WorkspaceState }>()
 const historyHeading = ref<HTMLElement>()
@@ -50,8 +51,7 @@ const billingInfoOpen = ref(false)
 const breakdown = (key: string) => props.state.consumption?.usage_by_model?.filter(item => item.type === key) ?? []
 const modelShare = (points: string, total: string) => {
   const percent = pointWeight(total) ? pointWeight(points) / pointWeight(total) * 100 : 0
-  if (percent > 0 && percent < .01) return '<0.01%'
-  return `${percent.toLocaleString('zh-CN', { maximumFractionDigits: 2 })}%`
+  return formatBusinessPercent(percent)
 }
 const taskTypes: Record<string, string> = { text: '文本', image: '图片', image_generation: '图片', image_edit: '图片编辑', video: '视频', video_generation: '视频' }
 </script>
@@ -98,8 +98,8 @@ const taskTypes: Record<string, string> = { text: '文本', image: '图片', ima
       按次和按秒的任务会先预扣估算积分，完成后按实际用量结算。列表只显示实扣积分，上方累计消耗已扣除退款。
     </p>
     <a-row v-if="state.consumption" :gutter="16" class="wallet-totals">
-      <a-col :xs="24" :sm="12"><a-statistic title="总充值积分（净额）" :value="state.formatPoints(state.consumption.total_recharged_points)" /></a-col>
-      <a-col :xs="24" :sm="12"><a-statistic title="总消耗积分（净额）" :value="state.formatPoints(state.consumption.total_consumed_points)" /></a-col>
+      <a-col :xs="24" :sm="12"><a-statistic title="总充值积分（净额）" :value="state.formatPoints(state.consumption.total_recharged_points)" group-separator="" /></a-col>
+      <a-col :xs="24" :sm="12"><a-statistic title="总消耗积分（净额）" :value="state.formatPoints(state.consumption.total_consumed_points)" group-separator="" /></a-col>
     </a-row>
     <a-form layout="vertical" class="filter-form" @submit.prevent="state.loadTab">
       <a-row :gutter="12" align="bottom">
@@ -107,7 +107,7 @@ const taskTypes: Record<string, string> = { text: '文本', image: '图片', ima
         <a-col :xs="24" :sm="12" :lg="4"><a-form-item label="任务类型"><a-select v-model:value="state.consumptionType" allow-clear placeholder="全部类型"><a-select-option value="text">文本</a-select-option><a-select-option value="image">图片</a-select-option><a-select-option value="video">视频</a-select-option></a-select></a-form-item></a-col>
         <a-col :xs="24" :sm="12" :lg="5"><a-form-item label="开始时间（UTC+8）"><BusinessDatePicker v-model:value="state.consumptionFrom" show-time format="YYYY-MM-DD HH:mm" value-format="YYYY-MM-DDTHH:mm:ss" style="width:100%" /></a-form-item></a-col>
         <a-col :xs="24" :sm="12" :lg="5"><a-form-item label="结束时间（UTC+8）"><BusinessDatePicker v-model:value="state.consumptionTo" show-time format="YYYY-MM-DD HH:mm" value-format="YYYY-MM-DDTHH:mm:ss" style="width:100%" /></a-form-item></a-col>
-        <a-col :xs="24" :sm="12" :lg="4"><a-form-item><a-button type="primary" html-type="submit" :loading="state.busy">查询记录</a-button></a-form-item></a-col>
+        <a-col :xs="24" :sm="12" :lg="4"><a-form-item><a-button type="primary" html-type="submit" :loading="state.busy">查询</a-button></a-form-item></a-col>
       </a-row>
     </a-form>
     <a-alert v-if="state.consumptionFocus" type="info" show-icon class="consumption-focus">

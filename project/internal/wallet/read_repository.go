@@ -81,15 +81,15 @@ func (r readRepository) usageByType(ctx context.Context, userID string) (Consump
 func (r readRepository) usageByModel(ctx context.Context, userID string) ([]ModelConsumption, error) {
 	rows, err := r.q.Query(ctx, `WITH totals AS (
 		SELECT CASE WHEN j.capability IN ('image_generation','image_edit') THEN 'image' WHEN j.capability='video_generation' THEN 'video' ELSE 'text' END AS kind,
-		m.public_model_id AS model,sum(j.charged_points-j.refunded_points) AS points
-		FROM public.generation_jobs j JOIN public.model_offerings m ON m.id=j.offering_id
+		j.offering_id,sum(j.charged_points-j.refunded_points) AS points
+		FROM public.generation_jobs j
 		WHERE j.user_id=$1 AND j.capability IN ('text','image_generation','image_edit','video_generation')
 		GROUP BY 1,2 HAVING sum(j.charged_points-j.refunded_points)>0
 	), ranked AS (
-		SELECT *,row_number() OVER (PARTITION BY kind ORDER BY points DESC,model) AS rank FROM totals
-	) SELECT kind,model,sum(points)::numeric(20,6)::text FROM (
-		SELECT kind,CASE WHEN rank<=10 THEN model ELSE '' END AS model,points FROM ranked
-	) grouped GROUP BY kind,model ORDER BY kind,model='',sum(points) DESC,model`, userID)
+		SELECT *,row_number() OVER (PARTITION BY kind ORDER BY points DESC,offering_id) AS rank FROM totals
+	) SELECT kind,COALESCE(offering_id::text,''),sum(points)::numeric(20,6)::text FROM (
+		SELECT kind,CASE WHEN rank<=10 THEN offering_id END AS offering_id,points FROM ranked
+	) grouped GROUP BY kind,offering_id ORDER BY kind,offering_id IS NULL,sum(points) DESC,offering_id`, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -97,7 +97,7 @@ func (r readRepository) usageByModel(ctx context.Context, userID string) ([]Mode
 	out := make([]ModelConsumption, 0)
 	for rows.Next() {
 		var v ModelConsumption
-		if err := rows.Scan(&v.Type, &v.Model, &v.Points); err != nil {
+		if err := rows.Scan(&v.Type, &v.OfferingID, &v.Points); err != nil {
 			return nil, err
 		}
 		out = append(out, v)
@@ -109,7 +109,7 @@ func (r readRepository) usageByModel(ctx context.Context, userID string) ([]Mode
 // current catalog or ranked/charged usage. Reject display copy containing the
 // raw supplier identifier here without selecting that identifier into Go.
 func (r readRepository) modelFilters(ctx context.Context, userID string) ([]ConsumptionModelFilter, error) {
-	rows, err := r.q.Query(ctx, `SELECT m.id::text,m.public_model_id,
+	rows, err := r.q.Query(ctx, `SELECT m.id::text,
 		CASE WHEN strpos(lower(m.display_name),NULLIF(lower(m.upstream_model_id),''))>0 THEN '' ELSE m.display_name END AS label
 		FROM (SELECT DISTINCT offering_id FROM public.generation_jobs WHERE user_id=$1) AS history
 		JOIN public.model_offerings m ON m.id=history.offering_id
@@ -121,7 +121,7 @@ func (r readRepository) modelFilters(ctx context.Context, userID string) ([]Cons
 	out := make([]ConsumptionModelFilter, 0)
 	for rows.Next() {
 		var v ConsumptionModelFilter
-		if err := rows.Scan(&v.OfferingID, &v.PublicModelID, &v.Model); err != nil {
+		if err := rows.Scan(&v.OfferingID, &v.Model); err != nil {
 			return nil, err
 		}
 		out = append(out, v)
@@ -130,17 +130,18 @@ func (r readRepository) modelFilters(ctx context.Context, userID string) ([]Cons
 }
 
 func (r readRepository) jobs(ctx context.Context, userID string, filter ConsumptionFilter, before *time.Time, cursor string, limit int) ([]Consumption, error) {
-	rows, err := r.q.Query(ctx, `SELECT j.id::text,m.public_model_id,j.capability,j.status,j.created_at,
+	rows, err := r.q.Query(ctx, `SELECT j.id::text,j.offering_id::text,j.capability,j.status,j.created_at,
 		j.charged_points::text,j.refunded_points::text,
-		CASE WHEN j.status='succeeded' OR j.charged_points>0 THEN j.charged_points::text END,
-		j.reserved_points::text,j.due_points::text,COALESCE(to_jsonb(j) #>> '{model_billing_snapshot,billing_unit}',p.billing_unit,''),
+		CASE WHEN j.status='succeeded' OR EXISTS (SELECT 1 FROM public.wallet_ledger l
+			WHERE l.entry_type='generation_charge' AND l.source_id=COALESCE(j.reservation_id,j.id) AND l.user_id=j.user_id
+			AND -(l.delta_available+l.delta_reserved)=j.charged_points) THEN j.charged_points::text END,
+		j.reserved_points::text,j.due_points::text,COALESCE(p.billing_unit,to_jsonb(j) #>> '{model_billing_snapshot,billing_unit}',''),
 		COALESCE((SELECT l.delta_reserved FROM public.wallet_ledger l
 			WHERE l.entry_type='generation_reserve' AND l.source_id=COALESCE(j.reservation_id,j.id) AND l.user_id=j.user_id),0)::numeric(20,6)::text,
-		COALESCE(left(COALESCE(to_jsonb(j) #>> '{model_billing_snapshot,upstream_reference,upstream_spec,icon}',
-			p.upstream_reference->'upstream_spec'->>'icon'),512),'')
+		COALESCE(left(CASE WHEN p.id IS NOT NULL THEN p.upstream_reference #>> '{upstream_spec,icon}'
+			ELSE to_jsonb(j) #>> '{model_billing_snapshot,upstream_reference,upstream_spec,icon}' END,512),'')
 		FROM public.generation_jobs j
-		JOIN public.model_offerings m ON m.id=j.offering_id
-		LEFT JOIN public.price_versions p ON p.id=j.price_version_id AND to_jsonb(j)->>'model_billing_snapshot' IS NULL
+		LEFT JOIN public.price_versions p ON p.id=j.price_version_id AND p.offering_id=j.offering_id
 		WHERE `+consumptionJobScope+` AND ($7::timestamptz IS NULL OR (j.created_at,j.id)<($7,$8::uuid))
 		ORDER BY j.created_at DESC,j.id DESC LIMIT $9`, append(consumptionJobScopeArgs(userID, filter), before, nullableID(cursor), limit)...)
 	if err != nil {
@@ -150,7 +151,7 @@ func (r readRepository) jobs(ctx context.Context, userID string, filter Consumpt
 	items := []Consumption{}
 	for rows.Next() {
 		var v Consumption
-		if err = rows.Scan(&v.JobID, &v.Model, &v.Type, &v.Status, &v.CalledAt, &v.ChargedPoints, &v.RefundedPoints,
+		if err = rows.Scan(&v.JobID, &v.OfferingID, &v.Type, &v.Status, &v.CalledAt, &v.ChargedPoints, &v.RefundedPoints,
 			&v.ActualChargedPoints, &v.ReservedPoints, &v.DuePoints, &v.BillingUnit, &v.PrepaidPoints, &v.Icon); err != nil {
 			return nil, err
 		}

@@ -25,7 +25,6 @@ func RegisterInvitationRoutes(user, admin *gin.RouterGroup, service *invitation.
 			businessError(c, err)
 			return
 		}
-		c.Set(operationResource, value.ID)
 		c.JSON(http.StatusCreated, value)
 	})
 	user.GET("/invite-codes", func(c *gin.Context) {

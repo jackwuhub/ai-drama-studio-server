@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"math/big"
 	"strings"
 	"time"
 
@@ -84,7 +83,10 @@ func (s *Service) saveObservation(ctx context.Context, d dispatchRecord, o obser
 func (s *Service) reconcile(ctx context.Context, userID string, d dispatchRecord, o observedGeneration, contract dispatchContract, p models.AICostUSDPricing, ledger UsageLedger) (dispatchRecord, error) {
 	evidence := PostpayEvidence{Source: "upstream_log", ResultReference: o.Reference, ResultExpiresAt: o.Expires, UpstreamEventID: d.RequestID,
 		ConsumeRaw: d.Consume, RefundRaw: d.Refund}
-	if d.Status != "settlement_pending" && d.Status != "succeeded" {
+	if d.NeedsWorkerBill {
+		return d, nil // Only the ledger worker can retry with a fresh bill.
+	}
+	if d.Status != "settlement_pending" && d.Status != "succeeded" && !d.BillPosted {
 		if ledger == nil || d.RequestID == "" {
 			return d, ErrReconciliation
 		}
@@ -92,24 +94,20 @@ func (s *Service) reconcile(ctx context.Context, userID string, d dispatchRecord
 		if err != nil {
 			return d, errors.Join(ErrReconciliation, err)
 		}
-		mismatch := actual.QuotaPerUSD.Cmp(new(big.Int).SetUint64(contract.Billing.QuotaPerUSD)) != 0
-		if !d.LedgerPriced {
+		consume, refund, verified := verifiedLedgerBill(actual, contract.Billing.QuotaPerUSD)
+		mismatch := !verified
+		if verified && !d.LedgerPriced {
 			expected, err := p.CalculateUSD(o.Usage)
 			if err != nil {
 				return d, ErrReconciliation
 			}
-			mismatch = mismatch || expected.Cmp(actual.USD) != 0
+			evidence.ConsumeRaw, evidence.RefundRaw = consume, refund
+			mismatch = expected.Cmp(netUpstreamAmount(evidence)) != 0
 		}
 		if mismatch {
 			if err := s.updateDispatch(ctx, func(r repository) error { return r.markMismatch(ctx, d.CallID) }); err != nil {
 				return d, err
 			}
-			return d, ErrReconciliation
-		}
-		consume, refund := actual.ConsumeUSD.FloatString(12), actual.RefundUSD.FloatString(12)
-		storedConsume, _ := new(big.Rat).SetString(consume)
-		storedRefund, _ := new(big.Rat).SetString(refund)
-		if storedConsume.Cmp(actual.ConsumeUSD) != 0 || storedRefund.Cmp(actual.RefundUSD) != 0 {
 			return d, ErrReconciliation
 		}
 		evidence.ConsumeRaw, evidence.RefundRaw = consume, refund
@@ -149,6 +147,12 @@ func (s *Service) refreshDispatch(ctx context.Context, userID, keyID string, d d
 		return d, err
 	}
 	if d.Status == "succeeded" || d.Status == "failed" || d.Status == "expired" || d.Status == "submitting" {
+		return d, nil
+	}
+	if d.NeedsWorkerBill {
+		return d, nil
+	}
+	if d.Status == "submit_unknown" && d.TaskID == "" && len(d.Observation) == 0 {
 		return d, nil
 	}
 	contract, p, err := readContract(d)

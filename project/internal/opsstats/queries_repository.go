@@ -15,8 +15,8 @@ const readCutoffSQL = `SELECT (SELECT generated_at FROM public.ops_stats_refresh
 // provider calls would mix the full wallet charge with a partial supplier cost.
 // Cost is net of the supplier's refund; points are independently net of actual
 // wallet refund entries (including partial credits), not release of holds.
-// The frozen AICost conversion excludes markup from the rate itself. Current
-// jobs store it directly; older jobs use their historical price version.
+// The frozen AICost conversion excludes markup from the rate itself. Read it
+// from the admitted price version or the old snapshot-only fallback.
 const refreshSQL = `WITH bounds AS (
   SELECT (($1::timestamptz AT TIME ZONE 'Asia/Shanghai')::date - ($2::integer - 1))::timestamp
       AT TIME ZONE 'Asia/Shanghai' AS start_at, $1::timestamptz AS end_at
@@ -31,9 +31,8 @@ const refreshSQL = `WITH bounds AS (
   FROM bounds b
   JOIN public.generation_jobs j ON j.created_at >= b.start_at AND j.created_at < b.end_at
   LEFT JOIN public.price_versions p ON p.id=j.price_version_id AND p.offering_id=j.offering_id
-  CROSS JOIN LATERAL (SELECT CASE WHEN to_jsonb(j)->>'model_billing_snapshot' IS NOT NULL
-    THEN to_jsonb(j) #>> '{model_billing_snapshot,upstream_reference,aicost_billing,points_per_usd}'
-    ELSE p.upstream_reference #>> '{aicost_billing,points_per_usd}' END AS rate) billing
+  CROSS JOIN LATERAL (SELECT CASE WHEN p.id IS NOT NULL THEN p.upstream_reference #>> '{aicost_billing,points_per_usd}'
+    ELSE to_jsonb(j) #>> '{model_billing_snapshot,upstream_reference,aicost_billing,points_per_usd}' END AS rate) billing
   LEFT JOIN LATERAL (
     SELECT -(l.delta_available + l.delta_reserved) AS points
     FROM public.wallet_ledger l WHERE l.entry_type='generation_charge'
@@ -63,7 +62,7 @@ const refreshSQL = `WITH bounds AS (
     COALESCE(charge_points, 0) - refund_points AS net_points,
     (call_count > 0 OR status IN ('succeeded','settlement_pending','submit_unknown')
       OR charge_points IS NOT NULL OR charged_points <> 0 OR refunded_points <> 0 OR refund_points <> 0) AS candidate,
-    COALESCE(status='succeeded' AND matched_cost AND rate>0
+    COALESCE(matched_cost AND rate>0
       AND charge_points=charged_points AND refund_points=refunded_points
       AND refund_points>=0 AND refund_points<=charge_points, false) AS matched
   FROM evidence
@@ -115,13 +114,13 @@ const readBounds = `WITH bounds AS (
 // net amounts and matched wallet points are both RMB, independent of the
 // price version's old charge multiplier. Read matched_net_points so even a
 // cached rollup from the previous release uses the correct reporting basis.
-const financeColumns = `
+const financeTotalColumns = `
+  COALESCE(round(sum(net_points),6),0.000000)::text, round(sum(matched_upstream_usd),12)::text,
+  round(sum(matched_net_points)-sum(matched_upstream_usd),12)::text`
+
+const financeColumns = financeTotalColumns + `,
   COALESCE(round(sum(charged_points),6),0.000000)::text, COALESCE(round(sum(refunded_points),6),0.000000)::text,
-  COALESCE(round(sum(net_points),6),0.000000)::text, COALESCE(round(sum(matched_net_points),6),0.000000)::text,
-  COALESCE(round(sum(unknown_net_points),6),0.000000)::text, round(sum(matched_upstream_usd),12)::text,
-   CASE WHEN sum(matched_jobs)>0 THEN round(sum(matched_net_points),12)::text END,
-   round(sum(matched_net_points)-sum(matched_upstream_usd),12)::text,
-  COALESCE(sum(matched_jobs),0)::bigint, COALESCE(sum(unknown_jobs),0)::bigint,
+  CASE WHEN sum(matched_jobs)>0 THEN round(sum(matched_net_points),12)::text END,
   sum(matched_jobs)::double precision / NULLIF(sum(matched_jobs)+sum(unknown_jobs),0)::double precision`
 
 const trendSQL = readBounds + `, days AS (
@@ -146,26 +145,26 @@ LEFT JOIN calls c USING (day) LEFT JOIN public.ops_stats_active_users_daily u US
 GROUP BY d.day,c.calls,c.calls_by_type,u.active_users ORDER BY d.day`
 
 const modelsSQL = readBounds + `, totals AS (
-  SELECT o.public_model_id, o.display_name, a.capability, sum(a.calls)::bigint AS calls,
+  SELECT a.offering_id, a.capability, sum(a.calls)::bigint AS calls,
     sum(a.jobs)::bigint AS jobs,sum(a.succeeded)::bigint AS succeeded,sum(a.failed)::bigint AS failed,
     round(sum(a.net_points),6) AS net_points
   FROM bounds b JOIN public.ops_stats_model_half_hour a ON a.bucket_start >= b.start_at AND a.bucket_start < b.end_at
-  JOIN public.model_offerings o ON o.id=a.offering_id
-  GROUP BY 1,2,3
+  GROUP BY a.offering_id,a.capability
 )
-SELECT t.public_model_id,t.display_name,t.capability,t.calls,t.jobs,t.succeeded,t.failed,t.net_points::text, ranking.metric
+ SELECT t.offering_id::text,o.display_name,t.capability,
+   t.calls,t.jobs,t.succeeded,t.failed,t.net_points::text,ranking.metric
 FROM (VALUES ('calls'),('failed'),('net_points')) ranking(metric)
 CROSS JOIN LATERAL (
   SELECT * FROM totals
   WHERE CASE ranking.metric WHEN 'calls' THEN calls > 0 WHEN 'failed' THEN failed > 0 ELSE jobs > 0 END
   ORDER BY CASE ranking.metric WHEN 'calls' THEN calls WHEN 'failed' THEN failed ELSE net_points END DESC,
-    public_model_id,capability LIMIT 20
-) t
+     offering_id,capability LIMIT 20
+ ) t JOIN public.model_offerings o ON o.id=t.offering_id
 ORDER BY ranking.metric,
   CASE ranking.metric WHEN 'calls' THEN t.calls WHEN 'failed' THEN t.failed ELSE t.net_points END DESC,
-  t.public_model_id,t.capability`
+   t.offering_id,t.capability`
 
-const financeSQL = readBounds + ` SELECT ` + financeColumns + `
+const financeSQL = readBounds + ` SELECT ` + financeTotalColumns + `
 FROM bounds b JOIN public.ops_stats_half_hour a ON a.bucket_start >= b.start_at AND a.bucket_start < b.end_at`
 
 const queueSQL = `SELECT count(*) FILTER (WHERE status='reserved'), count(*) FILTER (WHERE status='submitting'),
@@ -174,4 +173,6 @@ const queueSQL = `SELECT count(*) FILTER (WHERE status='reserved'), count(*) FIL
   count(*) FILTER (WHERE status='submit_unknown' AND updated_at < transaction_timestamp() - interval '15 minutes'),
   count(*) FILTER (WHERE status='settlement_pending' AND updated_at < transaction_timestamp() - interval '30 minutes'),
   min(created_at) FILTER (WHERE status='submit_unknown'), min(created_at) FILTER (WHERE status='settlement_pending')
-FROM public.generation_jobs WHERE status IN ('reserved','submitting','queued','running','submit_unknown','settlement_pending')`
+FROM public.generation_jobs j WHERE status IN ('reserved','submitting','queued','running','submit_unknown','settlement_pending')
+ AND (status<>'submit_unknown' OR NOT EXISTS (SELECT 1 FROM public.wallet_ledger l
+   WHERE l.entry_type='generation_charge' AND l.source_id=COALESCE(j.reservation_id,j.id) AND l.user_id=j.user_id))`

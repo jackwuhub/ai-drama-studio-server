@@ -143,16 +143,16 @@ func TestBusinessRouterRegistersEachContractRouteOnce(t *testing.T) {
 	}
 }
 
-func TestBusinessRouterDoesNotExposeServerErrorLogs(t *testing.T) {
+func TestBusinessRouterDoesNotExposeRemovedLogRoutes(t *testing.T) {
 	router := NewBusinessRouter(slog.New(slog.NewTextHandler(io.Discard, nil)), nil, &auth.Service{}, BusinessServices{})
-	for path, want := range map[string]int{
-		"/api/v1/admin/server-error-logs": http.StatusNotFound,
-		"/api/v1/admin/operation-logs":    http.StatusUnauthorized,
+	for _, path := range []string{
+		"/api/v1/admin/server-error-logs",
+		"/api/v1/admin/operation-logs",
 	} {
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
-		if rec.Code != want {
-			t.Errorf("GET %s returned %d, want %d", path, rec.Code, want)
+		if rec.Code != http.StatusNotFound {
+			t.Errorf("GET %s returned %d, want 404", path, rec.Code)
 		}
 	}
 }

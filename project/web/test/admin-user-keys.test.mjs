@@ -40,7 +40,7 @@ test('admin Key API scopes both GETs to the selected user, forwards abort and by
   }
 })
 
-test('admin mock separates Key metadata, disclosure permissions, and operation audit', async () => {
+test('admin mock separates Key metadata from permission-gated plaintext', async () => {
   const { createMockApi } = await import('../src/api/mock.ts')
   const uid = 'demo-downstream'
   const permitted = createMockApi('admin')
@@ -49,21 +49,14 @@ test('admin mock separates Key metadata, disclosure permissions, and operation a
   const { items, can_reveal } = await permitted.adminUserKeys(uid)
   assert.equal(can_reveal, true)
   assert.ok(items.every(key => !('secret' in key)))
-  const { secret } = await permitted.adminUserKeySecret(uid, items[0].key_id)
+  assert.deepEqual(await permitted.adminUserKeySecret(uid, items[0].key_id), { secret: 'sk-mock-demo-not-a-live-credential' })
   await assert.rejects(permitted.adminUserKeySecret('wrong-user', items[0].key_id), { status: 404 })
   await assert.rejects(permitted.adminUserKeySecret(uid, items[1].key_id), { status: 404 })
   await assert.rejects(permitted.adminUserKeySecret(uid, items[2].key_id), { status: 404 })
-  const log = (await permitted.adminOperationLogs()).items
-  assert.equal(log.length, 1)
-  assert.equal(log[0].action, 'api_key.admin_revealed')
-  assert.equal(log[0].resource_id, items[0].key_id)
-  assert.ok(!JSON.stringify(log).includes(secret))
-
   const denied = createMockApi('admin', { canRevealAdminKeys: false })
   denied.setToken('other-operator')
   assert.deepEqual(await denied.adminUserKeys(uid), { items, can_reveal: false })
-  await assert.rejects(denied.adminUserKeySecret(uid, items[0].key_id), { status: 403 })
-  assert.deepEqual((await denied.adminOperationLogs()).items, [])
+  await assert.rejects(denied.adminUserKeySecret(uid, items[0].key_id), { status: 403, code: 'KEY_RECOVERY_NOT_ALLOWED' })
 })
 
 const imports = {

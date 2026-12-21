@@ -96,8 +96,6 @@ func RegisterAuthRoutes(router *gin.Engine, s *auth.Service) {
 			routeError(c, err)
 			return
 		}
-		c.Set(principalKey, auth.Principal{ID: i.ID, Domain: auth.User})
-		c.Set(operationResource, i.ID)
 		c.JSON(201, gin.H{"user": i})
 	})
 	login := func(domain auth.Domain, web bool) gin.HandlerFunc {
@@ -124,10 +122,6 @@ func RegisterAuthRoutes(router *gin.Engine, s *auth.Service) {
 				routeError(c, err)
 				return
 			}
-			identity := tokens.User
-			if domain == auth.Operator {
-				identity = tokens.Operator
-			}
 			if web {
 				// Replacing a browser login must not leave the previous account's
 				// access active in another tab of this browser.
@@ -137,10 +131,6 @@ func RegisterAuthRoutes(router *gin.Engine, s *auth.Service) {
 						return
 					}
 				}
-			}
-			c.Set(principalKey, auth.Principal{ID: identity.ID, Domain: domain})
-			c.Set(operationResource, identity.ID)
-			if web {
 				writeBrowserSession(c, domain, tokens)
 				return
 			}
@@ -218,7 +208,6 @@ func RegisterAuthRoutes(router *gin.Engine, s *auth.Service) {
 	})
 	admin.POST("/me/change-password", changePassword(s))
 	admin.POST("/auth/logout", logout(s))
-	admin.GET("/operation-logs", operatorOperationList(s))
 }
 
 func body(c *gin.Context, dst any) bool {

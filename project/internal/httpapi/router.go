@@ -39,7 +39,6 @@ func NewRouter(logger *slog.Logger, databasePing func(context.Context) error, au
 		c.JSON(http.StatusOK, gin.H{"status": "ready"})
 	})
 	if len(authentication) > 0 && authentication[0] != nil {
-		router.Use(operationAudit(authentication[0], logger))
 		RegisterAuthRoutes(router, authentication[0])
 	}
 	return router

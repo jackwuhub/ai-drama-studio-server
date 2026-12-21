@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { formatBusinessNumber } from '../../shared/business-number.ts'
 import { bucketSlots, bucketTicks, keyCountTrend, type KeyTrendPoint } from './presentation'
 
 const props = defineProps<{ series: readonly { id: string; alias: string; points: readonly KeyTrendPoint[] }[]; compare?: boolean }>()
@@ -18,7 +19,7 @@ const x = computed(() => bucketSlots(points.value.length).x(index.value))
 const top = computed(() => props.series.reduce((best, key) => key.points.reduce((peak, p) => Math.max(peak, p.count ?? 0, props.compare ? p.previousCount ?? 0 : 0), best), 0))
 const lines = computed(() => props.series.map((key, i) => ({ ...key, color: `var(--pro-data-${i % 8 + 1})`, plot: keyCountTrend(key.points, !!props.compare, top.value) })))
 const counts = computed(() => lines.value.map(key => ({ ...key, point: key.points[index.value] })))
-const count = (n?: number | null) => n == null ? '暂无数据' : `${n.toLocaleString('zh-CN')} 次`
+const count = (n?: number | null) => n == null ? '—' : `${formatBusinessNumber(n)} 次`
 const label = (p?: KeyTrendPoint) => p?.label || p?.bucket || ''
 const canOpen = computed(() => counts.value.some(key => (!activeKey.value || key.id === activeKey.value) && key.point?.count != null))
 function details(i: number) {
@@ -35,7 +36,7 @@ function details(i: number) {
       <span v-if="compare">虚线：前一周期</span>
     </div>
     <div class="plot" aria-hidden="true" @pointerleave="hovered = null">
-      <span class="axis top" v-if="top">{{ top }}</span><span class="axis zero">0</span>
+      <span class="axis top" v-if="top">{{ formatBusinessNumber(top) }}</span><span class="axis zero">0</span>
       <div class="frame">
         <svg viewBox="0 0 100 100" preserveAspectRatio="none">
           <path d="M0 8H100 M0 51H100 M0 94H100" class="grid" vector-effect="non-scaling-stroke" />
@@ -68,7 +69,7 @@ function details(i: number) {
 .legend button[aria-pressed='true'] { background: var(--pro-tint); border-radius: 5px; }
 i { display: inline-block; border-radius: 2px; width: 8px; height: 8px; margin-inline-end: 5px; }
 .plot { position: relative; height: 162px; margin-top: 8px; }
-.frame { position: absolute; inset: 0 0 0 3.4em; }
+.frame { position: absolute; inset: 0 0 0 4.6em; }
 .axis { position: absolute; left: 0; font-size: 11px; color: var(--pro-muted); transform: translateY(-50%); }
 .axis.top { top: 8%; } .axis.zero { top: 94%; }
 svg,.hit { position: absolute; inset: 0; width: 100%; height: 100%; }
@@ -80,7 +81,7 @@ svg,.hit { position: absolute; inset: 0; width: 100%; height: 100%; }
 .tooltip { position: absolute; top: 4px; right: 4px; z-index: 1; display: grid; gap: 4px; pointer-events: none; min-width: min(145px, 94%); max-width: 94%; padding: 7px 9px; border: 1px solid var(--pro-line); border-radius: 6px; background: var(--pro-surface); color: var(--pro-text); box-shadow: var(--pro-shadow); font-size: 12px; }
 .tooltip.left { right: auto; left: 4px; }
 .counts { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 6px; overflow-wrap: anywhere; } .counts small { grid-column: 1 / -1; color: var(--pro-muted); }
-.dates,.controls { justify-content: space-between; } .dates { margin-left: 3.4em; }
+.dates,.controls { justify-content: space-between; } .dates { margin-left: 4.6em; }
 .controls { margin-top: 8px; } .controls input { accent-color: var(--pro-primary); min-width: 0; max-width: 55%; }
 .controls button:disabled { opacity: .5; cursor: default; }
 .selected-counts { overflow-wrap: anywhere; }

@@ -20,13 +20,13 @@ func ReadLegacyPriceForAdoption(ctx context.Context, db quoteReader, offeringID 
 	err := db.QueryRow(ctx, `SELECT p.id::text,p.billing_unit,p.pricing_rule,p.upstream_reference,p.verified_channel_scope
 		FROM public.model_offerings o
 		JOIN public.model_source_receipts s ON s.id=o.upstream_snapshot_id
-		JOIN LATERAL (SELECT * FROM public.price_versions p WHERE offering_id=o.id ORDER BY version_no DESC LIMIT 1) p ON true
-		WHERE o.id=$1 AND o.status='draft' AND o.published_at IS NULL AND o.listed_at IS NULL
+		JOIN LATERAL (SELECT * FROM public.price_versions p WHERE offering_id=o.id AND version_no IS NOT NULL ORDER BY version_no DESC LIMIT 1) p ON true
+		WHERE o.id=$1 AND o.status IN ('unpublished','draft') AND o.published_at IS NULL AND o.listed_at IS NULL
 		AND p.retired_at IS NULL AND p.verified_channel_scope=o.channel_scope AND p.verified_channel_scope=s.source_scope
 		AND s.fetch_status='succeeded' AND p.upstream_reference->>'provider'='aicost'
 		AND p.upstream_reference->>'snapshot_id'=s.id::text AND p.upstream_reference->>'model_id'=o.upstream_model_id
 		AND NOT EXISTS (SELECT 1 FROM public.model_current_configurations c WHERE c.offering_id=o.id)
-		AND NOT EXISTS (SELECT 1 FROM public.model_capability_template_versions t WHERE t.offering_id=o.id OR t.model_id=o.public_model_id)
+		AND NOT EXISTS (SELECT 1 FROM public.model_capability_template_versions t WHERE t.offering_id=o.id OR t.model_id=public.offering_legacy_model_key(o.id))
 		AND NOT EXISTS (SELECT 1 FROM public.model_activation_contracts a WHERE a.offering_id=o.id)
 		AND NOT EXISTS (SELECT 1 FROM public.model_publication_reviews r WHERE r.offering_id=o.id)`, offeringID).
 		Scan(&id, &p.BillingUnit, &p.PricingRule, &p.UpstreamReference, &p.VerifiedChannelScope)

@@ -32,7 +32,23 @@ const listSkillsSQL = `SELECT id,name,category,purpose,status,current_revision,r
 const detailSkillSQL = `SELECT s.id,s.name,s.category,s.purpose,s.status,r.markdown_content,s.current_revision,s.routing_tags,s.applicable_models,s.applicable_capabilities,s.created_at,s.updated_at FROM skills s JOIN skill_revisions r ON r.skill_id=s.id AND r.revision_no=s.current_revision WHERE s.id=$1 AND s.status<>'deleted'`
 const updateDetailSkillSQL = `SELECT s.id,s.name,s.category,s.purpose,s.status,r.markdown_content,s.current_revision,s.routing_tags,s.applicable_models,s.created_at,s.updated_at FROM skills s JOIN skill_revisions r ON r.skill_id=s.id AND r.revision_no=s.current_revision WHERE s.id=$1 AND s.status<>'deleted' FOR UPDATE OF s`
 const setStatusSQL = `UPDATE skills SET status=$3::varchar,updated_by=$2,updated_at=clock_timestamp(),published_at=CASE WHEN $3::varchar='published' THEN clock_timestamp() ELSE published_at END,deleted_at=CASE WHEN $3::varchar='deleted' THEN clock_timestamp() ELSE deleted_at END WHERE id=$1 AND status=ANY(string_to_array($4,','))`
-const selectPublishedSQL = `SELECT s.id,s.name,s.category,s.purpose,s.status,r.markdown_content,s.current_revision,s.routing_tags,s.applicable_models,s.applicable_capabilities FROM skills s JOIN skill_revisions r ON r.skill_id=s.id AND r.revision_no=s.current_revision WHERE s.status='published' AND ($1::text='' OR s.category=$1) ORDER BY s.id`
+const skillOfferingMigrationSQL = `EXISTS (SELECT 1 FROM public.schema_migrations WHERE version=82)`
+const selectPublishedSQL = `SELECT s.id,s.name,s.category,s.purpose,s.status,r.markdown_content,s.current_revision,s.routing_tags,s.applicable_models,s.applicable_capabilities FROM skills s JOIN skill_revisions r ON r.skill_id=s.id AND r.revision_no=s.current_revision WHERE s.status='published' AND ($1::text='' OR s.category=$1)
+	AND jsonb_typeof(s.applicable_models)='array' AND (s.applicable_models='[]'::jsonb OR ` + skillOfferingMigrationSQL + `) ORDER BY s.id`
+
+func checkSkillOfferingWrites(ctx context.Context, tx pgx.Tx, applicableModels []string) error {
+	if len(applicableModels) == 0 {
+		return nil
+	}
+	var migrated bool
+	if err := tx.QueryRow(ctx, `SELECT `+skillOfferingMigrationSQL).Scan(&migrated); err != nil {
+		return err
+	}
+	if !migrated {
+		return ErrModelUnavailable
+	}
+	return nil
+}
 
 func (r postgresRepository) create(ctx context.Context, id, operatorID string, d Draft, status string) error {
 	tx, err := r.pool.Begin(ctx)
@@ -40,6 +56,9 @@ func (r postgresRepository) create(ctx context.Context, id, operatorID string, d
 		return err
 	}
 	defer tx.Rollback(ctx)
+	if err := checkSkillOfferingWrites(ctx, tx, d.ApplicableModels); err != nil {
+		return err
+	}
 	applicableModels, marshalErr := json.Marshal(normalizedTags(d.ApplicableModels))
 	if marshalErr != nil {
 		return marshalErr
@@ -64,6 +83,9 @@ func (r postgresRepository) update(ctx context.Context, operatorID, id string, d
 		return Skill{}, err
 	}
 	defer tx.Rollback(ctx)
+	if err := checkSkillOfferingWrites(ctx, tx, d.ApplicableModels); err != nil {
+		return Skill{}, err
+	}
 	var revision int
 	var status string
 	if err = tx.QueryRow(ctx, lockSkillSQL, id).Scan(&revision, &status); err != nil {

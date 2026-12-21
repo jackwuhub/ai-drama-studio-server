@@ -2,15 +2,16 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ApiError } from '../../api/client'
 import type { CapabilityTemplate, ModelCapability } from '../../api/model-templates'
-import type { OperatorConfiguredTestMode, OperatorModelTest, OperatorModelTestOptions, OperatorModelTestRequest, OperatorModelTestSkill, OperatorModelTestSkillOptions, UpstreamOffering } from '../../api/types'
+import type { OperatorConfiguredTestMode, OperatorModelTest, OperatorModelTestOptions, OperatorModelTestRequest, OperatorModelTestSkill, OperatorModelTestSkillOptions } from '../../api/types'
 import CapabilityFields from '../../components/capabilities/CapabilityFields.vue'
 import type { WorkspaceState } from '../../workspace/use-workspace'
+import { formatBusinessNumber, formatBusinessPercent } from '../../shared/business-number'
 import { randomUUID } from '../../shared/uuid'
 import { canStartAnotherTest, configuredModeLabels, editingTestForms, modeLabels, operatorTestIssue, operatorTestProgress, pollOperatorTest, readOperatorTestAttempt, statusLabels, testInputIssue, testMediaType, type OperatorTestAttempt } from './operator-test'
 import { withoutTextImageFields } from './text-model-fields'
 
-const props = defineProps<{ state: WorkspaceState; modelId: string; blocker: string; offering?: UpstreamOffering; preferredMode?: 'text_to_image' | 'image_to_image'; draftRevision?: number; editingTemplate?: CapabilityTemplate; currentOnly?: boolean; candidateChannel?: string }>()
-const emit = defineEmits<{ readinessChanged: []; useSaved: [] }>()
+const props = defineProps<{ state: WorkspaceState; modelId: string; legacyModelId?: string; blocker: string; preferredMode?: 'text_to_image' | 'image_to_image'; draftRevision?: number; editingTemplate?: CapabilityTemplate; currentOnly?: boolean; candidateChannel?: string }>()
+const emit = defineEmits<{ useSaved: [] }>()
 const preferred = computed(() => props.preferredMode === 'text_to_image' ? 'image_generation' : props.preferredMode === 'image_to_image' ? 'image_edit' : undefined)
 const capabilities = ref<ModelCapability[]>([])
 const modes = computed(() => capabilities.value.map(capability => capability.id))
@@ -57,7 +58,6 @@ const mediaUrl = ref('')
 const mediaError = ref('')
 const mediaLoading = ref(false)
 const mediaType = computed(() => test.value ? testMediaType(test.value.mode) : null)
-const evidenceMismatch = computed(() => test.value?.connectivity_status === 'passed' && props.offering?.connectivity_status === 'stale')
 const canRetest = computed(() => !!attempt.value && !props.blocker && (pollPaused.value || canStartAnotherTest(test.value)))
 const needsStatus = computed(() => !!attempt.value && !pollPaused.value && (!test.value || pollOperatorTest(test.value)))
 const isRunning = computed(() => !!attempt.value && !pollPaused.value && !error.value &&
@@ -65,14 +65,20 @@ const isRunning = computed(() => !!attempt.value && !pollPaused.value && !error.
 const progress = computed(() => attempt.value ? operatorTestProgress(attempt.value.mode, test.value, busy.value) : null)
 const issue = computed(() => operatorTestIssue(test.value))
 const lifecycle = new AbortController()
-const storageKey = `drama-studio:operator-model-test:${JSON.stringify([props.state.mockMode, props.state.profile?.id ?? props.state.profile?.account, props.modelId, ...(props.candidateChannel ? [props.candidateChannel] : [])])}`
+const modelStorageKey = (model: string) => `drama-studio:operator-model-test:${JSON.stringify([props.state.mockMode, props.state.profile?.id ?? props.state.profile?.account, model, ...(props.candidateChannel ? [props.candidateChannel] : [])])}`
+let storageKey = modelStorageKey(props.modelId)
+let receiptModelId = props.modelId
 let pollTimer: ReturnType<typeof setTimeout> | undefined
 let pollDeadline = 0
 const pollWindow = 15 * 60_000 // Covers the server's bounded background observation window.
 
 function persist(next: OperatorTestAttempt | null) {
   if (next) window.sessionStorage.setItem(storageKey, JSON.stringify(next))
-  else window.sessionStorage.removeItem(storageKey)
+  else {
+    window.sessionStorage.removeItem(storageKey)
+    storageKey = modelStorageKey(props.modelId)
+    receiptModelId = props.modelId
+  }
   attempt.value = next
 }
 
@@ -88,6 +94,15 @@ onBeforeUnmount(() => { lifecycle.abort(); clearTimer(); clearMedia() })
 onMounted(() => {
   try {
     attempt.value = readOperatorTestAttempt(window.sessionStorage, storageKey)
+    if (!attempt.value && props.legacyModelId && props.legacyModelId !== props.modelId) {
+      const oldKey = modelStorageKey(props.legacyModelId)
+      const oldAttempt = readOperatorTestAttempt(window.sessionStorage, oldKey)
+      if (oldAttempt) {
+        storageKey = oldKey
+        receiptModelId = props.legacyModelId
+        attempt.value = oldAttempt
+      }
+    }
     if (attempt.value) { recovering.value = !!props.currentOnly; pollDeadline = Date.now() + pollWindow; void checkTest() }
   } catch {
     storageBlocked.value = true
@@ -226,7 +241,7 @@ async function loadMedia() {
 }
 
 function recordResult(result: OperatorModelTest, current: OperatorTestAttempt) {
-  if (!result?.id || result.model_id !== props.modelId || result.mode !== current.mode ||
+  if (!result?.id || result.model_id !== receiptModelId || result.mode !== current.mode ||
     result.price_version_id !== current.priceVersionId ||
     !!result.unsaved_configuration !== !!current.unsavedConfiguration ||
     !!result.skill_applied !== !!current.skillApplied ||
@@ -245,14 +260,11 @@ function recordResult(result: OperatorModelTest, current: OperatorTestAttempt) {
   }
   // Once an unfinished receipt is found, keep its eventual outcome visible.
   recovering.value = false
-  const previous = test.value
   test.value = result
   if (!current.id) {
     try { persist({ ...current, id: result.id }) }
     catch { attempt.value = { ...current, id: result.id } } // The persisted key remains enough for recovery.
   }
-  if (result.connectivity_status &&
-    (previous?.id !== result.id || previous?.connectivity_status !== result.connectivity_status)) emit('readinessChanged')
   if (result.media_ready && !mediaError.value && !recovering.value) void loadMedia()
 }
 
@@ -365,7 +377,7 @@ function prepareAnother() {
   <div class="test-layout">
     <div class="operator-test">
       <a-alert v-if="!attempt && !blocker" type="info" show-icon
-        :message="editingTemplate ? '本次仅测试进入表单时的配置，不会保存配置、改变上架状态或写入连通性证据。' : '使用最新已保存的能力配置测试，结果不改变模型上架状态。'" />
+        :message="editingTemplate ? '本次仅测试进入表单时的配置，不会保存配置或改变上架状态。' : '使用最新已保存的能力配置测试，结果不改变模型上架状态。'" />
       <a-button v-if="editingTemplate && !attempt && !currentOnly" size="small" @click="emit('useSaved')">改用已保存配置</a-button>
       <a-alert v-if="recovering && attempt" type="info" show-icon message="上一笔请求仍在确认，确认前不会重复提交。" />
       <a-descriptions v-if="attempt && !currentOnly" size="small" :column="1">
@@ -380,7 +392,6 @@ function prepareAnother() {
 
       <p v-if="state.mockMode">演示模式：仅显示模拟结果，不调用上游。</p>
       <p v-else-if="!blocker && !attempt">开始测试会发起真实上游请求，可能产生计费，不改变模型上架状态。</p>
-      <a-alert v-if="evidenceMismatch" type="info" show-icon message="本次调用已通过，但测试配置与待上架的调用配置不匹配。" />
       <a-alert v-if="blocker" type="info" show-icon :message="blocker" />
       <a-alert v-if="error" type="error" show-icon :message="error" :description="errorDetails || undefined" />
       <a-alert v-if="optionsError && !attempt" type="warning" show-icon :message="optionsError" />
@@ -446,11 +457,10 @@ function prepareAnother() {
       </section>
 
       <div v-if="progress" class="test-stage" role="status">
-        <span><strong>测试进度：</strong>{{ progress.label }}<template v-if="progress.percent !== undefined">（上游 {{ progress.percent }}%）</template></span>
+         <span><strong>测试进度：</strong>{{ progress.label }}<template v-if="progress.percent !== undefined">（上游 {{ formatBusinessPercent(progress.percent) }}）</template></span>
         <progress v-if="isRunning || test?.status === 'succeeded'" :value="test?.status === 'succeeded' ? 100 : progress.percent" max="100" aria-label="模型测试进度" />
       </div>
       <template v-if="test && !recovering">
-        <a-alert v-if="test.connectivity_status === 'unavailable' && test.status !== 'observation_pending'" type="warning" show-icon message="当前测试的连通性记录尚未确认。" />
         <a-alert v-if="issue" :type="issue.type" show-icon :message="issue.message" :description="issue.description || undefined" />
         <p v-if="test.skill_applied">为保护 Skill 正文和内部提示词，此测试不显示生成内容。</p>
         <section v-if="!test.skill_applied && mediaType === null && test.text" aria-label="文字生成结果">

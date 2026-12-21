@@ -89,7 +89,7 @@ const reviewActivePrice = `p.offering_id=o.id AND p.effective_at<=$1 AND (p.reti
         AND (newer.effective_at,newer.version_no)>=(p.effective_at,p.version_no))`
 
 const publicationEvidence = `SELECT s.id::text,s.source_scope,o.upstream_model_id,o.display_name,
-    COALESCE(o.public_description,''),o.public_model_id,o.capability,c.endpoint_type,c.request_schema,c.response_schema,
+    COALESCE(o.public_description,''),o.id::text,o.capability,c.endpoint_type,c.request_schema,c.response_schema,
     c.constraints_json,p.billing_unit,p.pricing_rule,c.id::text,t.id::text,p.id::text,
     COALESCE(NULLIF(btrim(t.evidence->>'evidence_summary'),''),'已记录上游实测结果'), p.upstream_reference,
     COALESCE(CASE WHEN jsonb_typeof(t.evidence->'source_reference')='string' THEN t.evidence->>'source_reference' END,''),
@@ -400,7 +400,7 @@ func authorizeReviewPreflight(ctx context.Context, pool reviewQueryer, operatorI
 	return nil
 }
 
-const modelReviewPreflightQuery = `SELECT o.id::text, o.public_model_id, ` + operatorListingStatus + `,
+const modelReviewPreflightQuery = `SELECT o.id::text, public.offering_legacy_model_key(o.id), ` + operatorListingStatus + `,
     s.id IS NOT NULL, COALESCE(c.id::text,''), c.constraints_json->'reviewed_public_parameters',
     COALESCE(t.id::text,''), COALESCE(p.id::text,''), o.capability, COALESCE(p.billing_unit,''),
     COALESCE(p.upstream_reference->>'price_multiplier','') <> '',
@@ -419,7 +419,7 @@ LEFT ` + reviewCapabilityJoin + `
 LEFT ` + reviewTestJoin + `
 LEFT JOIN public.price_versions p ON ` + reviewActivePrice + `
 WHERE ($2::uuid IS NULL OR o.id=$2::uuid)
-ORDER BY o.public_model_id,o.id LIMIT $3`
+ ORDER BY o.id LIMIT $3`
 
 const pendingSourceSnapshotsQuery = `SELECT s.id::text, COALESCE(s.catalog_version,''), s.payload_sha256,
     CASE WHEN jsonb_typeof(s.payload->'data'->'models')='array'

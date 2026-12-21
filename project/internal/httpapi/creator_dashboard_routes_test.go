@@ -14,11 +14,35 @@ import (
 	"ai-drama-studio-server/internal/auth"
 	"ai-drama-studio-server/internal/creatorinsights"
 	"ai-drama-studio-server/internal/creatorstats"
+	"ai-drama-studio-server/internal/models"
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 const dashboardTestOwner = "00000000-0000-0000-0000-000000000001"
+const dashboardOffering = "00000000-0000-0000-0000-000000000004"
+const dashboardOldOffering = "00000000-0000-0000-0000-000000000005"
+
+type dashboardCatalogSpy struct {
+	names    map[string]string
+	resolves []string
+	err      error
+}
+
+func (*dashboardCatalogSpy) Available() bool { return true }
+func (s *dashboardCatalogSpy) PublicCallNamesByOffering(_ context.Context, _ []string) (map[string]string, error) {
+	return s.names, s.err
+}
+func (s *dashboardCatalogSpy) ResolveCallNameOffering(_ context.Context, name string) (string, error) {
+	s.resolves = append(s.resolves, name)
+	if s.err != nil {
+		return "", s.err
+	}
+	if name == userTestCallName {
+		return dashboardOffering, nil
+	}
+	return "", models.ErrPublicModelNotFound
+}
 
 type dashboardSpy struct {
 	owner  string
@@ -77,9 +101,9 @@ func TestCreatorDashboardRouteContract(t *testing.T) {
 	if w := get("?window=24h&key_id=example"); w.Code != 200 || s.owner != dashboardTestOwner || s.chart.Window != "24h" || s.chart.KeyID != "example" {
 		t.Fatalf("chart request: %d %#v", w.Code, s)
 	}
-	const detail = "/details?start=2026-12-18T08:00:00%2B08:00&end=2026-12-19T08:00:00%2B08:00&kind=points&model_id=m1"
+	const detail = "/details?start=2026-12-18T08:00:00%2B08:00&end=2026-12-19T08:00:00%2B08:00&kind=points"
 	if w := get(detail); w.Code != 200 || s.owner != dashboardTestOwner || s.detail.Limit != 20 ||
-		s.detail.ModelID != "m1" || s.detail.Kind != "points" || s.detail.End.Sub(s.detail.Start) != 24*time.Hour {
+		s.detail.OfferingID != "" || s.detail.Kind != "points" || s.detail.End.Sub(s.detail.Start) != 24*time.Hour {
 		t.Fatalf("detail request: %d %s %#v", w.Code, w.Body.String(), s)
 	}
 	if w := get("/alerts"); w.Code != 200 || s.owner != dashboardTestOwner || !strings.Contains(w.Body.String(), `"destination":"task"`) {
@@ -102,10 +126,10 @@ func TestCreatorDashboardDetailProjectsModelsAndResolvesFilter(t *testing.T) {
 	g := r.Group("/api/v1/me/usage-dashboard", func(c *gin.Context) {
 		c.Set(principalKey, auth.Principal{ID: dashboardTestOwner, Domain: auth.User})
 	})
-	catalog := &userModelCatalogSpy{names: map[string]string{userTestInternalModel: userTestCallName}}
+	catalog := &dashboardCatalogSpy{names: map[string]string{dashboardOffering: userTestCallName}}
 	s := &dashboardSpy{page: creatorinsights.DetailPage{NextCursor: "next", Items: []creatorinsights.Detail{
-		{ModelID: userTestInternalModel, Model: userTestInternalModel, Points: "4.000000"},
-		{ModelID: userTestUnknownModel, Model: userTestUnknownModel, Points: "1.000000"},
+		{OfferingID: dashboardOffering, Points: "4.000000"},
+		{OfferingID: dashboardOldOffering, Points: "1.000000"},
 	}}}
 	registerCreatorDashboardRoutes(g, s, s, catalog)
 	get := func(model string) *httptest.ResponseRecorder {
@@ -115,17 +139,27 @@ func TestCreatorDashboardDetailProjectsModelsAndResolvesFilter(t *testing.T) {
 	}
 	w := get(userTestCallName)
 	var result creatorinsights.DetailPage
-	if w.Code != 200 || s.detail.ModelID != userTestInternalModel || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.NextCursor != "next" || len(result.Items) != 2 {
+	if w.Code != 200 || s.detail.OfferingID != dashboardOffering || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.NextCursor != "next" || len(result.Items) != 2 {
 		t.Fatalf("unexpected detail response: status=%v body=%s filters=%+v", w.Code, w.Body.String(), s.detail)
 	}
-	if result.Items[0].ModelID != userTestCallName || result.Items[0].Model != userTestCallName || result.Items[0].Points != "4.000000" || result.Items[1].ModelID != "" || strings.Contains(w.Body.String(), "mdl-") {
+	if result.Items[0].ModelID != userTestCallName || result.Items[0].Model != userTestCallName || result.Items[0].Points != "4.000000" || result.Items[1].ModelID != "" || strings.Contains(w.Body.String(), dashboardOffering) || strings.Contains(w.Body.String(), dashboardOldOffering) {
 		t.Fatalf("bad public model projection: %s", w.Body.String())
 	}
-	if w := get("historical-model"); w.Code != 200 || s.detail.ModelID != "historical-model" {
-		t.Fatalf("unmapped legacy filter changed: %d %v", w.Code, s.detail.ModelID)
+	s.owner = ""
+	if w := get("historical-model"); w.Code != 404 || s.owner != "" {
+		t.Fatalf("unmapped name reached unfiltered history: %d %s", w.Code, w.Body.String())
 	}
 	if w := get("bad\x00model"); w.Code != 422 || len(catalog.resolves) != 2 {
 		t.Fatalf("invalid model filter reached catalog: %d %v", w.Code, catalog.resolves)
+	}
+	if w := get(dashboardOffering); w.Code != 422 || len(catalog.resolves) != 2 {
+		t.Fatalf("direct offering ID reached name resolver: %d %s", w.Code, w.Body.String())
+	}
+	w = httptest.NewRecorder()
+	selector := strings.Repeat("d", 64)
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/me/usage-dashboard/details?start=2026-12-18T00:00:00Z&end=2026-12-19T00:00:00Z&kind=points&model_filter="+selector, nil))
+	if w.Code != 200 || s.detail.ModelFilter != selector || s.detail.OfferingID != "" || len(catalog.resolves) != 2 {
+		t.Fatalf("durable selector was converted back to a name: %d %+v", w.Code, s.detail)
 	}
 	catalog.err = errors.New("lookup failed")
 	if w := get(userTestCallName); w.Code != 500 || strings.Contains(w.Body.String(), catalog.err.Error()) {

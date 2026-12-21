@@ -40,7 +40,7 @@ func TestOwnerDownloaderTrustedSnapshotAndEarlyDenial(t *testing.T) {
 	defer s.Close()
 	d, dnsCalls := testDownloader(t, s, "example.com")
 	f := &fakeMediaLookup{owner: owner, job: job, result: jobs.MediaResult{
-		Reference: "https://example.com/result", PublicModelID: "image-v1", Capability: "image_edit",
+		Reference: "https://example.com/result", OfferingID: "image-v1", Capability: "image_edit",
 	}}
 	composer := &OwnerDownloader{lookup: f, downloader: d}
 
@@ -64,7 +64,7 @@ func TestOwnerDownloaderTrustedSnapshotAndEarlyDenial(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			beforeDNS, beforeHTTP := *dnsCalls, requests.Load()
-			f.result = jobs.MediaResult{Reference: tc.reference, PublicModelID: tc.model, Capability: tc.capability}
+			f.result = jobs.MediaResult{Reference: tc.reference, OfferingID: tc.model, Capability: tc.capability}
 			if tc.expired {
 				f.err = errors.New("expired")
 			} else {
@@ -91,7 +91,7 @@ func TestOwnerDownloaderSizeBoundary(t *testing.T) {
 	defer s.Close()
 	d, _ := testDownloader(t, s, "example.com")
 	composer := &OwnerDownloader{lookup: &fakeMediaLookup{owner: owner, job: job, result: jobs.MediaResult{
-		Reference: "https://example.com/oversized", PublicModelID: "image-v1", Capability: "image_edit",
+		Reference: "https://example.com/oversized", OfferingID: "image-v1", Capability: "image_edit",
 	}}, downloader: d}
 	_, _, err := composer.Download(context.Background(), owner, job)
 	if err == nil || requests.Load() != 1 {
@@ -110,7 +110,7 @@ func TestOwnerDownloaderRechecksExpiryAfterRemoteResponse(t *testing.T) {
 	defer s.Close()
 	d, _ := testDownloader(t, s, "example.com")
 	lookup := &fakeMediaLookup{owner: owner, job: job, result: jobs.MediaResult{
-		Reference: "https://example.com/result", PublicModelID: "image-v1", Capability: "image_edit",
+		Reference: "https://example.com/result", OfferingID: "image-v1", Capability: "image_edit",
 	}}
 	composition := &OwnerDownloader{lookup: lookup, downloader: d}
 	if _, _, err := composition.Download(context.Background(), owner, job); err != nil || lookup.calls != 2 {

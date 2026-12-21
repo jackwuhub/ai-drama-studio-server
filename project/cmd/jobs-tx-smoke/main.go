@@ -125,7 +125,7 @@ func run() error {
 		{`INSERT INTO public.users(id,account,account_normalized,password_hash) VALUES($1::uuid,$2::varchar,lower($2::varchar),$3::text)`, []any{userID, account, hash}},
 		{`INSERT INTO public.api_keys(id,user_id,alias,key_prefix,secret_hash,points_limit,status,revoked_at) VALUES($1,$2,'Smoke revoked key',$3,$4,0,'revoked',clock_timestamp())`, []any{keyID, userID, "synthetic_" + suffix[:8], secretHash}},
 		{`INSERT INTO public.api_keys(id,user_id,alias,key_prefix,secret_hash,points_limit,status,revoked_at) VALUES($1,$2,'Smoke scoped cursor key',$3,$4,0,'revoked',clock_timestamp())`, []any{foreignKeyID, userID, "synthetic_" + suffix[8:16], foreignSecretHash}},
-		{`INSERT INTO public.model_offerings(id,public_model_id,upstream_model_id,display_name,capability,status,created_by,updated_by) VALUES($1,$2,$3,$4,'image_generation','draft',$5,$5)`, []any{offeringID, "test_" + suffix, "never_called_" + suffix, "Transaction smoke", operatorID}},
+		{`INSERT INTO public.model_offerings(id,upstream_model_id,display_name,capability,status,created_by,updated_by) VALUES($1,$2,$3,'image_generation','unpublished',$4,$4)`, []any{offeringID, "never_called_" + suffix, "Transaction smoke", operatorID}},
 		{`INSERT INTO public.price_versions(id,offering_id,version_no,billing_unit,pricing_rule,currency_or_unit,effective_at,created_by) VALUES($1,$2,1,'request','{}'::jsonb,'points',clock_timestamp(),$3)`, []any{priceID, offeringID, operatorID}},
 	} {
 		if _, err = tx.Exec(ctx, statement.sql, statement.args...); err != nil {
@@ -344,8 +344,8 @@ ORDER BY j.created_at DESC,j.id DESC LIMIT $6`
 // input summary, output URL, error or upstream fields may enter this projection.
 // Production JobSummaries is also called above with its tx-scoped queryer.
 const keyOwnerSQL = `SELECT EXISTS(SELECT 1 FROM public.api_keys WHERE user_id=$1::uuid AND id=$2::uuid)`
-const keySummarySQL = `SELECT j.id::text,m.public_model_id,j.capability,j.status,j.created_at,j.charged_points::text,j.refunded_points::text
-FROM public.generation_jobs j JOIN public.model_offerings m ON m.id=j.offering_id
+const keySummarySQL = `SELECT j.id::text,j.offering_id::text,j.capability,j.status,j.created_at,j.charged_points::text,j.refunded_points::text
+ FROM public.generation_jobs j
 WHERE j.user_id=$1::uuid AND j.api_key_id=$2::uuid
 AND ($3::timestamptz IS NULL OR (j.created_at,j.id)<($3::timestamptz,$4::uuid))
 ORDER BY j.created_at DESC,j.id DESC LIMIT $5`
@@ -358,12 +358,12 @@ func keySummaryIDs(ctx context.Context, tx pgx.Tx, owner, key string, after *tim
 	defer rows.Close()
 	var result []string
 	for rows.Next() {
-		var id, model, capability, status, charged, refunded string
+		var id, offering, capability, status, charged, refunded string
 		var created time.Time
-		if err = rows.Scan(&id, &model, &capability, &status, &created, &charged, &refunded); err != nil {
+		if err = rows.Scan(&id, &offering, &capability, &status, &created, &charged, &refunded); err != nil {
 			return nil, err
 		}
-		if status != "failed" || charged != "0.000000" || refunded != "0.000000" || model == "" || capability == "" || created.IsZero() {
+		if status != "failed" || charged != "0.000000" || refunded != "0.000000" || offering == "" || capability == "" || created.IsZero() {
 			return nil, errors.New("unsafe key summary fixture")
 		}
 		result = append(result, id)

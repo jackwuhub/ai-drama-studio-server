@@ -39,7 +39,6 @@ func RegisterActivationRoutes(user, admin *gin.RouterGroup, service *activation.
 			businessError(c, err)
 			return
 		}
-		c.Set(operationResource, v.CodeID)
 		c.JSON(200, gin.H{"id": v.ID, "code_id": v.CodeID, "code_prefix": v.CodePrefix, "duration": v.Duration, "queue_position": v.QueuePosition, "redeemed_at": v.RedeemedAt, "effective_at": v.EffectiveAt, "expires_at": v.ExpiresAt})
 	})
 	user.GET("/me/activation", func(c *gin.Context) {
@@ -96,7 +95,6 @@ func RegisterActivationRoutes(user, admin *gin.RouterGroup, service *activation.
 			businessError(c, err)
 			return
 		}
-		c.Set(operationResource, v.ID)
 		c.JSON(201, gin.H{"id": v.ID, "code": v.Plaintext, "prefix": v.Prefix, "duration": v.Duration})
 	})
 	admin.GET("/activation-codes", func(c *gin.Context) {
@@ -178,7 +176,6 @@ func RegisterActivationRoutes(user, admin *gin.RouterGroup, service *activation.
 			businessError(c, err)
 			return
 		}
-		c.Set(operationResource, code.ID)
 		c.JSON(201, gin.H{"code": gin.H{"id": code.ID, "code": code.Plaintext, "prefix": code.Prefix, "duration": code.Duration}, "redemption": gin.H{"id": redemption.ID, "code_id": redemption.CodeID, "code_prefix": redemption.CodePrefix, "duration": redemption.Duration, "user_id": redemption.UserID, "queue_position": redemption.QueuePosition, "redeemed_at": redemption.RedeemedAt, "effective_at": redemption.EffectiveAt, "expires_at": redemption.ExpiresAt}})
 	})
 	admin.GET("/users/:id/activation-codes", func(c *gin.Context) {

@@ -9,7 +9,7 @@ const open = ref(false)
 </script>
 
 <template>
-  <a-dropdown v-model:open="open" :trigger="['click']" placement="bottomRight">
+  <a-dropdown v-model:open="open" :trigger="['click']" placement="bottomRight" overlay-class-name="appearance-glass-popup">
     <a-button type="text" class="appearance-control" :aria-label="`外观：${description}`" aria-haspopup="menu" :aria-expanded="open" :title="`外观：${description}`">
       <BulbOutlined /><span class="appearance-label">{{ description }}</span><DownOutlined class="appearance-arrow" />
     </a-button>

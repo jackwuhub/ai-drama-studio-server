@@ -55,6 +55,7 @@ func TestCatalogImageProbePlansBeforePublication(t *testing.T) {
 func catalogProbeTestTx(t *testing.T, spec string, unavailable error) *storeTx {
 	return &storeTx{t: t, steps: []storeStep{
 		rowStep("SELECT clock_timestamp()", time.Now()),
+		rowStep("offering_id_for_legacy_model_key", testOffering),
 		rowStep("public.schema_migrations", true),
 		{sql: "status='published' FOR SHARE", row: storeRow{err: unavailable}},
 		rowStep("FROM latest, jsonb_array_elements", json.RawMessage(spec)),

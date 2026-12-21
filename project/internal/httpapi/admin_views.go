@@ -102,9 +102,6 @@ func RegisterAdminViewRoutes(admin *gin.RouterGroup, views *adminview.Service, c
 				businessError(c, err)
 				return
 			}
-			if !v.Replayed {
-				c.Set(operationResource, v.ID)
-			}
 			c.JSON(200, gin.H{"id": v.ID, "user_id": v.UserID, "points": v.Points,
 				"available_after": v.AvailableAfter, "replayed": v.Replayed})
 		})

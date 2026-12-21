@@ -156,6 +156,9 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if operatorTests != nil {
+		go operatorTests.RunReceiptCleanup(ctx)
+	}
 	go overview.Run(ctx)
 	go creator.Run(ctx, logger)
 	go host.Run(ctx)

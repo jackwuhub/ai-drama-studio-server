@@ -3,12 +3,18 @@ package skills
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 )
+
+const skillOfferingA = "12345678-0000-4000-8000-00000000000a"
+const skillOfferingB = "12345678-0000-4000-8000-00000000000b"
 
 type mockRepository struct {
 	steps               []string
+	created             []string
 	listItems, selected []Skill
 	selectCalls         int
 	lastCategory        string
@@ -17,7 +23,10 @@ type mockRepository struct {
 	lastDetailID        string
 }
 
-func (m *mockRepository) create(context.Context, string, string, Draft, string) error { return nil }
+func (m *mockRepository) create(_ context.Context, _, _ string, d Draft, _ string) error {
+	m.created = d.ApplicableModels
+	return nil
+}
 func (m *mockRepository) update(_ context.Context, _, id string, d Draft, next string) (Skill, error) {
 	m.steps = append(m.steps, "lock", "update", "append")
 	return Skill{ID: id, Name: d.Name, Category: d.Category, Purpose: d.Purpose, Markdown: d.Markdown, Status: next, Revision: 3, Tags: d.Tags, ApplicableModels: d.ApplicableModels, ApplicableCapabilities: d.ApplicableCapabilities}, nil
@@ -134,7 +143,7 @@ func TestPromptSelectionImmediatelyStopsAfterUnpublishOrDelete(t *testing.T) {
 		{ID: "unpublished", Category: "photography", Status: "unpublished", Tags: []string{"portrait"}, Markdown: "WITHDRAWN"},
 		{ID: "deleted", Category: "photography", Status: "deleted", Tags: []string{"portrait"}, Markdown: "DELETED"},
 	}}}
-	got, err := service.ComposeSystem(context.Background(), PromptInput{Stage: "image_prompt", Category: "photography", ModelID: "model-a", Capability: "image_generation", UserText: "portrait", BaseSystem: "base", HardRules: "rules"})
+	got, err := service.ComposeSystem(context.Background(), PromptInput{Stage: "image_prompt", Category: "photography", OfferingID: skillOfferingA, Capability: "image_generation", UserText: "portrait", BaseSystem: "base", HardRules: "rules"})
 	if err != nil || len(got.SkillIDs) != 0 || strings.Contains(got.SystemPrompt, "DRAFT") || strings.Contains(got.SystemPrompt, "WITHDRAWN") || strings.Contains(got.SystemPrompt, "DELETED") {
 		t.Fatalf("inactive Skill injected: %+v err=%v", got, err)
 	}
@@ -204,12 +213,12 @@ func TestAppendVideoPromptSkillIsAdditiveAndOnlyPublished(t *testing.T) {
 func TestAppendVideoPromptForModelEnforcesCombinedLimit(t *testing.T) {
 	base := "# 模型说明书\nmanual\n# 表演层\n" + strings.Repeat("m", maxPromptBytes-64)
 	repo := &mockRepository{selected: []Skill{{ID: "video", Name: "Camera", Category: "filter", Status: "published", Tags: []string{"格挡"}, Markdown: strings.Repeat("x", 128)}}}
-	result, err := (Service{repo: repo}).AppendVideoPromptSkillForModel(context.Background(), "model-a", base, "格挡")
+	result, err := (Service{repo: repo}).AppendVideoPromptSkillForModel(context.Background(), skillOfferingA, base, "格挡")
 	if !errors.Is(err, ErrPrompt) || result.SystemPrompt != "" || len(result.SkillIDs) != 0 || len(result.Skills) != 0 {
 		t.Fatalf("oversized composed prompt=%+v err=%v", result, err)
 	}
 	repo.selected[0].Markdown = "short"
-	result, err = (Service{repo: repo}).AppendVideoPromptSkillForModel(context.Background(), "model-a", "# 模型说明书\nmanual\n# 表演层\nperformance", "格挡")
+	result, err = (Service{repo: repo}).AppendVideoPromptSkillForModel(context.Background(), skillOfferingA, "# 模型说明书\nmanual\n# 表演层\nperformance", "格挡")
 	if err != nil || len(result.SkillIDs) != 1 || !strings.Contains(result.SystemPrompt, "short") {
 		t.Fatalf("valid composed prompt=%+v err=%v", result, err)
 	}
@@ -219,11 +228,12 @@ func TestComposeSystemAppliesModelAllowList(t *testing.T) {
 	for _, stage := range []string{"image_prompt", "video_prompt"} {
 		repo := &mockRepository{selected: []Skill{
 			{ID: "generic", Category: "photography", Status: "published", Tags: []string{"portrait"}, Markdown: "GENERIC"},
-			{ID: "allowed", Category: "photography", Status: "published", Tags: []string{"portrait"}, ApplicableModels: []string{"model-a"}, Markdown: "ALLOW_A"},
-			{ID: "denied", Category: "photography", Status: "published", Tags: []string{"portrait"}, ApplicableModels: []string{"model-b"}, Markdown: "DENY_B"},
+			{ID: "allowed", Category: "photography", Status: "published", Tags: []string{"portrait"}, ApplicableModels: []string{skillOfferingA, "legacy-unresolved:old-name"}, Markdown: "ALLOW_A"},
+			{ID: "denied", Category: "photography", Status: "published", Tags: []string{"portrait"}, ApplicableModels: []string{skillOfferingB}, Markdown: "DENY_B"},
+			{ID: "unresolved", Category: "photography", Status: "published", Tags: []string{"portrait"}, ApplicableModels: []string{"legacy-unresolved:" + skillOfferingA}, Markdown: "DENY_UNRESOLVED"},
 		}}
-		got, err := (Service{repo: repo}).ComposeSystem(context.Background(), PromptInput{Stage: stage, Category: "photography", ModelID: "model-a", Capability: "image_generation", UserText: "portrait", BaseSystem: "base", HardRules: "rules"})
-		if err != nil || len(got.SkillIDs) != 2 || !strings.Contains(got.SystemPrompt, "GENERIC") || !strings.Contains(got.SystemPrompt, "ALLOW_A") || strings.Contains(got.SystemPrompt, "DENY_B") {
+		got, err := (Service{repo: repo}).ComposeSystem(context.Background(), PromptInput{Stage: stage, Category: "photography", OfferingID: strings.ToUpper(skillOfferingA), Capability: "image_generation", UserText: "portrait", BaseSystem: "base", HardRules: "rules"})
+		if err != nil || !slices.Equal(got.SkillIDs, []string{"allowed", "generic"}) || strings.Contains(got.SystemPrompt, "DENY_") {
 			t.Fatalf("stage=%s model scoped prompt=%+v err=%v", stage, got, err)
 		}
 	}
@@ -240,12 +250,12 @@ func TestComposeSystemRequiresAndFiltersCapabilityApplicability(t *testing.T) {
 		{"image_generation", "IMAGE_ONLY", "EDIT_ONLY"},
 		{"image_edit", "EDIT_ONLY", "IMAGE_ONLY"},
 	} {
-		got, err := service.ComposeSystem(context.Background(), PromptInput{Stage: "image_prompt", Category: "photography", ModelID: "model-a", Capability: tc.capability, UserText: "portrait", BaseSystem: "base", HardRules: "rules"})
+		got, err := service.ComposeSystem(context.Background(), PromptInput{Stage: "image_prompt", Category: "photography", OfferingID: skillOfferingA, Capability: tc.capability, UserText: "portrait", BaseSystem: "base", HardRules: "rules"})
 		if err != nil || !strings.Contains(got.SystemPrompt, tc.include) || strings.Contains(got.SystemPrompt, tc.exclude) || !strings.Contains(got.SystemPrompt, "GENERIC") {
 			t.Fatalf("capability=%s prompt=%+v err=%v", tc.capability, got, err)
 		}
 	}
-	got, err := service.ComposeSystem(context.Background(), PromptInput{Stage: "image_prompt", Category: "photography", ModelID: "model-a", UserText: "portrait", BaseSystem: "base", HardRules: "rules"})
+	got, err := service.ComposeSystem(context.Background(), PromptInput{Stage: "image_prompt", Category: "photography", OfferingID: skillOfferingA, UserText: "portrait", BaseSystem: "base", HardRules: "rules"})
 	if err == nil || !errors.Is(err, ErrPrompt) || strings.Contains(got.SystemPrompt, "IMAGE_ONLY") {
 		t.Fatalf("missing capability was not rejected: %+v err=%v", got, err)
 	}
@@ -272,54 +282,68 @@ func TestCRUDServiceWithoutRepositoryFailsClosed(t *testing.T) {
 }
 
 func TestCreateAndUpdateRequireApprovedPublicModels(t *testing.T) {
+	storageErr := errors.New("catalog storage")
 	for _, tc := range []struct {
-		name     string
-		validate ModelIDValidator
-		wantErr  error
+		name    string
+		resolve modelIDResolver
+		wantErr error
 	}{
-		{name: "missing validator", wantErr: ErrModelUnavailable},
-		{name: "not approved", validate: func(context.Context, []string) (bool, error) { return false, nil }, wantErr: ErrModelUnavailable},
-		{name: "catalog failed", validate: func(context.Context, []string) (bool, error) { return false, errors.New("catalog storage") }, wantErr: nil},
+		{name: "missing resolver", wantErr: ErrModelUnavailable},
+		{name: "not approved", resolve: func(context.Context, string, time.Time) (string, error) { return "", nil }, wantErr: ErrModelUnavailable},
+		{name: "catalog failed", resolve: func(context.Context, string, time.Time) (string, error) { return "", storageErr }, wantErr: storageErr},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := &mockRepository{}
-			service := (Service{repo: repo}).WithModelIDValidator(tc.validate)
+			service := Service{repo: repo, resolveModel: tc.resolve}
 			draft := Draft{Name: "n", Category: "photography", Purpose: "p", Markdown: "m", ApplicableModels: []string{"public-a"}}
 			_, createErr := service.Create(context.Background(), "operator", draft)
-			if tc.wantErr != nil && !errors.Is(createErr, tc.wantErr) {
+			if !errors.Is(createErr, tc.wantErr) {
 				t.Fatalf("Create err=%v want %v", createErr, tc.wantErr)
 			}
-			if tc.name == "catalog failed" && createErr == nil {
-				t.Fatal("catalog failure must deny Skill create")
-			}
 			_, updateErr := service.UpdateAndGet(context.Background(), "operator", "skill", draft, false)
-			if tc.wantErr != nil && !errors.Is(updateErr, tc.wantErr) {
+			if !errors.Is(updateErr, tc.wantErr) {
 				t.Fatalf("Update err=%v want %v", updateErr, tc.wantErr)
 			}
-			if tc.name == "catalog failed" && updateErr == nil {
-				t.Fatal("catalog failure must deny Skill update")
-			}
-			if tc.wantErr != nil && len(repo.steps) != 0 {
+			if repo.created != nil || len(repo.steps) != 0 {
 				t.Fatalf("repository was mutated before model validation: %v", repo.steps)
 			}
 		})
 	}
-	called := 0
-	service := (Service{repo: &mockRepository{}}).WithModelIDValidator(func(_ context.Context, ids []string) (bool, error) {
-		called++
-		return len(ids) == 1 && ids[0] == "public-a", nil
-	})
+	repo := &mockRepository{}
+	service := Service{repo: repo, resolveModel: func(_ context.Context, input string, _ time.Time) (string, error) {
+		if input == "public-a" || strings.EqualFold(input, skillOfferingA) {
+			return skillOfferingA, nil
+		}
+		return "", ErrModelUnavailable
+	}}
 	draft := Draft{Name: "n", Category: "photography", Purpose: "p", Markdown: "m", ApplicableModels: []string{"public-a"}}
-	if _, err := service.Create(context.Background(), "operator", draft); err != nil || called != 1 {
-		t.Fatalf("approved public model rejected: called=%d err=%v", called, err)
+	if _, err := service.Create(t.Context(), "operator", draft); err != nil || !slices.Equal(repo.created, []string{skillOfferingA}) {
+		t.Fatalf("approved public model not persisted by UUID: models=%v err=%v", repo.created, err)
+	}
+	draft.ApplicableModels = []string{strings.ToUpper(skillOfferingA)}
+	if updated, err := service.UpdateAndGet(t.Context(), "operator", "skill", draft, false); err != nil || !slices.Equal(updated.ApplicableModels, []string{skillOfferingA}) {
+		t.Fatalf("approved UUID not normalized: updated=%v err=%v", updated.ApplicableModels, err)
+	}
+	draft.ApplicableModels = []string{"public-a", skillOfferingA}
+	if _, err := service.Create(t.Context(), "operator", draft); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("accepted duplicate after UUID normalization: %v", err)
 	}
 }
 
 func TestComposeSystemFailsClosedWithoutModelApplicabilityContext(t *testing.T) {
-	repo := &mockRepository{selected: []Skill{{ID: "restricted", Category: "photography", Status: "published", Tags: []string{"portrait"}, ApplicableModels: []string{"model-a"}, Markdown: "secret"}}}
+	repo := &mockRepository{selected: []Skill{{ID: "restricted", Category: "photography", Status: "published", Tags: []string{"portrait"}, ApplicableModels: []string{skillOfferingA}, Markdown: "secret"}}}
 	got, err := (Service{repo: repo}).ComposeSystem(context.Background(), PromptInput{Stage: "image_prompt", Category: "photography", Capability: "image_generation", UserText: "portrait", BaseSystem: "base", HardRules: "rules"})
 	if err != nil || len(got.SkillIDs) != 0 || strings.Contains(got.SystemPrompt, "secret") {
 		t.Fatalf("restricted Skill injected without selected model: %+v %v", got, err)
+	}
+	if _, got, err := (Service{repo: repo}).Select(t.Context(), "photography", "portrait"); err != nil || len(got) != 0 {
+		t.Fatalf("unscoped service selection matched a restricted Skill: %v %v", got, err)
+	}
+	if got := Match("portrait", repo.selected); got != nil {
+		t.Fatalf("unscoped Match selected restricted Skill: %v", got.ID)
+	}
+	if _, err := (Service{repo: repo}).ComposeTextKeywords(t.Context(), "current-call-name", "portrait"); !errors.Is(err, ErrPrompt) {
+		t.Fatalf("accepted a call name as offering UUID: %v", err)
 	}
 }
 

@@ -53,13 +53,18 @@ func TestJobListRoutesAcceptExactStatusesAndReturnCountObjects(t *testing.T) {
 			t.Fatalf("%s: %d %s", path, rec.Code, rec.Body.String())
 		}
 	}
-	if len(reader.queries) != 4 || reader.queries[0][0] != owner || reader.queries[0][2] != true || reader.queries[1][6] != "succeeded" || reader.queries[2][0] != "example" || reader.queries[2][4] != "Vendor/Model+1" || reader.queries[3][4] != "Vendor/Model+1" || reader.queries[3][5] != "failed" {
+	if len(reader.queries) != 4 || reader.queries[0][0] != owner || reader.queries[0][2] != true || reader.queries[1][6] != "succeeded" || reader.queries[2][0] != "example" || reader.queries[2][4] != "Vendor/Model+1" || reader.queries[3][4] != "Vendor/Model+1" || reader.queries[3][6] != "failed" {
 		t.Fatalf("list query arguments: %#v", reader.queries)
 	}
 	progress := httptest.NewRecorder()
 	router.ServeHTTP(progress, httptest.NewRequest("GET", "/api/v1/generations?status=in_progress&limit=1", nil))
 	if progress.Code != 200 || len(reader.queries) != 6 || reader.queries[5][5] != 2 || reader.queries[5][6] != "in_progress" {
 		t.Fatalf("user alias/limit rejected: %d %s, queries %#v", progress.Code, progress.Body.String(), reader.queries)
+	}
+	offering := httptest.NewRecorder()
+	router.ServeHTTP(offering, httptest.NewRequest("GET", "/api/v1/admin/generations?offering_id="+owner, nil))
+	if offering.Code != 200 || len(reader.queries) != 8 || reader.queries[6][5] != owner || reader.queries[7][5] != owner {
+		t.Fatalf("offering filter must cover both list and counts: %d %#v", offering.Code, reader.queries)
 	}
 	for _, path := range []string{
 		"/api/v1/generations?status=unknown",
@@ -69,6 +74,9 @@ func TestJobListRoutesAcceptExactStatusesAndReturnCountObjects(t *testing.T) {
 		"/api/v1/admin/generations?model_id=demo%20image",
 		"/api/v1/admin/generations?model_id=demo%00image",
 		"/api/v1/admin/generations?model_id=one&model_id=two",
+		"/api/v1/admin/generations?offering_id=not-a-uuid",
+		"/api/v1/admin/generations?offering_id=" + owner + "&offering_id=" + owner,
+		"/api/v1/admin/generations?model_id=example&offering_id=" + owner,
 	} {
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, httptest.NewRequest("GET", path, nil))
@@ -76,7 +84,7 @@ func TestJobListRoutesAcceptExactStatusesAndReturnCountObjects(t *testing.T) {
 			t.Errorf("%s: %d %s", path, rec.Code, rec.Body.String())
 		}
 	}
-	if len(reader.queries) != 6 {
+	if len(reader.queries) != 8 {
 		t.Fatalf("invalid requests reached database: %#v", reader.queries)
 	}
 }

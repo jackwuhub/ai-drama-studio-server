@@ -76,8 +76,19 @@ func TestOperatorModelConfigurationPG(t *testing.T) {
 	}
 	input := CreateOperatorModelInput{OperatorDeclared: manual("private-image"), Template: imageTemplate("")}
 	created, err := service.CreateOperatorModel(ctx, store, operator, scope, input)
-	if err != nil || created.View.Revision != 1 || created.View.PricingRule == nil || created.View.PricingRule.PerRequest != "1.000000" || !created.View.SupportsMarkupEdit {
+	if err != nil || created.View.Status != "unpublished" || created.View.Revision != 1 || created.View.PricingRule == nil || created.View.PricingRule.PerRequest != "1.000000" || !created.View.SupportsMarkupEdit {
 		t.Fatalf("first save = %+v, %v", created.View, err)
+	}
+	if created.PublicModelID != created.View.OfferingID || created.View.Template.ModelID != created.View.OfferingID {
+		t.Fatalf("new saved models must not create a separate platform identity: %+v", created.View)
+	}
+	var legacyKey *string
+	if err := pool.QueryRow(ctx, `SELECT historical_model_key FROM model_offerings WHERE id=$1`, created.View.OfferingID).Scan(&legacyKey); err != nil || legacyKey != nil {
+		t.Fatalf("new model unexpectedly has a historical identity: %v (%v)", legacyKey, err)
+	}
+	var persistedModelID string
+	if err := pool.QueryRow(ctx, `SELECT specification->>'model_id' FROM public.model_current_configurations WHERE offering_id=$1`, created.View.OfferingID).Scan(&persistedModelID); err != nil || persistedModelID != created.View.OfferingID {
+		t.Fatalf("stored template must use the owning offering UUID: %q, %v", persistedModelID, err)
 	}
 	if _, err = service.CreateOperatorModel(ctx, store, operator, scope, input); !errors.Is(err, models.ErrPriceDraftConflict) {
 		t.Fatalf("duplicate first save did not conflict: %v", err)
@@ -86,17 +97,13 @@ func TestOperatorModelConfigurationPG(t *testing.T) {
 	if err != nil || draft.Version != 1 || draft.CurrentConfigurationToken != created.Configuration.Token {
 		t.Fatalf("current template read = %+v, %v", draft, err)
 	}
-	target := models.ConfiguredConnectivityTarget{ModelID: created.PublicModelID, Scope: scope, TemplateVersion: draft.Version,
-		CurrentConfigurationToken: draft.CurrentConfigurationToken, Endpoint: "image_generation", Wire: "openai_images",
-		Mapping: []byte(`{"mode":"image_generation"}`), Parameters: []byte(`{"n":1,"size":"1024x1024"}`)}
-	if err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		return models.BeginConfiguredConnectivityAttempt(ctx, tx, target, operator, "first-model-probe")
-	}); err != nil {
-		t.Fatalf("unable to reserve current probe: %v", err)
+	probeDraft, err := ReadSavedProbeConfiguration(ctx, pool, created.View.OfferingID, true)
+	if err != nil || probeDraft.Version != draft.Version || probeDraft.CurrentConfigurationToken != draft.CurrentConfigurationToken || probeDraft.Template.ModelID != created.View.OfferingID {
+		t.Fatalf("probe template is not projected by offering UUID: %+v, %v", probeDraft, err)
 	}
 	markup, description := "25", "适合创意设计"
 	updated, err := service.UpdateOperatorModel(ctx, operator, created.PublicModelID, UpdateOperatorModelInput{
-		ExpectedRevision: 1, ExpectedStatus: "draft", Template: draft.Template, MarkupPercent: &markup, PublicDescription: &description,
+		ExpectedRevision: 1, ExpectedConfigToken: created.Configuration.Token, ExpectedStatus: "unpublished", Template: draft.Template, MarkupPercent: &markup, PublicDescription: &description,
 	})
 	if err != nil || updated.Revision != 2 || updated.PricingRule.PerRequest != "1.250000" || updated.PublicDescription != description {
 		t.Fatalf("edit = %+v, %v", updated, err)
@@ -111,14 +118,14 @@ func TestOperatorModelConfigurationPG(t *testing.T) {
 			if item.OfferingID != created.View.OfferingID {
 				continue
 			}
-			if item.Status != wantStatus || item.CurrentConfigurationRevision != revision || item.PriceVersionID != "" || !item.PriceReady || item.CanPublish != wantCanPublish {
+			if item.CallName != "private-image" || item.Status != wantStatus || item.CurrentConfigurationRevision != revision || item.PriceVersionID != "" || !item.PriceReady || item.CanPublish != wantCanPublish {
 				t.Fatalf("listing returned stale or unsafe configuration: %+v", item)
 			}
 			return
 		}
 		t.Fatal("saved offering missing from listings")
 	}
-	verifyListing("draft", true, 2)
+	verifyListing("unpublished", true, 2)
 	if err = store.SetOperatorOfferingEnabled(ctx, operator, created.View.OfferingID, true); err != nil {
 		t.Fatal(err)
 	}
@@ -130,6 +137,18 @@ func TestOperatorModelConfigurationPG(t *testing.T) {
 	public, err := models.NewPublicStore(pool).FindPublic(ctx, "", nil, time.Now(), created.PublicModelID)
 	if err != nil || public.Description != description {
 		t.Fatalf("current public model missing saved description: %+v %v", public, err)
+	}
+	storePublic := models.NewPublicStore(pool)
+	allPublic, err := storePublic.ListPublic(ctx, "", nil, time.Now())
+	if err != nil || len(allPublic) != 1 || allPublic[0].OfferingID != created.View.OfferingID {
+		t.Fatalf("new offering missing from public discovery: %+v %v", allPublic, err)
+	}
+	accepted, err := storePublic.ResolveAcceptedModel(ctx, "private-image")
+	if err != nil || accepted.OfferingID != created.View.OfferingID {
+		t.Fatalf("new serving identity is not resolved by the saved call name: %+v %v", accepted, err)
+	}
+	if _, err := storePublic.ResolveAcceptedModel(ctx, created.View.OfferingID); !errors.Is(err, models.ErrPublicModelNotFound) {
+		t.Fatalf("raw offering ID must not become a calling alias: %v", err)
 	}
 	const buyer = "95000000-0000-4000-8000-000000000002"
 	if _, err = pool.Exec(ctx, `INSERT INTO users(id,account,account_normalized,password_hash) VALUES ($1,'buyerfixture','buyerfixture','fixture')`, buyer); err != nil {
@@ -169,7 +188,7 @@ func TestOperatorModelConfigurationPG(t *testing.T) {
 	}
 	newMarkup := "50"
 	if saved, err := service.UpdateOperatorModel(ctx, operator, created.PublicModelID, UpdateOperatorModelInput{
-		ExpectedRevision: 2, ExpectedStatus: "published", Template: draft.Template, MarkupPercent: &newMarkup,
+		ExpectedRevision: 2, ExpectedConfigToken: updated.ConfigToken, ExpectedStatus: "published", Template: draft.Template, MarkupPercent: &newMarkup,
 	}); err != nil || saved.Status != "published" || saved.Revision != 3 {
 		t.Fatalf("live save failed: %+v %v", saved, err)
 	}
@@ -185,18 +204,10 @@ func TestOperatorModelConfigurationPG(t *testing.T) {
 		t.Fatal(err)
 	}
 	verifyListing("unpublished", true, 3)
-	if err = models.FinishConfiguredConnectivityAttempt(ctx, pool, target, "first-model-probe", "passed"); err != nil {
-		t.Fatalf("in-flight superseded probe cannot finish: %v", err)
-	}
-	var probeStatus string
-	if err = pool.QueryRow(ctx, `SELECT public.model_execution_connectivity_status($1,'image_generation','openai_images',$2,NULL,clock_timestamp())`,
-		created.PublicModelID, scope).Scan(&probeStatus); err != nil || probeStatus != "stale" {
-		t.Fatalf("superseded receipt status=%q: %v", probeStatus, err)
-	}
-	var legacyPrices, legacyTemplates int
+	var priceVersions, legacyTemplates int
 	if err = pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM price_versions WHERE offering_id=$1),
-		(SELECT count(*) FROM model_capability_template_versions WHERE offering_id=$1)`, created.View.OfferingID).Scan(&legacyPrices, &legacyTemplates); err != nil || legacyPrices != 0 || legacyTemplates != 0 {
-		t.Fatalf("appended legacy rows: %d/%d %v", legacyPrices, legacyTemplates, err)
+		(SELECT count(*) FROM model_capability_template_versions WHERE offering_id=$1)`, created.View.OfferingID).Scan(&priceVersions, &legacyTemplates); err != nil || priceVersions != 3 || legacyTemplates != 0 {
+		t.Fatalf("expected exactly three pricing terms and no legacy template rows: %d/%d %v", priceVersions, legacyTemplates, err)
 	}
 	const catalogScope = "channel:catalog-disposable"
 	const catalogPayload = `{"success":true,"data":{"catalog_version":"fixture-catalog","models":[{"model_name":"catalog-image","model_type":"image","quota_type":1,"model_price":1,"group_ratios":{"g":1},"enable_groups":["g"],"supported_endpoint_types":["image-generation"]}]}}`
@@ -216,28 +227,6 @@ func TestOperatorModelConfigurationPG(t *testing.T) {
 		len(saved.View.Template.Capabilities[0].Parameters) != 2 || strings.Contains(string(saved.Configuration.PublicParameters), `"size"`) {
 		t.Fatalf("catalog first save = %+v, %v", saved.View, err)
 	}
-	// Legacy execution receipts keep their template FK and lifecycle.
-	if _, err := pool.Exec(ctx, `INSERT INTO model_capability_template_versions(model_id,version,specification,created_by)
-		VALUES ('old-probe-model',1,'{"schema_version":1,"model_id":"old-probe-model","capabilities":[{"id":"text_chat","adapter":"openai_chat"}]}',$1)`, operator); err != nil {
-		t.Fatal(err)
-	}
-	legacyTarget := models.ConfiguredConnectivityTarget{ModelID: "old-probe-model", Scope: models.AICostPrimaryScope,
-		TemplateVersion: 1, Endpoint: "chat", Wire: "openai_chat", Mapping: []byte(`{"mode":"text_chat"}`), Parameters: []byte(`{"max_output_tokens":16}`)}
-	if err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		return models.BeginConfiguredConnectivityAttempt(ctx, tx, legacyTarget, operator, "legacy-model-probe")
-	}); err != nil {
-		t.Fatalf("legacy probe insert after v69: %v", err)
-	}
-	if err = models.FinishConfiguredConnectivityAttempt(ctx, pool, legacyTarget, "legacy-model-probe", "failed"); err != nil {
-		t.Fatalf("legacy probe finish after v69: %v", err)
-	}
-	var oldModel string
-	var oldVersion int
-	if err = pool.QueryRow(ctx, `SELECT legacy_model_id,legacy_template_version FROM model_execution_probe_attempts WHERE receipt_id='legacy-model-probe'`).
-		Scan(&oldModel, &oldVersion); err != nil || oldModel != legacyTarget.ModelID || oldVersion != 1 {
-		t.Fatalf("historical receipt lost legacy FK keys: %q/%d (%v)", oldModel, oldVersion, err)
-	}
-
 	// Simulate an existing historical revision under a model that now has a
 	// current row, as after backfill. The compatibility GET/PUT use this service.
 	oldTemplate := imageTemplate(created.PublicModelID)
@@ -260,16 +249,34 @@ func TestOperatorModelConfigurationPG(t *testing.T) {
 	if err != nil || compatibility.Source != "empty" || len(compatibility.Template.Capabilities) != 0 {
 		t.Fatalf("empty current configuration leaked historical template: %+v, %v", compatibility, err)
 	}
+	if _, err := pool.Exec(ctx, `UPDATE model_offerings SET public_description='historical downstream description' WHERE id=$1`, created.View.OfferingID); err != nil {
+		t.Fatal(err)
+	}
 	if err = store.RemoveOperatorDraft(ctx, operator, created.View.OfferingID); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := service.Read(ctx, created.View.OfferingID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("UUID lookup exposed a retired model's old template: %v", err)
 	}
 	var archivedConfig bool
 	if err = pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM model_current_configurations WHERE offering_id=$1)`, created.View.OfferingID).Scan(&archivedConfig); err != nil || archivedConfig {
 		t.Fatalf("archived configuration still present: %v (%v)", archivedConfig, err)
 	}
+	var copyCleared bool
+	if err = pool.QueryRow(ctx, `SELECT public_description IS NULL AND operator_public_description IS NULL FROM model_offerings WHERE id=$1`, created.View.OfferingID).Scan(&copyCleared); err != nil || !copyCleared {
+		t.Fatalf("retired offering retained downstream copy: %v (%v)", copyCleared, err)
+	}
 	replacement, err := service.CreateOperatorModel(ctx, store, operator, scope, input)
-	if err != nil || replacement.View.OfferingID == created.View.OfferingID || replacement.PublicModelID == created.PublicModelID || replacement.Template.Template.ModelID != replacement.PublicModelID {
-		t.Fatalf("re-add did not create a distinct consistent identity: %+v (%v)", replacement.View, err)
+	if err != nil || replacement.View.OfferingID != created.View.OfferingID || replacement.PublicModelID != created.PublicModelID || replacement.Template.Template.ModelID != replacement.PublicModelID || replacement.Configuration.Token == created.Configuration.Token {
+		t.Fatalf("re-add did not preserve identity and create a fresh config token: %+v (%v)", replacement.View, err)
+	}
+	stale := UpdateOperatorModelInput{ExpectedRevision: 1, ExpectedStatus: "unpublished", ExpectedConfigToken: created.Configuration.Token, Template: created.Template.Template}
+	if _, err := service.UpdateOperatorModel(ctx, operator, replacement.View.OfferingID, stale); !errors.Is(err, ErrConflict) {
+		t.Fatalf("configuration removed and re-added at the same revision accepted the old token: %v", err)
+	}
+	stale.ExpectedConfigToken = ""
+	if _, err := service.UpdateOperatorModel(ctx, operator, replacement.View.OfferingID, stale); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("UUID writes without a configuration token must not bypass the stale-edit guard: %v", err)
 	}
 
 	// Seed a historical price-only draft using existing receipt/pin guards.
@@ -285,7 +292,7 @@ func TestOperatorModelConfigurationPG(t *testing.T) {
 		VALUES ($1,$2,'operator-manual-aicost-v1','succeeded',clock_timestamp(),sha256(convert_to(($3::jsonb)::text,'UTF8')))`, legacyReceipt, legacyScope, legacySpec); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `INSERT INTO model_offerings(id,upstream_snapshot_id,public_model_id,upstream_model_id,display_name,capability,channel_scope,created_by,updated_by)
+	if _, err := pool.Exec(ctx, `INSERT INTO model_offerings(id,upstream_snapshot_id,historical_model_key,upstream_model_id,display_name,capability,channel_scope,created_by,updated_by)
 		VALUES ($1,$2,$3,$4,$4,'image_generation',$5,$6,$6)`, legacyOffering, legacyReceipt, legacyID, legacyUpstream, legacyScope, operator); err != nil {
 		t.Fatal(err)
 	}
@@ -299,11 +306,17 @@ func TestOperatorModelConfigurationPG(t *testing.T) {
 	if _, err := pool.Exec(ctx, `DROP TABLE public.upstream_catalog_snapshots,public.model_import_defaults RESTRICT`); err != nil {
 		t.Fatal(err)
 	}
+	for _, key := range []string{legacyID, legacyOffering} {
+		history, err := service.Read(ctx, key)
+		if err != nil || history.Version != 0 || history.Source != "empty" || history.Template.ModelID != key {
+			t.Fatalf("price-only offering template fallback for %q: %+v %v", key, history, err)
+		}
+	}
 	legacyView, err := service.ReadOperatorModel(ctx, legacyID)
 	if err != nil || legacyView.Revision != 0 || legacyView.LegacyPriceVersionID != legacyPrice || !legacyView.SupportsMarkupEdit {
 		t.Fatalf("legacy draft read adopted or lost price: %+v %v", legacyView, err)
 	}
-	adopt := UpdateOperatorModelInput{ExpectedStatus: "draft", LegacyPriceVersionID: legacyReceipt, Template: imageTemplate(legacyID), MarkupPercent: &markup}
+	adopt := UpdateOperatorModelInput{ExpectedStatus: "unpublished", LegacyPriceVersionID: legacyReceipt, Template: imageTemplate(legacyID), MarkupPercent: &markup}
 	if _, err = service.UpdateOperatorModel(ctx, operator, legacyID, adopt); !errors.Is(err, ErrConflict) {
 		t.Fatalf("accepted mismatched legacy price token: %v", err)
 	}
@@ -311,6 +324,16 @@ func TestOperatorModelConfigurationPG(t *testing.T) {
 	adopted, err := service.UpdateOperatorModel(ctx, operator, legacyID, adopt)
 	if err != nil || adopted.Revision != 1 || adopted.LegacyPriceVersionID != "" || adopted.PricingRule.PerRequest != "1.250000" {
 		t.Fatalf("exact legacy draft adoption without catalog = %+v, %v", adopted, err)
+	}
+	var legacyCallName string
+	if err = pool.QueryRow(ctx, `SELECT call_name FROM model_public_call_names WHERE offering_id=$1 AND is_primary`, legacyOffering).Scan(&legacyCallName); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = service.ReadOperatorModel(ctx, legacyCallName); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("mutable call name must not be accepted as an operator template key: %v", err)
+	}
+	if current, err := service.Read(ctx, legacyID); err != nil || current.CurrentConfigurationToken != adopted.ConfigToken || current.Template.ModelID != legacyID {
+		t.Fatalf("legacy key did not reach the same current UUID configuration: %+v %v", current, err)
 	}
 	if _, err = service.UpdateOperatorModel(ctx, operator, legacyID, adopt); !errors.Is(err, ErrConflict) {
 		t.Fatalf("already adopted model accepted stale legacy token: %v", err)

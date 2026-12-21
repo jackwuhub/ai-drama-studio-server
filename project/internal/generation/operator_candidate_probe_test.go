@@ -55,7 +55,7 @@ func TestConfiguredCandidateProbeUsesExactVisibleModelAndSelectedScope(t *testin
 		t.Fatalf("candidate plan: %+v, checks=%d, posts=%d, error=%v", plan, checks, posts, err)
 	}
 	if tmpl.ModelID != model ||
-		plan.RecordsConnectivity || plan.prepared.connectivity != nil || plan.prepared.configuredEvidence != nil ||
+		plan.prepared.savedRevision != nil ||
 		plan.Observation() == nil || plan.Observation().Scope != scope || plan.Observation().Model != model ||
 		plan.Route == nil || plan.Route.Path != "/v1/images/generations" {
 		t.Fatalf("candidate scope or evidence mismatch: %+v", plan)
@@ -129,11 +129,11 @@ func TestConfiguredCandidateProbeBindsPrivateTemporarySource(t *testing.T) {
 		t.Fatalf("image projection: %+v error=%v", plan, err)
 	}
 	const badReceipt = "another operator's source"
-	if err := s.BindConfiguredProbeSource(plan, operator, badReceipt); !errors.Is(err, ErrOperatorProbeSource) {
+	if err := s.BindConfiguredProbeReceipt(t.Context(), plan, operator, badReceipt); !errors.Is(err, ErrOperatorProbeSource) {
 		t.Fatalf("invalid receipt bound a source: %v", err)
 	}
 	receipt := strings.Repeat("a", 64)
-	if err := s.BindConfiguredProbeSource(plan, operator, receipt); err != nil || plan.prepared.sourceOwner != operator || plan.prepared.sourceReceipt != receipt {
+	if err := s.BindConfiguredProbeReceipt(t.Context(), plan, operator, receipt); err != nil || plan.prepared.sourceOwner != operator || plan.prepared.sourceReceipt != receipt {
 		t.Fatalf("did not scope temporary source to operator receipt: %v", err)
 	}
 }

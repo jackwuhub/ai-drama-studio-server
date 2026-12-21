@@ -114,29 +114,6 @@ func TestReadRepositoryRejectsUnknownDomainsWithoutQuery(t *testing.T) {
 	}
 }
 
-func TestOperatorOperationQueriesScopeActorsBeforePagination(t *testing.T) {
-	ctx := context.Background()
-	at := time.Unix(1720000000, 0)
-	const cursorID = "20000000-0000-4000-8000-000000000000"
-	for _, tc := range []struct {
-		name, account, scope string
-		args                 []any
-	}{
-		{"operator default", "", "LEFT JOIN operators a ON a.id=e.actor_id WHERE e.actor_type='operator'", []any{&at, cursorID, 21}},
-		{"operator account filter", "Staff", "LEFT JOIN operators a ON a.id=e.actor_id WHERE e.actor_type='operator' AND a.account_normalized=lower($4)", []any{&at, cursorID, 21, "Staff"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			m := &authReadQueryMock{err: pgx.ErrNoRows}
-			r := readRepository{q: m}
-			_, err := r.operatorOperations(ctx, &at, cursorID, 21, tc.account)
-			const pagination = ` AND ($1::timestamptz IS NULL OR (e.occurred_at,e.id) < ($1,NULLIF($2,'')::uuid)) ORDER BY e.occurred_at DESC,e.id DESC LIMIT $3`
-			if !errors.Is(err, pgx.ErrNoRows) || !strings.HasSuffix(m.query, tc.scope+pagination) || strings.Contains(m.query, "JOIN users") || !reflect.DeepEqual(m.args, tc.args) {
-				t.Fatalf("operation scope: query=%q args=%v err=%v", m.query, m.args, err)
-			}
-		})
-	}
-}
-
 func TestServiceLoginKeepsDummyAndErrorBoundaryWithReadQueryer(t *testing.T) {
 	ctx := context.Background()
 	m := &authReadQueryMock{row: authReadErrorRow{pgx.ErrNoRows}}

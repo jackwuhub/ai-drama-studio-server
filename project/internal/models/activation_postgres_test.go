@@ -89,45 +89,20 @@ func TestDirectActivationPostgresRollback(t *testing.T) {
 	must("withdraw", unpublishOfferingTx(ctx, tx, operator, offering))
 	rejectRawPublish(",capability='image_edit'") // Current price but the wrong endpoint.
 	var manufactured bool
-	must("verify publication did not create diagnostic evidence", tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM public.model_execution_probe_attempts WHERE model_id=$1)
-		OR EXISTS(SELECT 1 FROM public.model_connectivity_attempts WHERE offering_id=$2)
-		OR EXISTS(SELECT 1 FROM public.model_publication_reviews WHERE offering_id=$2)
-		OR EXISTS(SELECT 1 FROM public.model_tests WHERE offering_id=$2)`, modelID, offering).Scan(&manufactured))
+	must("verify publication did not create legacy review evidence", tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM public.model_publication_reviews WHERE offering_id=$1)
+		OR EXISTS(SELECT 1 FROM public.model_tests WHERE offering_id=$1)`, offering).Scan(&manufactured))
 	if manufactured {
 		t.Fatal("publication fabricated diagnostics or review evidence")
 	}
-	assertStatus := func(want string) {
-		t.Helper()
-		status, err := checkConfiguredConnectivity(ctx, tx, initial)
-		must("connectivity report", err)
-		if status != want {
-			t.Fatalf("connectivity report %q, want %q", status, want)
-		}
-	}
-	assertStatus("untested")
 	quoteBody := json.RawMessage(`{"n":1}`)
-	configured := ConfiguredConnectivityTarget{ModelID: modelID, Endpoint: "image_generation", Wire: "openai_images", Scope: AICostPrimaryScope,
-		TemplateVersion: templateVersion, Mapping: json.RawMessage(`{"mode":"image_generation"}`), Parameters: quoteBody}
-	res, err := catalogUUID()
-	must("fixture receipt ID", err)
-	must("reserve configured connectivity attempt", BeginConfiguredConnectivityAttempt(ctx, tx, configured, operator, res))
-	assertStatus("pending")
-	must("republish with a pending test", setOfferingActivatedTx(ctx, tx, operator, offering, nil))
-	assertStatus("pending")
-	must("record configured connectivity failure", FinishConfiguredConnectivityAttempt(ctx, tx, configured, res, "failed"))
-	assertStatus("failed")
-	must("withdraw again", unpublishOfferingTx(ctx, tx, operator, offering))
-	must("republish with a failed test", setOfferingActivatedTx(ctx, tx, operator, offering, nil))
-	assertStatus("failed")
+	must("republish without a test", setOfferingActivatedTx(ctx, tx, operator, offering, nil))
 	_, err = tx.Exec(ctx, `INSERT INTO public.model_capability_template_versions(model_id,version,specification,created_by,offering_id)
 		VALUES($1,2,jsonb_build_object('schema_version',1,'model_id',$1::text,'capabilities',
 		'[{"id":"image_generation","adapter":"openai_image","parameters":[{"name":"prompt","type":"text"}]}]'::jsonb),$2,$3)`, modelID, operator, offering)
-	must("save a newer nonmatching test configuration", err)
-	assertStatus("stale")
+	must("save a newer configuration", err)
 	var savedConfig json.RawMessage
 	must("read new immutable revision", tx.QueryRow(ctx, `SELECT specification FROM public.model_capability_template_versions WHERE model_id=$1 AND version=2`, modelID).Scan(&savedConfig))
-	must("apply saved configuration while still published and test is stale", ApplyPublishedConfiguration(ctx, tx, operator, offering, 2, savedConfig))
-	assertStatus("stale")
+	must("apply saved configuration while still published without a test", ApplyPublishedConfiguration(ctx, tx, operator, offering, 2, savedConfig))
 	must("database time", tx.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&now))
 	model, err := NewPublicStore(tx).DetailPublic(ctx, modelID, now)
 	must("public catalog", err)

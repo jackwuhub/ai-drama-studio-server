@@ -91,7 +91,7 @@ func TestEligibilityRepositoryKeepsReviewGuardAndPredicate(t *testing.T) {
 	if !db.rows.closed {
 		t.Fatal("eligibility query rows were not closed")
 	}
-	if !strings.Contains(db.querySQL, activationPublicQuery) || len(db.queryArgs) != 1 || db.queryArgs[0] != at {
+	if !strings.Contains(db.querySQL, ` AND o.id=ANY(($2::text[])::uuid[])`) || len(db.queryArgs) != 2 || db.queryArgs[0] != at {
 		t.Fatalf("eligibility query or args changed: %q %#v", db.querySQL, db.queryArgs)
 	}
 	for _, required := range []string{"r ON r.decision='approved'", "r.usage_reconciled AND r.result_verified", "p.pricing_rule=r.reviewed_pricing_rule", "r.max_points IS NOT NULL"} {

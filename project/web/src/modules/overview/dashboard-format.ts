@@ -1,3 +1,5 @@
+import { formatBusinessPercent } from '../../shared/business-number.ts'
+
 export function dashboardBucketLabel(start: string, window: '24h' | '7d', timezone: string): string {
   return new Intl.DateTimeFormat('zh-CN', {
     timeZone: timezone, ...(window === '24h' ? { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' } : { month: 'numeric', day: 'numeric' }),
@@ -26,8 +28,9 @@ export function periodChange(current: string | number | null | undefined, previo
   const a = microUnits(current), b = microUnits(previous)
   // Avoid percentages on zero/negative net spend or when refunds flip the sign.
   if (a === null || b === null || b <= 0n || a < 0n) return null
-  const diff = (a - b) * 1000n
-  const decimal = (diff < 0n ? -diff : diff) / b
-  const digits = decimal % 10n
-  return `${decimal === 0n ? '' : diff > 0n ? '+' : '−'}${decimal / 10n}${digits ? `.${digits}` : ''}%`
+  const diff = a - b
+  const percent = Number((diff < 0n ? -diff : diff) * 100n) / Number(b)
+  if (!Number.isFinite(percent)) return null
+  const label = formatBusinessPercent(percent)
+  return `${label === '0%' ? '' : diff > 0n ? '+' : '−'}${label}`
 }

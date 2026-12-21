@@ -20,7 +20,7 @@ type geminiModelLookup func(context.Context, string, string, string) (models.Pub
 
 // Gemini uses one resource path for text and images. Resolve the Key-allowed
 // model's published capability, not its suffix or a guess based on payload.
-func registerGeminiGateway(group *gin.RouterGroup, text protocolTextSubmitter, images RawMediaService, lookup geminiModelLookup) {
+func registerGeminiGateway(group *gin.RouterGroup, text protocolTextSubmitter, images RawMediaService, lookup geminiModelLookup, lookupByOffering ...geminiModelLookup) {
 	group.POST("/models/:action", func(c *gin.Context) {
 		model, action, ok := strings.Cut(c.Param("action"), ":")
 		if !ok || model == "" || len(model) > 160 || strings.ContainsAny(model, "/?#\\") ||
@@ -33,7 +33,7 @@ func registerGeminiGateway(group *gin.RouterGroup, text protocolTextSubmitter, i
 			geminiGatewayError(c, 401, "UNAUTHENTICATED", "Invalid platform API key.")
 			return
 		}
-		modelID, err := resolvePublicModelName(c, model)
+		accepted, err := resolveAcceptedPublicModel(c, model)
 		if errors.Is(err, models.ErrPublicModelNotFound) {
 			geminiGatewayError(c, 404, "NOT_FOUND", "Model or method not found.")
 			return
@@ -42,7 +42,11 @@ func registerGeminiGateway(group *gin.RouterGroup, text protocolTextSubmitter, i
 			geminiGatewayError(c, 503, "UNAVAILABLE", "Model catalog unavailable.")
 			return
 		}
-		item, err := lookup(c.Request.Context(), userID, keyID, modelID)
+		selectedLookup, lookupID := lookup, accepted.LegacyID
+		if accepted.OfferingID != "" && len(lookupByOffering) != 0 {
+			selectedLookup, lookupID = lookupByOffering[0], accepted.OfferingID
+		}
+		item, err := selectedLookup(c.Request.Context(), userID, keyID, lookupID)
 		if err != nil && !errors.Is(err, models.ErrPublicModelNotFound) {
 			geminiGatewayError(c, 503, "UNAVAILABLE", "Model catalog unavailable.")
 			return
@@ -53,11 +57,11 @@ func registerGeminiGateway(group *gin.RouterGroup, text protocolTextSubmitter, i
 				continue
 			}
 			if item.Capability == "text" {
-				submitGeminiText(c, text, modelID, streaming)
+				submitGeminiText(c, text, accepted, streaming)
 				return
 			}
 			if images != nil && !streaming && (item.Capability == "image_generation" || item.Capability == "image_edit") {
-				rawMediaSubmitForModel(images, generation.RawGeminiImage, modelID)(c)
+				rawMediaSubmitForModel(images, generation.RawGeminiImage, accepted)(c)
 				return
 			}
 		}
@@ -65,12 +69,13 @@ func registerGeminiGateway(group *gin.RouterGroup, text protocolTextSubmitter, i
 	})
 }
 
-func submitGeminiText(c *gin.Context, service protocolTextSubmitter, model string, streaming bool) {
+func submitGeminiText(c *gin.Context, service protocolTextSubmitter, model models.AcceptedModel, streaming bool) {
 	userID, keyID := generationActor(c)
 	if keyID == "" || userID == "" {
 		geminiGatewayError(c, 401, "UNAUTHENTICATED", "Invalid platform API key.")
 		return
 	}
+	defer trackAIRequest(c, "text")()
 	contentType, _, mimeErr := mime.ParseMediaType(c.GetHeader("Content-Type"))
 	encoding := c.GetHeader("Content-Encoding")
 	if mimeErr != nil || contentType != "application/json" || (encoding != "" && encoding != "identity") ||
@@ -121,7 +126,7 @@ func submitGeminiText(c *gin.Context, service protocolTextSubmitter, model strin
 		return err
 	}
 	result, err := service.Submit(c.Request.Context(), generation.SubmitRequest{
-		UserID: userID, KeyID: keyID, ModelID: model, Capability: "text", IdempotencyKey: idem,
+		UserID: userID, KeyID: keyID, ModelID: model.LegacyID, AcceptedModel: model, Capability: "text", IdempotencyKey: idem,
 		TextProtocol: generation.TextGemini, Body: payload, Skill: skill,
 		TextProtocolJob: func(id string) { c.Header("X-Generation-Job-Id", id) },
 	}, func(raw []byte) error {

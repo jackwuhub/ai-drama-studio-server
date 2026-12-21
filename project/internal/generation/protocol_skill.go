@@ -3,10 +3,22 @@ package generation
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 
 	"ai-drama-studio-server/internal/skills"
 )
+
+func readValidationSkill(ctx context.Context, tx skills.SnapshotTx, id, offeringID, capability string) (string, error) {
+	prompt, err := skills.ValidationPromptTx(ctx, tx, id, offeringID, capability)
+	if errors.Is(err, skills.ErrMissing) || errors.Is(err, skills.ErrInvalid) {
+		return "", ErrValidationSkill
+	}
+	if err != nil {
+		return "", ErrServiceUnavailable
+	}
+	return prompt, nil
+}
 
 func applyGenerationSkill(ctx context.Context, manuals stageAssembler, body map[string]json.RawMessage, req SubmitRequest, trace *skills.SkillTrace) error {
 	skill := *req.Skill

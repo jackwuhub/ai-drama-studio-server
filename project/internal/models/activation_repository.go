@@ -39,7 +39,7 @@ JOIN public.model_activation_contracts a ON a.id=public.current_model_activation
 JOIN public.price_versions p ON p.id=a.price_version_id
 WHERE o.status='published' AND o.published_at<=$1 `
 
-const activationPublicColumns = `SELECT o.id::text,o.public_model_id,o.display_name,COALESCE(o.public_description,''),o.capability,
+const activationPublicColumns = `SELECT o.id::text,public.offering_legacy_model_key(o.id),o.display_name,COALESCE(o.public_description,''),o.capability,
 	a.public_parameters,p.billing_unit,a.public_price_rule,COALESCE(a.max_points::text,'')`
 const activationPublicQuery = activationPublicColumns + currentActivationFrom
 
@@ -52,6 +52,12 @@ const missingCurrentConfigurationSQL = ` AND NOT EXISTS (SELECT 1 FROM public.mo
 // Only the public presentation read needs the pinned platform rule. Keep the
 // authorization and operator query shapes unchanged.
 func publicCatalogQueryWithPrice(ctx context.Context, db quoteReader, includePrice bool) (string, error) {
+	return publicCatalogQueryFiltered(ctx, db, includePrice, "")
+}
+
+// filter is a repository-defined SQL predicate on the offering, never client
+// input. Apply it to each branch before joining expensive eligibility evidence.
+func publicCatalogQueryFiltered(ctx context.Context, db quoteReader, includePrice bool, filter string) (string, error) {
 	available, err := activationAvailable(ctx, db)
 	if err != nil {
 		return "", err
@@ -59,7 +65,7 @@ func publicCatalogQueryWithPrice(ctx context.Context, db quoteReader, includePri
 	activation, legacy := activationPublicQuery, publicModelColumns+publicModelEligibility
 	if includePrice {
 		const priceColumns = `, p.pricing_rule, o.published_at, `
-		const legacyAlias = `, COALESCE(p.upstream_reference->>'provider'='aicost' AND o.public_model_id<>o.upstream_model_id AND o.public_model_id !~ '^mdl-[0-9a-f]{32}$',false)`
+		const legacyAlias = `, COALESCE(p.upstream_reference->>'provider'='aicost' AND public.offering_legacy_model_key(o.id)<>o.upstream_model_id AND public.offering_legacy_model_key(o.id)<>o.id::text AND public.offering_legacy_model_key(o.id) !~ '^mdl-[0-9a-f]{32}$',false)`
 		const activationAlias = legacyAlias + ` AND COALESCE(a.credential_scope NOT LIKE 'channel:%',true)`
 		const icon = `, COALESCE(p.upstream_reference->'upstream_spec'->>'icon',''),COALESCE(o.upstream_model_id,'')`
 		const fallbackDescription = `COALESCE(NULLIF(o.public_description,''),left(p.upstream_reference->'upstream_spec'->>'description',1000),'')`
@@ -77,6 +83,8 @@ func publicCatalogQueryWithPrice(ctx context.Context, db quoteReader, includePri
 		activation = strings.Replace(activationPublicColumns, `COALESCE(o.public_description,'')`, fallbackDescription, 1) + priceColumns + `a.constraints_json` + activationAlias + icon + tieredSource("a") + publicOverride + currentActivationFrom
 		legacy = strings.Replace(publicModelColumns, `COALESCE(o.public_description,'')`, fallbackDescription, 1) + priceColumns + `r.reviewed_constraints` + legacyAlias + icon + tieredSource("r") + publicOverride + publicModelEligibility
 	}
+	activation += filter
+	legacy += filter
 	if !available {
 		return legacy + publicModelOrder, nil
 	}
@@ -85,7 +93,7 @@ func publicCatalogQueryWithPrice(ctx context.Context, db quoteReader, includePri
 		return "", err
 	}
 	if current {
-		return currentConfigurationPublicQuery(includePrice) + ` UNION ALL ` + activation + missingCurrentConfigurationSQL + ` UNION ALL ` + legacy + missingCurrentConfigurationSQL + `
+		return currentConfigurationPublicQuery(includePrice) + filter + ` UNION ALL ` + activation + missingCurrentConfigurationSQL + ` UNION ALL ` + legacy + missingCurrentConfigurationSQL + `
 			AND NOT EXISTS (SELECT 1 FROM public.model_activation_contracts a WHERE a.offering_id=o.id AND a.activated_at<=o.published_at)`, nil
 	}
 	return activation + ` UNION ALL ` + legacy + `
@@ -101,8 +109,16 @@ func CurrentEligibilitySQL(ctx context.Context, db interface {
 }
 
 func ReadActivation(ctx context.Context, db quoteReader, modelID string, now time.Time) (Activation, error) {
+	return readActivation(ctx, db, modelID, now, false)
+}
+
+func ReadActivationByOffering(ctx context.Context, db quoteReader, offeringID string, now time.Time) (Activation, error) {
+	return readActivation(ctx, db, offeringID, now, true)
+}
+
+func readActivation(ctx context.Context, db quoteReader, modelID string, now time.Time, byOffering bool) (Activation, error) {
 	var a Activation
-	if !validIdentifier(modelID, 160) || now.IsZero() {
+	if !validIdentifier(modelID, 160) || now.IsZero() || (byOffering && !validCatalogUUID(modelID)) {
 		return a, ErrReviewUnavailable
 	}
 	available, err := activationAvailable(ctx, db)
@@ -117,14 +133,18 @@ func ReadActivation(ctx context.Context, db quoteReader, modelID string, now tim
 		return a, ErrCatalogStorage
 	}
 	if current {
-		cfg, err := readCurrentActivation(ctx, db, modelID, now)
+		cfg, err := readCurrentActivationForIdentity(ctx, db, modelID, now, byOffering)
 		if !errors.Is(err, ErrReviewUnavailable) {
 			return cfg, err
 		}
 	}
+	predicate, previous := legacyPublicModelIDFilter, `o.id=public.offering_id_for_legacy_model_key($1)`
+	if byOffering {
+		predicate, previous = publicOfferingIDFilter, `o.id=($1::text)::uuid`
+	}
 	query := `SELECT a.id::text,o.capability,a.endpoint_type,a.credential_scope,a.upstream_model_id,
 		COALESCE(a.max_points::text,''),a.constraints_json,p.upstream_reference->'upstream_spec',p.pricing_rule,
-		p.id::text,o.id::text,p.version_no,p.effective_at,p.retired_at,p.upstream_reference` + currentActivationFrom + ` AND o.public_model_id=$2`
+		p.id::text,o.id::text,p.version_no,p.effective_at,p.retired_at,p.upstream_reference` + currentActivationFrom + predicate
 	if current {
 		query += missingCurrentConfigurationSQL
 	}
@@ -137,7 +157,7 @@ func ReadActivation(ctx context.Context, db quoteReader, modelID string, now tim
 		&a.Price.Number, &a.Price.EffectiveAt, &retired, &a.PriceSource)
 	if errors.Is(err, pgx.ErrNoRows) {
 		if current {
-			cfg, err := readCurrentActivation(ctx, db, modelID, now)
+			cfg, err := readCurrentActivationForIdentity(ctx, db, modelID, now, byOffering)
 			if !errors.Is(err, ErrReviewUnavailable) {
 				return cfg, err
 			}
@@ -145,7 +165,7 @@ func ReadActivation(ctx context.Context, db quoteReader, modelID string, now tim
 		var activated bool
 		if e := db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM public.model_offerings o
 			JOIN public.model_activation_contracts a ON a.offering_id=o.id
-			WHERE o.public_model_id=$1 AND a.activated_at<=o.published_at)`, modelID).Scan(&activated); e != nil {
+			WHERE `+previous+` AND a.activated_at<=o.published_at)`, modelID).Scan(&activated); e != nil {
 			return Activation{}, ErrCatalogStorage
 		}
 		if activated {

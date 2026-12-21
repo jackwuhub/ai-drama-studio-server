@@ -81,16 +81,21 @@ func rawMediaActor(c *gin.Context) (string, string, bool) {
 }
 
 func rawMediaSubmit(service RawMediaService, protocol generation.RawMediaProtocol) gin.HandlerFunc {
-	return rawMediaSubmitForModel(service, protocol, "")
+	return rawMediaSubmitForModel(service, protocol, models.AcceptedModel{})
 }
 
 // Gemini's combined gateway has already authorized the resolved model ID.
-func rawMediaSubmitForModel(service RawMediaService, protocol generation.RawMediaProtocol, resolvedGeminiModel string) gin.HandlerFunc {
+func rawMediaSubmitForModel(service RawMediaService, protocol generation.RawMediaProtocol, resolvedGeminiModel models.AcceptedModel) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		userID, keyID, ok := rawMediaActor(c)
 		if !ok {
 			return
 		}
+		kind := "image_generation"
+		if protocol == generation.RawVideo {
+			kind = "video_generation"
+		}
+		defer trackAIRequest(c, kind)()
 		idem := "media_" + rand.Text()
 		if values := c.Request.Header.Values("Idempotency-Key"); len(values) != 0 {
 			if len(values) != 1 || values[0] == "" || len(values[0]) > 128 || strings.TrimSpace(values[0]) != values[0] || strings.ContainsAny(values[0], "\r\n\x00,") {
@@ -99,16 +104,15 @@ func rawMediaSubmitForModel(service RawMediaService, protocol generation.RawMedi
 			}
 			idem = values[0]
 		}
-		modelID := resolvedGeminiModel
-		if protocol == generation.RawGeminiImage && modelID == "" {
-			var found bool
-			modelID, found = strings.CutSuffix(c.Param("action"), ":generateContent")
-			if !found || modelID == "" || strings.Contains(modelID, ":") {
+		model := resolvedGeminiModel
+		if protocol == generation.RawGeminiImage && model.LegacyID == "" {
+			name, found := strings.CutSuffix(c.Param("action"), ":generateContent")
+			if !found || name == "" || strings.Contains(name, ":") {
 				generationError(c, jobs.ErrNotFound)
 				return
 			}
 			var err error
-			modelID, err = resolvePublicModelName(c, modelID)
+			model, err = resolveAcceptedPublicModel(c, name)
 			if err != nil {
 				generationError(c, err)
 				return
@@ -149,9 +153,11 @@ func rawMediaSubmitForModel(service RawMediaService, protocol generation.RawMedi
 				return
 			}
 			if videoMultipart {
-				payload, videoFiles, err = readRawVideoMultipart(body, params["boundary"], func(model string) (string, error) {
-					return resolvePublicModelName(c, model)
-				})
+				payload, videoFiles, err = readRawVideoMultipart(body, params["boundary"], func(name string) (string, error) {
+					var resolveErr error
+					model, resolveErr = resolveAcceptedPublicModel(c, name)
+					return model.LegacyID, resolveErr
+				}, func(legacyID string) bool { return model.VideoUpscale(legacyID) != "" })
 			} else {
 				payload, err = readRawImageEdit(body, params["boundary"])
 			}
@@ -200,13 +206,13 @@ func rawMediaSubmitForModel(service RawMediaService, protocol generation.RawMedi
 		if protocol != generation.RawGeminiImage && !videoMultipart {
 			var name string
 			if json.Unmarshal(fields["model"], &name) == nil && validRawMediaModelName(name) {
-				internal, err := resolvePublicModelName(c, name)
+				model, err = resolveAcceptedPublicModel(c, name)
 				if err != nil {
 					generationError(c, err)
 					return
 				}
-				if internal != name {
-					fields["model"], _ = json.Marshal(internal)
+				if model.LegacyID != name {
+					fields["model"], _ = json.Marshal(model.LegacyID)
 					rewrite = true
 				}
 			}
@@ -216,11 +222,12 @@ func rawMediaSubmitForModel(service RawMediaService, protocol generation.RawMedi
 		}
 		_ = json.Unmarshal(fields["response_format"], &responseFormat)
 		c.Header("Idempotency-Key", idem)
-		res, err := service.SubmitRawMedia(c.Request.Context(), generation.RawMediaRequest{UserID: userID,
-			KeyID: keyID, IdempotencyKey: idem, ModelID: modelID, Protocol: protocol, Body: payload, VideoFiles: videoFiles, VideoMultipart: videoMultipart, Skill: skill})
-		if res.JobID != "" && !res.Replayed {
-			c.Set(operationResource, res.JobID)
+		var modelID string
+		if protocol == generation.RawGeminiImage {
+			modelID = model.LegacyID
 		}
+		res, err := service.SubmitRawMedia(c.Request.Context(), generation.RawMediaRequest{UserID: userID,
+			KeyID: keyID, IdempotencyKey: idem, ModelID: modelID, AcceptedModel: model, Protocol: protocol, Body: payload, VideoFiles: videoFiles, VideoMultipart: videoMultipart, Skill: skill})
 		writeRawMedia(c, service, userID, keyID, protocol, res, err, responseFormat)
 	}
 }
@@ -240,7 +247,7 @@ func validRawMediaModelName(name string) bool {
 	return name != "" && len(name) <= 160 && strings.TrimSpace(name) == name && !strings.ContainsRune(name, 0)
 }
 
-func readRawVideoMultipart(input io.Reader, boundary string, resolveModel func(string) (string, error)) (_ []byte, _ []aicost.VideoUpload, resultErr error) {
+func readRawVideoMultipart(input io.Reader, boundary string, resolveModel func(string) (string, error), isUpscale ...func(string) bool) (_ []byte, _ []aicost.VideoUpload, resultErr error) {
 	body := &multipartGenerationBody{input: input}
 	defer body.preserveLimitError(&resultErr)
 	reader := multipart.NewReader(body, boundary)
@@ -338,6 +345,9 @@ func readRawVideoMultipart(input io.Reader, boundary string, resolveModel func(s
 			}
 			fields[field] = value
 			upscale = models.VideoUpscaleResolution(value) != ""
+			if len(isUpscale) != 0 {
+				upscale = isUpscale[0](value)
+			}
 			if upscale {
 				for name := range fields {
 					if name != "model" && name != "resolution" && name != "fps" {

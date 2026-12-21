@@ -12,17 +12,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-var ErrOfferingConnectivityRequired = errors.New("successful connectivity test for the current offering configuration required")
-
-const connectivityAvailabilityQuery = `SELECT to_regclass('public.model_connectivity_attempts') IS NOT NULL
-	AND EXISTS (SELECT 1 FROM public.schema_migrations WHERE version=36)`
-
-func connectivityAvailable(ctx context.Context, db quoteReader) (bool, error) {
-	var available bool
-	err := db.QueryRow(ctx, connectivityAvailabilityQuery).Scan(&available)
-	return available, err
-}
-
 // The newest saved version is the only possible candidate. Validate its
 // effective range, provenance and adapter; do not fall through to an older price.
 const activationPriceProjection = `p.retired_at IS NULL AND p.effective_at<=$1
@@ -32,7 +21,7 @@ const activationPriceProjection = `p.retired_at IS NULL AND p.effective_at<=$1
 
 const latestOfferingPriceJoin = `LEFT JOIN LATERAL (SELECT id,version_no,billing_unit,pricing_rule,upstream_reference,effective_at,retired_at,
 	verified_channel_scope
-	FROM public.price_versions price WHERE offering_id=o.id ORDER BY version_no DESC LIMIT 1) p ON true`
+	FROM public.price_versions price WHERE offering_id=o.id AND version_no IS NOT NULL ORDER BY version_no DESC LIMIT 1) p ON true`
 
 type activationCandidate struct {
 	OfferingID, Capability, PriceID, SnapshotID, Scope, UpstreamModel, Name, Description, PublicID, Unit string
@@ -202,10 +191,10 @@ func loadActivationCandidate(ctx context.Context, tx pgx.Tx, offeringID string) 
 	var c activationCandidate
 	// The selected price is locked and the source receipt is immutable.
 	query := `SELECT o.id::text,o.capability,p.id::text,o.upstream_snapshot_id::text,COALESCE(o.channel_scope,s.source_scope),o.upstream_model_id,
-		o.display_name,COALESCE(o.public_description,''),o.public_model_id,p.billing_unit,p.version_no,
+		o.display_name,COALESCE(o.public_description,''),o.id::text,p.billing_unit,p.version_no,
 		p.pricing_rule,p.upstream_reference,COALESCE((` + strings.Replace(activationPriceProjection, "$1", "clock_timestamp()", 1) + `),false)
 		FROM public.model_offerings o
-		JOIN public.price_versions p ON p.id=(SELECT id FROM public.price_versions WHERE offering_id=o.id ORDER BY version_no DESC LIMIT 1)
+		JOIN public.price_versions p ON p.id=(SELECT id FROM public.price_versions WHERE offering_id=o.id AND version_no IS NOT NULL ORDER BY version_no DESC LIMIT 1)
 		JOIN public.model_source_receipts s ON s.id=o.upstream_snapshot_id
 		WHERE o.id=$1 FOR SHARE OF p`
 	err := tx.QueryRow(ctx, query, offeringID).Scan(&c.OfferingID, &c.Capability, &c.PriceID, &c.SnapshotID,
@@ -214,123 +203,4 @@ func loadActivationCandidate(ctx context.Context, tx pgx.Tx, offeringID string) 
 		return c, ErrOfferingUnavailable
 	}
 	return c, err
-}
-
-func ReadOfferingConnectivityTarget(ctx context.Context, tx pgx.Tx, modelID, priceVersionID string) (OfferingConnectivityTarget, error) {
-	if !validIdentifier(modelID, 160) || !validCatalogUUID(priceVersionID) {
-		return OfferingConnectivityTarget{}, ErrCatalogInput
-	}
-	var id, status string
-	err := tx.QueryRow(ctx, `SELECT id::text,status FROM public.model_offerings WHERE public_model_id=$1 FOR UPDATE`, modelID).Scan(&id, &status)
-	if errors.Is(err, pgx.ErrNoRows) || (err == nil && status != "draft" && status != "unpublished") {
-		return OfferingConnectivityTarget{}, ErrOfferingUnavailable
-	}
-	if err != nil {
-		return OfferingConnectivityTarget{}, err
-	}
-	available, err := connectivityAvailable(ctx, tx)
-	if err != nil {
-		return OfferingConnectivityTarget{}, err
-	}
-	if !available {
-		return OfferingConnectivityTarget{}, ErrActivationMigrationRequired
-	}
-	candidate, err := loadActivationCandidate(ctx, tx, id)
-	if err != nil {
-		return OfferingConnectivityTarget{}, err
-	}
-	if !strings.EqualFold(candidate.PriceID, priceVersionID) {
-		return OfferingConnectivityTarget{}, ErrPriceDraftConflict
-	}
-	prepared, err := candidate.prepare()
-	return prepared.OfferingConnectivityTarget, err
-}
-
-func sameConnectivityTarget(a, b OfferingConnectivityTarget) bool {
-	x, y := a.Activation, b.Activation
-	return x.Price.OfferingID == y.Price.OfferingID && x.Price.ID == y.Price.ID && a.SourceSnapshotID == b.SourceSnapshotID &&
-		x.CredentialScope == y.CredentialScope && x.UpstreamModel == y.UpstreamModel && x.Endpoint == y.Endpoint &&
-		a.WireProtocol == b.WireProtocol && equalCatalogJSON(x.Constraints, y.Constraints)
-}
-
-// BeginOfferingConnectivityAttempt inserts the new latest pending attempt and
-// must be committed before dispatch. Never use a legacy test ID or user job.
-func BeginOfferingConnectivityAttempt(ctx context.Context, tx pgx.Tx, target OfferingConnectivityTarget, operatorID, receiptID string) error {
-	a := target.Activation
-	if !validCatalogUUID(a.Price.OfferingID) || !validCatalogUUID(operatorID) || !validIdentifier(receiptID, 160) {
-		return ErrCatalogInput
-	}
-	var modelID string
-	if err := tx.QueryRow(ctx, `SELECT public_model_id FROM public.model_offerings WHERE id=$1`, a.Price.OfferingID).Scan(&modelID); err != nil {
-		return err
-	}
-	current, err := ReadOfferingConnectivityTarget(ctx, tx, modelID, a.Price.ID)
-	if err != nil {
-		return err
-	}
-	if !sameConnectivityTarget(target, current) {
-		return ErrPriceDraftConflict
-	}
-	tag, err := tx.Exec(ctx, `INSERT INTO public.model_connectivity_attempts
-		(receipt_id,offering_id,price_version_id,source_snapshot_id,credential_scope,upstream_model_id,endpoint_type,wire_protocol,constraints_json,operator_id,status)
-		SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,o.id,'pending' FROM public.operators o WHERE o.id=$10 AND o.status='active' FOR SHARE OF o`,
-		receiptID, a.Price.OfferingID, a.Price.ID, target.SourceSnapshotID, a.CredentialScope, a.UpstreamModel, a.Endpoint, target.WireProtocol, a.Constraints, operatorID)
-	if err == nil && tag.RowsAffected() != 1 {
-		return ErrCatalogForbidden
-	}
-	return err
-}
-
-// FinishOfferingConnectivityAttempt records a terminal outcome only for the
-// corresponding pending receipt, after the caller durably verified its result.
-func FinishOfferingConnectivityAttempt(ctx context.Context, db interface {
-	Begin(context.Context) (pgx.Tx, error)
-}, target OfferingConnectivityTarget, receiptID, status string) error {
-	if status != "passed" && status != "failed" || !validIdentifier(receiptID, 160) {
-		return ErrCatalogInput
-	}
-	a := target.Activation
-	return pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
-		var id string
-		if err := tx.QueryRow(ctx, `SELECT id::text FROM public.model_offerings WHERE id=$1 FOR UPDATE`, a.Price.OfferingID).Scan(&id); err != nil {
-			return err
-		}
-		tag, err := tx.Exec(ctx, `UPDATE public.model_connectivity_attempts SET status=$1,finished_at=clock_timestamp()
-			WHERE receipt_id=$2 AND offering_id=$3 AND price_version_id=$4 AND source_snapshot_id=$5 AND credential_scope=$6
-			AND upstream_model_id=$7 AND endpoint_type=$8 AND wire_protocol=$9 AND constraints_json=$10::jsonb AND status='pending'`,
-			status, receiptID, a.Price.OfferingID, a.Price.ID, target.SourceSnapshotID, a.CredentialScope, a.UpstreamModel, a.Endpoint, target.WireProtocol, a.Constraints)
-		if err == nil && tag.RowsAffected() != 1 {
-			return ErrOfferingConnectivityRequired
-		}
-		return err
-	})
-}
-
-type connectivityAttempt struct {
-	Status        string          `json:"status"`
-	PriceID       string          `json:"price_version_id"`
-	SnapshotID    string          `json:"source_snapshot_id"`
-	Scope         string          `json:"credential_scope"`
-	UpstreamModel string          `json:"upstream_model_id"`
-	Endpoint      string          `json:"endpoint_type"`
-	Wire          string          `json:"wire_protocol"`
-	Constraints   json.RawMessage `json:"constraints_json"`
-}
-
-func (attempt connectivityAttempt) readiness(target OfferingConnectivityTarget) string {
-	if attempt.Status == "" {
-		return "untested"
-	}
-	a := target.Activation
-	if a.Price.ID == "" || a.Price.ID != attempt.PriceID || target.SourceSnapshotID != attempt.SnapshotID || a.CredentialScope != attempt.Scope ||
-		a.UpstreamModel != attempt.UpstreamModel || a.Endpoint != attempt.Endpoint || target.WireProtocol != attempt.Wire ||
-		!equalCatalogJSON(a.Constraints, attempt.Constraints) {
-		return "stale"
-	}
-	switch attempt.Status {
-	case "passed", "pending", "failed":
-		return attempt.Status
-	default:
-		return "stale"
-	}
 }

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { SKILL_RUN_PAGE_SIZE } from '../../api/types'
+import { formatBusinessNumber } from '../../shared/business-number.ts'
 import type { WorkspaceState } from '../../workspace/use-workspace'
 
 const props = defineProps<{ state: WorkspaceState }>()
@@ -62,7 +63,7 @@ const changeStage = (value: unknown) => props.state.loadSkillRuns(String(value))
       <a-table-column key="details" title="调用详情">
         <template #default="{ record }">
           <details v-if="record.option_ids?.length || record.manuals?.length" class="run-details">
-            <summary>{{ record.option_ids?.length ?? 0 }} 个选项 · {{ record.manuals?.length ?? 0 }} 份手册</summary>
+            <summary>{{ formatBusinessNumber(record.option_ids?.length ?? 0) }} 个选项 · {{ formatBusinessNumber(record.manuals?.length ?? 0) }} 份手册</summary>
             <p v-if="record.option_ids?.length" class="skill-run-code">选项：{{ record.option_ids.join('、') }}</p>
             <ul v-if="record.manuals?.length" class="skill-run-manuals">
               <li v-for="manual in record.manuals" :key="manual.path">

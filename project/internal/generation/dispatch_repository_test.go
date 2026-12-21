@@ -29,14 +29,14 @@ func (tx billingReadTx) QueryRow(ctx context.Context, sql string, args ...any) p
 }
 
 func TestDispatchAndSettlementSelectFrozenBilling(t *testing.T) {
-	const source = `COALESCE(to_jsonb(j)->'model_billing_snapshot'->'upstream_reference',p.upstream_reference)`
+	const source = `COALESCE(p.upstream_reference,to_jsonb(j)->'model_billing_snapshot'->'upstream_reference')`
 	legacyFallback := []string{
-		`LEFT JOIN public.price_versions p ON p.id=j.price_version_id AND to_jsonb(j)->>'model_billing_snapshot' IS NULL`,
+		`LEFT JOIN public.price_versions p ON p.id=j.price_version_id AND p.offering_id=j.offering_id`,
 		`(to_jsonb(j)->>'model_billing_snapshot' IS NOT NULL OR p.id IS NOT NULL)`,
 		`COALESCE(` + source + `->>'price_multiplier','') <> ''`,
 	}
 	call := rowStep(`c.dispatch_pricing,c.dispatch_constraints`, testCall, "video_generation", "upstream", "running", "request", "task", "scope",
-		json.RawMessage(`{}`), json.RawMessage(`{}`), json.RawMessage(`{}`), json.RawMessage(nil), []byte(nil), "0", "0", false, true)
+		json.RawMessage(`{}`), json.RawMessage(`{}`), json.RawMessage(`{}`), json.RawMessage(nil), []byte(nil), "0", "0", false, true, false, false)
 	tx := &storeTx{t: t, steps: []storeStep{call}}
 	dispatch, err := (repository{tx: billingReadTx{tx, legacyFallback}}).readDispatch(t.Context(), testUser, testKey, testJob, false)
 	if err != nil || dispatch.CallID != testCall || !dispatch.LedgerPriced || len(tx.steps) != 0 {
@@ -47,8 +47,8 @@ func TestDispatchAndSettlementSelectFrozenBilling(t *testing.T) {
 		rowStep("FOR UPDATE OF j,c", "running", "running", testKey, "request", "second", []byte(`{"unit":"second"}`),
 			(*string)(nil), (*string)(nil), priceSource, "2.000000", "execution")}}
 	settlementRequirements := append(legacyFallback,
-		`COALESCE(to_jsonb(j)->'model_billing_snapshot'->>'billing_unit',p.billing_unit)`,
-		`COALESCE(to_jsonb(j)->'model_billing_snapshot'->'pricing_rule',p.pricing_rule)`, source+`,j.reserved_points::text`)
+		`COALESCE(p.billing_unit,to_jsonb(j)->'model_billing_snapshot'->>'billing_unit')`,
+		`COALESCE(p.pricing_rule,to_jsonb(j)->'model_billing_snapshot'->'pricing_rule')`, source+`,j.reserved_points::text`)
 	job, err := (repository{tx: billingReadTx{tx, settlementRequirements}}).lockPostpayJob(t.Context(), PostpaySettlementRequest{UserID: testUser, JobID: testJob, CallID: testCall})
 	if err != nil || job.billingUnit != "second" || job.priceSource.PriceMultiplier != "2" || len(tx.steps) != 0 {
 		t.Fatalf("settlement = %+v, %v (unused steps %d)", job, err, len(tx.steps))

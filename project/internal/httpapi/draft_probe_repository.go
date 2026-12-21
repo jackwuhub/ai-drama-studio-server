@@ -11,7 +11,7 @@ import (
 func (p *DraftImageProbe) reserve(ctx context.Context, id, version, operator, key string) (bool, error) {
 	tag, err := p.DB.Exec(ctx, `INSERT INTO public.draft_image_probe_attempts(offering_id,price_version_id,operator_id,attempt_key,status)
     SELECT o.id,p.id,$3,$4,'running' FROM public.model_offerings o JOIN public.price_versions p ON p.offering_id=o.id
-    WHERE o.id=$1 AND p.id=$2 AND p.retired_at IS NULL AND o.status IN ('draft','unpublished')
+    WHERE o.id=$1 AND p.id=$2 AND p.retired_at IS NULL AND p.version_no IS NOT NULL AND o.status IN ('draft','unpublished')
     ON CONFLICT DO NOTHING`, id, version, operator, key)
 	return tag.RowsAffected() == 1, err
 }

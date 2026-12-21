@@ -25,15 +25,15 @@ func registerPublicModelRoutes(user *gin.RouterGroup, store models.PublicStore, 
 
 func registerQuoteParametersRoute(group *gin.RouterGroup, store models.PublicStore, keys *apikey.Service) {
 	group.GET("/models/:id/quote-parameters", withPublicModelNames(store), func(c *gin.Context) {
-		modelID, err := resolvePublicModelName(c, c.Param("id"))
+		model, err := resolveAcceptedPublicModel(c, c.Param("id"))
 		if err != nil {
 			generationError(c, err)
 			return
 		}
-		if !allowQuoteModel(c, store, keys, modelID) {
+		if !allowQuoteModel(c, store, keys, model) {
 			return
 		}
-		quote, err := store.QuoteOptions(c.Request.Context(), modelID)
+		quote, err := store.QuoteOptionsForAcceptedModel(c.Request.Context(), model)
 		if err != nil {
 			businessError(c, err)
 			return
@@ -49,7 +49,7 @@ func registerQuoteParametersRoute(group *gin.RouterGroup, store models.PublicSto
 	})
 }
 
-func allowQuoteModel(c *gin.Context, store models.PublicStore, keys *apikey.Service, model string) bool {
+func allowQuoteModel(c *gin.Context, store models.PublicStore, keys *apikey.Service, model models.AcceptedModel) bool {
 	userID, keyID := generationActor(c)
 	if keyID == "" {
 		return true
@@ -64,7 +64,11 @@ func allowQuoteModel(c *gin.Context, store models.PublicStore, keys *apikey.Serv
 	for _, id := range ids {
 		allowed[id] = true
 	}
-	_, err = store.FindPublic(ctx, keyID, allowed, time.Now().UTC(), model)
+	if model.OfferingID == "" {
+		_, err = store.FindPublic(ctx, keyID, allowed, time.Now().UTC(), model.LegacyID)
+	} else {
+		_, err = store.FindPublicByOffering(ctx, keyID, allowed, time.Now().UTC(), model.OfferingID)
+	}
 	if errors.Is(err, models.ErrPublicModelNotFound) {
 		authError(c, http.StatusNotFound, "NOT_FOUND", "模型不存在")
 		return false
@@ -93,20 +97,20 @@ func registerQuoteRoute(group *gin.RouterGroup, store models.PublicStore, keys *
 			authError(c, http.StatusUnauthorized, "UNAUTHORIZED", "请先登录")
 			return
 		}
-		modelID, err := resolvePublicModelName(c, input.ModelID)
+		model, err := resolveAcceptedPublicModel(c, input.ModelID)
 		if err != nil {
 			generationError(c, err)
 			return
 		}
-		if !allowQuoteModel(c, store, keys, modelID) {
+		if !allowQuoteModel(c, store, keys, model) {
 			return
 		}
-		publicModel, err := displayPublicModelName(c, input.ModelID, modelID)
+		publicModel, err := displayAcceptedModelName(c, input.ModelID, model)
 		if err != nil {
 			generationError(c, err)
 			return
 		}
-		quote, err := store.CreateActorQuote(c.Request.Context(), userID, keyID, modelID, input.Parameters)
+		quote, err := store.CreateActorQuoteForAcceptedModel(c.Request.Context(), userID, keyID, model, input.Parameters)
 		if errors.Is(err, models.ErrCatalogInput) {
 			authError(c, http.StatusUnprocessableEntity, "INVALID_INPUT", "报价参数超出模型支持范围")
 			return
@@ -145,22 +149,20 @@ func registerPublicModelListRoute(group *gin.RouterGroup, store models.PublicSto
 				if capability == "" || item.Capability == capability {
 					filtered = append(filtered, metrics.project(item))
 					if usePublicNames {
-						ids = append(ids, item.ID)
+						ids = append(ids, item.OfferingID)
 					}
 				}
 			}
 			if len(ids) != 0 {
-				names, err := store.PublicCallNames(c.Request.Context(), ids)
+				names, err := store.PublicCallNamesByOffering(c.Request.Context(), ids)
 				if err != nil {
 					generationError(c, err)
 					return
 				}
 				visible := filtered[:0]
 				for _, item := range filtered {
-					if name := names[item.ID]; name != "" {
-						item.ID = name
-					}
-					if !opaqueModelName(item.ID) {
+					item.ID = names[item.OfferingID]
+					if item.ID != "" {
 						item.Name = projectUserModelLabel(item.Name, item.ID)
 						visible = append(visible, item)
 					}
@@ -175,36 +177,30 @@ func registerPublicModelListRoute(group *gin.RouterGroup, store models.PublicSto
 }
 
 func registerPublicModelDetailRoute(user *gin.RouterGroup, store models.PublicStore, metrics *PublicModelMetrics) {
-	user.GET("/models/:id", withPublicModelNames(store), func(c *gin.Context) {
+	user.GET("/models/:id", func(c *gin.Context) {
 		c.Header("Cache-Control", "private, no-store")
-		input := c.Param("id")
-		modelID, err := resolvePublicModelName(c, input)
-		if err != nil {
-			generationError(c, err)
-			return
-		}
-		item, err := store.DetailPublic(c.Request.Context(), modelID, time.Now().UTC())
+		item, err := store.FindPublicByCallName(c.Request.Context(), "", nil, time.Now().UTC(), c.Param("id"))
 		switch {
 		case errors.Is(err, models.ErrPublicModelNotFound):
 			authError(c, http.StatusNotFound, "NOT_FOUND", "模型不存在")
 		case errors.Is(err, models.ErrReviewUnavailable):
 			authError(c, http.StatusServiceUnavailable, "MODEL_UNAVAILABLE", "模型目录暂不可用")
+		case errors.Is(err, models.ErrCatalogStorage):
+			generationError(c, err)
 		case err != nil:
 			businessError(c, err)
 		default:
 			projected := metrics.project(item)
-			name, err := store.PublicCallName(c.Request.Context(), item.ID)
+			name, err := store.PublicCallNameByOffering(c.Request.Context(), item.OfferingID)
 			if err != nil {
 				generationError(c, err)
 				return
 			}
-			if name != "" {
-				projected.ID = name
-			}
-			if opaqueModelName(projected.ID) {
+			if name == "" {
 				authError(c, http.StatusNotFound, "NOT_FOUND", "模型不存在")
 				return
 			}
+			projected.ID = name
 			projected.Name = projectUserModelLabel(projected.Name, projected.ID)
 			c.JSON(http.StatusOK, projected)
 		}

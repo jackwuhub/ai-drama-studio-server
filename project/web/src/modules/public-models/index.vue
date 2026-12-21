@@ -5,6 +5,7 @@ import { ApiError } from '../../api/client'
 import type { PublicModel } from '../../api/types'
 import type { WorkspaceState } from '../../workspace/use-workspace'
 import ModelIcon from '../../components/ModelIcon.vue'
+import { formatBusinessNumber } from '../../shared/business-number'
 import ModelPrice from './ModelPrice.vue'
 import PublicModelCard from './PublicModelCard.vue'
 import ModelGuide from './ModelGuide.vue'
@@ -91,8 +92,8 @@ onBeforeUnmount(() => detailRequest?.abort())
         <a-input v-model:value="search" allow-clear placeholder="搜索模型、ID 或协议" aria-label="搜索模型、ID 或协议" class="public-model-search"><template #prefix><SearchOutlined /></template></a-input>
       </div>
       <div class="model-toolbar">
-        <a-radio-group v-model:value="category" button-style="solid" aria-label="按模型类型筛选"><a-radio-button v-for="item in categories" :key="item.value" :value="item.value">{{ item.label }} <span class="category-count">{{ categoryCounts.get(item.value) ?? 0 }}</span></a-radio-button></a-radio-group>
-        <span class="muted" aria-live="polite">显示 {{ cards.length }} / {{ state.publicModels.length }} 个模型</span>
+        <a-radio-group v-model:value="category" button-style="solid" aria-label="按模型类型筛选"><a-radio-button v-for="item in categories" :key="item.value" :value="item.value">{{ item.label }} <span class="category-count">{{ formatBusinessNumber(categoryCounts.get(item.value) ?? 0) }}</span></a-radio-button></a-radio-group>
+        <span class="muted" aria-live="polite">显示 {{ formatBusinessNumber(cards.length) }} / {{ formatBusinessNumber(state.publicModels.length) }} 个模型</span>
         <a-button :loading="state.publicModelsLoading" @click="state.loadTab()">刷新目录</a-button>
       </div>
     </section>

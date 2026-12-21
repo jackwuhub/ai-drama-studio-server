@@ -60,17 +60,18 @@ type report struct {
 	Changes []change `json:"changes"`
 }
 
-const candidateSQL = `SELECT o.id::text,o.public_model_id,o.status
+const candidateSQL = `SELECT o.id::text,public.offering_legacy_model_key(o.id),o.status
 	FROM public.model_offerings o JOIN public.model_current_configurations c ON c.offering_id=o.id
-	WHERE o.status<>'retired' AND c.upstream_reference->>'provider'='aicost'
-	  AND c.upstream_reference #>> '{aicost_billing,points_per_usd}' <> $1
-	ORDER BY o.public_model_id,o.id`
+	LEFT JOIN public.price_versions p ON p.id=c.price_version_id AND p.offering_id=c.offering_id
+	WHERE o.status<>'retired' AND COALESCE(p.upstream_reference,c.upstream_reference)->>'provider'='aicost'
+	  AND COALESCE(p.upstream_reference,c.upstream_reference) #>> '{aicost_billing,points_per_usd}' <> $1
+	ORDER BY public.offering_legacy_model_key(o.id),o.id`
 
 const (
 	lockConfigurationSQL = `SELECT public.lock_model_execution_configuration($1)`
 	lockOperatorSQL      = `SELECT id::text FROM public.operators WHERE id=$1 AND status='active' FOR SHARE`
 	lockOfferingSQL      = `SELECT status FROM public.model_offerings
-		WHERE id=$1 AND public_model_id=$2 AND status<>'retired' FOR UPDATE`
+		WHERE id=$1 AND public.offering_legacy_model_key(id)=$2 AND status<>'retired' FOR UPDATE`
 )
 
 func main() {

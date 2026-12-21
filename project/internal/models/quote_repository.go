@@ -16,12 +16,12 @@ const quoteAvailabilityQuery = `SELECT to_regclass('public.quote_usage_evidence'
     AND to_regclass('public.model_publication_reviews') IS NOT NULL
     AND (SELECT count(*) FROM public.schema_migrations WHERE version IN (3,4)) = 2`
 
-const quoteModelQuery = `SELECT o.id::text, o.public_model_id, o.display_name,
+const quoteModelColumns = `SELECT o.id::text, public.offering_legacy_model_key(o.id), o.display_name,
     COALESCE(o.public_description,''), o.capability, r.reviewed_public_parameters,
     p.billing_unit, r.public_price_rule->>'rule', r.max_points::text,
     r.id::text, r.reviewed_constraints, p.id::text, p.version_no,
-    p.effective_at, p.retired_at, p.pricing_rule` + publicModelEligibility + `
-    AND o.public_model_id=$2`
+    p.effective_at, p.retired_at, p.pricing_rule` + publicModelEligibility
+const quoteModelQuery = quoteModelColumns + legacyPublicModelIDFilter
 
 // ValidationContract describes the current allowed input for a validation run.
 type ValidationContract struct {
@@ -33,23 +33,39 @@ type ValidationContract struct {
 }
 
 func ReadValidationContract(ctx context.Context, tx pgx.Tx, modelID string, now time.Time) (ValidationContract, error) {
+	return readValidationContract(ctx, tx, modelID, now, false)
+}
+
+func ReadValidationContractByOffering(ctx context.Context, tx pgx.Tx, offeringID string, now time.Time) (ValidationContract, error) {
+	return readValidationContract(ctx, tx, offeringID, now, true)
+}
+
+func readValidationContract(ctx context.Context, tx pgx.Tx, modelID string, now time.Time, byOffering bool) (ValidationContract, error) {
 	var result ValidationContract
 	var raw []byte
-	if !validIdentifier(modelID, 160) {
+	if !validIdentifier(modelID, 160) || byOffering && !validCatalogUUID(modelID) {
 		return result, ErrCatalogInput
 	}
 	if err := checkQuoteAvailability(ctx, tx); err != nil {
 		return result, err
 	}
 	var offeringID string
-	err := tx.QueryRow(ctx, `SELECT id::text FROM public.model_offerings WHERE public_model_id=$1 AND status='published' FOR SHARE`, modelID).Scan(&offeringID)
+	predicate := `id=public.offering_id_for_legacy_model_key($1)`
+	if byOffering {
+		predicate = `id=$1::uuid`
+	}
+	err := tx.QueryRow(ctx, `SELECT id::text FROM public.model_offerings WHERE `+predicate+` AND status='published' FOR SHARE`, modelID).Scan(&offeringID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return result, ErrReviewUnavailable
 	}
 	if err != nil {
 		return result, ErrCatalogStorage
 	}
-	activation, err := ReadActivation(ctx, tx, modelID, now)
+	readActivation := ReadActivation
+	if byOffering {
+		readActivation = ReadActivationByOffering
+	}
+	activation, err := readActivation(ctx, tx, modelID, now)
 	if err == nil {
 		if activation.Price.OfferingID != offeringID {
 			return result, ErrReviewUnavailable
@@ -81,7 +97,12 @@ func ReadValidationContract(ctx context.Context, tx pgx.Tx, modelID string, now 
 	if json.Unmarshal(raw, &video) != nil {
 		return result, ErrReviewUnavailable
 	}
-	contract, _, _, err := readReviewedQuoteModel(ctx, tx, quoteModelQuery, modelID, now)
+	var contract pricing.Contract
+	if byOffering {
+		contract, _, _, err = ReadReservationQuoteModelByOffering(ctx, tx, offeringID, now)
+	} else {
+		contract, _, _, err = readReviewedQuoteModel(ctx, tx, quoteModelQuery, modelID, now)
+	}
 	if err != nil {
 		return result, err
 	}
@@ -117,13 +138,28 @@ func ReadReservationQuoteModel(ctx context.Context, tx pgx.Tx, modelID string, n
 	return readQuoteModelWithQuery(ctx, tx, quoteModelQuery+` FOR SHARE OF p,c,t`, modelID, now)
 }
 
+func ReadReservationQuoteModelByOffering(ctx context.Context, tx pgx.Tx, offeringID string, now time.Time) (pricing.Contract, pricing.Version, []byte, error) {
+	return readQuoteModelForIdentity(ctx, tx, quoteModelColumns+publicOfferingIDFilter+` FOR SHARE OF p,c,t`, offeringID, now, true)
+}
+
 // ReadTextPrice locks the current reviewed text price for generation admission.
 func ReadTextPrice(ctx context.Context, tx pgx.Tx, modelID string, now time.Time) (pricing.Version, string, error) {
+	return readTextPrice(ctx, tx, legacyPublicModelIDFilter, modelID, now)
+}
+
+func ReadTextPriceByOffering(ctx context.Context, tx pgx.Tx, offeringID string, now time.Time) (pricing.Version, string, error) {
+	if !validCatalogUUID(offeringID) {
+		return pricing.Version{}, "", ErrReviewUnavailable
+	}
+	return readTextPrice(ctx, tx, publicOfferingIDFilter, offeringID, now)
+}
+
+func readTextPrice(ctx context.Context, tx pgx.Tx, predicate, modelID string, now time.Time) (pricing.Version, string, error) {
 	var version pricing.Version
 	var rule []byte
 	var scope string
-	err := tx.QueryRow(ctx, `SELECT p.id::text,o.id::text,p.pricing_rule,r.credential_scope`+publicModelEligibility+`
-		AND o.public_model_id=$2 AND o.capability='text'
+	err := tx.QueryRow(ctx, `SELECT p.id::text,o.id::text,p.pricing_rule,r.credential_scope`+publicModelEligibility+predicate+`
+		AND o.capability='text'
 		AND (p.billing_unit='token' OR (p.billing_unit='request' AND p.upstream_reference->>'price_multiplier' <> ''))
 		FOR SHARE OF p,c,t`, now, modelID).
 		Scan(&version.ID, &version.OfferingID, &rule, &scope)
@@ -160,13 +196,21 @@ func (s PublicStore) QuoteParameters(ctx context.Context, modelID string) (map[s
 
 // QuoteOptions reads parameters and execution affordances from one contract.
 func (s PublicStore) QuoteOptions(ctx context.Context, modelID string) (pricing.Contract, error) {
+	return s.QuoteOptionsForAcceptedModel(ctx, AcceptedModel{LegacyID: modelID})
+}
+
+func (s PublicStore) QuoteOptionsForAcceptedModel(ctx context.Context, model AcceptedModel) (pricing.Contract, error) {
 	if !s.Available() {
 		return pricing.Contract{}, ErrReviewUnavailable
 	}
 	if err := checkQuoteAvailability(ctx, s.repo.db); err != nil {
 		return pricing.Contract{}, err
 	}
-	contract, _, _, err := readQuoteModel(ctx, s.repo.db, modelID, time.Now().UTC())
+	if model.OfferingID != "" {
+		contract, _, _, err := readQuoteModelForIdentity(ctx, s.repo.db, quoteModelColumns+publicOfferingIDFilter, model.OfferingID, time.Now().UTC(), true)
+		return contract, err
+	}
+	contract, _, _, err := readQuoteModel(ctx, s.repo.db, model.LegacyID, time.Now().UTC())
 	return contract, err
 }
 
@@ -175,6 +219,10 @@ func (s PublicStore) CreateQuote(ctx context.Context, userID, modelID string, pa
 }
 
 func (s PublicStore) CreateActorQuote(ctx context.Context, userID, keyID, modelID string, parameters json.RawMessage) (ModelQuote, error) {
+	return s.CreateActorQuoteForAcceptedModel(ctx, userID, keyID, AcceptedModel{LegacyID: modelID}, parameters)
+}
+
+func (s PublicStore) CreateActorQuoteForAcceptedModel(ctx context.Context, userID, keyID string, model AcceptedModel, parameters json.RawMessage) (ModelQuote, error) {
 	var result ModelQuote
 	db, ok := s.repo.db.(interface {
 		Begin(context.Context) (pgx.Tx, error)
@@ -182,7 +230,8 @@ func (s PublicStore) CreateActorQuote(ctx context.Context, userID, keyID, modelI
 	if !ok {
 		return result, ErrReviewUnavailable
 	}
-	if !validCatalogUUID(userID) || (keyID != "" && !validCatalogUUID(keyID)) || !validIdentifier(modelID, 160) {
+	if !validCatalogUUID(userID) || (keyID != "" && !validCatalogUUID(keyID)) || !validIdentifier(model.LegacyID, 160) ||
+		(model.OfferingID != "" && !validCatalogUUID(model.OfferingID)) || (model.OfferingID == "" && model.CallName != "") {
 		return result, ErrCatalogInput
 	}
 	tx, err := db.Begin(ctx)
@@ -193,9 +242,20 @@ func (s PublicStore) CreateActorQuote(ctx context.Context, userID, keyID, modelI
 	if err = checkQuoteAvailability(ctx, tx); err != nil {
 		return result, err
 	}
-	var offeringID string
-	if err = tx.QueryRow(ctx, `SELECT id::text FROM public.model_offerings
-		WHERE public_model_id=$1 AND status='published' FOR SHARE`, modelID).Scan(&offeringID); err != nil {
+	offeringID := model.OfferingID
+	var locked string
+	if offeringID == "" {
+		err = tx.QueryRow(ctx, `SELECT id::text FROM public.model_offerings
+			WHERE id=public.offering_id_for_legacy_model_key($1) AND status='published' FOR SHARE`, model.LegacyID).Scan(&offeringID)
+	} else {
+		err = tx.QueryRow(ctx, `SELECT id::text FROM public.model_offerings
+			WHERE id=($1::text)::uuid AND status='published' FOR SHARE`, offeringID).Scan(&locked)
+		if err == nil && model.CallName != "" {
+			err = tx.QueryRow(ctx, `SELECT call_name FROM public.model_public_call_names
+				WHERE call_name=$1 AND offering_id=($2::text)::uuid FOR SHARE`, model.CallName, offeringID).Scan(&locked)
+		}
+	}
+	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return result, ErrReviewUnavailable
 		}
@@ -205,7 +265,11 @@ func (s PublicStore) CreateActorQuote(ctx context.Context, userID, keyID, modelI
 	if err = tx.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&now); err != nil {
 		return result, ErrCatalogStorage
 	}
-	result, err = CreateReviewedQuoteTx(ctx, tx, userID, keyID, offeringID, modelID, parameters, now)
+	if model.OfferingID == "" {
+		result, err = CreateReviewedQuoteTx(ctx, tx, userID, keyID, offeringID, model.LegacyID, parameters, now)
+	} else {
+		result, err = CreateReviewedQuoteByOfferingTx(ctx, tx, userID, keyID, offeringID, parameters, now)
+	}
 	if err != nil {
 		return ModelQuote{}, err
 	}
@@ -218,11 +282,23 @@ func (s PublicStore) CreateActorQuote(ctx context.Context, userID, keyID, modelI
 // CreateReviewedQuoteTx writes a bounded quote and its contract evidence.
 // The caller checks quote availability and locks the published offering first.
 func CreateReviewedQuoteTx(ctx context.Context, tx pgx.Tx, userID, keyID, offeringID, modelID string, parameters json.RawMessage, now time.Time) (ModelQuote, error) {
-	var result ModelQuote
 	contract, version, rule, err := ReadReservationQuoteModel(ctx, tx, modelID, now)
 	if err != nil {
-		return result, err
+		return ModelQuote{}, err
 	}
+	return writeReviewedQuote(ctx, tx, userID, keyID, offeringID, modelID, parameters, now, contract, version, rule)
+}
+
+func CreateReviewedQuoteByOfferingTx(ctx context.Context, tx pgx.Tx, userID, keyID, offeringID string, parameters json.RawMessage, now time.Time) (ModelQuote, error) {
+	contract, version, rule, err := ReadReservationQuoteModelByOffering(ctx, tx, offeringID, now)
+	if err != nil {
+		return ModelQuote{}, err
+	}
+	return writeReviewedQuote(ctx, tx, userID, keyID, offeringID, "", parameters, now, contract, version, rule)
+}
+
+func writeReviewedQuote(ctx context.Context, tx pgx.Tx, userID, keyID, offeringID, modelID string, parameters json.RawMessage, now time.Time, contract pricing.Contract, version pricing.Version, rule []byte) (ModelQuote, error) {
+	var result ModelQuote
 	if version.OfferingID != offeringID {
 		return result, ErrReviewUnavailable
 	}
@@ -240,13 +316,20 @@ func CreateReviewedQuoteTx(ctx context.Context, tx pgx.Tx, userID, keyID, offeri
 	}
 	result = ModelQuote{id, modelID, quote.QuotedPoints.String(), quote.MaxPoints.String(), quote.ExpiresAt}
 	if contract.CurrentConfiguration {
+		priceID := version.ID
+		if priceID == contract.ID {
+			priceID = "" // A snapshot-only configuration predates a proven price link.
+		}
 		_, err = tx.Exec(ctx, `INSERT INTO public.quotes
-			(id,user_id,offering_id,validated_parameters,quoted_points,max_points,expires_at,evidence_eligible,api_key_id,model_quote_snapshot)
+			(id,user_id,offering_id,validated_parameters,quoted_points,max_points,expires_at,evidence_eligible,api_key_id,price_version_id,model_quote_snapshot)
 			VALUES ($1,$2,$3,$4,$5::text::numeric,$6::text::numeric,$7,true,NULLIF($8,'')::uuid,
-			   jsonb_build_object('config_token',$9::text,'pricing_rule',$10::jsonb,'parameters_fingerprint',$11::text,
-			                      'expected_usage',$12::jsonb,'maximum_usage',$13::jsonb))`,
+			   NULLIF($14,'')::uuid,
+			   jsonb_build_object('config_token',$9::text,'parameters_fingerprint',$11::text,
+			                      'expected_usage',$12::jsonb,'maximum_usage',$13::jsonb)
+			   || CASE WHEN $14='' OR NOT EXISTS (SELECT 1 FROM public.schema_migrations WHERE version=83)
+			           THEN jsonb_build_object('pricing_rule',$10::jsonb) ELSE '{}'::jsonb END)`,
 			id, userID, offeringID, parameters, result.QuotedPoints, result.MaxPoints, result.ExpiresAt, keyID,
-			contract.ID, rule, fingerprint, quoteUsage(quote.Expected), quoteUsage(quote.Maximum))
+			contract.ID, rule, fingerprint, quoteUsage(quote.Expected), quoteUsage(quote.Maximum), priceID)
 		if err != nil {
 			return ModelQuote{}, ErrCatalogStorage
 		}
@@ -300,10 +383,14 @@ func readQuoteModel(ctx context.Context, db quoteReader, modelID string, now tim
 }
 
 func readQuoteModelWithQuery(ctx context.Context, db quoteReader, query, modelID string, now time.Time) (pricing.Contract, pricing.Version, []byte, error) {
-	if !validIdentifier(modelID, 160) {
+	return readQuoteModelForIdentity(ctx, db, query, modelID, now, false)
+}
+
+func readQuoteModelForIdentity(ctx context.Context, db quoteReader, query, modelID string, now time.Time, byOffering bool) (pricing.Contract, pricing.Version, []byte, error) {
+	if !validIdentifier(modelID, 160) || (byOffering && !validCatalogUUID(modelID)) {
 		return pricing.Contract{}, pricing.Version{}, nil, ErrReviewUnavailable
 	}
-	activation, err := ReadActivation(ctx, db, modelID, now)
+	activation, err := readActivation(ctx, db, modelID, now, byOffering)
 	if err == nil {
 		contract, err := activationQuoteContract(activation)
 		if err != nil {

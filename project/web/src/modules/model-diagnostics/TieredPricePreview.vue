@@ -1,16 +1,13 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import type { UpstreamCatalogModel } from '../../api/types'
+import { formatBusinessNumber as amount, formatPriceEstimate } from '../../shared/business-number'
 import { buildTieredPreview } from './tiered-preview'
 
 const props = defineProps<{ model: UpstreamCatalogModel; markup?: string; compact?: boolean }>()
 const branch = ref<'lower' | 'upper'>('lower')
 const serviceTier = ref('')
 const expanded = ref(false)
-const formatter = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 8 })
-function amount(value: number) {
-  return value > 0 && value < 0.00000001 ? value.toExponential(4) : formatter.format(value)
-}
 const groups = computed(() => {
   const declared = Array.isArray(props.model.upstream_spec.enable_groups)
     ? props.model.upstream_spec.enable_groups.filter((value): value is string => typeof value === 'string') : []
@@ -50,16 +47,16 @@ function serviceName(value: string) {
       <strong>示例 · 约 100 万 Token</strong>
       <p class="muted">每次 {{ amount(preview.example.inputTokens) }} 输入 + {{ amount(preview.example.outputTokens) }} 输出，无缓存。AICost 上游金额按人民币元计，不换汇；示例不代表实际结算。</p>
       <div class="scenario">
-        <label>上下文 <select v-model="branch"><option value="lower">短档</option><option value="upper">长档</option></select></label>
-        <label>服务档位 <select v-model="serviceTier"><option value="">默认</option><option v-for="tier in preview.serviceTiers" :key="tier.value" :value="tier.value">{{ serviceName(tier.value) }} · {{ amount(tier.multiplier) }}×</option></select></label>
+        <div class="scenario-field">上下文 <a-select v-model:value="branch" size="small" aria-label="上下文档位"><a-select-option value="lower">短档</a-select-option><a-select-option value="upper">长档</a-select-option></a-select></div>
+        <div class="scenario-field">服务档位 <a-select v-model:value="serviceTier" size="small" aria-label="服务档位"><a-select-option value="">默认</a-select-option><a-select-option v-for="tier in preview.serviceTiers" :key="tier.value" :value="tier.value">{{ serviceName(tier.value) }} · {{ amount(tier.multiplier) }}×</a-select-option></a-select></div>
       </div>
       <p class="muted">以 {{ amount(preview.threshold) }} Token 为上下文分档点。本例按 {{ amount(preview.example.repetitions) }} 次请求折算至 {{ amount(preview.example.totalTokens) }} Token；不同分组、上下文与服务档位结果不同。</p>
       <table class="tiered-table">
         <thead><tr><th>分组</th><th>示例参考（元）</th><th v-if="markup != null">加价后参考（积分）</th></tr></thead>
         <tbody>
           <tr v-for="row in preview.rows" :key="row.group">
-            <th scope="row">{{ row.group }}</th><td>{{ amount(row.example.total) }}</td>
-            <td v-if="markup != null">{{ factor === undefined ? '—' : amount(row.example.total * factor) }}</td>
+            <th scope="row">{{ row.group }}</th><td>{{ formatPriceEstimate(row.example.total) }}</td>
+            <td v-if="markup != null">{{ factor === undefined ? '—' : formatPriceEstimate(row.example.total * factor) }}</td>
           </tr>
           <tr v-for="group in groups.filter(item => !item.known)" :key="group.name">
             <th scope="row">{{ group.name }}</th><td :colspan="markup == null ? 1 : 2" class="muted">缺少分组倍率</td>
@@ -93,7 +90,8 @@ function serviceName(value: string) {
 .tiered-table th, .tiered-table td { text-align: left; padding: 5px 8px 5px 0; overflow-wrap: anywhere; border-bottom: 1px solid var(--pro-line); }
 .tiered-table td { font-variant-numeric: tabular-nums; }
 .scenario { display: flex; gap: 14px; flex-wrap: wrap; }
-.scenario select { margin-left: 4px; color: var(--pro-text); background: var(--pro-surface); border: 1px solid var(--pro-line); }
+.scenario-field { display: flex; align-items: center; gap: 5px; }
+.scenario-field :deep(.ant-select) { min-width: 72px; }
 .tiered-source { white-space: pre-wrap; overflow-wrap: anywhere; }
 .tiered-disclosure { min-width:0 }
 .tiered-disclosure > summary { color:var(--pro-primary); cursor:pointer; padding-block:2px }

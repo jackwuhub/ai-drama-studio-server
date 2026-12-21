@@ -424,10 +424,8 @@ func operatorTestError(c *gin.Context, err error) {
 		authError(c, 403, "FORBIDDEN", "无权启动此测试")
 	case errors.Is(err, models.ErrCatalogInput):
 		authError(c, 422, "INVALID_INPUT", "模型无效")
-	case errors.Is(err, models.ErrActivationMigrationRequired):
-		authError(c, 503, "MODEL_TEST_STORAGE_UNAVAILABLE", "当前数据库缺少模型连通性测试所需的迁移，请检查迁移39")
 	case errors.Is(err, models.ErrCatalogStorage):
-		authError(c, 503, "MODEL_TEST_STORAGE_UNAVAILABLE", "运营测试记录暂不可用")
+		authError(c, 503, "MODEL_TEST_STORAGE_UNAVAILABLE", "测试所需的模型配置暂不可用")
 	case errors.Is(err, operatortest.ErrStorage):
 		authError(c, 503, "MODEL_TEST_STORAGE_UNAVAILABLE", "运营测试记录暂不可用")
 	default:

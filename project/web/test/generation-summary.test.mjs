@@ -14,6 +14,7 @@ const imports = {
   '../api/types': src('api/types'),
   '../shared/sensitive-attempt': src('shared/sensitive-attempt'),
   '../shared/business-time.ts': src('shared/business-time'),
+  '../shared/points.ts': src('shared/points'),
   '../utils/referral-groups': src('utils/referral-groups'),
 }
 const js = ts.transpileModule(readFileSync(new URL(src('workspace/use-workspace')), 'utf8'), {

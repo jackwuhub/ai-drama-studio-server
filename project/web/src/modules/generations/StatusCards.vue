@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import { formatBusinessNumber } from '../../shared/business-number.ts'
 import { generationStatusOptions, inProgressCount } from './status'
 
 const props = defineProps<{ status: string; counts: Record<string, number> | null; busy: boolean; showInProgress?: boolean }>()
@@ -8,6 +9,13 @@ const total = computed(() => props.counts && Object.values(props.counts).reduce(
 const options = computed(() => props.showInProgress
   ? [generationStatusOptions[0], { value: 'in_progress', label: '进行中' }, ...generationStatusOptions.slice(1)]
   : generationStatusOptions)
+
+function statusCount(status: string) {
+  const { counts } = props
+  if (counts === null) return null
+  if (!status) return total.value
+  return status === 'in_progress' ? inProgressCount(counts) : counts[status] ?? 0
+}
 </script>
 
 <template>
@@ -15,7 +23,7 @@ const options = computed(() => props.showInProgress
     <button v-for="option in options" :key="option.value" type="button"
       class="status-card" :aria-pressed="status === option.value" :disabled="busy" @click="emit('select', option.value)">
       <span>{{ option.label }}</span>
-      <strong>{{ counts === null ? '—' : !option.value ? total : option.value === 'in_progress' ? inProgressCount(counts) : (counts[option.value] ?? 0) }}</strong>
+      <strong>{{ formatBusinessNumber(statusCount(option.value)) }}</strong>
     </button>
   </div>
 </template>

@@ -13,10 +13,10 @@ import (
 
 func TestStatusCountQueriesShareScopeButNotStatusOrPagination(t *testing.T) {
 	for _, tc := range []struct {
-		list, counts, filters string
+		list, counts, filters, group string
 	}{
-		{userListSQL, userStatusCountsSQL, userListScopeSQL},
-		{adminListSQL, adminStatusCountsSQL, adminListScopeSQL},
+		{userListSQL, userStatusCountsSQL, userListScopeSQL, "j.status"},
+		{adminListSQL, adminStatusCountsSQL, adminListScopeSQL, adminDisplayStatusSQL},
 	} {
 		if !strings.Contains(tc.list, tc.filters) || !strings.Contains(tc.counts, tc.filters) {
 			t.Fatalf("list and status count scopes differ: %s / %s", tc.list, tc.counts)
@@ -26,8 +26,8 @@ func TestStatusCountQueriesShareScopeButNotStatusOrPagination(t *testing.T) {
 				t.Errorf("counts query depends on page or status: %q in %s", excluded, tc.counts)
 			}
 		}
-		if !strings.Contains(tc.counts, "GROUP BY j.status") {
-			t.Errorf("counts are not broken down by raw status: %s", tc.counts)
+		if !strings.Contains(tc.counts, "GROUP BY "+tc.group) {
+			t.Errorf("unexpected status grouping: %s", tc.counts)
 		}
 	}
 }
@@ -119,8 +119,20 @@ func TestAdminGenerationStatusCountsApplyNonStatusFilters(t *testing.T) {
 	if err != nil || len(p.Items) != 0 || !reflect.DeepEqual(p.StatusCounts, map[string]int64{"succeeded": 3}) {
 		t.Fatalf("empty selected status erased counts: %+v, %v", p, err)
 	}
-	if q.countQuery != adminStatusCountsSQL || !strings.Contains(q.countQuery, "($5='' OR o.public_model_id=$5)") ||
-		!reflect.DeepEqual(q.countArgs, []any{f.Username, f.Type, f.From, f.To, f.ModelID}) || q.args[4] != f.ModelID || q.args[5] != "failed" {
+	if q.countQuery != adminStatusCountsSQL || !strings.Contains(q.countQuery, "n.call_name=$5") ||
+		!reflect.DeepEqual(q.countArgs, []any{f.Username, f.Type, f.From, f.To, f.ModelID, f.OfferingID}) || q.args[4] != f.ModelID || q.args[6] != "failed" {
 		t.Fatalf("unexpected count scope or row selection: %q %v / %v", q.countQuery, q.countArgs, q.args)
+	}
+}
+
+func TestAdminOfferingCursorDoesNotCrossOfferingsOrNameFilter(t *testing.T) {
+	const first = "00000000-0000-4000-8000-000000000005"
+	const second = "00000000-0000-4000-8000-000000000006"
+	f := AdminFilter{OfferingID: first}
+	cursor := encodeCursor(time.Now(), owner, adminCursorScope(f))
+	for _, other := range []AdminFilter{{OfferingID: second}, {ModelID: first}, {}} {
+		if _, err := page(cursor, 20, adminCursorScope(other)); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("cursor from offering accepted in different scope %+v: %v", other, err)
+		}
 	}
 }
