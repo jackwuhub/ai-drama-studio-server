@@ -267,4 +267,30 @@ func TestAsyncQueueStorePostgres(t *testing.T) {
 	if delay, err := otherInstance.TryTextQuota(ctx, rollbackScope, 10*time.Second, TextQuotaAsync); err != nil || delay != 0 {
 		t.Fatalf("rolled-back permit leaked: %v %v", delay, err)
 	}
+
+	// Advance only the timing boundary in this isolated fixture, not the
+	// committed streak or recent demand. Alternate DB callers to model nodes.
+	const fairScope = "queue-fixture"
+	for i := 0; i < 3; i++ {
+		if err := otherInstance.MarkTextQuotaDemand(ctx, fairScope, TextQuotaAsync); err != nil {
+			t.Fatal(err)
+		}
+		if delay, err := store.TryTextQuota(ctx, fairScope, time.Second, TextQuotaRealtime); err != nil || delay != 0 {
+			t.Fatalf("realtime permit %d: %s %v", i, delay, err)
+		}
+		exec(`UPDATE public.text_dispatch_quota SET next_start_at=clock_timestamp() WHERE quota_scope=$1`, fairScope)
+	}
+	if delay, err := store.TryTextQuota(ctx, fairScope, time.Second, TextQuotaRealtime); err != nil || delay <= 0 {
+		t.Fatalf("continuous realtime traffic bypassed async fairness: %s %v", delay, err)
+	}
+	if delay, err := otherInstance.TryTextQuota(ctx, fairScope, time.Second, TextQuotaAsync); err != nil || delay != 0 {
+		t.Fatalf("async turn not granted: %s %v", delay, err)
+	}
+	exec(`UPDATE public.text_dispatch_quota SET next_start_at=clock_timestamp() WHERE quota_scope=$1`, fairScope)
+	if delay, err := otherInstance.TryTextQuota(ctx, fairScope, time.Second, TextQuotaAsync); err != nil || delay <= 0 {
+		t.Fatalf("async traffic bypassed the realtime turn: %s %v", delay, err)
+	}
+	if delay, err := store.TryTextQuota(ctx, fairScope, time.Second, TextQuotaRealtime); err != nil || delay != 0 {
+		t.Fatalf("realtime turn not granted: %s %v", delay, err)
+	}
 }
