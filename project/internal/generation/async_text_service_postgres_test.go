@@ -306,6 +306,22 @@ func TestAsyncTextServicePostgres(t *testing.T) {
 		t.Fatalf("depleted wallet left a job or ledger entry: %v %v", admitted, err)
 	}
 	exec(`UPDATE public.wallets SET available_points=10 WHERE user_id=$1`, user)
+	request.IdempotencyKey = "async-model-unpublished-after-intake"
+	unpublished, err := service.AdmitAsyncText(ctx, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec(`UPDATE public.model_offerings SET status='unpublished' WHERE id=$1`, offering)
+	service.dispatchAsyncText(ctx, store, opts)
+	statuses, err = service.AsyncTextTaskStatuses(ctx, user, key, []string{unpublished.TaskID})
+	if err != nil || len(statuses) != 1 || statuses[0].Status != "failed" || statuses[0].FailureCode != "QUEUE_ADMISSION_CHANGED" || calls != 3 {
+		t.Fatalf("unpublished model was not blocked before send: statuses=%+v calls=%d err=%v", statuses, calls, err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM public.generation_jobs WHERE id=$1) OR
+		EXISTS(SELECT 1 FROM public.wallet_ledger WHERE source_id=$1)`, unpublished.TaskID).Scan(&admitted); err != nil || admitted {
+		t.Fatalf("unpublished model left a job or ledger entry: %v %v", admitted, err)
+	}
+	exec(`UPDATE public.model_offerings SET status='published',published_at=clock_timestamp() WHERE id=$1`, offering)
 	request.IdempotencyKey = "async-key-revoked-after-intake"
 	revoked, err := service.AdmitAsyncText(ctx, request)
 	if err != nil {
