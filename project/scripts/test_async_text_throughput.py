@@ -41,3 +41,34 @@ class ThroughputTest(unittest.TestCase):
         self.assertEqual(final['delivered'], 200)
         self.assertEqual(final['peak_deliveries_in_one_second'], 100)
         self.assertEqual(final['delivery_span_seconds'], 1.99)
+
+    def test_500_items_in_three_paced_waves(self):
+        clock = [0.0]
+        waves, queries, keys = [], [], []
+
+        def respond(req, timeout):
+            payload = json.loads(req.data)
+            if req.full_url.endswith('/status'):
+                queries.append(len(payload['task_ids']))
+                rows = [{'task_id': i, 'status': 'succeeded', 'delivered': True} for i in payload['task_ids']]
+            else:
+                waves.append((clock[0], len(payload['items'])))
+                rows = []
+                for item in payload['items']:
+                    keys.append(item['idempotency_key'])
+                    rows.append({'task_id': str(len(keys))})
+                clock[0] += 0.1
+            return io.BytesIO(json.dumps({'items': rows}).encode())
+
+        argv = ['script', '--execute', '--run-id', 'fixture-0500', '--items', '500', '--wave-size', '230']
+        with patch.object(sys, 'argv', argv), \
+                patch.dict(throughput.os.environ, {'ADS_BATCH_TEST_API_KEY': 'fixture-only'}), \
+                patch.object(throughput.time, 'monotonic', side_effect=lambda: clock[0]), \
+                patch.object(throughput.time, 'sleep', side_effect=lambda seconds: clock.__setitem__(0, clock[0] + seconds)), \
+                patch.object(throughput.urllib.request, 'build_opener') as opener, \
+                contextlib.redirect_stdout(io.StringIO()):
+            opener.return_value.open.side_effect = respond
+            self.assertEqual(throughput.main(), 0)
+        self.assertEqual(waves, [(0, 230), (1, 230), (2, 40)])
+        self.assertEqual(len(set(keys)), 500)
+        self.assertEqual(queries, [256, 244])

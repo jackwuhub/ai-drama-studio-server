@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Submit exactly one batch of 200 short prompts; never retry submissions."""
+"""Submit bounded waves of short prompts; never retry submissions."""
 
 import argparse
 from collections import Counter
@@ -31,7 +31,9 @@ def delivery_metrics(delivered_at):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--run-id', required=True, help='Stable unique ID for this run; retain it if the response is lost.')
-    parser.add_argument('--execute', action='store_true', help='Authorize up to 200 potentially billable jobs.')
+    parser.add_argument('--items', type=int, choices=range(1, 501), metavar='1..500', default=200)
+    parser.add_argument('--wave-size', type=int, choices=range(1, 231), metavar='1..230', default=200)
+    parser.add_argument('--execute', action='store_true', help='Authorize the requested number of potentially billable jobs.')
     args = parser.parse_args()
     if not args.execute or not re.fullmatch(r'[a-zA-Z0-9_-]{8,64}', args.run_id):
         parser.error('Provide --execute and a run ID of 8–64 letters, digits, underscores or hyphens.')
@@ -54,14 +56,23 @@ def main():
 
     items = [{'idempotency_key': f'{args.run_id}-{i}', 'protocol': 'chat_completions',
               'body': {'model': 'gpt-6-luna', 'stream': False, 'messages': [{'role': 'user', 'content': '你好'}]}}
-             for i in range(200)]
+             for i in range(args.items)]
     started = time.monotonic()
-    result = post('', {'items': items})
-    rows = result['items']
+    rows = []
+    last_start = None
+    for offset in range(0, len(items), args.wave_size):
+        if last_start is not None:
+            time.sleep(max(0, last_start + 1 - time.monotonic()))
+        last_start = time.monotonic()
+        wave = items[offset:offset + args.wave_size]
+        result = post('', {'items': wave})['items']
+        if len(result) != len(wave):
+            raise ValueError('unexpected batch response count')
+        rows.extend(result)
     elapsed = time.monotonic() - started
     ids = list(dict.fromkeys(row['task_id'] for row in rows if row.get('task_id')))
     failures = Counter(row.get('error', {}).get('code', 'unknown') for row in rows if not row.get('task_id'))
-    print(json.dumps({'run_id': args.run_id, 'submitted_items': 200, 'accepted': len(ids),
+    print(json.dumps({'run_id': args.run_id, 'submitted_items': args.items, 'accepted': len(ids),
                       'replayed': sum(bool(r.get('replayed')) for r in rows), 'intake_seconds': round(elapsed, 3),
                       'intake_items_per_second': round(len(ids) / elapsed, 2), 'rejected_by_code': failures}), flush=True)
     if not ids:
@@ -72,7 +83,8 @@ def main():
     requested = set(ids)
     status = []
     while time.monotonic() < deadline:
-        status = [row for row in post('/status', {'task_ids': ids})['items'] if row['task_id'] in requested]
+        status = [row for i in range(0, len(ids), 256)
+                  for row in post('/status', {'task_ids': ids[i:i + 256]})['items'] if row['task_id'] in requested]
         delivered.update(row['task_id'] for row in status if row.get('delivered'))
         for row in status:
             if row.get('delivered') and row.get('delivered_at'):
@@ -89,7 +101,7 @@ def main():
                       'observed_status': Counter(row['status'] for row in status),
                       'failure_codes': Counter(row['failure_code'] for row in status if row.get('failure_code')),
                       **delivery_metrics(delivered_at)}))
-    return 0 if len(delivered) == 200 else 1
+    return 0 if len(delivered) == args.items else 1
 
 
 if __name__ == '__main__':
