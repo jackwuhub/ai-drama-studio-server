@@ -176,7 +176,7 @@ func TestAsyncTextServicePostgres(t *testing.T) {
 	if replay, err := service.AdmitAsyncText(ctx, request); err != nil || !replay.Replayed || replay.TaskID != first.TaskID {
 		t.Fatalf("pre-send replay: %+v %v", replay, err)
 	}
-	if statuses, err := service.AsyncTextTaskStatuses(ctx, user, key, []string{first.TaskID}); err != nil || len(statuses) != 1 || statuses[0].Delivered || statuses[0].Status != "platform_queued" {
+	if statuses, err := service.AsyncTextTaskStatuses(ctx, user, key, []string{first.TaskID}); err != nil || len(statuses) != 1 || statuses[0].Delivered || statuses[0].Status != "platform_queued" || statuses[0].QueueExpiresAt.Sub(statuses[0].QueuedAt) != 30*time.Minute || statuses[0].ResultExpiresAt != nil {
 		t.Fatalf("queued statuses: %+v %v", statuses, err)
 	}
 	if _, err := service.AsyncTextTaskResult(ctx, user, key, first.TaskID); !errors.Is(err, ErrAsyncResultPending) {
@@ -193,7 +193,7 @@ func TestAsyncTextServicePostgres(t *testing.T) {
 	if result, err := service.AsyncTextTaskResult(ctx, user, key, first.TaskID); err != nil || result.Text != completed || result.ExpiresAt.Before(time.Now()) || calls != 1 {
 		t.Fatalf("expected exactly one first dispatch and complete persistent result: %+v calls=%d err=%v", result, calls, err)
 	}
-	if statuses, err := service.AsyncTextTaskStatuses(ctx, user, key, []string{first.TaskID}); err != nil || len(statuses) != 1 || !statuses[0].Delivered || statuses[0].ResultState != "available" {
+	if statuses, err := service.AsyncTextTaskStatuses(ctx, user, key, []string{first.TaskID}); err != nil || len(statuses) != 1 || !statuses[0].Delivered || statuses[0].ResultState != "available" || statuses[0].DeliveredAt == nil || statuses[0].ResultExpiresAt == nil || statuses[0].ResultExpiresAt.Sub(*statuses[0].DeliveredAt) != 24*time.Hour {
 		t.Fatalf("delivered statuses: %+v %v", statuses, err)
 	}
 	if _, err := service.refreshDispatch(ctx, user, "", dispatchRecord{JobID: first.TaskID}, "billing"); err != nil {

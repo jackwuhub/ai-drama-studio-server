@@ -195,7 +195,9 @@ func (s *Service) AsyncTextTaskStatuses(ctx context.Context, owner, key string, 
 	rows, err := store.BatchStatus(ctx, owner, key, ids)
 	out := make([]AsyncTextTaskStatus, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, AsyncTextTaskStatus{TaskID: r.ID, Status: r.Status, QueuedAt: r.QueuedAt, FailureCode: r.FailureCode, Delivered: r.DeliveredAt != nil, ResultState: r.ResultState})
+		out = append(out, AsyncTextTaskStatus{TaskID: r.ID, Status: r.Status, QueuedAt: r.QueuedAt,
+			FailureCode: r.FailureCode, Delivered: r.DeliveredAt != nil, ResultState: r.ResultState,
+			QueueExpiresAt: r.QueueExpiresAt, FailedAt: r.FailedAt, DeliveredAt: r.DeliveredAt, ResultExpiresAt: r.ResultExpiry})
 	}
 	return out, err
 }
