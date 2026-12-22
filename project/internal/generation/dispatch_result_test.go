@@ -101,6 +101,20 @@ func TestSynchronousImageDeliveryWithAndWithoutResultURL(t *testing.T) {
 	}
 }
 
+func TestOptionalVideoDurationUsesLedgerAfterDelivery(t *testing.T) {
+	var contract dispatchContract
+	contract.VideoQuote.OptionalSeconds = true
+	d := dispatchRecord{TaskID: "task_1", LedgerPriced: true, RequestParameters: json.RawMessage(`{}`)}
+	o, err := videoCompletionObservation(d, contract, pricing.Second)
+	if err != nil || o.Reference != "aicost-video:task_1" || o.Usage.Seconds != 0 {
+		t.Fatalf("expected completed delivery with unknown usage: %+v %v", o, err)
+	}
+	d.RequestParameters = json.RawMessage(`{"count":null}`)
+	if _, err := videoCompletionObservation(d, contract, pricing.Second); err == nil {
+		t.Fatal("an invalid duration must not be treated as an omitted duration")
+	}
+}
+
 func TestVideoTaskReconciliationIsMetadataOnly(t *testing.T) {
 	// A finished task can be represented by its task reference and validated
 	// request duration alone; refresh must not fetch the video content.

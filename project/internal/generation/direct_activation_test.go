@@ -26,7 +26,7 @@ func TestActivationTieredIntentHasNoQuoteOrWalletHold(t *testing.T) {
 	for _, fits := range []bool{true, false} {
 		req := PostpayRequest{ReserveRequest: storeRequest(), ModelID: "configured-text", Capability: "text", Endpoint: "chat"}
 		req.QuoteID, req.KeyID = "", testKey
-		keyCheck := rowStep("j.due_points,q.max_points,r.max_points,ac.max_points", fits)
+		keyCheck := rowStep("ELSE COALESCE(q.max_points,r.max_points,ac.max_points", fits)
 		keyCheck.queryArgs = func(args []any) {
 			if args[3] != "" {
 				t.Fatalf("unbounded calls must not invent a Key ceiling: %v", args[3])

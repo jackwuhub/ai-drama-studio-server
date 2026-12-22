@@ -53,7 +53,7 @@ func TestUpscaleAdmitsWithoutQuoteOrHoldAndEnforcesFunding(t *testing.T) {
 			steps := append(initialStoreSteps(), rowStep("public.schema_migrations", true), rowStep("public.model_offerings", testOffering),
 				admissionTimeStep(req.KeyID, now), activationSchemaStep(true), activation)
 			if tc.constraints == upscaleConstraintsFixture {
-				key := rowStep("j.due_points,q.max_points,r.max_points,ac.max_points", true)
+				key := rowStep("ELSE COALESCE(q.max_points,r.max_points,ac.max_points", true)
 				key.queryArgs = func(args []any) {
 					if args[0] != testKey || args[2] != testOffering || args[3] != "" {
 						t.Fatalf("Key gate invented a ceiling or widened scope: %v", args)

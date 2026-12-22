@@ -181,7 +181,7 @@ func deriveCurrentConfiguration(c activationCandidate, current, next CurrentConf
 		config := textPublicationConfig{Independent: true, MediaIndependent: true, Version: current.Revision + 1, Spec: next.Specification}
 		projected := prepared
 		if c.Capability == "video_generation" {
-			if err := freezeConfiguredVideo(&projected, config.Version, config.Spec); err != nil {
+			if err := freezeConfiguredVideo(&projected, config.Version, config.Spec, editor); err != nil {
 				return CurrentConfiguration{}, err
 			}
 			prepared = projected

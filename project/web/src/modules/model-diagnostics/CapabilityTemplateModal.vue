@@ -24,7 +24,7 @@ const unsaved = ref(false), savedModelType = ref<UpstreamModelType>()
 const savedStatus = ref<OperatorModelStatus>()
 const creationCommitted = ref(false)
 const liveEditing = computed(() => props.loadConfiguration && savedStatus.value ? savedStatus.value === 'published' : props.published || savedStatus.value === 'published')
-const modelType = computed(() => savedModelType.value ?? catalogDefault.value?.model_type ?? props.modelType ?? 'other')
+const modelType = computed(() => savedModelType.value ?? props.modelType ?? catalogDefault.value?.model_type ?? 'other')
 const showHistoricalEvidence = computed(() => !!snapshotId && snapshotId !== catalogDefault.value?.snapshot_id)
 const catalogEvidence = computed(() => suggestion.value ?? catalogDefault.value)
 const modelTypeLabels: Record<UpstreamModelType, string> = { text: '文本模型', image: '图片模型', video: '视频模型', other: '类型待确认' }
@@ -41,7 +41,7 @@ const allowedIds = computed<ModelCapability['id'][]>(() => modelType.value === '
   ? ['video_upscale'] : capabilityIds[modelType.value] ?? [])
 const allowedPresets = computed(() => allowedIds.value.flatMap(id => presets.value.filter(preset => preset.id === id)))
 const unrestrictedEditor = computed(() => !!(props.saveConfiguration || props.createConfiguration))
-const editorPresets = computed(() => unrestrictedEditor.value ? presets.value : allowedPresets.value)
+const editorPresets = allowedPresets
 const mediaPreset = computed(() => modelType.value === 'image' || modelType.value === 'video' ? allowedPresets.value[0] : undefined)
 const enabledCapability = (id: string) => template.value.capabilities.find(c => c.id === id)
 const current = computed(() => enabledCapability(selected.value))
@@ -86,7 +86,6 @@ const textParameterOptions = [promptOption, ['max_output_tokens', '最大输出 
 const inputLabels: Record<string, string> = { images: '参考图片', videos: '源视频', audios: '参考音频（audios）', audio_reference: '参考音频（audio_reference）', start_frame: '首帧', end_frame: '尾帧' }
 const textAdapters = { text_chat: 'openai_chat', text_responses: 'openai_responses', text_claude: 'claude_messages', text_gemini: 'gemini_text' } as const
 function allowedInputNames(id?: ModelCapability['id']): string[] {
-  if (unrestrictedEditor.value) return Object.keys(inputLabels)
   switch (id) {
     case 'image_generation': case 'image_edit': return ['images']
     case 'video_generation': return [...imageInputs, 'videos', 'audios', 'audio_reference']
@@ -102,7 +101,6 @@ function adapterValues(id: ModelCapability['id']): ModelCapability['adapter'][] 
   return []
 }
 function supportsMediaTransport(capability: ModelCapability) {
-  if (unrestrictedEditor.value) return capability.inputs.length > 0
   return capability.inputs.some(input => allowedInputNames(capability.id).includes(input.name)) && (
     ['image_generation', 'image_edit'].includes(capability.id) && capability.adapter === 'openai_image' ||
     capability.id.startsWith('video_') && capability.id !== 'video_upscale' && capability.adapter === 'aicost_video'
@@ -117,7 +115,7 @@ function setMediaTransport(value: ModelCapability['media_input_transport']) {
 }
 function setAdapter(adapter: ModelCapability['adapter']) {
   const c = current.value
-  if (busy.value || !c || !(unrestrictedEditor.value ? Object.hasOwn(adapterLabels, adapter) : adapterValues(c.id).includes(adapter))) return
+  if (busy.value || !c || !adapterValues(c.id).includes(adapter)) return
   c.adapter = adapter
   if (!supportsMediaTransport(c)) delete c.media_input_transport
 }
@@ -141,7 +139,7 @@ const adapterLabels: Record<ModelCapability['adapter'], string> = {
   openai_chat: 'OpenAI Chat Completions', openai_responses: 'OpenAI Responses', claude_messages: 'Claude Messages', gemini_text: 'Gemini 文本',
   openai_image: 'OpenAI 图片', gemini_image: 'Gemini 图片', aicost_video: 'AICost 视频',
 }
-const adapterOptions = computed(() => current.value ? (unrestrictedEditor.value ? Object.keys(adapterLabels) as ModelCapability['adapter'][] : adapterValues(current.value.id)).map(value => ({ value, label: adapterLabels[value] })) : [])
+const adapterOptions = computed(() => current.value ? adapterValues(current.value.id).map(value => ({ value, label: adapterLabels[value] })) : [])
 const routes = computed<{ path: string; condition?: string }[]>(() => {
   const c = current.value
   if (!c || !adapterOptions.value.some(({ value }) => value === c.adapter)) return []
@@ -271,7 +269,7 @@ onMounted(() => {
   })
 })
 function selectProtocol(id: string) {
-  if (busy.value || !loaded.value || (!unrestrictedEditor.value && modelType.value !== 'text')) return
+  if (busy.value || !loaded.value || modelType.value !== 'text') return
   const preset = editorPresets.value.find(p => p.id === id)
   if (!preset) return
   if (!enabledCapability(id)) {
@@ -283,14 +281,13 @@ function selectProtocol(id: string) {
 }
 function removeCapability(id: string) {
   const c = enabledCapability(id)
-  if (busy.value || !loaded.value || !c || (!unrestrictedEditor.value && id === mediaPreset.value?.id)) return
+  if (busy.value || !loaded.value || !c || id === mediaPreset.value?.id) return
   detachedCapabilities.set(id, copy(c))
   template.value.capabilities = template.value.capabilities.filter(c => c.id !== id)
   if (selected.value === id) selected.value = mediaPreset.value?.id ?? template.value.capabilities[0]?.id ?? ''
 }
 
 function availableParameters(c: ModelCapability) {
-  if (unrestrictedEditor.value) return [...mediaParameterOptions, ...textParameterOptions.slice(1)]
   if (c.id.startsWith('text_')) return textParameterOptions.filter(([name]) => !(name === 'temperature' && c.id === 'text_responses'))
   const available = c.id === 'video_upscale' ? ['resolution', 'fps']
     : c.id.startsWith('video_') ? ['prompt', 'duration_seconds', 'resolution', 'aspect_ratio', 'size']
@@ -314,7 +311,7 @@ function orderedRows(c: ModelCapability): FieldRow[] {
 const fieldRows = computed(() => current.value ? orderedRows(current.value) : [])
 const capsules = computed<Capsule[]>(() => {
   const c = current.value
-  if (!c || (!unrestrictedEditor.value && !allowedIds.value.includes(c.id))) return []
+  if (!c || !allowedIds.value.includes(c.id)) return []
   const present = new Set(fieldRows.value.map(row => row.name))
   return [
     ...availableParameters(c).map(([name, label]) => ({ name, label, kind: 'parameter' as const })),
@@ -334,7 +331,7 @@ function addField(name: string) {
   if (!c || busy.value || !capsule) return
   const order = orderedRows(c).map(row => row.name)
   const preset = allowedPresets.value.find(p => p.id === c.id)
-  const defaults = eligibleDefaults.value.find(p => p.id === c.id)
+  const defaults = props.createConfiguration ? eligibleDefaults.value.find(p => p.id === c.id) : undefined
   const previous = detachedFields.get(`${c.id}:${name}`)
   if (capsule.kind === 'input') {
     const base = defaults?.inputs.find(i => i.name === name) ?? preset?.inputs.find(i => i.name === name)
@@ -571,14 +568,14 @@ defineExpose({ save, canSave, canTest, currentTestTemplate, error, success })
       </div>
     </header>
     <slot name="introduction" />
-    <div v-if="loaded && (unrestrictedEditor || modelType === 'text' || incompatibleCapabilities.length)" class="protocol-bar">
-      <div v-if="unrestrictedEditor || modelType === 'text'" class="protocol-list" aria-label="配置能力">
-        <strong>{{ unrestrictedEditor ? '配置能力' : '文本协议' }}</strong>
+    <div v-if="loaded && (modelType === 'text' || incompatibleCapabilities.length)" class="protocol-bar">
+      <div v-if="modelType === 'text'" class="protocol-list" aria-label="文本协议">
+        <strong>文本协议</strong>
         <a-button v-for="preset in editorPresets" :key="preset.id" size="small" :type="selected === preset.id ? 'primary' : 'default'"
           :aria-pressed="selected === preset.id" :disabled="busy" @click="selectProtocol(preset.id)">
-          {{ unrestrictedEditor ? capabilityLabel(preset) : adapterLabels[preset.adapter] }} <template v-if="!enabledCapability(preset.id)">＋</template>
+          {{ adapterLabels[preset.adapter] }} <template v-if="!enabledCapability(preset.id)">＋</template>
         </a-button>
-        <a-button v-if="current && (unrestrictedEditor || allowedIds.includes(current.id))" danger type="link" size="small" :disabled="busy" @click="removeCapability(current.id)">移除此协议</a-button>
+        <a-button v-if="current && allowedIds.includes(current.id)" danger type="link" size="small" :disabled="busy" @click="removeCapability(current.id)">移除此协议</a-button>
       </div>
       <details v-if="incompatibleCapabilities.some(item => !editorPresets.some(preset => preset.id === item.id))" class="advanced-warning">
         <summary>有 {{ formatBusinessNumber(incompatibleCapabilities.length) }} 项历史配置需要核对</summary>
@@ -596,7 +593,7 @@ defineExpose({ save, canSave, canTest, currentTestTemplate, error, success })
         <a-button v-if="mediaPreset" :disabled="busy" size="small" @click="enableMedia">启用{{ capabilityLabel(mediaPreset) }}</a-button>
       </template>
       <template v-else>
-          <a-alert v-if="!unrestrictedEditor && currentIssues.length" class="capability-issues" type="warning" show-icon message="配置需要调整">
+          <a-alert v-if="(!unrestrictedEditor || !allowedIds.includes(current.id)) && currentIssues.length" class="capability-issues" type="warning" show-icon message="配置需要调整">
             <template #description>
               <ul><li v-for="issue in currentIssues" :key="issue">{{ issue }}</li></ul>
               <div v-if="!allowedIds.includes(current.id)" class="protocol-list">
@@ -639,14 +636,14 @@ defineExpose({ save, canSave, canTest, currentTestTemplate, error, success })
                 <div v-if="commonSuggestions(field).length" class="common-suggestions" :aria-label="`${label}常用选项`">
                   <span class="muted">常用：</span>
                   <a-button v-for="value in commonSuggestions(field)" :key="value" size="small" :disabled="busy" @click="addSuggestion(field, value)">＋ {{ choiceLabel(name, value) }}</a-button>
-                  <small class="muted">按模型支持情况添加</small>
+                   <small class="muted">仅供填写参考</small>
                 </div>
                 <span v-if="optionErrors[name]" class="inline-warning" role="status">{{ optionErrors[name] }}</span>
               </template>
             </div>
           </div>
         </section>
-           <details v-if="unrestrictedEditor || modelType !== 'text'" class="advanced-setting advanced-pane">
+           <details v-if="!current.id.startsWith('text_')" class="advanced-setting advanced-pane">
             <summary>高级设置 <small v-if="current.rules.length">· {{ formatBusinessNumber(current.rules.length) }} 条组合规则</small></summary>
             <a-form layout="vertical" :disabled="busy">
               <div class="settings-grid">
@@ -656,7 +653,7 @@ defineExpose({ save, canSave, canTest, currentTestTemplate, error, success })
                   <a-select :value="current.media_input_transport ?? 'multipart'" :options="mediaTransportOptions" @change="setMediaTransport" />
                 </a-form-item>
               </div>
-               <p v-if="!unrestrictedEditor && current.id === 'video_upscale'" class="muted">视频超分固定使用临时 HTTPS 链接。</p>
+                <p v-if="current.id === 'video_upscale'" class="muted">视频超分固定使用临时 HTTPS 链接。</p>
               <p v-else-if="current.media_input_transport === 'url'" class="muted">需要服务端配置公网 HTTPS 临时素材托管。</p>
               <p v-for="route in routes" :key="route.path" class="route-note">POST <code>{{ route.path }}</code><template v-if="route.condition">（{{ route.condition }}）</template></p>
                <h3 v-if="current.rules.length" class="pane-heading">已有组合规则</h3>
@@ -678,7 +675,8 @@ defineExpose({ save, canSave, canTest, currentTestTemplate, error, success })
           </details>
       </template>
         <details v-if="catalogEvidence || showHistoricalEvidence" class="advanced-setting catalog-pane">
-          <summary>目录参考</summary>
+           <summary>目录参考</summary>
+           <p class="muted">目录参数仅供填写参考，不参与配置保存校验。</p>
           <a-button v-if="showHistoricalEvidence && !suggestion" size="small" :loading="suggestionLoading" :disabled="!loaded" @click="loadSuggestion">查看所选快照</a-button>
           <p v-if="suggestionFailed" class="inline-warning" role="status">所选快照加载失败，未改动配置。</p>
           <template v-if="catalogEvidence">
@@ -693,7 +691,7 @@ defineExpose({ save, canSave, canTest, currentTestTemplate, error, success })
             <ul v-if="catalogEvidence.parameter_hints">
               <li v-for="(values, field) in catalogEvidence.parameter_hints" :key="field">{{ hintLabels[field] ?? field }}：{{ values.join('、') }}</li>
             </ul>
-            <ul v-if="catalogEvidence.bindings?.length">
+             <ul v-if="!unrestrictedEditor && catalogEvidence.bindings?.length">
               <li v-for="binding in catalogEvidence.bindings" :key="binding.template_id">
                 <code>{{ binding.path || binding.template_id }}</code> · {{ bindingStatuses[binding.status] ?? binding.status }}
                 <div class="muted">来源：{{ binding.source }}</div>
@@ -701,7 +699,7 @@ defineExpose({ save, canSave, canTest, currentTestTemplate, error, success })
                 <div v-if="binding.optional?.length" class="muted">上游声明选填：{{ binding.optional.join('、') }}</div>
               </li>
             </ul>
-            <ul v-if="catalogEvidence.issues?.length"><li v-for="issue in catalogEvidence.issues" :key="issue">{{ issueLabel(issue) }}</li></ul>
+             <ul v-if="!unrestrictedEditor && catalogEvidence.issues?.length"><li v-for="issue in catalogEvidence.issues" :key="issue">{{ issueLabel(issue) }}</li></ul>
           </template>
         </details>
     </section>

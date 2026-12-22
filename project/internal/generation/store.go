@@ -139,6 +139,7 @@ func (s Store) AdmitPostpayTx(ctx context.Context, tx pgx.Tx, req PostpayRequest
 	}
 	quoted := "0"
 	maximum := ""
+	ledgerOnlyDuration := false
 	activation, err := models.ReadActivationByOffering(ctx, tx, offeringID, now)
 	configured := err == nil
 	if err != nil && !errors.Is(err, models.ErrReviewUnavailable) {
@@ -206,6 +207,10 @@ func (s Store) AdmitPostpayTx(ctx context.Context, tx pgx.Tx, req PostpayRequest
 		job.Price, job.QuotedUsage = verified.Price, verified.StoredExpected
 		quoted = verified.Quote.QuotedPoints.String()
 		maximum = verified.Quote.MaxPoints.String()
+		if configured && req.Capability == "video_generation" && verified.Price.Rule.Unit == pricing.Second && verified.StoredExpected.Seconds == 0 {
+			var contract dispatchContract
+			ledgerOnlyDuration = json.Unmarshal(activation.Constraints, &contract) == nil && contract.VideoQuote.OptionalSeconds && videoDurationAbsent(req.RequestParameters)
+		}
 	}
 	if job.Price.OfferingID != offeringID {
 		return job, ErrAdmission
@@ -235,6 +240,9 @@ func (s Store) AdmitPostpayTx(ctx context.Context, tx pgx.Tx, req PostpayRequest
 		if maximum == "" {
 			maximum = targetMaximum
 		}
+		if ledgerOnlyDuration {
+			maximum = ""
+		}
 		if err := r.checkPostpayKey(ctx, req.KeyID, req.UserID, offeringID, maximum); err != nil {
 			return job, err
 		}
@@ -260,6 +268,12 @@ func (s Store) AdmitPostpayTx(ctx context.Context, tx pgx.Tx, req PostpayRequest
 		}
 	}
 	return job, nil
+}
+
+func videoDurationAbsent(parameters json.RawMessage) bool {
+	var fields map[string]json.RawMessage
+	return json.Unmarshal(parameters, &fields) == nil && fields != nil &&
+		fields["count"] == nil && fields["duration"] == nil && fields["seconds"] == nil
 }
 
 // Fixed request fees are held regardless of billing provenance. The other

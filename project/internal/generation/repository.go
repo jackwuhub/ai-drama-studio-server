@@ -324,7 +324,7 @@ func (r repository) checkKeyLiabilities(ctx context.Context, keyID, userID, offe
 	// Prior task states and unknown costs do not veto independent requests.
 	// Keep real holds and known liabilities in finite Key budget calculations;
 	// settlement still enforces the finite budget against the actual bill.
-	activationJoin, ceilings := "", "j.due_points,q.max_points,r.max_points"
+	activationJoin, ceilings := "", "q.max_points,r.max_points"
 	if activationAvailable {
 		activationJoin = `LEFT JOIN public.model_activation_contracts ac ON ac.id=c.dispatch_activation_id`
 		ceilings += ",ac.max_points"
@@ -335,7 +335,11 @@ func (r repository) checkKeyLiabilities(ctx context.Context, keyID, userID, offe
 		THEN (k.points_limit IS NULL OR k.consumed_points+k.reserved_points+liabilities.points<k.points_limit)
 		ELSE (k.points_limit IS NULL OR k.consumed_points+k.reserved_points+NULLIF($4,'')::numeric+liabilities.points<=k.points_limit) END
 		FROM public.api_keys k
-		CROSS JOIN LATERAL (SELECT COALESCE(SUM(COALESCE(`+ceilings+`)),0) AS points
+		CROSS JOIN LATERAL (SELECT COALESCE(SUM(COALESCE(j.due_points, CASE
+			WHEN j.capability='video_generation' AND j.quoted_points=0
+			 AND c.dispatch_constraints #>> '{quote_contract,optional_seconds}'='true'
+			 AND NOT (COALESCE(j.validated_parameters,'{}'::jsonb) ?| ARRAY['count','duration','seconds']) THEN NULL
+			ELSE COALESCE(`+ceilings+`) END)),0) AS points
 			FROM public.generation_jobs j
 			LEFT JOIN public.quotes q ON q.id=j.quote_id
 			JOIN public.upstream_calls c ON c.job_id=j.id AND c.sequence_no=1

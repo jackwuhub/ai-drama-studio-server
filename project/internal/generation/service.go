@@ -189,7 +189,10 @@ type dispatchContract struct {
 	PlatformVideoUploads       map[string]models.VideoUploadInput    `json:"platform_video_uploads"`
 	PlatformVideoPrompt        string                                `json:"platform_video_prompt"`
 	PlatformVideoPromptDefault string                                `json:"platform_video_prompt_default"`
-	PlatformImageUpload        *models.VideoUploadInput              `json:"platform_image_upload"`
+	VideoQuote                 struct {
+		OptionalSeconds bool `json:"optional_seconds"`
+	} `json:"quote_contract"`
+	PlatformImageUpload *models.VideoUploadInput `json:"platform_image_upload"`
 }
 
 func readContract(d dispatchRecord) (dispatchContract, models.AICostUSDPricing, error) {

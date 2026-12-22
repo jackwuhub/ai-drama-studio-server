@@ -203,6 +203,32 @@ test('first-save capability suggestions are transient; a failed POST preserves t
   } finally { app.unmount() }
 })
 
+test('unified editor only offers presets and input controls for the model type', async () => {
+  for (const [type, initial, foreign, parameter, foreignParameter] of [
+    ['text', chat, videoPreset, '最大输出 Token 数', '时长（秒）'],
+    ['image', image, chat, '尺寸', '最大输出 Token 数'],
+    ['video', videoPreset, image, '时长（秒）', '最大输出 Token 数'],
+  ]) {
+    const { renderer, root, nodes } = makeRenderer()
+    const app = renderer.createApp(await renderedModal, {
+      modelId, modelType: type,
+      api: { capabilityPresets: async () => ({ items: allPresets }) },
+      loadConfiguration: async () => ({ status: 'unpublished', revision: 1, model_type: type, template: setupTemplate([initial, foreign]) }),
+      saveConfiguration: () => assert.fail('opening the editor must not save'),
+    })
+    addControlStubs(app, ['a-config-provider','a-tag','a-button','a-empty','a-alert','a-popconfirm','a-form','a-form-item','a-input','a-input-number','a-select','a-switch','a-space'])
+    app.mount(root)
+    try {
+      await settle()
+      assert.ok(nodes().some(node => node.props['aria-label'] === `启用${parameter}`))
+      assert.equal(nodes().some(node => node.props['aria-label'] === `启用${foreignParameter}`), false)
+      assert.ok(nodes().some(node => node.type === 'summary' && /历史配置/.test(nodeText(node))))
+      assert.equal(nodes().some(node => node.props['aria-label'] === '文本协议'), type === 'text')
+      assert.equal(nodes().some(node => node.type === 'a-button' && nodeText(node) === '移除此协议'), type === 'text')
+    } finally { app.unmount() }
+  }
+})
+
 test('unified existing configuration does not materialize suggestions during a price-only edit', async () => {
   const calls = []
   let finishSuggestion

@@ -39,7 +39,7 @@ func TestConfiguredVideoProjectionAcceptsOperatorInputsWithoutCatalogSupport(t *
 	} {
 		p := makeBase()
 		raw := []byte(`{"schema_version":1,"capabilities":[{"id":"video_generation","adapter":"aicost_video","parameters":[{"name":"prompt","type":"text"},{"name":"duration_seconds","type":"integer","minimum":5,"maximum":15,"step":2,"default":2,"allowed_values":[2,45]},{"name":"resolution","type":"enum","default":"480p","options":["480p","540p"]},{"name":"aspect_ratio","type":"enum","options":["16:9","21:9"]}],"inputs":` + tc.inputs + `}]}`)
-		if err := freezeConfiguredVideo(&p, 2, raw); err != nil {
+		if err := freezeConfiguredVideo(&p, 2, raw, true); err != nil {
 			t.Fatal(err)
 		}
 		routes := apiCapabilities("video_generation", p.Activation.Constraints)
@@ -70,6 +70,24 @@ func TestConfiguredVideoProjectionAcceptsOperatorInputsWithoutCatalogSupport(t *
 			if _, err := pricing.DeriveBounds(contract, p.Activation.Price, []byte(tc.raw)); (err == nil) != tc.valid {
 				t.Fatalf("%s: %v", tc.raw, err)
 			}
+		}
+	}
+	p := makeBase()
+	if err := freezeConfiguredVideo(&p, 2, []byte(`{"schema_version":1,"capabilities":[{"id":"video_generation","adapter":"aicost_video","parameters":[{"name":"prompt","type":"text"}]}]}`), true); err != nil {
+		t.Fatal(err)
+	}
+	p.Activation.ID = "current"
+	contract, err := activationQuoteContract(p.Activation)
+	if err != nil || !contract.OptionalSeconds || !contract.AllowedParameters["count"].Optional || string(p.params) != `{"prompt":"text"}` {
+		t.Fatalf("disabled duration must remain absent from the public template: %s %+v %v", p.params, contract, err)
+	}
+	for _, tc := range []struct {
+		raw     string
+		seconds uint64
+	}{{`{}`, 0}, {`{"count":3}`, 3}} {
+		bounds, err := pricing.DeriveBounds(contract, p.Activation.Price, []byte(tc.raw))
+		if err != nil || bounds.Expected.Seconds != tc.seconds || tc.seconds != 0 && bounds.Maximum.Seconds != tc.seconds {
+			t.Fatalf("%s: %+v %v", tc.raw, bounds, err)
 		}
 	}
 }

@@ -12,7 +12,7 @@ import (
 
 // A current ordinary video template is the authority on platform inputs.
 // Keep the source's billing policy and wire adapter, not its optional fields.
-func freezeConfiguredVideo(p *preparedActivation, version int64, raw []byte) error {
+func freezeConfiguredVideo(p *preparedActivation, version int64, raw []byte, optionalSeconds bool) error {
 	block := func(reason string) error { return &ActivationBlocker{Reason: reason} }
 	var frozen, quote map[string]json.RawMessage
 	if version < 1 || json.Unmarshal(p.Activation.Constraints, &frozen) != nil || frozen == nil {
@@ -58,6 +58,11 @@ func freezeConfiguredVideo(p *preparedActivation, version int64, raw []byte) err
 	}
 	public := map[string]any{}
 	params := map[string]pricing.ParameterSpec{}
+	secondsPriced := p.Activation.Price.Rule.Unit == pricing.Second
+	if secondsPriced && optionalSeconds {
+		quote["request_seconds"] = json.RawMessage(`true`)
+		quote["optional_seconds"] = json.RawMessage(`true`)
+	}
 	prompt := "disabled"
 	delete(frozen, "platform_video_prompt_default")
 	seen := map[string]string{}
@@ -122,10 +127,10 @@ func freezeConfiguredVideo(p *preparedActivation, version int64, raw []byte) err
 				}
 				spec.Default = strconv.FormatUint(n, 10)
 			}
-			if p.Activation.Price.Rule.Unit == pricing.Second {
-				// Require a duration at request time if no default is provided,
-				// rather than rejecting the operator's saved model configuration.
-				spec.Optional = false
+			if secondsPriced {
+				if !optionalSeconds {
+					spec.Optional = false
+				}
 				quote["fixed_maximum"], _ = json.Marshal(spec.Maximum)
 				quote["platform_maximum"] = quote["fixed_maximum"]
 				ceiling, err := pricing.Calculate(p.Activation.Price.Rule, pricing.Usage{Seconds: spec.Maximum})
@@ -172,8 +177,17 @@ func freezeConfiguredVideo(p *preparedActivation, version int64, raw []byte) err
 			return block("当前平台视频协议暂不支持参数：" + field.Name)
 		}
 	}
-	if p.Activation.Price.Rule.Unit == pricing.Second && seen["duration_seconds"] == "" {
-		return block("按秒计费的视频必须启用时长参数，才能确定本次调用的计费上限。")
+	if secondsPriced && seen["duration_seconds"] == "" {
+		if !optionalSeconds {
+			return block("旧版视频刷新工具需要已配置时长。")
+		}
+		var maxSeconds uint64
+		if json.Unmarshal(quote["fixed_maximum"], &maxSeconds) != nil || maxSeconds == 0 {
+			return block("缺少视频预占上限。")
+		}
+		// Keep an internal bound for callers that send a duration, without
+		// requiring or advertising a duration field in the operator template.
+		params["count"] = pricing.ParameterSpec{Minimum: 1, Maximum: maxSeconds, Optional: true}
 	}
 	var pairs []pricing.ParameterPairRule
 	for _, rule := range c.Rules {

@@ -325,6 +325,9 @@ func videoCompletionObservation(d dispatchRecord, contract dispatchContract, uni
 	}
 	seconds, ok := requestedVideoSeconds(d.RequestParameters)
 	if !ok {
+		if usesVideoLedgerWithoutDuration(d, contract, unit) {
+			return o, nil // The verified provider ledger, not the output, determines the charge.
+		}
 		return observedGeneration{}, ErrReconciliation
 	}
 	o.RequestedSeconds = seconds
@@ -334,6 +337,10 @@ func videoCompletionObservation(d dispatchRecord, contract dispatchContract, uni
 		o.Usage.Requests = 1
 	}
 	return o, nil
+}
+
+func usesVideoLedgerWithoutDuration(d dispatchRecord, contract dispatchContract, unit pricing.Unit) bool {
+	return unit == pricing.Second && d.LedgerPriced && contract.VideoQuote.OptionalSeconds && videoDurationAbsent(d.RequestParameters)
 }
 
 func requestedVideoSeconds(parameters json.RawMessage) (uint64, bool) {
@@ -416,7 +423,7 @@ func (s *Service) Content(ctx context.Context, userID, keyID, jobID string) ([]b
 		if err != nil || state.TaskID != d.TaskID || !completedUpstream(state.Status) {
 			return nil, "", jobs.ErrNotFound
 		}
-		if contract.VideoUpscale == "" && contract.BillingMode != models.BillingResponseUsage {
+		if contract.VideoUpscale == "" && contract.BillingMode != models.BillingResponseUsage && !usesVideoLedgerWithoutDuration(d, contract, p.Unit()) {
 			seconds, ok := requestedVideoSeconds(d.RequestParameters)
 			if !ok || !d.LedgerPriced && p.Unit() == pricing.Second && seconds != o.Usage.Seconds {
 				return nil, "", jobs.ErrNotFound

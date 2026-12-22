@@ -480,6 +480,7 @@ func parseQuoteContract(constraints []byte, id string, unit pricing.Unit, maxPoi
 		FixedMaximum    uint64                           `json:"fixed_maximum"`
 		PlatformMaximum uint64                           `json:"platform_maximum"`
 		RequestSeconds  bool                             `json:"request_seconds,omitempty"`
+		OptionalSeconds bool                             `json:"optional_seconds,omitempty"`
 		Parameters      map[string]pricing.ParameterSpec `json:"parameters"`
 		ParameterPairs  []pricing.ParameterPairRule      `json:"parameter_pairs,omitempty"`
 	}
@@ -505,7 +506,7 @@ func parseQuoteContract(constraints []byte, id string, unit pricing.Unit, maxPoi
 		}
 	}
 	return pricing.Contract{ID: id, Unit: unit,
-		AllowedParameters: q.Parameters, FixedMaximum: q.FixedMaximum, PlatformMaximum: q.PlatformMaximum, ReviewMaxPoints: maxPoints, RequestSeconds: q.RequestSeconds, ParameterPairs: q.ParameterPairs}, nil
+		AllowedParameters: q.Parameters, FixedMaximum: q.FixedMaximum, PlatformMaximum: q.PlatformMaximum, ReviewMaxPoints: maxPoints, RequestSeconds: q.RequestSeconds, OptionalSeconds: q.OptionalSeconds, ParameterPairs: q.ParameterPairs}, nil
 }
 
 func validateQuoteContract(contract pricing.Contract, version pricing.Version) error {

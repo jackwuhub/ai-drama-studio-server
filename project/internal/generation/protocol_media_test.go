@@ -144,7 +144,7 @@ func TestRawMediaCreatesKeyBoundQuoteAndWalletHold(t *testing.T) {
 			t.Fatalf("auto-quote could not be locked with Key ownership: %v", args)
 		}
 	}
-	keyCheck := rowStep("j.due_points,q.max_points,r.max_points,ac.max_points", true)
+	keyCheck := rowStep("ELSE COALESCE(q.max_points,r.max_points,ac.max_points", true)
 	keyCheck.queryArgs = func(args []any) {
 		if args[0] != testKey || args[3] != maximum {
 			t.Fatalf("Key quota missing frozen upper bound: %v", args)

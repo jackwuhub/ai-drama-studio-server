@@ -91,6 +91,7 @@ type Contract struct {
 	Configured           bool `json:",omitempty"` // Omit for legacy review fingerprints.
 	CurrentConfiguration bool `json:",omitempty"` // Identifies a quote on the model's single editable configuration.
 	RequestSeconds       bool `json:",omitempty"` // Each request binds its own reservation, not a model-wide duration.
+	OptionalSeconds      bool `json:",omitempty"` // Omitted seconds are reconciled from the provider ledger.
 	Unit                 Unit
 	AllowedParameters    map[string]ParameterSpec
 	FixedMaximum         uint64
@@ -123,7 +124,7 @@ func DeriveBounds(c Contract, v Version, normalizedJSON []byte) (Bounds, error) 
 	if c.Unit != Request && c.Unit != Image && c.Unit != Second {
 		return failure, ErrBounds
 	}
-	if c.RequestSeconds && (!c.Configured || c.Unit != Second) {
+	if c.RequestSeconds && (!c.Configured || c.Unit != Second) || c.OptionalSeconds && !c.RequestSeconds {
 		return failure, ErrBounds
 	}
 	if c.Unit == Request && c.FixedMaximum != 1 {
@@ -132,7 +133,7 @@ func DeriveBounds(c Contract, v Version, normalizedJSON []byte) (Bounds, error) 
 	for name, spec := range c.AllowedParameters {
 		if name == "" || name == "reviewed" || name == "test_passed" || name == "fixed_maximum" || name == "platform_maximum" || name == "review_max_points" || name == "usage" || name == "expected_usage" || name == "maximum_usage" || name == "price" || name == "unit" || name == "contract_id" || name == "version_id" ||
 			c.Configured && name == "configured" ||
-			name == "count" && c.Unit != Request && (spec.Maximum == 0 || spec.Optional) ||
+			name == "count" && c.Unit != Request && (spec.Maximum == 0 || spec.Optional && !c.OptionalSeconds) ||
 			(spec.Step != 0 || len(spec.Numbers) != 0) && spec.Maximum == 0 ||
 			spec.Minimum > spec.Maximum || (spec.Maximum == 0) == (len(spec.Values) == 0) {
 			return failure, ErrBounds
@@ -255,7 +256,9 @@ func DeriveBounds(c Contract, v Version, normalizedJSON []byte) (Bounds, error) 
 		expected.Images, maximum.Images = units, c.FixedMaximum
 	case Second:
 		expected.Seconds, maximum.Seconds = units, c.FixedMaximum
-		if c.RequestSeconds {
+		if c.OptionalSeconds && values["count"] == nil {
+			expected.Seconds = 0
+		} else if c.RequestSeconds {
 			maximum.Seconds = units
 		}
 	}
