@@ -9,6 +9,31 @@ export const priceFields: Record<PricingUnit, PriceField[]> = {
   tiered: [],
 }
 
+type DisplayPriceField = PriceField | 'tiered_sample'
+export const priceFieldLabels: Record<DisplayPriceField, string> = {
+  per_request: '每次', per_image: '每张', per_second: '每秒',
+  per_1000_uncached_input: '未缓存输入 / 百万 Token', per_1000_output: '输出 / 百万 Token',
+  per_1000_cache_read: '缓存读取 / 百万 Token', per_1000_cache_write: '缓存写入 / 百万 Token',
+  tiered_sample: '每百万 Token 示例',
+}
+const tokenPriceFields = new Set<DisplayPriceField>(priceFields.token)
+
+// Only change the display basis. Saved rules and upstream rates stay per 1,000 Token.
+export function displayPriceRate(field: DisplayPriceField, value: number): number
+export function displayPriceRate(field: DisplayPriceField, value: string | undefined): string | undefined
+export function displayPriceRate(field: DisplayPriceField, value: number | undefined): number | undefined
+export function displayPriceRate(field: DisplayPriceField, value: string | number | undefined) {
+  if (value === undefined || !tokenPriceFields.has(field)) return value
+  if (typeof value === 'number') return value * 1_000
+  // Shift raw decimal strings without losing precision in saved prices or change comparisons.
+  const match = /^(\d+)(?:\.(\d+))?$/.exec(value)
+  if (!match) return undefined
+  const fraction = match[2] ?? ''
+  const whole = (match[1] + fraction.slice(0, 3).padEnd(3, '0')).replace(/^0+(?=\d)/, '')
+  const remainder = fraction.slice(3).replace(/0+$/, '')
+  return remainder ? `${whole}.${remainder}` : whole
+}
+
 export const validMarkup = (value: string) => value.length <= 60 && /^(0|[1-9]\d*)(\.\d+)?$/.test(value)
 
 export function markupFactor(value: string) {
@@ -139,7 +164,14 @@ export function listingPriceSummary(offering: UpstreamOffering, model?: Upstream
   const points = nonnegativeRate(billing?.points_per_usd)
   const unit = offering.pricing_rule?.unit
   const rates: { label: string; upstream: number; marked: number; reference?: boolean; saved?: boolean; pinned?: boolean }[] = []
-  const labels: Record<PriceField | 'tiered_sample', string> = { per_request: '/次', per_image: '/张', per_second: '/秒', per_1000_uncached_input: '输入/千 Token', per_1000_output: '输出/千 Token', per_1000_cache_read: '缓存读/千 Token', per_1000_cache_write: '缓存写/千 Token', tiered_sample: '/百万 Token 示例' }
+  const listingLabels: Partial<Record<DisplayPriceField, string>> = { per_request: '/次', per_image: '/张', per_second: '/秒', tiered_sample: '/百万 Token 示例' }
+  const addRate = (field: DisplayPriceField, upstream: number, marked: number, flags?: Pick<(typeof rates)[number], 'reference' | 'saved' | 'pinned'>) => {
+    upstream = displayPriceRate(field, upstream)
+    marked = displayPriceRate(field, marked)
+    if (Number.isFinite(upstream) && Number.isFinite(marked)) {
+      rates.push({ label: listingLabels[field] ?? priceFieldLabels[field], upstream, marked, ...flags })
+    }
+  }
   if (offering.price_preview && markup !== undefined) {
     const preview = currentModelPriceEstimate({ supports_markup_edit: true, price_preview: offering.price_preview }, markup)
     if (preview.length) {
@@ -151,7 +183,7 @@ export function listingPriceSummary(offering: UpstreamOffering, model?: Upstream
           if (row.field === 'tiered_sample') continue
           marked = nonnegativeRate(offering.pricing_rule?.[row.field])
         }
-        if (marked !== undefined && Number.isFinite(marked)) rates.push({ label: labels[row.field], upstream: row.upstream!, marked, pinned: true })
+        if (row.upstream !== undefined && marked !== undefined) addRate(row.field, row.upstream, marked, { pinned: true })
       }
       return { markup, rates }
     }
@@ -162,7 +194,7 @@ export function listingPriceSummary(offering: UpstreamOffering, model?: Upstream
     if (model && typeof expression === 'string') {
       const preview = buildTieredPreview(expression, tieredPriceGroups(model).filter(group => group.known))
       const lowest = preview?.rows.reduce<number>((min, row) => Math.min(min, row.example.total), Infinity)
-      if (lowest !== undefined && Number.isFinite(lowest * factor)) rates.push({ label: '/百万 Token 示例', upstream: lowest, marked: lowest * factor, reference: true })
+      if (lowest !== undefined) addRate('tiered_sample', lowest, lowest * factor, { reference: true })
     }
     return { markup, rates }
   }
@@ -177,7 +209,7 @@ export function listingPriceSummary(offering: UpstreamOffering, model?: Upstream
     const upstream = lowest ? channelRate(lowest, field) : saved === undefined || !points ? undefined : saved / factor / points
     const marked = lowest ? estimateMarkedRate(upstream, factor) : saved
     if (upstream === undefined || marked === undefined) return { markup, rates: [] }
-    rates.push({ label: labels[field], upstream, marked, ...(!lowest ? { saved: true } : {}) })
+    addRate(field, upstream, marked, !lowest ? { saved: true } : undefined)
   }
   return { markup, rates }
 }

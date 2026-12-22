@@ -6,7 +6,7 @@ import type { CapabilitySaveStatus, CreateOperatorModelResult, NewOperatorModelS
 import type { WorkspaceState } from '../../workspace/use-workspace'
 import { formatBusinessNumber, formatBusinessPercent } from '../../shared/business-number'
 import { modelModeLabels as modeLabels, modeSummary, protocolLabels } from '../../shared/model-catalog'
-import { compareChannelPrices, listingPriceSummary, modelTestBlocker, publicationBlocker, type PriceField } from './pricing'
+import { compareChannelPrices, displayPriceRate, listingPriceSummary, modelTestBlocker, priceFieldLabels, publicationBlocker } from './pricing'
 import ModelListingPrice from './ModelListingPrice.vue'
 import ModelOperationsModal from './ModelOperationsModal.vue'
 import AddChannelModelModal from './AddChannelModelModal.vue'
@@ -369,11 +369,6 @@ function connectivity(offering?: UpstreamOffering) {
     ? rate : undefined
 }
 const connectivityColor = (rate: number) => rate >= 95 ? 'var(--pro-good)' : rate >= 75 ? 'var(--pro-warning-text)' : 'var(--pro-danger)'
-const priceDimensions: Record<PriceField, string> = {
-  per_request: '次', per_image: '张', per_second: '秒',
-  per_1000_uncached_input: '千 Token（未缓存输入）', per_1000_output: '千 Token（输出）',
-  per_1000_cache_read: '千 Token（缓存读取）', per_1000_cache_write: '千 Token（缓存写入）',
-}
 function upstreamDescription(catalog?: UpstreamCatalogModel, offering?: UpstreamOffering) {
   const value = catalog?.upstream_spec.description
   return typeof value === 'string' && value.trim() ? value : offering?.upstream_description ?? ''
@@ -402,7 +397,10 @@ const changeRows = computed(() => {
   return pendingChanges.value.filter(change => change.model_id.toLowerCase().includes(searchTerm)).map(change => {
     const priceChanges = compareChannelPrices(change.before_pricing, change.after_pricing)
     const latestPrices = change.current_pricing ? compareChannelPrices(change.after_pricing, change.current_pricing) : []
-    return { ...change, source: 'AICost', priceChanges, latestPrices, icon: modelMetadata.value.get(change.model_id)?.catalog.upstream_spec.icon }
+    const displayRates = (rates: typeof priceChanges) => rates.map(rate => ({ ...rate,
+      before: displayPriceRate(rate.field, rate.before), after: displayPriceRate(rate.field, rate.after),
+    }))
+    return { ...change, source: 'AICost', priceChanges: displayRates(priceChanges), latestPrices: displayRates(latestPrices), icon: modelMetadata.value.get(change.model_id)?.catalog.upstream_spec.icon }
   })
 })
 const acknowledging = reactive(new Set<string>())
@@ -458,7 +456,7 @@ async function acknowledgeChange(id: string) {
                 <thead><tr><th>比较项</th><th>变更前</th><th>变更后</th></tr></thead>
                 <tbody>
                   <tr v-for="rate in change.priceChanges" :key="JSON.stringify([rate.group, rate.field])">
-                    <td>{{ channelLabel(rate.group) }} · {{ priceDimensions[rate.field] }}</td>
+                    <td>{{ channelLabel(rate.group) }} · {{ priceFieldLabels[rate.field] }}</td>
                     <td :title="rate.before">{{ displayComparedPrice(rate.before) }}</td><td :title="rate.after">{{ displayComparedPrice(rate.after) }}</td>
                   </tr>
                   <tr v-for="field in change.fields" :key="field.field">
@@ -473,7 +471,7 @@ async function acknowledgeChange(id: string) {
                 <thead><tr><th>渠道价格</th><th>新增时</th><th>当前报价</th></tr></thead>
                 <tbody>
                   <tr v-for="rate in change.latestPrices" :key="JSON.stringify([rate.group, rate.field])">
-                    <td>{{ channelLabel(rate.group) }} · {{ priceDimensions[rate.field] }}</td>
+                    <td>{{ channelLabel(rate.group) }} · {{ priceFieldLabels[rate.field] }}</td>
                      <td :title="rate.before">{{ displayComparedPrice(rate.before) }}</td><td :title="rate.after">{{ displayComparedPrice(rate.after) }}</td>
                   </tr>
                 </tbody>

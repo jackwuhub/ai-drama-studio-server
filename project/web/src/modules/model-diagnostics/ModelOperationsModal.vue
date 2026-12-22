@@ -8,7 +8,7 @@ import { formatBusinessNumber, formatBusinessPercent, formatPriceEstimate } from
 import type { WorkspaceState } from '../../workspace/use-workspace'
 import CapabilityTemplateModal from './CapabilityTemplateModal.vue'
 import OperatorModelTestModal from './OperatorModelTestModal.vue'
-import { currentModelPriceEstimate, newModelPriceEstimate, priceFields, validMarkup } from './pricing'
+import { currentModelPriceEstimate, displayPriceRate, newModelPriceEstimate, priceFieldLabels, priceFields, validMarkup } from './pricing'
 
 const props = defineProps<{ state: WorkspaceState; modelId: string; modelType: UpstreamModelType; snapshotId?: string; importModelId?: string; icon?: unknown;
   blocker: string; offering?: UpstreamOffering; upstreamDescription?: string; preferredMode?: 'text_to_image' | 'image_to_image';
@@ -23,7 +23,6 @@ const savedDescription = ref('')
 const current = ref<OperatorModelConfiguration>()
 const markupInput = ref(props.newModel?.price.catalog_price?.markup_percent ?? props.newModel?.price.operator_declared?.markup_percent ?? '')
 const priceUnitLabels = { request: '按次', image: '按张', second: '按秒', token: '按 Token', tiered: '按实际用量 / 账单核对' }
-const priceFieldLabels: Record<string, string> = { per_request: '每次', per_image: '每张', per_second: '每秒', per_1000_uncached_input: '每千输入 Token', per_1000_output: '每千输出 Token', per_1000_cache_read: '每千缓存读取 Token', per_1000_cache_write: '每千缓存写入 Token' }
 const channels = ref<UpstreamChannel[]>([])
 const modelName = computed(() => props.newModel?.displayName?.trim() || props.offering?.display_name?.trim() || props.offering?.model_id || props.importModelId || props.modelId)
 const channelName = computed(() => {
@@ -154,7 +153,7 @@ const popupContainer = (trigger?: HTMLElement) => trigger?.closest<HTMLElement>(
                   <div v-if="priceUnit"><dt>计费方式</dt><dd>{{ priceUnitLabels[priceUnit] }}</dd></div>
                   <div v-if="newModel?.price.operator_declared"><dt>计费组</dt><dd>{{ newModel.price.operator_declared.billing_group }}</dd></div>
                    <div v-if="newModel?.price.operator_declared?.upstream_usd"><dt>声明的上游单价（元）</dt><dd>{{ formatBusinessNumber(newModel.price.operator_declared.upstream_usd) }}</dd></div>
-                    <div v-for="row in priceRows" :key="row.field"><dt>{{ current?.legacy_price_conversion ? '旧换算 · ' : current?.legacy_price_version_id ? '待保存 · ' : newModel ? '' : '已保存 · ' }}{{ priceFieldLabels[row.field] }}（积分）</dt><dd>{{ formatBusinessNumber(row.value) }}</dd></div>
+                    <div v-for="row in priceRows" :key="row.field"><dt>{{ current?.legacy_price_conversion ? '旧换算 · ' : current?.legacy_price_version_id ? '待保存 · ' : newModel ? '' : '已保存 · ' }}{{ priceFieldLabels[row.field] }}（积分）</dt><dd>{{ formatBusinessNumber(displayPriceRate(row.field, row.value)) }}</dd></div>
                  </dl>
                  <p v-if="current?.legacy_price_conversion" class="muted">此版本仍用旧换算。保存时按 1 元 = 1 积分重算，不改历史任务。</p>
                 <label v-if="supportsMarkup" for="model-price-markup">加价百分比</label>
@@ -168,7 +167,7 @@ const popupContainer = (trigger?: HTMLElement) => trigger?.closest<HTMLElement>(
                   <caption>参考估算（AiCost 标注的 $ 按人民币元计，1 元 = 1 积分，不换汇；不代表实际结算）</caption>
                   <thead><tr><th scope="col">计费维度</th><th scope="col">上游参考成本（元）</th><th scope="col">新平台预估（积分）</th></tr></thead>
                   <tbody><tr v-for="row in priceEstimate" :key="row.field">
-                      <th scope="row">{{ row.field === 'tiered_sample' ? '每百万 Token 示例' : priceFieldLabels[row.field] }}</th><td>{{ formatPriceEstimate(row.upstream) }}</td><td>{{ formatPriceEstimate(row.estimated) }}</td>
+                      <th scope="row">{{ priceFieldLabels[row.field] }}</th><td>{{ formatPriceEstimate(displayPriceRate(row.field, row.upstream)) }}</td><td>{{ formatPriceEstimate(displayPriceRate(row.field, row.estimated)) }}</td>
                   </tr></tbody>
                 </table>
                  <p v-if="priceEstimate.length && current?.price_preview?.tiered_sample" class="muted">示例按 {{ formatBusinessNumber(current.price_preview.tiered_sample.requests) }} 次请求计算，每次输入 {{ formatBusinessNumber(current.price_preview.tiered_sample.input_tokens_per_request) }} Token、输出 {{ formatBusinessNumber(current.price_preview.tiered_sample.output_tokens_per_request) }} Token，不计缓存。</p>
