@@ -27,6 +27,9 @@ type Connection struct {
 	Adapter string `json:"adapter"`
 	BaseURL string `json:"base_url"`
 	KeyEnv  string `json:"key_env"`
+	// BillingMode is explicit for fixed/usage settlement. Blank retains the
+	// legacy AiCost ledger behavior; no adapter is inferred from this value.
+	BillingMode string `json:"billing_mode,omitempty"`
 }
 
 func (c Connection) Scope() string { return "channel:" + c.ID }
@@ -52,7 +55,7 @@ func DecodeConnections(raw []byte) ([]Connection, error) {
 	}
 	seen := map[string]bool{}
 	for i, c := range list {
-		if !IsCustomConnectionID(c.ID) || seen[c.ID] || strings.TrimSpace(c.Name) != c.Name || c.Name == "" || len(c.Name) > 120 || strings.ContainsAny(c.Name, "\r\n\x00") || !keyEnv.MatchString(c.KeyEnv) {
+		if !IsCustomConnectionID(c.ID) || seen[c.ID] || strings.TrimSpace(c.Name) != c.Name || c.Name == "" || len(c.Name) > 120 || strings.ContainsAny(c.Name, "\r\n\x00") || !keyEnv.MatchString(c.KeyEnv) || (c.BillingMode != "" && c.BillingMode != "provider_ledger" && c.BillingMode != "response_usage") {
 			return nil, fmt.Errorf("invalid channel connection at index %d", i)
 		}
 		if c.Adapter != "aicost" || c.BaseURL != AICostOrigin {

@@ -1,6 +1,8 @@
 package aicost
 
 import (
+	"ai-drama-studio-server/internal/upstream"
+
 	"bytes"
 	"context"
 	"encoding/base64"
@@ -158,13 +160,11 @@ func (c *Client) submitImage(ctx context.Context, path, contentType string, payl
 	}
 	defer resp.Body.Close()
 	var result ImageResult
-	if values := resp.Header.Values("X-Oneapi-Request-Id"); len(values) == 1 && validImageID(values[0]) {
-		result.RequestID = values[0]
-	}
+	result.RequestID = upstream.CaptureLedgerRequestID(ctx, resp.Header.Values(upstream.LedgerRequestIDHeader))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return result, HTTPStatusError(resp.StatusCode)
 	}
-	if result.RequestID == "" {
+	if result.RequestID == "" && upstream.RequiresLedgerRequestID(ctx) {
 		return result, fmt.Errorf("%w: missing valid request ID", ErrResponse)
 	}
 	if resp.ContentLength > maxImageResponseBytes {
@@ -246,7 +246,7 @@ func (c *Client) GetImageStatus(ctx context.Context, taskID string) (ImageResult
 	}
 	for depth := 0; depth <= 3; depth++ {
 		var response imageEnvelope
-		if json.Unmarshal(body, &response) != nil || hasImageValue(response.Error) {
+		if json.Unmarshal(body, &response) != nil {
 			return ImageResult{}, ErrResponse
 		}
 		if len(response.TaskID) != 0 || len(response.Status) != 0 {
@@ -259,7 +259,17 @@ func (c *Client) GetImageStatus(ctx context.Context, taskID string) (ImageResult
 			if err != nil || !validImageTaskStatus(status) {
 				return ImageResult{}, ErrResponse
 			}
-			return ImageResult{TaskID: found, Status: status, Progress: progress}, nil
+			var code string
+			if hasImageValue(response.Error) {
+				if !mediaFailureStatus(status) {
+					return ImageResult{}, ErrResponse
+				}
+				code = mediaFailureCode(response.Error)
+			}
+			return ImageResult{TaskID: found, Status: status, Progress: progress, FailureCode: code}, nil
+		}
+		if hasImageValue(response.Error) {
+			return ImageResult{}, ErrResponse
 		}
 		body = bytes.TrimSpace(response.Data)
 		if len(body) == 0 || body[0] != '{' {

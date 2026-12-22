@@ -1,9 +1,10 @@
 import type { CapabilityDraft, CapabilitySuggestion, CapabilityTemplate, CapabilityValues, CapabilityCheck, CapabilitySaveStatus, CreateOperatorModelInput, CreateOperatorModelResult, ModelCapability, OperatorModelConfiguration, UpdateOperatorModelInput } from './model-templates'
 import { randomUUID } from '../shared/uuid.ts'
 import { businessFilterISO } from '../shared/business-time.ts'
+import type { PaymentApi, PaymentOrder, PaymentOrderFilters, PaymentPackage, PaymentPackageInput, PaymentRefund } from './payment-types.ts'
 import type {
-  ActivationCode, AdminGeneration, AdminGenerationClose, AdminGenerationFilters, AdminMediaDetail, AdminOverview, AdminOverviewAiPressure, AdminOverviewTask, AdminOverviewTaskFilter, AdminRecharge, AdminRedemption,
-  AdminReferral, AdminReferralFilters, AdminUser, AdminUserKeys, BoundActivation, ConsumptionPage,
+  ActivationCode, AdminGeneration, AdminGenerationClose, AdminGenerationFilters, AdminMediaDetail, AdminOverview, AdminOverviewAiPressure, AdminOverviewHistory, AdminOverviewLive, AdminOverviewTask, AdminOverviewTaskFilter, AdminRecharge, AdminRedemption,
+  AdminReferral, AdminReferralFilters, AdminUser, AdminUserDetail, AdminUserKeys, BoundActivation, ConsumptionPage,
   CreatedInviteCode, CreatedKey, Domain, Generation, GenerationListOptions, GenerationPage, GenerationRefund, GenerationSubmission, InviteCode, KeyJob, KeyModels, KeySummary, LoginResult,
   MediaGenerationInput, Membership, Model, ModelReviewGap, ModelUsage, OperatorCode, Page, PendingModelSnapshot, TextGenerationInput,
   Profile, PublicModel, RechargeFilters, RechargeResult, Redemption, ReverseResult,
@@ -33,7 +34,7 @@ export class ApiError extends Error {
 }
 
 /** Browser mode keeps its short-lived access token in memory only. */
-export class ApiClient {
+export class ApiClient implements PaymentApi {
   private token = ''
   private refreshToken = ''
   private expiresAt = 0
@@ -303,13 +304,13 @@ export class ApiClient {
   createInviteCode(note: string) { return this.request<CreatedInviteCode>('/invite-codes', 'POST', { note }) }
   inviteCodes(cursor = '') { return this.request<Page<InviteCode>>(`/invite-codes?limit=20${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`) }
   referrals(cursor = '') { return this.request<Page<{ user_id: string; account: string; bound_at: string }>>(`/referrals?limit=20${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`) }
-  adminReferrals(filters: AdminReferralFilters = {}, cursor = '') {
+  adminReferrals(filters: AdminReferralFilters = {}, cursor = '', signal?: AbortSignal) {
     const q = new URLSearchParams({ limit: '20' })
     if (filters.upstream_username) q.set('upstream_username', filters.upstream_username)
     if (filters.from) q.set('from', businessFilterISO(filters.from))
     if (filters.to) q.set('to', businessFilterISO(filters.to))
     if (cursor) q.set('cursor', cursor)
-    return this.request<Page<AdminReferral>>(`/admin/referrals?${q}`)
+    return this.request<Page<AdminReferral>>(`/admin/referrals?${q}`, 'GET', undefined, true, undefined, signal)
   }
   membership() { return this.request<Membership>('/me/activation') }
   redemptions(cursor = '') { return this.request<Page<Redemption>>(`/me/activation-codes?limit=20${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`) }
@@ -324,7 +325,9 @@ export class ApiClient {
   }
   bindActivation(userId: string, duration: string, key: string) { return this.request<BoundActivation>(`/admin/users/${encodeURIComponent(userId)}/activation-codes`, 'POST', { duration }, true, key) }
   adminUsers(search = '', cursor = '') { const encodedSearch = encodeURIComponent(search); const q = `limit=20${search ? `&search=${encodedSearch}` : ''}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`; return this.request<Page<AdminUser>>(`/admin/users?${q}`) }
-  adminUser(id: string) { return this.request<AdminUser>(`/admin/users/${encodeURIComponent(id)}`) }
+  adminUser(id: string, signal?: AbortSignal) {
+    return this.request<AdminUserDetail>(`/admin/users/${encodeURIComponent(id)}`, 'GET', undefined, true, undefined, signal, 'no-store')
+  }
   async adminUserKeys(id: string, signal?: AbortSignal) {
     if (this.domain !== 'admin') throw new ApiError('资源不存在', 404)
     return this.request<AdminUserKeys>(`/admin/users/${encodeURIComponent(id)}/api-keys`, 'GET', undefined, true, undefined, signal, 'no-store')
@@ -336,8 +339,30 @@ export class ApiClient {
   adminOperatorCodes(cursor = '') { return this.request<Page<OperatorCode>>(`/admin/activation-codes?limit=20&cursor=${encodeURIComponent(cursor)}`) }
   adminUserActivations(id: string, cursor = '') { return this.request<Page<AdminRedemption>>(`/admin/users/${encodeURIComponent(id)}/activation-codes?limit=20${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`) }
   rechargeUser(id: string, username: string, points: string, reason: string, key: string) { return this.request<UserRechargeResult>(`/admin/users/${encodeURIComponent(id)}/recharge`, 'POST', { username, points, reason }, true, key) }
-  adminRecharges(filters: RechargeFilters = {}, cursor = '') { const q = new URLSearchParams({ limit: '20' }); for(const [k,v] of Object.entries(filters)) if(v) q.set(k, (k === 'from' || k === 'to') ? businessFilterISO(v) : v); if(cursor) q.set('cursor',cursor); return this.request<Page<AdminRecharge>>(`/admin/recharges?${q}`) }
+  adminRecharges({ order_no: _orderNo, status: _status, ...filters }: RechargeFilters = {}, cursor = '') { const q = new URLSearchParams({ limit: '20' }); for(const [k,v] of Object.entries(filters)) if(v) q.set(k, (k === 'from' || k === 'to') ? businessFilterISO(v) : v); if(cursor) q.set('cursor',cursor); return this.request<Page<AdminRecharge>>(`/admin/recharges?${q}`) }
   reverseRecharge(id: string, reason: string, key: string) { return this.request<ReverseResult>(`/admin/recharges/${encodeURIComponent(id)}/reverse`, 'POST', { reason }, true, key) }
+  paymentStatus() { return this.request<{ enabled: boolean }>('/payments/status', 'GET', undefined, false, undefined, undefined, 'no-store') }
+  rechargePackages() { return this.request<Page<PaymentPackage>>('/me/recharge-packages', 'GET', undefined, true, undefined, undefined, 'no-store') }
+  createPaymentOrder(packageId: string, key: string, signal?: AbortSignal) { return this.request<PaymentOrder>('/me/payment-orders', 'POST', { packageId }, true, key, signal) }
+  paymentOrders(cursor = '') { return this.request<Page<PaymentOrder>>(`/me/payment-orders?${this.paymentQuery(cursor)}`, 'GET', undefined, true, undefined, undefined, 'no-store') }
+  paymentOrder(id: string, signal?: AbortSignal) { return this.request<PaymentOrder>(`/me/payment-orders/${encodeURIComponent(id)}`, 'GET', undefined, true, undefined, signal, 'no-store') }
+  adminPaymentPackages(cursor = '') { return this.request<Page<PaymentPackage>>(`/admin/payment-packages?${this.paymentQuery(cursor)}`, 'GET', undefined, true, undefined, undefined, 'no-store') }
+  createPaymentPackage(input: PaymentPackageInput) { return this.request<PaymentPackage>('/admin/payment-packages', 'POST', input) }
+  updatePaymentPackage(id: string, input: PaymentPackageInput) { return this.request<PaymentPackage>(`/admin/payment-packages/${encodeURIComponent(id)}`, 'PATCH', input) }
+  adminPaymentOrders(filters: PaymentOrderFilters = {}, cursor = '') {
+    return this.request<Page<PaymentOrder>>(`/admin/payment-orders?${this.paymentQuery(cursor, filters)}`, 'GET', undefined, true, undefined, undefined, 'no-store')
+  }
+  adminPaymentOrder(id: string) { return this.request<PaymentOrder>(`/admin/payment-orders/${encodeURIComponent(id)}`, 'GET', undefined, true, undefined, undefined, 'no-store') }
+  refreshPaymentOrder(id: string) { return this.request<PaymentOrder>(`/admin/payment-orders/${encodeURIComponent(id)}/refresh`, 'POST') }
+  refundPaymentOrder(id: string, amountFen: number, key: string) { return this.request<PaymentRefund>(`/admin/payment-orders/${encodeURIComponent(id)}/refunds`, 'POST', { amountFen }, true, key) }
+  private paymentQuery(cursor: string, filters: PaymentOrderFilters = {}) {
+    const query = new URLSearchParams({ limit: '20' })
+    for (const [key, value] of Object.entries(filters)) {
+      if (value) query.set(key, key === 'from' || key === 'to' ? businessFilterISO(value) : value)
+    }
+    if (cursor) query.set('cursor', cursor)
+    return query
+  }
   skillCatalog() { return this.request<SkillCatalog>('/admin/skill-catalog') }
   private skillCatalogItemPath(id: string) {
     if (!id || id === '.' || id === '..' || /[^a-z0-9._-]/i.test(id)) throw new ApiError('Skill 编号无效', 0)
@@ -490,6 +515,12 @@ export class ApiClient {
   adminOverview(days = 7, signal?: AbortSignal) {
     return this.request<AdminOverview>(`/admin/overview?${new URLSearchParams({ days: String(days) })}`, 'GET', undefined, true, undefined, signal)
   }
+  adminOverviewLive(signal?: AbortSignal) {
+    return this.request<AdminOverviewLive>('/admin/overview/live', 'GET', undefined, true, undefined, signal)
+  }
+  adminOverviewHistory(days = 7, signal?: AbortSignal) {
+    return this.request<AdminOverviewHistory>(`/admin/overview/history?${new URLSearchParams({ days: String(days) })}`, 'GET', undefined, true, undefined, signal)
+  }
   adminOverviewAiPressure(signal?: AbortSignal) {
     return this.request<AdminOverviewAiPressure>('/admin/overview/ai-pressure', 'GET', undefined, true, undefined, signal)
   }
@@ -503,14 +534,19 @@ export class ApiClient {
     for (const [key, value] of Object.entries(filters)) {
       if (!value) continue
       // Preserve drill-down timestamps verbatim, including any precision beyond milliseconds.
-      q.set(key, (key === 'from' || key === 'to') && !/(?:Z|[+-]\d\d:\d\d)$/.test(value) ? businessFilterISO(value) : value)
+      const text = String(value)
+      q.set(key, (key === 'from' || key === 'to') && !/(?:Z|[+-]\d\d:\d\d)$/.test(text) ? businessFilterISO(text) : text)
     }
     if (cursor) q.set('cursor', cursor)
     return this.request<GenerationPage<AdminGeneration>>(`/admin/generations?${q}`, 'GET', undefined, true, undefined, undefined, 'no-store')
   }
   async adminMediaDetail(id: string, signal?: AbortSignal) {
     if (this.domain !== 'admin') throw new ApiError('资源不存在', 404)
-    return this.request<AdminMediaDetail>(`/admin/generations/${encodeURIComponent(id)}`, 'GET', undefined, true, undefined, signal)
+    return this.request<AdminMediaDetail>(`/admin/generations/${encodeURIComponent(id)}`, 'GET', undefined, true, undefined, signal, 'no-store')
+  }
+  async manuallySettleGeneration(id: string, input: { request_id: string; consume_usd: string; refund_usd: string; reason: string }) {
+    if (this.domain !== 'admin') throw new ApiError('资源不存在', 404)
+    return this.request<{ status: 'succeeded' | 'settlement_pending' }>(`/admin/generations/${encodeURIComponent(id)}/manual-settlement`, 'POST', input)
   }
   refundGeneration(id: string, reason: string) {
     return this.request<GenerationRefund>(`/admin/generations/${encodeURIComponent(id)}/refund`, 'POST', { reason })
@@ -622,10 +658,10 @@ export function refundablePoints(charged: string | null, refunded: string): stri
   return remaining > 0n ? canonicalPoints(`${remaining / 1000000n}.${String(remaining % 1000000n).padStart(6, '0')}`) : '0'
 }
 
-export function formatActualCharge(task: { actual_charged_points: string | null; status: string }): string {
+export function formatActualCharge(task: { actual_charged_points: string | null; status: string; settlement_status?: string }): string {
   if (task.actual_charged_points != null) return formatPoints(task.actual_charged_points)
-  if (task.status === 'failed' || task.status === 'expired') return '未扣费'
-  return '待结算'
+  if (task.settlement_status === 'not_applicable' || task.settlement_status === 'not_charged') return '未扣费'
+  return '—'
 }
 
 export function validPoints(value: string) { return /^(?=\d)(?:0|[1-9]\d*)(?:\.\d{1,6})?$/.test(value) && Number(value) > 0 }

@@ -1,15 +1,15 @@
-import type { AdminOverview, AdminOverviewDay, AdminOverviewQueue } from '../../api/types'
+import type { AdminOverviewDay, AdminOverviewHistory } from '../../api/types'
 import { formatBusinessNumber, formatBusinessPercent } from '../../shared/business-number.ts'
 import { toBusinessWallTime } from '../../shared/business-time.ts'
+import { generationStatusLabel } from '../generations/status.ts'
 
 export const queueStages = [
-  { key: 'reserved', label: '已预占' },
-  { key: 'submitting', label: '提交中' },
-  { key: 'queued', label: '排队中' },
-  { key: 'running', label: '处理中' },
-  { key: 'submit_unknown', label: '提交待确认' },
-  { key: 'settlement_pending', label: '待结算' },
-] as const satisfies readonly { key: keyof AdminOverviewQueue; label: string }[]
+  { key: 'flow_submitting', label: generationStatusLabel('submitting') },
+  { key: 'flow_running', label: generationStatusLabel('running') },
+  { key: 'flow_submit_unknown', label: generationStatusLabel('submit_unknown') },
+  { key: 'flow_billing_ready', label: '后台计费中' },
+  { key: 'flow_settling', label: '结算中' },
+] as const
 
 export function validCount(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
@@ -70,7 +70,7 @@ export function taskSuccessRate(succeeded?: number, failed?: number) {
   return validCount(completed) && completed > 0 ? succeeded / completed * 100 : undefined
 }
 
-export function availableHistory(data?: AdminOverview | null) {
+export function availableHistory(data?: AdminOverviewHistory | null) {
   const stats = data?.stats
   return stats?.generated_at && Number.isFinite(Date.parse(stats.generated_at)) ? stats : null
 }
@@ -79,10 +79,4 @@ export function lastCoveredDay(value?: string | null) {
   const cutoff = Date.parse(value ?? '')
   // The source interval excludes its cutoff, including a cutoff exactly at midnight.
   return toBusinessWallTime(cutoff - 1).slice(0, 10)
-}
-
-export function activeTasks(queue?: AdminOverviewQueue | null) {
-  if (!queue || !queueStages.every(({ key }) => validCount(queue[key]))) return undefined
-  const total = queueStages.reduce((sum, { key }) => sum + queue[key], 0)
-  return validCount(total) ? total : undefined
 }

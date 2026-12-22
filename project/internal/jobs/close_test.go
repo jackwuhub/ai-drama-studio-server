@@ -1,14 +1,76 @@
 package jobs
 
 import (
+	"context"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 
 	"ai-drama-studio-server/internal/auth"
+	"ai-drama-studio-server/internal/testdb"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
+
+func TestClosePostedUndeliveredOnPostgres(t *testing.T) {
+	dsn := os.Getenv("JOBS_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("JOBS_TEST_DATABASE_URL not configured")
+	}
+	if err := testdb.Validate(dsn); err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	if err := testdb.VerifyConnected(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.Background())
+	for _, query := range []string{
+		`CREATE TEMP TABLE generation_jobs(id uuid, user_id uuid, status text, completed_at timestamptz, reservation_id uuid, reserved_points numeric DEFAULT 0,
+          result_reference text, upstream_task_id text, upstream_request_id text, due_points numeric, charged_points numeric DEFAULT 0, refunded_points numeric DEFAULT 0,
+          error_code text, created_at timestamptz DEFAULT now(), updated_at timestamptz DEFAULT now())`,
+		`CREATE TEMP TABLE upstream_calls(id uuid, job_id uuid, sequence_no int, status text, reconciliation_status text, completed_at timestamptz,
+          observed_result jsonb, inline_result bytea, upstream_task_id text, consume_raw numeric DEFAULT 0, refund_raw numeric DEFAULT 0,
+          upstream_request_id text, submitted_at timestamptz)`,
+		`CREATE TEMP TABLE unconfirmed_submission_checks(call_id uuid, matched_at timestamptz, checked_at timestamptz, consume_amount numeric, refund_amount numeric)`,
+		`CREATE TEMP TABLE usage_records(job_id uuid)`,
+		`CREATE TEMP TABLE wallet_ledger(user_id uuid, source_id uuid, entry_type text, delta_available numeric, delta_reserved numeric)`,
+		`INSERT INTO generation_jobs(id,user_id,status,upstream_request_id,due_points,charged_points) VALUES ('` + refundJobID + `','` + owner + `','submit_unknown','original',2,2)`,
+		`INSERT INTO upstream_calls(id,job_id,sequence_no,status,reconciliation_status,upstream_request_id,submitted_at) VALUES
+          (gen_random_uuid(),'` + refundJobID + `',1,'unknown','matched','original',now()-interval '20 minutes')`,
+	} {
+		if _, err := tx.Exec(ctx, query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lookup := detailFixtureReader{tx}
+	var id string
+	if err := lookup.QueryRow(ctx, closeGenerationSQL, refundJobID).Scan(&id); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("unposted liability cannot be closed: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO wallet_ledger VALUES ($1,$2,'generation_charge',-2,0)`, owner, refundJobID); err != nil {
+		t.Fatal(err)
+	}
+	if err := lookup.QueryRow(ctx, closeGenerationSQL, refundJobID).Scan(&id); err != nil || id != refundJobID {
+		t.Fatalf("verified charge may close only delivery: %s, %v", id, err)
+	}
+	var untouched bool
+	if err := tx.QueryRow(ctx, `SELECT j.status='expired' AND j.charged_points=2 AND j.due_points=2 AND c.status='unknown'
+	  AND c.upstream_request_id='original' AND (SELECT count(*) FROM wallet_ledger)=1
+	  FROM generation_jobs j JOIN upstream_calls c ON c.job_id=j.id`).Scan(&untouched); err != nil || !untouched {
+		t.Fatalf("closing delivery changed the charge or provider evidence: %t, %v", untouched, err)
+	}
+}
 
 func TestCloseGenerationPreservesChargesAndProviderEvidence(t *testing.T) {
 	tx := &refundTestTx{t: t, steps: []refundStep{

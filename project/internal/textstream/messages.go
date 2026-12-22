@@ -1,6 +1,8 @@
 package textstream
 
 import (
+	"ai-drama-studio-server/internal/upstream"
+
 	"bufio"
 	"bytes"
 	"context"
@@ -211,19 +213,17 @@ func (c *Client) StreamMessages(ctx context.Context, body []byte, emit func([]by
 	if err != nil {
 		return unknown, ErrRequest
 	}
-	req.GetBody = nil // Do not replay a billable POST after an uncertain submission.
 	req.Header.Set("Authorization", "Bearer "+c.token)
 	req.Header.Set("Anthropic-Version", anthropicVersion)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "text/event-stream")
-	resp, err := c.http.Do(req)
+	resp, diagnostic, err := c.doText(req, true)
 	if err != nil {
-		return unknown, ErrTransport
+		unknown.Diagnostic = diagnostic
+		return unknown, transportFailure(err)
 	}
 	defer resp.Body.Close()
-	if values := resp.Header.Values("X-Oneapi-Request-Id"); len(values) == 1 && requestIDPattern.MatchString(values[0]) {
-		unknown.RequestID = values[0]
-	}
+	unknown.RequestID = upstream.CaptureLedgerRequestID(ctx, resp.Header.Values(upstream.LedgerRequestIDHeader))
 	if resp.StatusCode != http.StatusOK {
 		unknown.Diagnostic = "messages_http_status"
 		unknown.HTTPStatus = resp.StatusCode
@@ -234,7 +234,7 @@ func (c *Client) StreamMessages(ctx context.Context, body []byte, emit func([]by
 		unknown.Diagnostic = "messages_unexpected_response_format"
 		return unknown, ErrResponse
 	}
-	s := messagesStream{model: model, emit: emit}
+	s := messagesStream{model: model, emit: observeStreamProgress(ctx, emit)}
 	usage, err := s.read(resp.Body)
 	if err != nil {
 		unknown.Frames = s.frames

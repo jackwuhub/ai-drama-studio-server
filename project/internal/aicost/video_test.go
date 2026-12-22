@@ -11,7 +11,23 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"ai-drama-studio-server/internal/upstream"
 )
+
+func TestResponseBillingAcceptsTaskWithoutLedgerHeader(t *testing.T) {
+	client := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"id":"task_1","status":"queued"}`)
+	})
+	hold := []byte(`{"model":"video","prompt":"hello"}`)
+	if _, err := client.CreateVideoTracked(t.Context(), hold); !errors.Is(err, ErrResponse) {
+		t.Fatalf("ledger mode must still require its tracking header: %v", err)
+	}
+	res, err := client.CreateVideoTracked(upstream.WithResponseBilling(t.Context()), hold)
+	if err != nil || res.TaskID != "task_1" || res.RequestID != "" {
+		t.Fatalf("response mode should use the verified original task: %+v %v", res, err)
+	}
+}
 
 func TestVideoPathsAndHeaders(t *testing.T) {
 	var paths []string

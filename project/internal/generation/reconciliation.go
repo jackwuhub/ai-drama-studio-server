@@ -8,6 +8,7 @@ import (
 
 	"ai-drama-studio-server/internal/aicosttest"
 	"ai-drama-studio-server/internal/workermetrics"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // RunReconciliation retries status and ledger reads for persisted submissions.
@@ -24,6 +25,7 @@ func (s *Service) runMonitoredReconciliation(ctx context.Context, logger *slog.L
 	if s == nil || s.DB == nil {
 		return
 	}
+	defer monitor.Stop()
 	var auditRequests chan struct{}
 	if s.Ledger != nil || len(s.Exits) != 0 {
 		auditRequests = make(chan struct{}, 1)
@@ -37,8 +39,28 @@ func (s *Service) runMonitoredReconciliation(ctx context.Context, logger *slog.L
 	}
 	ticker := time.NewTicker(reconciliationInterval)
 	defer ticker.Stop()
+	billingCtx, cancelBilling := context.WithCancel(ctx)
+	billingDone := make(chan struct{})
+	billingRequests := make(chan time.Time, 1)
+	go func() {
+		defer close(billingDone)
+		billingTick := time.NewTicker(reconciliationInterval)
+		defer billingTick.Stop()
+		runReconciliationScheduler(billingCtx, billingTick.C, reconciliationScheduler{
+			concurrency: 2, capacity: reconciliationBatchSize, timeout: 15 * time.Second, monitor: monitor, manual: billingRequests,
+			scan: func(ctx context.Context, cursor string) ([]pendingDispatch, error) {
+				return s.pendingReconciliation(ctx, cursor, "billing")
+			},
+			refresh: func(ctx context.Context, item pendingDispatch) {
+				if _, err := s.refreshDispatch(ctx, item.UserID, "", dispatchRecord{JobID: item.JobID}, "billing"); err != nil && ctx.Err() == nil &&
+					!errors.Is(err, aicosttest.ErrUnreconciled) && !errors.Is(err, aicosttest.ErrUsageRateLimited) && !errors.Is(err, ErrEvidence) {
+					logger.Debug("generation billing deferred", "job_id", item.JobID)
+				}
+			},
+		})
+	}()
+	defer func() { cancelBilling(); <-billingDone }()
 	monitor.Heartbeat(time.Now())
-	defer monitor.Stop()
 	logger.Info("generation reconciliation worker started", "interval_seconds", reconciliationInterval.Seconds(),
 		"batch_size", reconciliationBatchSize, "concurrency", reconciliationConcurrency)
 	defer logger.Info("generation reconciliation worker stopped")
@@ -47,6 +69,10 @@ func (s *Service) runMonitoredReconciliation(ctx context.Context, logger *slog.L
 		timeout: 15 * time.Second, monitor: monitor,
 		manual: manual,
 		onManual: func() {
+			select {
+			case billingRequests <- time.Now():
+			default:
+			}
 			if auditRequests != nil {
 				select {
 				case auditRequests <- struct{}{}:
@@ -55,17 +81,28 @@ func (s *Service) runMonitoredReconciliation(ctx context.Context, logger *slog.L
 			}
 		},
 		scan: func(ctx context.Context, cursor string) ([]pendingDispatch, error) {
-			if s.Ledger == nil && len(s.Exits) == 0 {
+			if s.Media == nil && len(s.Exits) == 0 {
 				return nil, nil
 			}
-			items, err := s.pendingReconciliation(ctx, cursor)
+			items, err := s.pendingReconciliation(ctx, cursor, "delivery")
 			if err != nil {
-				logger.Warn("generation reconciliation scan failed")
+				var pgErr *pgconn.PgError
+				if errors.As(err, &pgErr) {
+					logger.Warn("generation reconciliation scan failed", "lane", "delivery", "sqlstate", pgErr.Code)
+				} else {
+					logger.Warn("generation reconciliation scan failed", "lane", "delivery", "timeout", errors.Is(err, context.DeadlineExceeded))
+				}
 				monitor.RecordError(workermetrics.ErrorScanFailed, time.Now())
+			} else {
+				monitor.ScanRecovered(workermetrics.ErrorScanFailed, time.Now())
 			}
 			return items, err
 		},
-		beforeScan: func(ctx context.Context) { s.expireUnconfirmedSubmissions(ctx, logger, monitor) },
+		beforeScan: func(ctx context.Context) {
+			s.finalizeDeliveryDeadlines(ctx, logger, monitor)
+			s.recoverStaleSubmissions(ctx, logger, monitor)
+			s.expireUnconfirmedSubmissions(ctx, logger, monitor)
+		},
 		refresh: func(ctx context.Context, item pendingDispatch) {
 			if err := s.Refresh(ctx, item.UserID, "", item.JobID); err != nil {
 				// Never log arbitrary upstream errors, prompts, or credentials.
@@ -99,6 +136,37 @@ func (s *Service) runMonitoredReconciliation(ctx context.Context, logger *slog.L
 	})
 }
 
+func (s *Service) finalizeDeliveryDeadlines(ctx context.Context, logger *slog.Logger, monitor *workermetrics.Reconciliation) {
+	work, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err := s.updateDispatch(work, func(r repository) error {
+		_, err := r.expireTraceableDeliveries(work)
+		return err
+	}); err != nil {
+		logger.Warn("generation delivery deadline scan failed")
+		monitor.RecordError(workermetrics.ErrorSubmissionTimeoutFinalize, time.Now())
+	}
+}
+
+func (s *Service) recoverStaleSubmissions(ctx context.Context, logger *slog.Logger, monitor *workermetrics.Reconciliation) {
+	work, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	var items []pendingDispatch
+	err := s.updateDispatch(work, func(r repository) error {
+		var err error
+		items, err = r.recoverSubmitting(work)
+		return err
+	})
+	if err != nil {
+		logger.Warn("generation submission recovery failed")
+		monitor.RecordError(workermetrics.ErrorSubmissionTimeoutScan, time.Now())
+		return
+	}
+	for _, item := range items {
+		logger.Info("generation submission marked unknown for original request reconciliation", "job_id", item.JobID)
+	}
+}
+
 func (s *Service) expireUnconfirmedSubmissions(ctx context.Context, logger *slog.Logger, monitor *workermetrics.Reconciliation) {
 	work, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -126,7 +194,7 @@ func (s *Service) expireUnconfirmedSubmissions(ctx context.Context, logger *slog
 	}
 }
 
-func (s *Service) pendingReconciliation(ctx context.Context, cursor string) ([]pendingDispatch, error) {
+func (s *Service) pendingReconciliation(ctx context.Context, cursor, lane string) ([]pendingDispatch, error) {
 	query, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	tx, err := s.DB.Begin(query)
@@ -134,5 +202,5 @@ func (s *Service) pendingReconciliation(ctx context.Context, cursor string) ([]p
 		return nil, err
 	}
 	defer tx.Rollback(query)
-	return (repository{tx: tx}).pendingDispatches(query, cursor)
+	return (repository{tx: tx}).pendingDispatchLane(query, cursor, lane)
 }

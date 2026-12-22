@@ -65,7 +65,7 @@ const isRunning = computed(() => !!attempt.value && !pollPaused.value && !error.
 const progress = computed(() => attempt.value ? operatorTestProgress(attempt.value.mode, test.value, busy.value) : null)
 const issue = computed(() => operatorTestIssue(test.value))
 const lifecycle = new AbortController()
-const modelStorageKey = (model: string) => `drama-studio:operator-model-test:${JSON.stringify([props.state.mockMode, props.state.profile?.id ?? props.state.profile?.account, model, ...(props.candidateChannel ? [props.candidateChannel] : [])])}`
+const modelStorageKey = (model: string) => `drama-studio:operator-model-test:${JSON.stringify([false, props.state.profile?.id ?? props.state.profile?.account, model, ...(props.candidateChannel ? [props.candidateChannel] : [])])}`
 let storageKey = modelStorageKey(props.modelId)
 let receiptModelId = props.modelId
 let pollTimer: ReturnType<typeof setTimeout> | undefined
@@ -285,14 +285,8 @@ async function checkTest() {
     if (lifecycle.signal.aborted) return
     errorDetails.value = apiErrorDetails(failure)
     if (failure instanceof ApiError && failure.status === 404) {
-      if (props.state.mockMode) {
-        try { persist(null); error.value = '演示测试记录已重置，可重新发起模拟测试。' }
-        catch { storageBlocked.value = true; error.value = '无法清除原演示测试编号。' }
-        continuePolling = false
-      } else {
-        error.value = '暂未找到测试回执，无法确认上游是否已接收。'
-        if (current.id) { continuePolling = false; pollPaused.value = true }
-      }
+      error.value = '暂未找到测试回执，无法确认上游是否已接收。'
+      if (current.id) { continuePolling = false; pollPaused.value = true }
     } else {
       error.value = props.state.explain(failure)
       if (failure instanceof ApiError && [401, 403].includes(failure.status)) { continuePolling = false; pollPaused.value = true }
@@ -390,7 +384,6 @@ function prepareAnother() {
         <a-descriptions-item v-if="test" label="测试任务编号">{{ test.id }}</a-descriptions-item>
       </a-descriptions>
 
-      <p v-if="state.mockMode">演示模式：仅显示模拟结果，不调用上游。</p>
       <p v-else-if="!blocker && !attempt">开始测试会发起真实上游请求，可能产生计费，不改变模型上架状态。</p>
       <a-alert v-if="blocker" type="info" show-icon :message="blocker" />
       <a-alert v-if="error" type="error" show-icon :message="error" :description="errorDetails || undefined" />

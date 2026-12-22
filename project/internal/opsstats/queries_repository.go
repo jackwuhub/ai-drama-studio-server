@@ -1,5 +1,7 @@
 package opsstats
 
+import "ai-drama-studio-server/internal/jobstate"
+
 const lockRefreshSQL = `SELECT pg_try_advisory_xact_lock($1)`
 const cutoffSQL = `SELECT COALESCE($1::timestamptz,clock_timestamp())`
 const clearStatsSQL = `DELETE FROM public.ops_stats_half_hour`
@@ -165,14 +167,36 @@ ORDER BY ranking.metric,
    t.offering_id,t.capability`
 
 const financeSQL = readBounds + ` SELECT ` + financeTotalColumns + `
-FROM bounds b JOIN public.ops_stats_half_hour a ON a.bucket_start >= b.start_at AND a.bucket_start < b.end_at`
+ FROM bounds b JOIN public.ops_stats_half_hour a ON a.bucket_start >= b.start_at AND a.bucket_start < b.end_at`
 
-const queueSQL = `SELECT count(*) FILTER (WHERE status='reserved'), count(*) FILTER (WHERE status='submitting'),
-  count(*) FILTER (WHERE status='queued'), count(*) FILTER (WHERE status='running'),
-  count(*) FILTER (WHERE status='submit_unknown'), count(*) FILTER (WHERE status='settlement_pending'),
-  count(*) FILTER (WHERE status='submit_unknown' AND updated_at < transaction_timestamp() - interval '15 minutes'),
-  count(*) FILTER (WHERE status='settlement_pending' AND updated_at < transaction_timestamp() - interval '30 minutes'),
-  min(created_at) FILTER (WHERE status='submit_unknown'), min(created_at) FILTER (WHERE status='settlement_pending')
-FROM public.generation_jobs j WHERE status IN ('reserved','submitting','queued','running','submit_unknown','settlement_pending')
- AND (status<>'submit_unknown' OR NOT EXISTS (SELECT 1 FROM public.wallet_ledger l
-   WHERE l.entry_type='generation_charge' AND l.source_id=COALESCE(j.reservation_id,j.id) AND l.user_id=j.user_id))`
+// The shared projection also uses "processing" before delivery while a task is
+// merely in flight. Count it here only once there is a result to settle.
+const flowSettlingSQL = `(job_state.settlement_status IN ('awaiting_evidence','awaiting_bill','pending')
+    OR (job_state.settlement_status='processing' AND job_state.delivery_status='delivered'))`
+
+const flowRecentFailureSQL = `(` + jobstate.TaskStatus + `='failed'
+    AND j.completed_at > statement_timestamp() - interval '5 seconds' AND j.completed_at <= statement_timestamp())`
+
+const queueSQL = `SELECT count(*) FILTER (WHERE j.status='reserved'), count(*) FILTER (WHERE j.status='submitting'),
+  count(*) FILTER (WHERE j.status='queued'), count(*) FILTER (WHERE j.status='running'),
+  count(*) FILTER (WHERE j.status='submit_unknown' AND job_state.settlement_status<>'settled'), count(*) FILTER (WHERE j.status='settlement_pending'),
+  count(*) FILTER (WHERE j.status='submit_unknown' AND job_state.settlement_status<>'settled' AND state_evidence.submitted_at < statement_timestamp() - interval '15 minutes'),
+  count(*) FILTER (WHERE j.status='settlement_pending' AND COALESCE(NULLIF(to_jsonb(j)->>'billing_pending_since','')::timestamptz,state_call.completed_at,state_evidence.submitted_at) < statement_timestamp() - interval '30 minutes'),
+  min(state_evidence.submitted_at) FILTER (WHERE j.status='submit_unknown' AND job_state.settlement_status<>'settled'),
+  min(COALESCE(NULLIF(to_jsonb(j)->>'billing_pending_since','')::timestamptz,state_call.completed_at,state_evidence.submitted_at)) FILTER (WHERE j.status='settlement_pending'),
+  count(*) FILTER (WHERE job_state.delivery_status='unconfirmed'),
+  count(*) FILTER (WHERE job_state.settlement_status='awaiting_bill'),
+  count(*) FILTER (WHERE job_state.settlement_status='awaiting_evidence'),
+  count(*) FILTER (WHERE job_state.settlement_status='pending'),
+  count(*) FILTER (WHERE ` + jobstate.DeliveryReview + `),
+  count(*) FILTER (WHERE j.error_code='SUBMIT_TIMEOUT_UNCONFIRMED' AND j.completed_at >= statement_timestamp()-interval '24 hours'),
+  count(*) FILTER (WHERE state_evidence.observed AND job_state.delivery_status='delivered' AND job_state.settlement_status='processing'),
+  count(*) FILTER (WHERE ` + flowSettlingSQL + `),
+  count(*) FILTER (WHERE ` + jobstate.TaskStatus + `='submitting'),
+  count(*) FILTER (WHERE ` + jobstate.TaskStatus + `='running'),
+  count(*) FILTER (WHERE ` + flowRecentFailureSQL + `),
+  count(*) FILTER (WHERE ` + flowRecentFailureSQL + ` AND j.failure_source_stage='submitting'),
+  count(*) FILTER (WHERE ` + flowRecentFailureSQL + ` AND j.failure_source_stage='running'),
+  count(*) FILTER (WHERE ` + flowRecentFailureSQL + ` AND j.failure_source_stage='submit_unknown'),
+  count(*) FILTER (WHERE job_state.delivery_status='delivered' AND ` + flowSettlingSQL + `)
+  FROM public.generation_jobs j` + jobstate.Join

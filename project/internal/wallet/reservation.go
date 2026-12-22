@@ -66,7 +66,7 @@ func (s ReservationService) ReserveTx(ctx context.Context, tx pgx.Tx, in Reserve
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return out, err
 	}
-	if available.Cmp(amount) < 0 {
+	if available.Sign() <= 0 || available.Cmp(amount) < 0 {
 		return out, ErrInsufficientPoints
 	}
 	after, err := available.Add(amount.Neg())
@@ -122,12 +122,23 @@ func ChargePostpayTx(ctx context.Context, tx pgx.Tx, userID, jobID string, charg
 // HoldPostpayTx moves the quoted estimate into reserved points for a new job.
 // The caller owns the job transition and rolls back on error.
 func HoldPostpayTx(ctx context.Context, tx pgx.Tx, userID, jobID string, hold Amount) error {
-	return postHeldPoints(ctx, tx, userID, jobID, "generation_reserve", hold.Neg(), hold, nil)
+	return postHeldPoints(ctx, tx, userID, jobID, "generation_reserve", hold.Neg(), hold, nil, false)
 }
 
 // SettleHeldPostpayTx consumes the actual charge and returns the estimate to
 // available points in the same ledger entry. The actual charge can incur debt.
 func SettleHeldPostpayTx(ctx context.Context, tx pgx.Tx, userID, jobID string, hold, charge Amount, chargeKey func() error) error {
+	return settleHeldPostpay(ctx, tx, userID, jobID, hold, charge, chargeKey, false)
+}
+
+// SettleHeldPostpayStrictTx consumes reserved points and requires available
+// funds for any shortfall. This preserves the no-new-debt rule for legacy
+// per-unit billing while allowing a charge fully covered by its own hold.
+func SettleHeldPostpayStrictTx(ctx context.Context, tx pgx.Tx, userID, jobID string, hold, charge Amount, chargeKey func() error) error {
+	return settleHeldPostpay(ctx, tx, userID, jobID, hold, charge, chargeKey, true)
+}
+
+func settleHeldPostpay(ctx context.Context, tx pgx.Tx, userID, jobID string, hold, charge Amount, chargeKey func() error, requireAvailableForShortfall bool) error {
 	if hold.Sign() < 0 || charge.Sign() < 0 {
 		return ErrInput
 	}
@@ -135,7 +146,7 @@ func SettleHeldPostpayTx(ctx context.Context, tx pgx.Tx, userID, jobID string, h
 	if err != nil {
 		return err
 	}
-	return postHeldPoints(ctx, tx, userID, jobID, "generation_charge", delta, hold.Neg(), chargeKey)
+	return postHeldPoints(ctx, tx, userID, jobID, "generation_charge", delta, hold.Neg(), chargeKey, requireAvailableForShortfall)
 }
 
 // ReleasePostpayTx returns an estimate after a definitive job failure.
@@ -146,10 +157,10 @@ func ReleasePostpayTx(ctx context.Context, tx pgx.Tx, userID, jobID string, hold
 	if hold.Sign() < 0 {
 		return ErrInput
 	}
-	return postHeldPoints(ctx, tx, userID, jobID, "generation_release", hold, hold.Neg(), nil)
+	return postHeldPoints(ctx, tx, userID, jobID, "generation_release", hold, hold.Neg(), nil, false)
 }
 
-func postHeldPoints(ctx context.Context, tx pgx.Tx, userID, jobID, entry string, availableDelta, reservedDelta Amount, chargeKey func() error) error {
+func postHeldPoints(ctx context.Context, tx pgx.Tx, userID, jobID, entry string, availableDelta, reservedDelta Amount, chargeKey func() error, requireAvailableForShortfall bool) error {
 	if !validReservationTx(tx) || !validUUID(userID) || !validUUID(jobID) {
 		return ErrInput
 	}
@@ -162,12 +173,15 @@ func postHeldPoints(ctx context.Context, tx pgx.Tx, userID, jobID, entry string,
 		if reservedDelta.Sign() < 0 {
 			return ErrInput
 		}
-		if available.Cmp(reservedDelta) < 0 {
+		if available.Sign() <= 0 || available.Cmp(reservedDelta) < 0 {
 			return ErrInsufficientPoints
 		}
 		if reservedDelta.Sign() == 0 {
 			return nil
 		}
+	}
+	if requireAvailableForShortfall && availableDelta.Sign() < 0 && available.Cmp(availableDelta.Neg()) < 0 {
+		return ErrInsufficientPoints
 	}
 	available, err = available.Add(availableDelta)
 	if err != nil {

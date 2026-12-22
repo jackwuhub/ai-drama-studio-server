@@ -124,10 +124,11 @@ func (r repository) generationAdmissionTime(ctx context.Context, userID, keyID s
 	return now, err
 }
 
-func (r repository) requirePositiveWallet(ctx context.Context, userID string) error {
-	var positive bool
-	err := r.tx.QueryRow(ctx, `SELECT available_points>0 FROM public.wallets WHERE user_id=$1 FOR UPDATE`, userID).Scan(&positive)
-	if errors.Is(err, pgx.ErrNoRows) || (err == nil && !positive) {
+func (r repository) requireWalletFunds(ctx context.Context, userID string, minimum wallet.Amount) error {
+	var funded bool
+	err := r.tx.QueryRow(ctx, `SELECT available_points>0 AND available_points >= $2::text::numeric
+		FROM public.wallets WHERE user_id=$1 FOR UPDATE`, userID, minimum.String()).Scan(&funded)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && !funded) {
 		return wallet.ErrInsufficientPoints
 	}
 	return err
@@ -341,7 +342,7 @@ func (r repository) checkKeyLiabilities(ctx context.Context, keyID, userID, offe
 			LEFT JOIN public.model_publication_reviews r ON r.id=c.dispatch_review_id
 			`+activationJoin+`
 			WHERE k.points_limit IS NOT NULL AND j.api_key_id=k.id AND j.reservation_id IS NULL
-			AND (j.status IN ('submitting','running','submit_unknown','settlement_pending') OR (j.status='failed' AND j.due_points IS NOT NULL))
+			AND (j.status IN ('submitting','running','submit_unknown','settlement_pending') OR (j.status='failed' AND (j.due_points IS NOT NULL OR j.error_code='DELIVERY_DEADLINE_EXCEEDED')))
 			AND NOT EXISTS (SELECT 1 FROM public.wallet_ledger l WHERE l.entry_type='generation_charge' AND l.source_id=j.id)) liabilities
 		WHERE k.id=$1 AND k.user_id=$2 AND k.status='active'
 		AND `+apikey.ModelAccessPredicateSQL("$3::uuid")+`

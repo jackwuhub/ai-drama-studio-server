@@ -62,6 +62,11 @@ func normalizeDays(days int) int {
 	return min(days, maxDays)
 }
 
+// ReadHistory returns the range-bound projection without reading the live queue.
+func (s *Service) ReadHistory(ctx context.Context, days int) (Report, error) {
+	return s.readHistory(ctx, days)
+}
+
 // Read returns a consistent projection and, independently, a live queue across
 // all dates. A queue query failure leaves Queue nil without hiding history.
 func (s *Service) Read(ctx context.Context, days int) (Report, error) {

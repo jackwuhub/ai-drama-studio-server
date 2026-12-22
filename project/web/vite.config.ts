@@ -16,10 +16,6 @@ export default defineConfig(({ mode }) => ({
         target: loadEnv(mode, process.cwd(), 'VITE_').VITE_API_PROXY_TARGET || 'http://127.0.0.1:8080',
         changeOrigin: false,
       },
-      '/model-test-fixtures/': {
-        target: loadEnv(mode, process.cwd(), 'VITE_').VITE_API_PROXY_TARGET || 'http://127.0.0.1:8080',
-        changeOrigin: false,
-      },
     },
   },
   build: {

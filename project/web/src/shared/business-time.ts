@@ -1,5 +1,4 @@
 export const BUSINESS_TIME_ZONE = 'Asia/Shanghai'
-export const BUSINESS_TIME_LABEL = '北京时间（UTC+8）'
 const offset = '+08:00'
 const offsetMs = 8 * 60 * 60 * 1000
 const wallTime = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?$/
@@ -29,6 +28,6 @@ export function businessFilterInstant(value: string): number {
 
 export function businessFilterISO(value: string): string {
   const instant = businessFilterInstant(value)
-  if (!Number.isFinite(instant)) throw new Error('日期时间无效，请重新选择（UTC+8）')
+  if (!Number.isFinite(instant)) throw new Error('日期时间无效，请重新选择')
   return new Date(instant).toISOString()
 }

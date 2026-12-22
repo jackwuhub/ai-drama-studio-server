@@ -1,15 +1,16 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="dark">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="color-scheme" content="light dark" />
+    <meta name="color-scheme" content="dark light" />
     <script>
       // Resolve appearance before the application and stylesheet load.
       let appearance;
       try { appearance = localStorage.getItem('drama-studio:appearance'); } catch {}
-      document.documentElement.dataset.theme = appearance === 'light' || appearance === 'dark'
-        ? appearance : (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+      document.documentElement.dataset.theme = appearance === 'light' ||
+        (appearance === 'system' && typeof matchMedia === 'function' && !matchMedia('(prefers-color-scheme: dark)').matches)
+        ? 'light' : 'dark';
     </script>
     <link rel="icon" type="image/png" sizes="32x32" href="/brand/yuchuang-32.png" />
     <title>禹创工坊 · 运营后台</title>

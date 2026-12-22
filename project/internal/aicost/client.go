@@ -59,8 +59,12 @@ func NewFromEnv(name string) (*Client, error) {
 }
 
 // NewClient uses a server-configured token with the fixed production origin.
-func NewClient(token string) (*Client, error) {
-	return newClient(trustedOrigin, token)
+func NewClient(token string, wrap ...func(http.RoundTripper) http.RoundTripper) (*Client, error) {
+	c, err := newClient(trustedOrigin, token)
+	if err == nil && len(wrap) > 0 {
+		c.http.Transport = wrap[0](c.http.Transport)
+	}
+	return c, err
 }
 
 // newClient accepts another origin only for same-package httptest tests. Never

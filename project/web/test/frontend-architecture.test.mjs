@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { createMockApi } from '../src/api/mock.ts'
+import { createMockApi } from './fixtures/mock.ts'
 
 const read = path => readFileSync(new URL(path, import.meta.url), 'utf8')
 
@@ -27,6 +27,8 @@ test('glass styling includes portalled overlays and preserves solid table backgr
   assert.match(glass, /:is\(\.pro-content, \.pro-auth-content, \.ant-modal, \.ant-drawer, \.ant-popover\) :is\(\s*\.ant-btn-default, \.ant-btn-dashed, \.ant-btn-primary/)
   assert.match(glass, /@media \(prefers-reduced-motion: no-preference\)[\s\S]*animation: glass-modal-zoom-in/)
   assert.match(glass, /@keyframes glass-modal-zoom-in \{ from \{ transform: scale\(\.86\); \} to \{ transform: none; \} \}/)
+  assert.match(glass, /:is\(\.ant-modal\.ant-zoom-leave, \.ant-modal-mask\.ant-fade-leave\) \{\s*visibility: hidden;\s*animation: none;/)
+  assert.doesNotMatch(glass, /glass-modal-zoom-out/)
   assert.match(glass, /\.ant-modal-content \{\s*-webkit-backdrop-filter: blur\(9px\);\s*backdrop-filter: blur\(9px\)/)
   assert.match(glass, /:is\(\.ant-dropdown, \.ant-select-dropdown, \.ant-picker-dropdown, \.ant-popover, \.ant-tooltip\):is\([^)]+\.ant-slide-up-enter[^)]+\) \{[^}]+opacity: 1;/)
   assert.match(glass, /@keyframes glass-popup-in \{ from \{ translate: 0 3px; \} to \{ translate: none; \} \}/)
@@ -37,27 +39,29 @@ test('login and overview keep default sizing while other workspace pages use sma
   assert.doesNotMatch(read('../src/App.vue'), /component-size/)
   const layout = read('../src/layouts/WorkspaceLayout.vue')
   assert.match(layout, /<a-config-provider :component-size="!state\.profile \|\| state\.currentTab === '概览' \? undefined : 'small'"/)
-  assert.match(layout, /<header class="pro-auth-header">[^\n]*<a-tag v-if="state\.mockMode" color="orange">/)
   assert.doesNotMatch(read('../src/components/auth/AuthPanel.vue'), /\bsize="large"/)
+  const referrals = read('../src/modules/admin-referrals/index.vue')
+  assert.doesNotMatch(referrals, /\b(?:component-size|size)\s*=/)
+  assert.doesNotMatch(referrals, /\.ant-table-cell[^{}]*\{[^}]*\bpadding(?:-[\w-]+)?\s*:/)
   assert.doesNotMatch(read('../src/modules/model-diagnostics/index.vue'), /\.model-table[^{}]*\{[^}]*\bpadding(?:-inline)?:/)
 })
 
-test('mock mode is development-only and real API uses configurable base URL', () => {
+test('the workspace uses the configured service URL with no bundled mock API', () => {
   const workspace = read('../src/workspace/use-workspace.ts')
   const client = read('../src/api/client.ts')
-  const mock = read('../src/api/mock.ts')
-  assert.match(workspace, /const mockMode = import\.meta\.env\.VITE_API_MODE === 'mock'\s*\n/)
-  assert.match(workspace, /VITE_API_BASE_URL/)
-  assert.match(workspace, /mockMode \? createMockApi\(domain\) : new ApiClient\(domain, fetch, import\.meta\.env\.VITE_API_BASE_URL \|\| '', undefined, false, true\)/)
+  assert.match(workspace, /const api = new ApiClient\(domain, fetch, import\.meta\.env\.VITE_API_BASE_URL \|\| '', undefined, false, true\)/)
+  assert.doesNotMatch(workspace, /createMockApi|VITE_API_MODE|VITE_BROWSER_FLOW/)
+  assert.doesNotMatch(read('../src/layouts/WorkspaceLayout.vue'), /开发模拟数据|隔离验收/)
   assert.match(client, /\$\{this\.baseUrl\}\/api\/v1/)
-  assert.match(mock, /示例文字模型/)
-  assert.match(mock, /mock-only/)
+  for (const filename of ['mock.ts', 'mock-activation-export.ts', 'mock-usage.ts']) {
+    assert.equal(existsSync(new URL(`../src/api/${filename}`, import.meta.url)), false)
+  }
 })
 
 test('both workspaces restore and maintain browser sessions without a manual renewal action', () => {
   const workspace = read('../src/workspace/use-workspace.ts')
   const account = read('../src/modules/account/index.vue')
-  assert.match(workspace, /ref\(!mockMode \|\| api\.hasSession\(\)\)/)
+  assert.match(workspace, /const restoringSession = ref\(true\)/)
   assert.match(workspace, /await api\.maintainBrowserSession\(\)/)
   assert.match(workspace, /visibilitychange/)
   assert.doesNotMatch(account, /续签会话|state\.refreshSession/)
@@ -69,20 +73,22 @@ test('user and admin page maps load their respective feature views', () => {
   assert.match(layout, /'积分钱包': defineAsyncComponent\(\(\) => import\('\.\.\/modules\/wallet\/index\.vue'\)\)/)
   assert.match(layout, /'用户管理': defineAsyncComponent\(\(\) => import\('\.\.\/modules\/users\/index\.vue'\)\)/)
   assert.match(layout, /'激活码': defineAsyncComponent\(\(\) => import\('\.\.\/modules\/admin-activations\/index\.vue'\)\)/)
-  assert.match(layout, /title: 'WORKSPACE \/ 工作空间', items: \[[^\]]*'激活码'[^\]]*'我的账户'/)
-  assert.match(layout, /'开发者工具'/)
+  assert.match(layout, /title: '用户与权限', items: \[[^\]]*'激活码'/)
+  assert.match(layout, /title: '创作与开发'/)
+  assert.match(layout, /title: '钱包与积分'.*'购买积分', '我的充值记录'.*'积分钱包'/)
+  assert.match(layout, /title: '财务与积分'.*'积分套餐'.*'充值记录'/)
 })
 
 test('the user workspace has no activation page, navigation entry, or membership display or request', () => {
   const layout = read('../src/layouts/WorkspaceLayout.vue')
   const userPages = layout.slice(layout.indexOf('const userPages'), layout.indexOf('const adminPages'))
-  const userNavigation = layout.match(/title: '工作空间', items: \[[^\]]*\]/)?.[0]
+  const userNavigation = layout.match(/title: '创作与开发'[\s\S]*?(?=function label)/)?.[0]
   assert.ok(userNavigation)
   assert.doesNotMatch(userPages + userNavigation, /激活码|activations/)
   assert.doesNotMatch(layout, /激活与会员/)
   assert.doesNotMatch(read('../src/modules/overview/index.vue'), /激活|会员|membership/i)
   const workspace = read('../src/workspace/use-workspace.ts')
-  assert.match(workspace, /if \(!admin && tab === '激活码'\) return/)
+  assert.match(workspace, /if \(tab !== '概览' && !tabs\.value\.includes\(tab\)\) return/)
   assert.doesNotMatch(workspace, /api\.(membership|redemptions|redeem)\(/)
 })
 
@@ -116,46 +122,64 @@ test('UTC+8 date pickers emit wall-clock string values for API filters', () => {
     assert.ok(pickers.length > 0, `${page} has a picker`)
     for (const picker of pickers) assert.match(picker, /value-format="YYYY-MM-DDTHH:mm:ss"/)
   }
-  const referrals = read('../src/modules/admin-referrals/index.vue')
-  assert.match(referrals, /:active-key="Array\.from\(state\.expandedReferralUpstreams\)"/)
-  assert.match(referrals, /new Set\(Array\.isArray\(keys\)/)
 })
 
-test('the operator task page shows a read-only flow and filters status in the list', () => {
+test('the operator homepage owns the read-only flow while the task list keeps status filters', () => {
   const view = read('../src/modules/admin-generations/index.vue')
   assert.doesNotMatch(view, /<StatusCards|generationStatusOptions|<EChart|adminOverview\(|近 7 天任务趋势/)
-  assert.match(view, /<a-table-column key="status"[^>]*><template[^>]*>\s*\{\{ adminStatusLabel\(record\) \}\}\s*<div[^>]*>\{\{ taskSettlementLabel\(record\) \}\}<\/div>\s*<\/template>/)
-  assert.match(view, /inspectedTask\.status_reason === 'response_incomplete'[^>]*>\s*<dt>状态原因<\/dt><dd>响应不完整/)
-  assert.match(view, /<\/script>\s*<template>\s*<GenerationFlow\b[^>]+:counts="state\.adminGenerationCounts"[^>]+@refresh="state\.refreshAdminGenerations"\s*\/>/)
+  assert.match(view, /<a-table-column key="status"[^>]*><template[^>]*>\s*<a-tag>[^<]*taskDeliveryProgressLabel\(record\)[^<]*<\/a-tag>\s*<a-tooltip v-if="failureReason\(record\)"[\s\S]*?<\/a-tooltip>\s*<div[^>]*>\{\{ reviewReason\(record\) \}\}<\/div>\s*<\/template>/)
+  assert.match(view, /<a-table-column key="settlement_status"[^>]*><template[^>]*>\{\{ taskSettlementLabel\(record\) \}\}/)
+  assert.match(view, /liveTask\.status_reason === 'response_incomplete'[^>]*>\s*<dt>状态原因<\/dt><dd>响应不完整/)
+  assert.doesNotMatch(view, /GenerationFlow/)
+  const overview = read('../src/modules/admin-overview/index.vue')
+  assert.match(overview, /<div class="live-grid">[\s\S]*?id="ops-queue"[\s\S]*?id="ops-pressure"[\s\S]*?id="ops-host"[\s\S]*?<\/section>\s*<GenerationFlow class="live-flow" :queue="queue" \/>\s*<\/div>/)
+  assert.match(overview, /\.live-flow \{ grid-column: 1 \/ -1; align-self: start; \}/)
+  assert.match(overview, /\.live-section \{ container: overview-live \/ inline-size;/)
+  assert.match(overview, /@container overview-live \(min-width: 640px\) \{\s*\.live-grid \{ grid-template-columns: repeat\(2, minmax\(0, 1fr\)\);/)
+  assert.match(overview, /@container overview-live \(min-width: 940px\) \{\s*\.live-grid \{ grid-template-columns: minmax\(0, 1\.1fr\) repeat\(2, minmax\(0, 1fr\)\);/)
   assert.match(view, /<a-card title="生成任务运营列表"[\s\S]*?<a-form[^>]+@submit\.prevent="submitFilters"[\s\S]*?<\/a-form>[\s\S]*?<a-table class="task-table"/)
-  assert.match(view, /origins\.every\(origin => origin\.bottom <= boundary\)/)
-  assert.match(view, /<Teleport v-if="filterTarget && filterShortcut" :to="filterTarget">\s*<div[^>]*class="task-header-filters"[^>]*>\s*<a-select[^>]*@change="changeQuickType"[^>]*\/>\s*<a-select[^>]*@change="changeQuickStatus"[^>]*\/>\s*<\/div>\s*<\/Teleport>/)
-  assert.match(view, /prefers-reduced-motion: reduce[\s\S]*control\.animate/)
-  assert.match(view, /label="模型 ID（精确匹配）"[^>]*><a-input v-model:value="state\.adminGenerationFilters\.model_id"/)
+  assert.doesNotMatch(view, /filterTarget|filterShortcut|task-header-filters/)
+  assert.doesNotMatch(read('../src/layouts/WorkspaceLayout.vue'), /taskFilterTarget/)
+  for (const [label, field] of [['用户名', 'username'], ['模型 ID', 'model_id'], ['配置 UUID', 'offering_id']]) {
+    assert.ok(view.includes(`label="${label}"><a-input v-model:value="state.adminGenerationFilters.${field}" placeholder="精确匹配"`))
+  }
   const flow = read('../src/modules/admin-generations/GenerationFlow.vue')
-  for (const step of ['start', 'reserved', 'submitting', 'queued', 'running', 'result', 'succeeded', 'submit_unknown', 'failed', 'settlement_pending', 'resume']) {
-    assert.match(flow, new RegExp(`id: '${step}', column:`))
+  for (const step of ['start', 'submitting', 'running', 'evidence', 'delivered', 'submit_unknown', 'failed', 'billing_worker', 'settling', 'settled']) {
+    assert.match(flow, new RegExp(`id: '${step}', label:`))
   }
-  for (const branch of ['submit_unknown', 'failed', 'timeout-to-failed', 'settlement_pending', 'settled', 'resume', 'resume-to-result', 'resume-to-failed']) {
-    assert.match(flow, new RegExp(`id: '${branch}', from:`))
-  }
-  assert.match(flow, /查到原任务并确认有结果，可进入结算[\s\S]*上游明确失败则归入失败/)
-  assert.match(flow, /class="branch-light" pathLength="100"/)
-  assert.match(flow, /class="flow-rail" tabindex="0" role="region"/)
-  assert.match(flow, /\.flow-rail \{[^}]*overflow-x: auto/)
-  assert.match(flow, /\.flow-map \{[^}]*min-width: 1000px/)
-  assert.doesNotMatch(flow, /\.paths\s*[^{}]*\{[^}]*display: none/)
-  assert.match(flow, /\.has-flow \.branch-light[^}]+animation: branch-sweep/)
-  assert.doesNotMatch(flow, /emit\('select'/)
+  assert.match(flow, /id: 'async-handoff', from: 'evidence', to: 'billing_worker'/)
+  assert.match(flow, /class="flow-rail"[^>]* role="region"/)
+  assert.doesNotMatch(flow, /overflow-x:\s*auto|min-width:\s*1000px|emit\('select'/)
+  assert.match(flow, /@container task-flow \(width < \d+px\)/)
+  assert.doesNotMatch(flow, /animation: branch-sweep|flowCounts|failureIncrease/)
   assert.match(view, /v-model:value="state\.adminGenerationFilters\.status"/)
-  assert.match(flow, /v-if="node\.filter && node\.id !== 'succeeded'"/)
-  assert.match(flow, /:disabled="busy" @click="emit\('refresh'\)"/)
-  assert.match(flow, /@media \(prefers-reduced-motion: reduce\)/)
   const options = read('../src/modules/generations/status.ts')
   const cards = read('../src/modules/generations/StatusCards.vue')
   assert.match(options, /settlement_pending: '待结算'/)
   assert.match(cards, /:aria-pressed="status === option\.value"/)
   assert.match(cards, /formatBusinessNumber\(statusCount\(option\.value\)\)/)
+})
+
+test('share relationship tables retain column headers and use text-only empty rows', () => {
+  const view = read('../src/modules/invites/index.vue')
+  for (const [source, empty] of [['inviteCodes', '暂无邀请码'], ['referrals', '暂无直属下游']]) {
+    const table = view.split(`:data-source="state.${source}"`)[1].split('</a-table>')[0]
+    assert.match(table, new RegExp(`<template #emptyText>[^\n]*正在读取…[^\n]*${empty}`))
+    assert.match(table, /<a-table-column/)
+  }
+  assert.doesNotMatch(view, /<a-empty|<a-table v-if=/)
+})
+
+test('invite history fits its card without a horizontal scroll requirement or size overrides', () => {
+  const view = read('../src/modules/invites/index.vue')
+  const table = view.split(':data-source="state.inviteCodes"')[1].split('</a-table>')[0]
+  assert.doesNotMatch(table, /:scroll=|\bsize\s*=/)
+  assert.equal((table.match(/<a-table-column\b/g) ?? []).length, 3)
+  assert.match(table, /record\.note\?\.trim\(\)/)
+  assert.match(table, /<time[^>]+:datetime="record\.created_at"/)
+  assert.match(table, /inviteStatus\(record\.status\)/)
+  assert.match(view, /status === 'active'\) return '可用'/)
+  assert.match(view, /status === 'disabled'\) return '已停用'/)
 })
 
 test('task lists preserve column widths and move operator billing detail out of rows', () => {
@@ -164,7 +188,9 @@ test('task lists preserve column widths and move operator billing detail out of 
   assert.match(table, /table-layout="fixed"[^>]+:scroll=/)
   assert.match(table, /class="cell-ellipsis" :title="record\.model \|\| record\.model_id"/)
   assert.doesNotMatch(table, /upstream_consume_raw|reserved_points|data-index="id"/)
-  assert.match(admin, /<a-drawer title="任务摘要"[\s\S]*inspectedTask\.upstream_consume_raw[\s\S]*退还积分/)
+  const drawer = admin.slice(admin.indexOf('<a-drawer title="任务详情"'), admin.indexOf('</a-drawer>'))
+  assert.match(drawer, /inspectedTask\.upstream_consume_raw/)
+  assert.doesNotMatch(drawer, /退还积分/)
   assert.match(table, /title="上游净成本（元）"[^>]*>[\s\S]*:title="upstreamNetCost\(record\)"/)
   assert.match(admin, /上游原始退款（元）<\/dt><dd>\{\{ state\.formatPoints\(inspectedTask\.upstream_refund_raw\) \}\}/)
   assert.doesNotMatch(admin.slice(admin.indexOf('<template>')), /USD|美元/)
@@ -174,7 +200,7 @@ test('task lists preserve column widths and move operator billing detail out of 
   assert.match(user, /class="task-cell-ellipsis" :title="state\.publicText\(record\.model/)
 })
 
-test('development mock writes remain visible through scoped reads', async () => {
+test('test fixture writes remain visible through scoped reads', async () => {
   const creator = createMockApi('user')
   const creatorLogin = await creator.login('creator', 'demo password')
   creator.setToken(creatorLogin.access_token, creatorLogin.refresh_token)
@@ -349,11 +375,10 @@ test('development mock writes remain visible through scoped reads', async () => 
   assert.deepEqual(inherited.pricing_rule, { unit: 'request', per_request: '0.450000' })
 })
 
-test('activation paging uses opaque cursors and submitted operator filters', () => {
+test('activation paging uses opaque cursors', () => {
   const workspace = read('../src/workspace/use-workspace.ts')
   const client = read('../src/api/client.ts')
   assert.match(client, /redemptions\(cursor = ''\).*cursor=/)
   assert.match(client, /operatorCodes\(cursor = ''\).*cursor=/)
   assert.match(workspace, /api\.operatorCodes\(cursor\)/)
-  assert.match(workspace, /api\.adminReferrals\(submittedReferralFilters, adminReferralCursor\.value\)/)
 })

@@ -3,7 +3,9 @@ package httpapi
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -38,8 +40,9 @@ type pressureActive struct {
 }
 
 type pressurePoint struct {
-	Time   time.Time `json:"time"`
-	Active int       `json:"active"`
+	Time     time.Time `json:"time"`
+	Active   int       `json:"active"`
+	Requests int       `json:"requests"`
 }
 
 type pressureSnapshot struct {
@@ -55,6 +58,80 @@ type pressureSnapshot struct {
 
 func newAIPressure(now time.Time) *aiPressure {
 	return &aiPressure{latest: now.Truncate(pressureStep), filled: 1}
+}
+
+// APIPressure keeps the two HTTP boundaries separate from generation concurrency.
+type APIPressure struct{ downstream, upstream *aiPressure }
+
+func NewAPIPressure() *APIPressure {
+	now := time.Now()
+	return &APIPressure{newAIPressure(now), newAIPressure(now)}
+}
+
+func (s *APIPressure) downstreamMiddleware(c *gin.Context) {
+	path := c.FullPath()
+	if c.Request.Method == http.MethodOptions || !(strings.HasPrefix(path, "/v1/") || strings.HasPrefix(path, "/v1beta/") || strings.HasPrefix(path, "/api/v1/") && !strings.HasPrefix(path, "/api/v1/admin/")) {
+		c.Next()
+		return
+	}
+	started := time.Now()
+	s.downstream.begin(0, started)
+	defer func() {
+		s.downstream.end(0, started, time.Now(), pressureTimeout(c.Writer.Status(), c.Request.Context().Err()))
+	}()
+	c.Next()
+}
+
+type pressureTransport struct {
+	next  http.RoundTripper
+	meter *aiPressure
+}
+
+func (s *APIPressure) WrapUpstream(next http.RoundTripper) http.RoundTripper {
+	return pressureTransport{next, s.upstream}
+}
+
+func (t pressureTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	started := time.Now()
+	t.meter.begin(0, started)
+	res, err := t.next.RoundTrip(req)
+	status := 0
+	if res != nil {
+		status = res.StatusCode
+	}
+	finish := func(err error) {
+		t.meter.end(0, started, time.Now(), pressureTimeout(status, err) || pressureTimeout(status, req.Context().Err()))
+	}
+	if err != nil || res == nil || res.Body == nil || res.Body == http.NoBody {
+		finish(err)
+	} else {
+		res.Body = &pressureBody{ReadCloser: res.Body, finish: finish}
+	}
+	return res, err
+}
+
+type pressureBody struct {
+	io.ReadCloser
+	once   sync.Once
+	finish func(error)
+}
+
+func (b *pressureBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err != nil {
+		b.once.Do(func() { b.finish(err) })
+	}
+	return n, err
+}
+func (b *pressureBody) Close() error {
+	err := b.ReadCloser.Close()
+	b.once.Do(func() { b.finish(err) })
+	return err
+}
+
+func pressureTimeout(status int, err error) bool {
+	var timeout interface{ Timeout() bool }
+	return status == http.StatusGatewayTimeout || status == http.StatusRequestTimeout || errors.Is(err, context.DeadlineExceeded) || errors.As(err, &timeout) && timeout.Timeout()
 }
 
 func (s *aiPressure) total() int { return s.active[0] + s.active[1] + s.active[2] }
@@ -109,7 +186,7 @@ func (s *aiPressure) snapshot(now time.Time) pressureSnapshot {
 	var completed, timeouts, maxMS int
 	for offset := s.filled - 1; offset >= 0; offset-- {
 		b := &s.buckets[(s.index+pressureSlots-offset)%pressureSlots]
-		r.Trend = append(r.Trend, pressurePoint{s.latest.Add(-time.Duration(offset) * pressureStep).UTC(), b.peak})
+		r.Trend = append(r.Trend, pressurePoint{s.latest.Add(-time.Duration(offset) * pressureStep).UTC(), b.peak, b.started})
 		r.Peak = max(r.Peak, b.peak)
 		r.Requests += b.started
 		completed += b.completed
@@ -142,10 +219,19 @@ func (s *aiPressure) snapshot(now time.Time) pressureSnapshot {
 
 const aiPressureContextKey = "ai-interface-pressure"
 
-func registerAIPressureRoute(admin *gin.RouterGroup, s *aiPressure) {
+func registerAIPressureRoute(admin *gin.RouterGroup, s *aiPressure, traffic ...*APIPressure) {
 	admin.GET("/overview/ai-pressure", func(c *gin.Context) {
 		c.Header("Cache-Control", "no-store")
-		c.JSON(http.StatusOK, s.snapshot(time.Now()))
+		now := time.Now()
+		if len(traffic) > 0 && traffic[0] != nil {
+			c.JSON(http.StatusOK, struct {
+				pressureSnapshot
+				Downstream pressureSnapshot `json:"downstream"`
+				Upstream   pressureSnapshot `json:"upstream"`
+			}{s.snapshot(now), traffic[0].downstream.snapshot(now), traffic[0].upstream.snapshot(now)})
+			return
+		}
+		c.JSON(http.StatusOK, s.snapshot(now))
 	})
 }
 
@@ -177,7 +263,7 @@ func trackAIRequest(c *gin.Context, capability string) func() {
 	s.begin(kind, started)
 	return func() {
 		status := c.Writer.Status()
-		timeout := status == http.StatusGatewayTimeout || status == http.StatusRequestTimeout || errors.Is(c.Request.Context().Err(), context.DeadlineExceeded)
+		timeout := pressureTimeout(status, c.Request.Context().Err())
 		s.end(kind, started, time.Now(), timeout)
 	}
 }

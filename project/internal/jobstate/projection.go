@@ -1,0 +1,54 @@
+// Package jobstate defines the operational projection shared by task lists and counters.
+package jobstate
+
+// Join expects generation_jobs aliased j. Only durable evidence can advance
+// delivery or billing; a provider's acceptance ID is not a result.
+const Join = `
+  LEFT JOIN public.upstream_calls state_call ON state_call.job_id=j.id AND state_call.sequence_no=1
+  LEFT JOIN public.price_versions state_price ON state_price.id=j.price_version_id AND state_price.offering_id=j.offering_id
+ CROSS JOIN LATERAL (SELECT EXISTS (
+  SELECT 1 FROM public.wallet_ledger state_ledger
+  WHERE state_ledger.entry_type='generation_charge' AND state_ledger.user_id=j.user_id
+    AND state_ledger.source_id=COALESCE(j.reservation_id,j.id)
+    AND -(state_ledger.delta_available+state_ledger.delta_reserved)=j.charged_points
+ ) AS posted,
+ (jsonb_typeof(state_call.observed_result)='object'
+   AND state_call.observed_result->>'operator_confirmed' IS DISTINCT FROM 'true') AS observed,
+  COALESCE(state_call.submitted_at,j.created_at) AS submitted_at,
+  COALESCE(to_jsonb(state_price)->('upstream_'||'reference'),to_jsonb(j)->'model_billing_snapshot'->('upstream_'||'reference'))->>'billing_mode'='response_usage' AS response_billing,
+  COALESCE(to_jsonb(state_price)->>'billing_unit',to_jsonb(j)->'model_billing_snapshot'->>'billing_unit') AS billing_unit,
+  NULLIF(to_jsonb(state_call)->>('upstream_'||'request_id'),'') IS NOT NULL AS has_request) state_evidence
+ CROSS JOIN LATERAL (SELECT
+ CASE WHEN j.status='expired' THEN 'closed' WHEN j.status='failed' THEN 'failed'
+       WHEN to_jsonb(j)->>'task_completed_at' IS NOT NULL OR state_evidence.observed OR (j.status='succeeded' AND state_call.observed_result->>'operator_confirmed' IS DISTINCT FROM 'true') THEN 'delivered'
+      WHEN j.status IN ('submit_unknown','succeeded') THEN 'unconfirmed' ELSE 'pending' END AS delivery_status,
+ CASE WHEN state_evidence.posted OR (j.status='succeeded' AND j.charged_points=0) THEN 'settled'
+      WHEN j.due_points IS NOT NULL THEN 'pending'
+       WHEN state_evidence.observed AND state_evidence.response_billing AND state_evidence.billing_unit='token' AND
+         (state_call.observed_result->>'usage_unavailable'='true' OR state_call.observed_result->>'input_tokens' IS NULL OR state_call.observed_result->>'output_tokens' IS NULL) THEN 'awaiting_evidence'
+       WHEN state_evidence.observed AND state_evidence.response_billing THEN 'processing'
+       WHEN j.status='failed' AND to_jsonb(j)->>'error_code'='DELIVERY_DEADLINE_EXCEEDED' THEN
+         CASE WHEN state_evidence.response_billing OR NOT state_evidence.has_request THEN 'awaiting_evidence' ELSE 'awaiting_bill' END
+       WHEN state_evidence.observed THEN CASE WHEN state_evidence.has_request THEN 'awaiting_bill' ELSE 'awaiting_evidence' END
+       WHEN j.status IN ('failed','expired') THEN 'not_applicable' ELSE 'processing' END AS settlement_status
+ ) job_state
+ CROSS JOIN LATERAL (SELECT CASE
+  WHEN job_state.delivery_status IN ('unconfirmed','pending') AND state_evidence.posted THEN 'charged_undelivered'
+  WHEN job_state.delivery_status='unconfirmed' AND state_evidence.submitted_at <= statement_timestamp()-interval '15 minutes' THEN 'submission_unconfirmed'
+  WHEN job_state.delivery_status='pending' AND j.status IN ('running','queued','submitting','reserved') AND
+       state_evidence.submitted_at <= statement_timestamp()-CASE WHEN j.capability='text' THEN interval '15 minutes' ELSE interval '60 minutes' END THEN 'result_unverified'
+  WHEN job_state.settlement_status IN ('awaiting_bill','pending') AND state_call.reconciliation_status='mismatch' THEN 'billing_mismatch'
+  WHEN job_state.settlement_status IN ('awaiting_bill','pending') AND
+        COALESCE(NULLIF(to_jsonb(j)->>'billing_pending_since','')::timestamptz,state_call.completed_at,state_evidence.submitted_at) <= statement_timestamp()-interval '30 minutes' THEN 'billing_overdue'
+  ELSE '' END AS review_reason) job_review`
+
+const DeliveryReview = `(job_review.review_reason IN ('charged_undelivered','submission_unconfirmed','result_unverified'))`
+
+// TaskStatus is the public task classification. Reservations and upstream
+// queueing are internal details, not extra task states.
+const TaskStatus = `(CASE
+  WHEN job_state.delivery_status='delivered' THEN 'succeeded'
+  WHEN job_state.delivery_status IN ('failed','closed') THEN 'failed'
+  WHEN job_state.delivery_status='unconfirmed' THEN 'submit_unknown'
+  WHEN j.status IN ('reserved','submitting') THEN 'submitting'
+  ELSE 'running' END)`

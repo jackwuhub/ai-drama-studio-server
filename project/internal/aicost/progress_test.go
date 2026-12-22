@@ -100,7 +100,7 @@ func TestProgressSurvivesClientPollingAndTrackedSubmission(t *testing.T) {
 }
 
 func TestMediaTaskFailureDisclosesOnlyRecognizedCodes(t *testing.T) {
-	for _, kind := range []string{"image", "video"} {
+	for _, kind := range []string{"image", "image status", "video"} {
 		for _, tc := range []struct{ status, id, code, want string }{
 			{"failed", "task_1", "insufficient_quota", "insufficient_quota"},
 			{"failed", "task_1", "private-code", ""},
@@ -112,11 +112,16 @@ func TestMediaTaskFailureDisclosesOnlyRecognizedCodes(t *testing.T) {
 			})
 			var code string
 			var err error
-			if kind == "image" {
+			switch kind {
+			case "image":
 				var result ImageResult
 				result, err = c.GetImageResult(t.Context(), "task_1")
 				code = result.FailureCode
-			} else {
+			case "image status":
+				var result ImageResult
+				result, err = c.GetImageStatus(t.Context(), "task_1")
+				code = result.FailureCode
+			default:
 				var result VideoStatus
 				result, err = c.GetVideoStatus(t.Context(), "task_1")
 				code = result.FailureCode

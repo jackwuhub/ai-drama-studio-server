@@ -2,9 +2,11 @@ package httpapi
 
 import (
 	"encoding/json"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -26,7 +28,7 @@ func TestAIPressureWindowKeepsSpikesAndExpiresSamples(t *testing.T) {
 		s.end(i%3, start, start.Add(100*time.Millisecond), i == 0)
 	}
 	done := s.snapshot(start.Add(6 * time.Second))
-	if len(done.Trend) != 2 || done.Trend[0].Active != 5 || done.Trend[1].Active != 0 || done.Active.Total != 0 || done.Requests != 5 || *done.P95MS != 100 || *done.TimeoutRate != .2 {
+	if len(done.Trend) != 2 || done.Trend[0].Active != 5 || done.Trend[0].Requests != 5 || done.Trend[1].Active != 0 || done.Trend[1].Requests != 0 || done.Active.Total != 0 || done.Requests != 5 || *done.P95MS != 100 || *done.TimeoutRate != .2 {
 		t.Fatalf("unexpected recent snapshot: %+v", done)
 	}
 	expired := s.snapshot(start.Add(5 * time.Minute))
@@ -62,5 +64,53 @@ func TestAIPressureRequiresOperatorAuthentication(t *testing.T) {
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/admin/overview/ai-pressure", nil))
 	if w.Code != http.StatusUnauthorized {
 		t.Fatalf("unexpected status: %d", w.Code)
+	}
+}
+
+type pressureTestTransport func(*http.Request) (*http.Response, error)
+
+func (f pressureTestTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestAPIPressureSeparatesUserTrafficAndUpstreamStreaming(t *testing.T) {
+	meter := NewAPIPressure()
+	client := &http.Client{Transport: meter.WrapUpstream(pressureTestTransport(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("stream")), Request: r}, nil
+	}))}
+	r := gin.New()
+	r.Use(meter.downstreamMiddleware)
+	registerAIPressureRoute(r.Group("/api/v1/admin"), newAIPressure(time.Now()), meter)
+	r.GET("/healthz", func(c *gin.Context) { c.Status(http.StatusOK) })
+	r.POST("/v1/chat/completions", func(c *gin.Context) {
+		response, err := client.Get("https://example.invalid/model")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if meter.upstream.snapshot(time.Now()).Active.Total != 1 || meter.downstream.snapshot(time.Now()).Active.Total != 1 {
+			t.Fatal("both request boundaries must stay active while the upstream body is open")
+		}
+		if _, err := io.ReadAll(response.Body); err != nil {
+			t.Fatal(err)
+		}
+		if err := response.Body.Close(); err != nil {
+			t.Fatal(err)
+		}
+		c.Status(http.StatusOK)
+	})
+	r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil))
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/admin/overview/ai-pressure", nil))
+	var got struct{ Downstream, Upstream pressureSnapshot }
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	for _, sample := range []pressureSnapshot{got.Downstream, got.Upstream} {
+		var count int
+		for _, point := range sample.Trend {
+			count += point.Requests
+		}
+		if sample.Requests != 1 || count != 1 || sample.Active.Total != 0 || sample.TimeoutRate == nil || *sample.TimeoutRate != 0 {
+			t.Fatalf("short request missing or counted twice: %+v", sample)
+		}
 	}
 }

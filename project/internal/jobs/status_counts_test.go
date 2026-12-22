@@ -16,7 +16,7 @@ func TestStatusCountQueriesShareScopeButNotStatusOrPagination(t *testing.T) {
 		list, counts, filters, group string
 	}{
 		{userListSQL, userStatusCountsSQL, userListScopeSQL, "j.status"},
-		{adminListSQL, adminStatusCountsSQL, adminListScopeSQL, adminDisplayStatusSQL},
+		{adminListSQL, adminStatusCountsSQL, adminListScopeSQL, adminTaskFilterStatusSQL},
 	} {
 		if !strings.Contains(tc.list, tc.filters) || !strings.Contains(tc.counts, tc.filters) {
 			t.Fatalf("list and status count scopes differ: %s / %s", tc.list, tc.counts)
@@ -29,6 +29,14 @@ func TestStatusCountQueriesShareScopeButNotStatusOrPagination(t *testing.T) {
 		if !strings.Contains(tc.counts, "GROUP BY "+tc.group) {
 			t.Errorf("unexpected status grouping: %s", tc.counts)
 		}
+	}
+}
+
+func TestAdminDeliveredFilterDoesNotDependOnSettlement(t *testing.T) {
+	if !strings.Contains(adminTaskFilterStatusSQL, "WHEN job_state.delivery_status='delivered' THEN 'succeeded'") ||
+		!strings.Contains(adminListSQL, adminTaskFilterStatusSQL+`=$7`) ||
+		!strings.Contains(adminListSQL, `job_state.settlement_status=$11`) {
+		t.Fatal("delivery and billing must be independently filterable")
 	}
 }
 
@@ -76,7 +84,7 @@ func TestUserGenerationStatusCountsAcrossPagesAndEmptySelection(t *testing.T) {
 	id := "00000000-0000-0000-0000-000000000012"
 	olderID := "00000000-0000-0000-0000-000000000011"
 	makeRow := func(id string, created time.Time) mockReadRow {
-		return mockReadRow{id, "image_edit", "model", "succeeded", "1", created, now, true, (*string)(nil), "0", (*string)(nil), "0.000000", "demo-edit", "", "available", &now, []byte(nil)}
+		return mockReadRow{id, "image_edit", "model", "succeeded", "1", created, now, true, (*string)(nil), "0", (*string)(nil), "0.000000", "demo-edit", "", "available", &now, []byte(nil), "delivered", "settled"}
 	}
 	older := makeRow(olderID, now.Add(-time.Minute))
 	q := &mockQueryer{
@@ -120,7 +128,7 @@ func TestAdminGenerationStatusCountsApplyNonStatusFilters(t *testing.T) {
 		t.Fatalf("empty selected status erased counts: %+v, %v", p, err)
 	}
 	if q.countQuery != adminStatusCountsSQL || !strings.Contains(q.countQuery, "n.call_name=$5") ||
-		!reflect.DeepEqual(q.countArgs, []any{f.Username, f.Type, f.From, f.To, f.ModelID, f.OfferingID}) || q.args[4] != f.ModelID || q.args[6] != "failed" {
+		!reflect.DeepEqual(q.countArgs, []any{f.Username, f.Type, f.From, f.To, f.ModelID, f.OfferingID, f.SettlementStatus, f.NeedsReview}) || q.args[4] != f.ModelID || q.args[6] != "failed" {
 		t.Fatalf("unexpected count scope or row selection: %q %v / %v", q.countQuery, q.countArgs, q.args)
 	}
 }
@@ -130,7 +138,7 @@ func TestAdminOfferingCursorDoesNotCrossOfferingsOrNameFilter(t *testing.T) {
 	const second = "00000000-0000-4000-8000-000000000006"
 	f := AdminFilter{OfferingID: first}
 	cursor := encodeCursor(time.Now(), owner, adminCursorScope(f))
-	for _, other := range []AdminFilter{{OfferingID: second}, {ModelID: first}, {}} {
+	for _, other := range []AdminFilter{{OfferingID: second}, {ModelID: first}, {}, {OfferingID: first, NeedsReview: true}, {OfferingID: first, SettlementStatus: "awaiting_bill"}} {
 		if _, err := page(cursor, 20, adminCursorScope(other)); !errors.Is(err, ErrInvalid) {
 			t.Fatalf("cursor from offering accepted in different scope %+v: %v", other, err)
 		}

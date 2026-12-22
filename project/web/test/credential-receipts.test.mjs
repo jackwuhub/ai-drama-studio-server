@@ -1,26 +1,9 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import ts from 'typescript'
-import { createRenderer } from 'vue'
+import { createRenderer, nextTick } from 'vue'
+import { loadWorkspace } from './fixtures/load-workspace.mjs'
 
-const toModule = source => `data:text/javascript,${encodeURIComponent(source)}`
-const src = path => new URL(`../src/${path}.ts`, import.meta.url).href
-const imports = {
-  vue: import.meta.resolve('vue'),
-  '../api': toModule(`export * from '${src('api/types')}'; export * from '${src('api/client')}'`),
-  '../api/mock': toModule('export function createMockApi() { return { hasSession: () => false } }'),
-  '../api/types': src('api/types'),
-  '../shared/sensitive-attempt': src('shared/sensitive-attempt'),
-  '../shared/points.ts': src('shared/points'),
-  '../shared/business-time.ts': src('shared/business-time'),
-  '../utils/referral-groups': src('utils/referral-groups'),
-}
-const js = ts.transpileModule(readFileSync(new URL(src('workspace/use-workspace')), 'utf8'), {
-  compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
-}).outputText
-const { useWorkspace } = await import(toModule(`const env = { VITE_API_MODE: 'mock' };
-${js.replaceAll('import.meta.env.', 'env.').replace(/from ['"]([^'"]+)['"]/g, (_, name) => `from ${JSON.stringify(imports[name])}`)}`))
+const useWorkspace = await loadWorkspace()
 
 test('new invite and Key receipts survive navigation only within their signed-in workspace session', async t => {
   const originalWindow = globalThis.window, originalDocument = globalThis.document
@@ -33,14 +16,15 @@ test('new invite and Key receipts survive navigation only within their signed-in
     globalThis.document = originalDocument
   })
   const renderer = createRenderer({ createComment: () => ({}), insert() {}, remove() {} })
-  function mount() {
+  async function mount() {
     let state
     const app = renderer.createApp({ setup() { state = useWorkspace('user'); return () => null } })
     apps.add(app)
     app.mount({})
+    await nextTick()
     return { state, unmount() { app.unmount(); apps.delete(app) } }
   }
-  const { state, unmount } = mount()
+  const { state, unmount } = await mount()
   let signedIn = true
   state.profile.value = { id: 'creator' }
   const inviteRows = [], keyRows = []
@@ -146,7 +130,7 @@ test('new invite and Key receipts survive navigation only within their signed-in
   finishInvite(addInvite('M1NO2P'))
   await lateInvite
   assert.equal(state.freshInvite.value, null)
-  const reloaded = mount().state
+  const { state: reloaded } = await mount()
   assert.equal(reloaded.freshInvite.value, null)
   assert.equal(reloaded.freshKey.value, null)
 })

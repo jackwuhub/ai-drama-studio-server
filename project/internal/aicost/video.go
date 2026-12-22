@@ -1,6 +1,8 @@
 package aicost
 
 import (
+	"ai-drama-studio-server/internal/upstream"
+
 	"bytes"
 	"context"
 	"encoding/json"
@@ -48,10 +50,11 @@ func (c *Client) CreateVideo(ctx context.Context, payload json.RawMessage) ([]by
 // available, is returned even if the HTTP response or task metadata is invalid.
 // A transport error after submission has an unknown outcome. Do not retry the POST automatically.
 func (c *Client) CreateVideoTracked(ctx context.Context, payload json.RawMessage) (VideoResult, error) {
-	return trackedVideoResult(c.submitVideo(ctx, payload))
+	body, requestID, err := c.submitVideo(ctx, payload)
+	return trackedVideoResultForMode(body, requestID, err, upstream.RequiresLedgerRequestID(ctx))
 }
 
-func trackedVideoResult(body []byte, requestID string, err error) (VideoResult, error) {
+func trackedVideoResultForMode(body []byte, requestID string, err error, requireLedgerID bool) (VideoResult, error) {
 	result := VideoResult{RequestID: requestID}
 	if err != nil {
 		return result, err
@@ -59,7 +62,7 @@ func trackedVideoResult(body []byte, requestID string, err error) (VideoResult, 
 	status, err := parseVideoStatus(body)
 	result.TaskID, result.Status, result.Progress = status.TaskID, status.Status, status.Progress
 	result.FailureCode = status.FailureCode
-	if requestID == "" {
+	if requestID == "" && requireLedgerID {
 		return result, ErrResponse
 	}
 	return result, err
@@ -191,9 +194,7 @@ func (c *Client) videoRequest(ctx context.Context, method, path string, payload 
 	}
 	defer resp.Body.Close()
 	var requestID string
-	if values := resp.Header.Values("X-Oneapi-Request-Id"); len(values) == 1 && validImageID(values[0]) {
-		requestID = values[0]
-	}
+	requestID = upstream.CaptureLedgerRequestID(ctx, resp.Header.Values(upstream.LedgerRequestIDHeader))
 	if resp.StatusCode != http.StatusOK && !(method == http.MethodPost && resp.StatusCode == http.StatusAccepted) {
 		return nil, requestID, HTTPStatusError(resp.StatusCode)
 	}

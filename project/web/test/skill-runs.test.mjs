@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { ApiClient, ApiError } from '../src/api/client.ts'
-import { createMockApi } from '../src/api/mock.ts'
+import { createMockApi } from './fixtures/mock.ts'
 
 test('operator Skill records use an authenticated read-only offset and stage request', async () => {
   const page = {

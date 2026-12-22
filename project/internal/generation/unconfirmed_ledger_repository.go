@@ -17,12 +17,14 @@ type unconfirmedLedgerCall struct{ job, owner, call, request string }
 // fresh lookup; they were not checked against the admission quota unit.
 const claimUnconfirmedLedgerSQL = `WITH candidate AS (
  SELECT j.id AS job_id,j.user_id AS owner_id,c.id AS call_id,c.upstream_request_id
- FROM public.generation_jobs j JOIN public.upstream_calls c ON c.job_id=j.id AND c.sequence_no=1
- LEFT JOIN public.unconfirmed_submission_checks a ON a.call_id=c.id
- WHERE j.reservation_id IS NULL AND ` + dispatchProvenanceSQL + `
+  FROM public.generation_jobs j JOIN public.upstream_calls c ON c.job_id=j.id AND c.sequence_no=1
+  LEFT JOIN public.price_versions p ON ` + dispatchPriceJoinSQL + `
+  LEFT JOIN public.unconfirmed_submission_checks a ON a.call_id=c.id
+  WHERE j.reservation_id IS NULL AND ` + dispatchProvenanceSQL + ` AND NOT (` + dispatchResponsePricedSQL + `)
     AND ((j.status='submit_unknown' AND c.status='unknown' AND c.submitted_at <= statement_timestamp()-interval '10 minutes')
-      OR (j.status='running' AND c.submitted_at <= statement_timestamp()-interval '5 minutes')
-      OR (j.status='settlement_pending' AND c.status='succeeded'))
+       OR (j.status='running' AND to_jsonb(c)->>'observed_result' IS NULL AND c.submitted_at <= statement_timestamp()-interval '5 minutes')
+       OR (j.status='settlement_pending' AND c.status='succeeded')
+       OR (j.status='failed' AND to_jsonb(j)->>'error_code'='DELIVERY_DEADLINE_EXCEEDED'))
     AND NULLIF(c.upstream_request_id,'') IS NOT NULL
     AND NOT EXISTS (SELECT 1 FROM public.wallet_ledger l WHERE l.entry_type='generation_charge' AND l.source_id=j.id AND l.user_id=j.user_id)
     AND (a.call_id IS NULL OR a.checked_at <= statement_timestamp()-interval '5 minutes')
@@ -76,12 +78,17 @@ func (s *Service) checkOutstandingLedger(ctx context.Context, logger *slog.Logge
 	}
 	usage, err := clients.Ledger.ReconcileUsage(ctx, call.request, d.Model)
 	if err != nil {
+		if errors.Is(err, aicosttest.ErrUsageConflict) {
+			s.recordLedgerConflict(ctx, logger, call)
+			return
+		}
 		logger.Debug("outstanding generation ledger not confirmed", "job_id", call.job,
 			"rate_limited", errors.Is(err, aicosttest.ErrUsageRateLimited))
 		return
 	}
 	consume, refund, ok := verifiedLedgerBill(usage, contract.Billing.QuotaPerUSD)
 	if !ok {
+		s.recordLedgerConflict(ctx, logger, call)
 		return
 	}
 	evidence := PostpayEvidence{Source: "upstream_log", UpstreamEventID: call.request, ConsumeRaw: consume, RefundRaw: refund}
@@ -90,6 +97,21 @@ func (s *Service) checkOutstandingLedger(ctx context.Context, logger *slog.Logge
 	})
 	if err != nil {
 		logger.Warn("generation ledger settlement deferred", "job_id", call.job)
+	}
+}
+
+func (s *Service) recordLedgerConflict(ctx context.Context, logger *slog.Logger, call unconfirmedLedgerCall) {
+	if err := s.updateDispatch(ctx, func(r repository) error {
+		// A pending settlement already has matched evidence recorded. A new
+		// conflict must be visible without changing its last verified amounts.
+		_, err := r.tx.Exec(ctx, `WITH active_job AS (
+			 SELECT id,status FROM public.generation_jobs WHERE id=$3 AND status IN ('running','submit_unknown','settlement_pending') FOR UPDATE
+			) UPDATE public.upstream_calls c SET reconciliation_status='mismatch'
+			FROM active_job j WHERE c.id=$1 AND c.job_id=j.id AND c.upstream_request_id=$2
+			AND (c.reconciliation_status='pending' OR (c.reconciliation_status='matched' AND j.status='settlement_pending'))`, call.call, call.request, call.job)
+		return err
+	}); err != nil {
+		logger.Warn("generation ledger conflict persistence deferred", "job_id", call.job)
 	}
 }
 

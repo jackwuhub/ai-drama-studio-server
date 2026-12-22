@@ -5,13 +5,63 @@ import ts from 'typescript'
 import { compileScript, parse } from 'vue/compiler-sfc'
 import { createRenderer, nextTick } from 'vue'
 import { ApiClient } from '../src/api/client.ts'
-import { createMockApi } from '../src/api/mock.ts'
-import { activityChart, aiPressureChart, businessQueueChart, dollarsChart, pointsChart, rankChart } from '../src/modules/admin-overview/charts.ts'
-import { activeTasks, availableHistory, count, decimal, generationSuccessRate, gib, lastCoveredDay, percent, pressureLatency, pressureTimeoutRate, taskSuccessRate, totalCalls } from '../src/modules/admin-overview/presentation.ts'
+import { createMockApi } from './fixtures/mock.ts'
+import { chartColors } from '../src/components/chart-colors.ts'
+import { activityChart, aiPressureChart, businessQueueChart, dollarsChart, pointsChart, rankChart, rankSwatch } from '../src/modules/admin-overview/charts.ts'
+import { availableHistory, count, decimal, generationSuccessRate, gib, lastCoveredDay, percent, pressureLatency, pressureTimeoutRate, taskSuccessRate, totalCalls } from '../src/modules/admin-overview/presentation.ts'
 
-const pressureSample = {
+test('live queue and pressure charts fill the spare height of their cards', () => {
+  const view = readFileSync(new URL('../src/modules/admin-overview/index.vue', import.meta.url), 'utf8')
+  for (const chart of ['queue', 'pressure']) {
+    assert.match(view, new RegExp(`class="live-chart-slot ${chart}-chart-slot"[\\s\\S]*?<EChart[^>]*:option="${chart}Option"[^>]*height="fill"`))
+  }
+  assert.match(view, /\.queue-block, \.pressure-card \{ display: flex; flex-direction: column;/)
+  assert.match(view, /\.queue-chart-slot \{ min-height: 128px;/)
+  assert.doesNotMatch(view, /\.queue-block \{[^}]*align-self: start/)
+  assert.match(view, /\.live-chart-slot \{[^}]*flex: 1 0 auto;/)
+  assert.match(view, /\.live-chart-slot > \.chart-stage \{ position: absolute; inset: 0;/)
+  assert.doesNotMatch(view, /queue-stages|queue-summary|queue-details/)
+  assert.match(view, /\.resource-capacity > span, \.sample-time time \{ white-space: nowrap;/)
+})
+
+test('analysis panels align and keep the same height across chart/list swaps', () => {
+  const view = readFileSync(new URL('../src/modules/admin-overview/index.vue', import.meta.url), 'utf8')
+  for (const [id, mode] of [['trend', 'trendView'], ['ranking', 'rankingView'], ['finance', 'financeView']]) {
+    const section = view.split(`aria-labelledby="ops-${id}"`)[1].split('</section>')[0]
+    assert.ok(section.includes(`v-model:value="${mode}"`))
+    assert.ok(section.includes(`:key="${mode}" class="analysis-viewport"`))
+    assert.match(section, /class="chart-scroll" data-local-table-scroll tabindex="0"/)
+    assert.doesNotMatch(section, /<details/)
+  }
+  assert.match(view, /\.analysis-grid \{[^}]*align-items: stretch;/)
+  assert.match(view, /\.analysis-grid \.analysis-viewport \{ block-size: 300px; flex-shrink: 0;/)
+  assert.equal((view.match(/<footer[^>]+class="muted analysis-note"/g) ?? []).length, 2)
+  assert.match(view, /\.analysis-grid \.analysis-note \{ margin-block-start: auto; padding-block-start: 9px;/)
+  assert.match(view, /\.analysis-grid \.chart-scroll \{ max-height: 100%;/)
+  assert.doesNotMatch(view, /aria-label="(?:每日使用趋势|模型排行)指标"/)
+  assert.match(view, /\.chart-scroll \{ max-height: min\(320px, 55vh\); overflow: auto;/)
+  assert.doesNotMatch(view, /analysis-view-in/)
+})
+
+test('overview charts have transparent backgrounds without an inset finance card', () => {
+  const view = readFileSync(new URL('../src/modules/admin-overview/index.vue', import.meta.url), 'utf8')
+  const glass = readFileSync(new URL('../src/styles/liquid-glass.css', import.meta.url), 'utf8')
+  const charts = [...view.matchAll(/<EChart\b[^\n]*/g)]
+  assert.equal(charts.length, 6)
+  for (const [chart] of charts) assert.match(chart, /class="chart-stage"/)
+  assert.match(view, /\.chart-stage \{ background: transparent; \}/)
+  assert.doesNotMatch(view, /\.finance-charts > div\s*\{[^}]*(?:background|border|box-shadow)\s*:/)
+  assert.doesNotMatch(glass, /\.finance-charts/)
+})
+
+const pressureLegacy = {
   scope: 'local_process', sampled_at: '2026-12-19T00:05:00Z', active: { total: 6, text: 4, video: 0 },
   peak: 9, requests: 17, trend: [{ time: '2026-12-19T00:04:45Z', active: 9 }, { time: '2026-12-19T00:04:50Z', active: null }, { time: '2026-12-19T00:04:55Z', active: 0 }],
+}
+const pressureSample = {
+  ...pressureLegacy,
+  downstream: { ...pressureLegacy, trend: pressureLegacy.trend.map((point, index) => ({ ...point, requests: [12, null, 0][index] })) },
+  upstream: { ...pressureLegacy, active: { total: 1 }, requests: 4, trend: pressureLegacy.trend.map((point, index) => ({ ...point, requests: [3, 1, 0][index] })) },
 }
 
 test('admin overview uses an authenticated, cancellable range GET and preserves partial responses', async () => {
@@ -30,6 +80,22 @@ test('admin overview uses an authenticated, cancellable range GET and preserves 
   assert.equal(calls[1].headers.Authorization, 'Bearer operator-access')
   assert.equal(calls[1].body, undefined)
   assert.equal(calls[1].signal, controller.signal)
+})
+
+test('live and historical overview use separate authenticated, cancellable GETs', async () => {
+  const calls = []
+  const client = new ApiClient('admin', async (url, options) => {
+    calls.push({ url, ...options })
+    return Response.json(url.endsWith('/live') ? { queue: null, host: null } : { stats: null })
+  })
+  client.setToken('operator-access')
+  const live = new AbortController(), historical = new AbortController()
+  await client.adminOverviewLive(live.signal)
+  await client.adminOverviewHistory(30, historical.signal)
+  assert.deepEqual(calls.map(({ url, method, signal, headers }) => [url, method, signal, headers.Authorization]), [
+    ['/api/v1/admin/overview/live', 'GET', live.signal, 'Bearer operator-access'],
+    ['/api/v1/admin/overview/history?days=30', 'GET', historical.signal, 'Bearer operator-access'],
+  ])
 })
 
 test('AI pressure uses its own authenticated, cancellable GET without defaulting missing figures', async () => {
@@ -126,13 +192,6 @@ test('aggregate values without a successful run do not become known zero', () =>
   assert.equal(taskSuccessRate(undefined, 0), undefined)
 })
 
-test('live totals exclude stale subsets and do not substitute zero for missing stages', () => {
-  const queue = { reserved: 0, submitting: 0, queued: 2, running: 5, submit_unknown: 1, settlement_pending: 3, submit_unknown_stale: 1, settlement_pending_stale: 2 }
-  assert.equal(activeTasks(queue), 11)
-  assert.equal(activeTasks({ ...queue, running: undefined }), undefined)
-  assert.equal(activeTasks(null), undefined)
-})
-
 test('finance and resource labels abbreviate large values and distinguish unavailable from zero', () => {
   assert.equal(decimal('-9007199254740993.012300'), '-900719925474.1万')
   assert.equal(decimal('-0.000001'), '-0.000001')
@@ -165,18 +224,16 @@ test('finance and resource labels abbreviate large values and distinguish unavai
 })
 
 test('AI pressure draws the server-time five-minute window and keeps unknown points as gaps', () => {
-  const pressure = aiPressureChart({ ...pressureSample, trend: [
+  const pressure = aiPressureChart({ ...pressureSample, downstream: { ...pressureSample.downstream, trend: [
     { time: 'invalid', active: 10 }, { time: '2026-12-18T23:59:59Z', active: 10 },
-    { time: '2026-12-19T00:05:01Z', active: 10 }, ...pressureSample.trend.toReversed(),
-  ] })
+    { time: '2026-12-19T00:05:01Z', requests: 10 }, ...pressureSample.downstream.trend.toReversed(),
+  ] } })
   assert.equal(pressure.xAxis.type, 'time')
   assert.equal(pressure.xAxis.max - pressure.xAxis.min, 300_000)
   assert.equal(pressure.xAxis.axisLabel.formatter(pressure.xAxis.max), '08:05:00')
-  assert.equal(pressure.series[0].type, 'line')
-  assert.equal(pressure.series[0].connectNulls, false)
-  assert.deepEqual(pressure.series[0].data, pressureSample.trend.map(point => [Date.parse(point.time), point.active]))
-  assert.equal(aiPressureChart({ ...pressureSample, trend: [] }), null)
-  assert.equal(aiPressureChart({ ...pressureSample, trend: [{ time: pressureSample.sampled_at }] }), null)
+  assert.deepEqual(pressure.series.map(series => [series.name, series.type]), [['下游请求', 'bar'], ['上游请求', 'bar']])
+  assert.deepEqual(pressure.series[0].data, pressureSample.downstream.trend.map(point => [Date.parse(point.time), point.requests]))
+  assert.equal(aiPressureChart(pressureLegacy), null)
 })
 
 test('chart presentation plots only covered data and keeps unknown separate from known zero', () => {
@@ -208,7 +265,49 @@ test('chart presentation plots only covered data and keeps unknown separate from
   assert.equal(pie.type, 'pie')
   assert.equal(pie.label.show, false)
   assert.deepEqual(pie.data.map(item => item.value), [4, 1])
-  assert.deepEqual(businessQueueChart({ queued: 0, running: 8 }).series[0].data.map(item => item.value), [null, null, 0, 8, null, null])
+  const queue = businessQueueChart({ flow_submitting: 0, flow_running: 8, flow_billing_ready: 2, flow_settling: 4, billing_pending: 3 })
+  assert.deepEqual(queue.yAxis.data, ['提交中', '处理中', '提交待确认', '后台计费中', '结算中'])
+  assert.equal(queue.series[0].barMaxWidth, 12)
+  assert.equal(queue.tooltip.trigger, 'axis')
+  assert.equal(queue.tooltip.axisPointer.type, 'shadow')
+  assert.equal(queue.tooltip.axisPointer.axis, 'y')
+  assert.equal(queue.series[0].showBackground, false)
+  assert.equal(queue.series[0].label.show, false)
+  const idleQueue = businessQueueChart({ flow_submitting: 0, flow_running: 0, flow_submit_unknown: 0, flow_billing_ready: 0, flow_settling: 0 })
+  assert.equal(idleQueue.xAxis.max, 1, 'keep the axis usable for hover when all counts are zero')
+  assert.deepEqual(idleQueue.series[0].data.map(item => item.value), [0, 0, 0, 0, 0])
+  assert.deepEqual(queue.series[0].data.map(item => item.value), [0, 8, null, 2, 4])
+})
+
+test('overview gradients resolve in both themes without mutating chart options', () => {
+  const view = readFileSync(new URL('../src/modules/admin-overview/index.vue', import.meta.url), 'utf8')
+  const app = readFileSync(new URL('../src/styles/app.css', import.meta.url), 'utf8')
+  const palettes = [view, app].map(source => [...source.matchAll(/--pro-([\w-]+):\s*(#[\da-f]+);/gi)])
+  const dark = new Map(palettes.flat().map(([, key, color]) => [key, color]))
+  const light = new Map(palettes.flat().reverse().map(([, key, color]) => [key, color]))
+  const days = [{ date: '2026-12-21', calls: 30, calls_by_type: { text: 26, image: 4 }, charged_points: '1', refunded_points: '0.5', net_points: '0.5', matched_points_usd: '1', matched_upstream_usd: '0.65', verified_difference_usd: '0.35', coverage_ratio: 1 }]
+  const models = [{ model_id: 'first', calls: 0, net_points: '-1' }, { model_id: 'second', calls: 2, net_points: '1' }]
+  const calls = activityChart(days, () => true, 'calls')
+  const pie = rankChart(models, 'calls').series[0]
+  const paints = [
+    calls.series[0].itemStyle, calls.series.at(-1).areaStyle,
+    pointsChart(days, () => true).series[1].itemStyle, dollarsChart(days, () => true).series[0].itemStyle,
+    pie.data[0].itemStyle, rankChart(models, 'net_points').series[0].data[0].itemStyle,
+    businessQueueChart({ flow_running: 8 }).series[0].data[1].itemStyle,
+  ]
+  for (const paint of paints) {
+    const before = structuredClone(paint)
+    const resolved = [light, dark].map(palette => chartColors(key => palette.get(key) ?? '').style(paint).color)
+    for (const fill of resolved) {
+      assert.equal(fill.type, 'linear')
+      assert.deepEqual(fill.colorStops.map(stop => stop.offset), [0, 1])
+      for (const stop of fill.colorStops) assert.match(stop.color, /^#[\da-f]{6}(?:[\da-f]{2})?$/i)
+    }
+    assert.notDeepEqual(...resolved)
+    assert.deepEqual(paint, before)
+  }
+  assert.equal(rankSwatch(1), `linear-gradient(135deg, ${pie.data[0].itemStyle.color.colorStops.map(stop => stop.color).join(', ')})`)
+  assert.equal(new Set(calls.series.map(item => item.color)).size, calls.series.length)
 })
 
 test('chart labels use business formatting without converting plotted values to strings', () => {
@@ -231,30 +330,31 @@ test('chart labels use business formatting without converting plotted values to 
   assert.equal(dollars.series[3].data[0], 0.07 * 100)
   assert.equal(dollars.series[3].tooltip.valueFormatter(dollars.series[3].data[0], 0), '7%')
   const pie = rankChart([{ model_id: 'empty', calls: 0 }, { model_id: 'top', calls: 12345 }, { model_id: 'next', calls: 37655 }], 'calls')
-  assert.equal(pie.tooltip.formatter({ name: pie.series[0].data[0].name, dataIndex: 0, percent: 24.69 }), '2. top\n1.23万（24.69%）')
+  assert.equal(pie.tooltip.formatter({ name: pie.series[0].data[0].name, dataIndex: 0, percent: 24.69 }), '2. top · 1.23万（24.69%）')
   const fineShares = rankChart([{ model_id: 'a', calls: 12345 }, { model_id: 'b', calls: 87655 }], 'calls')
-  assert.equal(fineShares.tooltip.formatter({ name: fineShares.series[0].data[0].name, dataIndex: 0, percent: 12.35 }), '1. a\n1.23万（12.35%）')
+  assert.equal(fineShares.tooltip.formatter({ name: fineShares.series[0].data[0].name, dataIndex: 0, percent: 12.35 }), '1. a · 1.23万（12.35%）')
   const rank = rankChart([{ model_id: 'negative', net_points: '-10050' }], 'net_points')
   assert.equal(rank.xAxis.axisLabel.formatter(-10050), '-1.01万')
   assert.equal(rank.series[0].tooltip.valueFormatter(-10050, 0), '-1.01万')
   const pressure = aiPressureChart(pressureSample)
-  assert.match(pressure.tooltip.formatter([{ value: [pressure.xAxis.max, 123456] }]), /^08:05:00\n5 秒峰值 12.35万$/)
-  assert.match(pressure.tooltip.formatter([{ value: [pressure.xAxis.max, null] }]), /峰值 —$/)
+  assert.match(pressure.tooltip.formatter([{ seriesName: '下游请求', value: [pressure.xAxis.max, 123456] }]), /^08:05:00\n下游请求 12.35万 次$/)
+  assert.match(pressure.tooltip.formatter([{ seriesName: '上游请求', value: [pressure.xAxis.max, null] }]), /上游请求 — 次$/)
 })
 
 const feature = '../src/modules/admin-overview/'
 const chartStub = `data:text/javascript,${encodeURIComponent(`import { h } from ${JSON.stringify(import.meta.resolve('vue'))}; export default { props: ['option', 'label'], render() { return h('chart-stub', { option: this.option, label: this.label }) } }`)}`
 const iconStub = `data:text/javascript,${encodeURIComponent(`import { h } from ${JSON.stringify(import.meta.resolve('vue'))}; export default { props: ['modelId'], render() { return h('model-icon', { modelId: this.modelId }) } }`)}`
+const flowStub = `data:text/javascript,${encodeURIComponent(`import { h } from ${JSON.stringify(import.meta.resolve('vue'))}; export default { render() { return h('flow-stub') } }`)}`
 
 test('operator view renders independent live data and clears a replaced date range before reading it', async t => {
   const source = readFileSync(new URL('../src/modules/admin-overview/index.vue', import.meta.url), 'utf8')
-  assert.match(source, /EChart v-if="queueOption"[^\n]*实时业务队列/)
+  assert.match(source, /EChart v-if="queueOption"[^\n]*:label="queueLabel"/)
   const { content } = compileScript(parse(source, { filename: 'index.vue' }).descriptor, { id: 'admin-overview', inlineTemplate: true })
   const specifiers = { vue: import.meta.resolve('vue'), '../../api': new URL('../src/api/client.ts', import.meta.url).href,
     '../../shared/business-time.ts': new URL('../src/shared/business-time.ts', import.meta.url).href,
     './presentation': new URL(`${feature}presentation.ts`, import.meta.url).href, './charts': new URL(`${feature}charts.ts`, import.meta.url).href,
     '../generations/status': new URL('../src/modules/generations/status.ts', import.meta.url).href,
-    '../../components/EChart.vue': chartStub, '../../components/ModelIcon.vue': iconStub }
+    '../../components/EChart.vue': chartStub, '../../components/ModelIcon.vue': iconStub, '../admin-generations/GenerationFlow.vue': flowStub }
   const linked = content.replace(/from ['"]([^'"]+)['"]/g, (original, name) => specifiers[name] ? `from ${JSON.stringify(specifiers[name])}` : original)
   const js = ts.transpileModule(linked, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText
   const { default: component } = await import(`data:text/javascript,${encodeURIComponent(js)}`)
@@ -272,20 +372,24 @@ test('operator view renders independent live data and clears a replaced date ran
     remove: node => { node.parent.children = node.parent.children.filter(child => child !== node) },
     parentNode: node => node.parent, nextSibling: node => node.parent?.children[node.parent.children.indexOf(node) + 1] ?? null,
   })
-  const intervals = [], clearedIntervals = []
+  const intervals = [], clearedIntervals = [], visibleListeners = new Set()
+  let now = Date.parse('2026-12-19T00:00:00Z')
+  t.mock.method(Date, 'now', () => now)
   t.mock.method(globalThis, 'setInterval', (callback, delay) => intervals.push({ callback, delay }))
   t.mock.method(globalThis, 'clearInterval', id => clearedIntervals.push(id))
   let mountedApp
   t.after(() => mountedApp?.unmount())
-  for (const [key, value] of Object.entries({ window: globalThis, document: { addEventListener() {}, removeEventListener() {}, visibilityState: 'visible' } })) {
+  for (const [key, value] of Object.entries({ window: globalThis, document: { addEventListener: (_, callback) => visibleListeners.add(callback), removeEventListener: (_, callback) => visibleListeners.delete(callback), visibilityState: 'visible' } })) {
     const previous = Object.getOwnPropertyDescriptor(globalThis, key)
     Object.defineProperty(globalThis, key, { value, configurable: true })
     t.after(() => previous ? Object.defineProperty(globalThis, key, previous) : Reflect.deleteProperty(globalThis, key))
   }
-  const reads = [], pressureReads = []
+  const reads = [], histories = [], pressureReads = []
   const root = make('root')
   const app = renderer.createApp(component, { state: { api: {
-    adminOverview: (days, signal) => new Promise(resolve => reads.push({ days, signal, resolve })),
+    adminOverviewLive: signal => new Promise((resolve, reject) => reads.push({ signal, resolve, reject })),
+    adminOverviewHistory: (days, signal) => new Promise((resolve, reject) => histories.push({ days, signal, resolve, reject })),
+    adminOverview: () => assert.fail('the homepage should not poll the combined endpoint'),
     adminOverviewAiPressure: signal => new Promise((resolve, reject) => pressureReads.push({ signal, resolve, reject })),
     adminOverviewRecentTasks: () => assert.fail('the homepage should no longer request recent tasks'),
     triggerAdminWorker: async () => ({ status: 'accepted', action: 'run', worker: null }),
@@ -295,33 +399,49 @@ test('operator view renders independent live data and clears a replaced date ran
     app.component(name, { template: `<${tag}><slot /></${tag}>` })
   }
   app.component('a-tooltip', { template: '<tooltip-stub><slot /></tooltip-stub>' })
+  app.component('a-segmented', { template: '<segmented-stub />' })
   app.mount(root)
   mountedApp = app
   const collect = node => [node, ...node.children.flatMap(collect)]
   const text = () => collect(root).map(node => node.text).filter(Boolean).join(' ')
+  const flow = () => collect(root).find(node => node.type === 'flow-stub').props
   const iconIds = () => collect(root).filter(node => node.type === 'model-icon').map(node => node.props.modelId)
   const flush = async () => { await Promise.resolve(); await nextTick() }
   const press = label => collect(root).find(node => node.type === 'button' && collect(node).some(item => item.text === label)).props.onClick()
-  assert.equal(reads[0].days, 7)
+  const show = (label, mode) => collect(root).find(node => node.type === 'segmented-stub' && node.props['aria-label'] === label).props['onUpdate:value'](mode)
+  assert.equal(histories[0].days, 7)
+  await flush()
+  assert.equal(flow().queue ?? null, null)
   assert.equal(pressureReads.length, 1)
-  assert.deepEqual(intervals.map(interval => interval.delay), [5_000, 5_000])
-  const [{ callback: refreshInterval }, { callback: refreshPressure }] = intervals
+  assert.doesNotMatch(text(), /查看全部任务|刷新数据/)
+  assert.match(text(), /正在刷新….*数据时刻.*—/)
+  assert.deepEqual(intervals.map(interval => interval.delay), [1_000])
+  const tick = (ms = 1_000) => { now += ms; intervals[0].callback() }
+  const refreshInterval = () => tick(5_000)
   refreshInterval()
-  refreshInterval()
-  refreshPressure()
   assert.equal(reads.length, 1, 'polls do not overlap an active overview request')
   assert.equal(pressureReads.length, 1, 'pressure polls do not overlap an active pressure request')
-  reads[0].resolve({ stats: null, queue: { reserved: 0, submitting: 0, queued: 2, running: 0, submit_unknown: 1, settlement_pending: 3, submit_unknown_stale: 1, settlement_pending_stale: 2 }, host: { sampled_at: '2026-12-19T00:00:00Z', memory_percent: 43, disk_percent: 25, disk_used_bytes: 10 * 1024 ** 3, disk_total_bytes: 40 * 1024 ** 3 }, runtime: { worker: { state: 'busy', active: 1, control_available: true, last_error: { code: 'ledger_http_status', occurred_at: '2026-12-19T00:00:00Z' } }, queue_timing: { submit_p95_seconds: 0, submit_samples: 1, available_points: '100.000000', reserved_points: '0.050400', reserved_jobs: 1, observed_pending: 2 }, model_stability: { finished: 8, models: [{ model_id: 'real-id', model_name: 'Example failing model', failed: 2, finished: 8 }] } } })
+  reads[0].resolve({ stats: null, queue: { reserved: 0, submitting: 0, queued: 2, running: 0, submit_unknown: 1, settlement_pending: 3, submit_unknown_stale: 1, settlement_pending_stale: 2, flow_failed: 0, flow_submit_unknown: 2, billing_awaiting_bill: 0, billing_awaiting_evidence: 8, billing_pending: 4, delivery_review: 5, submit_timeout_24h: 7 }, host: { sampled_at: '2026-12-19T00:00:00Z', memory_percent: 43, disk_percent: 25, disk_used_bytes: 10 * 1024 ** 3, disk_total_bytes: 40 * 1024 ** 3 }, runtime: { worker: { state: 'busy', active: 1, control_available: true, last_error: { code: 'ledger_http_status', occurred_at: '2026-12-19T00:00:00Z' } }, queue_timing: { submit_p95_seconds: 0, submit_samples: 1, available_points: '100.000000', reserved_points: '0.050400', reserved_jobs: 1, observed_pending: 2 }, model_stability: { finished: 8, models: [{ model_id: 'real-id', model_name: 'Example failing model', failed: 2, finished: 8 }] } } })
   pressureReads[0].resolve(pressureSample)
   await flush()
+  assert.equal(flow().queue.flow_submit_unknown, 2, 'flow uses the live queue directly')
+  assert.equal(flow().queue.flow_failed, 0)
+  assert.match(text(), /5 秒后刷新.*数据时刻.*2026-12-19 08:00:05/)
+  tick()
+  await flush()
+  assert.match(text(), /4 秒后刷新/)
+  assert.equal(reads.length, 1, 'countdown ticks do not read the API')
   assert.match(text(), /43%/)
-  assert.match(text(), /磁盘使用率 25% 已用 10 GiB \/ 总量 40 GiB/)
+  assert.match(text(), /磁盘使用率 25% 已用 10 GiB 总量 40 GiB/)
+  const sampleTime = id => collect(collect(root).find(node => node.props['aria-labelledby'] === id)).find(node => node.type === 'time')
+  assert.equal(sampleTime('ops-host').props.datetime, '2026-12-19T00:00:00Z')
+  assert.equal(sampleTime('ops-pressure').props.datetime, pressureSample.sampled_at)
   assert.doesNotMatch(text(), /最近任务/)
-  assert.match(text(), /未结束任务\s+6/)
-  assert.match(text(), /排队中\s+2/)
-  assert.match(text(), /处理中\s+0/)
-  assert.match(text(), /提交超时（15 分钟）\s+1/)
-  assert.match(text(), /结算超时（30 分钟）\s+2/)
+  const queueChart = () => collect(root).find(node => node.type === 'chart-stub' && node.props.label.startsWith('实时业务队列'))
+  assert.match(queueChart().props.label, /提交中 —，处理中 —，提交待确认 2，后台计费中 —，结算中 —/)
+  assert.match(text(), /提交待确认超 15 分钟\s+1\s+待入账超 30 分钟\s+2/)
+  assert.doesNotMatch(text(), /未结束任务|预占阶段|待复核交付/)
+  assert.doesNotMatch(text(), /提交超时结束/)
   assert.match(text(), /活跃对账循环\s+1\s+个/)
   assert.match(text(), /最近错误：.*上游账单接口返回异常状态/)
   assert.match(text(), /2026-12-19 08:00:00/)
@@ -330,67 +450,111 @@ test('operator view renders independent live data and clears a replaced date ran
   assert.ok(!collect(root).some(node => node.props.class === 'wallet-reservation-meter'))
   assert.doesNotMatch(text(), /项待结算|创建至提交 P95/)
   assert.doesNotMatch(text(), /模型稳定性|Example failing model/)
-  assert.match(text(), /AI 接口压力.*并发总数 6 文本 4 图片 — 视频 0.*峰值\s+9.*发起请求 17 P95 延迟 — 超时率 —/)
-  assert.ok(collect(root).some(node => node.type === 'chart-stub' && node.props.option.series[0].name === '5 秒并发峰值'))
+  assert.match(text(), /API 压力.*下游并发 6 下游请求 17 上游并发 1 上游请求 4.*每 5 秒请求数/)
+  assert.ok(collect(root).some(node => node.type === 'chart-stub' && node.props.option.series[0].name === '下游请求'))
   for (const id of ['ops-queue-help', 'ops-pressure-help']) {
-    const button = collect(root).find(node => node.type === 'button' && node.props['aria-describedby'] === id)
+  const button = collect(root).find(node => node.type === 'button' && node.props['aria-describedby'] === id)
     assert.ok(button)
     assert.deepEqual(button.parent.props.trigger, ['hover', 'focus'])
     assert.ok(collect(root).some(node => node.props.id === id && node.text))
   }
+  const liveGroup = collect(root).find(node => node.props['aria-labelledby'] === 'ops-live')
+  const historyGroup = collect(root).find(node => node.props['aria-labelledby'] === 'ops-history')
+  assert.ok(liveGroup.parent.children.indexOf(liveGroup) < historyGroup.parent.children.indexOf(historyGroup))
+  assert.ok(collect(liveGroup).some(node => node.type === 'flow-stub'))
+  for (const id of ['ops-kpis', 'ops-trend', 'ops-ranking', 'ops-finance']) {
+    assert.ok(collect(historyGroup).some(node => node.props.id === id))
+  }
+  assert.ok(collect(historyGroup).some(node => node.props['aria-label'] === '历史统计日期范围'))
   document.visibilityState = 'hidden'
+  for (const callback of visibleListeners) callback()
   refreshInterval()
-  refreshPressure()
+  await flush()
+  assert.match(text(), /自动刷新已暂停/)
   assert.equal(reads.length, 1, 'hidden pages do not poll')
   assert.equal(pressureReads.length, 1, 'hidden pages do not poll pressure')
   document.visibilityState = 'visible'
-  refreshPressure()
-  assert.equal(reads.length, 1, 'polling pressure does not requery the overview')
+  for (const callback of visibleListeners) callback()
+  assert.equal(reads.length, 2, 'returning to the visible page refreshes live data')
+  assert.equal(histories.length, 1, 'the live timer and visibility change never reload history')
   pressureReads[1].reject(new Error('test network error'))
   await flush()
-  assert.match(text(), /上次读取.*并发总数 6/)
-  refreshPressure()
-  refreshInterval()
+  assert.match(text(), /上次读取.*下游并发 6/)
+  assert.match(text(), /采样于.*08:05:00.*刷新失败/)
   press('近 30 天')
-  assert.equal(reads[1].signal.aborted, true)
-  assert.equal(reads[2].days, 30)
-  assert.equal(pressureReads.length, 3, 'date selection does not restart the pressure poll')
-  assert.equal(pressureReads[2].signal.aborted, false)
-  pressureReads[2].resolve({ ...pressureSample, p95_ms: 2480, timeout_rate: 0, trend: [] })
-  reads[1].resolve({ stats: null, queue: null, host: { memory_percent: 92 } })
   await flush()
-  assert.doesNotMatch(text(), /43%|92%/)
-  assert.match(text(), /暂无有效并发趋势.*P95 延迟 2480 ms 超时率 0%/)
+  assert.match(queueChart().props.label, /提交待确认 2/, 'switching the history range does not clear the live queue')
+  assert.equal(histories[0].signal.aborted, true)
+  assert.equal(histories[1].days, 30)
+  assert.equal(reads[1].signal.aborted, false)
+  assert.equal(reads.length, 2)
+  assert.equal(pressureReads.length, 2, 'date selection does not restart the pressure poll')
+  histories[0].resolve({ stats: { generated_at: '2026-12-19T00:00:00Z', trend: [{ date: '2026-12-19', calls: 99998 }] } })
+  await flush()
+  assert.match(text(), /43%/)
+  assert.doesNotMatch(text(), /10万/)
+  refreshInterval()
+  assert.equal(histories.length, 2, 'live refresh does not reload history')
+  pressureReads[2].resolve({ ...pressureLegacy, downstream: { ...pressureLegacy, p95_ms: 2480, timeout_rate: 0, trend: [] } })
+  reads[1].resolve({ queue: { flow_submitting: 0, flow_running: 9, flow_submit_unknown: 0, flow_billing_ready: 2, flow_settling: 12, flow_failed: 3, completed_unsettled: 3 }, host: null })
+  await flush()
+  assert.match(text(), /暂无上下游请求趋势.*下游 P95 2480 ms 下游超时率 0%/)
   assert.doesNotMatch(text(), /上次读取/)
-  reads[2].resolve({ stats: { generated_at: '2026-12-18T16:00:00Z', trend: [{ date: '2026-12-19', calls: 0 }], models: [], finance: { net_points: '0' } }, queue: null, host: null })
+  assert.match(queueChart().props.label, /提交中 0，处理中 9，提交待确认 0，后台计费中 2，结算中 12/)
+  assert.equal(flow().queue.flow_running, 9, 'the refreshed active count feeds the diagram')
+  assert.equal(flow().queue.flow_failed, 3)
+  assert.equal(flow().class, 'live-flow')
+  const lastLiveTime = () => collect(root).find(node => node.type === 'time' && node.parent?.parent?.props.class === 'live-clock').props.datetime
+  histories[1].resolve({ stats: { generated_at: '2026-12-18T16:00:00Z', trend: [{ date: '2026-12-19', calls: 0 }], models: [], finance: { net_points: '0' } } })
   await flush()
   assert.match(text(), /最近成功批次尚未覆盖所选日期/)
+  show('每日使用趋势展示方式', 'list')
+  await flush()
   assert.match(text(), /2026-12-19 — 尚未覆盖/)
-  refreshInterval()
-  reads[3].resolve({ stats: {
-    generated_at: '2026-12-19T00:00:00Z', trend: [{ date: '2026-12-19', calls: 2 }], finance: {}, models: [],
-    model_rankings: { calls: [{ model_id: 'calls', model_name: 'Calls model', calls: 2 }], failed: [{ model_id: 'fail', model_name: 'Failed model', failed: 1, jobs: 1, succeeded: 0 }] },
-  }, queue: null, host: null })
+  show('每日使用趋势展示方式', 'chart')
+  press('刷新统计')
+  assert.equal(histories[2].days, 30)
+  assert.equal(reads.length, 2, 'manual history refresh does not touch live data')
+  histories[2].resolve({ stats: {
+    generated_at: '2026-12-19T00:00:00Z', trend: [{ date: '2026-12-19', calls: 2, active_users: 99, failed: 8, calls_by_type: { text: 2 } }], finance: {}, models: [],
+    model_rankings: { calls: [{ model_id: 'calls', model_name: 'Calls model', calls: 2, failed: 8, net_points: '99' }], failed: [{ model_id: 'fail', model_name: 'Failed model', failed: 1, jobs: 1, succeeded: 0 }] },
+  } })
   await flush()
   assert.match(text(), /Calls model/)
-  assert.deepEqual(iconIds(), ['calls', 'calls'])
-  press('去重用户')
-  press('失败数')
+  assert.deepEqual(iconIds(), ['calls'])
+  const metricButtons = collect(root).filter(node => node.type === 'button').flatMap(collect).map(node => node.text)
+  for (const label of ['分类调用', '去重用户', '调用量', '失败数', '净消耗积分']) assert.ok(!metricButtons.includes(label))
+  show('模型排行展示方式', 'list')
+  show('每日使用趋势展示方式', 'list')
   await flush()
-  assert.match(text(), /暂无可用的去重用户统计/)
-  assert.match(text(), /Failed model.*0%/)
-  assert.doesNotMatch(text(), /Calls model/)
-  press('净消耗积分')
-  await flush()
-  assert.match(text(), /服务端尚未提供此排行指标/)
+  assert.match(text(), /调用量（次）.*Calls model/)
+  assert.doesNotMatch(text(), /Failed model/)
+  const headers = id => collect(collect(root).find(node => node.props['aria-labelledby'] === id))
+    .filter(node => node.type === 'th' && node.props.scope === 'col').map(node => node.text)
+  assert.deepEqual(headers('ops-trend'), ['日期', '调用总量', '文本调用'])
+  assert.deepEqual(headers('ops-ranking'), ['名次', '模型', '分类', '调用量（次）'])
+  const updatedAt = lastLiveTime()
   refreshInterval()
-  refreshPressure()
+  reads.at(-1).reject(new Error('live unavailable'))
+  await flush()
+  assert.equal(lastLiveTime(), updatedAt, 'refresh errors do not advance the displayed data time')
+  assert.equal(flow().queue.flow_failed, 3, 'a transport error does not replace the last snapshot')
+  refreshInterval()
+  reads.at(-1).resolve({ queue: { flow_running: 0, flow_failed: 0 }, host: null })
+  await flush()
+  assert.equal(flow().queue.flow_failed, 0, 'a new zero snapshot replaces the previous failure count')
+  assert.equal(flow().class, 'live-flow')
+  refreshInterval()
+  press('今日')
   app.unmount()
   mountedApp = undefined
-  reads[4].resolve({ stats: null, queue: null, host: null })
+  reads.at(-1).resolve({ queue: null, host: null })
+  histories[3].resolve({ stats: null })
   pressureReads[3].resolve(pressureSample)
   await flush()
-  assert.equal(reads[4].signal.aborted, true)
+  assert.equal(reads.at(-1).signal.aborted, true)
+  assert.equal(histories[3].signal.aborted, true)
   assert.equal(pressureReads[3].signal.aborted, true)
-  assert.deepEqual(clearedIntervals, [1, 2])
+  assert.deepEqual(clearedIntervals, [1])
+  assert.equal(visibleListeners.size, 0)
 })

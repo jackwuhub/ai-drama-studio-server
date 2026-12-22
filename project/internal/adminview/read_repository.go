@@ -4,16 +4,19 @@ import (
 	"context"
 	"time"
 
+	"ai-drama-studio-server/internal/wallet"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-const userProjection = `SELECT u.id::text,u.account,u.status,
+const userColumns = `SELECT u.id::text,u.account,u.status,
  COALESCE(w.available_points,0)::text,COALESCE(w.reserved_points,0)::text,
  (SELECT count(*)::int FROM public.api_keys k WHERE k.user_id=u.id
   AND k.status IN ('active','paused') AND (k.expires_at IS NULL OR k.expires_at>clock_timestamp())),
- (SELECT count(*)::int FROM public.activation_redemptions a WHERE a.user_id=u.id),u.created_at
- FROM public.users u LEFT JOIN public.wallets w ON w.user_id=u.id`
+ (SELECT count(*)::int FROM public.activation_redemptions a WHERE a.user_id=u.id),u.created_at`
+const userFrom = ` FROM public.users u LEFT JOIN public.wallets w ON w.user_id=u.id`
+const userProjection = userColumns + userFrom
+const userDetailQuery = userColumns + `,` + wallet.NetRechargedPointsSQL + userFrom + ` WHERE u.id=$1`
 
 type readRepository interface {
 	user(context.Context, string) (User, error)
@@ -25,7 +28,7 @@ type readRepository interface {
 type poolReadRepository struct{ pool *pgxpool.Pool }
 
 func (r poolReadRepository) user(ctx context.Context, id string) (User, error) {
-	return scanUser(r.pool.QueryRow(ctx, userProjection+` WHERE u.id=$1`, id))
+	return scanUser(r.pool.QueryRow(ctx, userDetailQuery, id), true)
 }
 func (r poolReadRepository) users(ctx context.Context, search string, limit, offset int) (pgx.Rows, error) {
 	return r.pool.Query(ctx, userProjection+` WHERE ($1='' OR position(lower($1) in u.account_normalized)>0)
@@ -48,10 +51,14 @@ func (r poolReadRepository) confirmUser(ctx context.Context, id, username string
  WHERE id=$1 AND account_normalized=lower($2) AND status='active')`, id, username)
 }
 
-func scanUser(row pgx.Row) (User, error) {
+func scanUser(row pgx.Row, detail bool) (User, error) {
 	var v User
-	err := row.Scan(&v.ID, &v.Username, &v.Status, &v.AvailablePoints, &v.ReservedPoints,
-		&v.EffectiveKeys, &v.RedeemedActivationCodes, &v.CreatedAt)
+	columns := []any{&v.ID, &v.Username, &v.Status, &v.AvailablePoints, &v.ReservedPoints,
+		&v.EffectiveKeys, &v.RedeemedActivationCodes, &v.CreatedAt}
+	if detail {
+		columns = append(columns, &v.TotalRechargedPoints)
+	}
+	err := row.Scan(columns...)
 	if err == nil {
 		v.RemainingEffectiveKeys = max(0, 10-v.EffectiveKeys)
 	}

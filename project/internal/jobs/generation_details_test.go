@@ -66,6 +66,17 @@ func TestAdminMediaDetailReadScopeAndProjection(t *testing.T) {
 	}
 }
 
+func TestAdminGenerationDetailExposesUpstreamIDForText(t *testing.T) {
+	const id = "00000000-0000-0000-0000-000000000010"
+	q := &mockQueryer{detail: mockReadRow{id, "text", "provider-1", true, true, "submit_unknown", "unconfirmed", "response_incomplete", "submission_unconfirmed"}}
+	s := NewWithQueryer(&pgxpool.Pool{}, q)
+	detail, err := s.AdminGenerationDetail(t.Context(), id)
+	if err != nil || q.query != adminUpstreamDetailSQL || q.calls != 1 || detail.UpstreamRequestID != "provider-1" || !detail.CanManuallySettle || !detail.CanClose || detail.Details != nil ||
+		detail.Status != "submit_unknown" || detail.DeliveryStatus != "unconfirmed" || detail.StatusReason != "response_incomplete" || detail.ReviewReason != "submission_unconfirmed" {
+		t.Fatalf("unexpected text detail: %+v, %v", detail, err)
+	}
+}
+
 type detailFixtureReader struct{ pgx.Tx }
 
 func (r detailFixtureReader) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
@@ -96,19 +107,19 @@ func TestUserDetailPostgres(t *testing.T) {
 	}
 	defer tx.Rollback(context.Background())
 	for _, sql := range []string{
-		`CREATE TEMP TABLE generation_jobs(id uuid,user_id uuid,capability text,status text,offering_id integer,price_version_id integer,created_at timestamptz DEFAULT now(),updated_at timestamptz DEFAULT now(),charged_points numeric DEFAULT 0,reserved_points numeric DEFAULT 0,due_points numeric,refunded_points numeric DEFAULT 0,validated_parameters jsonb,result_reference text,result_expires_at timestamptz,reservation_id uuid)`,
+		`CREATE TEMP TABLE generation_jobs(id uuid,user_id uuid,capability text,status text,offering_id integer,price_version_id integer,created_at timestamptz DEFAULT now(),updated_at timestamptz DEFAULT now(),charged_points numeric DEFAULT 0,reserved_points numeric DEFAULT 0,due_points numeric,refunded_points numeric DEFAULT 0,validated_parameters jsonb,result_reference text,result_expires_at timestamptz,reservation_id uuid,billing_pending_since timestamptz)`,
 		`CREATE TEMP TABLE wallet_ledger(user_id uuid,source_id uuid,entry_type text,delta_available numeric,delta_reserved numeric)`,
 		`CREATE TEMP TABLE model_offerings(id integer,display_name text,public_model_id text)`,
 		`CREATE TEMP TABLE price_versions(id integer,offering_id integer,upstream_reference jsonb)`,
-		`CREATE TEMP TABLE upstream_calls(id integer,job_id uuid,sequence_no integer,status text,dispatch_review_id uuid,observed_result jsonb)`,
+		`CREATE TEMP TABLE upstream_calls(id integer,job_id uuid,sequence_no integer,status text,dispatch_review_id uuid,observed_result jsonb,submitted_at timestamptz,completed_at timestamptz,reconciliation_status text)`,
 		`CREATE TEMP TABLE usage_records(job_id uuid,upstream_call_id integer,sequence_no integer,source text,usage_dimensions jsonb)`,
 		`INSERT INTO model_offerings VALUES (1,'Example','example')`,
 		`INSERT INTO generation_jobs(id,user_id,capability,status,offering_id,validated_parameters) VALUES
 	 ('00000000-0000-0000-0000-000000000010','` + owner + `','video_generation','succeeded',1,'{"count":5,"size":"https://private.invalid","resolution":"720p","prompt":"private prompt"}'),
 	 ('00000000-0000-0000-0000-000000000011','` + owner + `','text','succeeded',1,'{}'),
 	 ('00000000-0000-0000-0000-000000000012','` + owner + `','image_generation','failed',1,'{"size":"https://private.invalid"}')`,
-		`INSERT INTO upstream_calls VALUES
-	 (10,'00000000-0000-0000-0000-000000000010',1,'succeeded',NULL,'{"Reference":"private-result","result_width":1280,"result_height":720}'),
+		`INSERT INTO upstream_calls(id,job_id,sequence_no,status,dispatch_review_id,observed_result) VALUES
+	 (10,'00000000-0000-0000-0000-000000000010',1,'succeeded',NULL,'{"Reference":"aicost-video:task","result_width":1280,"result_height":720}'),
 	 (11,'00000000-0000-0000-0000-000000000011',1,'succeeded',NULL,NULL)`,
 		`INSERT INTO price_versions VALUES (1,1,'{"upstream_spec":{"icon":"gemini"}}')`,
 		`UPDATE generation_jobs SET price_version_id=1,result_reference='aicost-video:task',result_expires_at=statement_timestamp()+interval '1 day' WHERE id='00000000-0000-0000-0000-000000000010'`,
@@ -187,5 +198,15 @@ func TestUserDetailPostgres(t *testing.T) {
 	job, err = s.UserDetail(ctx, owner, video)
 	if err != nil || !job.DownloadAvailable || job.ResultState != "available" || job.Icon != "gemini" {
 		t.Fatalf("compact result and versioned icon: %+v, %v", job, err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE generation_jobs SET status='running' WHERE id=$1`, video); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE upstream_calls SET observed_result='{"Reference":"aicost-video:task","result_width":1280,"result_height":720}' WHERE id=10`); err != nil {
+		t.Fatal(err)
+	}
+	job, err = s.UserDetail(ctx, owner, video)
+	if err != nil || job.DeliveryStatus != "delivered" || job.SettlementStatus != "awaiting_evidence" || !job.DownloadAvailable || job.ActualChargedPoints != nil || job.DuePoints != nil {
+		t.Fatalf("verified result should be visible without fabricating or waiting for the bill: %+v, %v", job, err)
 	}
 }

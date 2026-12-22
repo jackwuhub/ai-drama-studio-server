@@ -261,3 +261,16 @@ func TestBusinessRouterDoesNotLogSecrets(t *testing.T) {
 		t.Fatalf("secret leaked: %d %s", rec.Code, buf.String())
 	}
 }
+
+func TestBusinessRouterDoesNotExposeSyntheticFixtures(t *testing.T) {
+	router := NewBusinessRouter(slog.New(slog.NewTextHandler(io.Discard, nil)), nil, &auth.Service{}, BusinessServices{})
+	for _, path := range []string{"/model-test-fixtures/image.png", "/model-test-fixtures/video.mp4"} {
+		for _, method := range []string{http.MethodGet, http.MethodHead} {
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, httptest.NewRequest(method, path, nil))
+			if w.Code != http.StatusNotFound {
+				t.Errorf("%s %s returned %d, want 404", method, path, w.Code)
+			}
+		}
+	}
+}

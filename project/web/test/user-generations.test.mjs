@@ -4,6 +4,7 @@ import { test } from 'node:test'
 import ts from 'typescript'
 import { createRenderer, reactive } from 'vue'
 import { compileScript, parse } from 'vue/compiler-sfc'
+import { generationStatusLabel, taskSettlementLabel } from '../src/modules/generations/status.ts'
 
 const url = new URL('../src/modules/user-generations/index.vue', import.meta.url)
 const source = readFileSync(url, 'utf8')
@@ -83,14 +84,26 @@ test('task page filters by media type and result without fetching or selecting A
   assert.match(descriptor.template.content, /:value="state\.generationType"[^>]*@change="state\.selectGenerationType"/)
 })
 
-test('task stage and result availability are independent; hidden billing stays in detail', () => {
+test('task stage and result availability are independent; exact billing amounts stay in detail', () => {
   const { app, view } = mount({})
   try {
-    assert.equal(view.statusLabel('queued'), '排队中')
-    assert.equal(view.statusLabel('settlement_pending'), '待结算')
-    assert.equal(view.statusLabel('submit_unknown'), '提交待确认')
-    assert.equal(view.statusLabel('internal-diagnostic'), '状态暂不可用')
+    assert.equal(generationStatusLabel('queued'), '排队中')
+    assert.equal(generationStatusLabel('settlement_pending'), '待结算')
+    assert.equal(generationStatusLabel('submit_unknown'), '提交待确认')
+    assert.equal(generationStatusLabel('internal-diagnostic'), '状态暂不可用')
     assert.equal(view.resultLabel({ ...video, status: 'settlement_pending' }), '可下载')
+    const awaitingBill = { ...video, status: 'settlement_pending', settlement_status: 'awaiting_bill', delivery_status: 'delivered', actual_charged_points: null }
+    assert.equal(view.resultLabel(awaitingBill), '可下载')
+    assert.equal(taskSettlementLabel(awaitingBill), '结算中')
+    assert.equal(taskSettlementLabel({ ...awaitingBill, settlement_status: 'awaiting_evidence' }), '结算中')
+    const undelivered = { ...image, settlement_status: 'settled', actual_charged_points: '1.000000', delivery_status: 'unconfirmed', download_available: false, result_state: 'unavailable' }
+    assert.equal(view.resultLabel(undelivered), '交付待确认')
+    assert.equal(view.chargedWithoutDelivery(undelivered), true)
+    assert.equal(view.chargedWithoutDelivery({ ...undelivered, delivery_status: 'pending' }), true)
+    assert.equal(view.chargedWithoutDelivery({ ...undelivered, result_state: 'expired' }), false)
+    assert.equal(view.chargedWithoutDelivery({ ...undelivered, actual_charged_points: '0.000000' }), false)
+    assert.equal(view.chargedWithoutDelivery({ ...undelivered, actual_charged_points: null }), false)
+    assert.equal(view.chargedWithoutDelivery(awaitingBill), false)
     assert.equal(view.resultLabel({ ...image, result_state: 'expired' }), '结果已过期')
     assert.equal(view.canSave({ ...image, result_state: 'expired' }), false)
     assert.equal(view.resultLabel({ ...image, download_available: false, result_state: 'unavailable' }), '暂无可下载结果')

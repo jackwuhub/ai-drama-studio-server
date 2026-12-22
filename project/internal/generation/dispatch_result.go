@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"ai-drama-studio-server/internal/aicost"
+	"ai-drama-studio-server/internal/aicosttest"
 	"ai-drama-studio-server/internal/jobs"
 	"ai-drama-studio-server/internal/media"
 	"ai-drama-studio-server/internal/models"
@@ -15,15 +16,17 @@ import (
 )
 
 type observedGeneration struct {
-	Usage            pricing.Usage
-	Reference        string
-	Expires          *time.Time
-	RequestedSeconds uint64  `json:"requested_seconds,omitempty"`
-	ActualSeconds    float64 `json:"actual_seconds,omitempty"`
-	InputTokens      *int64  `json:"input_tokens,omitempty"`
-	OutputTokens     *int64  `json:"output_tokens,omitempty"`
-	ResultWidth      uint32  `json:"result_width,omitempty"`
-	ResultHeight     uint32  `json:"result_height,omitempty"`
+	Usage             pricing.Usage
+	UsageUnavailable  bool `json:"usage_unavailable,omitempty"`
+	OperatorConfirmed bool `json:"operator_confirmed,omitempty"`
+	Reference         string
+	Expires           *time.Time
+	RequestedSeconds  uint64  `json:"requested_seconds,omitempty"`
+	ActualSeconds     float64 `json:"actual_seconds,omitempty"`
+	InputTokens       *int64  `json:"input_tokens,omitempty"`
+	OutputTokens      *int64  `json:"output_tokens,omitempty"`
+	ResultWidth       uint32  `json:"result_width,omitempty"`
+	ResultHeight      uint32  `json:"result_height,omitempty"`
 }
 
 func imageObservation(d dispatchRecord, contract dispatchContract, img aicost.ImageResult) (observedGeneration, error) {
@@ -64,15 +67,7 @@ func downloadImage(ctx context.Context, model, reference string, hosts []string)
 
 func (s *Service) saveObservation(ctx context.Context, d dispatchRecord, o observedGeneration) error {
 	return s.updateDispatch(ctx, func(r repository) error {
-		if o.Reference != "" {
-			expiry, err := r.dispatchExpiry(ctx)
-			if err != nil {
-				return err
-			}
-			expiry = expiry.UTC().Truncate(time.Microsecond)
-			o.Expires = &expiry
-		}
-		raw, err := json.Marshal(o)
+		raw, err := r.encodeObservation(ctx, &o)
 		if err != nil {
 			return err
 		}
@@ -80,7 +75,46 @@ func (s *Service) saveObservation(ctx context.Context, d dispatchRecord, o obser
 	})
 }
 
+func (r repository) encodeObservation(ctx context.Context, o *observedGeneration) ([]byte, error) {
+	if o == nil {
+		return nil, nil
+	}
+	if o.Reference != "" {
+		if !validPostpayText(o.Reference, 8192) {
+			return nil, ErrEvidence
+		}
+		expiry, err := r.dispatchExpiry(ctx)
+		if err != nil {
+			return nil, err
+		}
+		expiry = expiry.UTC().Truncate(time.Microsecond)
+		o.Expires = &expiry
+	}
+	return json.Marshal(o)
+}
+
 func (s *Service) reconcile(ctx context.Context, userID string, d dispatchRecord, o observedGeneration, contract dispatchContract, p models.AICostUSDPricing, ledger UsageLedger) (dispatchRecord, error) {
+	if contract.BillingMode == models.BillingResponseUsage {
+		usage := o.Usage
+		if o.OperatorConfirmed || !models.SupportsResponseBilling(d.Capability, contract.ResponseUnit) {
+			return d, ErrEvidence
+		}
+		switch contract.ResponseUnit {
+		case pricing.Request:
+			if d.Capability != "text" && (o.Reference == "" || o.Expires == nil) {
+				return d, ErrEvidence // A result that cannot be retrieved is not a verified deliverable.
+			}
+			usage = pricing.Usage{Requests: 1}
+		case pricing.Token:
+			if o.UsageUnavailable || o.InputTokens == nil || o.OutputTokens == nil || *o.InputTokens < 0 || *o.OutputTokens < 0 {
+				return d, ErrEvidence
+			}
+		}
+		return s.settleObserved(ctx, userID, d, o, usage, PostpayEvidence{Source: "upstream_response", ResultReference: o.Reference, ResultExpiresAt: o.Expires})
+	}
+	if o.UsageUnavailable && !d.LedgerPriced {
+		return d, ErrEvidence
+	}
 	evidence := PostpayEvidence{Source: "upstream_log", ResultReference: o.Reference, ResultExpiresAt: o.Expires, UpstreamEventID: d.RequestID,
 		ConsumeRaw: d.Consume, RefundRaw: d.Refund}
 	if d.NeedsWorkerBill {
@@ -92,6 +126,11 @@ func (s *Service) reconcile(ctx context.Context, userID string, d dispatchRecord
 		}
 		actual, err := ledger.ReconcileUsage(ctx, d.RequestID, d.Model)
 		if err != nil {
+			if errors.Is(err, aicosttest.ErrUsageConflict) {
+				if saveErr := s.updateDispatch(ctx, func(r repository) error { return r.markMismatch(ctx, d.CallID) }); saveErr != nil {
+					return d, saveErr
+				}
+			}
 			return d, errors.Join(ErrReconciliation, err)
 		}
 		consume, refund, verified := verifiedLedgerBill(actual, contract.Billing.QuotaPerUSD)
@@ -112,9 +151,13 @@ func (s *Service) reconcile(ctx context.Context, userID string, d dispatchRecord
 		}
 		evidence.ConsumeRaw, evidence.RefundRaw = consume, refund
 	}
+	return s.settleObserved(ctx, userID, d, o, o.Usage, evidence)
+}
+
+func (s *Service) settleObserved(ctx context.Context, userID string, d dispatchRecord, o observedGeneration, usage pricing.Usage, evidence PostpayEvidence) (dispatchRecord, error) {
 	var status Phase
 	err := s.updateDispatch(ctx, func(r repository) error {
-		result, err := (Store{}).SettlePostpayTx(ctx, r.tx, PostpaySettlementRequest{UserID: userID, JobID: d.JobID, CallID: d.CallID, Usage: o.Usage, Evidence: &evidence})
+		result, err := (Store{}).SettlePostpayTx(ctx, r.tx, PostpaySettlementRequest{UserID: userID, JobID: d.JobID, CallID: d.CallID, Usage: usage, Evidence: &evidence})
 		status = result.Status
 		return err
 	})
@@ -130,11 +173,11 @@ func (s *Service) Refresh(ctx context.Context, userID, keyID, jobID string) erro
 	if err != nil {
 		return err
 	}
-	_, err = s.refreshDispatch(ctx, userID, keyID, d)
+	_, err = s.refreshDispatch(ctx, userID, keyID, d, "delivery")
 	return err
 }
 
-func (s *Service) refreshDispatch(ctx context.Context, userID, keyID string, d dispatchRecord) (dispatchRecord, error) {
+func (s *Service) refreshDispatch(ctx context.Context, userID, keyID string, d dispatchRecord, lane string) (dispatchRecord, error) {
 	if _, loaded := s.refreshes.LoadOrStore(d.JobID, struct{}{}); loaded {
 		return d, nil
 	}
@@ -150,6 +193,9 @@ func (s *Service) refreshDispatch(ctx context.Context, userID, keyID string, d d
 		return d, nil
 	}
 	if d.NeedsWorkerBill {
+		return d, nil
+	}
+	if lane == "delivery" && len(d.Observation) != 0 || lane == "billing" && len(d.Observation) == 0 {
 		return d, nil
 	}
 	if d.Status == "submit_unknown" && d.TaskID == "" && len(d.Observation) == 0 {
@@ -168,15 +214,15 @@ func (s *Service) refreshDispatch(ctx context.Context, userID, keyID string, d d
 		if clients.Media == nil || d.TaskID == "" {
 			return d, ErrReconciliation
 		}
-		var state string
+		var state, failureCode string
 		switch d.Capability {
 		case "image_generation", "image_edit":
 			var image aicost.ImageResult
 			image, err = clients.Media.GetImageStatus(ctx, d.TaskID)
-			if err != nil {
+			if err != nil || image.TaskID != d.TaskID {
 				return d, ErrReconciliation
 			}
-			state = image.Status
+			state, failureCode = image.Status, image.FailureCode
 			s.recordProgress(ctx, d.JobID, state, image.Progress)
 			if completedUpstream(state) {
 				o = observedGeneration{Usage: pricing.Usage{Requests: 1}, Reference: "aicost-image:" + d.TaskID}
@@ -184,17 +230,13 @@ func (s *Service) refreshDispatch(ctx context.Context, userID, keyID string, d d
 					Reviewed: true, ContractPassed: true, Fields: map[string]media.Field{"prompt": {Values: []string{"unused"}}}, ResultHosts: contract.ResultHosts}}); err != nil {
 					return d, ErrReconciliation
 				}
-				// Validate that the fixed status path kept the intended task ID.
-				if image.TaskID != d.TaskID {
-					return d, ErrReconciliation
-				}
 			}
 		case "video_generation":
 			video, err := clients.Media.GetVideoStatus(ctx, d.TaskID)
-			if err != nil {
+			if err != nil || video.TaskID != d.TaskID {
 				return d, ErrReconciliation
 			}
-			state = video.Status
+			state, failureCode = video.Status, video.FailureCode
 			s.recordProgress(ctx, d.JobID, state, video.Progress)
 			if completedUpstream(state) {
 				o, err = videoCompletionObservation(d, contract, p.Unit())
@@ -206,7 +248,7 @@ func (s *Service) refreshDispatch(ctx context.Context, userID, keyID string, d d
 			return d, ErrReconciliation
 		}
 		if failedUpstream(state) {
-			return s.recordUpstreamFailure(ctx, d)
+			return s.recordUpstreamFailure(ctx, d, state, failureCode)
 		}
 		if !completedUpstream(state) {
 			return d, nil
@@ -214,12 +256,15 @@ func (s *Service) refreshDispatch(ctx context.Context, userID, keyID string, d d
 		if err := s.saveObservation(ctx, d, o); err != nil {
 			return d, err
 		}
+		if lane == "delivery" {
+			return d, nil // Persisted evidence is the billing lane's durable queue.
+		}
 		d, err = s.lookup(ctx, userID, keyID, d.JobID, false)
 		if err != nil {
 			return d, err
 		}
 	}
-	if json.Unmarshal(d.Observation, &o) != nil || (!d.LedgerPriced && p.Unit() == pricing.Second && o.Usage.Seconds == 0) {
+	if json.Unmarshal(d.Observation, &o) != nil || (contract.BillingMode != models.BillingResponseUsage && !d.LedgerPriced && p.Unit() == pricing.Second && o.Usage.Seconds == 0) {
 		return d, ErrReconciliation
 	}
 	if d.Capability != "text" {
@@ -228,17 +273,33 @@ func (s *Service) refreshDispatch(ctx context.Context, userID, keyID string, d d
 	return s.reconcile(ctx, userID, d, o, contract, p, clients.Ledger)
 }
 
-func (s *Service) recordUpstreamFailure(ctx context.Context, d dispatchRecord) (dispatchRecord, error) {
+func (s *Service) recordUpstreamFailure(ctx context.Context, d dispatchRecord, status, code string) (dispatchRecord, error) {
 	var failed bool
 	err := s.updateDispatch(ctx, func(r repository) error {
 		var err error
-		failed, err = r.markDispatchFailed(ctx, d)
+		failed, err = r.markDispatchFailed(ctx, d, upstreamFailureCode(status, code))
 		return err
 	})
 	if err == nil && failed {
 		d.Status = "failed"
 	}
 	return d, err
+}
+
+func upstreamFailureCode(status, code string) string {
+	if safe := aicost.SafeMediaFailureCode(code); safe != "" {
+		return safe
+	}
+	switch strings.ToLower(status) {
+	case "content_filter":
+		return "content_filter"
+	case "rejected":
+		return "upstream_rejected"
+	case "cancelled", "canceled":
+		return "upstream_cancelled"
+	default:
+		return "UPSTREAM_FAILED"
+	}
 }
 
 func completedUpstream(status string) bool {
@@ -303,7 +364,7 @@ func (s *Service) Content(ctx context.Context, userID, keyID, jobID string) ([]b
 		return nil, "", jobs.ErrNotFound
 	}
 	var o observedGeneration
-	if json.Unmarshal(d.Observation, &o) != nil || o.Expires == nil || !o.Expires.After(time.Now()) {
+	if json.Unmarshal(d.Observation, &o) != nil || o.OperatorConfirmed || o.Expires == nil || !o.Expires.After(time.Now()) {
 		return nil, "", jobs.ErrNotFound
 	}
 	switch d.Capability {
@@ -311,6 +372,11 @@ func (s *Service) Content(ctx context.Context, userID, keyID, jobID string) ([]b
 		contract, _, err := readContract(d)
 		if err != nil {
 			return nil, "", err
+		}
+		if d.TaskID == "" && strings.HasPrefix(o.Reference, "https://") {
+			// A synchronous image may supply an allowed URL without a task ID.
+			// Revalidate the original reference against the frozen host contract.
+			return downloadImage(ctx, d.Model, o.Reference, contract.ResultHosts)
 		}
 		clients, ok := s.upstreamClients(d.Scope)
 		if !ok || clients.Media == nil || d.TaskID == "" {
@@ -341,10 +407,10 @@ func (s *Service) Content(ctx context.Context, userID, keyID, jobID string) ([]b
 			return nil, "", ErrServiceUnavailable
 		}
 		state, err := clients.Media.GetVideoStatus(ctx, d.TaskID)
-		if err != nil || !completedUpstream(state.Status) {
+		if err != nil || state.TaskID != d.TaskID || !completedUpstream(state.Status) {
 			return nil, "", jobs.ErrNotFound
 		}
-		if contract.VideoUpscale == "" {
+		if contract.VideoUpscale == "" && contract.BillingMode != models.BillingResponseUsage {
 			seconds, ok := requestedVideoSeconds(d.RequestParameters)
 			if !ok || !d.LedgerPriced && p.Unit() == pricing.Second && seconds != o.Usage.Seconds {
 				return nil, "", jobs.ErrNotFound

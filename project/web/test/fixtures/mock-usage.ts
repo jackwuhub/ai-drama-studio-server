@@ -1,4 +1,4 @@
-import type { UsageDashboard, UsageDetailFilter, UsageDetailItem, UsageMetrics, UsageWindow } from './types'
+import type { UsageDashboard, UsageDetailFilter, UsageDetailItem, UsageMetrics, UsageWindow } from '../../src/api/types.ts'
 
 const hour = 3_600_000
 const day = 24 * hour
@@ -25,11 +25,11 @@ const measure = (events: FixtureEvent[]): UsageMetrics => {
   return { calls: events.reduce((n, e) => n + e.calls, 0), charged_points: fixed(charge), refunded_points: fixed(refund), net_points: fixed(charge - refund) }
 }
 
-export function mockUsageReport(window: UsageWindow, keyID: string, keys: FixtureKey[], withExamples: boolean): UsageDashboard {
+export function mockUsageReport(window: UsageWindow, keyID: string, keys: FixtureKey[]): UsageDashboard {
   const now = Date.now(), today = Math.floor((now + 8 * hour) / day) * day - 8 * hour
   const size = window === '24h' ? hour : day, count = window === '24h' ? 24 : 7
   const end = (window === '24h' ? Math.floor(now / hour) * hour : today) + size
-  const events = (withExamples ? demoEvents(keys, now) : []).filter(e => !keyID || e.key.key_id === keyID)
+  const events = demoEvents(keys, now).filter(e => !keyID || e.key.key_id === keyID)
   const iso = (value: number) => new Date(value).toISOString()
   function period(periodEnd: number): UsageDashboard['current'] {
     const start = periodEnd - count * size
@@ -50,8 +50,8 @@ export function mockUsageReport(window: UsageWindow, keyID: string, keys: Fixtur
   return { timezone: 'Asia/Shanghai', window, as_of: iso(now), key_options: keys, series: models, current: period(end), previous: period(end - count * size) }
 }
 
-export function mockUsageDetails(filter: UsageDetailFilter, keys: FixtureKey[], withExamples: boolean, cursor: string) {
-  const entries = (withExamples ? demoEvents(keys, Date.now()) : []).filter(e =>
+export function mockUsageDetails(filter: UsageDetailFilter, keys: FixtureKey[], cursor: string) {
+  const entries = demoEvents(keys, Date.now()).filter(e =>
     e.at >= Date.parse(filter.start) && e.at < Date.parse(filter.end) && (!filter.key_id || filter.key_id === e.key.key_id)
     && (!filter.model_id || filter.model_id === models[e.model].model_id)
     && (!filter.model_filter || filter.model_filter === models[e.model].model_filter))

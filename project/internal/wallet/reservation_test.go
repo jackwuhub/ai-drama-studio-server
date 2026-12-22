@@ -191,6 +191,12 @@ func TestReservationValidationAndInsufficient(t *testing.T) {
 	if _, err := svc.ReserveTx(t.Context(), tx, ReserveInput{ID: testID, UserID: testUser, OfferingID: testModel, Points: "0.000001"}); !errors.Is(err, ErrInsufficientPoints) {
 		t.Fatalf("insufficient balance: %v", err)
 	}
+	if _, err := svc.ReserveTx(t.Context(), tx, ReserveInput{ID: testID, UserID: testUser, OfferingID: testModel, Points: "0"}); !errors.Is(err, ErrInsufficientPoints) {
+		t.Fatalf("nonpositive balance admitted a new zero-cost reservation: %v", err)
+	}
+	if err := HoldPostpayTx(t.Context(), tx, testUser, testID, Amount{}); !errors.Is(err, ErrInsufficientPoints) {
+		t.Fatalf("nonpositive balance admitted a new zero-cost hold: %v", err)
+	}
 	if _, err := svc.SettleTx(t.Context(), tx, SettleInput{ID: testID, UserID: testUser, SettlementKey: "x", TrustedCalculatedPoints: "-0.000001"}); !errors.Is(err, ErrInput) {
 		t.Fatalf("negative charge: %v", err)
 	}
@@ -209,6 +215,36 @@ func TestSettlementExactChargeAndConflictingReplay(t *testing.T) {
 	}
 	if _, err := svc.SettleTx(t.Context(), tx, SettleInput{ID: testID, UserID: testUser, SettlementKey: "trusted-usage", TrustedCalculatedPoints: "1.123457"}); !errors.Is(err, ErrReservationState) {
 		t.Fatalf("different charge replay: %v", err)
+	}
+}
+
+func TestStrictHeldPostpayNeverCreatesMoreDebt(t *testing.T) {
+	for _, tc := range []struct {
+		name, balance, charge, wantBalance string
+		wantErr                            error
+	}{
+		{"exact hold with existing debt", "-1.000000", "2.000000", "-1.000000", nil},
+		{"covered shortfall", "0.000001", "2.000001", "0.000000", nil},
+		{"uncovered shortfall", "0.000000", "2.000001", "0.000000", ErrInsufficientPoints},
+		{"unused hold returned", "-1.000000", "1.500000", "-0.500000", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hold, _ := ParseAmount("2.000000")
+			charge, _ := ParseAmount(tc.charge)
+			tx := &fakeReservationTx{available: tc.balance, reserved: hold.String()}
+			var keyCalls int
+			err := SettleHeldPostpayStrictTx(t.Context(), tx, testUser, testID, hold, charge, func() error {
+				keyCalls++
+				return nil
+			})
+			if !errors.Is(err, tc.wantErr) || tx.available != tc.wantBalance {
+				t.Fatalf("available=%s err=%v", tx.available, err)
+			}
+			if tc.wantErr == nil && (tx.reserved != "0.000000" || len(tx.ledger) != 1 || keyCalls != 1) ||
+				tc.wantErr != nil && (tx.reserved != hold.String() || len(tx.ledger) != 0 || keyCalls != 0) {
+				t.Fatalf("reserved=%s ledger=%v key charges=%d", tx.reserved, tx.ledger, keyCalls)
+			}
+		})
 	}
 }
 

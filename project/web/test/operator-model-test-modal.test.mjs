@@ -5,7 +5,7 @@ import ts from 'typescript'
 import { createRenderer } from 'vue'
 import { compileScript, parse } from 'vue/compiler-sfc'
 import { ApiClient, ApiError } from '../src/api/client.ts'
-import { createMockApi } from '../src/api/mock.ts'
+import { createMockApi } from './fixtures/mock.ts'
 import { canStartAnotherTest, operatorTestIssue, operatorTestProgress, pollOperatorTest, readOperatorTestAttempt, statusLabels, testMediaType } from '../src/modules/model-diagnostics/operator-test.ts'
 
 const receipt = {
@@ -265,7 +265,7 @@ test('picture modal uses the saved template and reads only its local receipt aft
   const generationRoute = { method: 'POST', path: '/v1/images/generations' }
   const result = { ...receipt, model_id: modelId, mode: 'image_generation', media_ready: false, template_version: 2, route: generationRoute }
   const requests = [], readinessChanges = [], storage = new Map()
-  const state = { mockMode: false, profile: { id: 'operator' }, explain: error => error.message, api: {
+  const state = { profile: { id: 'operator' }, explain: error => error.message, api: {
     async operatorModelTestOptions(model, ...args) {
       assert.equal(args.length, 1)
       requests.push(['options', model]); return { ...configuredOptions(['text_chat', 'image_generation', 'image_edit'], 2), routes: { image_edit: editRoute, image_generation: generationRoute } }
@@ -330,7 +330,7 @@ test('current-only modal ignores finished history and submits the latest editing
   const { component, renderer } = await loadTestModal()
   const modelId = 'mdl-current', storage = new Map(), submissions = []
   const template = { schema_version: 1, model_id: modelId, capabilities: configuredOptions(['text_chat']).capabilities }
-  const state = { mockMode: false, explain: error => error.message, api: {
+  const state = { explain: error => error.message, api: {
     async operatorModelTestOptions() { assert.fail('unrelated saved options should not replace current edits') },
     async operatorModelTest(id) { return { ...receipt, id, model_id: modelId, mode: 'text_chat', stream: true, media_ready: false, unsaved_configuration: true } },
     async startOperatorModelTest(request) {
@@ -370,7 +370,7 @@ test('optional Skill selection resets on mode change and keeps only a marker in 
   const modelId = 'mdl-skill', storage = new Map(), submissions = [], lookups = []
   const textStage = { id: 'outline', label: '故事大纲', option_kinds: ['story'] }
   const imageStage = { id: 'asset_prompt', label: '资产图提示词', option_kinds: [], asset_kinds: ['scene'] }
-  const state = { mockMode: false, explain: error => error.message, api: {
+  const state = { explain: error => error.message, api: {
     async operatorModelTestOptions() { return configuredOptions(['text_chat', 'video_generation', 'image_generation', 'video_upscale']) },
     async operatorModelTestSkillOptions(mode, stage) {
       lookups.push([mode, stage])
@@ -434,7 +434,7 @@ test('saved text connectivity does not show a legacy required image upload', asy
   options.capabilities[0].rules = [{ type: 'requires', fields: ['prompt', 'images'] }]
   const prior = globalThis.window
   globalThis.window = { sessionStorage: { getItem: () => null } }
-  const state = { mockMode: false, explain: error => error.message, api: { operatorModelTestOptions: async () => options } }
+  const state = { explain: error => error.message, api: { operatorModelTestOptions: async () => options } }
   const app = renderer.createApp({ ...component, render: () => null }, { state, modelId: 'legacy-chat', blocker: '' })
   try {
     const modal = app.mount({}).$.setupState
@@ -456,7 +456,7 @@ test('saved Gemini connectivity can disable streaming and recover the exact atte
   const path = '/v1beta/models/gemini-fixture:generateContent'
   const result = { ...receipt, model_id: modelId, mode: 'text_gemini', template_version: 1, media_ready: false,
     stream: false, route: { method: 'POST', path } }
-  const state = { mockMode: false, explain: error => error.message, api: {
+  const state = { explain: error => error.message, api: {
     async operatorModelTestOptions() {
       return { ...configuredOptions(['text_gemini']), routes: { text_gemini: { method: 'POST', path: streamPath } } }
     },
@@ -496,7 +496,7 @@ test('saved Gemini connectivity can disable streaming and recover the exact atte
 test('legacy price-bound attempt still polls the original receipt without sending a new test', async () => {
   const { component, renderer } = await loadTestModal()
   const legacy = { ...receipt, price_version_id: 'legacy-price', media_ready: false }
-  const state = { mockMode: false, explain: error => error.message, api: {
+  const state = { explain: error => error.message, api: {
     async operatorModelTestAttempt(key) { assert.equal(key, 'legacy-key'); return legacy },
     async operatorModelTestOptions() { return configuredOptions(['video_image_to_video']) },
     async startOperatorModelTest() { assert.fail('must not create another test') },
@@ -523,7 +523,7 @@ test('switching saved probes to offering UUID still recovers the prior internal-
   const offeringID = '11111111-1111-4111-8111-111111111111'
   const legacy = { ...receipt, status: 'running', media_ready: false }
   const oldKey = `drama-studio:operator-model-test:${JSON.stringify([false, null, legacy.model_id])}`
-  const state = { mockMode: false, explain: error => error.message, api: {
+  const state = { explain: error => error.message, api: {
     async operatorModelTest(id) { assert.equal(id, legacy.id); return legacy },
     async startOperatorModelTest() { assert.fail('must not resubmit an existing test') },
   } }
@@ -547,7 +547,7 @@ test('unresolved media is observed automatically and retest returns to the form 
   const { component, renderer } = await loadTestModal()
   const results = ['observation_pending', 'submit_unknown']
   const calls = []
-  const state = { mockMode: false, explain: error => error.message, api: {
+  const state = { explain: error => error.message, api: {
     async operatorModelTest(id) {
       calls.push(id)
       return { ...receipt, status: results[0], media_ready: false, connectivity_status: 'unavailable' }
@@ -585,7 +585,7 @@ test('unresolved media is observed automatically and retest returns to the form 
 
 test('stopping the automatic wait permits a fresh form without resubmitting a running test', async () => {
   const { component, renderer } = await loadTestModal()
-  const state = { mockMode: false, explain: error => error.message, api: {
+  const state = { explain: error => error.message, api: {
     async operatorModelTest() { return { ...receipt, status: 'running', media_ready: false } },
     async operatorModelTestOptions() { return configuredOptions(['video_image_to_video']) },
     async startOperatorModelTest() { assert.fail('returning to the form must not submit') },
@@ -616,7 +616,7 @@ test('validation rejection clears unmounted files, and stale template rejection 
   const storage = new Map()
   let version = 0
   const submissions = []
-  const state = { mockMode: false, explain: error => error.message, api: {
+  const state = { explain: error => error.message, api: {
     async operatorModelTestOptions() {
       const options = configuredOptions(['video_generation'], ++version)
       options.capabilities[0].inputs = [{ name: 'images', label: '参考图', max_count: 1, max_bytes: 1024, mime_types: ['image/png'] }]

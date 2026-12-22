@@ -49,7 +49,7 @@ func TestActivationTieredIntentHasNoQuoteOrWalletHold(t *testing.T) {
 					t.Fatalf("unexpected dispatch provenance: %v", args)
 				}
 			}
-			steps = append(steps, rowStep("SELECT available_points>0", true), intent, call)
+			steps = append(steps, walletFundingStep(t, "0", "0.000001"), intent, call)
 		}
 		tx := &storeTx{t: t, steps: steps}
 		job, err := (Store{}).AdmitPostpayTx(t.Context(), tx, req)
@@ -69,7 +69,7 @@ func TestSingleConfigurationAdmissionPinsPriceAndKeepsDispatchEvidence(t *testin
 		rowStep("FOR SHARE OF c", testActivation, "text", "chat", "scope", "upstream", "",
 			[]byte(`{"activation_max_output_tokens":4096,"text_wire_protocol":"openai_chat"}`), []byte(`{"model_name":"upstream"}`), []byte(`{"unit":"tiered"}`),
 			testOffering, 1, now.Add(-time.Minute), []byte(`{"provider":"aicost","price_multiplier":"1"}`), "tiered", true, testPrice, (*time.Time)(nil)),
-		activationSchemaStep(true), lockKeyForAdmissionStep(), rowStep("model_billing_snapshot", true), rowStep("SELECT available_points>0", true))
+		activationSchemaStep(true), lockKeyForAdmissionStep(), rowStep("model_billing_snapshot", true), walletFundingStep(t, "0", "0.000001"))
 	intent := rowStep("FROM public.model_current_configurations c WHERE c.offering_id=$4 AND c.config_token=$5", testJob)
 	intent.queryArgs = func(args []any) {
 		if args[4] != testActivation || args[2] != "" || args[10] != "0.000000" || args[11] != testPrice {
@@ -115,7 +115,7 @@ func TestActivationMediaRequiresEvidenceFromSameContract(t *testing.T) {
 					t.Fatalf("unexpected evidence provenance: %v", args)
 				}
 			}
-			steps = append(steps, evidence, rowStep("SELECT available_points>0", true), writeStep("UPDATE public.quotes"),
+			steps = append(steps, evidence, walletFundingStep(t, maximum, maximum), writeStep("UPDATE public.quotes"),
 				rowStep("INSERT INTO public.generation_jobs", testJob), rowStep("dispatch_activation_id", testCall))
 			steps = append(steps, postpayWalletSteps(maximum)...)
 			steps = append(steps, writeStep("UPDATE public.wallets"), writeStep("INSERT INTO public.wallet_ledger"))
@@ -237,7 +237,7 @@ func TestPendingDispatchIncludesCurrentAndLegacyProvenance(t *testing.T) {
 			t.Errorf("pending dispatch SQL missing %q", predicate)
 		}
 	}
-	if !strings.Contains(query, "(c.observed_result IS NOT NULL OR (j.capability <> 'text' AND c.upstream_task_id IS NOT NULL))") {
+	if !strings.Contains(query, "(c.observed_result IS NOT NULL OR (NULLIF(c.upstream_task_id,'') IS NOT NULL AND j.capability <> 'text'))") {
 		t.Fatal("response-incomplete text tasks must not be treated as output-bearing reconciliations")
 	}
 }

@@ -9,7 +9,7 @@ export const themeOptions = [
 ] as const
 
 export function normalizeTheme(value: unknown): ThemePreference {
-  return value === 'dark' || value === 'light' ? value : 'system'
+  return value === 'system' || value === 'light' ? value : 'dark'
 }
 
 export function resolveTheme(preference: ThemePreference, prefersDark: boolean): 'light' | 'dark' {
@@ -18,8 +18,8 @@ export function resolveTheme(preference: ThemePreference, prefersDark: boolean):
 
 export function useAppearance(win: Window = window) {
   const media = win.matchMedia?.('(prefers-color-scheme: dark)')
-  const systemDark = ref(!!media?.matches)
-  const preference = ref<ThemePreference>('system')
+  const systemDark = ref(media?.matches ?? true)
+  const preference = ref<ThemePreference>('dark')
   let storage: Storage | undefined
   try { storage = win.localStorage; preference.value = normalizeTheme(storage.getItem(themeKey)) } catch { /* optional persistence */ }
   const resolved = computed(() => resolveTheme(preference.value, systemDark.value))

@@ -1,12 +1,19 @@
 <script setup lang="ts">
+import { TagOutlined } from '@ant-design/icons-vue'
 import CredentialValue from '../../components/CredentialValue.vue'
 import { formatBusinessNumber } from '../../shared/business-number.ts'
 import type { WorkspaceState } from '../../workspace/use-workspace'
 defineProps<{ state: WorkspaceState }>()
+
+function inviteStatus(status: string) {
+  if (status === 'active') return '可用'
+  if (status === 'disabled') return '已停用'
+  return '未知'
+}
 </script>
 <template>
-  <a-row :gutter="16" class="invite-create-row">
-    <a-col :xs="24" :xl="9">
+  <div class="invite-layout">
+    <div class="invite-create-row">
       <a-card title="创建邀请码" class="invite-create-card">
         <p>新邀请码为 6 位字母或数字，仅用于新用户首次注册。同一登录会话内切换菜单仍可复制最近创建的码；刷新、退出或再次创建前请先保存。</p>
         <a-form layout="vertical" @submit.prevent="state.makeInvite">
@@ -20,37 +27,52 @@ defineProps<{ state: WorkspaceState }>()
           </template>
         </a-alert>
       </a-card>
-    </a-col>
-    <a-col :xs="24" :xl="15">
-      <a-card title="我的邀请码">
-        <a-table v-if="state.inviteCodes.length" :data-source="state.inviteCodes" :pagination="false" row-key="id" :scroll="{ x: 640 }">
-          <a-table-column key="credential" title="邀请码" :width="220">
+      <a-card title="我的邀请码" class="invite-history">
+        <a-table class="invite-table" :data-source="state.inviteCodes" :pagination="false" :loading="state.busy && !state.inviteCodes.length" row-key="id" table-layout="fixed">
+          <template #emptyText><span class="invite-empty">{{ state.busy ? '正在读取…' : state.alert ? '暂时无法读取邀请码' : '暂无邀请码' }}</span></template>
+          <a-table-column key="credential" title="邀请码">
             <template #default="{ record }">
-              <CredentialValue v-if="state.freshInvite?.id === record.id && state.freshInvite?.secret" :value="state.freshInvite.secret" label="完整邀请码" />
-              <span v-else class="muted">原文不可找回</span>
+              <div class="invite-record">
+                <div v-if="record.note?.trim()" class="invite-note"><TagOutlined aria-hidden="true" /><strong>{{ record.note }}</strong></div>
+                <CredentialValue v-if="state.freshInvite?.id === record.id && state.freshInvite?.secret" :value="state.freshInvite.secret" label="完整邀请码" />
+                <span v-else class="invite-original">原文不可找回</span>
+                <time class="invite-time" :datetime="record.created_at">创建于 {{ state.formatTime(record.created_at) }}</time>
+              </div>
             </template>
           </a-table-column>
-          <a-table-column key="note" data-index="note" title="备注" />
-          <a-table-column key="invited_count" title="受邀人数"><template #default="{ record }">{{ formatBusinessNumber(record.invited_count) }}</template></a-table-column>
-          <a-table-column key="created_at" title="创建时间"><template #default="{ record }">{{ state.formatTime(record.created_at) }}</template></a-table-column>
-          <a-table-column key="status" title="状态"><template #default="{ record }"><a-tag :color="record.status === 'active' ? 'green' : 'default'">{{ record.status }}</a-tag></template></a-table-column>
+          <a-table-column key="invited_count" title="受邀人数" :width="78" align="center"><template #default="{ record }"><span class="invite-count">{{ formatBusinessNumber(record.invited_count) }}</span></template></a-table-column>
+          <a-table-column key="status" title="状态" :width="72" align="center"><template #default="{ record }"><a-tag class="invite-status" :color="record.status === 'active' ? 'green' : 'default'">{{ inviteStatus(record.status) }}</a-tag></template></a-table-column>
         </a-table>
-        <a-empty v-else description="暂无邀请码" />
         <a-button v-if="state.inviteCursor" class="more" :disabled="state.busy" @click="state.nextInvites">加载更多邀请码</a-button>
       </a-card>
-    </a-col>
-  </a-row>
+    </div>
+  </div>
   <a-card title="直属下游">
     <template #extra><a-typography-text type="secondary">仅显示注册绑定的直属用户，不含间接下游或分佣</a-typography-text></template>
-    <a-table v-if="state.referrals.length" :data-source="state.referrals" :pagination="false" row-key="user_id">
+    <a-table :data-source="state.referrals" :pagination="false" :loading="state.busy && !state.referrals.length" row-key="user_id">
+      <template #emptyText><span class="invite-empty">{{ state.busy ? '正在读取…' : '暂无直属下游' }}</span></template>
       <a-table-column key="account" data-index="account" title="账号" />
       <a-table-column key="bound_at" title="绑定时间"><template #default="{ record }">{{ state.formatTime(record.bound_at) }}</template></a-table-column>
     </a-table>
-    <a-empty v-else description="暂无直属下游" />
     <a-button v-if="state.referralCursor" class="more" :disabled="state.busy" @click="state.nextReferrals">加载更多</a-button>
   </a-card>
 </template>
 
 <style scoped>
-.invite-result { margin-top: 12px; }
+.invite-result { margin-top: 14px; }
+.invite-layout { container: invite-layout / inline-size; }
+.invite-create-row { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; gap: 16px; }
+@container invite-layout (min-width: 800px) {
+  .invite-create-row { grid-template-columns: minmax(0, 3fr) minmax(0, 5fr); align-items: stretch; }
+}
+.invite-history, .invite-table { min-width: 0; }
+.invite-record { display: grid; gap: 4px; min-width: 0; text-align: start; }
+.invite-note { display: flex; align-items: baseline; gap: 6px; }
+.invite-note :deep(.anticon) { flex: none; color: var(--pro-primary); }
+.invite-note strong { min-width: 0; font-weight: 650; overflow-wrap: anywhere; }
+.invite-original, .invite-time { color: var(--pro-muted); overflow-wrap: anywhere; }
+.invite-time { font-size: 11px; font-variant-numeric: tabular-nums; }
+.invite-count { font-weight: 650; font-variant-numeric: tabular-nums; }
+.invite-status { margin-inline-end: 0; }
+.invite-empty { display: block; padding: 8px 0; color: var(--pro-muted); text-align: center; }
 </style>

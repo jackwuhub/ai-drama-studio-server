@@ -40,7 +40,7 @@ func TestUserProgressProductionProjectionsAreClosed(t *testing.T) {
 	stamp := time.Date(2026, 12, 19, 0, 0, 0, 0, time.UTC)
 	const id = "00000000-0000-0000-0000-000000000010"
 	raw := []byte(`{"percent":62.5,"stage":"generating","updated_at":"2026-12-19T08:00:00+08:00","prompt":"secret","url":"https://private.invalid"}`)
-	row := mockReadRow{id, "video_generation", "model", "running", "0", stamp, stamp, false, (*string)(nil), "0", (*string)(nil), "0", "demo-video", "", "pending", (*time.Time)(nil), raw}
+	row := mockReadRow{id, "video_generation", "model", "running", "0", stamp, stamp, false, (*string)(nil), "0", (*string)(nil), "0", "demo-video", "", "pending", (*time.Time)(nil), raw, "pending", "awaiting_evidence"}
 	q := &mockQueryer{rows: &mockReadRows{values: []mockReadRow{row}}}
 	s := NewWithQueryer(&pgxpool.Pool{}, q)
 	list, err := s.UserList(context.Background(), owner, UserFilter{}, "", 10)

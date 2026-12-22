@@ -1,35 +1,17 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import ts from 'typescript'
-import { createRenderer } from 'vue'
+import { createRenderer, nextTick } from 'vue'
+import { loadWorkspace } from './fixtures/load-workspace.mjs'
 
-const toModule = source => `data:text/javascript,${encodeURIComponent(source)}`
-const src = path => new URL(`../src/${path}.ts`, import.meta.url).href
-const imports = {
-  vue: import.meta.resolve('vue'),
-  '../api': toModule(`export * from '${src('api/types')}'; export * from '${src('api/client')}'`),
-  '../api/mock': toModule(`import { ApiClient } from '${src('api/client')}'
-    export function createMockApi(domain) { return new ApiClient(domain, fetch) }`),
-  '../api/types': src('api/types'),
-  '../shared/sensitive-attempt': src('shared/sensitive-attempt'),
-  '../shared/business-time.ts': src('shared/business-time'),
-  '../shared/points.ts': src('shared/points'),
-  '../utils/referral-groups': src('utils/referral-groups'),
-}
-const js = ts.transpileModule(readFileSync(new URL(src('workspace/use-workspace')), 'utf8'), {
-  compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
-}).outputText
-const { useWorkspace } = await import(toModule(`const env = { VITE_API_MODE: 'mock' };
-${js.replaceAll('import.meta.env.', 'env.').replace(/from ['"]([^'"]+)['"]/g, (_, name) => `from ${JSON.stringify(imports[name])}`)}`))
+const useWorkspace = await loadWorkspace()
 
 test('task navigation, pagination, filters and polling all request scoped summary counts', async t => {
   let tick
-  let visibilityChanged
+  const visibilityChanged = []
   const requests = []
   const originalWindow = globalThis.window, originalDocument = globalThis.document
-  globalThis.document = { visibilityState: 'visible', addEventListener(name, callback) { if (name === 'visibilitychange') visibilityChanged = callback }, removeEventListener() {} }
-  globalThis.window = { setInterval(callback, delay) { tick = callback; assert.equal(delay, 5000); return 1 }, clearInterval() {}, setTimeout, clearTimeout }
+  globalThis.document = { visibilityState: 'visible', addEventListener(name, callback) { if (name === 'visibilitychange') visibilityChanged.push(callback) }, removeEventListener() {} }
+  globalThis.window = { setInterval(callback, delay) { if (delay === 5000) tick = callback; return delay }, clearInterval() {}, setTimeout, clearTimeout }
   const media = { all: 42, in_progress: 0, download_available: 10, unfinished: 3 }
   const video = { all: 17, in_progress: 0, download_available: 2, unfinished: 1 }
   const zero = { all: 0, in_progress: 0, download_available: 0, unfinished: 0 }
@@ -49,6 +31,7 @@ test('task navigation, pagination, filters and polling all request scoped summar
   const app = renderer.createApp({ setup() { state = useWorkspace('user'); return () => null } })
   app.mount({})
   try {
+    await nextTick()
     state.api.setToken('owner-session')
     state.profile.value = { id: 'owner' }
     await state.chooseTab('生成任务')
@@ -99,7 +82,7 @@ test('task navigation, pagination, filters and polling all request scoped summar
     await tick()
     assert.equal(readCount, 1)
     document.visibilityState = 'hidden'
-    visibilityChanged()
+    for (const callback of visibilityChanged) callback()
     assert.equal(pendingSignal.aborted, true)
     pending({ items: [{ id: 'late-task' }], summary: media, status_counts: {} })
     await polling

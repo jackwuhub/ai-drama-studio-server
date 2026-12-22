@@ -1,8 +1,8 @@
 INSERT INTO public.users(id, account, account_normalized, password_hash)
 VALUES ('00000000-0000-0000-0000-000000000099', 'stats_no_dispatch', 'stats_no_dispatch', 'test');
 
-INSERT INTO public.model_offerings(id,public_model_id,upstream_model_id,display_name,capability,created_by,updated_by)
-SELECT md5('chart-model-' || n)::uuid,'chart-model-' || lpad(n::text,2,'0'),'chart-upstream','Chart Model','image_generation',
+INSERT INTO public.model_offerings(id,historical_model_key,upstream_model_id,display_name,capability,created_by,updated_by)
+SELECT md5('chart-model-' || n)::uuid,NULL,'chart-upstream','Chart Model','image_generation',
        '00000000-0000-0000-0000-000000000002','00000000-0000-0000-0000-000000000002'
 FROM generate_series(1,22) n;
 

@@ -25,6 +25,7 @@ import (
 	"ai-drama-studio-server/internal/skills"
 	"ai-drama-studio-server/internal/tempassets"
 	"ai-drama-studio-server/internal/textstream"
+	"ai-drama-studio-server/internal/upstream"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -149,13 +150,15 @@ type SubmitResult struct {
 	Replayed bool            `json:"replayed"`
 	Status   string          `json:"status"`
 	Output   json.RawMessage `json:"output,omitempty"`
-	// TextProtocolComplete means the native result is complete and observation
-	// persisted. Ledger reconciliation may still be pending.
+	// TextProtocolComplete means the upstream text response completed and the
+	// observation was saved. Worker reconciliation may still be pending.
 	TextProtocolComplete bool `json:"-"`
 }
 
 type dispatchContract struct {
-	MediaInputTransport string `json:"media_input_transport"`
+	BillingMode         string       `json:"billing_mode"`
+	ResponseUnit        pricing.Unit `json:"response_billing_unit"`
+	MediaInputTransport string       `json:"media_input_transport"`
 	Billing             struct {
 		Group       string `json:"group"`
 		QuotaPerUSD uint64 `json:"quota_per_usd"`
@@ -186,6 +189,9 @@ func readContract(d dispatchRecord) (dispatchContract, models.AICostUSDPricing, 
 	var contract dispatchContract
 	if json.Unmarshal(d.Constraints, &contract) != nil || contract.Billing.Group == "" || contract.Billing.QuotaPerUSD == 0 {
 		return contract, models.AICostUSDPricing{}, ErrAdmission
+	}
+	if d.BillingMode != "" {
+		contract.BillingMode = d.BillingMode
 	}
 	if !models.MatchesAICostExitScope(d.Scope, d.Capability, contract.Billing.Group) {
 		return contract, models.AICostUSDPricing{}, ErrAdmission
@@ -572,9 +578,19 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 	}
 	d := dispatchRecord{JobID: job.JobID, CallID: job.CallID, Capability: req.Capability, Model: job.UpstreamModel,
 		Scope: job.CredentialScope, Catalog: job.catalogModel, Constraints: job.constraints, Status: "submitting",
-		LedgerPriced: job.priceSource.PriceMultiplier != ""}
+		LedgerPriced: job.priceSource.PriceMultiplier != "" && job.priceSource.BillingMode != models.BillingResponseUsage,
+		BillingMode:  job.priceSource.BillingMode}
 	contract, upstreamPrice, err := readContract(d)
-	if err != nil || upstreamPrice.Unit() != job.Price.Rule.Unit || !models.SupportsDispatchBilling(req.Capability, upstreamPrice.Unit(), d.LedgerPriced) {
+	responseBilling := contract.BillingMode == models.BillingResponseUsage
+	contract.ResponseUnit = job.Price.Rule.Unit
+	validBilling := models.SupportsDispatchBilling(req.Capability, upstreamPrice.Unit(), d.LedgerPriced)
+	if responseBilling {
+		validBilling = models.SupportsResponseBilling(req.Capability, job.Price.Rule.Unit)
+	}
+	if job.priceSource.BillingMode == models.BillingProviderLedger && !d.LedgerPriced {
+		validBilling = false
+	}
+	if err != nil || !validBilling || !responseBilling && upstreamPrice.Unit() != job.Price.Rule.Unit {
 		return SubmitResult{}, ErrAdmission
 	}
 	if req.Capability == "video_generation" && contract.VideoUpscale == "" {
@@ -635,7 +651,7 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 		putVideoReference(body, contract, reference, extension)
 	}
 	clients, ok := s.upstreamClients(d.Scope)
-	if !ok || clients.Ledger == nil || (d.Capability == "text" && clients.Text == nil) ||
+	if !ok || !responseBilling && clients.Ledger == nil || (d.Capability == "text" && clients.Text == nil) ||
 		(d.Capability != "text" && clients.Media == nil) {
 		return SubmitResult{}, ErrServiceUnavailable
 	}
@@ -769,13 +785,35 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 	// Keep collecting upstream evidence when the browser or desktop disconnects.
 	work, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Minute)
 	defer cancel()
+	if responseBilling {
+		work = upstream.WithResponseBilling(work)
+	}
+	work = upstream.WithLedgerRequestObserver(work, func(requestID string) {
+		persist, stop := context.WithTimeout(context.WithoutCancel(work), 2*time.Second)
+		defer stop()
+		if err := s.updateDispatch(persist, func(r repository) error { return r.recordRequestID(persist, d, requestID) }); err != nil {
+			slog.WarnContext(work, "upstream request ID not persisted at response headers", "job_id", d.JobID)
+		}
+	})
 	var img aicost.ImageResult
 	var text textstream.Result
 	var textOutputErr error
-	var upstreamStatus string
-	var requestVideoSeconds uint64
+	var upstreamStatus, failureCode string
+	var streamAccepted, runningRecorded bool
 	switch d.Capability {
 	case "text":
+		work = textstream.WithStreamAccepted(work, func() {
+			streamAccepted = true
+			progress := d
+			progress.Status = "running"
+			persist, stop := context.WithTimeout(context.WithoutCancel(work), 2*time.Second)
+			defer stop()
+			if err := s.updateDispatch(persist, func(r repository) error { return r.recordDispatch(persist, progress, "running", nil) }); err != nil {
+				slog.WarnContext(work, "text stream progress not persisted", "job_id", d.JobID)
+				return
+			}
+			runningRecorded = true
+		})
 		var deliveryFailed bool
 		stream := clients.Text.Stream
 		if upstreamWire == wireAnthropic {
@@ -812,7 +850,7 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 			case errors.Is(err, textstream.ErrCredential):
 				kind = "upstream_client_configuration"
 			}
-			slog.WarnContext(work, "text dispatch outcome unconfirmed", "job_id", d.JobID, "cause", kind, "wire", upstreamWire, "protocol", req.TextProtocol, "diagnostic", text.Diagnostic, "frames", text.Frames, "has_upstream_request_id", d.RequestID != "")
+			slog.WarnContext(work, "text dispatch failed", "job_id", d.JobID, "cause", kind, "wire", upstreamWire, "protocol", req.TextProtocol, "diagnostic", text.Diagnostic, "frames", text.Frames, "has_upstream_request_id", d.RequestID != "")
 		}
 	case "image_generation", "image_edit":
 		if nativeGemini != nil {
@@ -833,16 +871,8 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 			img, err = clients.Media.CreateImage(work, payload)
 		}
 		d.RequestID, d.TaskID, upstreamStatus = img.RequestID, img.TaskID, img.Status
-		if err != nil {
-			slog.WarnContext(work, "image upstream submission failed", "job_id", d.JobID, "upstream_request_id", d.RequestID, "error", err)
-		}
+		failureCode = img.FailureCode
 	case "video_generation":
-		for _, raw := range [][]byte{body["seconds"], body["duration"], body["count"]} {
-			if len(raw) != 0 {
-				_ = json.Unmarshal(raw, &requestVideoSeconds)
-				break
-			}
-		}
 		var video aicost.VideoResult
 		if submitVideoForm {
 			video, err = clients.Media.CreateVideoMultipartTracked(work, payload, req.videoFiles)
@@ -850,83 +880,149 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 			video, err = clients.Media.CreateVideoTracked(work, payload)
 		}
 		d.RequestID, d.TaskID, upstreamStatus = video.RequestID, video.TaskID, video.Status
+		failureCode = video.FailureCode
+	}
+	if !streamAccepted && definitivePreSendFailure(d, err) {
+		persist, stop := context.WithTimeout(context.WithoutCancel(work), 10*time.Second)
+		defer stop()
+		if saveErr := s.updateDispatch(persist, func(r repository) error { return r.failUnsentDispatch(persist, d) }); saveErr != nil {
+			slog.WarnContext(work, "generation pre-send failure not persisted", "job_id", d.JobID)
+			d.Status = "submitting"
+			return d.result(false), ErrReconciliation
+		}
+		d.Status = "failed"
+		if d.Capability != "text" {
+			return d.result(false), err
+		}
+		return d.result(false), ErrServiceUnavailable
 	}
 	callStatus := "accepted"
 	d.Status = "running"
-	if err != nil {
+	submitErr := err
+	if submitErr != nil {
 		d.Status, callStatus = "submit_unknown", "unknown"
+		if d.Capability != "text" {
+			slog.WarnContext(work, "media dispatch outcome unconfirmed", "job_id", d.JobID, "capability", d.Capability,
+				"cause", mediaSubmissionDiagnostic(submitErr), "has_upstream_request_id", d.RequestID != "", "has_upstream_task_id", d.TaskID != "")
+		}
+	}
+	var observation *observedGeneration
+	var observationErr error
+	if submitErr == nil && !failedUpstream(upstreamStatus) {
+		observation, observationErr = synchronousObservation(d, contract, upstreamPrice.Unit(), img, text)
+		if observationErr != nil && d.TaskID == "" {
+			d.Status, callStatus = "submit_unknown", "unknown"
+		}
 	}
 	persistDispatch, stopDispatch := context.WithTimeout(context.WithoutCancel(work), 10*time.Second)
-	saveErr := s.updateDispatch(persistDispatch, func(r repository) error { return r.recordDispatch(persistDispatch, d, callStatus, d.Status) })
+	saveErr := s.updateDispatch(persistDispatch, func(r repository) error {
+		raw, err := r.encodeObservation(persistDispatch, observation)
+		if err != nil {
+			return err
+		}
+		return r.recordDispatch(persistDispatch, d, callStatus, raw)
+	})
 	stopDispatch()
 	if saveErr != nil {
 		// A lost acknowledgement must not be mistaken for a ledger outage.
 		// Do not log SQL values or provider payloads.
 		slog.WarnContext(work, "generation dispatch acknowledgement not persisted", "job_id", d.JobID, "capability", d.Capability)
 		d.Status = "submitting"
+		if runningRecorded {
+			d.Status = "running"
+		}
 		return d.result(false), ErrReconciliation
 	}
-	if err != nil {
+	if submitErr != nil || observationErr != nil {
 		return d.result(false), ErrReconciliation
 	}
 	if failedUpstream(upstreamStatus) {
-		d, err = s.recordUpstreamFailure(work, d)
+		persist, stop := context.WithTimeout(context.WithoutCancel(work), 10*time.Second)
+		defer stop()
+		d, err = s.recordUpstreamFailure(persist, d, upstreamStatus, failureCode)
 		return d.result(false), err
 	}
+	d.Downloadable = observation != nil && observation.Expires != nil && observation.Expires.After(time.Now())
+	result := d.result(false)
+	if textOutputErr != nil {
+		return result, textOutputErr
+	}
+	result.TextProtocolComplete = req.TextProtocol != "" && text.Complete
+	// The durable observation is picked up by the reconciliation worker.
+	return result, nil
+}
+
+func synchronousObservation(d dispatchRecord, contract dispatchContract, unit pricing.Unit, img aicost.ImageResult, text textstream.Result) (*observedGeneration, error) {
 	var observation observedGeneration
 	switch d.Capability {
 	case "text":
+		if !text.Complete {
+			return nil, ErrEvidence
+		}
 		// The optional user-facing totals are independent of the billing unit.
 		// Persist only counts from a complete, internally consistent response.
 		if u := text.Usage; text.Complete && u != nil && u.PromptTokens >= 0 && u.CompletionTokens >= 0 &&
 			u.TotalTokens >= u.CompletionTokens && u.TotalTokens-u.CompletionTokens == u.PromptTokens {
 			observation.InputTokens, observation.OutputTokens = &u.PromptTokens, &u.CompletionTokens
 		}
-		if d.LedgerPriced && text.Complete {
-			if upstreamPrice.Unit() == pricing.Request {
+		if d.LedgerPriced {
+			if unit == pricing.Request {
 				observation.Usage = pricing.Usage{Requests: 1}
 			} else if usage, usageErr := textUsage(text); usageErr == nil {
 				observation.Usage = usage
 			}
 		} else {
+			var err error
 			observation.Usage, err = textUsage(text)
+			// Preserve completion but never infer billable units from missing usage.
+			observation.UsageUnavailable = err != nil
 		}
 	case "image_generation", "image_edit":
 		if img.ResultReference() == "" && len(img.ImageBytes()) == 0 {
-			return d.result(false), nil
+			if d.TaskID == "" {
+				return nil, ErrEvidence
+			}
+			return nil, nil
 		}
+		var err error
 		observation, err = imageObservation(d, contract, img)
-		if err == nil && d.TaskID == "" && observation.Reference == "inline-image" {
+		if err != nil {
+			return nil, err
+		}
+		if d.TaskID == "" && observation.Reference == "inline-image" {
 			// Without a queryable upstream task, a synchronous inline-only image
 			// cannot be served later without retaining its bytes. Do not retain it.
+			if contract.BillingMode == models.BillingResponseUsage {
+				return nil, ErrEvidence
+			}
 			observation.Reference = ""
 		}
 	case "video_generation":
-		observation = observedGeneration{RequestedSeconds: requestVideoSeconds}
-		return d.result(false), nil
+		if d.TaskID == "" {
+			return nil, ErrEvidence
+		}
+		return nil, nil
 	}
-	if err != nil {
-		return d.result(false), ErrReconciliation
+	return &observation, nil
+}
+
+func mediaSubmissionDiagnostic(err error) string {
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return "deadline"
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	case errors.Is(err, aicost.ErrTransport):
+		return "transport"
+	case errors.Is(err, aicost.ErrStatus):
+		return "upstream_http_status"
+	case errors.Is(err, aicost.ErrResponse):
+		return "invalid_or_incomplete_response"
+	case errors.Is(err, aicost.ErrImageInput) || errors.Is(err, aicost.ErrVideoInput):
+		return "local_request_validation"
+	default:
+		return "unclassified"
 	}
-	persist, stop := context.WithTimeout(context.WithoutCancel(work), 10*time.Second)
-	defer stop()
-	if err = s.saveObservation(persist, d, observation); err != nil {
-		return d.result(false), err
-	}
-	d, err = s.lookup(persist, req.UserID, req.KeyID, d.JobID, false)
-	if err != nil {
-		return SubmitResult{JobID: job.JobID, Status: "running"}, ErrReconciliation
-	}
-	if json.Unmarshal(d.Observation, &observation) != nil {
-		return d.result(false), ErrReconciliation
-	}
-	d, err = s.reconcile(work, req.UserID, d, observation, contract, upstreamPrice, clients.Ledger)
-	result := d.result(false)
-	if textOutputErr != nil {
-		return result, textOutputErr
-	}
-	result.TextProtocolComplete = req.TextProtocol != "" && text.Complete
-	return result, err
 }
 
 func (s *Service) updateDispatch(ctx context.Context, update func(repository) error) error {

@@ -143,7 +143,7 @@ func TestInventoryProjectionAndExport(t *testing.T) {
 			t.Fatal("invalid code cell")
 		}
 	}
-	if document.Rows[0].Cells[3].Text != "创建时间（UTC+8）" || document.Rows[0].Cells[5].Text != "兑换时间（UTC+8）" || document.Rows[2].Cells[5].Text != "2026-12-18 12:34:56" {
+	if document.Rows[0].Cells[3].Text != "创建时间" || document.Rows[0].Cells[5].Text != "兑换时间" || document.Rows[2].Cells[5].Text != "2026-12-18 12:34:56" {
 		t.Fatal("workbook creation and redemption times must use UTC+8")
 	}
 	if document.Rows[2].Cells[2].Text != "已兑换" || document.Rows[4].Cells[2].Text != "已撤销" || document.Rows[1].Cells[3].Text != "2026-12-18 12:34:56" || bytes.Contains(contents, []byte("HIDDEN")) {

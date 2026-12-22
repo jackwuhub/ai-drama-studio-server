@@ -85,20 +85,20 @@ onBeforeUnmount(() => detailRequest?.abort())
 </script>
 
 <template>
-  <div class="model-page public-catalog">
-    <section class="catalog-controls" aria-label="模型目录筛选">
-      <div class="catalog-controls-title">
+  <div class="model-page public-catalog" data-workspace-collection :data-workspace-collection-settled="state.publicModelsLoaded || state.publicModelsError ? '' : undefined">
+    <section class="catalog-controls" data-workspace-reveal="surface" aria-label="模型目录筛选">
+      <div class="catalog-controls-title" data-workspace-reveal="content">
         <div><span class="catalog-kicker">MODEL CATALOG</span><h2>按能力探索模型</h2></div>
         <a-input v-model:value="search" allow-clear placeholder="搜索模型、ID 或协议" aria-label="搜索模型、ID 或协议" class="public-model-search"><template #prefix><SearchOutlined /></template></a-input>
       </div>
-      <div class="model-toolbar">
+      <div class="model-toolbar" data-workspace-reveal="content">
         <a-radio-group v-model:value="category" button-style="solid" aria-label="按模型类型筛选"><a-radio-button v-for="item in categories" :key="item.value" :value="item.value">{{ item.label }} <span class="category-count">{{ formatBusinessNumber(categoryCounts.get(item.value) ?? 0) }}</span></a-radio-button></a-radio-group>
         <span class="muted" aria-live="polite">显示 {{ formatBusinessNumber(cards.length) }} / {{ formatBusinessNumber(state.publicModels.length) }} 个模型</span>
         <a-button :loading="state.publicModelsLoading" @click="state.loadTab()">刷新目录</a-button>
       </div>
     </section>
     <a-alert v-if="state.publicModelsError" :message="state.publicModelsError" type="error" show-icon />
-    <div v-if="cards.length" class="catalog-grid" aria-label="已发布模型">
+    <div v-if="cards.length" class="catalog-grid" aria-label="已发布模型" :aria-busy="state.publicModelsLoading">
       <PublicModelCard v-for="model in cards" :key="model.id" :model="model" :public-text="state.publicText" @details="openModel" />
     </div>
     <a-skeleton v-else-if="state.publicModelsLoading" active :paragraph="{ rows: 4 }" />

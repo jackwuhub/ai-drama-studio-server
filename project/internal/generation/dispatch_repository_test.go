@@ -35,7 +35,7 @@ func TestDispatchAndSettlementSelectFrozenBilling(t *testing.T) {
 		`(to_jsonb(j)->>'model_billing_snapshot' IS NOT NULL OR p.id IS NOT NULL)`,
 		`COALESCE(` + source + `->>'price_multiplier','') <> ''`,
 	}
-	call := rowStep(`c.dispatch_pricing,c.dispatch_constraints`, testCall, "video_generation", "upstream", "running", "request", "task", "scope",
+	call := rowStep(`c.dispatch_pricing,CASE WHEN`, testCall, "video_generation", "upstream", "running", "request", "task", "scope",
 		json.RawMessage(`{}`), json.RawMessage(`{}`), json.RawMessage(`{}`), json.RawMessage(nil), []byte(nil), "0", "0", false, true, false, false)
 	tx := &storeTx{t: t, steps: []storeStep{call}}
 	dispatch, err := (repository{tx: billingReadTx{tx, legacyFallback}}).readDispatch(t.Context(), testUser, testKey, testJob, false)
@@ -73,7 +73,7 @@ func TestDispatchExpiryUsesThreeDayPlatformWindow(t *testing.T) {
 
 func TestRecordObservationPersistsMetadataWithoutMediaBytes(t *testing.T) {
 	metadata := json.RawMessage(`{"Reference":"aicost-video:task_1","RequestedSeconds":5}`)
-	const sql = `WHERE c.id=$1 AND j.status IN ('running','settlement_pending','submit_unknown') FOR UPDATE OF j`
+	const sql = deliveryDeadlineElapsedSQL
 	tx := &storeTx{t: t, steps: []storeStep{{
 		sql: sql,
 		exec: func(args []any) (pgconn.CommandTag, error) {

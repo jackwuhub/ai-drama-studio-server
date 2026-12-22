@@ -5,7 +5,7 @@ import ts from 'typescript'
 import { compileScript, parse } from 'vue/compiler-sfc'
 import { createRenderer, h, nextTick, reactive } from 'vue'
 import { ApiError } from '../src/api/client.ts'
-import { createMockApi } from '../src/api/mock.ts'
+import { createMockApi } from './fixtures/mock.ts'
 
 const moduleUrl = source => `data:text/javascript,${encodeURIComponent(source)}`
 const transpile = source => ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText

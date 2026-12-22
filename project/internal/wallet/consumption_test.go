@@ -143,8 +143,8 @@ func TestReadRepositoryOwnerAndSafeFields(t *testing.T) {
 	charge, due := "0.000000", "1.000001"
 	const pendingJob = "00000000-0000-4000-8000-000000000003"
 	m.rows = &readRows{values: [][]any{
-		{cursor, offering, "image_edit", "succeeded", now, charge, "0.000000", &charge, "0.000000", &charge, "request", "0.500000", "openai"},
-		{pendingJob, offering, "image_edit", "settlement_pending", now, "0.000000", "0.000000", (*string)(nil), "0.500000", &due, "request", "0.500000", "https://invalid.example/icon.jpg"},
+		{cursor, offering, "image_edit", "succeeded", now, charge, "0.000000", &charge, "0.000000", &charge, "request", "0.500000", "openai", "delivered", "settled"},
+		{pendingJob, offering, "image_edit", "settlement_pending", now, "0.000000", "0.000000", (*string)(nil), "0.500000", &due, "request", "0.500000", "https://invalid.example/icon.jpg", "delivered", "pending"},
 	}}
 	items, err := repo.jobs(t.Context(), user, filter, &now, cursor, 21)
 	if err != nil || len(items) != 2 || !m.rows.closed {
@@ -156,7 +156,7 @@ func TestReadRepositoryOwnerAndSafeFields(t *testing.T) {
 	if settled := items[0]; settled.JobID != cursor || settled.ActualChargedPoints == nil || *settled.ActualChargedPoints != charge || settled.PrepaidPoints != "0.500000" || settled.BillingUnit != "request" {
 		t.Fatalf("settled zero charge: %+v", settled)
 	}
-	if pending := items[1]; pending.JobID != pendingJob || pending.ActualChargedPoints != nil || pending.ReservedPoints != "0.500000" || pending.DuePoints == nil || *pending.DuePoints != due {
+	if pending := items[1]; pending.JobID != pendingJob || pending.ActualChargedPoints != nil || pending.ReservedPoints != "0.500000" || pending.DuePoints == nil || *pending.DuePoints != due || pending.DeliveryStatus != "delivered" || pending.SettlementStatus != "pending" {
 		t.Fatalf("pending settlement and hold: %+v", pending)
 	}
 	jobCall := m.calls[len(m.calls)-1]

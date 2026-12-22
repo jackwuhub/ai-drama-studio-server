@@ -1,16 +1,7 @@
 <script setup lang="ts">
 import { ACCOUNT_REQUIREMENTS } from '../../api'
 import type { WorkspaceState } from '../../workspace/use-workspace'
-const props = defineProps<{ state: WorkspaceState }>()
-const browserFixture = import.meta.env.VITE_API_MODE === 'mock' && import.meta.env.VITE_BROWSER_FLOW === '1'
-async function enterFixture() {
-  if (!browserFixture || !props.state.mockMode || props.state.busy) return
-  await props.state.run(async () => {
-    const result = await props.state.api.login('browser_fixture', 'synthetic-only')
-    props.state.api.setToken(result.access_token, result.refresh_token, result.expires_in)
-    props.state.profile = await props.state.api.me()
-  })
-}
+defineProps<{ state: WorkspaceState }>()
 </script>
 
 <template>
@@ -23,9 +14,7 @@ async function enterFixture() {
     </div>
     <a-card class="auth-card" :bordered="false">
       <template #title><div class="auth-card-heading"><div><strong>{{ state.mode === 'register' ? '创建用户账户' : '欢迎回来' }}</strong><small>{{ state.mode === 'register' ? '注册后即可登录工作空间' : '登录以继续访问工作空间' }}</small></div></div></template>
-      <a-alert v-if="browserFixture" type="warning" show-icon message="隔离浏览器验收 · 使用模拟积分，不发起真实调用" />
-      <a-button v-if="browserFixture" type="primary" block :loading="state.busy" @click="enterFixture">进入模拟验收</a-button>
-      <a-form v-else layout="vertical" @submit.prevent="state.authenticate">
+      <a-form layout="vertical" @submit.prevent="state.authenticate">
         <a-form-item label="账号"><a-input v-model:value="state.account" autocomplete="username" :placeholder="state.mode === 'register' ? ACCOUNT_REQUIREMENTS : '请输入账号'" /></a-form-item>
         <a-form-item label="密码"><a-input-password v-model:value="state.password" :autocomplete="state.mode === 'register' ? 'new-password' : 'current-password'" placeholder="6–16 个字符" @press-enter="state.authenticate" /></a-form-item>
         <template v-if="state.mode === 'register'">
@@ -34,7 +23,7 @@ async function enterFixture() {
         </template>
         <a-button type="primary" html-type="submit" :loading="state.busy" block>{{ state.mode === 'register' ? '注册并登录' : '登录工作空间' }}</a-button>
       </a-form>
-      <a-button v-if="!browserFixture && !state.admin" type="link" block @click="state.mode = state.mode === 'login' ? 'register' : 'login'; state.clearMessages()">{{ state.mode === 'login' ? '没有账户？立即注册' : '已有账户？返回登录' }}</a-button>
+      <a-button v-if="!state.admin" type="link" block @click="state.mode = state.mode === 'login' ? 'register' : 'login'; state.clearMessages()">{{ state.mode === 'login' ? '没有账户？立即注册' : '已有账户？返回登录' }}</a-button>
     </a-card>
   </section>
 </template>

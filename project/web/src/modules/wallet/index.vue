@@ -6,12 +6,13 @@ import BusinessDatePicker from '../../components/BusinessDatePicker.vue'
 import ModelIcon from '../../components/ModelIcon.vue'
 import { formatBusinessPercent } from '../../shared/business-number.ts'
 import type { WorkspaceState } from '../../workspace/use-workspace'
+import { taskSettlementLabel } from '../generations/status'
 const props = defineProps<{ state: WorkspaceState }>()
 const historyHeading = ref<HTMLElement>()
 const modelOptions = computed(() => {
   const choices = new Map((props.state.consumption?.model_filters ?? []).map(item => [item.offering_id, item.model || '历史模型']))
   const focus = props.state.consumptionFocus
-  if (focus && !choices.has(focus.offeringId)) choices.set(focus.offeringId, focus.modelName)
+  if (focus && !choices.has(focus.offeringId)) choices.set(focus.offeringId, '指定模型')
   const counts = new Map<string, number>()
   for (const label of choices.values()) counts.set(label, (counts.get(label) ?? 0) + 1)
   const index = new Map<string, number>()
@@ -30,13 +31,13 @@ onMounted(async () => {
 })
 const segments = computed(() => {
   const page = props.state.consumption
-  if (!page?.usage_by_type) return []
+  const usage = page?.usage_by_type
   return [
-    { key: 'text', label: '文字', points: page.usage_by_type.text },
-    { key: 'image', label: '图片', points: page.usage_by_type.image },
-    { key: 'video', label: '视频', points: page.usage_by_type.video },
-    { key: 'reserved', label: '预占', points: page.reserved_points ?? '0' },
-    { key: 'remaining', label: '剩余', points: page.available_points },
+    { key: 'text', label: '文字', points: usage?.text },
+    { key: 'image', label: '图片', points: usage?.image },
+    { key: 'video', label: '视频', points: usage?.video },
+    { key: 'reserved', label: '预占', points: usage ? page?.reserved_points ?? '0' : undefined },
+    { key: 'remaining', label: '剩余', points: usage ? page?.available_points : undefined },
   ]
 })
 const pointWeight = (value: string) => {
@@ -44,9 +45,11 @@ const pointWeight = (value: string) => {
   return Number.isFinite(points) && points > 0 ? points : 0
 }
 const barSegments = computed(() => segments.value.flatMap(item => {
+  if (item.points == null) return []
   const weight = pointWeight(item.points)
-  return weight ? [{ ...item, weight }] : []
+  return weight ? [{ ...item, points: item.points, weight }] : []
 }))
+const usageStatus = computed(() => props.state.consumption?.usage_by_type ? '' : props.state.busy ? '正在读取积分分布…' : '暂无积分分布数据')
 const billingInfoOpen = ref(false)
 const breakdown = (key: string) => props.state.consumption?.usage_by_model?.filter(item => item.type === key) ?? []
 const modelShare = (points: string, total: string) => {
@@ -57,35 +60,32 @@ const taskTypes: Record<string, string> = { text: '文本', image: '图片', ima
 </script>
 <template>
   <a-card class="wallet-usage" title="积分使用分布">
-    <template v-if="segments.length">
-      <div class="points-bar" aria-label="积分使用分段条">
-        <a-popover v-for="item in barSegments" :key="item.key" :trigger="['hover', 'focus', 'click']" placement="bottom">
-          <template #title>{{ item.label }} · {{ state.formatPoints(item.points) }} 积分</template>
-          <template #content>
-            <p v-if="item.key === 'remaining'" class="points-tooltip-note">当前可使用的剩余积分。</p>
-            <p v-else-if="item.key === 'reserved'" class="points-tooltip-note">任务处理中暂时占用的积分，结算后按实际用量扣除，未使用部分退回可用余额。</p>
-            <template v-else-if="breakdown(item.key).length">
-              <p class="points-tooltip-note">按本类别累计净消耗计算占比</p>
-              <ul class="points-breakdown">
-                <li v-for="entry in breakdown(item.key)" :key="entry.model">
-                  <span>{{ entry.model || '其他模型' }}</span><strong>{{ state.formatPoints(entry.points) }} 积分</strong><span>{{ modelShare(entry.points, item.points) }}</span>
-                </li>
-              </ul>
-            </template>
-            <p v-else class="points-tooltip-note">暂无型号分布数据。</p>
+    <div class="points-bar" data-workspace-reveal="content" role="group" aria-label="积分使用分段条">
+      <span v-if="usageStatus" class="points-status" role="status">{{ usageStatus }}</span>
+      <a-popover v-for="item in barSegments" :key="item.key" :trigger="['hover', 'focus', 'click']" placement="bottom">
+        <template #title>{{ item.label }} · {{ state.formatPoints(item.points) }} 积分</template>
+        <template #content>
+          <p v-if="item.key === 'remaining'" class="points-tooltip-note">当前可使用的剩余积分。</p>
+          <p v-else-if="item.key === 'reserved'" class="points-tooltip-note">任务处理中暂时占用的积分，结算后按实际用量扣除，未使用部分退回可用余额。</p>
+          <template v-else-if="breakdown(item.key).length">
+            <p class="points-tooltip-note">按本类别累计净消耗计算占比</p>
+            <ul class="points-breakdown">
+              <li v-for="entry in breakdown(item.key)" :key="entry.model">
+                <span>{{ entry.model || '其他模型' }}</span><strong>{{ state.formatPoints(entry.points) }} 积分</strong><span>{{ modelShare(entry.points, item.points) }}</span>
+              </li>
+            </ul>
           </template>
-          <button type="button" class="points-segment" :class="`points-${item.key}`" :style="{ flexGrow: item.weight }" :aria-label="`查看${item.label}积分分布`" />
-        </a-popover>
-      </div>
-      <ul class="points-legend" aria-label="积分使用分布">
-        <li v-for="item in segments" :key="item.key"><i :class="`points-${item.key}`" aria-hidden="true" /><span>{{ item.label }}</span><strong>{{ state.formatPoints(item.points) }} <small>积分</small></strong></li>
-      </ul>
-      <p class="points-note">消耗为累计实扣减退款；橙色为尚未结算的预占积分，灰色为可使用的剩余积分。预占不计入消耗或可用余额。下方筛选只影响明细。</p>
-    </template>
-    <a-skeleton v-else-if="state.busy" active :paragraph="{ rows: 1 }" />
-    <p v-else class="points-note">暂无积分分布数据</p>
+          <p v-else class="points-tooltip-note">暂无型号分布数据。</p>
+        </template>
+        <button type="button" class="points-segment" :class="`points-${item.key}`" :style="{ flexGrow: item.weight }" :aria-label="`查看${item.label}积分分布`" />
+      </a-popover>
+    </div>
+    <ul class="points-legend" data-workspace-reveal="content" aria-label="积分使用分布">
+      <li v-for="item in segments" :key="item.key"><i :class="`points-${item.key}`" aria-hidden="true" /><span>{{ item.label }}</span><strong>{{ item.points == null ? '—' : state.formatPoints(item.points) }} <small>积分</small></strong></li>
+    </ul>
+    <p class="points-note">消耗为累计实扣减退款；橙色为尚未结算的预占积分，灰色为可使用的剩余积分。预占不计入消耗或可用余额。下方筛选只影响明细。</p>
   </a-card>
-  <a-card class="wallet-history">
+  <a-card class="wallet-history" data-workspace-reveal="surface">
     <template #title><h2 ref="historyHeading" class="wallet-history-title" tabindex="-1">积分消耗记录</h2></template>
     <template #extra>
       <button type="button" class="billing-toggle" :aria-expanded="billingInfoOpen" aria-controls="wallet-billing-info" @click="billingInfoOpen = !billingInfoOpen">
@@ -97,24 +97,25 @@ const taskTypes: Record<string, string> = { text: '文本', image: '图片', ima
     <p v-show="billingInfoOpen" id="wallet-billing-info" class="billing-info">
       按次和按秒的任务会先预扣估算积分，完成后按实际用量结算。列表只显示实扣积分，上方累计消耗已扣除退款。
     </p>
-    <a-row v-if="state.consumption" :gutter="16" class="wallet-totals">
-      <a-col :xs="24" :sm="12"><a-statistic title="总充值积分（净额）" :value="state.formatPoints(state.consumption.total_recharged_points)" group-separator="" /></a-col>
-      <a-col :xs="24" :sm="12"><a-statistic title="总消耗积分（净额）" :value="state.formatPoints(state.consumption.total_consumed_points)" group-separator="" /></a-col>
+    <a-row :gutter="16" class="wallet-totals" data-workspace-reveal="content">
+      <a-col :xs="24" :sm="12"><a-statistic title="总充值积分（净额）" :value="state.consumption ? state.formatPoints(state.consumption.total_recharged_points) : '—'" group-separator="" /></a-col>
+      <a-col :xs="24" :sm="12"><a-statistic title="总消耗积分（净额）" :value="state.consumption ? state.formatPoints(state.consumption.total_consumed_points) : '—'" group-separator="" /></a-col>
     </a-row>
     <a-form layout="vertical" class="filter-form" @submit.prevent="state.loadTab">
       <a-row :gutter="12" align="bottom">
         <a-col :xs="24" :sm="12" :lg="6"><a-form-item label="模型"><a-select v-model:value="state.consumptionModel" :options="modelOptions" show-search option-filter-prop="label" allow-clear placeholder="全部模型" aria-label="筛选模型" /></a-form-item></a-col>
         <a-col :xs="24" :sm="12" :lg="4"><a-form-item label="任务类型"><a-select v-model:value="state.consumptionType" allow-clear placeholder="全部类型"><a-select-option value="text">文本</a-select-option><a-select-option value="image">图片</a-select-option><a-select-option value="video">视频</a-select-option></a-select></a-form-item></a-col>
-        <a-col :xs="24" :sm="12" :lg="5"><a-form-item label="开始时间（UTC+8）"><BusinessDatePicker v-model:value="state.consumptionFrom" show-time format="YYYY-MM-DD HH:mm" value-format="YYYY-MM-DDTHH:mm:ss" style="width:100%" /></a-form-item></a-col>
-        <a-col :xs="24" :sm="12" :lg="5"><a-form-item label="结束时间（UTC+8）"><BusinessDatePicker v-model:value="state.consumptionTo" show-time format="YYYY-MM-DD HH:mm" value-format="YYYY-MM-DDTHH:mm:ss" style="width:100%" /></a-form-item></a-col>
+        <a-col :xs="24" :sm="12" :lg="5"><a-form-item label="开始时间"><BusinessDatePicker v-model:value="state.consumptionFrom" show-time format="YYYY-MM-DD HH:mm" value-format="YYYY-MM-DDTHH:mm:ss" style="width:100%" /></a-form-item></a-col>
+        <a-col :xs="24" :sm="12" :lg="5"><a-form-item label="结束时间"><BusinessDatePicker v-model:value="state.consumptionTo" show-time format="YYYY-MM-DD HH:mm" value-format="YYYY-MM-DDTHH:mm:ss" style="width:100%" /></a-form-item></a-col>
         <a-col :xs="24" :sm="12" :lg="4"><a-form-item><a-button type="primary" html-type="submit" :loading="state.busy">查询</a-button></a-form-item></a-col>
       </a-row>
     </a-form>
     <a-alert v-if="state.consumptionFocus" type="info" show-icon class="consumption-focus">
-      <template #message>当前仅查看 Key：{{ state.consumptionFocus.keyAlias }}</template>
+       <template #message>当前仅查看指定 API Key 的积分明细</template>
       <template #action><a-button size="small" :disabled="state.busy" @click="state.clearConsumptionFocus">查看全部</a-button></template>
     </a-alert>
-    <a-table v-if="state.consumptionItems.length" :data-source="state.consumptionItems" :pagination="false" row-key="job_id" :scroll="{ x: 850 }">
+    <a-table :data-source="state.consumptionItems" :loading="state.busy && !state.consumptionItems.length" :pagination="false" row-key="job_id" :scroll="state.consumptionItems.length ? { x: 850 } : undefined">
+      <template #emptyText>{{ state.busy ? '正在读取…' : '暂无消耗记录' }}</template>
       <a-table-column key="job_id" title="任务编号"><template #default="{ record }"><code>{{ record.job_id }}</code></template></a-table-column>
       <a-table-column key="called_at" title="时间"><template #default="{ record }">{{ state.formatTime(record.called_at) }}</template></a-table-column>
       <a-table-column key="model" title="模型">
@@ -122,9 +123,9 @@ const taskTypes: Record<string, string> = { text: '文本', image: '图片', ima
       </a-table-column>
        <a-table-column key="type" title="类型"><template #default="{ record }">{{ taskTypes[record.type] ?? record.type }}</template></a-table-column>
       <a-table-column key="actual_charged_points" title="实扣积分"><template #default="{ record }">{{ formatActualCharge(record) }}</template></a-table-column>
+      <a-table-column key="settlement_status" title="账务状态"><template #default="{ record }">{{ taskSettlementLabel(record) }}</template></a-table-column>
       <a-table-column key="refunded_points" title="退还积分"><template #default="{ record }">{{ state.formatPoints(record.refunded_points) }}</template></a-table-column>
     </a-table>
-    <a-empty v-else description="暂无消耗记录" />
     <a-button v-if="state.consumptionCursor" class="more" :disabled="state.busy" @click="state.nextConsumption">加载更多</a-button>
   </a-card>
 </template>
@@ -142,6 +143,7 @@ const taskTypes: Record<string, string> = { text: '文本', image: '图片', ima
 .model-label { display: inline-flex; align-items: center; gap: 6px; overflow-wrap: anywhere; }
 .wallet-usage { margin-bottom: 16px; }
 .points-bar { display: flex; overflow: hidden; height: 22px; border-radius: 7px; background: var(--pro-progression-track, var(--pro-line)); }
+.points-status { align-self: center; margin-inline: 8px; color: var(--pro-text); font-size: 12px; }
 .points-segment { flex: 0 1 0; min-width: 2px; padding: 0; border: 0; cursor: help; }
 .points-segment:focus-visible { outline: 2px solid var(--pro-text); outline-offset: -2px; }
 .points-tooltip-note { margin: 0 0 6px; color: var(--pro-muted); font-size: 12px; }

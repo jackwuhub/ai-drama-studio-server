@@ -175,7 +175,6 @@ class PackageTests(unittest.TestCase):
                           for call in run.call_args_list],
                          [["go", "build"], ["pnpm", "--dir", "web", "install"], ["pnpm", "--dir", "web", "build"]])
         self.assertEqual(run.call_args.kwargs["env"]["VITE_API_BASE_URL"], "")
-        self.assertEqual(run.call_args.kwargs["env"]["VITE_API_MODE"], "real")
 
     def test_partial_release_only_uses_its_own_build_tool(self):
         for scope, tool in (("api", "go"), ("web", "pnpm")):

@@ -389,6 +389,9 @@ func activationConfigurationForTemplate(capability, scope string, source PriceSo
 		return "", nil, nil, "", "", fmt.Errorf("%w: %s", ErrActivationConfiguration, reason)
 	}
 	b := source.AICostBilling
+	if source.BillingMode == BillingResponseUsage && (source.LedgerOnly || !SupportsResponseBilling(capability, rule.Unit)) {
+		return invalid()
+	}
 	if source.Provider != "aicost" || b == nil || source.PriceMultiplier == "" || b.QuotaPerUSD == 0 || !SupportsDispatchBilling(capability, rule.Unit, true) {
 		return invalid()
 	}

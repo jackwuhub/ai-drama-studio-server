@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import TableAction from '../../components/TableAction.vue'
 import { computed, ref, watch } from 'vue'
 import type { KeySummary, ModelAccessMode } from '../../api/types'
 import { formatBusinessNumber } from '../../shared/business-number.ts'
@@ -85,7 +86,8 @@ function remaining(key: KeySummary) {
     <template #extra><a-space wrap><a-button :aria-pressed="showDeleted" @click="showDeleted = !showDeleted">{{ showDeleted ? '返回 Key 列表' : '查看已删除 Key' }}</a-button><a-button type="primary" :disabled="state.busy || keyCount >= 10" @click="openCreate">创建 Key</a-button></a-space></template>
     <p v-if="showDeleted">已删除的 Key 无法再调用，但仍可查看历史用量。</p>
     <p v-else>列表默认显示密钥前缀。可点「显示」查看并复制完整密钥，请勿分享给他人。</p>
-    <a-table v-if="visibleKeys.length" :data-source="visibleKeys" :pagination="false" row-key="key_id" :scroll="{ x: 1280 }">
+    <a-table :data-source="visibleKeys" :loading="state.busy && !visibleKeys.length" :pagination="false" row-key="key_id" :scroll="visibleKeys.length ? { x: 1280 } : undefined">
+      <template #emptyText>{{ state.busy ? '正在读取…' : showDeleted ? '暂无已删除的 API Key' : '暂无 API Key' }}</template>
       <a-table-column key="alias" data-index="alias" title="别名" />
       <a-table-column key="credential" title="API Key" :width="260">
         <template #default="{ record }">
@@ -93,10 +95,9 @@ function remaining(key: KeySummary) {
             <div class="key-list-actions">
               <code v-if="record.prefix && revealedKeyId !== record.key_id" :title="'仅显示密钥前缀'">{{ `${record.prefix}…` }}</code>
               <span v-else-if="!record.prefix && revealedKeyId !== record.key_id">—</span>
-              <a-button v-if="state.profile?.id && record.status !== 'revoked'" size="small" type="link"
-                :aria-expanded="revealedKeyId === record.key_id" @click="revealedKeyId = revealedKeyId === record.key_id ? '' : record.key_id">
-                {{ revealedKeyId === record.key_id ? '隐藏' : '显示' }}
-              </a-button>
+              <TableAction v-if="state.profile?.id && record.status !== 'revoked'" :label="revealedKeyId === record.key_id ? '隐藏完整密钥' : '显示完整密钥'"
+                :text="revealedKeyId === record.key_id ? '隐藏' : '显示'" tone="view"
+                :aria-expanded="revealedKeyId === record.key_id" @click="revealedKeyId = revealedKeyId === record.key_id ? '' : record.key_id" />
             </div>
             <KeySecret v-if="state.profile?.id && revealedKeyId === record.key_id && record.status !== 'revoked'"
               :key="record.key_id" :api="state.api" :owner-id="state.profile.id" :key-id="record.key_id" :revoked="false" />
@@ -109,26 +110,25 @@ function remaining(key: KeySummary) {
       <a-table-column key="actions" title="操作" fixed="right" :width="190">
         <template #default="{ record }">
           <div class="key-row-actions">
-            <a-button size="small" type="link" @click="state.viewKey(record)">详情</a-button>
-            <a-popconfirm v-if="record.status === 'active'" title="确定暂停此 Key？暂停后将无法使用。" ok-text="暂停" cancel-text="取消" @confirm="state.updateKey(record, 'pause')">
-              <a-button size="small" type="link" :disabled="state.busy">暂停</a-button>
+             <TableAction label="查看 Key 详情" text="详情" tone="view" @click="state.viewKey(record)" />
+            <a-popconfirm v-if="record.status === 'active'" title="确定暂停此 Key？暂停后将无法使用。" ok-text="暂停" cancel-text="取消" :ok-button-props="{ danger: true }" @confirm="state.updateKey(record, 'pause')">
+              <TableAction label="暂停 Key" text="暂停" tone="danger" :disabled="state.busy" />
             </a-popconfirm>
-            <a-button v-if="record.status === 'paused'" size="small" type="link" :disabled="state.busy" @click="state.updateKey(record, 'resume')">恢复</a-button>
-            <a-popconfirm v-if="record.status !== 'revoked'" title="删除后此 Key 将无法恢复，历史任务和用量统计会保留。" ok-text="删除" cancel-text="取消" @confirm="state.updateKey(record, 'delete')">
-              <a-button size="small" danger type="link" :disabled="state.busy">删除</a-button>
+            <TableAction v-if="record.status === 'paused'" label="恢复 Key" text="恢复" tone="primary" :disabled="state.busy" @click="state.updateKey(record, 'resume')" />
+            <a-popconfirm v-if="record.status !== 'revoked'" title="删除后此 Key 将无法恢复，历史任务和用量统计会保留。" ok-text="删除" cancel-text="取消" :ok-button-props="{ danger: true }" @confirm="state.updateKey(record, 'delete')">
+              <TableAction label="删除 Key" text="删除" tone="danger" :disabled="state.busy" />
             </a-popconfirm>
           </div>
         </template>
       </a-table-column>
     </a-table>
-    <a-empty v-else :description="showDeleted ? '暂无已删除的 API Key' : '暂无 API Key'" />
   </a-card>
   <a-modal v-model:open="createOpen" title="创建 API Key" :footer="null" width="960px" :mask-closable="false" :closable="!state.busy" :keyboard="!state.busy">
     <a-form layout="vertical" :disabled="state.busy" @submit.prevent="createKey">
       <div class="key-settings">
         <a-form-item label="别名" html-for="new-key-alias" required><a-input id="new-key-alias" v-model:value="state.keyAlias" maxlength="80" placeholder="例如：桌面端" /></a-form-item>
         <a-form-item label="累计积分上限（选填）" html-for="new-key-limit" extra="留空则此 Key 不限额，仍从账号钱包扣费。"><a-input id="new-key-limit" v-model:value="state.keyLimit" inputmode="decimal" placeholder="留空不限额" /></a-form-item>
-        <a-form-item label="到期时间（UTC+8，留空为永久）" html-for="new-key-expiry"><BusinessDatePicker id="new-key-expiry" v-model:value="state.keyExpiry" show-time format="YYYY-MM-DD HH:mm:ss" value-format="YYYY-MM-DDTHH:mm:ss" style="width: 100%" /></a-form-item>
+        <a-form-item label="到期时间（留空为永久）" html-for="new-key-expiry"><BusinessDatePicker id="new-key-expiry" v-model:value="state.keyExpiry" show-time format="YYYY-MM-DD HH:mm:ss" value-format="YYYY-MM-DDTHH:mm:ss" style="width: 100%" /></a-form-item>
       </div>
 
       <h3 class="picker-title">模型授权</h3>
@@ -179,14 +179,17 @@ function remaining(key: KeySummary) {
       <KeyModels v-if="state.profile?.id" ref="keyModelsPanel" external-edit link-usage :api="state.api" :owner-id="state.profile.id" :key-id="state.selectedKey.key_id" :alias="state.selectedKey.alias" :points-limit="state.selectedKey.points_limit" :revoked="state.selectedKey.status === 'revoked'" :models="state.models" :catalog-loaded="state.modelCatalogLoaded" :catalog-busy="state.busy" @reload-catalog="state.loadTab" @saved="updateKeySettings" @view-usage="state.openConfiguredModelConsumption" />
       <h3>模型积分使用情况</h3>
       <a-alert v-if="state.keyUsageError" :message="state.keyUsageError" type="error" />
-      <a-table v-else :data-source="state.keyUsage" :loading="state.busy && !state.keyUsageLoaded" :pagination="false" row-key="offering_id">
+      <a-table v-else :data-source="state.keyUsage" :loading="state.busy && !state.keyUsageLoaded" :pagination="false" row-key="offering_id" :scroll="state.keyUsage.length ? { x: 440 } : undefined">
         <template #emptyText>这把 Key 暂无模型调用记录</template>
         <a-table-column key="public_model_id" title="模型">
           <template #default="{ record }"><span class="model-label"><ModelIcon v-if="record.public_model_id" :model-id="record.public_model_id" :upstream="modelIcons.get(record.public_model_id)" />{{ usageModelName(record.public_model_id) }}</span></template>
         </a-table-column>
-        <a-table-column key="jobs" title="任务数"><template #default="{ record }"><div class="usage-action"><span>{{ formatBusinessNumber(record.jobs) }}</span><a-button v-if="record.jobs > 0" size="small" type="primary" ghost :disabled="state.busy" @click="state.openKeyConsumption(record, usageModelName(record.public_model_id))">查看积分明细</a-button></div></template></a-table-column>
+         <a-table-column key="jobs" title="任务数"><template #default="{ record }">{{ formatBusinessNumber(record.jobs) }}</template></a-table-column>
         <a-table-column key="charged_points" title="扣费"><template #default="{ record }">{{ state.formatPoints(record.charged_points) }}</template></a-table-column>
-        <a-table-column key="refunded_points" title="退还"><template #default="{ record }">{{ state.formatPoints(record.refunded_points) }}</template></a-table-column>
+         <a-table-column key="refunded_points" title="退还"><template #default="{ record }">{{ state.formatPoints(record.refunded_points) }}</template></a-table-column>
+         <a-table-column key="usage-actions" title="操作" fixed="right" :width="80"><template #default="{ record }">
+            <TableAction v-if="record.jobs > 0" label="查看积分明细" text="明细" tone="view" :disabled="state.busy" @click="state.openKeyConsumption(record)" />
+         </template></a-table-column>
       </a-table>
     </div>
   </a-drawer>
@@ -209,7 +212,6 @@ function remaining(key: KeySummary) {
 .key-list-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
 .key-row-actions { display: inline-flex; align-items: center; flex-wrap: nowrap; gap: 8px; white-space: nowrap; }
 .key-row-actions :deep(.ant-btn-link) { flex: none; padding-inline: 2px; }
-.usage-action { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
 .key-detail .more { justify-self: start; }
 .model-label { display: inline-flex; align-items: center; gap: 6px; overflow-wrap: anywhere; }
 </style>

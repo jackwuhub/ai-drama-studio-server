@@ -1,6 +1,8 @@
 package aicost
 
 import (
+	"ai-drama-studio-server/internal/upstream"
+
 	"bytes"
 	"context"
 	"encoding/base64"
@@ -123,13 +125,11 @@ func (c *Client) submitGeminiImage(ctx context.Context, path string, payload []b
 	}
 	defer resp.Body.Close()
 	var result ImageResult
-	if ids := resp.Header.Values("X-Oneapi-Request-Id"); len(ids) == 1 && validImageID(ids[0]) {
-		result.RequestID = ids[0]
-	}
+	result.RequestID = upstream.CaptureLedgerRequestID(ctx, resp.Header.Values(upstream.LedgerRequestIDHeader))
 	if resp.StatusCode != http.StatusOK {
 		return result, HTTPStatusError(resp.StatusCode)
 	}
-	if result.RequestID == "" || resp.ContentLength > maxImageResponseBytes {
+	if result.RequestID == "" && upstream.RequiresLedgerRequestID(ctx) || resp.ContentLength > maxImageResponseBytes {
 		return result, ErrResponse
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxImageResponseBytes+1))

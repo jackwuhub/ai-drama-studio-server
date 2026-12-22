@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"ai-drama-studio-server/internal/jobstate"
 	"ai-drama-studio-server/internal/modelicon"
 	"github.com/jackc/pgx/v5"
 )
@@ -32,10 +33,16 @@ func (r readRepository) userExists(ctx context.Context, userID string) (bool, er
 	return exists, err
 }
 
+// NetRechargedPointsSQL is shared by wallet and operator user detail reads.
+// Both bind the account ID as the first query parameter.
+const NetRechargedPointsSQL = `(COALESCE((SELECT sum(r.points) FROM public.recharges r WHERE r.user_id=$1),0)
+			 - COALESCE((SELECT sum(v.recovered_points) FROM public.recharge_reversals v JOIN public.recharges r ON r.id=v.recharge_id WHERE r.user_id=$1),0)
+			 + COALESCE((SELECT sum(l.delta_available+l.delta_reserved) FROM public.wallet_ledger l
+			   WHERE l.user_id=$1 AND l.entry_type IN ('payment_recharge','payment_refund_capture')),0))::numeric(20,6)::text`
+
 func (r readRepository) totals(ctx context.Context, userID string) (available, recharged, consumed string, err error) {
 	err = r.q.QueryRow(ctx, `SELECT COALESCE(w.available_points,0)::text,
-		(COALESCE((SELECT sum(r.points) FROM public.recharges r WHERE r.user_id=$1),0)
-			 - COALESCE((SELECT sum(v.recovered_points) FROM public.recharge_reversals v JOIN public.recharges r ON r.id=v.recharge_id WHERE r.user_id=$1),0))::numeric(20,6)::text,
+		`+NetRechargedPointsSQL+`,
 		COALESCE((SELECT sum(j.charged_points-j.refunded_points) FROM public.generation_jobs j WHERE j.user_id=$1),0)::numeric(20,6)::text
 		FROM public.users u LEFT JOIN public.wallets w ON w.user_id=u.id WHERE u.id=$1`, userID).
 		Scan(&available, &recharged, &consumed)
@@ -132,16 +139,15 @@ func (r readRepository) modelFilters(ctx context.Context, userID string) ([]Cons
 func (r readRepository) jobs(ctx context.Context, userID string, filter ConsumptionFilter, before *time.Time, cursor string, limit int) ([]Consumption, error) {
 	rows, err := r.q.Query(ctx, `SELECT j.id::text,j.offering_id::text,j.capability,j.status,j.created_at,
 		j.charged_points::text,j.refunded_points::text,
-		CASE WHEN j.status='succeeded' OR EXISTS (SELECT 1 FROM public.wallet_ledger l
-			WHERE l.entry_type='generation_charge' AND l.source_id=COALESCE(j.reservation_id,j.id) AND l.user_id=j.user_id
-			AND -(l.delta_available+l.delta_reserved)=j.charged_points) THEN j.charged_points::text END,
+		CASE WHEN job_state.settlement_status='settled' THEN j.charged_points::text END,
 		j.reserved_points::text,j.due_points::text,COALESCE(p.billing_unit,to_jsonb(j) #>> '{model_billing_snapshot,billing_unit}',''),
 		COALESCE((SELECT l.delta_reserved FROM public.wallet_ledger l
 			WHERE l.entry_type='generation_reserve' AND l.source_id=COALESCE(j.reservation_id,j.id) AND l.user_id=j.user_id),0)::numeric(20,6)::text,
 		COALESCE(left(CASE WHEN p.id IS NOT NULL THEN p.upstream_reference #>> '{upstream_spec,icon}'
-			ELSE to_jsonb(j) #>> '{model_billing_snapshot,upstream_reference,upstream_spec,icon}' END,512),'')
+			ELSE to_jsonb(j) #>> '{model_billing_snapshot,upstream_reference,upstream_spec,icon}' END,512),''),
+		job_state.delivery_status,job_state.settlement_status
 		FROM public.generation_jobs j
-		LEFT JOIN public.price_versions p ON p.id=j.price_version_id AND p.offering_id=j.offering_id
+		LEFT JOIN public.price_versions p ON p.id=j.price_version_id AND p.offering_id=j.offering_id`+jobstate.Join+`
 		WHERE `+consumptionJobScope+` AND ($7::timestamptz IS NULL OR (j.created_at,j.id)<($7,$8::uuid))
 		ORDER BY j.created_at DESC,j.id DESC LIMIT $9`, append(consumptionJobScopeArgs(userID, filter), before, nullableID(cursor), limit)...)
 	if err != nil {
@@ -152,7 +158,7 @@ func (r readRepository) jobs(ctx context.Context, userID string, filter Consumpt
 	for rows.Next() {
 		var v Consumption
 		if err = rows.Scan(&v.JobID, &v.OfferingID, &v.Type, &v.Status, &v.CalledAt, &v.ChargedPoints, &v.RefundedPoints,
-			&v.ActualChargedPoints, &v.ReservedPoints, &v.DuePoints, &v.BillingUnit, &v.PrepaidPoints, &v.Icon); err != nil {
+			&v.ActualChargedPoints, &v.ReservedPoints, &v.DuePoints, &v.BillingUnit, &v.PrepaidPoints, &v.Icon, &v.DeliveryStatus, &v.SettlementStatus); err != nil {
 			return nil, err
 		}
 		v.Icon = modelicon.Public(v.Icon)

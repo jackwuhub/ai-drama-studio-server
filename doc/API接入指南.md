@@ -56,6 +56,9 @@ Authorization: Bearer <平台 API Key>
 
 **用平台 API Key 调第 2 节返回的标准端点。** 无论是否使用 Skill，都走同一个端点，不先调用报价接口。以下为最小请求示例；实际参数以型号配置为准。新生成请求建议加 `Idempotency-Key: <本次请求UUID>`；超时先查任务，不换键自动重发。
 
+- **放行与扣费：** 可用积分不大于零，或可信的单次费用超过可用余额，拒绝新任务。按次计费（含流文本）以及以冻结规则可计算额度的媒体请求会在提交前预占适用额度；预占不是实扣。按 Token／阶梯计价的文本不按理论最大输出预占，正余额且 Key、模型和参数检查通过即可开始生成；结束后按核实的账单和冻结价格结算。实际费用超出原可用积分时，已获准的流不中止，新请求待充值恢复为正后再放行。
+- **流文本断连：** 平台能确认首个上游连接在发送 HTTP 请求前失败时，会在同一个平台任务内最多再连一次，不再预占或创建第二单。若可能已经发出、已见上游响应或已输出部分文本，不盲目重发。同一幂等键复查原任务，不重播已结束的流；用户如明确另发一次新生成，用新键，第二次可能单独计费。
+
 **生成参数不是配置字段白名单。** 走同协议时，未配置的普通生成扩展字段尽量保留，由上游判断是否支持；如原生 Chat 的 `reasoning_effort`。已配置约束的字段按约束校验。协议转换无法表达的字段、托管资源引用以及影响安全、计费或幂等性的保留字段不在透传范围内。新参数能发送不代表该型号一定支持，也不改变平台上传、输出、时长等硬限制。
 
 AI 生成请求体上限为 100 MiB，包含 JSON、Base64 或 multipart 的开销；超限返回 HTTP 413。这个值不改变模型、上游或单个文件的限制。原生文本协议可提交符合协议格式的内联 Base64 图片，单图不超过 512 KiB，支持 PNG/JPEG/WebP，配置图片槽后还要遵守对应限制。不接受远程图片链接或上游 `file_id`。旧显式报价包装与视频超分继续遵循各自的业务契约。
@@ -231,7 +234,9 @@ GET /api/v1/generations?type=media&limit=20
 Authorization: Bearer <access_token>
 ```
 
-`200` 返回 `items`、`next_cursor`、`status_counts`。每项用 `type`（`image` 或 `video`）区分，用 `status` 显示状态；存在 `progress` 时显示进度。只看图片可传 `type=image`，只看视频传 `type=video`。翻页时保留同样的筛选条件，传 `cursor=<next_cursor>`；游标为空即到末页。
+`200` 返回 `items`、`next_cursor`、`status_counts`。`type` 区分 `text`、`image`、`video`；`status` 为任务流转状态，`delivery_status`（`pending`、`delivered`、`unconfirmed`、`failed`、`closed`）与 `settlement_status`（`awaiting_evidence`、`awaiting_bill`、`pending`、`settled`、`not_applicable`）分别说明交付和账务。`actual_charged_points` 或 `due_points` 为 `null` 代表该金额尚无依据，不是 0。存在 `progress` 时显示进度。翻页须沿用筛选条件及 `next_cursor`。
+
+运营端 `GET /api/v1/admin/generations` 的可选 `status_reason` 和 `review_reason` 是平台归类的原因代码，不是上游原始报错。例如 `submit_timeout_unconfirmed` 是平台未确认上游受理而结束；`charged_undelivered` 是已入账但交付未确认。用 `settlement_status` 查询财务待办，`needs_review=true` 查询与运营概览一致的交付待办；详情的 `can_close` / `can_manually_settle` 分别控制可用操作。
 
 **点开某条任务**时，图片和视频共用详情路径。任务 ID 用列表的 `id` 或生成回执的 `task_id`；不是模型 ID 或上游任务号。
 
@@ -240,7 +245,7 @@ GET /api/v1/generations/<任务ID>
 Authorization: Bearer <access_token>
 ```
 
-**下载成品**时，只有 `download_available:true` 才请求；按 `Content-Type` 保存返回的二进制。图片和视频共用此路径：
+**下载成品**时，只有 `download_available:true` 才请求；媒体结果已按原任务验证且还在读取期限内时，不必等到账单入账。按 `Content-Type` 保存返回的二进制。图片和视频共用此路径：
 
 ```http
 GET /api/v1/generations/<任务ID>/content
@@ -257,6 +262,19 @@ Authorization: Bearer <access_token>
 ```
 
 `available_points` 是可用积分，`reserved_points` 是预占积分，按十进制字符串处理。生成结果可用与最终扣费是两个状态。客户端使用平台返回的积分及消费记录，不按上游标价、币种标签、汇率或 quota 自行计算实扣。
+
+### 网页购买积分（需启用微信支付）
+
+以下购买接口使用用户网页登录会话，不能使用平台 API Key。`GET /api/v1/payments/status` 返回 `{ "enabled": true }` 或 `{ "enabled": false }`，关闭时不开放购买接口。
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/v1/me/recharge-packages` | 返回已上架套餐，格式 `{items: [...]}`。 |
+| POST | `/api/v1/me/payment-orders` | JSON `{ "packageId": "<UUID>" }`，须带 `Idempotency-Key`。返回订单，可能暂时没有 `codeUrl`。 |
+| GET | `/api/v1/me/payment-orders` | 当前用户的订单，格式 `{items: [...], next_cursor?: "..."}`。 |
+| GET | `/api/v1/me/payment-orders/:id` | 查本人订单。用于付款后轮询到账；不要以客户端扫码或微信页面跳转判定到账。 |
+
+金额字段 `basePriceFen`、`serviceFeeFen` 和 `priceFen` 分别是基础售价、平台手续费及合计，均为整数人民币分；订单按下单时的快照入账。`codeUrl` 仅在订单待付且有效时出现；请求结果不确定时，重用原幂等键，不能以新订单规避待确认状态。支付与退款回执由服务端验真，退款记录以订单详情为准。
 
 ## 7. 激活
 

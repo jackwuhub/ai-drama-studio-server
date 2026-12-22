@@ -40,6 +40,7 @@ type User struct {
 	Status                  string    `json:"status"`
 	AvailablePoints         string    `json:"available_points"`
 	ReservedPoints          string    `json:"reserved_points"`
+	TotalRechargedPoints    string    `json:"total_recharged_points,omitempty"`
 	EffectiveKeys           int       `json:"effective_keys"`
 	RemainingEffectiveKeys  int       `json:"remaining_effective_keys"`
 	RedeemedActivationCodes int       `json:"redeemed_activation_codes"`
@@ -136,7 +137,7 @@ func (s *Service) Users(ctx context.Context, search, cursor string, limit int) (
 	defer rows.Close()
 	p := Page[User]{Items: []User{}}
 	for rows.Next() {
-		v, e := scanUser(rows)
+		v, e := scanUser(rows, false)
 		if e != nil {
 			return Page[User]{}, e
 		}
@@ -198,7 +199,8 @@ func (s *Service) Recharges(ctx context.Context, f RechargeFilter, cursor string
 		return Page[Recharge]{}, ErrInvalid
 	}
 	p := Page[Recharge]{Items: []Recharge{}}
-	// Payment is not implemented. Do not manufacture self-paid records from manual grants.
+	// This is the legacy manual list; real payments have a separate order API.
+	// Never represent a manual adjustment as a paid order.
 	if f.Source == "self" {
 		return p, nil
 	}

@@ -41,7 +41,7 @@ test('admin Key API scopes both GETs to the selected user, forwards abort and by
 })
 
 test('admin mock separates Key metadata from permission-gated plaintext', async () => {
-  const { createMockApi } = await import('../src/api/mock.ts')
+  const { createMockApi } = await import('./fixtures/mock.ts')
   const uid = 'demo-downstream'
   const permitted = createMockApi('admin')
   await assert.rejects(permitted.adminUserKeys(uid), { status: 401 })

@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"ai-drama-studio-server/internal/apikey"
+	"ai-drama-studio-server/internal/models"
 	"ai-drama-studio-server/internal/pricing"
 	"ai-drama-studio-server/internal/wallet"
 	"github.com/jackc/pgx/v5"
@@ -83,12 +84,16 @@ func (s Store) SettlePostpayTx(ctx context.Context, tx pgx.Tx, req PostpaySettle
 	if err := json.Unmarshal(job.priceRule, &rule); err != nil || string(rule.Unit) != job.billingUnit {
 		return PostpaySettlementResult{}, pricing.ErrRule
 	}
-	var charge, hold wallet.Amount
-	if job.priceSource.PriceMultiplier != "" {
+	hold, err := wallet.ParseAmount(job.hold)
+	if err != nil {
+		return PostpaySettlementResult{}, err
+	}
+	var charge wallet.Amount
+	if job.priceSource.BillingMode == models.BillingResponseUsage && evidence.Source != "upstream_response" {
+		return PostpaySettlementResult{}, ErrEvidence
+	}
+	if job.priceSource.PriceMultiplier != "" && job.priceSource.BillingMode != models.BillingResponseUsage {
 		charge, err = ledgerCharge(job, evidence)
-		if err == nil {
-			hold, err = wallet.ParseAmount(job.hold)
-		}
 	} else {
 		charge, err = pricing.Calculate(rule, req.Usage)
 	}
@@ -123,7 +128,7 @@ func (s Store) SettlePostpayTx(ctx context.Context, tx pgx.Tx, req PostpaySettle
 	}
 
 	err = postCustomerCharge(ctx, tx, req, job, hold, charge)
-	if errors.Is(err, wallet.ErrInsufficientPoints) || errors.Is(err, apikey.ErrLimit) {
+	if errors.Is(err, apikey.ErrLimit) {
 		if job.status == string(SettlementPending) {
 			return PostpaySettlementResult{Status: SettlementPending, DuePoints: charge, Replayed: true}, nil
 		}
@@ -149,10 +154,9 @@ func postCustomerCharge(ctx context.Context, tx pgx.Tx, req PostpaySettlementReq
 	if job.keyID != "" {
 		chargeKey = func() error { return apikey.ChargePostpayTx(ctx, tx, req.UserID, job.keyID, charge) }
 	}
-	if job.priceSource.PriceMultiplier != "" {
-		return wallet.SettleHeldPostpayTx(ctx, tx, req.UserID, req.JobID, hold, charge, chargeKey)
-	}
-	return wallet.ChargePostpayTx(ctx, tx, req.UserID, req.JobID, charge, chargeKey)
+	// Admission gates new requests. A verified charge for an admitted job is
+	// posted even when the available wallet balance has since fallen below it.
+	return wallet.SettleHeldPostpayTx(ctx, tx, req.UserID, req.JobID, hold, charge, chargeKey)
 }
 
 func ledgerCharge(job postpayJob, evidence PostpayEvidence) (wallet.Amount, error) {

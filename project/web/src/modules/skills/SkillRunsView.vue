@@ -28,7 +28,7 @@ const changeStage = (value: unknown) => props.state.loadSkillRuns(String(value))
       type="info"
       show-icon
     />
-    <div class="skill-run-toolbar">
+    <div class="skill-run-toolbar" data-workspace-reveal="filters">
       <label for="skill-run-stage">调用阶段</label>
       <a-select
         id="skill-run-stage"

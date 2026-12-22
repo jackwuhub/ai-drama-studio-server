@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"ai-drama-studio-server/internal/requestlimit"
+	"ai-drama-studio-server/internal/upstream"
 )
 
 const (
@@ -86,7 +87,8 @@ func (c *Client) CreateVideoMultipartTracked(ctx context.Context, payload json.R
 	if err := w.Close(); err != nil || body.Len() > maxVideoMultipartBytes {
 		return VideoResult{}, ErrVideoInput
 	}
-	return trackedVideoResult(c.videoRequest(ctx, http.MethodPost, "/v1/videos", body.Bytes(), w.FormDataContentType(), true))
+	response, requestID, err := c.videoRequest(ctx, http.MethodPost, "/v1/videos", body.Bytes(), w.FormDataContentType(), true)
+	return trackedVideoResultForMode(response, requestID, err, upstream.RequiresLedgerRequestID(ctx))
 }
 
 var escapeVideoPartAttribute = strings.NewReplacer(`\`, `\\`, `"`, `\"`)

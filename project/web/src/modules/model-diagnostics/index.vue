@@ -12,6 +12,7 @@ import ModelOperationsModal from './ModelOperationsModal.vue'
 import AddChannelModelModal from './AddChannelModelModal.vue'
 import ModelIcon from '../../components/ModelIcon.vue'
 import ModelRowActions from './ModelRowActions.vue'
+import TableAction from '../../components/TableAction.vue'
 import ModelCapabilityDetails from './ModelCapabilityDetails.vue'
 import ModelDescriptionPreview from './ModelDescriptionPreview.vue'
 import { isPendingModel } from './model-picker'
@@ -459,7 +460,7 @@ async function acknowledgeChange(id: string) {
               </strong>
               <time v-if="change.observed_at" :datetime="change.observed_at" class="muted">{{ state.formatTime(change.observed_at) }}</time>
             </summary>
-            <div v-if="change.priceChanges.length || change.fields?.length" class="price-comparison">
+            <div v-if="change.priceChanges.length || change.fields?.length" class="price-comparison" data-local-table-scroll>
               <table>
                 <thead><tr><th>比较项</th><th>变更前</th><th>变更后</th></tr></thead>
                 <tbody>
@@ -474,7 +475,7 @@ async function acknowledgeChange(id: string) {
                 </tbody>
               </table>
             </div>
-            <div v-if="change.latestPrices.length" class="price-comparison">
+            <div v-if="change.latestPrices.length" class="price-comparison" data-local-table-scroll>
               <table>
                 <thead><tr><th>渠道价格</th><th>新增时</th><th>当前报价</th></tr></thead>
                 <tbody>
@@ -505,7 +506,7 @@ async function acknowledgeChange(id: string) {
         <a-tab-pane key="published" :tab="`已上架 (${formatBusinessNumber(listingRows.length + additionalOfferings.length)})`" />
         <a-tab-pane key="unpublished" :tab="`未上架 (${formatBusinessNumber(pendingRows.length)})`" />
       </a-tabs>
-        <div v-if="listingTab === 'published'" class="model-filters">
+        <div v-if="listingTab === 'published'" class="model-filters" data-workspace-reveal="filters">
           <a-radio-group v-model:value="typeFilter" aria-label="模型类别" :size="filterSize">
             <a-radio-button v-for="type in categoryOptions" :key="type" :value="type">{{ typeLabels[type] }} ({{ formatBusinessNumber(categoryCounts[type]) }})</a-radio-button>
           </a-radio-group>
@@ -535,10 +536,10 @@ async function acknowledgeChange(id: string) {
                 <a-tag :color="!publicationBlocker(record) ? 'gold' : undefined">{{ !publicationBlocker(record) ? '可上架' : record.price_ready === false ? '售价未就绪' : '暂不可上架' }}</a-tag>
                 <a-popover v-if="publicationBlocker(record)" trigger="click" title="暂不可上架的原因">
                   <template #content><div class="pending-reason">{{ publicationBlocker(record) }}</div></template>
-                  <a-button type="link" size="small" class="model-details-link">查看原因</a-button>
+                  <TableAction label="查看原因" tone="view" />
                 </a-popover>
               </div>
-              <a-button type="link" size="small" class="model-details-link" @click="detailOfferingId = record.offering_id">查看能力</a-button>
+              <TableAction label="查看能力" tone="view" @click="detailOfferingId = record.offering_id" />
             </div>
           </template>
         </a-table-column>
@@ -568,7 +569,7 @@ async function acknowledgeChange(id: string) {
               <span class="model-id">{{ record.call_name || record.display_name || record.model_id }}</span>
             </div>
             <div class="model-overview"><a-tag :color="record.available ? 'green' : undefined">{{ offeringStatus(record) }}</a-tag></div>
-            <a-button type="link" size="small" class="model-details-link" @click="detailOfferingId = record.offering_id">查看能力</a-button>
+            <TableAction label="查看能力" tone="view" @click="detailOfferingId = record.offering_id" />
           </div>
         </template></a-table-column>
         <a-table-column key="public-description" title="下游说明" :width="155"><template #default="{ record }"><ModelDescriptionPreview :text="record.public_description" empty="未填写" /></template></a-table-column>
@@ -599,7 +600,7 @@ async function acknowledgeChange(id: string) {
                 <span class="muted">{{ rowModeSummary(record) }}</span>
                 <a-tag :color="rowState(record) === '已上架' ? 'green' : undefined">{{ rowState(record) }}</a-tag>
               </div>
-              <a-button type="link" size="small" class="model-details-link" @click="detailId = record.model_id">查看能力</a-button>
+              <TableAction label="查看能力" tone="view" @click="detailId = record.model_id" />
             </div>
           </template>
         </a-table-column>
@@ -695,7 +696,6 @@ async function acknowledgeChange(id: string) {
 .model-identity img { flex: none; object-fit: contain; }
 .model-summary { display: grid; justify-items: start; gap: 6px; min-width: 0; }
 .model-summary > * { min-width: 0; max-width: 100%; }
-.model-details-link.ant-btn { height: auto; padding: 0; border: 0; line-height: 1.5; }
 .model-id { min-width: 0; overflow-wrap: anywhere; white-space: normal; }
 .model-overview { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 8px; font-size: 12px; }
 .model-overview :deep(.ant-tag) { margin: 0; }

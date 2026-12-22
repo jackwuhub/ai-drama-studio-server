@@ -47,6 +47,23 @@ func (*rawMediaRoutesFake) RawMediaContent(_ context.Context, user, key, id stri
 	return []byte("test video bytes"), "video/mp4", nil
 }
 
+func TestRawMediaStatusPublishesVerifiedResultBeforeSettlement(t *testing.T) {
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodGet, "/v1/videos/"+testRawMediaJob, nil)
+	result := generation.SubmitResult{JobID: testRawMediaJob, Status: "settlement_pending", Output: []byte(`{"download_available":true}`)}
+	writeRawMedia(c, &rawMediaRoutesFake{}, "owner-user", "owner-key", generation.RawVideo, result, nil, "")
+	var body struct {
+		Status   string `json:"status"`
+		Progress int    `json:"progress"`
+		URL      string `json:"result_url"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || w.Code != http.StatusOK ||
+		body.Status != "succeeded" || body.Progress != 100 || body.URL != "/v1/videos/"+testRawMediaJob+"/content" {
+		t.Fatalf("verified video blocked by billing: %d %s", w.Code, w.Body.String())
+	}
+}
+
 func TestRawImageSizeErrorsDistinguishFileAndRequestLimits(t *testing.T) {
 	router := gin.New()
 	service := &rawMediaRoutesFake{}

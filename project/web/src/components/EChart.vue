@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { EChartsCoreOption, EChartsType } from 'echarts/core'
+import { chartColors } from './chart-colors'
 
-const props = withDefaults(defineProps<{ option: EChartsCoreOption; label: string; height?: number }>(), { height: 268 })
+const props = withDefaults(defineProps<{ option: EChartsCoreOption; label: string; height?: number | 'fill' }>(), { height: 268 })
 const element = ref<HTMLElement | null>(null)
 const phase = ref<'loading' | 'ready' | 'error'>('loading')
 let chart: EChartsType | undefined
@@ -15,29 +16,31 @@ let unmounted = false
 function themedOption(node: HTMLElement, option: EChartsCoreOption): EChartsCoreOption {
   const css = getComputedStyle(node)
   const token = (name: string) => css.getPropertyValue(`--pro-${name}`).trim()
-  const resolveColor = <T>(color: T): T | string => {
-    const variable = typeof color === 'string' && /^var\(--pro-([\w-]+)\)$/.exec(color)
-    return variable ? token(variable[1]) : color
-  }
+  const { resolve, style } = chartColors(token)
   const text = token('text'), muted = token('muted'), line = token('line')
   const axis = (value: Record<string, any>): Record<string, any> => ({
     ...value, nameTextStyle: { ...value.nameTextStyle, color: muted },
     axisLabel: { ...value.axisLabel, color: muted },
     axisLine: { ...value.axisLine, lineStyle: { ...value.axisLine?.lineStyle, color: line } },
-    splitLine: { ...value.splitLine, lineStyle: { ...value.splitLine?.lineStyle, color: line } },
+    splitLine: { ...value.splitLine, lineStyle: { color: line, ...style(value.splitLine?.lineStyle) } },
   })
   const map = (value: any, transform: typeof axis) => Array.isArray(value) ? value.map(transform) : value && transform(value)
   return {
     ...option, textStyle: { ...option.textStyle, color: text },
-    color: Array.isArray(option.color) ? option.color.map(resolveColor) : option.color,
+    color: Array.isArray(option.color) ? option.color.map(resolve) : option.color,
     xAxis: map(option.xAxis, axis), yAxis: map(option.yAxis, axis),
     legend: map(option.legend, value => ({ ...value, textStyle: { ...value.textStyle, color: muted }, pageTextStyle: { ...value.pageTextStyle, color: muted }, pageIconColor: muted, pageIconInactiveColor: line })),
-    tooltip: map(option.tooltip, value => ({ ...value, backgroundColor: token('surface'), borderColor: line, textStyle: { ...value.textStyle, color: text } })),
+    tooltip: map(option.tooltip, value => ({ ...value, backgroundColor: token('elevated'), borderColor: line, textStyle: { ...value.textStyle, color: text },
+      ...(value.axisPointer ? { axisPointer: { ...value.axisPointer, lineStyle: style(value.axisPointer.lineStyle), shadowStyle: style(value.axisPointer.shadowStyle) } } : {}),
+    })),
     series: map(option.series, value => ({
       ...value,
-      ...(value.type === 'pie' ? { itemStyle: { ...value.itemStyle, borderColor: token('surface') } } : {}),
+      color: Array.isArray(value.color) ? value.color.map(resolve) : resolve(value.color),
+      itemStyle: { ...(value.type === 'pie' ? { borderColor: token('surface') } : {}), ...style(value.itemStyle) },
+      lineStyle: style(value.lineStyle), areaStyle: style(value.areaStyle),
+      backgroundStyle: style(value.backgroundStyle),
       ...(Array.isArray(value.data) ? {
-        data: value.data.map(item => item?.itemStyle?.color ? { ...item, itemStyle: { ...item.itemStyle, color: resolveColor(item.itemStyle.color) } } : item),
+        data: value.data.map(item => item?.itemStyle ? { ...item, itemStyle: style(item.itemStyle) } : item),
       } : {}),
     })),
   }
@@ -96,7 +99,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="chart-frame" :style="{ height: `${height}px` }" :aria-busy="phase === 'loading'">
+  <div class="chart-frame" :style="{ height: height === 'fill' ? '100%' : `${height}px` }" :aria-busy="phase === 'loading'">
     <div ref="element" class="chart-surface" role="img" :aria-label="label" />
     <p v-if="phase !== 'ready'" role="status" class="chart-message">
       {{ phase === 'loading' ? '正在加载图表…' : '图表加载失败，请查看明细。' }}

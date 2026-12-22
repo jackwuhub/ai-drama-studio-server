@@ -51,12 +51,14 @@ onBeforeUnmount(() => {
 
 <template>
   <article ref="card" class="catalog-card">
-    <h3>{{ item.label }} <a-tag v-if="item.custom === true">自定义</a-tag></h3>
-    <button v-if="imageUrl" type="button" class="catalog-thumbnail" :aria-label="`查看 ${item.label} 大图`" @click="previewOpen = true">
-      <img :src="imageUrl" :alt="`${item.label}示例图`" @error="imageFailed" />
-    </button>
-    <p v-else-if="previewFailed" class="catalog-fallback">图片预览暂不可用</p>
-    <dl class="catalog-details">
+    <h3 data-workspace-reveal="content">{{ item.label }} <a-tag v-if="item.custom === true">自定义</a-tag></h3>
+    <div v-if="item.preview_url" class="catalog-preview" data-workspace-reveal="content">
+      <button v-if="imageUrl" type="button" class="catalog-thumbnail" :aria-label="`查看 ${item.label} 大图`" @click="previewOpen = true">
+        <img :src="imageUrl" :alt="`${item.label}示例图`" @error="imageFailed" />
+      </button>
+      <p v-else-if="previewFailed" class="catalog-fallback">图片预览暂不可用</p>
+    </div>
+    <dl class="catalog-details" data-workspace-reveal="content">
       <dt>推荐使用场景</dt>
       <dd>{{ item.suggestion || '暂无推荐使用场景' }}</dd>
       <dt>适用功能</dt>
@@ -67,10 +69,10 @@ onBeforeUnmount(() => {
       </dd>
       <dd v-else>暂无适用功能</dd>
     </dl>
-    <div class="catalog-actions">
+    <div class="catalog-actions" data-workspace-reveal="content">
       <a-button size="small" :disabled="busy" @click="$emit('manual')">查看手册</a-button>
-      <a-button v-if="item.editable === true" size="small" :disabled="busy" @click="$emit('edit')">编辑</a-button>
-      <a-popconfirm v-if="item.custom === true" :title="`确认删除自定义 Skill「${item.label}」？`" description="历史调用记录不会删除。" ok-text="删除" cancel-text="取消" @confirm="$emit('remove')">
+      <a-button v-if="item.editable === true" type="primary" size="small" :disabled="busy" @click="$emit('edit')">编辑</a-button>
+      <a-popconfirm v-if="item.custom === true" :title="`确认删除自定义 Skill「${item.label}」？`" description="历史调用记录不会删除。" ok-text="删除" cancel-text="取消" :ok-button-props="{ danger: true }" @confirm="$emit('remove')">
         <a-button size="small" danger :disabled="busy">删除</a-button>
       </a-popconfirm>
     </div>
@@ -89,10 +91,11 @@ onBeforeUnmount(() => {
 .catalog-details dd:last-child { margin-bottom: 0; }
 .catalog-statuses { display: flex; flex-wrap: wrap; gap: 6px; }
 .catalog-statuses :deep(.ant-tag) { max-width: 100%; margin: 0; white-space: normal; }
-.catalog-thumbnail { display: block; width: 100%; margin: 0 0 12px; padding: 0; border: 0; border-radius: 6px; background: var(--pro-raised); overflow: hidden; cursor: zoom-in; }
+.catalog-preview { aspect-ratio: 16 / 9; display: grid; align-items: center; margin-bottom: 12px; border-radius: 6px; background: var(--pro-raised); }
+.catalog-thumbnail { display: block; width: 100%; padding: 0; border: 0; border-radius: 6px; background: var(--pro-raised); overflow: hidden; cursor: zoom-in; }
 .catalog-thumbnail:focus-visible { outline: 2px solid var(--pro-primary); outline-offset: 2px; }
 .catalog-thumbnail img { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: contain; }
 .catalog-full-image { display: block; max-width: 100%; max-height: 70vh; margin: 0 auto; object-fit: contain; }
-.catalog-fallback { margin: 0 0 12px; color: var(--pro-muted); font-size: 12px; }
+.catalog-fallback { margin: 0; padding: 8px; text-align: center; color: var(--pro-muted); font-size: 12px; }
 .catalog-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 </style>

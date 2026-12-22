@@ -285,7 +285,7 @@ def build_release(cfg, stage, scope="all", *, offline=False):
     if scope != "api":
         print("构建网页…", flush=True)
         pnpm, tools_env = web_tools()
-        web_env = dict(tools_env, VITE_API_BASE_URL="", VITE_API_MODE="real", VITE_BROWSER_FLOW="0")
+        web_env = dict(tools_env, VITE_API_BASE_URL="")
         install = pnpm + ["--dir", "web", "install", "--frozen-lockfile"]
         if offline:
             install.append("--offline")

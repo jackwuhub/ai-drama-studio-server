@@ -1,14 +1,14 @@
-import type { Generation, GenerationListOptions, MediaGenerationInput, TextGenerationInput, Domain, AdminGenerationFilters, RechargeFilters, SkillCatalog, SkillRun, OperatorCode, KeySummary, AdminRecharge, Redemption, ReverseResult, UserRechargeResult, ModelReviewGap, ModelTestImport, PriceDraftInput, QuoteInput, QuoteParameters, UpstreamCatalog, UpstreamCatalogChanges, UpstreamOffering } from './types'
-import type { AdminGeneration, AdminGenerationClose, AdminOverviewAiPressure, DraftModelProbePlan, DraftModelProbeResult, OperatorConfiguredTestMode, OperatorModelTest, OperatorModelTestOptions, OperatorModelTestRequest, OperatorModelTestSkillOptions } from './types'
-import type { CapabilityDraft, CapabilitySaveStatus, CapabilitySuggestion, CapabilityTemplate, ModelCapability } from './model-templates'
-import { randomUUID } from '../shared/uuid.ts'
-import { BUSINESS_TIME_ZONE, businessFilterInstant } from '../shared/business-time.ts'
-import type { Consumption, OverviewRange, PublicModel, Quote, SkillCatalogItem, SkillCatalogDetail, SkillCatalogUpdate, SkillCatalogUpload, SkillManualUpdate, UsageAlerts, UsageDetailFilter, UsageWindow, UserOverviewDay } from './types'
-import { ApiClient, ApiError } from './client.ts'
+import type { Generation, GenerationListOptions, MediaGenerationInput, TextGenerationInput, Domain, AdminGenerationFilters, RechargeFilters, SkillCatalog, SkillRun, OperatorCode, KeySummary, AdminRecharge, Redemption, ReverseResult, UserRechargeResult, ModelReviewGap, ModelTestImport, PriceDraftInput, QuoteInput, QuoteParameters, UpstreamCatalog, UpstreamCatalogChanges, UpstreamOffering } from '../../src/api/types.ts'
+import type { AdminGeneration, AdminGenerationClose, AdminOverviewAiPressure, DraftModelProbePlan, DraftModelProbeResult, OperatorConfiguredTestMode, OperatorModelTest, OperatorModelTestOptions, OperatorModelTestRequest, OperatorModelTestSkillOptions } from '../../src/api/types.ts'
+import type { CapabilityDraft, CapabilitySaveStatus, CapabilitySuggestion, CapabilityTemplate, ModelCapability } from '../../src/api/model-templates.ts'
+import { randomUUID } from '../../src/shared/uuid.ts'
+import { BUSINESS_TIME_ZONE, businessFilterInstant } from '../../src/shared/business-time.ts'
+import type { Consumption, OverviewRange, SkillCatalogItem, SkillCatalogDetail, SkillCatalogUpdate, SkillCatalogUpload, SkillManualUpdate, UsageAlerts, UsageDetailFilter, UsageWindow, UserOverviewDay } from '../../src/api/types.ts'
+import { ApiClient, ApiError } from '../../src/api/client.ts'
 import { mockActivationExport } from './mock-activation-export.ts'
 import { mockUsageDetails, mockUsageReport } from './mock-usage.ts'
-import { editingTestForms } from '../modules/model-diagnostics/operator-test.ts'
-import { AICOST_PRIMARY_SCOPE, SKILL_CUSTOM_KINDS, SKILL_LABEL_LIMIT, SKILL_MARKDOWN_LIMIT, SKILL_PREVIEW_LIMIT, SKILL_RUN_PAGE_SIZE, SKILL_SUGGESTION_LIMIT, skillCustomStageOptions } from './types.ts'
+import { editingTestForms } from '../../src/modules/model-diagnostics/operator-test.ts'
+import { AICOST_PRIMARY_SCOPE, SKILL_CUSTOM_KINDS, SKILL_LABEL_LIMIT, SKILL_MARKDOWN_LIMIT, SKILL_PREVIEW_LIMIT, SKILL_RUN_PAGE_SIZE, SKILL_SUGGESTION_LIMIT, skillCustomStageOptions } from '../../src/api/types.ts'
 
 const now = '2026-12-16T00:00:00Z'
 const page = <T>(items: T[], next_cursor = '') => ({ items, next_cursor })
@@ -25,25 +25,7 @@ function generationPage<T extends { id: string; status: string; download_availab
   return { ...page(items, matches.length > start + items.length ? (items.at(-1)?.id ?? '') : ''), status_counts }
 }
 const zeroPoints = '0.000000'
-const fixturePoints = { text: '0.250000', image: '1.000000', videoSecond: '0.500000' }
-const fixtureVideoCount = { minimum: 1, maximum: 5 }
-const browserFixtureModels = [
-  {
-    id: 'browser-fixture-text', name: '浏览器夹具 · 文字', capability: 'text',
-    description: '模拟文字流；仅使用浏览器内的模拟积分。', parameters: { messages: {} },
-    price: { unit: 'token', rule: '每次测试模拟扣除 0.25 积分', max_points: zeroPoints },
-  },
-  {
-    id: 'browser-fixture-image-edit', name: '浏览器夹具 · 图片编辑', capability: 'image_edit',
-    description: '需要参考图片；返回合成的 PNG 夹具，不发起真实调用。', parameters: {},
-    price: { unit: 'request', rule: '1 模拟积分 / 次', max_points: fixturePoints.image },
-  },
-  {
-    id: 'browser-fixture-video', name: '浏览器夹具 · 视频', capability: 'video_generation',
-    description: '可选参考图片；返回合成的 MP4 夹具，不发起真实调用。', parameters: { count: fixtureVideoCount },
-    price: { unit: 'second', rule: '0.5 模拟积分 / 秒', max_points: '2.500000' },
-  },
-] satisfies PublicModel[]
+const fixtureQuoteCount = { minimum: 1, maximum: 5 }
 
 const skillPreviewUrl = '/api/v1/admin/skill-catalog/previews/art.mock_landscape'
 const skillPreviewPng = 'iVBORw0KGgoAAAANSUhEUgAAAGAAAAA2CAIAAAC3LQuFAAABYUlEQVR42u3XMQrCQBAF0H8KwQOInWCv2Fjb23gMQTycl/IAFoKEBCebZObP7DLw68yfx5JssN4eM0KQBAmUQAmUQAmUQAmUQNXm/XoOk0CSjqIRWtXRMkLDOipGCZRACZRADQHtrrdvEkjS4RjVBNSjoTHVcQ8SdHyN/G/SozQcpqD/YpN0aG9u9e8GODQuTCrTQdbhGCkWAJnGmkm9ALx01I2MOmBzusgxoulmtIN1SeHJcNdZaGTdAe40s5k4HRBHp9yIWQNxaEqY+DUQUOefkUsNDMev9oduIhiZTpE3xW98z2WYUOdLl0ZYEyU07TGVr4lJOg1ITd1xPlB1UvO2UwCKz7RkLzWgsFIL19EHiiOlsoUhkCOTYn9zILKUem0ekDWTUWE2kIWUaU83IBUpQj0foPP9URhfHTZQuYssxeyM4C7DkA87anHxkkJ1LmQp1OvCkUIDLqZSaMnFQuoDLEnmlB3w1pcAAAAASUVORK5CYII='
@@ -69,9 +51,8 @@ const skillCatalogFixture: SkillCatalog = { categories: [
     { id: 'workflow.mock_video_prompt', label: '视频提示词精修（模拟）', suggestion: '需要补全镜头运动和时间安排时参考该阶段。', stages: [{ id: 'video_prompt', label: '视频提示词精修', available: false }] },
   ] },
 ] }
-/** Deterministic in-memory responses used only for frontend development and acceptance. */
+/** Deterministic in-memory API responses for automated tests only. */
 export function createMockApi(domain: Domain, { canRevealAdminKeys = true } = {}): ApiClient {
-  const browserFlow = domain === 'user' && import.meta.env?.VITE_API_MODE === 'mock' && import.meta.env?.VITE_BROWSER_FLOW === '1'
   const customSkills = new Map<string, { kind: SkillCatalogUpload['kind']; item: SkillCatalogItem; markdown: string; preview?: Blob }>()
   const builtInSkillEdits = new Map<string, SkillCatalogItem>()
   const skillManualEdits = new Map<string, { markdown: string; version: string }>()
@@ -93,7 +74,7 @@ export function createMockApi(domain: Domain, { canRevealAdminKeys = true } = {}
       ...(stage.available ? skillManualContent(`${id}/${stage.id}.md`, `# ${item.label}\n\n${item.suggestion}`) : {}),
     })) }
   }
-  const demoUser = { id: 'demo-user', account: browserFlow ? 'browser_fixture' : 'demo_user', status: 'active', created_at: now }
+  const demoUser = { id: 'demo-user', account: 'demo_user', status: 'active', created_at: now }
   const demoAdmin = { id: 'demo-admin', account: 'demo_admin', status: 'active', created_at: now }
   const catalog: Pick<UpstreamCatalog, 'text' | 'image' | 'video'> = {
     text: [{
@@ -238,13 +219,11 @@ export function createMockApi(domain: Domain, { canRevealAdminKeys = true } = {}
     }
   }
   const availableOfferings = () => offerings.filter(isAvailable)
-  const keyCatalog = () => browserFlow
-    ? browserFixtureModels.map((item, index) => ({ id: item.id, offering_id: `00000000-0000-4000-8000-00000000020${index + 1}`, name: item.name, capability: item.capability }))
-    : availableOfferings().map(item => ({
-      id: item.public_model_id, offering_id: item.offering_id, name: item.display_name, capability: item.capability,
-      modes: item.capability === 'video_generation' && buildQuoteSpec(item)?.spec.video_reference_image
-        ? ['text_to_video', 'image_to_video'] : undefined,
-    }))
+  const keyCatalog = () => availableOfferings().map(item => ({
+    id: item.public_model_id, offering_id: item.offering_id, name: item.display_name, capability: item.capability,
+    modes: item.capability === 'video_generation' && buildQuoteSpec(item)?.spec.video_reference_image
+      ? ['text_to_video', 'image_to_video'] : undefined,
+  }))
   function availableQuote(id: string) {
     const offering = availableOfferings().find(item => item.public_model_id === id)
     return offering && buildQuoteSpec(offering)
@@ -252,7 +231,7 @@ export function createMockApi(domain: Domain, { canRevealAdminKeys = true } = {}
   function buildQuoteSpec(offering: UpstreamOffering) {
     const price = offering.pricing_rule
     if (!price || price.unit === 'token' || price.unit === 'tiered') return undefined
-    const parameters: QuoteParameters['parameters'] = price.unit === 'request' ? {} : { count: fixtureVideoCount }
+    const parameters: QuoteParameters['parameters'] = price.unit === 'request' ? {} : { count: fixtureQuoteCount }
     const fixedMaximum = parameters.count?.maximum ?? 1
     const value = price.unit === 'request' ? price.per_request : price.unit === 'image' ? price.per_image : price.per_second
     const rate = parsePoints(value ?? '')
@@ -287,9 +266,9 @@ export function createMockApi(domain: Domain, { canRevealAdminKeys = true } = {}
     return BigInt(whole) * 1000000n + BigInt(fraction.padEnd(6, '0'))
   }
   const formatPoints = (value: bigint) => `${value / 1000000n}.${(value % 1000000n).toString().padStart(6, '0')}`
-  let balance = parsePoints(browserFlow ? '100.000000' : '87.500000')
+  let balance = parsePoints('87.500000')
   let totalRecharged = parsePoints('100.000000')
-  let totalConsumed = parsePoints(browserFlow ? zeroPoints : '12.500000')
+  let totalConsumed = parsePoints('12.500000')
   let walletVersion = 4
   const adminUser = { id: 'demo-downstream', username: 'sample_creator', status: 'active', reserved_points: '0.000000', remaining_effective_keys: 9, created_at: now }
   const adminKeyFixture: KeySummary[] = [
@@ -318,10 +297,8 @@ export function createMockApi(domain: Domain, { canRevealAdminKeys = true } = {}
   }
   const job = { id: 'job-demo-001', type: 'image' as const, model: '示例图片模型', model_id: 'demo-image', status: 'succeeded', charged_points: '1.000000', actual_charged_points: '1.000000', refunded_points: zeroPoints, reserved_points: '0.000000', due_points: '1.000000', created_at: now, updated_at: now, download_available: false }
   const unknownJob: AdminGeneration = { id: 'job-demo-unconfirmed', username: adminUser.username, type: 'text', model: '示例文字模型', model_id: 'demo-text', status: 'submit_unknown', settlement_status: 'unknown', charged_points: zeroPoints, actual_charged_points: null, refunded_points: zeroPoints, reserved_points: zeroPoints, due_points: null, refundable: false, created_at: now, upstream_consume_raw: null, upstream_refund_raw: null }
-  const userJobs: Generation[] = browserFlow ? [] : [job]
+  const userJobs: Generation[] = [job]
   const submittedJobs = new Map<string, string>()
-  const fixtureConsumption: Consumption[] = []
-  const fixtureQuotes = new Map<string, { quote: Quote; parameters: QuoteInput['parameters'] }>()
   const operatorTests = new Map<string, OperatorModelTest>()
   const operatorTestInputs = new Map<string, string>()
   const mockTemplateVersion = 1
@@ -371,56 +348,14 @@ export function createMockApi(domain: Domain, { canRevealAdminKeys = true } = {}
     if (!receipt) throw new ApiError('未找到原测试凭据', 404)
     return structuredClone(receipt)
   }
-  const session = new ApiClient(domain, fetch, browserFlow ? 'browser-fixture' : 'mock', undefined, !browserFlow)
+  const session = new ApiClient(domain, fetch, 'mock', undefined, false)
   const actor = domain === 'admin' ? demoAdmin : demoUser
   function requireFixtureSession() {
     if (!session.hasSession()) throw new ApiError('请先登录', 401)
   }
-  function fixtureQuoteParameters(id: string): QuoteParameters {
-    if (id === 'browser-fixture-image-edit') return { parameters: {} }
-    if (id === 'browser-fixture-video') return { parameters: { count: { ...fixtureVideoCount } }, video_reference_image: true }
-    throw new ApiError('模型报价参数不存在', 404)
-  }
-  function fixtureReplay(key: string, model: PublicModel) {
-    const id = submittedJobs.get(key)
-    if (id && !userJobs.some(item => item.id === id && item.model === model.name)) {
-      throw new ApiError('幂等键已用于其他请求', 409, 'IDEMPOTENCY_CONFLICT')
-    }
-    return id
-  }
-  function completeFixtureJob(model: PublicModel, type: Generation['type'], charge: bigint, key: string) {
-    if (balance < charge) throw new ApiError('模拟积分余额不足', 422)
-    balance -= charge
-    totalConsumed += charge
-    walletVersion++
-    const timestamp = new Date().toISOString()
-    const points = formatPoints(charge)
-    const item: Generation = {
-      id: nextId(`fixture-${type}-job`), type, model: model.name, status: 'succeeded',
-      charged_points: points, actual_charged_points: points, reserved_points: zeroPoints, due_points: zeroPoints,
-      created_at: timestamp, updated_at: timestamp, download_available: type !== 'text',
-    }
-    userJobs.unshift(item)
-    fixtureConsumption.unshift({
-      job_id: item.id, type, model: item.model, status: item.status, called_at: timestamp,
-      charged_points: points, actual_charged_points: points, reserved_points: zeroPoints, due_points: zeroPoints,
-      refunded_points: zeroPoints, billing_unit: model.price.unit,
-      ...(type === 'text' ? { input_tokens: 128, output_tokens: 64 } : {}),
-    })
-    submittedJobs.set(key, item.id)
-    return item.id
-  }
-  async function fixtureContent(id: string, type: 'image' | 'video', signal?: AbortSignal) {
+  async function unavailableGenerationResult() {
     requireFixtureSession()
-    if (!browserFlow || !userJobs.some(item => item.id === id && item.type === type && item.download_available)) {
-      throw new ApiError('暂无可下载结果', 404)
-    }
-    const [filename, contentType] = type === 'image' ? ['image.png', 'image/png'] : ['video.mp4', 'video/mp4']
-    const response = await fetch(`/model-test-fixtures/${filename}`, { method: 'GET', mode: 'same-origin', credentials: 'omit', redirect: 'error', ...(signal ? { signal } : {}) })
-    if (!response.ok) throw new ApiError('无法读取浏览器测试夹具', response.status)
-    const blob = await response.blob()
-    if (blob.type !== contentType || !blob.size) throw new ApiError('浏览器测试夹具格式无效', 502)
-    return blob
+    throw new ApiError('暂无可下载结果', 404)
   }
   function requireOperator() {
     if (domain !== 'admin' || !session.hasSession()) throw new ApiError('需要运营会话', 401)
@@ -513,14 +448,12 @@ export function createMockApi(domain: Domain, { canRevealAdminKeys = true } = {}
     async logout() { return true }, async register() { return { id: 'demo-new-user' } },
     async me() { return { ...actor } }, async changePassword() { return {} }, async rename(account: string) { demoAdmin.account = account; return { ...demoAdmin } },
     async wallet() { return { available_points: formatPoints(balance), reserved_points: '0.000000', version: walletVersion } },
-    async consumption(cursor = '', type = '', from = '', to = '', keyId = '', offeringId = '') {
-      const source: Consumption[] = browserFlow ? fixtureConsumption : [{ job_id: job.id, model: job.model, type: job.type, status: job.status, called_at: now, input_tokens: 128, output_tokens: 64, charged_points: job.charged_points, actual_charged_points: job.actual_charged_points, reserved_points: job.reserved_points, due_points: job.due_points, refunded_points: job.refunded_points }]
-      const modelID = (item: Consumption) => browserFlow ? browserFixtureModels.find(model => model.name === item.model)?.id : offerings[1].offering_id
-      const matches = source.filter(item => (!keyId || !browserFlow && keyId === 'key-demo-001' && item.job_id === job.id) &&
-        (!offeringId || modelID(item) === offeringId) &&
+    async consumption(_cursor = '', type = '', from = '', to = '', keyId = '', offeringId = '') {
+      const source: Consumption[] = [{ job_id: job.id, model: job.model, type: job.type, status: job.status, called_at: now, input_tokens: 128, output_tokens: 64, charged_points: job.charged_points, actual_charged_points: job.actual_charged_points, reserved_points: job.reserved_points, due_points: job.due_points, refunded_points: job.refunded_points }]
+      const modelID = offerings[1].offering_id
+      const items = source.filter(item => (!keyId || keyId === 'key-demo-001' && item.job_id === job.id) &&
+        (!offeringId || modelID === offeringId) &&
         (!type || item.type === type) && (!from || Date.parse(item.called_at) >= businessFilterInstant(from)) && (!to || Date.parse(item.called_at) < businessFilterInstant(to)))
-      const start = cursor && browserFlow ? matches.findIndex(item => item.job_id === cursor) + 1 : 0
-      const items = matches.slice(start, start + 20)
       const usage = (category: string) => formatPoints(source.filter(item => item.type === category).reduce((sum, item) => sum + parsePoints(item.charged_points) - parsePoints(item.refunded_points), 0n))
       const modelTotals = new Map<string, { type: string; model: string; points: bigint }>()
       for (const item of source) {
@@ -529,9 +462,9 @@ export function createMockApi(domain: Domain, { canRevealAdminKeys = true } = {}
       }
       const usageByModel = [...modelTotals.values()].filter(item => item.points > 0n).map(item => ({ ...item, points: formatPoints(item.points) }))
       const knownModels = new Map<string, string>()
-      for (const item of source) { const id = modelID(item); if (id) knownModels.set(id, item.model) }
+      for (const item of source) { if (modelID) knownModels.set(modelID, item.model) }
       const modelFilters = [...knownModels].map(([offering_id, model]) => ({ offering_id, model }))
-      return { ...page(items, matches.length > start + items.length ? items[items.length - 1].job_id : ''), available_points: formatPoints(balance), reserved_points: '0.000000', total_recharged_points: formatPoints(totalRecharged), total_consumed_points: formatPoints(totalConsumed), usage_by_type: { text: usage('text'), image: usage('image'), video: usage('video') }, usage_by_model: usageByModel, model_filters: modelFilters }
+      return { ...page(items), available_points: formatPoints(balance), reserved_points: '0.000000', total_recharged_points: formatPoints(totalRecharged), total_consumed_points: formatPoints(totalConsumed), usage_by_type: { text: usage('text'), image: usage('image'), video: usage('video') }, usage_by_model: usageByModel, model_filters: modelFilters }
     },
     async createInviteCode(note: string) {
       const id = nextId('invite')
@@ -775,7 +708,6 @@ export function createMockApi(domain: Domain, { canRevealAdminKeys = true } = {}
     },
     async models() { return page(keyCatalog()) },
     async publicModels() {
-      if (browserFlow) return page<PublicModel>(structuredClone(browserFixtureModels))
       return page(availableOfferings().map(item => {
         const quote = buildQuoteSpec(item)
         const price = item.pricing_rule!
@@ -822,32 +754,14 @@ export function createMockApi(domain: Domain, { canRevealAdminKeys = true } = {}
       keySecrets.delete(id)
       return {}
     },
-    async keyUsage(id: string) { return page(id === 'key-demo-001' && !browserFlow ? [{ offering_id: offerings[1].offering_id, public_model_id: offerings[1].public_model_id, jobs: 1, charged_points: '1.000000', refunded_points: '0.000000' }] : []) },
+    async keyUsage(id: string) { return page(id === 'key-demo-001' ? [{ offering_id: offerings[1].offering_id, public_model_id: offerings[1].public_model_id, jobs: 1, charged_points: '1.000000', refunded_points: '0.000000' }] : []) },
     async keyJobs(_id: string, cursor = '') { return page(cursor ? [] : [{ id: job.id, public_model_id: offerings[1].public_model_id, type: 'image', status: 'succeeded', created_at: now, charged_points: '1.000000', refunded_points: '0.000000' }]) },
     async quoteParameters(id: string) {
-      if (browserFlow) return fixtureQuoteParameters(id)
       const spec = availableQuote(id)
       if (!spec) throw new Error('模型报价参数不存在')
       return structuredClone(spec.spec)
     },
     async createQuote(input: QuoteInput) {
-      if (browserFlow) {
-        requireFixtureSession()
-        const spec = fixtureQuoteParameters(input.model_id)
-        const count = input.parameters.count
-        const video = spec.video_reference_image === true
-        if (video ? Object.keys(input.parameters).length !== 1 || typeof count !== 'number' || !Number.isSafeInteger(count) || count < fixtureVideoCount.minimum || count > fixtureVideoCount.maximum : Object.keys(input.parameters).length !== 0) {
-          throw new ApiError('报价参数无效', 422)
-        }
-        const quote: Quote = {
-          id: nextId('fixture-quote'), model_id: input.model_id,
-          quoted_points: video ? formatPoints(parsePoints(fixturePoints.videoSecond) * BigInt(count)) : fixturePoints.image,
-          max_points: browserFixtureModels.find(model => model.id === input.model_id)!.price.max_points,
-          expires_at: new Date(Date.now() + 5 * 60000).toISOString(),
-        }
-        fixtureQuotes.set(quote.id, { quote, parameters: { ...input.parameters } })
-        return { ...quote }
-      }
       const quote = availableQuote(input.model_id)
       if (!quote) throw new Error('模型报价参数不存在')
       const { spec } = quote
@@ -861,26 +775,6 @@ export function createMockApi(domain: Domain, { canRevealAdminKeys = true } = {}
       return { id: nextId('quote'), model_id: input.model_id, quoted_points, max_points: quote.maxPoints, expires_at: new Date(Date.now() + 5 * 60000).toISOString() }
     },
     async submitMediaGeneration(input: MediaGenerationInput, key: string) {
-      if (browserFlow) {
-        requireFixtureSession()
-        const model = browserFixtureModels.find(item => item.id === input.model_id && item.capability === input.capability)
-        if (!model) throw new ApiError('模型不可用', 422)
-        const replay = fixtureReplay(key, model)
-        if (replay) return { job_id: replay }
-        const fixtureQuote = fixtureQuotes.get(input.quote_id)
-        if (!fixtureQuote || fixtureQuote.quote.model_id !== model.id || Date.parse(fixtureQuote.quote.expires_at) <= Date.now()) {
-          throw new ApiError('请先获取有效报价', 422)
-        }
-        const { prompt, image, ...parameters } = input.body
-        if (typeof prompt !== 'string' || !prompt.trim() || (image !== undefined && (typeof image !== 'string' || !image))) throw new ApiError('生成参数无效', 422)
-        if (input.capability === 'image_edit' && image === undefined) throw new ApiError('请选择一张参考图片', 422)
-        if (Object.keys(parameters).length !== Object.keys(fixtureQuote.parameters).length || Object.entries(parameters).some(([name, value]) => fixtureQuote.parameters[name] !== value)) {
-          throw new ApiError('生成参数与报价不一致', 422)
-        }
-        const id = completeFixtureJob(model, input.capability === 'video_generation' ? 'video' : 'image', parsePoints(fixtureQuote.quote.quoted_points), key)
-        fixtureQuotes.delete(input.quote_id)
-        return { job_id: id }
-      }
       const replay = submittedJobs.get(key)
       if (replay) return { job_id: replay }
       const offering = availableOfferings().find(item => item.public_model_id === input.model_id && item.capability === input.capability)
@@ -891,23 +785,8 @@ export function createMockApi(domain: Domain, { canRevealAdminKeys = true } = {}
       submittedJobs.set(key, id)
       return { job_id: id }
     },
-    async streamTextGeneration(input: TextGenerationInput, key: string, signal?: AbortSignal) {
+    async streamTextGeneration(input: TextGenerationInput, _key: string, signal?: AbortSignal) {
       signal?.throwIfAborted()
-      if (browserFlow) {
-        requireFixtureSession()
-        const model = browserFixtureModels.find(item => item.id === input.model_id && item.capability === 'text')
-        if (!model) throw new ApiError('模型不可用', 422)
-        const id = fixtureReplay(key, model) ?? completeFixtureJob(model, 'text', parsePoints(fixturePoints.text), key)
-        return new ReadableStream<Uint8Array>({ start(controller) {
-          const encoder = new TextEncoder()
-          for (const content of ['浏览器夹具：', '这是模拟文字生成结果，未调用上游。']) {
-            const data = JSON.stringify({ choices: [{ delta: { content } }] })
-            controller.enqueue(encoder.encode(`data: ${data}\n\n`))
-          }
-          controller.enqueue(encoder.encode(`event: result\ndata: ${JSON.stringify({ job_id: id, status: 'succeeded' })}\n\n`))
-          controller.close()
-        } })
-      }
       if (!availableOfferings().some(item => item.public_model_id === input.model_id && item.capability === 'text')) throw new Error('模型不可用')
       return new ReadableStream<Uint8Array>({ start(controller) {
         const data = JSON.stringify({ choices: [{ delta: { content: '示例文字生成结果' } }] })
@@ -992,26 +871,16 @@ export function createMockApi(domain: Domain, { canRevealAdminKeys = true } = {}
       signal?.throwIfAborted()
       return mockTestReceipt([...operatorTests.values()].find(test => test.id === id))
     },
-    async operatorModelTestMedia(id: string, type: 'image' | 'video', signal?: AbortSignal) {
-      signal?.throwIfAborted()
-      const receipt = mockTestReceipt([...operatorTests.values()].find(test => test.id === id))
-      if (!receipt.media_ready || !receipt.mode.startsWith(`${type}_`)) throw new ApiError('暂无可下载结果', 404)
-      const [filename, contentType] = type === 'image' ? ['image.png', 'image/png'] : ['video.mp4', 'video/mp4']
-      const response = await fetch(`/model-test-fixtures/${filename}`, { credentials: 'omit', redirect: 'error', signal })
-      const blob = await response.blob()
-      if (!response.ok || blob.type !== contentType || !blob.size) throw new ApiError('无法读取模拟结果', 502)
-      return blob
-    },
     async usageDashboard(window: UsageWindow, keyID = '', signal?: AbortSignal) {
       if (domain !== 'user') throw new ApiError('仅用户可查看创作概览', 403)
       requireFixtureSession(); signal?.throwIfAborted()
       if (keyID && !keyList.some(key => key.key_id === keyID)) throw new ApiError('API Key 不存在', 404)
-      return mockUsageReport(window, keyID, keyList.map(key => ({ key_id: key.key_id, alias: key.alias, status: key.status })), !browserFlow)
+      return mockUsageReport(window, keyID, keyList.map(key => ({ key_id: key.key_id, alias: key.alias, status: key.status })))
     },
     async usageDetails(filter: UsageDetailFilter, cursor = '', signal?: AbortSignal) {
       if (domain !== 'user') throw new ApiError('仅用户可查看创作概览', 403)
       requireFixtureSession(); signal?.throwIfAborted()
-      return mockUsageDetails(filter, keyList.map(key => ({ key_id: key.key_id, alias: key.alias, status: key.status })), !browserFlow, cursor)
+      return mockUsageDetails(filter, keyList.map(key => ({ key_id: key.key_id, alias: key.alias, status: key.status })), cursor)
     },
     async usageAlerts(signal?: AbortSignal): Promise<UsageAlerts> {
       if (domain !== 'user') throw new ApiError('仅用户可查看创作概览', 403)
@@ -1046,7 +915,7 @@ export function createMockApi(domain: Domain, { canRevealAdminKeys = true } = {}
       return { days: [...rows.values()] }
     },
     async generations(type = '', cursor = '', status = '', downloadable = false, limit = 20, _signal?: AbortSignal, { includeSummary, apiKeyId }: GenerationListOptions = {}) {
-      // Browser fixture tasks are submitted through the account session.
+      // Fixture tasks are submitted through the account session.
       const scope = userJobs.filter(item => (!apiKeyId || apiKeyId === 'none') && (!type || (type === 'media' ? item.type === 'image' || item.type === 'video' : item.type === type)))
       const result = generationPage(scope.filter(item => !downloadable || item.download_available), status, cursor, limit, true)
       if (!includeSummary && apiKeyId === undefined) return result
@@ -1062,12 +931,22 @@ export function createMockApi(domain: Domain, { canRevealAdminKeys = true } = {}
       if (!item) throw new Error('任务不存在')
       return item
     },
-    generationImage: (id: string, signal?: AbortSignal) => fixtureContent(id, 'image', signal),
-    generationVideo: (id: string, signal?: AbortSignal) => fixtureContent(id, 'video', signal),
+    generationImage: unavailableGenerationResult,
+    generationVideo: unavailableGenerationResult,
     async adminOverview() {
       if (domain !== 'admin') throw new ApiError('仅运营人员可查看运营总览', 403)
       // This fixture has no aggregation worker or system sampler.
       return { stats: null, host: null, queue: null }
+    },
+    async adminOverviewLive(signal?: AbortSignal) {
+      if (domain !== 'admin') throw new ApiError('仅运营人员可查看运营总览', 403)
+      signal?.throwIfAborted()
+      return { host: null, queue: null }
+    },
+    async adminOverviewHistory(_days?: number, signal?: AbortSignal) {
+      if (domain !== 'admin') throw new ApiError('仅运营人员可查看运营总览', 403)
+      signal?.throwIfAborted()
+      return { stats: null }
     },
     async adminOverviewAiPressure(signal?: AbortSignal): Promise<AdminOverviewAiPressure> {
       if (domain !== 'admin') throw new ApiError('仅运营人员可查看 AI 接口压力', 403)

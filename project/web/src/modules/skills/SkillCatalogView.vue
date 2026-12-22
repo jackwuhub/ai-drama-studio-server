@@ -134,7 +134,7 @@ onBeforeUnmount(closeManuals)
 </script>
 
 <template>
-  <div class="catalog-toolbar">
+  <div class="catalog-toolbar" data-workspace-reveal="content">
     <p class="catalog-help">按分类查看各项 Skill 的推荐使用场景和适用功能。「可用」表示该阶段所需手册已配置，不代表每次调用都会触发；「待配置」表示所需手册未导入或尚未齐备。</p>
     <a-button type="primary" :disabled="state.busy" @click="uploadOpen = true">上传自定义 Skill</a-button>
   </div>
@@ -142,10 +142,10 @@ onBeforeUnmount(closeManuals)
     <template #action><a-button size="small" :disabled="state.busy" @click="state.loadTab">重试</a-button></template>
   </a-alert>
   <a-skeleton v-if="state.busy && !state.skillCatalog" active :paragraph="{ rows: 4 }" />
-  <a-tabs v-else-if="activeCategory" :active-key="activeCategory.id" aria-label="Skill 分类" @change="selection = String($event)">
+  <a-tabs v-else-if="activeCategory" :active-key="activeCategory.id" aria-label="Skill 分类" data-workspace-reveal="tab-strip" @change="selection = String($event)">
     <a-tab-pane v-for="category in categories" :key="category.id" :tab="`${category.label}（${formatBusinessNumber(category.items.length)}）`">
       <template v-if="category.id === activeCategory.id">
-        <p v-if="category.description" class="catalog-description">{{ category.description }}</p>
+        <p v-if="category.description" class="catalog-description" data-workspace-reveal="collection-block">{{ category.description }}</p>
         <ul v-if="category.items.length" class="catalog-grid">
           <li v-for="item in category.items" :key="`${item.id}:${item.preview_url ?? ''}`">
             <SkillCatalogCard :item="item" :api="state.api" :busy="state.busy" @manual="openManuals(item)" @edit="openEdit(item, category.id)" @remove="state.removeSkillCatalogItem(item.id)" />

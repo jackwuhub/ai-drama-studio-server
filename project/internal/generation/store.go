@@ -67,6 +67,7 @@ type Store struct {
 }
 
 // AdmitPostpayTx records the job and its only dispatch intent before a paid request.
+// The caller must roll back on error.
 func (s Store) AdmitPostpayTx(ctx context.Context, tx pgx.Tx, req PostpayRequest) (PostpayJob, error) {
 	var job PostpayJob
 	parameters := strings.TrimSpace(string(req.RequestParameters))
@@ -215,6 +216,21 @@ func (s Store) AdmitPostpayTx(ctx context.Context, tx pgx.Tx, req PostpayRequest
 			return job, err
 		}
 	}
+	// A request-priced text call costs one request regardless of transport.
+	// Token/tiered text and source-video upscaling have no trusted amount at
+	// admission. Do not use a model ceiling as the wallet requirement.
+	if req.Capability == "text" && job.Price.Rule.Unit == pricing.Request {
+		job.QuotedUsage = pricing.Usage{Requests: 1}
+		points, err := pricing.Calculate(job.Price.Rule, job.QuotedUsage)
+		if err != nil {
+			return PostpayJob{}, err
+		}
+		quoted = points.String()
+	}
+	required, err := wallet.ParseAmount(quoted)
+	if err != nil {
+		return PostpayJob{}, err
+	}
 	if req.KeyID != "" {
 		if maximum == "" {
 			maximum = targetMaximum
@@ -223,9 +239,10 @@ func (s Store) AdmitPostpayTx(ctx context.Context, tx pgx.Tx, req PostpayRequest
 			return job, err
 		}
 	}
-	// A positive balance is required even for calls with no wallet hold.
-	// Replays returned above do not dispatch or incur another charge.
-	if err = r.requirePositiveWallet(ctx, req.UserID); err != nil {
+	// Reject unfunded known prices (including legacy request-priced media)
+	// before consuming a quote or writing an intent. Unknown amounts only
+	// need a positive balance. Replays do not dispatch or charge again.
+	if err = r.requireWalletFunds(ctx, req.UserID, required); err != nil {
 		return job, err
 	}
 	if req.QuoteID != "" {
@@ -233,31 +250,25 @@ func (s Store) AdmitPostpayTx(ctx context.Context, tx pgx.Tx, req PostpayRequest
 			return job, err
 		}
 	}
-	var hold wallet.Amount
-	prepay := !upscale && job.priceSource.PriceMultiplier != "" && holdsWalletFunds(job.Price.Rule.Unit)
-	if prepay {
-		if req.Capability == "text" && job.Price.Rule.Unit == pricing.Request {
-			job.QuotedUsage = pricing.Usage{Requests: 1}
-			points, err := pricing.Calculate(job.Price.Rule, job.QuotedUsage)
-			if err != nil {
-				return PostpayJob{}, err
-			}
-			quoted = points.String()
-		}
-		hold, err = wallet.ParseAmount(quoted)
-		if err != nil {
-			return PostpayJob{}, err
-		}
-	}
+	hold := postpayWalletHold(job.Price.Rule.Unit, job.priceSource.PriceMultiplier != "", upscale, required)
 	if err = r.insertPostpayIntent(ctx, req, &job, quoted, hold); err != nil {
 		return PostpayJob{}, err
 	}
-	if prepay {
+	if hold.Sign() > 0 {
 		if err = wallet.HoldPostpayTx(ctx, tx, req.UserID, job.JobID, hold); err != nil {
 			return PostpayJob{}, err
 		}
 	}
 	return job, nil
+}
+
+// Fixed request fees are held regardless of billing provenance. The other
+// supported hold is ledger-priced, quoted seconds (not source-video upscaling).
+func postpayWalletHold(unit pricing.Unit, ledgerPriced, upscale bool, required wallet.Amount) wallet.Amount {
+	if !upscale && (unit == pricing.Request || unit == pricing.Second && ledgerPriced) {
+		return required
+	}
+	return wallet.Amount{}
 }
 
 func (job *PostpayJob) useActivation(req PostpayRequest, a models.Activation, offeringID string) error {
@@ -290,10 +301,6 @@ func (job *PostpayJob) useActivation(req PostpayRequest, a models.Activation, of
 	job.currentConfig = a.CurrentConfiguration
 	job.catalogModel, job.constraints, job.priceSource, job.Price = a.Catalog, a.Constraints, a.PriceSource, a.Price
 	return nil
-}
-
-func holdsWalletFunds(unit pricing.Unit) bool {
-	return unit == pricing.Request || unit == pricing.Second
 }
 
 // ReserveTx runs in a caller-owned transaction. Any error requires rollback.

@@ -2,8 +2,8 @@ INSERT INTO public.users(id, account, account_normalized, password_hash)
 VALUES ('00000000-0000-0000-0000-000000000001', 'stats_user', 'stats_user', 'test');
 INSERT INTO public.operators(id, account, account_normalized, password_hash)
 VALUES ('00000000-0000-0000-0000-000000000002', 'stats_op', 'stats_op', 'test');
-INSERT INTO public.model_offerings(id,public_model_id,upstream_model_id,display_name,capability,created_by,updated_by)
-VALUES ('00000000-0000-0000-0000-000000000003','test-model','upstream-test','Test Model','text',
+INSERT INTO public.model_offerings(id,historical_model_key,upstream_model_id,display_name,capability,created_by,updated_by)
+VALUES ('00000000-0000-0000-0000-000000000003',NULL,'upstream-test','Test Model','text',
         '00000000-0000-0000-0000-000000000002','00000000-0000-0000-0000-000000000002');
 INSERT INTO public.price_versions(id,offering_id,version_no,billing_unit,pricing_rule,upstream_reference,currency_or_unit,effective_at,created_by)
 VALUES ('00000000-0000-0000-0000-000000000004','00000000-0000-0000-0000-000000000003',1,'request','{}',
@@ -34,3 +34,6 @@ FROM midnight, (VALUES ('21','11',1,3.0,0.5,'matched',interval '0'),('22','12',1
 INSERT INTO public.usage_records (id,job_id,upstream_call_id,sequence_no,source,usage_dimensions,reconciliation_status,occurred_at)
 SELECT gen_random_uuid(),job_id,id,sequence_no,'upstream_log','{}','matched',clock_timestamp()
 FROM public.upstream_calls WHERE reconciliation_status='matched';
+
+UPDATE public.generation_jobs SET due_points=2 WHERE idempotency_key='13';
+UPDATE public.generation_jobs SET billing_pending_since=statement_timestamp()-interval '45 minutes' WHERE idempotency_key='13';

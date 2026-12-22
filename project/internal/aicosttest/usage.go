@@ -15,6 +15,10 @@ import (
 // In particular an empty successful query is not evidence of a free request.
 var ErrUnreconciled = errors.New("usage ledger not reconciled")
 
+// ErrUsageConflict distinguishes contradictory billing evidence from a ledger
+// that has not published any evidence yet. It does not include row contents.
+var ErrUsageConflict = errors.Join(ErrUnreconciled, errors.New("conflicting usage ledger evidence"))
+
 const maxUsagePages = 10
 
 // UsageSummary contains exact ledger amounts in AiCost billing units (RMB).
@@ -90,13 +94,15 @@ func (c *Client) ReconcileUsage(ctx context.Context, requestID, model string) (U
 		var page usagePage
 		if json.Unmarshal(body, &page) != nil || !page.Success || page.Data.Items == nil ||
 			(page.Data.Currency != "USD" && page.Data.Currency != "CNY") ||
-			(currency != "" && page.Data.Currency != currency) ||
 			page.Data.StartTimestamp < 0 || page.Data.EndTimestamp < 0 {
 			return UsageSummary{}, ErrUnreconciled
 		}
 		pageUnit, ok := positiveInteger(page.Data.QuotaPerUnit)
-		if !ok || unit != nil && unit.Cmp(pageUnit) != 0 {
+		if !ok {
 			return UsageSummary{}, ErrUnreconciled
+		}
+		if (currency != "" && page.Data.Currency != currency) || (unit != nil && unit.Cmp(pageUnit) != 0) {
+			return UsageSummary{}, ErrUsageConflict
 		}
 		unit, currency = pageUnit, page.Data.Currency
 		if pageNo == 0 {
@@ -118,7 +124,7 @@ func (c *Client) ReconcileUsage(ctx context.Context, requestID, model string) (U
 			if item.ID <= 0 || item.RequestID != requestID || item.Model != model ||
 				(item.Type != "consume" && item.Type != "refund") || !ok || !amountOK || amount.Sign() < 0 ||
 				amount.Cmp(new(big.Rat).SetFrac(quota, unit)) != 0 {
-				return UsageSummary{}, ErrUnreconciled
+				return UsageSummary{}, ErrUsageConflict
 			}
 			if _, exists := seenLogs[item.ID]; exists {
 				return UsageSummary{}, ErrUnreconciled
@@ -131,8 +137,11 @@ func (c *Client) ReconcileUsage(ctx context.Context, requestID, model string) (U
 			}
 		}
 		if !page.Data.HasMore {
-			if len(seenLogs) == 0 || consumeQuota.Cmp(refundQuota) < 0 {
+			if len(seenLogs) == 0 {
 				return UsageSummary{}, ErrUnreconciled
+			}
+			if consumeQuota.Cmp(refundQuota) < 0 {
+				return UsageSummary{}, ErrUsageConflict
 			}
 			consume := new(big.Rat).SetFrac(consumeQuota, unit)
 			refund := new(big.Rat).SetFrac(refundQuota, unit)

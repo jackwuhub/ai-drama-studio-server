@@ -49,7 +49,7 @@ func (c *Client) GoString() string { return c.String() }
 
 // NewClient takes an explicitly supplied server-side token. It never reads
 // environment variables and must not be wired to an end-user HTTP request.
-func NewClient(token string) (*Client, error) {
+func NewClient(token string, wrap ...func(http.RoundTripper) http.RoundTripper) (*Client, error) {
 	if token == "" || len(token) > 4096 || strings.TrimSpace(token) != token {
 		return nil, ErrInput
 	}
@@ -60,9 +60,13 @@ func NewClient(token string) (*Client, error) {
 	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil // never forward credentials through environment proxies
+	var roundTripper http.RoundTripper = transport
+	if len(wrap) > 0 {
+		roundTripper = wrap[0](transport)
+	}
 	return &Client{token: token, origin: trustedOrigin, usage: &sharedUsageLimiter, http: &http.Client{
 		Timeout:       requestLimit,
-		Transport:     transport,
+		Transport:     roundTripper,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}, nil
 }

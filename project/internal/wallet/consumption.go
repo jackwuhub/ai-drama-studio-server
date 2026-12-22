@@ -17,6 +17,8 @@ type Consumption struct {
 	Icon                string    `json:"icon,omitempty"`
 	Type                string    `json:"type"`
 	Status              string    `json:"status"`
+	DeliveryStatus      string    `json:"delivery_status"`
+	SettlementStatus    string    `json:"settlement_status"`
 	CalledAt            time.Time `json:"called_at"`
 	ChargedPoints       string    `json:"charged_points"`
 	RefundedPoints      string    `json:"refunded_points"`

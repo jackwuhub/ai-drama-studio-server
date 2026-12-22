@@ -519,7 +519,11 @@ func writeRawMedia(c *gin.Context, service RawMediaService, userID, keyID string
 		writeImageSizeError(c, res.JobID)
 		return
 	}
-	knownPending := errors.Is(err, generation.ErrReconciliation) && (res.Status == "running" || res.Status == "settlement_pending")
+	var available struct {
+		Download bool `json:"download_available"`
+	}
+	_ = json.Unmarshal(res.Output, &available)
+	knownPending := errors.Is(err, generation.ErrReconciliation) && (res.Status == "running" || res.Status == "settlement_pending" || available.Download)
 	if res.JobID == "" || err != nil && !knownPending {
 		if err == nil {
 			err = generation.ErrServiceUnavailable
@@ -542,18 +546,17 @@ func writeRawMedia(c *gin.Context, service RawMediaService, userID, keyID string
 		phase = "submit_unknown"
 	case "succeeded":
 		phase, progress = "succeeded", 100
-	case "failed":
+	case "failed", "expired":
 		phase = "failed"
+	}
+	if available.Download && phase != "failed" {
+		phase, progress = "succeeded", 100 // Native status describes the result, not the ledger.
 	}
 	result := gin.H{"task_id": res.JobID, "status": phase}
 	status := http.StatusOK
 	if c.Request.Method == http.MethodPost && (phase == "queued" || phase == "processing") {
 		status = http.StatusAccepted
 	}
-	var available struct {
-		Download bool `json:"download_available"`
-	}
-	_ = json.Unmarshal(res.Output, &available)
 	if protocol == generation.RawVideo {
 		result["id"], result["object"], result["progress"] = res.JobID, "video", progress
 		if phase == "succeeded" && available.Download {

@@ -5,6 +5,8 @@
 package textstream
 
 import (
+	"ai-drama-studio-server/internal/upstream"
+
 	"bufio"
 	"bytes"
 	"context"
@@ -84,8 +86,12 @@ func NewFromEnv(name string) (*Client, error) {
 }
 
 // NewClient uses a server-configured token with the fixed production origin.
-func NewClient(token string) (*Client, error) {
-	return newClient(trustedOrigin, token)
+func NewClient(token string, wrap ...func(http.RoundTripper) http.RoundTripper) (*Client, error) {
+	c, err := newClient(trustedOrigin, token)
+	if err == nil && len(wrap) > 0 {
+		c.http.Transport = wrap[0](c.http.Transport)
+	}
+	return c, err
 }
 
 // newClient permits a different origin solely for same-package httptest tests.
@@ -110,9 +116,9 @@ func newClient(origin, token string) (*Client, error) {
 }
 
 // Stream posts a server-assembled OpenAI-compatible JSON request to one fixed
-// upstream path, once. emit gets each original, complete SSE frame verbatim in
+// upstream path. emit gets each original, complete SSE frame verbatim in
 // order. Its byte slice is only valid during the call; copy if retaining it.
-// No POST retries are performed, including after uncertain submission.
+// The transport may reconnect once before submission, never after uncertainty.
 func (c *Client) Stream(ctx context.Context, body []byte, emit func([]byte) error) (Result, error) {
 	var unknown Result
 	if c == nil || c.http == nil || c.token == "" {
@@ -133,18 +139,16 @@ func (c *Client) Stream(ctx context.Context, body []byte, emit func([]byte) erro
 	if err != nil {
 		return unknown, ErrRequest
 	}
-	req.GetBody = nil // Do not replay a billable POST after an uncertain submission.
 	req.Header.Set("Authorization", "Bearer "+c.token)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "text/event-stream")
-	resp, err := c.http.Do(req)
+	resp, diagnostic, err := c.doText(req, true)
 	if err != nil {
-		return unknown, ErrTransport
+		unknown.Diagnostic = diagnostic
+		return unknown, transportFailure(err)
 	}
 	defer resp.Body.Close()
-	if values := resp.Header.Values("X-Oneapi-Request-Id"); len(values) == 1 && requestIDPattern.MatchString(values[0]) {
-		unknown.RequestID = values[0]
-	}
+	unknown.RequestID = upstream.CaptureLedgerRequestID(ctx, resp.Header.Values(upstream.LedgerRequestIDHeader))
 	if resp.StatusCode != http.StatusOK {
 		unknown.HTTPStatus = resp.StatusCode
 		return unknown, ErrStatus
@@ -155,6 +159,7 @@ func (c *Client) Stream(ctx context.Context, body []byte, emit func([]byte) erro
 	if resp.ContentLength > maxResponseBytes {
 		return unknown, ErrResponse
 	}
+	emit = observeStreamProgress(ctx, emit)
 	reader := bufio.NewReader(io.LimitReader(resp.Body, maxResponseBytes+1))
 	var frame []byte
 	var total int64

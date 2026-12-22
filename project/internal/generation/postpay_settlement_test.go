@@ -33,19 +33,50 @@ func postpayWalletSteps(available string) []storeStep {
 	}
 }
 
+func TestExplicitResponseBillingUsesFrozenRuleWithoutLedger(t *testing.T) {
+	for _, source := range []string{"upstream_response", "upstream_log"} {
+		req := postpayRequest()
+		req.Usage = pricing.Usage{Requests: 1}
+		req.Evidence = &PostpayEvidence{Source: source, ResultReference: "verified-result"}
+		charged := "0.000000"
+		steps := []storeStep{rowStep("FOR NO KEY UPDATE", testUser),
+			rowStep("FOR UPDATE OF j,c", "running", "accepted", testKey, "", "request", []byte(`{"unit":"request","per_request":"2"}`), (*string)(nil), &charged,
+				models.PriceSource{BillingMode: models.BillingResponseUsage, PriceMultiplier: "1"}, "0", "")}
+		if source == "upstream_response" {
+			steps = append(steps, writeStep("UPDATE public.upstream_calls"), writeStep("INSERT INTO public.usage_records"))
+			steps = append(steps, postpayWalletSteps("0.500000")...)
+			steps = append(steps, writeStep("UPDATE public.api_keys"), writeStep("UPDATE public.wallets"),
+				storeStep{sql: "INSERT INTO public.wallet_ledger", exec: func(args []any) (pgconn.CommandTag, error) {
+					if args[4] != "-2.000000" || args[5] != "0.000000" || args[6] != "-1.500000" {
+						t.Fatalf("verified charge must overdraw available balance only: %v", args)
+					}
+					return pgconn.NewCommandTag("INSERT 1"), nil
+				}}, writeStep("UPDATE public.usage_records"), writeStep("UPDATE public.generation_jobs"))
+		}
+		tx := &storeTx{t: t, steps: steps}
+		result, err := (Store{}).SettlePostpayTx(t.Context(), tx, req)
+		if source == "upstream_log" {
+			if !errors.Is(err, ErrEvidence) {
+				t.Fatalf("wrong evidence mode: %v", err)
+			}
+		} else if err != nil || result.ChargedPoints.String() != "2.000000" || result.Status != Succeeded {
+			t.Fatalf("fixed pricing should post the verified charge without a provider ledger: %+v %v", result, err)
+		}
+		if len(tx.steps) != 0 {
+			t.Fatalf("remaining SQL steps: %d", len(tx.steps))
+		}
+	}
+}
+
 func TestPostpayPersistsEvidenceBeforeDeferringCharge(t *testing.T) {
-	for _, limitedByKey := range []bool{false, true} {
+	{
 		req := postpayRequest()
 		steps := append(postpayReadSteps("running", "running", nil, "0.000000"),
 			writeStep("UPDATE public.upstream_calls"), writeStep("INSERT INTO public.usage_records"))
-		if limitedByKey {
-			steps = append(steps, postpayWalletSteps("10.000000")...)
-			steps = append(steps, storeStep{sql: "consumed_points+reserved_points+", exec: func([]any) (pgconn.CommandTag, error) {
-				return pgconn.NewCommandTag("UPDATE 0"), nil
-			}})
-		} else {
-			steps = append(steps, postpayWalletSteps("1.000000")...)
-		}
+		steps = append(steps, postpayWalletSteps("1.000000")...)
+		steps = append(steps, storeStep{sql: "consumed_points+reserved_points+", exec: func([]any) (pgconn.CommandTag, error) {
+			return pgconn.NewCommandTag("UPDATE 0"), nil
+		}})
 		steps = append(steps, storeStep{sql: "UPDATE public.generation_jobs", exec: func(args []any) (pgconn.CommandTag, error) {
 			if args[1] != string(SettlementPending) || args[2] != "2.500002" || args[3] != req.Evidence.ResultReference {
 				t.Fatalf("pending evidence was not saved: %v", args)
@@ -55,7 +86,7 @@ func TestPostpayPersistsEvidenceBeforeDeferringCharge(t *testing.T) {
 		tx := &storeTx{t: t, steps: steps}
 		got, err := (Store{}).SettlePostpayTx(context.Background(), tx, req)
 		if err != nil || got.Status != SettlementPending || got.DuePoints.String() != "2.500002" || got.ChargedPoints.Sign() != 0 || len(tx.steps) != 0 {
-			t.Fatalf("limited by Key %t: got %+v, err=%v, remaining steps=%d", limitedByKey, got, err, len(tx.steps))
+			t.Fatalf("limited by Key: got %+v, err=%v, remaining steps=%d", got, err, len(tx.steps))
 		}
 	}
 }
@@ -121,6 +152,40 @@ func TestLedgerPostpayOverdraftReleasesHoldAndReplays(t *testing.T) {
 	}
 }
 
+func TestLegacyFixedFeeSettlementConsumesHoldAndReplays(t *testing.T) {
+	const held = "2.000001"
+	const zero = "0.000000"
+	req := postpayRequest()
+	req.Usage = pricing.Usage{Requests: 1}
+	read := func(status string, due *string, charged, hold string) []storeStep {
+		return []storeStep{
+			rowStep("FOR NO KEY UPDATE", testUser),
+			rowStep("OR COALESCE(p.billing_unit,", status, status, testKey, "upstream-request", "request",
+				[]byte(`{"unit":"request","per_request":"2.000001"}`), due, &charged, models.PriceSource{}, hold, ""),
+		}
+	}
+	steps := append(read("running", (*string)(nil), zero, held), writeStep("UPDATE public.upstream_calls"), writeStep("INSERT INTO public.usage_records"))
+	steps = append(steps, writeStep("INSERT INTO public.wallets"), rowStep("FROM public.wallets", zero, held),
+		writeStep("UPDATE public.api_keys"), writeStep("UPDATE public.wallets"),
+		storeStep{sql: "INSERT INTO public.wallet_ledger", exec: func(args []any) (pgconn.CommandTag, error) {
+			if args[2] != "generation_charge" || args[3] != testJob || args[4] != zero || args[5] != "-"+held || args[6] != zero || args[7] != zero {
+				t.Fatalf("wrong held charge: %v", args)
+			}
+			return pgconn.NewCommandTag("INSERT 1"), nil
+		}}, writeStep("UPDATE public.usage_records"), writeStep("UPDATE public.generation_jobs"))
+	tx := &storeTx{t: t, steps: steps}
+	got, err := (Store{}).SettlePostpayTx(t.Context(), tx, req)
+	if err != nil || got.Status != Succeeded || got.ChargedPoints.String() != held || got.Replayed || len(tx.steps) != 0 {
+		t.Fatalf("initial settlement: got %+v err=%v remaining=%d", got, err, len(tx.steps))
+	}
+	due := held
+	tx.steps = append(read("succeeded", &due, held, zero), rowStep("u.usage_dimensions=", true))
+	got, err = (Store{}).SettlePostpayTx(t.Context(), tx, req)
+	if err != nil || got.Status != Succeeded || !got.Replayed || got.ChargedPoints.String() != held || len(tx.steps) != 0 {
+		t.Fatalf("replay: got %+v err=%v remaining=%d", got, err, len(tx.steps))
+	}
+}
+
 func TestDefinitiveFailureReleasesPostpayHoldOnce(t *testing.T) {
 	locks := []storeStep{rowStep("FOR NO KEY UPDATE OF u", testUser), rowStep("FOR UPDATE", "2.000000")}
 	steps := append(locks, writeStep("UPDATE public.upstream_calls"))
@@ -130,20 +195,38 @@ func TestDefinitiveFailureReleasesPostpayHoldOnce(t *testing.T) {
 			t.Fatalf("wrong ledger posting: %v", args)
 		}
 		return pgconn.NewCommandTag("INSERT 0 1"), nil
-	}}, writeStep("UPDATE public.generation_jobs"))
+	}}, storeStep{sql: "error_code=$2", exec: func(args []any) (pgconn.CommandTag, error) {
+		if len(args) != 2 || args[0] != testJob || args[1] != "insufficient_quota" {
+			t.Fatalf("wrong failure code: %v", args)
+		}
+		return pgconn.NewCommandTag("UPDATE 1"), nil
+	}})
 	tx := &storeTx{t: t, steps: steps}
 	r := repository{tx: tx}
 	d := dispatchRecord{JobID: testJob, CallID: testCall}
-	failed, err := r.markDispatchFailed(context.Background(), d)
+	failed, err := r.markDispatchFailed(context.Background(), d, upstreamFailureCode("failed", "insufficient_quota"))
 	if err != nil || !failed || len(tx.steps) != 0 {
 		t.Fatalf("failure: changed=%t err=%v remaining steps=%d", failed, err, len(tx.steps))
 	}
 
 	tx.steps = []storeStep{rowStep("FOR NO KEY UPDATE OF u", testUser), rowStep("FOR UPDATE", "0.000000"),
 		{sql: "UPDATE public.upstream_calls", exec: func([]any) (pgconn.CommandTag, error) { return pgconn.NewCommandTag("UPDATE 0"), nil }}}
-	failed, err = r.markDispatchFailed(context.Background(), d)
+	failed, err = r.markDispatchFailed(context.Background(), d, upstreamFailureCode("failed", "insufficient_quota"))
 	if err != nil || failed || len(tx.steps) != 0 {
 		t.Fatalf("failure replay: changed=%t err=%v remaining steps=%d", failed, err, len(tx.steps))
+	}
+}
+
+func TestUpstreamFailureCodeDiscardsUnknownData(t *testing.T) {
+	for _, tc := range []struct{ status, code, want string }{
+		{"failed", "private-provider-detail", "UPSTREAM_FAILED"},
+		{"CONTENT_FILTER", "", "content_filter"},
+		{"canceled", "", "upstream_cancelled"},
+		{"rejected", "invalid_parameter", "invalid_parameter"},
+	} {
+		if got := upstreamFailureCode(tc.status, tc.code); got != tc.want {
+			t.Errorf("failure code for %q = %q, want %q", tc.status, got, tc.want)
+		}
 	}
 }
 

@@ -168,6 +168,9 @@ func TestPostgresReport(t *testing.T) {
 		blank.ModelRankings.Calls == nil || blank.ModelRankings.Failed == nil || blank.ModelRankings.NetPoints == nil {
 		t.Fatalf("report before collection: %+v", blank)
 	}
+	if queue, err := s.ReadQueue(ctx); err != nil || queue.FlowFailed != 0 {
+		t.Fatalf("empty failure snapshot: %+v, %v", queue, err)
+	}
 	execFile("testdata/seed.sql")
 	// Keep cutoff just after the test transaction's start even if it began on
 	// an exact midnight, without relying on client/DB clock synchronization.
@@ -202,8 +205,25 @@ func TestPostgresReport(t *testing.T) {
 		t.Fatalf("partial match finance: %+v", f)
 	}
 	q := first.Queue
-	if q == nil || q.Queued != 1 || q.SubmitUnknownStale != 1 || q.SettlementPendingStale != 1 || q.OldestSettlementPendingAt == nil || q.OldestSubmitUnknownAt == nil {
+	if q == nil || q.Queued != 1 || q.SubmitUnknownStale != 1 || q.SettlementPendingStale != 1 || q.OldestSettlementPendingAt == nil || q.OldestSubmitUnknownAt == nil || q.BillingPending != 1 {
 		t.Fatalf("live queue including old job outside reporting dates: %+v", q)
+	}
+	if q.FlowRunning != 2 || q.FlowSubmitUnknown != 1 {
+		t.Fatalf("flow must include active jobs regardless of age: %+v", q)
+	}
+	if q.FlowFailed != 0 {
+		t.Fatalf("failure snapshot should exclude jobs without a recent completion: %+v", q)
+	}
+	// A result waiting for the upstream bill is not a verified pending debit.
+	// Retry/progress updates must not restart the persisted billing clock.
+	exec(`UPDATE public.upstream_calls SET observed_result='{}' WHERE job_id='00000000-0000-0000-0000-000000000013';
+         UPDATE public.generation_jobs SET status='running',due_points=NULL,updated_at=statement_timestamp() WHERE idempotency_key='13'`)
+	if state, err := s.ReadQueue(ctx); err != nil || state.BillingAwaitingEvidence != 1 || state.BillingAwaitingBill != 0 || state.BillingPending != 0 {
+		t.Fatalf("result without usable bill counted as due: %+v, %v", state, err)
+	}
+	exec(`UPDATE public.generation_jobs SET status='settlement_pending',due_points=2 WHERE idempotency_key='13'`)
+	if state, err := s.ReadQueue(ctx); err != nil || state.BillingAwaitingBill != 0 || state.BillingPending != 1 || state.SettlementPendingStale != 0 {
+		t.Fatalf("verified due should start its own timer: %+v, %v", state, err)
 	}
 	execFile("testdata/late.sql")
 	if interim := read(); deref(interim.Finance.MatchedUpstreamUSD) != "2.500000000000" || interim.Queue == nil || interim.Queue.SettlementPending != 0 {
@@ -251,8 +271,42 @@ func TestPostgresReport(t *testing.T) {
 	}
 	// Queue does not depend on the history tables being present.
 	exec(`DROP TABLE public.ops_stats_model_half_hour`)
-	if queue, err := s.ReadQueue(ctx); err != nil || queue.Queued != 1 {
+	exec(`UPDATE public.generation_jobs SET charged_points=1 WHERE idempotency_key='14';
+        INSERT INTO public.wallet_ledger (id,user_id,entry_type,source_id,delta_available,delta_reserved,available_after,reserved_after)
+        VALUES (gen_random_uuid(),'00000000-0000-0000-0000-000000000001','generation_charge','00000000-0000-0000-0000-000000000014',-1,0,0,0)`)
+	// Leave one legacy failure unclassified. Include direct closure from
+	// submitting and two failures with the same code but different sources.
+	exec(`UPDATE public.generation_jobs SET status=CASE idempotency_key
+           WHEN 'chart-22-1' THEN 'queued' WHEN 'chart-22-2' THEN 'submit_unknown' ELSE status END
+         WHERE idempotency_key IN ('chart-22-1','chart-22-2');
+         UPDATE public.generation_jobs SET status='failed',error_code='DELIVERY_DEADLINE_EXCEEDED',completed_at=statement_timestamp()
+         WHERE idempotency_key IN ('chart-22-1','chart-22-2');
+         UPDATE public.generation_jobs SET status='expired',error_code='SUBMIT_TIMEOUT_UNCONFIRMED',completed_at=statement_timestamp()
+         WHERE idempotency_key='chart-21-1';
+         UPDATE public.generation_jobs SET completed_at=statement_timestamp() WHERE idempotency_key='16'`)
+	if queue, err := s.ReadQueue(ctx); err != nil || queue.Queued != 1 || queue.FlowSubmitUnknown != 1 || queue.SubmitUnknown != 0 || queue.DeliveryReview < 1 || queue.SubmitTimeout24h != 1 {
 		t.Fatalf("queue depends on missing history: %+v, %v", queue, err)
+	} else if queue.FlowFailed != 4 || queue.FlowFailedFromSubmitting != 1 || queue.FlowFailedFromRunning != 1 || queue.FlowFailedFromUnknown != 1 {
+		t.Fatalf("failure snapshot should count each actual entry branch and keep unknown sources only in the total: %+v", queue)
+	}
+	exec(`UPDATE public.generation_jobs SET completed_at=statement_timestamp()-interval '6 seconds', updated_at=statement_timestamp()
+         WHERE idempotency_key IN ('16','chart-21-1','chart-22-1')`)
+	if queue, err := s.ReadQueue(ctx); err != nil || queue.FlowFailed != 1 || queue.FlowFailedFromSubmitting != 0 || queue.FlowFailedFromRunning != 0 || queue.FlowFailedFromUnknown != 1 {
+		t.Fatalf("only the recent review failure should still light its branch: %+v, %v", queue, err)
+	}
+	exec(`UPDATE public.generation_jobs SET completed_at=statement_timestamp()-interval '6 seconds', updated_at=statement_timestamp()
+         WHERE idempotency_key='chart-22-2'`)
+	if queue, err := s.ReadQueue(ctx); err != nil || queue.FlowFailed != 0 || queue.FlowFailedFromSubmitting != 0 || queue.FlowFailedFromRunning != 0 || queue.FlowFailedFromUnknown != 0 || queue.SubmitTimeout24h != 1 {
+		t.Fatalf("failed jobs outside the five-second window should not light the flow: %+v, %v", queue, err)
+	}
+
+	var retired bool
+	if err := tx.QueryRow(ctx, `SELECT to_regclass('public.generation_flow_events') IS NULL`).Scan(&retired); err != nil || !retired {
+		t.Fatalf("flow event table was not retired: %v", err)
+	}
+	if err := tx.QueryRow(ctx, `SELECT NOT EXISTS (SELECT FROM information_schema.columns
+	  WHERE table_schema='public' AND table_name='generation_jobs' AND column_name='processing_entered_at')`).Scan(&retired); err != nil || !retired {
+		t.Fatalf("processing transition stamp was not retired: %v", err)
 	}
 }
 

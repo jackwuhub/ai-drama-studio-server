@@ -43,6 +43,14 @@ func (r repository) applyWorkerBill(ctx context.Context, call unconfirmedLedgerC
 			return ErrTransition
 		}
 	case Running:
+	case Failed:
+		if job.callStatus == "failed" {
+			return nil // Definitive upstream failure is not a delivery deadline.
+		}
+		var timedOut bool
+		if err := r.tx.QueryRow(ctx, `SELECT COALESCE(error_code=$2,false) FROM public.generation_jobs WHERE id=$1`, req.JobID, deliveryDeadlineCode).Scan(&timedOut); err != nil || !timedOut {
+			return err
+		}
 	default:
 		return nil
 	}
@@ -56,6 +64,9 @@ func (r repository) applyWorkerBill(ctx context.Context, call unconfirmedLedgerC
 
 	if job.status == string(SettlementPending) {
 		return r.recheckPendingBill(ctx, req, job, d, price, e)
+	}
+	if job.status == string(Failed) && job.priceSource.PriceMultiplier != "" {
+		return r.applyUnconfirmedVerifiedBill(ctx, req, job, e)
 	}
 	// Running tasks only collect audit evidence. Legacy per-unit prices need
 	// observed usage and cannot be inferred from a currency amount.
@@ -72,6 +83,13 @@ func (r repository) applyWorkerBill(ctx context.Context, call unconfirmedLedgerC
 		FROM public.upstream_calls WHERE id=$1`, req.CallID).Scan(&oldEnough); err != nil || !oldEnough {
 		return err
 	}
+	return r.applyUnconfirmedVerifiedBill(ctx, req, job, e)
+}
+
+// applyUnconfirmedVerifiedBill posts independently of delivery, without
+// changing a call to succeeded. The caller holds the job and call locks,
+// checked the original request ID, and established trustworthy bill evidence.
+func (r repository) applyUnconfirmedVerifiedBill(ctx context.Context, req PostpaySettlementRequest, job postpayJob, e PostpayEvidence) error {
 	charge, err := ledgerCharge(job, e)
 	if err != nil {
 		return err
@@ -82,7 +100,7 @@ func (r repository) applyWorkerBill(ctx context.Context, call unconfirmedLedgerC
 	}
 	due := charge.String()
 	var duePoints *string
-	if net.Sign() > 0 {
+	if netUpstreamAmount(e).Sign() > 0 || job.status == string(Failed) {
 		duePoints = &due
 	}
 	if err := r.saveWorkerBillingEvidence(ctx, req, e, duePoints, nil); err != nil {
@@ -93,7 +111,7 @@ func (r repository) applyWorkerBill(ctx context.Context, call unconfirmedLedgerC
 	}
 
 	err = postCustomerCharge(ctx, r.tx, req, job, hold, charge)
-	if errors.Is(err, wallet.ErrInsufficientPoints) || errors.Is(err, apikey.ErrLimit) {
+	if errors.Is(err, apikey.ErrLimit) {
 		return nil // The verified liability stays outstanding and gets rechecked.
 	}
 	if err != nil {
@@ -146,8 +164,14 @@ func (r repository) recheckPendingBill(ctx context.Context, req PostpaySettlemen
 	ledgerPriced := job.priceSource.PriceMultiplier != ""
 	if !ledgerPriced {
 		expected, err := price.CalculateUSD(observation.Usage)
-		if err != nil || expected.Cmp(netUpstreamAmount(e)) != 0 {
+		if err != nil {
 			return ErrReconciliation
+		}
+		if expected.Cmp(netUpstreamAmount(e)) != 0 {
+			// Keep the last verified amounts/hold unchanged. Publish only the
+			// conflict and keep the job eligible for a corrected ledger read.
+			_, err := r.tx.Exec(ctx, `UPDATE public.upstream_calls SET reconciliation_status='mismatch' WHERE id=$1`, req.CallID)
+			return err
 		}
 	}
 	usage, err := json.Marshal(quoteUsage(observation.Usage))
@@ -173,7 +197,7 @@ func (r repository) recheckPendingBill(ctx context.Context, req PostpaySettlemen
 		return err
 	}
 	err = postCustomerCharge(ctx, r.tx, req, job, hold, charge)
-	if errors.Is(err, wallet.ErrInsufficientPoints) || errors.Is(err, apikey.ErrLimit) {
+	if errors.Is(err, apikey.ErrLimit) {
 		return nil
 	}
 	if err != nil {

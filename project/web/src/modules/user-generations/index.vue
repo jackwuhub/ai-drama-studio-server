@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import TableAction from '../../components/TableAction.vue'
 import { computed, onScopeDispose, shallowRef, watch } from 'vue'
 import { DownloadOutlined, EyeOutlined, ReloadOutlined } from '@ant-design/icons-vue'
 import { formatActualCharge } from '../../api/client'
@@ -6,7 +7,7 @@ import type { Generation, GenerationDetails } from '../../api/types'
 import ModelIcon from '../../components/ModelIcon.vue'
 import { formatBusinessNumber } from '../../shared/business-number.ts'
 import type { WorkspaceState } from '../../workspace/use-workspace'
-import { generationStatusLabel, taskSettlementLabel } from '../generations/status'
+import { taskDeliveryProgressLabel, taskDeliveryLabel, taskSettlementLabel, taskSettlementReason, upstreamQueueNote } from '../generations/status'
 import GenerationParameters from '../generations/GenerationParameters.vue'
 import GenerationProgress from '../generations/GenerationProgress.vue'
 
@@ -40,25 +41,20 @@ function canSave(task: Generation) {
 }
 function canRefresh(task: Generation) { return processingStatuses.has(task.status) || task.status === 'submit_unknown' }
 function typeLabel(type: Generation['type']) { return ({ text: '文字', image: '图片', video: '视频' })[type] }
-function statusLabel(status: string) {
-  const label = generationStatusLabel(status)
-  if (label !== status) return label
-  if (processingStatuses.has(status)) return '生成中'
-  return '状态暂不可用'
-}
-function statusColor(status: string) {
-  if (status === 'succeeded') return 'green'
-  if (status === 'failed') return 'red'
-  if (processingStatuses.has(status) || status === 'submit_unknown') return 'orange'
-  return 'default'
-}
 function resultLabel(task: Generation) {
   if (canSave(task)) return '可下载'
   if (task.result_state === 'expired') return '结果已过期'
+  if (task.delivery_status === 'closed' || task.delivery_status === 'unconfirmed') return taskDeliveryLabel(task.delivery_status)
+  if (task.delivery_status === 'failed') return '暂无可下载结果'
   if (task.status === 'submit_unknown') return '结果待确认'
   if (task.status === 'failed' || task.status === 'expired') return '暂无可下载结果'
-  if (task.result_state === 'pending' || (!task.result_state && processingStatuses.has(task.status))) return '等待结果'
+  if (task.result_state === 'pending' || task.delivery_status === 'pending' || (!task.result_state && processingStatuses.has(task.status))) return '等待结果'
   return '暂无可下载结果'
+}
+function chargedWithoutDelivery(task: Generation) {
+  const actual = task.actual_charged_points ?? ''
+  return !!task.delivery_status && task.delivery_status !== 'delivered' && !canSave(task) && task.result_state !== 'expired' &&
+    /^\d+(?:\.\d+)?$/.test(actual) && /[1-9]/.test(actual)
 }
 
 const preview = shallowRef<{ url: string; blob: Blob } | null>(null)
@@ -126,7 +122,7 @@ onScopeDispose(clearPreview)
 
 <template>
   <div class="generations-page">
-    <div class="task-filters" role="group" aria-label="按任务结果筛选" :aria-busy="state.busy">
+    <div class="task-filters" data-workspace-reveal="surface" role="group" aria-label="按任务结果筛选" :aria-busy="state.busy">
       <button v-for="filter in filters" :key="filter.key" type="button" class="filter-button"
         :aria-pressed="activeFilter === filter.key" :disabled="state.busy" @click="selectFilter(filter.key)">
         <span class="filter-label">{{ filter.label }}</span>
@@ -134,7 +130,7 @@ onScopeDispose(clearPreview)
       </button>
     </div>
     <a-card class="task-card" title="任务记录">
-      <div class="task-toolbar">
+       <div class="task-toolbar" data-workspace-reveal="filters">
         <div class="task-toolbar-filters">
           <div class="task-field">
             <label class="muted" for="generation-type-filter">任务类型</label>
@@ -147,7 +143,7 @@ onScopeDispose(clearPreview)
         </div>
         <span class="muted">页面可见时每 5 秒更新<template v-if="state.generationLastChecked"> · 最近检查：{{ state.formatTime(state.generationLastChecked) }}</template></span>
       </div>
-      <a-table class="user-task-table" table-layout="fixed" :data-source="state.generations" :loading="state.busy" :pagination="false" row-key="id" :scroll="{ x: 760 }">
+       <a-table class="user-task-table" table-layout="fixed" :data-source="state.generations" :loading="state.busy" :pagination="false" row-key="id" :scroll="{ x: 732 }">
         <template #emptyText>暂无匹配任务</template>
         <a-table-column key="model" title="模型与类型" :width="236">
           <template #default="{ record }">
@@ -163,14 +159,14 @@ onScopeDispose(clearPreview)
             <div class="muted row-secondary task-cell-ellipsis" :title="state.formatTime(record.updated_at)">{{ state.formatTime(record.updated_at) }}</div>
           </template>
         </a-table-column>
-        <a-table-column key="actions" title="结果操作" :width="220">
+         <a-table-column key="actions" title="结果操作" fixed="right" :width="154">
           <template #default="{ record }">
             <div class="row-actions">
-              <a-button type="link" :disabled="state.busy" @click="state.viewGeneration(record.id)">{{ canSave(record) ? '查看预览' : '查看详情' }}</a-button>
-              <a-button v-if="canSave(record)" type="link" :disabled="state.busy" @click="state.downloadGeneration(record)">下载</a-button>
-              <a-button v-else-if="canRefresh(record)" type="link" :disabled="state.busy" @click="state.refreshGenerationProgress(record)">刷新状态</a-button>
+                <TableAction :label="canSave(record) ? '查看预览' : '查看详情'" :text="canSave(record) ? '预览' : '详情'" tone="view" :disabled="state.busy" @click="state.viewGeneration(record.id)" />
+               <TableAction v-if="canSave(record)" label="下载结果" text="下载" :disabled="state.busy" @click="state.downloadGeneration(record)" />
+                <TableAction v-else-if="canRefresh(record)" label="刷新任务状态" text="刷新" :disabled="state.busy" @click="state.refreshGenerationProgress(record)" />
             </div>
-            <div class="muted row-secondary result-note">{{ resultLabel(record) }}</div>
+             <div class="muted row-secondary result-note">{{ chargedWithoutDelivery(record) ? '已扣费 · ' : '' }}{{ resultLabel(record) }}</div>
           </template>
         </a-table-column>
       </a-table>
@@ -184,7 +180,9 @@ onScopeDispose(clearPreview)
             <h3 id="generation-result-title">生成结果</h3>
             <a-tag :color="canSave(state.selectedGeneration) ? 'green' : 'default'">{{ resultLabel(state.selectedGeneration) }}</a-tag>
           </div>
-          <GenerationProgress class="detail-progress" :task="state.selectedGeneration" />
+           <GenerationProgress class="detail-progress" :task="state.selectedGeneration" />
+           <a-alert v-if="chargedWithoutDelivery(state.selectedGeneration)" class="delivery-notice" type="warning" show-icon
+             message="此任务已有实扣积分，但尚未交付结果。" />
           <p v-if="state.selectedGeneration.result_expires_at && (canSave(state.selectedGeneration) || state.selectedGeneration.result_state === 'expired')" class="muted result-expiry">
             {{ state.selectedGeneration.result_state === 'expired' ? '过期时间' : '可下载至' }}：{{ state.formatTime(state.selectedGeneration.result_expires_at) }}
           </p>
@@ -211,8 +209,8 @@ onScopeDispose(clearPreview)
             {{ typeLabel(state.selectedGeneration.type) }} /
             <span class="model-label"><ModelIcon :model-id="state.selectedGeneration.model_id || state.selectedGeneration.model" :upstream="state.selectedGeneration.icon" />{{ state.publicText(state.selectedGeneration.model, 120) }}</span>
           </a-descriptions-item>
-          <a-descriptions-item label="当前阶段"><a-tag :color="statusColor(state.selectedGeneration.status)">{{ statusLabel(state.selectedGeneration.status) }}</a-tag></a-descriptions-item>
-          <a-descriptions-item label="计费状态">{{ taskSettlementLabel(state.selectedGeneration) }}</a-descriptions-item>
+            <a-descriptions-item label="任务状态">{{ taskDeliveryProgressLabel(state.selectedGeneration) }}<div v-if="upstreamQueueNote(state.selectedGeneration)" class="muted">{{ upstreamQueueNote(state.selectedGeneration) }}</div></a-descriptions-item>
+            <a-descriptions-item label="账务状态">{{ taskSettlementLabel(state.selectedGeneration) }}<div v-if="taskSettlementReason(state.selectedGeneration.settlement_status)" class="muted">{{ taskSettlementReason(state.selectedGeneration.settlement_status) }}</div></a-descriptions-item>
           <a-descriptions-item label="创建时间">{{ state.formatTime(state.selectedGeneration.created_at) }}</a-descriptions-item>
           <a-descriptions-item label="最后更新">{{ state.formatTime(state.selectedGeneration.updated_at) }}</a-descriptions-item>
           <a-descriptions-item label="任务 ID"><code class="task-id">{{ state.publicText(state.selectedGeneration.id, 120) }}</code></a-descriptions-item>
@@ -227,7 +225,7 @@ onScopeDispose(clearPreview)
             <a-descriptions-item label="实扣积分">{{ formatActualCharge(state.selectedGeneration) }}</a-descriptions-item>
             <a-descriptions-item label="已退积分">{{ state.formatPoints(state.selectedGeneration.refunded_points) }}</a-descriptions-item>
             <a-descriptions-item label="预占积分">{{ state.formatPoints(state.selectedGeneration.reserved_points) }}</a-descriptions-item>
-            <a-descriptions-item v-if="taskSettlementLabel(state.selectedGeneration) === '待结算'" label="待扣积分">{{ state.formatPoints(state.selectedGeneration.due_points) }}</a-descriptions-item>
+             <a-descriptions-item v-if="state.selectedGeneration.due_points != null || state.selectedGeneration.settlement_status === 'pending'" label="待扣积分">{{ state.formatPoints(state.selectedGeneration.due_points) }}</a-descriptions-item>
           </a-descriptions>
         </details>
       </template>
@@ -243,7 +241,6 @@ onScopeDispose(clearPreview)
 .filter-button[aria-pressed='true'] { font-weight: 600; }
 .filter-button:focus-visible { outline: 2px solid var(--pro-primary); outline-offset: 2px; }
 .filter-button:disabled { cursor: wait; }
-.task-card { border-radius: 15px; }
 .task-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-bottom: 16px; }
 .task-toolbar-filters { display: flex; flex-wrap: wrap; min-width: 0; max-width: 100%; gap: 10px 16px; }
 .task-field, .result-heading { display: flex; align-items: center; gap: 8px; }
@@ -262,6 +259,7 @@ onScopeDispose(clearPreview)
 .result-panel { margin-bottom: 16px; padding: 14px; border: 1px solid var(--pro-line); border-radius: 12px; background: var(--pro-subtle); }
 .result-heading h3 { margin: 0; font-size: 16px; }
 .detail-progress { margin-top: 12px; }
+.delivery-notice { margin-block: 14px; }
 .result-expiry { margin: 8px 0 0; }
 .preview-frame { margin-top: 12px; overflow: hidden; border: 1px solid var(--pro-line); border-radius: 8px; background: var(--pro-surface); }
 .preview-frame img, .preview-frame video { display: block; width: 100%; max-height: min(45vh, 420px); object-fit: contain; }

@@ -14,12 +14,14 @@ import (
 	"ai-drama-studio-server/internal/auth"
 	"ai-drama-studio-server/internal/creatorinsights"
 	"ai-drama-studio-server/internal/creatorstats"
+	"ai-drama-studio-server/internal/generation"
 	"ai-drama-studio-server/internal/hostmetrics"
 	"ai-drama-studio-server/internal/invitation"
 	"ai-drama-studio-server/internal/jobs"
 	"ai-drama-studio-server/internal/models"
 	"ai-drama-studio-server/internal/modeltemplate"
 	"ai-drama-studio-server/internal/operatortest"
+	"ai-drama-studio-server/internal/payments"
 	"ai-drama-studio-server/internal/skills"
 	"ai-drama-studio-server/internal/tempassets"
 	"ai-drama-studio-server/internal/upstream"
@@ -33,6 +35,7 @@ type BusinessServices struct {
 	ModelTemplates      *modeltemplate.Service
 	Invitations         *invitation.Service
 	Wallet              wallet.Service
+	Payments            *payments.Service
 	Activation          *activation.Service
 	Keys                *apikey.Service
 	AdminViews          *adminview.Service
@@ -56,6 +59,7 @@ type BusinessServices struct {
 	WorkerMetrics       *workermetrics.Reconciliation
 	WorkerControl       reconciliationController
 	aiPressure          *aiPressure
+	APIPressure         *APIPressure
 	CreatorStats        *creatorstats.Service
 	CreatorInsights     *creatorinsights.Service
 }
@@ -64,12 +68,15 @@ func NewBusinessRouter(logger *slog.Logger, ping func(context.Context) error, au
 	gin.SetMode(gin.ReleaseMode)
 	router := gin.New()
 	services.aiPressure = newAIPressure(time.Now())
+	if services.APIPressure == nil {
+		services.APIPressure = NewAPIPressure()
+	}
 	_ = router.SetTrustedProxies(nil)
 	router.Use(gin.CustomRecoveryWithWriter(io.Discard, func(c *gin.Context, _ any) {
 		logger.Error("request panic recovered", "route", safeRoute(c))
 		authError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "服务暂时不可用")
 		c.Abort()
-	}), accessLog(logger), services.aiPressure.middleware)
+	}), accessLog(logger), services.aiPressure.middleware, services.APIPressure.downstreamMiddleware)
 	router.NoRoute(func(c *gin.Context) { authError(c, http.StatusNotFound, "NOT_FOUND", "资源不存在") })
 	router.GET("/healthz", func(c *gin.Context) {
 		c.Header("Cache-Control", "no-store")
@@ -88,11 +95,11 @@ func NewBusinessRouter(logger *slog.Logger, ping func(context.Context) error, au
 	registerTemporaryAssetRoutes(router, services.TemporaryAssets)
 	registerChannelRoutes(router, authentication, services.Upstream != nil, services.Channels, services.UpstreamExits)
 	RegisterCapabilityRoutes(router)
-	RegisterModelTestFixtureRoutes(router)
 	RegisterAuthRoutes(router, authentication)
 	RegisterBusinessRoutes(router, authentication, services.Jobs, services.PublicModels)
 	RegisterCreatorDashboardRoutes(router, authentication, services.CreatorStats, services.CreatorInsights, services.PublicModels)
 	RegisterUserAdminDomainRoutes(router, authentication, services)
+	registerPaymentRoutes(router, authentication, services.Payments)
 	RegisterActivationRoutesToRouter(router, authentication, services.Activation)
 	RegisterAPIKeyRoutesToRouter(router, authentication, services.Keys, services.PublicModels)
 	RegisterKeyModelRoutes(router, services.Keys, services.PublicModels)
@@ -154,6 +161,9 @@ func RegisterUserAdminDomainRoutes(router *gin.Engine, authentication *auth.Serv
 	admin := router.Group("/api/v1/admin")
 	admin.Use(func(c *gin.Context) { c.Header("Cache-Control", "no-store") }, RequireOperator(authentication))
 	RegisterAdminViewRoutes(admin, services.AdminViews, services.Wallet)
+	if service, ok := services.Generation.(*generation.Service); ok && service != nil {
+		registerManualGenerationSettlement(admin, service.ManuallySettle)
+	}
 	if services.ModelTemplates != nil {
 		var suggestionCatalog capabilityCatalogReader
 		templates := services.ModelTemplates.PlatformOnly()
@@ -165,7 +175,7 @@ func RegisterUserAdminDomainRoutes(router *gin.Engine, authentication *auth.Serv
 	registerOperatorAPIKeyRoutes(admin, services.Keys, authentication)
 	registerOverviewRoutes(admin, services.Overview, services.HostMetrics, services.OverviewRuntime, services.WorkerMetrics, services.WorkerControl)
 	if services.aiPressure != nil {
-		registerAIPressureRoute(admin, services.aiPressure)
+		registerAIPressureRoute(admin, services.aiPressure, services.APIPressure)
 	}
 	RegisterInvitationRoutes(user, admin, services.Invitations)
 	RegisterWalletRoutes(user, admin, services.Wallet, services.PublicModels)

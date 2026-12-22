@@ -1,0 +1,15 @@
+# WeChat Pay v3 Native adapter
+
+This adapter supports direct domestic merchants: Native QR create, query and close; domestic refund create and query; and authenticated payment/refund notifications. Construct it with `New(Config)`, which validates its credentials without calling WeChat Pay. Construction and verification use the Go standard library; the package has no third-party dependencies.
+
+- Load the app ID, merchant ID, merchant certificate serial and private key PEM, and 32-byte API v3 key from trusted deployment configuration. Configure the HTTPS callback URLs (no query parameters). If the refund URL is empty, WeChat Pay uses the refund callback configured in its merchant platform, if any.
+- Pin verification material acquired separately from WeChat Pay. The `PlatformKeys` map is keyed by the corresponding `PUB_KEY_ID_…` (public-key PEM) or hexadecimal certificate serial (platform certificate PEM). Keep both keys during rotation and set `PlatformSerial` to the preferred key when more than one public key is present. The adapter does not download or refresh keys. It validates platform certificate serials and their validity at the signed timestamp.
+- `BaseURL` is empty in production; a custom origin is permitted only for HTTPS on a loopback IP. Custom HTTP transports are intended for trusted callers and tests. No redirects are followed.
+
+## Payment state and notifications
+
+All API amounts are integer fen; `Amount.Total` and `Amount.Refund` are the order and refund amounts before discounts. A Native creation response supplies a QR URI, not proof of payment. A refund creation response may have status `PROCESSING`. A timeout, unauthenticated response, or other ambiguous result does not prove that an operation failed: query the original merchant order or refund number. Do not automatically retry with a different number. An `APIError` without a verified `Code` is never evidence of the order or refund state.
+
+Give `VerifyNotification` the unmodified HTTP headers and exact body bytes, with `MaxNotificationBytes` enforced at the HTTP reader. It verifies WeChat's RSA signature and a five-minute signed timestamp window before AES-GCM decryption. This does **not** ensure unique delivery: use durable idempotency and transactional state changes in the caller. Verify the local order/refund identifiers, provider identifiers, and amounts against the persisted original request before updating balances; acknowledge only once receipt is durable or processing is complete. Callback delivery can be delayed; the timestamp window applies to the signature, not the original event creation time.
+
+The protocol references are the WeChat Pay [Native API](https://pay.wechatpay.cn/doc/v3/merchant/4012791877), [refund API](https://pay.wechatpay.cn/doc/v3/merchant/4012791883), [signature verification](https://pay.wechatpay.cn/doc/v3/merchant/4013053249), [payment notifications](https://pay.wechatpay.cn/doc/v3/merchant/4012791882), and [refund notifications](https://pay.wechatpay.cn/doc/v3/merchant/4012791886). Tests use generated test-only keys and `httptest` over loopback TLS.

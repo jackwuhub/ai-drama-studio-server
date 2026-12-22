@@ -61,11 +61,14 @@ func RegisterJobRoutes(user, admin *gin.RouterGroup, service *jobs.Service, cata
 		if !ok {
 			return
 		}
-		if len(c.QueryArray("model_id")) > 1 || len(c.QueryArray("offering_id")) > 1 {
+		review := c.Query("needs_review")
+		if len(c.QueryArray("model_id")) > 1 || len(c.QueryArray("offering_id")) > 1 || len(c.QueryArray("settlement_status")) > 1 ||
+			len(c.QueryArray("needs_review")) > 1 || (review != "" && review != "true" && review != "false") {
 			jobError(c, jobs.ErrInvalid)
 			return
 		}
-		f := jobs.AdminFilter{Username: c.Query("username"), Type: c.Query("type"), Status: c.Query("status"), ModelID: c.Query("model_id"), OfferingID: c.Query("offering_id")}
+		f := jobs.AdminFilter{Username: c.Query("username"), Type: c.Query("type"), Status: c.Query("status"), ModelID: c.Query("model_id"), OfferingID: c.Query("offering_id"),
+			SettlementStatus: c.Query("settlement_status"), NeedsReview: review == "true"}
 		for _, p := range []struct {
 			raw string
 			dst **time.Time
@@ -91,7 +94,7 @@ func RegisterJobRoutes(user, admin *gin.RouterGroup, service *jobs.Service, cata
 		if !requiredID(c, c.Param("id")) {
 			return
 		}
-		v, err := service.AdminMediaDetail(c.Request.Context(), c.Param("id"))
+		v, err := service.AdminGenerationDetail(c.Request.Context(), c.Param("id"))
 		if err != nil {
 			jobError(c, err)
 			return

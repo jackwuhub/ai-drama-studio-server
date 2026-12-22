@@ -1,14 +1,16 @@
 <script setup lang="ts">
 import type { Domain } from './api'
-import { computed, onScopeDispose } from 'vue'
+import { computed, h, onScopeDispose } from 'vue'
 import { theme } from 'ant-design-vue'
 import type { ThemeConfig } from 'ant-design-vue/es/config-provider/context'
 import zhCN from 'ant-design-vue/es/locale/zh_CN'
+import renderEmpty from 'ant-design-vue/es/config-provider/renderEmpty'
 import WorkspaceLayout from './layouts/WorkspaceLayout.vue'
 import { useAppearance } from './shared/theme'
 defineProps<{ domain: Domain }>()
 const { preference, resolved, select, dispose } = useAppearance()
 onScopeDispose(dispose)
+const workspaceEmpty = (name?: string) => name === 'Table' ? h('span', { class: 'workspace-table-empty' }, '暂无数据') : renderEmpty(name)
 const antTheme = computed<ThemeConfig>(() => {
   const dark = resolved.value === 'dark'
   // Ant Design derives palettes from concrete colors; CSS custom property
@@ -42,7 +44,7 @@ const antTheme = computed<ThemeConfig>(() => {
 })
 </script>
 <template>
-  <a-config-provider :locale="zhCN" :theme="antTheme">
+  <a-config-provider :locale="zhCN" :theme="antTheme" :render-empty="workspaceEmpty">
     <WorkspaceLayout :domain="domain" :appearance="preference" @update:appearance="select" />
   </a-config-provider>
 </template>

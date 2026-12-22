@@ -22,6 +22,10 @@ func (f overviewReaderFunc) Read(ctx context.Context, days int) (opsstats.Report
 	return f(ctx, days)
 }
 
+func (f overviewReaderFunc) ReadHistory(ctx context.Context, days int) (opsstats.Report, error) {
+	return f(ctx, days)
+}
+
 type runtimeFixture struct{ got string }
 
 type workerControllerFixture struct{ run, restart string }
@@ -72,6 +76,37 @@ func TestRecentOpsTasksFilterAndRuntime(t *testing.T) {
 }
 func (overviewReaderFunc) ReadQueue(context.Context) (opsstats.Queue, error) {
 	return opsstats.Queue{Running: 4}, nil
+}
+
+func TestAdminOverviewLiveAndHistoryAreIndependent(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	protected := gin.New()
+	RegisterUserAdminDomainRoutes(protected, &auth.Service{}, BusinessServices{})
+	router := gin.New()
+	historyReads := 0
+	registerOverviewRoutes(router.Group("/api/v1/admin"), overviewReaderFunc(func(_ context.Context, days int) (opsstats.Report, error) {
+		historyReads++
+		return opsstats.Report{Days: days}, nil
+	}), nil, nil, nil, nil)
+	request := func(r *gin.Engine, path string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/admin/overview"+path, nil))
+		return w
+	}
+	for _, path := range []string{"/live", "/history?days=30"} {
+		if w := request(protected, path); w.Code != 401 {
+			t.Fatalf("operator auth not enforced on %s: %d", path, w.Code)
+		}
+	}
+	if w := request(router, "/live"); w.Code != 200 || w.Header().Get("Cache-Control") != "no-store" || historyReads != 0 || !strings.Contains(w.Body.String(), `"running":4`) || strings.Contains(w.Body.String(), `"stats"`) {
+		t.Fatalf("live response should not read history: %d %s", w.Code, w.Body)
+	}
+	if w := request(router, "/history?days=30"); w.Code != 200 || w.Header().Get("Cache-Control") != "no-store" || historyReads != 1 || !strings.Contains(w.Body.String(), `"days":30`) || strings.Contains(w.Body.String(), `"running"`) || strings.Contains(w.Body.String(), `"host"`) {
+		t.Fatalf("history response should not contain live data: %d %s", w.Code, w.Body)
+	}
+	if w := request(router, "/history?days=1&days=30"); w.Code != 400 || historyReads != 1 {
+		t.Fatalf("invalid range should not query history: %d %s", w.Code, w.Body)
+	}
 }
 
 func TestAdminOverviewRequiresOperatorAndScopesFailures(t *testing.T) {

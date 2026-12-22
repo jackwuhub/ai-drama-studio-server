@@ -45,14 +45,14 @@ onUnmounted(() => { exportRequest?.abort(); props.state.freshActivation = '' })
   <a-card title="运营激活码库存">
     <template #extra><a-space wrap><a-button :loading="exporting" @click="exportCodes">下载 Excel</a-button><a-button type="primary" :disabled="state.busy" @click="createOpen = true">生成激活码</a-button></a-space></template>
     <p class="muted">有完整内容的激活码直接显示；原文不可找回的记录仅显示前缀。Excel 导出全部库存，请妥善保存。</p>
-    <a-table v-if="state.operatorCodes.length" :data-source="state.operatorCodes" :pagination="false" row-key="ID" :scroll="{ x: 680 }">
+    <a-table :data-source="state.operatorCodes" :loading="state.busy && !state.operatorCodes.length" :pagination="false" row-key="ID" :scroll="state.operatorCodes.length ? { x: 680 } : undefined">
+      <template #emptyText>{{ state.busy ? '正在读取…' : '暂无激活码记录' }}</template>
       <a-table-column key="Code" title="激活码"><template #default="{ record }"><code v-if="record.Code">{{ record.Code }}</code><span v-else class="muted">{{ record.Prefix }}（仅前缀）</span></template></a-table-column>
       <a-table-column key="Duration" title="有效期"><template #default="{ record }">{{ durationLabel[record.Duration] || '未知期限' }}</template></a-table-column>
       <a-table-column key="Status" title="状态"><template #default="{ record }"><a-tag :color="record.Status === 'unused' ? 'blue' : record.Status === 'redeemed' ? 'green' : 'default'">{{ statusLabel[record.Status] || '未知状态' }}</a-tag></template></a-table-column>
-      <a-table-column key="CreatedAt" title="创建时间（UTC+8）"><template #default="{ record }">{{ formatBusinessTime(record.CreatedAt) }}</template></a-table-column>
-      <a-table-column key="RedeemedAt" title="兑换时间（UTC+8）"><template #default="{ record }">{{ formatBusinessTime(record.RedeemedAt) }}</template></a-table-column>
+      <a-table-column key="CreatedAt" title="创建时间"><template #default="{ record }">{{ formatBusinessTime(record.CreatedAt) }}</template></a-table-column>
+      <a-table-column key="RedeemedAt" title="兑换时间"><template #default="{ record }">{{ formatBusinessTime(record.RedeemedAt) }}</template></a-table-column>
     </a-table>
-    <a-empty v-else description="暂无激活码记录" />
     <a-button v-if="state.operatorCodeHasMore" class="more" :disabled="state.busy" @click="state.moreOperatorCodes">加载更多激活码</a-button>
   </a-card>
   <a-modal :open="createOpen" title="生成激活码" :footer="null" :mask-closable="false" :closable="!state.busy" :keyboard="!state.busy" @cancel="closeCreate">

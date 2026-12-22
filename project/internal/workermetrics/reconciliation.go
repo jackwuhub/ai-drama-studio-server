@@ -21,8 +21,9 @@ type Snapshot struct {
 }
 
 type LastError struct {
-	Code       ErrorCode `json:"code"`
-	OccurredAt time.Time `json:"occurred_at"`
+	Code        ErrorCode `json:"code"`
+	OccurredAt  time.Time `json:"occurred_at"`
+	RecoveredAt time.Time `json:"recovered_at,omitzero"`
 }
 
 type ErrorCode string
@@ -123,6 +124,18 @@ func (w *Reconciliation) RecordError(code ErrorCode, now time.Time) {
 	w.mu.Lock()
 	w.lastError = &LastError{Code: code, OccurredAt: now.UTC()}
 	w.mu.Unlock()
+}
+
+// ScanRecovered acknowledges only the matching error, on a successful re-scan.
+func (w *Reconciliation) ScanRecovered(code ErrorCode, now time.Time) {
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.lastError != nil && w.lastError.Code == code && w.lastError.RecoveredAt.IsZero() && !now.Before(w.lastError.OccurredAt) {
+		w.lastError.RecoveredAt = now.UTC()
+	}
 }
 
 func (w *Reconciliation) Read(now time.Time) Snapshot {

@@ -29,9 +29,21 @@ const { DatePicker } = generatePicker<Dayjs>({
 </script>
 
 <script setup lang="ts">
+import { h, mergeProps, type InputHTMLAttributes } from 'vue'
+
 const value = defineModel<string>('value', { default: '' })
+
+// With show-time enabled, Ant only commits a parsed date or a click on its
+// clear icon. An empty typed value must also clear the bound filter.
+function clearEmptyInput(event: Event) {
+  const input = event.target
+  if (input instanceof HTMLInputElement && !input.value.trim()) value.value = ''
+}
+function renderInput(props: InputHTMLAttributes) {
+  return h('input', mergeProps({ ...props }, { onInput: clearEmptyInput }))
+}
 </script>
 
 <template>
-  <DatePicker :value="value" :value-format="valueFormat" @update:value="value = typeof $event === 'string' ? $event : ''" />
+  <DatePicker :value="value" :value-format="valueFormat" :input-render="renderInput" @update:value="value = typeof $event === 'string' ? $event : ''" />
 </template>

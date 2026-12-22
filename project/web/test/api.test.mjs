@@ -380,34 +380,30 @@ test('referral query validates time and paginates using submitted snapshot rathe
   assert.match(view, /v-model:value="state\.adminReferralFilters\.from" show-time/)
   assert.match(view, /v-model:value="state\.adminReferralFilters\.to" show-time/)
   assert.match(view, /@submit\.prevent="state.queryAdminReferrals"/)
+  assert.match(view, /<a-button class="referral-query"[^>]*>查询<\/a-button>/)
+  assert.doesNotMatch(view, /SearchOutlined|上海时间|UTC\+8|含开始，不含结束|referral-date-hint/)
   const query = source.split('async function queryAdminReferrals()')[1]?.split('async function loadModelDiagnostics()')[0]
   assert.ok(query)
-  assert.match(query, /adminReferrals\.value = \[\]; adminReferralCursor\.value = ''/)
-  assert.match(query, /const filters = \{ \.\.\.adminReferralFilters\.value \}/)
+  assert.match(query, /const draft = adminReferralFilters\.value/)
   assert.match(query, /referralLocalTime\(filters\.from/)
   assert.match(query, /referralLocalTime\(filters\.to/)
   assert.match(query, /from >= to/)
-  assert.match(query, /submittedReferralFilters = filters/)
-  assert.match(query, /api\.adminReferrals\(submittedReferralFilters\)/)
+  assert.match(query, /await api\.adminReferrals\(filters\)\s*submittedReferralFilters\.value = filters/)
   const next = source.split('async function nextAdminReferrals()')[1]?.split('async function makeInvite()')[0]
-  assert.match(next, /api\.adminReferrals\(submittedReferralFilters, adminReferralCursor\.value\)/)
+  assert.match(next, /const cursor = adminReferralCursor\.value\s+const page = await api\.adminReferrals\(submittedReferralFilters\.value, cursor\)/)
+  assert.match(next, /if \(revision !== adminReferralQueryRevision\.value\) return/)
   assert.doesNotMatch(next, /adminReferralFilters\.value/)
 })
 
-test('operator referral UI folds loaded bindings by UUID, preserves expansion across pages and renders text only', () => {
-  const source = readFileSync(new URL('../src/workspace/use-workspace.ts', import.meta.url), 'utf8')
+test('operator referral nodes open account details and link by UUID to user management', () => {
   const section = readFileSync(new URL('../src/modules/admin-referrals/index.vue', import.meta.url), 'utf8')
-  assert.ok(section)
-  assert.match(source, /groupLoadedReferrals\(adminReferrals\.value\)/)
-  assert.match(source, /adminReferrals\.value\.push\(\.\.\.page\.items\)/)
-  assert.match(source, /adminReferrals\.value = \[\]; adminReferralCursor\.value = ''; expandedReferralUpstreams\.value = new Set\(\)/)
-  assert.match(section, /<a-collapse-panel[^>]*:key="group\.upstream_user_id"/)
-  assert.match(section, /本次已加载/)
-  assert.match(section, /仍有更多可加载/)
-  assert.match(section, /:data-source="group\.downstream"/)
-  assert.match(section, /data-index="downstream_account" title="下游账号"/)
-  assert.match(section, /state\.formatTime\(record\.bound_at\)/)
-  assert.doesNotMatch(section, /v-html|innerHTML|支付|分佣/)
+  const map = readFileSync(new URL('../src/modules/admin-referrals/ReferralMap.vue', import.meta.url), 'utf8')
+  assert.doesNotMatch(section + map, /<a-table|<ul\b|<li\b|v-html|innerHTML/)
+  assert.match(section, /@open-user="state.openReferralUser"/)
+  assert.match(map, /@click="selectedId = node.id"/)
+  assert.match(map, /<a-modal[^>]+:open="!!selected"/)
+  assert.match(map, /formatTime\(selected\.boundAt\)/)
+  assert.match(map, /emit\('open-user', selected\.id\)/)
 })
 
 test('wallet consumption and membership responses retain their public fields', async () => {
@@ -575,6 +571,19 @@ test('operator user detail recharge and activation use scoped admin paths', asyn
   assert.ok(calls[3].headers['Idempotency-Key'])
 })
 
+test('operator user detail reads the exact net recharge total without caching', async () => {
+  const controller = new AbortController()
+  const { client, calls } = mockClient('admin', [{ body: { id: 'user-uuid', total_recharged_points: '123.456789' } }])
+  client.setToken('operator-session')
+  const user = await client.adminUser('user-uuid', controller.signal)
+  assert.equal(user.total_recharged_points, '123.456789')
+  assert.equal(calls[0].url, '/api/v1/admin/users/user-uuid')
+  assert.equal(calls[0].method, 'GET')
+  assert.equal(calls[0].headers.Authorization, 'Bearer operator-session')
+  assert.equal(calls[0].signal, controller.signal)
+  assert.equal(calls[0].cache, 'no-store')
+})
+
 test('recharge record filters encode timestamps and monetary strings without floats', async () => {
   const { client, calls } = mockClient('admin', [{ body: { items: [], next_cursor: '' } }])
   client.setToken('operator-session')
@@ -629,7 +638,7 @@ test('user status and download filters pass through without altering global coun
 })
 
 test('operator media detail is a cancellable operator-only read', async () => {
-  const detail = { id: 'job/one', type: 'video', details: { requested_fps: 60, reference_video_count: 1 } }
+  const detail = { id: 'job/one', type: 'video', can_close: true, can_manually_settle: false, details: { requested_fps: 60, reference_video_count: 1 } }
   const operator = mockClient('admin', [{ body: detail }])
   const user = mockClient('user', [])
   operator.client.setToken('operator-session')
@@ -641,6 +650,7 @@ test('operator media detail is a cancellable operator-only read', async () => {
   assert.equal(operator.calls[0].headers.Authorization, 'Bearer operator-session')
   assert.equal(operator.calls[0].body, undefined)
   assert.equal(operator.calls[0].signal, signal)
+  assert.equal(operator.calls[0].cache, 'no-store')
   await assert.rejects(user.client.adminMediaDetail(detail.id), error => error.status === 404)
   assert.equal(user.calls.length, 0)
 })
@@ -657,8 +667,11 @@ test('operator refund sends only a reason and retains exact decimal strings', as
   assert.equal(refundablePoints('90071992547409.123401', '90071992547409.123400'), '0.000001')
   assert.equal(refundablePoints('10.000000', '10.000000'), '0')
   assert.equal(formatActualCharge({ actual_charged_points: '10.100000', status: 'succeeded' }), '10.1')
-  assert.equal(formatActualCharge({ actual_charged_points: null, status: 'failed' }), '未扣费')
-  assert.equal(formatActualCharge({ actual_charged_points: null, status: 'running' }), '待结算')
+  assert.equal(formatActualCharge({ actual_charged_points: null, status: 'failed' }), '—')
+  assert.equal(formatActualCharge({ actual_charged_points: null, status: 'failed', settlement_status: 'awaiting_evidence' }), '—')
+  assert.equal(formatActualCharge({ actual_charged_points: null, status: 'failed', settlement_status: 'not_applicable' }), '未扣费')
+  assert.equal(formatActualCharge({ actual_charged_points: '0.000000', status: 'failed', settlement_status: 'settled' }), '0')
+  assert.equal(formatActualCharge({ actual_charged_points: null, status: 'running' }), '—')
 })
 
 test('operator close encodes the task ID and sends only a reason, preserving the close receipt', async () => {
@@ -707,6 +720,16 @@ test('operator model failure drill-down sends an exact model ID and original bou
   const url = new URL(calls[0].url, 'https://example.invalid')
   assert.equal(url.pathname, '/api/v1/admin/generations')
   assert.deepEqual(Object.fromEntries(url.searchParams), { limit: '20', ...filters })
+})
+
+test('operator generation filters serialize billing status and only enabled delivery review', async () => {
+  const { client, calls } = mockClient('admin', [{ body: { items: [] } }, { body: { items: [] } }])
+  client.setToken('operator-session')
+  await client.adminGenerations({ settlement_status: 'awaiting_bill', needs_review: true }, 'next')
+  await client.adminGenerations({ settlement_status: '', needs_review: false })
+  const params = index => Object.fromEntries(new URL(calls[index].url, 'https://example.invalid').searchParams)
+  assert.deepEqual(params(0), { limit: '20', settlement_status: 'awaiting_bill', needs_review: 'true', cursor: 'next' })
+  assert.deepEqual(params(1), { limit: '20' })
 })
 
 test('operator model diagnostics are authenticated read-only requests and preflight encodes ID', async () => {

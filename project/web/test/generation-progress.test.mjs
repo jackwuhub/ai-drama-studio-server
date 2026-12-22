@@ -11,6 +11,7 @@ const script = compileScript(descriptor, { id: 'generation-progress-test' }).con
 const js = ts.transpileModule(script, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText
 const linked = js.replaceAll('from \'vue\'', `from '${import.meta.resolve('vue')}'`)
   .replace('from \'../../shared/business-number.ts\'', `from '${new URL('../src/shared/business-number.ts', import.meta.url)}'`)
+  .replace('from \'./status.ts\'', `from '${new URL('../src/modules/generations/status.ts', import.meta.url)}'`)
 const { default: component } = await import(`data:text/javascript,${encodeURIComponent(linked)}`)
 const renderer = createRenderer({ createComment: () => ({}), insert() {}, remove() {} })
 function mount(options = {}) {
@@ -23,7 +24,7 @@ test('only supplied valid percentages produce determinate generation progress', 
   const { app, task, view } = mount()
   try {
     assert.equal(view.percent, undefined)
-    assert.equal(view.label, '生成中')
+    assert.equal(view.label, '处理中')
     assert.equal(view.showBar, true)
     assert.match(view.elapsed, /^已等待 1 分 \d+ 秒$/)
     for (const value of [0, 45, 99.5, 100]) {
@@ -42,11 +43,11 @@ test('only supplied valid percentages produce determinate generation progress', 
 test('phases and terminal states take precedence over stale upstream percentages', () => {
   const { app, task, view } = mount({ progress: { percent: 42, stage: 'queued' } })
   try {
-    assert.equal(view.label, '排队中')
+    assert.equal(view.label, '处理中')
     task.progress.stage = 'fetching_result'
     assert.equal(view.label, '正在获取结果')
     task.progress = { stage: 'reconciling', percent: 100 }
-    assert.equal(view.label, '结果已获取，正在确认结算')
+    assert.equal(view.label, '正在确认结果')
     assert.equal(view.resultReady, false)
     assert.equal(view.percent, undefined)
     assert.equal(view.showBar, true)
@@ -54,24 +55,24 @@ test('phases and terminal states take precedence over stale upstream percentages
     task.status = 'submit_unknown'
     assert.equal(view.label, '提交待确认')
     task.status = 'settlement_pending'
-    assert.equal(view.label, '生成完成，结算确认中')
-    assert.equal(view.percent, 100)
-    assert.equal(view.elapsed, '')
+    assert.equal(view.label, '等待交付')
+    assert.equal(view.percent, undefined, 'settlement pending alone does not establish a legacy delivery')
+    assert.match(view.elapsed, /^已等待 /)
     task.status = 'succeeded'
-    assert.equal(view.label, '生成完成')
+    assert.equal(view.label, '已完成')
     assert.equal(view.percent, 100)
     task.status = 'failed'
     task.result_state = 'available'
-    assert.equal(view.label, '生成失败')
+    assert.equal(view.label, '失败')
     assert.equal(view.showBar, false)
     assert.equal(view.percent, undefined)
     assert.equal(view.elapsed, '')
     task.status = 'expired'
-    assert.equal(view.label, '任务已过期')
+    assert.equal(view.label, '已过期')
     assert.equal(view.showBar, false)
     task.status = 'unknown-future-status'
     task.result_state = 'pending'
-    assert.equal(view.label, '进度暂不可用')
+    assert.equal(view.label, '状态暂不可用')
     assert.equal(view.showBar, false)
   } finally { app.unmount() }
 })
@@ -99,13 +100,25 @@ test('waiting time uses creation time, hides invalid dates and releases its time
 test('a posted bill does not finish a submission with an unconfirmed result', () => {
   const { app, task, view } = mount({ status: 'submit_unknown', progress: { percent: 100 } })
   try {
-    task.settlement_status = 'charged'
+    task.settlement_status = 'settled'
     task.actual_charged_points = '1.500000'
     assert.equal(view.label, '提交待确认')
     assert.equal(view.resultReady, false)
     assert.equal(view.percent, undefined)
+    task.delivery_status = 'unconfirmed'
     task.status = 'succeeded'
-    assert.equal(view.label, '生成完成')
+    assert.equal(view.label, '交付待确认')
+    assert.equal(view.percent, undefined)
+    task.status = 'settlement_pending'
+    task.settlement_status = 'awaiting_bill'
+    task.delivery_status = 'delivered'
+    task.result_state = 'available'
+    assert.equal(view.label, '已完成')
     assert.equal(view.percent, 100)
+    task.status = 'failed'
+    task.result_state = 'unavailable'
+    task.delivery_status = 'closed'
+    assert.match(view.label, /未交付/)
+    assert.equal(view.showBar, false)
   } finally { app.unmount() }
 })

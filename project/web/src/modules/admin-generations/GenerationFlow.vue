@@ -1,166 +1,211 @@
 <script setup lang="ts">
-import { useId } from 'vue'
-import { ReloadOutlined } from '@ant-design/icons-vue'
-import { formatBusinessNumber } from '../../shared/business-number.ts'
-import { generationStatusLabel } from '../generations/status'
+import { computed, onBeforeUnmount, onMounted, shallowRef, useId, watch } from 'vue'
+import { generationStatusLabel, taskDeliveryLabel, taskSettlementLabel } from '../generations/status.ts'
+import type { AdminOverviewQueue } from '../../api/types.ts'
+import { count, validCount } from '../admin-overview/presentation.ts'
 
-const props = defineProps<{ counts: Record<string, number> | null; busy: boolean }>()
-const emit = defineEmits<{ refresh: [] }>()
-const arrowId = useId()
+const props = defineProps<{ queue?: AdminOverviewQueue | null }>()
+const liveCounters = {
+  submitting: 'flow_submitting', running: 'flow_running', submit_unknown: 'flow_submit_unknown',
+  billing_worker: 'flow_billing_ready', settling: 'flow_settling', failed: 'flow_failed',
+} as const satisfies Record<string, keyof AdminOverviewQueue>
+const failureCounters: Partial<Record<Node['id'], keyof AdminOverviewQueue>> = {
+  submitting: 'flow_failed_from_submitting', running: 'flow_failed_from_running',
+  submit_unknown: 'flow_failed_from_submit_unknown',
+}
+type LiveNode = keyof typeof liveCounters
+const liveNodes = Object.keys(liveCounters) as LiveNode[]
+const rising = shallowRef(new Set<LiveNode>())
+watch(() => liveNodes.map(id => props.queue?.[liveCounters[id]]), (current, previous, onCleanup) => {
+  const increased = new Set(liveNodes.filter((_, index) => {
+    const before = previous[index]
+    const after = current[index]
+    return validCount(before) && validCount(after) && after > before
+  }))
+  rising.value = increased
+  if (increased.size === 0) return
+  const timer = setTimeout(() => { rising.value = new Set() }, 800)
+  onCleanup(() => clearTimeout(timer))
+})
+function isLiveNode(id: Node['id']): id is LiveNode {
+  return Object.hasOwn(liveCounters, id)
+}
+function countIsRising(id: Node['id']) {
+  return isLiveNode(id) && rising.value.has(id)
+}
+function queueCount(key?: keyof AdminOverviewQueue) {
+  const value = key === undefined ? undefined : props.queue?.[key]
+  return validCount(value) ? value : 0
+}
+function nodeCount(id: Node['id']) {
+  return isLiveNode(id) ? queueCount(liveCounters[id]) : 0
+}
+function showsCount(id: Node['id']) {
+  return isLiveNode(id) && (id !== 'failed' || nodeCount(id) > 0)
+}
 
-type FlowNode = { id: string; column: number; row: number; label?: string; note: string; filter?: boolean; tone?: 'warning' | 'danger' }
-const nodes: FlowNode[] = [
-  { id: 'start', column: 1, row: 1, label: '发起任务', note: '创建任务' },
-  { id: 'reserved', column: 2, row: 1, note: '按需预占', filter: true },
-  { id: 'submitting', column: 3, row: 1, note: '发给上游', filter: true },
-  { id: 'queued', column: 4, row: 1, note: '可能先排队', filter: true },
-  { id: 'running', column: 5, row: 1, note: '上游执行', filter: true },
-  { id: 'result', column: 6, row: 1, label: '结果确认', note: '核对生成结果' },
-  { id: 'succeeded', column: 7, row: 1, note: '结算已入账', filter: true },
-  { id: 'submit_unknown', column: 3, row: 2, note: '未核实则继续等待', filter: true, tone: 'warning' },
-  { id: 'failed', column: 4, row: 2, note: '确认失败或按规则结束', filter: true, tone: 'danger' },
-  { id: 'resume', column: 5, row: 2, label: '查到原任务', note: '核实状态，不重新提交', tone: 'warning' },
-  { id: 'settlement_pending', column: 6, row: 2, note: '暂不能入账', filter: true, tone: 'warning' },
+const uid = useId()
+const layouts = [
+  { key: 'wide', box: '0 0 870 250' },
+  { key: 'compact', box: '0 0 324 314' },
+] as const
+
+type Point = readonly [number, number]
+type Tone = 'warning' | 'danger' | 'handoff'
+type Node = { id: LiveNode | 'start' | 'evidence' | 'delivered' | 'settled'; label: string; wide: Point; compact: Point; tone?: Tone; note: string }
+const nodes: Node[] = [
+  { id: 'start', label: '发起任务', wide: [58, 31], compact: [45, 29], note: '系统创建任务记录，不代表上游已经受理。' },
+  { id: 'submitting', label: generationStatusLabel('submitting'), wide: [292, 31], compact: [158, 29], note: '任务已创建，正在准备或向上游提交，尚未确认受理。' },
+  { id: 'running', label: generationStatusLabel('running'), wide: [526, 31], compact: [268, 102], note: '上游已受理但结果尚未完整交付，例如正在排队、生成、查单或流式回传。' },
+  { id: 'evidence', label: '结果／用量', wide: [643, 31], compact: [158, 183], tone: 'handoff', note: '系统已保存上游返回的结果或用量证据；仅拿到受理编号不算，也不代表已经入账。' },
+  { id: 'delivered', label: taskDeliveryLabel('delivered'), wide: [810, 31], compact: [277, 183], note: '结果已可交付或任务已标记为交付完成，不必等待账务结算。' },
+  { id: 'submit_unknown', label: generationStatusLabel('submit_unknown'), wide: [292, 124], compact: [45, 102], tone: 'warning', note: '例如提交超时或响应不完整，无法确认上游是否受理或拿到有效结果。系统只查原单，不重复提交。' },
+  { id: 'failed', label: generationStatusLabel('failed'), wide: [409, 82], compact: [158, 102], tone: 'danger', note: '例如上游明确拒绝、生成失败，或无法确认结果后任务已关闭。具体原因见任务详情。' },
+  { id: 'billing_worker', label: '后台计费', wide: [678, 194], compact: [283, 259], tone: 'handoff', note: '统计已保存结果证据、按响应返回的用量计费且仍在核算的任务。' },
+  { id: 'settling', label: taskSettlementLabel({ settlement_status: 'processing' }), wide: [410, 194], compact: [162, 259], tone: 'warning', note: '账务进入核算或待入账阶段，例如等待上游账单、核实用量或积分不足暂未入账。' },
+  { id: 'settled', label: taskSettlementLabel({ settlement_status: 'settled' }), wide: [142, 194], compact: [41, 259], note: '账务已入账，或任务已确认无需结算且没有预占。显示已结算不一定代表扣了费。' },
 ]
-type FlowEdge = { id: string; from: string; to: string; path: string; tone?: FlowNode['tone'] }
-const mainEdges: FlowEdge[] = nodes.slice(1, 7).map(({ id, column }, index) => ({
-  id, from: nodes[index]!.id, to: id, path: `M${(column - 2) * 100 + 65} 26 H${(column - 1) * 100 + 34}`,
-}))
-const branches: FlowEdge[] = [
-  { id: 'submit_unknown', from: 'submitting', to: 'submit_unknown', path: 'M250 92 V114', tone: 'warning' },
-  { id: 'submitting-timeout-to-failed', from: 'submitting', to: 'failed', path: 'M257 92 L266 101 H330 Q336 101 339 107 L344 116', tone: 'danger' },
-  { id: 'failed', from: 'running', to: 'failed', path: 'M450 92 V95 Q450 101 444 101 H356 Q350 101 350 107 V114', tone: 'danger' },
-  { id: 'settlement_pending', from: 'result', to: 'settlement_pending', path: 'M550 78 V114', tone: 'warning' },
-  { id: 'settled', from: 'settlement_pending', to: 'succeeded', path: 'M565 126 H642 Q650 126 650 118 V78', tone: 'warning' },
-  { id: 'resume', from: 'submit_unknown', to: 'resume', path: 'M250 194 V215 Q250 223 258 223 H442 Q450 223 450 215 V178', tone: 'warning' },
-  { id: 'resume-to-result', from: 'resume', to: 'result', path: 'M465 126 H491 Q500 126 500 117 V52 Q500 44 508 44 H528 L539 38' },
-  { id: 'resume-to-failed', from: 'resume', to: 'failed', path: 'M435 126 H362', tone: 'danger' },
-  { id: 'timeout-to-failed', from: 'submit_unknown', to: 'failed', path: 'M265 126 H338', tone: 'danger' },
+const label = new Map(nodes.map(node => [node.id, node.label]))
+type Edge = { id: string; from: Node['id']; to: Node['id']; wide: string; compact: string; tone?: Tone; note?: string;
+  caption?: { text: string; compactText?: string; wide: Point; compact: Point } }
+const edges: Edge[] = [
+  { id: 'start-direct', from: 'start', to: 'submitting', wide: 'M69 31 H279', compact: 'M56 29 H145', caption: { text: '转发请求', wide: [174, 22], compact: [101, 21] } },
+  { id: 'submit-direct', from: 'submitting', to: 'running', wide: 'M303 31 H513', compact: 'M169 29 H261 Q268 29 268 36 V89', caption: { text: '上游受理', wide: [408, 22], compact: [222, 21] } },
+  { id: 'run-result', from: 'running', to: 'evidence', wide: 'M537 31 H630', compact: 'M258 106 H232 Q224 106 224 114 V152 Q224 160 216 160 H173 Q166 160 163 171', caption: { text: '保存结果', wide: [583, 22], compact: [253, 160] } },
+  { id: 'result-delivery', from: 'evidence', to: 'delivered', wide: 'M654 31 H797', compact: 'M169 183 H264', note: '交付不等待入账，流文本边接收边返回' },
+  { id: 'submit-review', from: 'submitting', to: 'submit_unknown', wide: 'M282 36 H246 Q238 36 238 44 V116 Q238 124 246 124 H279', compact: 'M148 35 L87 84 Q82 89 75 91 L57 97', tone: 'warning', caption: { text: '受理不明', wide: [203, 87], compact: [97, 75] } },
+  { id: 'review-result', from: 'submit_unknown', to: 'evidence', wide: 'M303 124 H334 Q340 124 344 130 L350 137 H588 Q597 137 597 128 V47 Q597 39 605 39 H633', compact: 'M55 106 L93 121 V158 Q93 164 101 164 H138 Q146 164 152 172', caption: { text: '查到原单结果', wide: [480, 129], compact: [79, 181] } },
+  { id: 'submit-failed', from: 'submitting', to: 'failed', wide: 'M302 36 L399 73', compact: 'M168 35 L192 52 V76 L168 94', tone: 'danger', note: '提交失败' },
+  { id: 'run-failed', from: 'running', to: 'failed', wide: 'M516 36 L419 73', compact: 'M257 102 H171', tone: 'danger', note: '处理失败' },
+  { id: 'review-failed', from: 'submit_unknown', to: 'failed', wide: 'M302 119 L397 86', compact: 'M56 102 H145', tone: 'danger', note: '核查未果' },
+  { id: 'async-handoff', from: 'evidence', to: 'billing_worker', wide: 'M654 36 H669 Q678 36 678 45 V181', compact: 'M168 189 H196 Q205 189 205 198 V220 Q205 228 214 228 H275 Q283 228 283 237 V246', tone: 'handoff', note: '证据异步交给计费，不阻塞交付', caption: { text: '异步交接证据', compactText: '证据交接', wide: [738, 148], compact: [231, 220] } },
+  { id: 'worker-settling', from: 'billing_worker', to: 'settling', wide: 'M667 194 H423', compact: 'M272 259 H175', caption: { text: '继续核算', wide: [545, 211], compact: [222, 276] } },
+  { id: 'settling-settled', from: 'settling', to: 'settled', wide: 'M399 194 H155', compact: 'M151 259 H54', caption: { text: '结算完成', wide: [277, 211], compact: [102, 276] } },
 ]
-const edges = [...branches, ...mainEdges]
-const count = (status: string) => props.counts === null ? null : (props.counts[status] ?? 0) + (status === 'failed' ? props.counts.expired ?? 0 : 0)
-const hasFlow = (edge: FlowEdge) => (count(edge.from) ?? 0) > 0
+
+type Trigger = { node: Node; element: SVGGElement }
+const hovered = shallowRef<Trigger>()
+const focused = shallowRef<Trigger>()
+const active = computed(() => hovered.value ?? focused.value)
+const position = shallowRef<{ left: string; top?: string; bottom?: string }>()
+
+function positionHelp() {
+  const box = active.value?.element.querySelector('.node-marker')?.getBoundingClientRect()
+  if (!box?.width || box.bottom < 0 || box.top > window.innerHeight) {
+    position.value = undefined
+    return
+  }
+  const half = Math.min(140, (window.innerWidth - 24) / 2)
+  const x = Math.min(window.innerWidth - half - 12, Math.max(half + 12, box.left + box.width / 2))
+  position.value = box.top > window.innerHeight / 2
+    ? { left: `${x}px`, bottom: `${window.innerHeight - box.top + 8}px` }
+    : { left: `${x}px`, top: `${box.bottom + 8}px` }
+}
+
+function setHelp(kind: 'hover' | 'focus', node: Node, event: Event, show: boolean) {
+  const source = kind === 'hover' ? hovered : focused
+  const element = event.currentTarget as SVGGElement
+  if (show) source.value = { node, element }
+  else if (source.value?.element === element) source.value = undefined
+  positionHelp()
+}
+
+function dismissHelp(event: KeyboardEvent) {
+  if (event.key !== 'Escape' || !active.value) return
+  hovered.value = undefined
+  focused.value = undefined
+  position.value = undefined
+}
+
+onMounted(() => {
+  window.addEventListener('resize', positionHelp)
+  window.addEventListener('scroll', positionHelp, { capture: true, passive: true })
+  window.addEventListener('keydown', dismissHelp)
+})
+onBeforeUnmount(() => {
+  window.removeEventListener('resize', positionHelp)
+  window.removeEventListener('scroll', positionHelp, true)
+  window.removeEventListener('keydown', dismissHelp)
+})
 </script>
 
 <template>
-  <section class="flow operator-glass-flow" aria-label="任务流转统计" :aria-busy="busy">
-    <header class="flow-header">
-      <div>
-        <h3>任务流转</h3>
-        <p>节点数字不受列表状态筛选影响 · 仅起点有任务时，流光才沿箭头向下一步移动，并非实际轨迹</p>
-      </div>
-      <div class="flow-actions">
-        <button type="button" class="filter-pill" :disabled="busy" @click="emit('refresh')"><ReloadOutlined aria-hidden="true" />刷新数据</button>
-      </div>
+  <section class="flow operator-glass-flow" aria-label="任务流转说明">
+    <header class="flow-header" data-workspace-reveal="content">
+      <h3>任务流转</h3>
+      <span>当前任务数 · 每 5 秒刷新 · 失败仅统计最近 5 秒新增</span>
     </header>
-    <p :id="`${arrowId}-scroll-hint`" class="flow-scroll-hint">左右滑动查看完整流程，连线和例外路径均保留。</p>
-    <div class="flow-rail" tabindex="0" role="region" aria-label="完整任务流转图" :aria-describedby="`${arrowId}-description ${arrowId}-scroll-hint`">
-      <p :id="`${arrowId}-description`" class="sr-only">提交待确认后，查到原任务并确认有结果，可进入结算，暂不能入账则待结算；上游明确失败则归入失败。提交中或提交待确认的请求仅在满足平台超时条件时结束并归入失败。</p>
-      <div class="flow-map">
-        <svg class="paths" viewBox="0 0 700 250" preserveAspectRatio="none" aria-hidden="true">
-          <defs>
-            <marker :id="arrowId" viewBox="0 0 6 6" refX="5" refY="3" markerWidth="5" markerHeight="5" orient="auto">
-              <path d="M1 1 L5 3 L1 5" fill="none" stroke="currentColor" />
-            </marker>
-          </defs>
-          <g v-for="edge in edges" :key="edge.id" :data-tone="edge.tone"
-            :class="{ 'has-flow': hasFlow(edge) }">
-            <path :d="edge.path" class="branch-line" :marker-end="`url(#${arrowId})`" />
-            <path v-if="hasFlow(edge)" :d="edge.path" class="branch-light" pathLength="100" />
+    <div class="flow-rail" data-workspace-reveal="content" role="region" aria-label="任务流转图" :aria-describedby="`${uid}-desc`">
+      <p :id="`${uid}-desc`" class="sr-only">除失败外，节点数字是各阶段当前的任务数。失败只统计最近 5 秒内新失败或关闭的任务，仅实际进入失败的连线有流光。数字增加时短暂高亮；静态箭头只表示可能的路径。上游受理即进入处理中，排队是进度说明。预占是账务动作，不是任务状态。提交待确认只查原单。结果交付不等待扣费；证据通过虚线交给后台计费，账务从右向左流转。等待账单、核实用量和尚未入账都归入结算中，原因见任务详情。</p>
+      <svg v-for="layout in layouts" :key="layout.key" :class="`flow-${layout.key}`" :viewBox="layout.box" role="group" aria-label="生成交付与异步计费">
+        <defs><marker :id="`${uid}-${layout.key}`" viewBox="0 0 6 6" refX="5" refY="3" markerWidth="6" markerHeight="6" orient="auto"><path class="arrow-tip" d="M1 1 L5 3 L1 5" /></marker></defs>
+        <g v-for="edge in edges" :key="edge.id" :data-edge="edge.id" :data-tone="edge.tone">
+          <title>{{ label.get(edge.from) }} → {{ label.get(edge.to) }}：{{ edge.note ?? edge.caption?.text }}</title>
+          <path :d="edge[layout.key]" fill="none" class="branch-line" :marker-end="`url(#${uid}-${layout.key})`" />
+          <path v-if="edge.to === 'failed' && queueCount(failureCounters[edge.from]) > 0" :d="edge[layout.key]" fill="none"
+            class="branch-light" pathLength="100" aria-hidden="true" />
+          <text v-if="edge.caption" class="edge-caption" :x="edge.caption[layout.key][0]" :y="edge.caption[layout.key][1]">{{ layout.key === 'compact' ? edge.caption.compactText ?? edge.caption.text : edge.caption.text }}</text>
+        </g>
+          <g v-for="node in nodes" :key="node.id" :data-node="node.id" :data-tone="node.tone" class="flow-node" :transform="`translate(${node[layout.key].join(' ')})`"
+            @pointerenter="setHelp('hover', node, $event, true)" @pointerleave="setHelp('hover', node, $event, false)"
+            @mousedown.prevent
+            @focus="setHelp('focus', node, $event, true)" @blur="setHelp('focus', node, $event, false)"
+            tabindex="0" role="img" :aria-label="showsCount(node.id) ? `${node.label}：${count(nodeCount(node.id))}` : node.label" :aria-describedby="`${uid}-${layout.key}-${node.id}`">
+            <desc :id="`${uid}-${layout.key}-${node.id}`">{{ node.note }}</desc>
+            <rect class="node-hit" :x="-Math.max(19, node.label.length * 6.8)" y="-12" :width="2 * Math.max(19, node.label.length * 6.8)" height="57" />
+            <circle class="node-marker" r="10.5" />
+            <path v-if="node.tone === 'handoff' || node.id === 'start'" class="node-core" d="M0 -3 L3 0 L0 3 L-3 0 Z" />
+            <circle v-else class="node-core" r="2.5" />
+            <text class="node-label" y="24">{{ node.label }}</text>
+            <text v-if="showsCount(node.id)" :key="nodeCount(node.id)" class="node-count" :class="{ 'node-count-rise': countIsRising(node.id) }" y="41">{{ count(nodeCount(node.id)) }}</text>
           </g>
-        </svg>
-        <span class="lane-label">例外路径</span>
-        <span class="settle-label">补结算</span>
-        <span class="resume-failure-label">上游明确失败</span>
-        <span class="resume-success-label">已核实有结果</span>
-        <span class="submit-timeout-label">提交超时结束</span>
-        <span class="timeout-label">平台超时结束 → 失败</span>
-        <template v-for="node in nodes" :key="node.id">
-          <div class="node" :class="{ milestone: !node.filter, 'main-node': node.row === 1 }"
-            :style="{ gridColumn: node.column, gridRow: node.row }" :data-tone="node.tone">
-            <span class="node-marker" aria-hidden="true"><span /></span>
-            <span class="node-title">{{ node.label ?? generationStatusLabel(node.id) }}</span>
-            <strong v-if="node.filter && node.id !== 'succeeded'">{{ formatBusinessNumber(count(node.id)) }}</strong>
-            <a-tooltip v-if="node.id === 'failed'" :trigger="['hover', 'focus']" title="处理中或查到原任务后，上游明确失败则归入失败；提交中或提交待确认满足平台超时条件后结束，也归入失败，不代表上游明确失败。">
-              <small class="failure-note" tabindex="0">{{ node.note }}</small>
-            </a-tooltip>
-            <small v-else>{{ node.note }}</small>
-          </div>
-        </template>
-      </div>
+      </svg>
     </div>
+    <Teleport to="body">
+      <div v-if="active && position" class="flow-tooltip" :style="position" aria-hidden="true">
+        <strong>{{ active.node.label }}</strong>
+        <span>{{ active.node.note }}</span>
+      </div>
+    </Teleport>
   </section>
 </template>
 
 <style scoped>
-.flow {
-  --flow-ink: var(--pro-primary);
-  container-type: inline-size;
-  min-width: 0; padding: 16px 18px 10px; border: 1px solid var(--pro-line); border-radius: 14px;
-  background: radial-gradient(ellipse at 38% 0%, color-mix(in srgb, var(--flow-ink) 9%, transparent), transparent 70%), var(--pro-surface);
-}
-.flow-header, .flow-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.flow-header { justify-content: space-between; margin-bottom: 8px; }
-.flow-header h3 { margin: 0 0 2px; color: var(--pro-text); font-size: 15px; font-weight: 650; }
-.flow-header p { margin: 0; color: var(--pro-muted); font-size: 12px; }
+.flow { --flow-ink: var(--pro-primary); container: task-flow / inline-size; min-width: 0; padding: 14px; border: 1px solid var(--pro-line); border-radius: 14px; background: var(--pro-surface); }
+.flow-header { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 10px; margin-bottom: 6px; }
+.flow-header h3 { margin: 0; color: var(--pro-text); font-size: 14px; font-weight: 650; }
+.flow-header span { color: var(--pro-muted); font-size: 11px; }
+.flow-rail { min-width: 0; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); margin: 0; }
-.flow-scroll-hint { display: none; }
-.flow-rail { min-width: 0; overflow-x: auto; }
-.flow-rail:focus-visible { outline: 2px solid var(--flow-ink); outline-offset: 2px; }
-.flow-map {
-  position: relative; display: grid; grid-template-columns: repeat(7, minmax(0, 1fr));
-  min-width: 1000px;
-  grid-template-rows: 100px minmax(150px, auto); align-items: start; justify-items: center;
+.flow-wide, .flow-compact { width: 100%; height: auto; margin-inline: auto; }
+.flow-wide { display: block; max-width: 900px; }
+.flow-compact { display: none; max-width: var(--flow-compact-max, 328px); }
+[data-tone='warning'] { --flow-ink: var(--pro-warning-text); }
+[data-tone='danger'] { --flow-ink: var(--pro-danger); }
+.branch-line, .arrow-tip { fill: none; vector-effect: non-scaling-stroke; }
+.branch-line { stroke: color-mix(in srgb, var(--flow-ink) 47%, var(--pro-line)); stroke-width: 1px; }
+.arrow-tip { stroke: var(--pro-muted); stroke-width: 1px; }
+[data-tone='handoff'] .branch-line { stroke: var(--pro-primary); stroke-dasharray: 3 3; }
+.node-marker { fill: var(--pro-surface); stroke: color-mix(in srgb, var(--flow-ink) 68%, var(--pro-line)); stroke-width: 1px; }
+.node-core { fill: var(--flow-ink); pointer-events: none; }
+.node-hit { fill: transparent; }
+.flow-node { cursor: help; }
+.flow-node:hover .node-marker, .flow-node:focus-visible .node-marker { stroke: var(--flow-ink); stroke-width: 2px; }
+.flow-tooltip { position: fixed; z-index: 1100; box-sizing: border-box; width: min(280px, calc(100vw - 24px)); transform: translateX(-50%); padding: 8px 12px; display: grid; gap: 3px; border: 1px solid var(--pro-line, #46546d); border-radius: 8px; background: var(--pro-surface, #182335); color: var(--pro-text, #f2f6ff); box-shadow: 0 4px 18px #0004; font-size: 13px; line-height: 1.45; pointer-events: none; }
+.flow-node text, .edge-caption { fill: var(--pro-text); paint-order: stroke; stroke: var(--pro-surface); stroke-width: 3px; stroke-linejoin: round; font-size: 13px; }
+.flow-node text { text-anchor: middle; }
+.flow-node .node-count { font-size: 12px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.branch-light { display: none; }
+@media (prefers-reduced-motion: no-preference) {
+  .node-count-rise { animation: task-count-rise 700ms ease-out; }
+  .branch-light { display: inline; stroke: var(--flow-ink); stroke-width: 2px; stroke-linecap: round; stroke-dasharray: 10 110; stroke-dashoffset: 10; pointer-events: none; animation: task-failure-light 2.2s linear infinite; }
 }
-.paths { position: absolute; inset: 0; width: 100%; height: 250px; color: var(--pro-muted); pointer-events: none; }
-[data-tone='warning'] { --flow-ink: var(--pro-warning, #d99025); }
-[data-tone='danger'] { --flow-ink: var(--pro-danger, #e45768); }
-.branch-line, .branch-light { fill: none; vector-effect: non-scaling-stroke; }
-.branch-line { stroke: color-mix(in srgb, var(--flow-ink) 39%, var(--pro-line)); stroke-width: 1.5px; }
-.branch-light { display: none; stroke: color-mix(in srgb, var(--flow-ink) 48%, #c7fbff); stroke-width: 2.5px; stroke-linecap: round; }
-.has-flow .branch-light { display: inline; opacity: .75; stroke-dasharray: 20 80; animation: branch-sweep 1.5s linear infinite; }
-/* On white, use a saturated stroke rather than a near-white glow. */
-:global(:root:not([data-theme='dark'])) .branch-light { stroke: var(--flow-ink); stroke-width: 3px; opacity: 1; }
-:global(:root:not([data-theme='dark'])) .node-marker { border-color: color-mix(in srgb, var(--flow-ink) 65%, var(--pro-line)); }
-:global(:root:not([data-theme='dark'])) [data-tone='warning'] { --flow-ink: var(--pro-warning-text); }
-.lane-label, .settle-label, .resume-success-label, .resume-failure-label, .submit-timeout-label, .timeout-label { position: absolute; color: var(--pro-muted); font-size: 11px; white-space: nowrap; transform: translateX(-50%); }
-.lane-label { left: calc(100% / 14); top: 91px; transform: translateX(-50%); }
-.settle-label { left: 87%; top: 107px; }
-.resume-success-label { left: calc(500% / 7); top: 137px; }
-.resume-failure-label { left: calc(400% / 7); top: 106px; }
-.submit-timeout-label { left: calc(300% / 7); top: 83px; color: var(--pro-danger); }
-.timeout-label { left: calc(300% / 7); top: 106px; color: var(--pro-warning-text); }
-.node, .filter-pill {
-  position: relative; border: 1px solid transparent; color: var(--pro-muted); background: transparent; font: inherit;
-  transition: background-color .18s, border-color .18s, box-shadow .18s, color .18s;
+@keyframes task-failure-light { to { stroke-dashoffset: -110; } }
+@keyframes task-count-rise {
+  from { fill: var(--flow-ink); }
+  to { fill: var(--pro-text); }
 }
-.filter-pill { cursor: pointer; }
-.node { display: grid; justify-items: center; gap: 2px; padding: 10px 4px 3px; border-radius: 10px; white-space: nowrap; text-align: center; }
-.main-node { height: 100px; align-content: start; }
-.node:not(.main-node) { padding-top: 15px; }
-.node-marker {
-  display: grid; place-items: center; box-sizing: border-box; width: 30px; height: 30px; margin-bottom: 2px;
-  border: 1px solid color-mix(in srgb, var(--flow-ink) 47%, var(--pro-line)); border-radius: 50%; background: var(--pro-surface);
-}
-.node:not(.main-node) .node-marker { width: 20px; height: 20px; }
-.node-marker span { width: 6px; height: 6px; border-radius: 50%; background: var(--flow-ink); }
-.milestone .node-marker span { width: 5px; height: 5px; border-radius: 1px; transform: rotate(45deg); }
-.node-title { color: var(--pro-text); }
-.node small { color: var(--pro-muted); font-size: 11px; }
-.node .failure-note { cursor: help; white-space: normal; max-width: 110px; }
-.node strong { color: var(--pro-text); font-size: 17px; line-height: 1.1; font-variant-numeric: tabular-nums; }
-.filter-pill { display: inline-flex; align-items: center; gap: 6px; padding: 4px 11px; border-color: var(--pro-line); border-radius: 100px; }
-.filter-pill:hover:not(:disabled) {
-  border-color: color-mix(in srgb, var(--flow-ink) 52%, var(--pro-line)); color: var(--flow-ink); background: var(--pro-tint);
-}
-.flow button:focus-visible, .failure-note:focus-visible { outline: 2px solid var(--flow-ink); outline-offset: 2px; }
-.flow button:disabled { cursor: wait; }
-@container (width < 1000px) {
-  .flow-scroll-hint { display: block; margin: 0 0 4px; font-size: 11px; color: var(--pro-muted); }
-}
-@keyframes branch-sweep { from { stroke-dashoffset: 0; } to { stroke-dashoffset: -100; } }
-@media (prefers-reduced-motion: reduce) {
-  .has-flow .branch-light { display: none; }
-  .node, .filter-pill { transition: none; }
-}
+.edge-caption { fill: var(--pro-muted); font-size: 11px; text-anchor: middle; }
+[data-tone='handoff'] .edge-caption { fill: var(--pro-primary); }
+@container task-flow (width < 660px) { .flow-wide { display: none; } .flow-compact { display: block; } }
 </style>

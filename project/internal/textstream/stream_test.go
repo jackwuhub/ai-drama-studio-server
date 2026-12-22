@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"ai-drama-studio-server/internal/upstream"
 )
 
 const validBody = `{"model":"approved-model","stream":true,"messages":[{"role":"user","content":"hello"}],"stream_options":{"include_usage":true}}`
@@ -49,6 +51,52 @@ func TestVerbatimFramesAndUsageTail(t *testing.T) {
 	if err != nil || !result.Complete || result.Frames != 4 || result.RequestID != "req_123" || got != original ||
 		result.Usage == nil || result.Usage.PromptTokens != 3 || result.Usage.CompletionTokens != 2 || result.Usage.TotalTokens != 5 || string(result.Usage.Raw) != usage {
 		t.Fatalf("result=%+v output=%q err=%v", result, got, err)
+	}
+}
+
+func TestLedgerRequestIDCapturedBeforeIncompleteBody(t *testing.T) {
+	c := testClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("X-Oneapi-Request-Id", "ledger-early")
+		fmt.Fprint(w, "data: {\"choices\":[]}\n\n")
+	})
+	var got string
+	ctx := upstream.WithLedgerRequestObserver(t.Context(), func(id string) { got = id })
+	result, err := c.Stream(ctx, []byte(validBody), func([]byte) error {
+		if got != "ledger-early" {
+			t.Fatalf("body delivered before recording header: %q", got)
+		}
+		return nil
+	})
+	if !errors.Is(err, ErrResponse) || result.RequestID != "ledger-early" || got != result.RequestID {
+		t.Fatalf("result=%+v err=%v captured=%q", result, err, got)
+	}
+}
+
+func TestStreamAcceptancePrecedesForwardingAndDoesNotCompletePartialOutput(t *testing.T) {
+	const delta = "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n"
+	c := testClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set(upstream.LedgerRequestIDHeader, "ledger-early")
+		fmt.Fprint(w, ": ping\n\ndata: {\"choices\":[]}\n\n"+delta+delta)
+	})
+	var id string
+	var accepted int
+	ctx := upstream.WithLedgerRequestObserver(t.Context(), func(requestID string) { id = requestID })
+	ctx = WithStreamAccepted(ctx, func() {
+		if id != "ledger-early" {
+			t.Fatalf("acceptance before Request ID: %q", id)
+		}
+		accepted++
+	})
+	result, err := c.Stream(ctx, []byte(validBody), func(frame []byte) error {
+		if string(frame) == delta && accepted != 1 || string(frame) != delta && accepted != 0 {
+			t.Fatalf("acceptance=%d while forwarding %q", accepted, frame)
+		}
+		return nil
+	})
+	if accepted != 1 || result.Complete || !errors.Is(err, ErrResponse) {
+		t.Fatalf("partial stream accepted=%d complete=%t err=%v", accepted, result.Complete, err)
 	}
 }
 

@@ -3,14 +3,13 @@ package jobs
 import (
 	"context"
 
+	"ai-drama-studio-server/internal/jobstate"
 	"ai-drama-studio-server/internal/modelicon"
 	"ai-drama-studio-server/internal/models"
 	"github.com/jackc/pgx/v5"
 )
 
-const billingColumns = `,CASE WHEN j.status='succeeded' OR EXISTS (
- SELECT 1 FROM public.wallet_ledger l WHERE l.entry_type='generation_charge' AND l.user_id=j.user_id
- AND l.source_id=COALESCE(j.reservation_id,j.id) AND -(l.delta_available+l.delta_reserved)=j.charged_points) THEN j.charged_points::text END,
+const billingColumns = `,CASE WHEN job_state.settlement_status='settled' THEN j.charged_points::text END,
  j.reserved_points::text,j.due_points::text,j.refunded_points::text`
 
 // A current-config job has no review or activation ID on its upstream call.
@@ -20,7 +19,8 @@ const hasJobBillingSnapshotSQL = `to_jsonb(j)->>'model_billing_snapshot' IS NOT 
 
 // The owner condition is applied in SQL, before ordering and pagination; a
 // guessed foreign task ID is indistinguishable from a nonexistent ID.
-const publishedResultSQL = `(j.capability <> 'text' AND j.status IN ('succeeded','settlement_pending') AND NULLIF(j.result_reference,'') IS NOT NULL
+const publishedResultSQL = `(j.capability <> 'text' AND j.status IN ('succeeded','settlement_pending','running') AND state_evidence.observed
+   AND state_call.observed_result->>'Reference'=j.result_reference AND NULLIF(j.result_reference,'') IS NOT NULL
  AND j.result_expires_at IS NOT NULL
    AND EXISTS (SELECT 1 FROM public.upstream_calls c WHERE c.job_id=j.id AND c.sequence_no=1
      AND (` + hasJobBillingSnapshotSQL + ` OR c.dispatch_review_id IS NOT NULL OR to_jsonb(c)->>'dispatch_activation_id' IS NOT NULL)))`
@@ -33,13 +33,13 @@ const modelIdentityColumns = `,j.offering_id::text,COALESCE(left(CASE WHEN p.id 
   ELSE ` + jobBillingSnapshotSQL + ` #>> '{upstream_reference,upstream_spec,icon}' END,512),'')`
 
 // Whole-row JSON lookup also works before migration 31 has added the column.
-const generationColumns = `j.id::text,j.capability,o.display_name,j.status,j.charged_points::text,j.created_at,j.updated_at,` + downloadAvailableSQL + billingColumns + modelIdentityColumns + resultColumns + `,to_jsonb(j)->'progress'`
-const userJobsFromSQL = ` FROM public.generation_jobs j JOIN public.model_offerings o ON o.id=j.offering_id LEFT JOIN public.price_versions p ON p.id=j.price_version_id AND p.offering_id=j.offering_id`
+const generationColumns = `j.id::text,j.capability,o.display_name,j.status,j.charged_points::text,j.created_at,j.updated_at,` + downloadAvailableSQL + billingColumns + modelIdentityColumns + resultColumns + `,to_jsonb(j)->'progress',job_state.delivery_status,job_state.settlement_status`
+const userJobsFromSQL = ` FROM public.generation_jobs j JOIN public.model_offerings o ON o.id=j.offering_id LEFT JOIN public.price_versions p ON p.id=j.price_version_id AND p.offering_id=j.offering_id` + jobstate.Join
 const typeFilterSQL = ` AND ($2='' OR CASE WHEN $2='image' THEN j.capability IN ('image_generation','image_edit') WHEN $2='video' THEN j.capability='video_generation' WHEN $2='media' THEN j.capability IN ('image_generation','image_edit','video_generation') ELSE j.capability='text' END)`
 const userTypeScopeSQL = ` WHERE j.user_id=$1::uuid AND j.capability IN ('text','image_generation','image_edit','video_generation')` + typeFilterSQL
 const userListScopeSQL = userTypeScopeSQL + ` AND (NOT $3::boolean OR ` + downloadAvailableSQL + `)`
-const runningMediaSQL = `(j.status IN ('reserved','submitting','queued','running','settlement_pending') AND NOT ` + publishedResultSQL + `)`
-const unfinishedMediaSQL = `(j.status IN ('failed','submit_unknown','expired'))`
+const runningMediaSQL = `(job_state.delivery_status='pending')`
+const unfinishedMediaSQL = `(job_state.delivery_status IN ('failed','unconfirmed','closed'))`
 const userPageFiltersSQL = `
  AND ($4::timestamptz IS NULL OR (j.created_at,j.id)<($4::timestamptz,$5::uuid))
  AND ($7='' OR j.status=$7 OR ($7='in_progress' AND ` + runningMediaSQL + `)
@@ -115,8 +115,21 @@ const userDetailSQL = `SELECT ` + generationColumns + `,
 const adminMediaDetailSQL = `SELECT j.id::text,j.capability` + mediaDetailColumns + ` FROM public.generation_jobs j` + mediaDetailJoins + `
  WHERE j.id=$1::uuid AND j.capability IN ('image_generation','image_edit','video_generation')`
 
+const adminUpstreamDetailSQL = `SELECT j.id::text,j.capability,
+ COALESCE(NULLIF(d.upstream_request_id,''),j.upstream_request_id,''),
+ COALESCE(j.status IN ('running','submit_unknown','settlement_pending') AND j.reservation_id IS NULL
+   AND NULLIF(d.upstream_request_id,'') IS NOT NULL
+   AND (jsonb_typeof(d.observed_result)='object' OR (j.status='submit_unknown' AND d.observed_result IS NULL AND
+     COALESCE(COALESCE(p.upstream_reference,to_jsonb(j)->'model_billing_snapshot'->'upstream_reference')->>'price_multiplier','') <> ''))
+   AND NOT EXISTS (
+     SELECT 1 FROM public.wallet_ledger l WHERE l.user_id=j.user_id AND l.source_id=j.id AND l.entry_type='generation_charge'),false), ` + closeEligibleSQL + `,
+ ` + jobstate.TaskStatus + `,job_state.delivery_status,` + adminStatusReasonSQL + `,job_review.review_reason
+ FROM public.generation_jobs j LEFT JOIN public.upstream_calls d ON d.job_id=j.id AND d.sequence_no=1
+ LEFT JOIN public.price_versions p ON p.id=j.price_version_id AND p.offering_id=j.offering_id` + jobstate.Join + `
+ WHERE j.id=$1::uuid`
+
 const adminJobsFromSQL = ` FROM public.generation_jobs j JOIN public.users u ON u.id=j.user_id
- JOIN public.model_offerings o ON o.id=j.offering_id LEFT JOIN public.price_versions p ON p.id=j.price_version_id AND p.offering_id=j.offering_id`
+  JOIN public.model_offerings o ON o.id=j.offering_id LEFT JOIN public.price_versions p ON p.id=j.price_version_id AND p.offering_id=j.offering_id` + jobstate.Join
 const adminListScopeSQL = ` WHERE ($1='' OR u.account_normalized=lower($1))` + typeFilterSQL + `
   AND ($3::timestamptz IS NULL OR j.created_at >= $3)
   AND ($4::timestamptz IS NULL OR j.created_at < $4)
@@ -126,12 +139,23 @@ const adminListScopeSQL = ` WHERE ($1='' OR u.account_normalized=lower($1))` + t
 // Keep historical terminal states in storage; the operator list groups them as failures.
 const adminDisplayStatusSQL = `(CASE WHEN j.status='expired' THEN 'failed' ELSE j.status END)`
 
-const adminListSQL = `SELECT j.id::text,u.account,j.capability,o.display_name,` + adminDisplayStatusSQL + `,j.charged_points::text,j.created_at` + billingColumns + `,
-  (j.refunded_points<j.charged_points AND ` + postedChargeSQL + `),upstream.consume_raw,upstream.refund_raw,upstream.net_usd` + modelIdentityColumns + `,o.upstream_model_id,
-   CASE WHEN j.status='expired' AND j.error_code='OPERATOR_CLOSED' THEN 'operator_closed'
+// Filter by the same delivery outcome that appears in the task list, without
+// changing the raw workflow state used by operator actions or older callers.
+const adminTaskFilterStatusSQL = jobstate.TaskStatus
+
+const adminStatusReasonSQL = `CASE WHEN j.status='expired' AND j.error_code='OPERATOR_CLOSED' THEN 'operator_closed'
         WHEN j.status='expired' AND j.error_code='SUBMIT_TIMEOUT_UNCONFIRMED' THEN 'submit_timeout_unconfirmed'
         WHEN j.status='expired' THEN 'legacy_expired'
-        WHEN j.status='submit_unknown' AND j.error_code='UPSTREAM_RESPONSE_INCOMPLETE' THEN 'response_incomplete' ELSE '' END
+        WHEN j.status='failed' AND j.error_code='UPSTREAM_FAILED' THEN 'upstream_failed'
+        WHEN j.status='failed' AND j.error_code IN ('content_policy_violation','content_filter','invalid_request_error',
+          'invalid_parameter','model_not_found','insufficient_quota','rate_limit_exceeded','server_error',
+          'upstream_rejected','upstream_cancelled') THEN j.error_code
+         WHEN j.status='submit_unknown' AND j.error_code='UPSTREAM_RESPONSE_INCOMPLETE' THEN 'response_incomplete'
+          WHEN j.status='submit_unknown' AND j.error_code='UPSTREAM_RESULT_UNTRACEABLE' THEN 'result_unverified' ELSE '' END`
+
+const adminListSQL = `SELECT j.id::text,u.account,j.capability,o.display_name,` + adminDisplayStatusSQL + `,j.charged_points::text,j.created_at` + billingColumns + `,
+  (j.refunded_points<j.charged_points AND ` + postedChargeSQL + `),upstream.consume_raw,upstream.refund_raw,upstream.net_usd` + modelIdentityColumns + `,o.upstream_model_id,` +
+	adminStatusReasonSQL + `,job_state.delivery_status,job_state.settlement_status,job_review.review_reason
 ` + adminJobsFromSQL + `
 LEFT JOIN LATERAL (
   SELECT (sum(c.consume_raw) FILTER (WHERE c.reconciliation_status='matched' OR c.consume_raw<>0 OR c.refund_raw<>0))::text AS consume_raw,
@@ -142,7 +166,9 @@ LEFT JOIN LATERAL (
     )) THEN sum(c.consume_raw-c.refund_raw)::text END AS net_usd
   FROM public.upstream_calls c WHERE c.job_id=j.id
  ) upstream ON true` + adminListScopeSQL + `
-  AND ($7='' OR ` + adminDisplayStatusSQL + `=$7 OR ($7='expired' AND j.status='expired'))
+    AND ($7='' OR ` + adminTaskFilterStatusSQL + `=$7 OR ($7 IN ('expired','settlement_pending','queued','reserved') AND j.status=$7))
+   AND ($11='' OR job_state.settlement_status=$11 OR ($11='processing' AND job_state.settlement_status IN ('awaiting_evidence','awaiting_bill','pending'))
+        OR ($11='settled' AND job_state.settlement_status='not_applicable')) AND (NOT $12::boolean OR ` + jobstate.DeliveryReview + `)
   AND ($9::timestamptz IS NULL OR (j.created_at,j.id)<($9::timestamptz,$10::uuid))
   ORDER BY j.created_at DESC,j.id DESC LIMIT $8`
 
@@ -152,7 +178,9 @@ const userKeyStatusCountsSQL = `SELECT j.status,count(*)` + userJobsFromSQL + us
 const userGenerationSummarySQL = `SELECT count(*),count(*) FILTER (WHERE ` + runningMediaSQL + `),count(*) FILTER (WHERE ` + downloadAvailableSQL +
 	`),count(*) FILTER (WHERE ` + unfinishedMediaSQL + `)` + userJobsFromSQL + userTypeScopeSQL +
 	` AND (CASE WHEN $3::text='' THEN true WHEN $3::text='none' THEN j.api_key_id IS NULL ELSE j.api_key_id=($3::text)::uuid END)`
-const adminStatusCountsSQL = `SELECT ` + adminDisplayStatusSQL + `,count(*)` + adminJobsFromSQL + adminListScopeSQL + ` GROUP BY ` + adminDisplayStatusSQL
+const adminStatusCountsSQL = `SELECT ` + adminTaskFilterStatusSQL + `,count(*)` + adminJobsFromSQL + adminListScopeSQL + `
+  AND ($7='' OR job_state.settlement_status=$7 OR ($7='processing' AND job_state.settlement_status IN ('awaiting_evidence','awaiting_bill','pending'))
+       OR ($7='settled' AND job_state.settlement_status='not_applicable')) AND (NOT $8::boolean OR ` + jobstate.DeliveryReview + `) GROUP BY ` + adminTaskFilterStatusSQL
 
 // readRepository owns only the SQL projections and scans. Validation, public
 // capability mapping, error translation and pagination remain Service policy.
@@ -162,13 +190,13 @@ func scanGeneration(row pgx.Row, destinations ...any) (Generation, error) {
 	var j Generation
 	var progress []byte
 	base := []any{&j.ID, &j.Type, &j.Model, &j.Status, &j.ChargedPoints, &j.CreatedAt, &j.UpdatedAt, &j.DownloadAvailable,
-		&j.ActualChargedPoints, &j.ReservedPoints, &j.DuePoints, &j.RefundedPoints, &j.OfferingID, &j.Icon, &j.ResultState, &j.ResultExpiresAt, &progress}
+		&j.ActualChargedPoints, &j.ReservedPoints, &j.DuePoints, &j.RefundedPoints, &j.OfferingID, &j.Icon, &j.ResultState, &j.ResultExpiresAt, &progress,
+		&j.DeliveryStatus, &j.SettlementStatus}
 	err := row.Scan(append(base, destinations...)...)
 	if err == nil {
 		j.Model = models.PublicModelDisplayName(j.Model)
 		j.Icon = modelicon.Public(j.Icon)
 		j.Progress = generationProgress(progress)
-		j.SettlementStatus = settlementStatus(j.ActualChargedPoints, j.DuePoints)
 	}
 	return j, err
 }
@@ -224,9 +252,16 @@ func (r readRepository) adminMediaDetail(ctx context.Context, id string) (AdminM
 	return j, err
 }
 
+func (r readRepository) adminUpstreamDetail(ctx context.Context, id string) (AdminMediaDetail, error) {
+	var j AdminMediaDetail
+	err := r.q.QueryRow(ctx, adminUpstreamDetailSQL, id).Scan(&j.ID, &j.Type, &j.UpstreamRequestID, &j.CanManuallySettle, &j.CanClose,
+		&j.Status, &j.DeliveryStatus, &j.StatusReason, &j.ReviewReason)
+	return j, err
+}
+
 func (r readRepository) adminList(ctx context.Context, f AdminFilter, anchor *pageAnchor, fetchLimit int) ([]AdminJob, error) {
 	afterTime, afterID := anchorArgs(anchor)
-	rows, err := r.q.Query(ctx, adminListSQL, f.Username, f.Type, f.From, f.To, f.ModelID, f.OfferingID, f.Status, fetchLimit, afterTime, afterID)
+	rows, err := r.q.Query(ctx, adminListSQL, f.Username, f.Type, f.From, f.To, f.ModelID, f.OfferingID, f.Status, fetchLimit, afterTime, afterID, f.SettlementStatus, f.NeedsReview)
 	if err != nil {
 		return nil, err
 	}
@@ -237,25 +272,15 @@ func (r readRepository) adminList(ctx context.Context, f AdminFilter, anchor *pa
 		var upstreamModel string
 		if err := rows.Scan(&j.ID, &j.Username, &j.Type, &j.Model, &j.Status, &j.ChargedPoints, &j.CreatedAt,
 			&j.ActualChargedPoints, &j.ReservedPoints, &j.DuePoints, &j.RefundedPoints, &j.Refundable,
-			&j.UpstreamConsumeRaw, &j.UpstreamRefundRaw, &j.UpstreamNetUSD, &j.ModelID, &j.Icon, &upstreamModel, &j.StatusReason); err != nil {
+			&j.UpstreamConsumeRaw, &j.UpstreamRefundRaw, &j.UpstreamNetUSD, &j.ModelID, &j.Icon, &upstreamModel, &j.StatusReason,
+			&j.DeliveryStatus, &j.SettlementStatus, &j.ReviewReason); err != nil {
 			return nil, err
 		}
 		// Platform IDs are opaque. Use the upstream name only to choose a known icon.
 		j.Icon = modelicon.ForModel(j.Icon, upstreamModel)
-		j.SettlementStatus = settlementStatus(j.ActualChargedPoints, j.DuePoints)
 		items = append(items, j)
 	}
 	return items, rows.Err()
-}
-
-func settlementStatus(posted, due *string) string {
-	if posted != nil {
-		return "charged"
-	}
-	if due != nil {
-		return "pending"
-	}
-	return "unknown"
 }
 
 func (r readRepository) statusCounts(ctx context.Context, sql string, args ...any) (map[string]int64, error) {

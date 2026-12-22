@@ -121,6 +121,27 @@ func rowStep(sql string, values ...any) storeStep {
 	return storeStep{sql: sql, row: storeRow{values: values}}
 }
 
+func walletFundingStep(t *testing.T, minimum, available string) storeStep {
+	t.Helper()
+	parsed, err := wallet.ParseAmount(available)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := wallet.ParseAmount(minimum)
+	if err != nil {
+		t.Fatal(err)
+	}
+	step := rowStep("SELECT available_points>0 AND available_points >= $2::text::numeric",
+		parsed.Sign() > 0 && parsed.Cmp(want) >= 0)
+	step.queryArgs = func(args []any) {
+		t.Helper()
+		if !reflect.DeepEqual(args, []any{testUser, want.String()}) {
+			t.Fatalf("unexpected wallet funding requirement: %v; expected %s", args, want.String())
+		}
+	}
+	return step
+}
+
 func activationSchemaStep(available bool) storeStep {
 	return rowStep("to_regclass('public.model_activation_contracts')", available)
 }
@@ -168,14 +189,13 @@ func TestPostpayRequestPricedTextHoldsOneRequest(t *testing.T) {
 			activationSchemaStep(false),
 			rowStep("FOR SHARE OF p,c,t", testPrice, testOffering, []byte(`{"unit":"request","per_request":"2.000001"}`), "scope"),
 			rowStep("WITH eligible AS", "upstream-text", testReview, "scope", []byte(`{}`), "99.000000", []byte(`{}`), models.PriceSource{PriceMultiplier: "2"}),
-			rowStep("SELECT available_points>0", true),
-			rowStep("INSERT INTO public.generation_jobs", testJob),
-			rowStep("INSERT INTO public.upstream_calls", testCall),
+			walletFundingStep(t, "2.000001", available),
 		)
-		steps = append(steps, postpayWalletSteps(available)...)
 		wantErr := error(wallet.ErrInsufficientPoints)
 		if available == "2.000001" {
 			wantErr = nil
+			steps = append(steps, rowStep("INSERT INTO public.generation_jobs", testJob), rowStep("INSERT INTO public.upstream_calls", testCall))
+			steps = append(steps, postpayWalletSteps(available)...)
 			steps = append(steps, writeStep("UPDATE public.wallets"), storeStep{sql: "INSERT INTO public.wallet_ledger", exec: func(args []any) (pgconn.CommandTag, error) {
 				if args[2] != "generation_reserve" || args[3] != testJob || args[4] != "-2.000001" || args[5] != "2.000001" || args[6] != "0.000000" {
 					t.Fatalf("wrong ledger posting: %v", args)
@@ -210,7 +230,7 @@ func TestPostpayTokenTextDoesNotHoldWalletFunds(t *testing.T) {
 		activationSchemaStep(false),
 		rowStep("FOR SHARE OF p,c,t", testPrice, testOffering, []byte(`{"unit":"token","per_1000_uncached_input":"1","per_1000_output":"2","per_1000_cache_read":"0","per_1000_cache_write":"0"}`), "scope"),
 		rowStep("WITH eligible AS", "upstream-text", testReview, "scope", []byte(`{}`), "99.000000", []byte(`{}`), models.PriceSource{PriceMultiplier: "2"}),
-		rowStep("SELECT available_points>0", true),
+		walletFundingStep(t, "0", "0.000001"),
 		rowStep("INSERT INTO public.generation_jobs", testJob),
 		rowStep("INSERT INTO public.upstream_calls", testCall),
 	)}
@@ -220,8 +240,63 @@ func TestPostpayTokenTextDoesNotHoldWalletFunds(t *testing.T) {
 	}
 }
 
+func TestPostpayLegacyRequestPricedMediaMustCoverVerifiedQuote(t *testing.T) {
+	const capability = "image_generation"
+	const modelID = "legacy-request-priced-image"
+	const quote = "2.000001"
+	now := time.Now().UTC()
+	rule := []byte(`{"unit":"request","per_request":"2.000001"}`)
+	constraints := []byte(`{"quote_contract":{"fixed_maximum":1,"platform_maximum":1,"parameters":{}}}`)
+	contract := pricing.Contract{ID: testReview, Reviewed: true, TestPassed: true, Unit: pricing.Request,
+		FixedMaximum: 1, PlatformMaximum: 1, ReviewMaxPoints: quote, AllowedParameters: map[string]pricing.ParameterSpec{}}
+	price := pricing.Version{ID: testPrice, OfferingID: testOffering, Rule: pricing.Rule{Unit: pricing.Request, PerRequest: quote}}
+	req := PostpayRequest{ReserveRequest: storeRequest(), ModelID: modelID, Capability: capability, Endpoint: capability}
+	bounds, err := pricing.DeriveBounds(contract, price, req.RequestParameters)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		balance string
+		wantErr error
+	}{{quote, nil}, {"2.000000", wallet.ErrInsufficientPoints}} {
+		t.Run(tc.balance, func(t *testing.T) {
+			usage := []byte(`{"requests":1}`)
+			steps := append(initialStoreSteps(), rowStep("public.schema_migrations", true), rowStep("public.model_offerings", testOffering),
+				admissionTimeStep(req.KeyID, now), activationSchemaStep(false),
+				rowStep("FROM public.quotes", testOffering, testPrice, quote, quote, now.Add(time.Minute), false), activationSchemaStep(false),
+				rowStep("FOR SHARE OF p", testOffering, modelID, "Legacy image", "", capability, []byte(`{"n":1}`),
+					"request", "points per request", quote, testReview, constraints, testPrice, 1, now.Add(-time.Minute), (*time.Time)(nil), rule),
+				rowStep("JOIN public.quote_usage_evidence", usage, usage, []byte(req.RequestParameters), bounds.Fingerprint),
+				rowStep("WITH eligible AS", "upstream-image", testReview, "scope", constraints, quote, []byte(`{}`), models.PriceSource{}),
+				walletFundingStep(t, quote, tc.balance))
+			if tc.wantErr == nil {
+				intent := rowStep("INSERT INTO public.generation_jobs", testJob)
+				intent.queryArgs = func(args []any) {
+					if args[9] != quote || args[10] != quote {
+						t.Fatalf("legacy hold must equal the verified fixed fee: %v", args)
+					}
+				}
+				steps = append(steps, writeStep("UPDATE public.quotes"), intent, rowStep("INSERT INTO public.upstream_calls", testCall))
+				steps = append(steps, postpayWalletSteps(tc.balance)...)
+				steps = append(steps, writeStep("UPDATE public.wallets"), storeStep{sql: "INSERT INTO public.wallet_ledger", exec: func(args []any) (pgconn.CommandTag, error) {
+					if args[2] != "generation_reserve" || args[3] != testJob || args[4] != "-"+quote || args[5] != quote || args[6] != "0.000000" {
+						t.Fatalf("incorrect legacy hold posting: %v", args)
+					}
+					return pgconn.NewCommandTag("INSERT 1"), nil
+				}})
+			}
+			tx := &storeTx{t: t, steps: steps}
+			job, err := (Store{}).AdmitPostpayTx(t.Context(), tx, req)
+			if !errors.Is(err, tc.wantErr) || (job.JobID == testJob) != (tc.wantErr == nil) || len(tx.steps) != 0 {
+				t.Fatalf("job=%+v err=%v want=%v remaining=%d", job, err, tc.wantErr, len(tx.steps))
+			}
+		})
+	}
+}
+
 func TestPostpayRejectsNonpositiveWalletBeforeDispatchIntent(t *testing.T) {
-	for _, key := range []string{"", testKey} {
+	for _, tc := range []struct{ key, balance string }{{"", "0"}, {testKey, "-0.000001"}} {
+		key := tc.key
 		req := PostpayRequest{ReserveRequest: storeRequest(), ModelID: "public-text", Capability: "text", Endpoint: "chat"}
 		req.QuoteID, req.KeyID = "", key
 		steps := append(initialStoreSteps(),
@@ -235,7 +310,7 @@ func TestPostpayRejectsNonpositiveWalletBeforeDispatchIntent(t *testing.T) {
 		if key != "" {
 			steps = append(steps, activationSchemaStep(false), lockKeyForAdmissionStep(), rowStep("k.model_access_mode", true))
 		}
-		steps = append(steps, rowStep("SELECT available_points>0 FROM public.wallets WHERE user_id=$1 FOR UPDATE", false))
+		steps = append(steps, walletFundingStep(t, "0", tc.balance))
 		tx := &storeTx{t: t, steps: steps}
 		job, err := (Store{}).AdmitPostpayTx(t.Context(), tx, req)
 		if !errors.Is(err, wallet.ErrInsufficientPoints) || job.JobID != "" || len(tx.steps) != 0 {

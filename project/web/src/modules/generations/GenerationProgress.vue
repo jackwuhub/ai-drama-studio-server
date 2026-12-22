@@ -2,30 +2,24 @@
 import { computed, onMounted, onScopeDispose, ref } from 'vue'
 import type { Generation } from '../../api/types'
 import { formatBusinessNumber, formatBusinessPercent } from '../../shared/business-number.ts'
+import { taskDeliveryProgressLabel } from './status.ts'
 
 const props = defineProps<{ task: Generation }>()
 const activeStatuses = new Set(['reserved', 'submitting', 'queued', 'pending', 'running', 'processing', 'in_progress', 'submit_unknown', 'settlement_pending'])
-const active = computed(() => activeStatuses.has(props.task.status))
-const resultReady = computed(() => !['failed', 'expired'].includes(props.task.status) &&
-  (props.task.status === 'succeeded' || props.task.status === 'settlement_pending' || props.task.result_state === 'available'))
-const label = computed(() => {
+const active = computed(() => !['failed', 'closed'].includes(props.task.delivery_status ?? '') && activeStatuses.has(props.task.status))
+const resultReady = computed(() => {
   const task = props.task
-  if (task.status === 'failed') return '生成失败'
-  if (task.status === 'expired') return '任务已过期'
-  if (task.status === 'settlement_pending') return '生成完成，结算确认中'
-  if (resultReady.value) return '生成完成'
-  if (!active.value) return '进度暂不可用'
-  if (task.status === 'submit_unknown') return '提交待确认'
-  if (task.status === 'submitting') return '正在提交'
-  if (task.progress?.stage === 'reconciling') return '结果已获取，正在确认结算'
-  if (task.progress?.stage === 'fetching_result') return '正在获取结果'
-  if (task.progress?.stage === 'queued' || task.status === 'queued' || task.status === 'reserved') return '排队中'
-  return '生成中'
+  if (task.delivery_status) return task.delivery_status === 'delivered'
+  if (['failed', 'expired'].includes(task.status)) return false
+  if (task.result_state === 'available' || task.result_state === 'expired') return true
+  // Legacy succeeded responses without result state predate the delivery projection.
+  return task.status === 'succeeded' && (!task.result_state || task.type === 'text')
 })
+const label = computed(() => taskDeliveryProgressLabel(props.task, resultReady.value))
 const percent = computed(() => {
   if (resultReady.value) return 100
   if (!active.value) return undefined
-  if (props.task.status === 'submit_unknown' || props.task.progress?.stage === 'reconciling') return undefined
+  if (props.task.delivery_status === 'unconfirmed' || props.task.status === 'submit_unknown' || props.task.status === 'settlement_pending' || props.task.progress?.stage === 'reconciling') return undefined
   const value = props.task.progress?.percent
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 100 ? value : undefined
 })
@@ -46,7 +40,7 @@ const elapsed = computed(() => {
 </script>
 
 <template>
-  <div class="generation-progress" :class="{ failed: task.status === 'failed' }">
+  <div class="generation-progress" :class="{ failed: task.delivery_status === 'failed' || (!task.delivery_status && task.status === 'failed') }">
     <div class="progress-label"><span>{{ label }}</span><span v-if="percent !== undefined">{{ formatBusinessPercent(percent) }}</span></div>
     <progress v-if="showBar" :value="percent" max="100" :aria-label="label" />
     <div v-if="elapsed" class="muted progress-elapsed">{{ elapsed }}</div>

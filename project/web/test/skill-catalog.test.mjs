@@ -6,13 +6,13 @@ import { createRenderer, h, nextTick } from 'vue'
 import { compileScript, parse } from 'vue/compiler-sfc'
 import { ApiClient, ApiError } from '../src/api/client.ts'
 import { renderManualMarkdown } from '../src/modules/skills/manual-markdown.ts'
+import { loadWorkspace } from './fixtures/load-workspace.mjs'
+import { createMockApi } from './fixtures/mock.ts'
 
 const read = file => readFileSync(new URL(file, import.meta.url), 'utf8')
 const tsUrl = file => new URL(`../src/${file}.ts`, import.meta.url).href
 const toModule = source => `data:text/javascript,${encodeURIComponent(source)}`
 const transpile = source => ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText
-const mockUrl = tsUrl('api/mock')
-const { createMockApi } = await import(mockUrl)
 const roots = ['art', 'era', 'cinema', 'story', 'video_profile', 'workflow']
 const preview = '/api/v1/admin/skill-catalog/previews/art.mock_landscape'
 const customInput = { kind: 'art', label: '自定义插画', suggestion: '观察色块', markdown: '# 手册\n\n<script>bad()</script>' }
@@ -266,17 +266,29 @@ test('manual formatting keeps tables and lists without executing or fetching emb
 })
 
 test('workspace defaults to catalog, retries list errors, and refreshes the active tab without resetting record pagination', async () => {
-  const apiUrl = toModule(`export * from '${tsUrl('api/types')}'; export * from '${tsUrl('api/client')}'`)
-  const modules = { vue: import.meta.resolve('vue'), '../api': apiUrl, '../api/mock': mockUrl, '../api/types': tsUrl('api/types'), '../shared/sensitive-attempt': tsUrl('shared/sensitive-attempt'), '../shared/points.ts': tsUrl('shared/points'), '../shared/business-time.ts': tsUrl('shared/business-time'), '../utils/referral-groups': tsUrl('utils/referral-groups') }
-  const source = transpile(read('../src/workspace/use-workspace.ts')).replaceAll('import.meta.env.', 'env.').replace(/from ['"]([^'"]+)['"]/g, (_, name) => `from ${JSON.stringify(modules[name])}`)
-  const { useWorkspace } = await import(toModule(`const env = { VITE_API_MODE: 'mock' }; ${source}`))
+  const mockUrl = new URL('./fixtures/mock.ts', import.meta.url).href
+  const useWorkspace = await loadWorkspace(`
+    import { createMockApi } from '${mockUrl}';
+    export class ApiClient {
+      constructor(domain) {
+        const api = createMockApi(domain);
+        return Object.assign(api, {
+          async me() { throw new ApiError('请先登录', 401) },
+          async paymentStatus() { return { enabled: false } },
+        });
+      }
+    }
+  `)
   const renderer = createRenderer({ createComment: () => ({}), insert() {}, remove() {} })
   let workspace
   const app = renderer.createApp({ setup() { workspace = useWorkspace('admin'); return () => null } })
-  app.mount({})
   const previousDocument = globalThis.document
-  globalThis.document = { removeEventListener() {} }
+  const previousWindow = globalThis.window
+  globalThis.document = { addEventListener() {}, removeEventListener() {} }
+  globalThis.window = { setInterval() {}, clearInterval() {} }
+  app.mount({})
   try {
+    await nextTick()
     const calls = []
     workspace.profile.value = { id: 'ops' }
     workspace.api.setToken('operator')
@@ -337,6 +349,7 @@ test('workspace defaults to catalog, retries list errors, and refreshes the acti
   } finally {
     app.unmount()
     globalThis.document = previousDocument
+    globalThis.window = previousWindow
   }
 })
 

@@ -1,3 +1,5 @@
+import type { TaskDeliveryStatus, TaskSettlementStatus, TaskSettlementWireStatus } from '../../api/types'
+
 const statuses: Readonly<Record<string, string>> = {
   reserved: '已预占', submitting: '提交中', queued: '排队中', running: '处理中',
   succeeded: '已完成', failed: '失败', submit_unknown: '提交待确认',
@@ -15,11 +17,61 @@ export function inProgressCount(counts: Record<string, number>) {
 }
 
 export function generationStatusLabel(status: string) {
-  return Object.hasOwn(statuses, status) ? statuses[status] : status
+  if (Object.hasOwn(statuses, status)) return statuses[status]
+  return ['pending', 'processing', 'in_progress'].includes(status) ? statuses.running : '状态暂不可用'
 }
 
-export function taskSettlementLabel(task: { settlement_status?: string; actual_charged_points?: string | null; due_points?: string | null }) {
-  if (task.settlement_status === 'charged' || (task.settlement_status == null && task.actual_charged_points != null)) return '已结算'
-  if (task.settlement_status === 'pending' || (task.settlement_status == null && task.due_points != null)) return '待结算'
-  return '—'
+const settlementLabels: Record<TaskSettlementStatus, string> = {
+  not_applicable: '已结算', processing: '结算中', awaiting_evidence: '结算中', awaiting_bill: '结算中', pending: '结算中', settled: '已结算',
+}
+const legacySettlements: Partial<Record<TaskSettlementWireStatus, TaskSettlementStatus>> = {
+  charged: 'settled', not_charged: 'not_applicable', response_incomplete: 'awaiting_evidence',
+}
+export const settlementStatusOptions = [
+  { value: '', label: '全部账务状态' },
+  ...(['processing', 'settled'] as const).map(value => ({ value, label: settlementLabels[value] })),
+]
+export function taskSettlementReason(status?: TaskSettlementWireStatus) {
+  if (status === 'awaiting_bill') return '等待上游账单'
+  if (status === 'pending') return '金额已确认，尚未入账'
+  if (status === 'awaiting_evidence' || status === 'response_incomplete') return '等待核实用量或计费依据'
+  return ''
+}
+export function taskSettlementLabel(task: { settlement_status?: TaskSettlementWireStatus; actual_charged_points?: string | null; due_points?: string | null }) {
+  const status = task.settlement_status
+  if (!status || status === 'unknown') {
+    if (task.actual_charged_points != null) return settlementLabels.settled
+    if (task.due_points != null) return settlementLabels.pending
+    return '—'
+  }
+  const resolved = Object.hasOwn(legacySettlements, status) ? legacySettlements[status] : status
+  return resolved && Object.hasOwn(settlementLabels, resolved) ? settlementLabels[resolved as TaskSettlementStatus] : '—'
+}
+
+const deliveryLabels: Record<TaskDeliveryStatus, string> = {
+  pending: '等待交付', delivered: '已完成', unconfirmed: '交付待确认', failed: '交付失败', closed: '已关闭，未交付',
+}
+export function taskDeliveryLabel(status?: TaskDeliveryStatus) {
+  return status && Object.hasOwn(deliveryLabels, status) ? deliveryLabels[status] : '—'
+}
+
+export function taskDeliveryProgressLabel(task: { status: string; delivery_status?: TaskDeliveryStatus; progress?: { stage?: string } }, delivered = task.delivery_status === 'delivered') {
+  if (delivered) return taskDeliveryLabel('delivered')
+  if (task.delivery_status === 'closed' || task.delivery_status === 'failed') return taskDeliveryLabel(task.delivery_status)
+  if (task.status === 'submit_unknown') return generationStatusLabel(task.status)
+  if (task.delivery_status === 'unconfirmed') return taskDeliveryLabel('unconfirmed')
+  if (task.status === 'settlement_pending' || (task.status === 'succeeded' && task.delivery_status === 'pending')) return taskDeliveryLabel('pending')
+  if (task.status === 'running' || task.status === 'queued') {
+    if (task.progress?.stage === 'reconciling') return '正在确认结果'
+    if (task.progress?.stage === 'fetching_result') return '正在获取结果'
+    if (task.progress?.stage === 'queued') return generationStatusLabel('running')
+  }
+  if (task.status === 'queued') return generationStatusLabel('running')
+  if (task.status === 'reserved') return generationStatusLabel('submitting')
+  return generationStatusLabel(task.status)
+}
+
+export function upstreamQueueNote(task: { status: string; delivery_status?: TaskDeliveryStatus; progress?: { stage?: string } }) {
+  return (!task.delivery_status || task.delivery_status === 'pending') &&
+    (task.status === 'queued' || (task.status === 'running' && task.progress?.stage === 'queued')) ? '上游排队中' : ''
 }

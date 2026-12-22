@@ -26,8 +26,10 @@
   --material-control-edge: #ffffff45;
   --material-control-shadow: inset 0 1px var(--material-control-edge), 0 1px 3px var(--material-depth);
   --material-option-track: var(--pro-subtle);
-  --material-option-fill: var(--pro-elevated);
-  --material-option-shadow: inset 0 0 0 1px var(--material-edge), inset 0 1px var(--material-control-edge), 0 1px 3px var(--material-depth);
+  --material-option-fill: var(--pro-tint);
+  --material-option-ink: var(--pro-primary);
+  --material-option-edge: var(--pro-accent-line);
+  --material-option-shadow: inset 0 0 0 1px var(--material-option-edge), inset 0 1px var(--material-control-edge), 0 1px 3px var(--material-depth);
 }
 :root[data-workspace-glass][data-theme='dark'] {
   --material-edge: #ffffff1f;
@@ -56,7 +58,7 @@
 :root[data-workspace-glass] .pro-content .overview-heading :is(p, .updated-at) { color: var(--pro-muted); }
 :root[data-workspace-glass] .pro-content .overview-heading .eyebrow { color: var(--pro-primary); border-color: var(--material-edge); }
 :root[data-workspace-glass] :is(.pro-content, .ant-modal, .ant-drawer) :is(
-  .filter-form, .stat-tile, .queue-summary-item, .resource-metric, .finance-charts > div,
+  .filter-form, .stat-tile, .queue-summary-item, .resource-metric,
   .chart-focus, .result-panel, .model-panel, .model-guide, .price-panel, .referral-groups,
   .test-input-panel, .test-skill-panel, .common-config
 ) {
@@ -76,7 +78,27 @@
 /* Keep data and editable controls clear even through a translucent shell. */
 :root[data-workspace-glass] :is(.pro-content, .ant-modal, .ant-drawer) .ant-table { background: var(--pro-surface); }
 
+/* Retint only Ant's full Empty illustration; custom artwork and compact list placeholders stay intact. */
+:root[data-workspace-glass] .ant-empty-image:has(> svg[viewBox='0 0 184 152']) { height: 72px; }
+:root[data-workspace-glass] .ant-empty-image > svg[viewBox='0 0 184 152'] { opacity: 1 !important; }
+:root[data-workspace-glass] .ant-empty-image > svg[viewBox='0 0 184 152'] [fill='#F5F5F7'] { fill: var(--pro-tint); }
+:root[data-workspace-glass] .ant-empty-image > svg[viewBox='0 0 184 152'] [fill='#AEB8C2'] { fill: var(--pro-accent-line); }
+:root[data-workspace-glass] .ant-empty-image > svg[viewBox='0 0 184 152'] [fill='url(#linearGradient-1)'] { fill: var(--pro-raised); }
+:root[data-workspace-glass] .ant-empty-image > svg[viewBox='0 0 184 152'] [fill='#DCE0E6'] {
+  fill: color-mix(in srgb, var(--pro-primary) 46%, var(--pro-tint));
+}
+:root[data-workspace-glass] .ant-empty-image > svg[viewBox='0 0 184 152'] [fill='#FFF'] { fill: var(--pro-surface); }
+
 /* Shared Ant overrides, including portalled components, without restyling the navigation. */
+:root[data-workspace-glass] :is(.pro-content, .pro-auth-content, .ant-modal, .ant-drawer, .ant-popover) .ant-btn:where(:not(.ant-btn-icon-only, .ant-btn-circle, .ant-btn-block, .ant-btn-link, .ant-btn-text)) {
+  padding-inline: .85em;
+}
+:root[data-workspace-glass] :is(.pro-content, .pro-auth-content, .ant-modal, .ant-drawer, .ant-popover) .ant-btn.action-view:not(:is(:disabled, .ant-btn-disabled)) {
+  color: var(--pro-text);
+}
+:root[data-workspace-glass] :is(.pro-content, .pro-auth-content, .ant-modal, .ant-drawer, .ant-popover) .ant-btn.ant-btn-dangerous:not(.ant-btn-primary):not(:is(:disabled, .ant-btn-disabled)) {
+  color: var(--pro-danger);
+}
 :root[data-workspace-glass] :is(.pro-content, .pro-auth-content, .ant-modal, .ant-drawer, .ant-popover) :is(
   .ant-btn-default, .ant-btn-dashed, .ant-btn-primary, .ant-segmented,
   .filter-pill, .detail-action, .data-toggle, .billing-toggle, .live-help, .links-grid button
@@ -116,7 +138,7 @@
 ) {
   background: var(--material-option-fill);
   box-shadow: var(--material-option-shadow);
-  color: var(--pro-text);
+  color: var(--material-option-ink);
 }
 :root[data-workspace-glass] :is(.pro-content, .ant-modal, .ant-drawer) .ant-tag { border-radius: 999px; }
 :root[data-workspace-glass] :is(.pro-content, .pro-auth-content, .ant-modal, .ant-drawer) :is(.ant-alert, .ant-input, .ant-input-affix-wrapper, .ant-select-selector, .ant-picker) {
@@ -142,6 +164,16 @@
   height: calc(100% - 16px);
   margin: 8px;
 }
+
+/* Teleported bodies do not inherit page spacing. Keep direct body blocks,
+   including explanatory text next to alerts, apart in every state. Do not
+   apply this rule inside forms, tables, or custom stacked layouts. */
+:root[data-workspace-glass] :where(.ant-modal-body, .ant-drawer-body) > :where(
+  .ant-descriptions, .ant-alert, .ant-table-wrapper, .ant-form, .ant-card, .ant-list, .ant-btn, .ant-space, dl, section, p, h2, h3, h4
+) + :where(.ant-alert, .ant-form, .ant-btn, .ant-space, .ant-card, .ant-descriptions, .ant-table-wrapper, .ant-list, dl, section, p, h2, h3, h4) {
+  margin-block-start: 14px;
+}
+
 :root[data-workspace-glass] :is(.ant-popover-inner, .ant-dropdown-menu, .ant-select-dropdown, .ant-picker-panel-container, .ant-tooltip-inner, .plot-tooltip, .chart-tooltip, .pro-content .tooltip) {
   border-radius: var(--material-inset-radius);
   background: var(--material-popup);
@@ -182,6 +214,14 @@
 /* At small widths the drawer reaches across the screen; preserve its tap targets. */
 @media (max-width: 560px) {
   :root[data-workspace-glass] .ant-drawer-content { width: calc(100% - 8px); height: calc(100% - 8px); margin: 4px; }
+}
+
+/* Dialog content can be cleared as soon as open becomes false. Hide the
+   panel and mask on that first leave frame instead of animating an empty shell. */
+:root[data-workspace-glass] :is(.ant-modal.ant-zoom-leave, .ant-modal-mask.ant-fade-leave) {
+  visibility: hidden;
+  animation: none;
+  transition: none;
 }
 
 @supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
@@ -226,9 +266,6 @@
     :root[data-workspace-glass] .ant-modal:is(.ant-zoom-appear-active, .ant-zoom-enter-active) {
       animation: glass-modal-zoom-in 200ms cubic-bezier(.2,.7,.3,1) both;
     }
-    :root[data-workspace-glass] .ant-modal.ant-zoom-leave-active {
-      animation: glass-modal-zoom-out 150ms ease-in both;
-    }
   }
   :root[data-workspace-glass] .pro-auth-header {
     margin: var(--operator-glass-gap) var(--operator-glass-side-gap) 0;
@@ -258,7 +295,7 @@
       --material-control-hover: color-mix(in srgb, var(--pro-tint) 80%, transparent);
       --material-control-pressed: color-mix(in srgb, var(--pro-raised) 90%, transparent);
       --material-option-track: color-mix(in srgb, var(--pro-text) 8%, transparent);
-      --material-option-fill: color-mix(in srgb, var(--pro-elevated) 38%, transparent);
+      --material-option-fill: color-mix(in srgb, var(--pro-tint) 76%, transparent);
     }
     :root[data-workspace-glass] .appearance-glass-popup {
       --appearance-glass-fill: color-mix(in srgb, var(--pro-elevated) 44%, transparent);
@@ -272,7 +309,6 @@
   }
 }
 @keyframes glass-modal-zoom-in { from { transform: scale(.86); } to { transform: none; } }
-@keyframes glass-modal-zoom-out { from { transform: none; } to { transform: scale(.96); } }
 @keyframes glass-popup-in { from { translate: 0 3px; } to { translate: none; } }
 @media (prefers-reduced-transparency: reduce), (forced-colors: active) {
   :root[data-workspace-glass] {
@@ -290,8 +326,8 @@
     --material-control-pressed: var(--pro-raised);
     --material-control-shadow: none;
     --material-option-track: var(--pro-subtle);
-    --material-option-fill: var(--pro-elevated);
-    --material-option-shadow: inset 0 0 0 1px var(--material-edge);
+    --material-option-fill: var(--pro-tint);
+    --material-option-shadow: inset 0 0 0 1px var(--material-option-edge);
   }
   :root[data-workspace-glass] :is(.pro-auth-header, .ant-modal-content, .ant-drawer-content) {
     -webkit-backdrop-filter: none;

@@ -57,7 +57,7 @@ func buildWorkbook(collect func(func(CodeRecord) error) error) ([]byte, error) {
 	if _, err := io.WriteString(sheet, `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>`); err != nil {
 		return nil, err
 	}
-	if err := writeRow(sheet, []string{"激活码", "有效期", "状态", "创建时间（UTC+8）", "兑换用户 ID", "兑换时间（UTC+8）"}); err != nil {
+	if err := writeRow(sheet, []string{"激活码", "有效期", "状态", "创建时间", "兑换用户 ID", "兑换时间"}); err != nil {
 		return nil, err
 	}
 	count := 0

@@ -1,5 +1,6 @@
 .DS_Store
 **/.DS_Store
+/keys/
 # All application build outputs and local credentials live under project/.
 /project/.local/
 /project/.cache/
@@ -17,6 +18,7 @@
 /project/config/app.production.env
 /project/config/app.product.env
 # Local package caches, editor state and debugging transcripts
+/任务流转模拟.html
 /.pnpm-store/
 /.trae-html-share-packages/
 /.vscode/

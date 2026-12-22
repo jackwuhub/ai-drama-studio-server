@@ -5,12 +5,12 @@ import { runInNewContext } from 'node:vm'
 import { normalizeTheme, resolveTheme, themeKey, useAppearance } from '../src/shared/theme.ts'
 
 test('appearance follows system and persists explicit choices across both consoles', () => {
-  assert.equal(normalizeTheme('unknown'), 'system')
+  assert.equal(normalizeTheme('unknown'), 'dark')
   assert.equal(resolveTheme('system', true), 'dark')
   assert.equal(resolveTheme('light', true), 'light')
 
   const tab = new EventTarget()
-  const media = Object.assign(new EventTarget(), { matches: true })
+  const media = Object.assign(new EventTarget(), { matches: false })
   const store = new Map()
   const dataset = {}
   const win = Object.assign(tab, {
@@ -35,18 +35,28 @@ test('appearance follows system and persists explicit choices across both consol
   assert.equal(dataset.theme, 'light')
 })
 
+test('missing system detection and inaccessible storage both fall back to dark', () => {
+  for (const localStorage of [{ getItem: () => 'system' }, { getItem: () => { throw new Error('denied') } }]) {
+    const dataset = {}
+    const win = Object.assign(new EventTarget(), { document: { documentElement: { dataset } }, localStorage })
+    const state = useAppearance(win)
+    assert.equal(dataset.theme, 'dark')
+    state.dispose()
+  }
+})
+
 test('both entrypoints resolve the same appearance before mounting, even without storage', () => {
   for (const entry of ['index.html', 'admin/index.html']) {
     const html = readFileSync(new URL(`../${entry}`, import.meta.url), 'utf8')
     const script = html.match(/<head>[\s\S]*?<script>([\s\S]*?)<\/script>/)[1]
-    for (const [stored, systemDark] of [['system', true], ['light', true], ['dark', false], ['invalid', false], [null, true]]) {
+    for (const [stored, systemDark, denied] of [['system', true], ['system', false], ['system', undefined], ['light', true], ['dark', false], ['invalid', false], [null, false], [null, undefined, true]]) {
       const dataset = {}
       runInNewContext(script, {
         document: { documentElement: { dataset } },
-        matchMedia: query => { assert.equal(query, '(prefers-color-scheme: dark)'); return { matches: systemDark } },
-        localStorage: { getItem: key => { assert.equal(key, themeKey); if (!stored) throw new Error('denied'); return stored } },
+        matchMedia: systemDark === undefined ? undefined : query => { assert.equal(query, '(prefers-color-scheme: dark)'); return { matches: systemDark } },
+        localStorage: { getItem: key => { assert.equal(key, themeKey); if (denied) throw new Error('denied'); return stored } },
       })
-      assert.equal(dataset.theme, resolveTheme(normalizeTheme(stored), systemDark))
+      assert.equal(dataset.theme, resolveTheme(normalizeTheme(stored), systemDark ?? true))
     }
   }
 })

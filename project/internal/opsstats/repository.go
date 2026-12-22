@@ -75,6 +75,21 @@ type Queue struct {
 	SettlementPendingStale    int64      `json:"settlement_pending_stale"`
 	OldestSubmitUnknownAt     *time.Time `json:"oldest_submit_unknown_at"`
 	OldestSettlementPendingAt *time.Time `json:"oldest_settlement_pending_at"`
+	FlowSubmitUnknown         int64      `json:"flow_submit_unknown"`
+	BillingAwaitingBill       int64      `json:"billing_awaiting_bill"`
+	BillingAwaitingEvidence   int64      `json:"billing_awaiting_evidence"`
+	BillingPending            int64      `json:"billing_pending"`
+	DeliveryReview            int64      `json:"delivery_review"`
+	SubmitTimeout24h          int64      `json:"submit_timeout_24h"`
+	FlowBillingReady          int64      `json:"flow_billing_ready"`
+	FlowSettling              int64      `json:"flow_settling"`
+	FlowSubmitting            int64      `json:"flow_submitting"`
+	FlowRunning               int64      `json:"flow_running"`
+	FlowFailed                int64      `json:"flow_failed"`
+	FlowFailedFromSubmitting  int64      `json:"flow_failed_from_submitting"`
+	FlowFailedFromRunning     int64      `json:"flow_failed_from_running"`
+	FlowFailedFromUnknown     int64      `json:"flow_failed_from_submit_unknown"`
+	CompletedUnsettled        int64      `json:"completed_unsettled"`
 }
 
 func (s *Service) refresh(ctx context.Context, asOf *time.Time) error {
@@ -114,7 +129,10 @@ func (s *Service) refresh(ctx context.Context, asOf *time.Time) error {
 func (s *Service) ReadQueue(ctx context.Context) (Queue, error) {
 	var q Queue
 	if err := s.db.QueryRow(ctx, queueSQL).Scan(&q.Reserved, &q.Submitting, &q.Queued, &q.Running, &q.SubmitUnknown, &q.SettlementPending,
-		&q.SubmitUnknownStale, &q.SettlementPendingStale, &q.OldestSubmitUnknownAt, &q.OldestSettlementPendingAt); err != nil {
+		&q.SubmitUnknownStale, &q.SettlementPendingStale, &q.OldestSubmitUnknownAt, &q.OldestSettlementPendingAt, &q.FlowSubmitUnknown,
+		&q.BillingAwaitingBill, &q.BillingAwaitingEvidence, &q.BillingPending, &q.DeliveryReview, &q.SubmitTimeout24h,
+		&q.FlowBillingReady, &q.FlowSettling, &q.FlowSubmitting, &q.FlowRunning, &q.FlowFailed,
+		&q.FlowFailedFromSubmitting, &q.FlowFailedFromRunning, &q.FlowFailedFromUnknown, &q.CompletedUnsettled); err != nil {
 		return Queue{}, fmt.Errorf("read current job queue: %w", err)
 	}
 	return q, nil

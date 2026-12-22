@@ -1,22 +1,32 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { openDetailTab, readDetailTab } from './detail-tab.ts'
 import type { UnwrapNestedRefs } from 'vue'
 import { ACCOUNT_REQUIREMENTS, ApiClient, ApiError, validAccount, validExistingAccount, validPassword, validPoints, formatPoints } from '../api'
-import { createMockApi } from '../api/mock'
 import { AICOST_PRIMARY_SCOPE, SKILL_CUSTOM_KINDS, SKILL_RUN_PAGE_SIZE } from '../api/types'
 import { formatBusinessTime as formatTime, parseBusinessWallTime, toBusinessWallTime as businessWallTime } from '../shared/business-time.ts'
 import { SensitiveAttempt } from '../shared/sensitive-attempt'
 import { canonicalPoints } from '../shared/points.ts'
-import { groupLoadedReferrals } from '../utils/referral-groups'
 import type { Domain, Profile, InviteCode, Referral, AdminReferral, AdminReferralFilters, Wallet, Consumption, ConsumptionPage, OperatorCode, KeySummary, Model, PublicModel, ModelUsage, AdminUser, AdminRecharge, AdminRedemption, RechargeFilters, SkillCatalog, SkillRunPage, Generation, AdminGeneration, AdminGenerationFilters, PriceDraftInput, PriceDraftResult, UpstreamCatalog, UpstreamModelSnapshot, UpstreamModelStatistics, UpstreamOffering, UpstreamSyncExit } from '../api'
-import type { CreatedInviteCode, CreatedKey, GenerationSummary, SkillCatalogUpdate, SkillCatalogUpload, SkillManualUpdate } from '../api/types'
+import type { AdminUserDetail, CreatedInviteCode, CreatedKey, GenerationSummary, SkillCatalogUpdate, SkillCatalogUpload, SkillManualUpdate } from '../api/types'
+import type { PaymentApi, PaymentPackage } from '../api/payment-types.ts'
 
 /** Shared session/workspace state; feature view components only render and dispatch actions. */
 export function useWorkspace(domain: Domain) {
 const props = { domain }
-const mockMode = import.meta.env.VITE_API_MODE === 'mock'
-const api = mockMode ? createMockApi(domain) : new ApiClient(domain, fetch, import.meta.env.VITE_API_BASE_URL || '', undefined, false, true)
-const environmentLabel = import.meta.env.VITE_API_MODE === 'mock' && import.meta.env.VITE_BROWSER_FLOW === '1'
-  ? '隔离验收 · 模拟账单' : mockMode ? '开发模拟数据' : '连接服务端'
+const api = new ApiClient(domain, fetch, import.meta.env.VITE_API_BASE_URL || '', undefined, false, true)
+const paymentEnabled = ref(false)
+function paymentApi(): Promise<PaymentApi> {
+  return Promise.resolve(api)
+}
+const orderAttempt = new SensitiveAttempt()
+const pendingOrderPackage = ref<PaymentPackage>()
+const orderRecoveryKeys = new Map<string, string>()
+const refundAttempts = new Map<string, SensitiveAttempt>()
+const pendingRefundAmounts = new Map<string, number>()
+function refundAttempt(id: string) {
+  if (!refundAttempts.has(id)) refundAttempts.set(id, new SensitiveAttempt())
+  return refundAttempts.get(id)!
+}
 const rechargeAttempt = new SensitiveAttempt()
 const activationAttempt = new SensitiveAttempt()
 const bindingAttempt = new SensitiveAttempt()
@@ -30,7 +40,7 @@ const confirmPassword = ref('')
 const mode = ref<'login' | 'register'>('login')
 const profile = ref<Profile | null>(null)
 let credentialSessionEpoch = 0
-const restoringSession = ref(!mockMode || api.hasSession())
+const restoringSession = ref(true)
 const currentTab = ref('概览')
 const busy = ref(false)
 const alert = ref('')
@@ -47,16 +57,9 @@ const referrals = ref<Referral[]>([])
 const referralCursor = ref('')
 const adminReferrals = ref<AdminReferral[]>([])
 const adminReferralCursor = ref('')
-const groupedAdminReferrals = computed(() => groupLoadedReferrals(adminReferrals.value))
-const expandedReferralUpstreams = ref<Set<string>>(new Set())
-function toggleReferralUpstream(id: string) {
-  const next = new Set(expandedReferralUpstreams.value)
-  if (next.has(id)) next.delete(id)
-  else next.add(id)
-  expandedReferralUpstreams.value = next
-}
 const adminReferralFilters = ref<AdminReferralFilters>({ upstream_username: '', from: '', to: '' })
-let submittedReferralFilters: AdminReferralFilters = {}
+const submittedReferralFilters = ref<AdminReferralFilters>({})
+const adminReferralQueryRevision = ref(0)
 const wallet = ref<Wallet | null>(null)
 const consumption = ref<ConsumptionPage | null>(null)
 const consumptionItems = ref<Consumption[]>([])
@@ -64,7 +67,7 @@ const consumptionCursor = ref('')
 const consumptionType = ref('')
 const consumptionFrom = ref('')
 const consumptionTo = ref('')
-type ConsumptionFocus = { keyId: string; keyAlias: string; offeringId: string; modelName: string }
+type ConsumptionFocus = { keyId: string; offeringId: string }
 const consumptionFocus = ref<ConsumptionFocus>()
 const consumptionModel = ref<string>()
 let submittedConsumption = ['', '', '', '', ''] as [string, string, string, string, string]
@@ -79,7 +82,7 @@ const userSearch = ref('')
 const userSearchSubmitted = ref('')
 const users = ref<AdminUser[]>([])
 const userCursor = ref('')
-const selectedUser = ref<AdminUser | null>(null)
+const selectedUser = ref<AdminUserDetail | null>(null)
 const userActivations = ref<AdminRedemption[]>([])
 const userActivationOffset = ref(0)
 const userActivationCursor = ref('')
@@ -92,7 +95,7 @@ const rechargeCursor = ref('')
 const userRecharges = ref<AdminRecharge[]>([])
 const userRechargeCursor = ref('')
 const userRechargeError = ref('')
-const rechargeFilters = ref<RechargeFilters>({ username: '', from: '', to: '', amount_min: '', amount_max: '', source: '' })
+ const rechargeFilters = ref<Pick<RechargeFilters, 'username' | 'from' | 'to' | 'source'>>({ username: '', from: '', to: '', source: '' })
 const rechargeSubmittedFilters = ref<RechargeFilters>({})
 const skillTab = ref<'catalog' | 'runs'>('catalog')
 const skillCatalog = ref<SkillCatalog | null>(null)
@@ -164,7 +167,6 @@ const adminGenerationCounts = ref<Record<string, number> | null>(null)
  const emptyAdminGenerationFilters = (): AdminGenerationFilters => ({ username: '', model_id: '', type: '', status: '', from: '', to: '' })
 const adminGenerationFilters = ref(emptyAdminGenerationFilters())
 const submittedAdminGenerationFilters = ref(emptyAdminGenerationFilters())
-const adminGenerationAppliedType = computed(() => submittedAdminGenerationFilters.value.type ?? '')
 const upstreamSnapshot = ref<UpstreamModelSnapshot | null>(null)
 const upstreamSnapshots = ref<UpstreamModelSnapshot[]>([])
 const upstreamConfiguredExits = ref<UpstreamSyncExit[]>([])
@@ -177,10 +179,21 @@ const modelCatalogWarnings = ref<string[]>([])
 const upstreamChanges = ref<Awaited<ReturnType<typeof api.upstreamModelChanges>> | null>(null)
 let upstreamCatalogEpoch = 0
 let upstreamOfferingRefresh = 0
-const tabs = admin
-  ? ['我的账户', '用户管理', '充值记录', '激活码', '邀请关系', 'Skill 工作台', '生成任务', '模型配置']
-  : ['我的账户', '积分钱包', '邀请码', '模型目录', 'API Key', '生成任务']
+const tabs = computed(() => admin
+  ? ['我的账户', '用户管理', '充值记录', '积分套餐', '激活码', '邀请关系', 'Skill 工作台', '生成任务', '模型配置']
+  : ['我的账户', '积分钱包', '购买积分', '我的充值记录', '邀请码', '模型目录', 'API Key', '生成任务'])
 const displayName = computed(() => String(profile.value?.account ?? profile.value?.username ?? account.value))
+watch(() => profile.value?.id, async (owner, _, onCleanup) => {
+  orderAttempt.clear(); pendingOrderPackage.value = undefined; orderRecoveryKeys.clear(); refundAttempts.clear(); pendingRefundAmounts.clear()
+  paymentEnabled.value = false
+  if (!owner) return
+  let current = true
+  onCleanup(() => { current = false })
+  try {
+    const result = await api.paymentStatus()
+    if (current) paymentEnabled.value = result.enabled === true
+  } catch { /* Older or unavailable deployments retain the existing manual experience. */ }
+}, { flush: 'sync' })
 
 function clearMessages() { alert.value = ''; success.value = '' }
 function explain(error: unknown) {
@@ -234,7 +247,9 @@ function clearSession() {
   consumption.value = null; consumptionItems.value = []; consumptionCursor.value = ''
   freshActivation.value = ''
   resetUserDetail()
-  adminReferrals.value = []; adminReferralCursor.value = ''; expandedReferralUpstreams.value = new Set()
+  rechargeRows.value = []; rechargeCursor.value = ''; rechargeSubmittedFilters.value = {}
+  adminReferrals.value = []; adminReferralCursor.value = ''; submittedReferralFilters.value = {}
+  adminReferralQueryRevision.value++
   closeKey()
   generations.value = []; generationCursor.value = ''; selectedGeneration.value = null
   adminGenerations.value = []; adminGenerationCursor.value = ''
@@ -273,7 +288,6 @@ async function authenticate() {
     clearCredentialReceipts()
     const result = await api.login(account.value, password.value)
     if (!result.access_token) throw new Error('登录响应缺少会话令牌')
-    if (mockMode) api.setToken(result.access_token, result.refresh_token, result.expires_in)
     try {
       profile.value = await api.me()
     } catch (error) {
@@ -286,6 +300,7 @@ async function authenticate() {
     success.value = mode.value === 'register' ? '注册成功，已登录' : '登录成功'
     mode.value = 'login'
   })
+  await restoreDetailTab()
 }
 onMounted(async () => {
   if (!restoringSession.value) return
@@ -297,10 +312,11 @@ onMounted(async () => {
   } finally {
     restoringSession.value = false
   }
+  await restoreDetailTab()
 })
 let browserSessionTimer: number | undefined
 async function maintainBrowserSession() {
-  if (mockMode || !(api instanceof ApiClient) || !profile.value || document.visibilityState !== 'visible') return
+  if (!profile.value || document.visibilityState !== 'visible') return
   try { await api.maintainBrowserSession() } catch (error) {
     if (error instanceof ApiError && error.status === 401 && !api.hasSession()) {
       clearSession()
@@ -311,7 +327,6 @@ async function maintainBrowserSession() {
 onMounted(() => {
   if (!admin && typeof window !== 'undefined') generationTimer = window.setInterval(pollGenerationProgress, 5_000)
   if (!admin && typeof document !== 'undefined') document.addEventListener('visibilitychange', syncGenerationVisibility)
-  if (mockMode) return
   browserSessionTimer = window.setInterval(maintainBrowserSession, 15_000)
   document.addEventListener('visibilitychange', maintainBrowserSession)
 })
@@ -347,7 +362,7 @@ async function rename() {
 }
 async function chooseTab(tab: string, taskFilter?: { status?: string; downloadable?: boolean }, useFocus?: ConsumptionFocus) {
   if (busy.value || tab === currentTab.value) return
-  if (!admin && tab === '激活码') return
+  if (tab !== '概览' && !tabs.value.includes(tab)) return
   stopGenerationPoll(); generationLastChecked.value = ''
   publicModelsEpoch++
   resetSkillWorkbench()
@@ -357,7 +372,8 @@ async function chooseTab(tab: string, taskFilter?: { status?: string; downloadab
   currentTab.value = tab
   clearMessages()
   inviteCodes.value = []; referrals.value = []; adminReferrals.value = []
-  adminReferralCursor.value = ''; expandedReferralUpstreams.value = new Set()
+  adminReferralCursor.value = ''; submittedReferralFilters.value = {}
+  adminReferralQueryRevision.value++
   wallet.value = null; consumption.value = null; consumptionItems.value = []; consumptionCursor.value = ''
   consumptionFocus.value = tab === '积分钱包' ? useFocus : undefined
   consumptionModel.value = useFocus?.offeringId
@@ -381,9 +397,7 @@ async function chooseTab(tab: string, taskFilter?: { status?: string; downloadab
 async function loadPublicModels() {
   const epoch = ++publicModelsEpoch
   publicModelsLoading.value = true
-  publicModelsLoaded.value = false
   publicModelsError.value = ''
-  publicModels.value = []
   try {
     const page = await api.publicModels()
     if (epoch !== publicModelsEpoch || currentTab.value !== '模型目录' || !profile.value) return
@@ -399,13 +413,14 @@ async function loadPublicModels() {
 async function loadTab() {
   const tab = currentTab.value
   if (tab === '概览') return
+  if (['购买积分', '我的充值记录', '积分套餐', '充值记录'].includes(tab)) return // Loaded by the mounted payment/recharge view.
   if (!admin && tab === '模型目录') return loadPublicModels()
   if (tab === '我的账户') return
   if (tab === '生成任务') return run(async () => {
     if (admin) await loadAdminGenerationPage()
     else { selectedGeneration.value = null; await loadGenerationPage() }
   })
-  if (admin && tab === '邀请关系') return queryAdminReferrals()
+   if (admin && tab === '邀请关系') return queryAdminReferrals()
   if (admin && tab === 'Skill 工作台') {
     if (skillTab.value === 'runs') return loadSkillRuns(skillRunStage.value, skillRunOffset.value)
     return loadSkillCatalog()
@@ -414,8 +429,7 @@ async function loadTab() {
     if (admin) {
       if (tab === '模型配置') await loadUpstreamCatalog()
        if (tab === '激活码') await loadOperatorCodes()
-       if (tab === '用户管理') { userSearchSubmitted.value = userSearch.value.trim(); const page = await api.adminUsers(userSearchSubmitted.value); users.value = page.items; userCursor.value = page.next_cursor || '' }
-      if (tab === '充值记录') { rechargeSubmittedFilters.value = { ...rechargeFilters.value }; const page = await api.adminRecharges(rechargeSubmittedFilters.value); rechargeRows.value = page.items; rechargeCursor.value = page.next_cursor || '' }
+       if (tab === '用户管理') { const search = userSearch.value.trim(); const page = await api.adminUsers(search); userSearchSubmitted.value = search; users.value = page.items; userCursor.value = page.next_cursor || '' }
     } else {
       if (tab === '邀请码') {
         const [codes, linked] = await Promise.all([api.inviteCodes(), api.referrals()])
@@ -423,8 +437,10 @@ async function loadTab() {
         referrals.value = linked.items; referralCursor.value = linked.next_cursor || ''
       }
       if (tab === '积分钱包') {
-        const filters: typeof submittedConsumption = [consumptionType.value, consumptionFrom.value, consumptionTo.value, consumptionFocus.value?.keyId ?? '', consumptionModel.value ?? '']
-        consumptionItems.value = []; consumptionCursor.value = ''
+        const filters: typeof submittedConsumption = [consumptionType.value, consumptionFrom.value.trim(), consumptionTo.value.trim(), consumptionFocus.value?.keyId ?? '', consumptionModel.value ?? '']
+        const from = referralLocalTime(filters[1], '开始时间')
+        const to = referralLocalTime(filters[2], '结束时间')
+        if (from !== null && to !== null && from >= to) throw new Error('结束时间必须晚于开始时间')
         const history = await api.consumption('', ...filters)
         submittedConsumption = filters
         consumption.value = history; consumptionItems.value = history.items; consumptionCursor.value = history.next_cursor || ''
@@ -471,29 +487,43 @@ function referralLocalTime(value: string, label: string): number | null {
 }
 async function queryAdminReferrals() {
   await run(async () => {
-    adminReferrals.value = []; adminReferralCursor.value = ''; expandedReferralUpstreams.value = new Set()
-    const filters = { ...adminReferralFilters.value }
+    const draft = adminReferralFilters.value
+    const filters = { ...draft, upstream_username: draft.upstream_username?.trim(), from: draft.from?.trim(), to: draft.to?.trim() }
     const from = referralLocalTime(filters.from || '', '绑定开始时间')
     const to = referralLocalTime(filters.to || '', '绑定结束时间')
     if (from !== null && to !== null && from >= to) throw new Error('绑定结束时间必须晚于开始时间')
-    submittedReferralFilters = filters
-    const page = await api.adminReferrals(submittedReferralFilters)
+    const page = await api.adminReferrals(filters)
+    submittedReferralFilters.value = filters
     adminReferrals.value = page.items; adminReferralCursor.value = page.next_cursor || ''
+    adminReferralQueryRevision.value++
   })
 }
-async function applyRechargeFilters() {
+function readAdminReferralBranch(account: string, cursor: string, signal: AbortSignal) {
+  const { from, to } = submittedReferralFilters.value
+  return api.adminReferrals({ upstream_username: account, from, to }, cursor, signal)
+}
+async function applyRechargeFilters(options?: { skipManual?: boolean; orderNo?: string; manualStatus?: 'credited' | 'reversed' }) {
   await run(async () => {
-    const from = referralLocalTime(rechargeFilters.value.from || '', '开始时间')
-    const to = referralLocalTime(rechargeFilters.value.to || '', '结束时间')
+    const draft = rechargeFilters.value
+    const filters = { username: draft.username?.trim(), from: draft.from?.trim(), to: draft.to?.trim(), source: draft.source }
+    const from = referralLocalTime(filters.from || '', '开始时间')
+    const to = referralLocalTime(filters.to || '', '结束时间')
     if (from !== null && to !== null && from >= to) throw new Error('结束时间必须晚于开始时间')
-    if (rechargeFilters.value.amount_min && !validPoints(rechargeFilters.value.amount_min)) throw new Error('最低积分金额格式无效')
-    if (rechargeFilters.value.amount_max && !validPoints(rechargeFilters.value.amount_max)) throw new Error('最高积分金额格式无效')
-    if (rechargeFilters.value.amount_min && rechargeFilters.value.amount_max && Number(rechargeFilters.value.amount_min) > Number(rechargeFilters.value.amount_max)) throw new Error('最低积分不能大于最高积分')
-    rechargeSubmittedFilters.value = { ...rechargeFilters.value }
-    rechargeRows.value = []; rechargeCursor.value = ''
-    const result = await api.adminRecharges(rechargeSubmittedFilters.value)
-    rechargeRows.value = result.items; rechargeCursor.value = result.next_cursor || ''
+    if (options?.skipManual) {
+      rechargeSubmittedFilters.value = filters
+      rechargeRows.value = []; rechargeCursor.value = ''
+    } else {
+      await loadRechargePage({ ...filters, order_no: options?.orderNo, status: options?.manualStatus })
+    }
   })
+}
+async function loadRechargePage(filters = rechargeSubmittedFilters.value) {
+  const owner = profile.value?.id
+  const page = await api.adminRecharges(filters)
+  if (profile.value?.id !== owner) return
+  rechargeSubmittedFilters.value = filters
+  rechargeRows.value = page.items
+  rechargeCursor.value = page.next_cursor || ''
 }
 async function loadAdminGenerationPage(status = adminGenerationStatus.value, filters = submittedAdminGenerationFilters.value, append = false) {
   const operator = profile.value
@@ -509,9 +539,17 @@ function openModelFailureTasks(offeringId: string, fromISO: string, toISO: strin
   if (!admin || !profile.value || busy.value) return
   if (!offeringId || !(Date.parse(fromISO) < Date.parse(toISO))) return
   const next = { ...emptyAdminGenerationFilters(), offering_id: offeringId, from: fromISO, to: toISO }
-  submittedAdminGenerationFilters.value = next
-  adminGenerationFilters.value = { ...next, status: 'failed', from: businessWallTime(fromISO), to: businessWallTime(toISO) }
-  adminGenerationStatus.value = 'failed'
+  openAdminGenerationScope('failed', next, { ...next, status: 'failed', from: businessWallTime(fromISO), to: businessWallTime(toISO) })
+}
+function openQueueTasks(scope: Pick<AdminGenerationFilters, 'status' | 'settlement_status' | 'needs_review'>) {
+  if (!admin || !profile.value || busy.value) return
+  const next = { ...emptyAdminGenerationFilters(), ...scope }
+  openAdminGenerationScope(next.status ?? '', next, { ...next })
+}
+function openAdminGenerationScope(status: string, filters: AdminGenerationFilters, draft: AdminGenerationFilters) {
+  submittedAdminGenerationFilters.value = filters
+  adminGenerationFilters.value = draft
+  adminGenerationStatus.value = status
   if (currentTab.value === '生成任务') {
     adminGenerations.value = []; adminGenerationCursor.value = ''; adminGenerationCounts.value = null
     void loadTab()
@@ -521,15 +559,6 @@ function openModelFailureTasks(offeringId: string, fromISO: string, toISO: strin
 }
 async function selectAdminGenerationStatus(status: string) {
   if (adminGenerationStatus.value !== status) await run(() => loadAdminGenerationPage(status))
-}
-async function applyAdminGenerationQuickFilter(change: { type: NonNullable<AdminGenerationFilters['type']> } | { status: string }) {
-  await run(async () => {
-    const operator = profile.value
-    const status = 'status' in change ? change.status : adminGenerationStatus.value
-    const filters = { ...submittedAdminGenerationFilters.value, ...change }
-    await loadAdminGenerationPage(status, filters)
-    if (profile.value === operator && currentTab.value === '生成任务') Object.assign(adminGenerationFilters.value, change)
-  })
 }
 async function refreshAdminGenerations() {
   await run(() => loadAdminGenerationPage())
@@ -556,7 +585,7 @@ async function closeAdminGeneration(id: string, reason: string) {
     adminGenerations.value = adminGenerations.value.flatMap(task => {
       if (task.id !== result.id) return [task]
       if (adminGenerationStatus.value && adminGenerationStatus.value !== result.status) return []
-      return [{ ...task, status: result.status, status_reason: result.status_reason }]
+      return [{ ...task, status: result.status, status_reason: result.status_reason, delivery_status: 'closed' as const }]
     })
     success.value = result.replayed ? '该任务已结束，未重复操作' : '任务已结束'
     await loadAdminGenerationPage()
@@ -569,10 +598,12 @@ async function applyAdminGenerationFilters(status = adminGenerationStatus.value)
     // Keep the exact overview bounds unless the operator edits a picker.
     const originalFrom = submittedAdminGenerationFilters.value.from
     const originalTo = submittedAdminGenerationFilters.value.to
-    const fromValue = originalFrom && businessWallTime(originalFrom) === draft.from ? originalFrom : draft.from
-    const toValue = originalTo && businessWallTime(originalTo) === draft.to ? originalTo : draft.to
-    const from = fromValue && fromValue !== draft.from ? Date.parse(fromValue) : referralLocalTime(draft.from || '', '开始时间')
-    const to = toValue && toValue !== draft.to ? Date.parse(toValue) : referralLocalTime(draft.to || '', '结束时间')
+    const draftFrom = draft.from?.trim() ?? ''
+    const draftTo = draft.to?.trim() ?? ''
+    const fromValue = draftFrom && originalFrom && businessWallTime(originalFrom) === draftFrom ? originalFrom : draftFrom
+    const toValue = draftTo && originalTo && businessWallTime(originalTo) === draftTo ? originalTo : draftTo
+    const from = fromValue !== draftFrom ? Date.parse(fromValue) : referralLocalTime(draftFrom, '开始时间')
+    const to = toValue !== draftTo ? Date.parse(toValue) : referralLocalTime(draftTo, '结束时间')
     if (from !== null && to !== null && from >= to) throw new Error('结束时间必须晚于开始时间')
     await loadAdminGenerationPage(status, { ...draft, username: draft.username?.trim(), model_id: draft.model_id?.trim(), from: fromValue, to: toValue })
   })
@@ -692,14 +723,14 @@ async function syncUpstream(exit?: UpstreamSyncExit) {
 }
 async function nextInvites() { await run(async () => { const page = await api.inviteCodes(inviteCursor.value); inviteCodes.value.push(...page.items); inviteCursor.value = page.next_cursor || '' }) }
 async function nextConsumption() { await run(async () => { const page = await api.consumption(consumptionCursor.value, ...submittedConsumption); consumptionItems.value.push(...page.items); consumptionCursor.value = page.next_cursor || ''; if (consumption.value) consumption.value = { ...page, items: consumptionItems.value } }) }
-async function openKeyConsumption(row: ModelUsage, modelName: string) {
+function openKeyConsumption(row: ModelUsage) {
   if (!keyUsage.value.some(item => item.offering_id === row.offering_id)) return
-  await openConfiguredModelConsumption(row.offering_id, modelName)
+  openConfiguredModelConsumption(row.offering_id)
 }
-async function openConfiguredModelConsumption(offeringId: string, modelName: string) {
+function openConfiguredModelConsumption(offeringId: string) {
   const key = selectedKey.value
   if (admin || !key || !offeringId || busy.value) return
-  await chooseTab('积分钱包', undefined, { keyId: key.key_id, keyAlias: key.alias, offeringId, modelName })
+  openDetailTab({ kind: 'consumption', id: key.key_id, offering: offeringId }, admin)
 }
 async function clearConsumptionFocus() {
   if (busy.value) return
@@ -790,10 +821,9 @@ async function viewGeneration(id: string) {
     if (owner && profile.value?.id === owner && currentTab.value === tab) selectedGeneration.value = task
   })
 }
-async function openRecentGeneration(id: string) {
-  if (admin || busy.value) return
-  await chooseTab('生成任务', {})
-  if (currentTab.value === '生成任务' && profile.value) await viewGeneration(id)
+function openRecentGeneration(id: string) {
+  if (admin || !profile.value || busy.value) return
+  openDetailTab({ kind: 'task', id }, admin)
 }
 async function downloadGeneration(task: Generation, cachedContent?: Blob) {
   if (task.type === 'text' || !task.download_available) return
@@ -815,7 +845,18 @@ async function downloadGeneration(task: Generation, cachedContent?: Blob) {
 }
 async function nextAdminGenerations() { if (adminGenerationCursor.value) await run(() => loadAdminGenerationPage(undefined, undefined, true)) }
 async function nextReferrals() { await run(async () => { const page = await api.referrals(referralCursor.value); referrals.value.push(...page.items); referralCursor.value = page.next_cursor || '' }) }
-async function nextAdminReferrals() { if (!adminReferralCursor.value) return; await run(async () => { const page = await api.adminReferrals(submittedReferralFilters, adminReferralCursor.value); adminReferrals.value.push(...page.items); adminReferralCursor.value = page.next_cursor || '' }) }
+async function nextAdminReferrals() {
+  if (!adminReferralCursor.value) return
+  await run(async () => {
+    const revision = adminReferralQueryRevision.value
+    const cursor = adminReferralCursor.value
+    const page = await api.adminReferrals(submittedReferralFilters.value, cursor)
+    if (revision !== adminReferralQueryRevision.value) return
+    if (page.next_cursor === cursor) throw new Error('分页未推进，请重试。')
+    adminReferrals.value.push(...page.items)
+    adminReferralCursor.value = page.next_cursor || ''
+  })
+}
 async function makeInvite() {
   await run(async () => {
     const sameSession = credentialSessionGuard()
@@ -837,7 +878,7 @@ async function makeInvite() {
 }
 async function makeActivation() { await run(async () => { const epoch = operatorCodeEpoch; const key = activationAttempt.keyFor({ duration: activationDuration.value }); try { const result = await api.createActivationCode(activationDuration.value, key); if (epoch !== operatorCodeEpoch || !profile.value || currentTab.value !== '激活码') return; freshActivation.value = result.code; activationAttempt.clear(); success.value = '激活码已创建'; try { await loadOperatorCodes() } catch { /* preserve creation result if inventory refresh fails */ } } catch (error) { if (error instanceof ApiError && error.code === 'ALREADY_COMMITTED') { activationAttempt.clear(); await loadOperatorCodes(); throw new Error('该操作已完成，请在激活码列表中查看，不要重复创建') }; throw error } }) }
 async function nextUsers() { await run(async () => { const page = await api.adminUsers(userSearchSubmitted.value, userCursor.value); users.value.push(...page.items); userCursor.value = page.next_cursor || '' }) }
-async function nextRecharges() { await run(async () => { const page = await api.adminRecharges(rechargeSubmittedFilters.value, rechargeCursor.value); rechargeRows.value.push(...page.items); rechargeCursor.value = page.next_cursor || '' }) }
+async function nextRecharges() { await run(async () => { const owner = profile.value?.id; const page = await api.adminRecharges(rechargeSubmittedFilters.value, rechargeCursor.value); if (profile.value?.id !== owner) return; rechargeRows.value.push(...page.items); rechargeCursor.value = page.next_cursor || '' }) }
 function resetUserDetail() {
   selectedUser.value = null
   boundActivationCode.value = ''
@@ -869,10 +910,44 @@ async function moreUserRecharges() {
   const user = selectedUser.value, cursor = userRechargeCursor.value
   if (user && cursor) await run(() => loadUserRecharges(user, cursor))
 }
-async function viewUser(user: AdminUser) {
+function openReferralUser(id: string) {
+  if (!admin || !profile.value || busy.value) return
+  openDetailTab({ kind: 'user', id }, admin)
+}
+function openOverviewKey(id: string) {
+  if (admin || !profile.value || busy.value) return
+  openDetailTab({ kind: 'key', id }, admin)
+}
+async function restoreDetailTab() {
+  const owner = profile.value?.id
+  if (!owner || busy.value || typeof window === 'undefined') return
+  const detail = readDetailTab(window.location?.hash ?? '', admin)
+  if (!detail) return
+  const current = () => profile.value?.id === owner
+  if (detail.kind === 'consumption') {
+    await chooseTab('积分钱包', undefined, { keyId: detail.id, offeringId: detail.offering })
+    return
+  }
+  if (detail.kind === 'user') {
+    await chooseTab('用户管理')
+    if (current() && currentTab.value === '用户管理') await viewUser({ id: detail.id })
+  } else if (detail.kind === 'task') {
+    await chooseTab('生成任务', {})
+    if (current() && currentTab.value === '生成任务') await viewGeneration(detail.id)
+  } else {
+    await chooseTab('API Key')
+    if (!current() || currentTab.value !== 'API Key') return
+    const key = keys.value.find(item => item.key_id === detail.id)
+    if (key) await viewKey(key)
+    else if (!alert.value) alert.value = '未找到此 API Key，或当前账号无权查看。'
+  }
+}
+async function viewUser(user: Pick<AdminUser, 'id'>) {
   await run(async () => {
+    const operator = profile.value
     resetUserDetail()
     const [detail, history] = await Promise.all([api.adminUser(user.id), api.adminUserActivations(user.id)])
+    if (profile.value !== operator || currentTab.value !== '用户管理') return
     selectedUser.value = detail
     userActivations.value = history.items
     userActivationOffset.value = history.items.length
@@ -1034,7 +1109,7 @@ async function turnSkillRunPage(direction: -1 | 1) {
   if (direction === -1 ? skillRunOffset.value === 0 : !skillRunPage.value?.has_more) return
   await loadSkillRuns(skillRunStage.value, skillRunOffset.value + direction * SKILL_RUN_PAGE_SIZE)
 }
-async function reverse() { await run(async () => { const id = reverseId.value.trim(), reason = reverseReason.value.trim(); const key = reversalAttempt.keyFor({ id, reason }); const result = await api.reverseRecharge(id, reason, key); reversalAttempt.clear(); rechargeResult.value = `冲正记录 ${result.ID}，实际扣回 ${formatPoints(result.RecoveredPoints)}，未追回 ${formatPoints(result.UnrecoveredPoints)}，余额 ${formatPoints(result.AvailableAfter)}`; reverseId.value = ''; reverseReason.value = ''; const page = await api.adminRecharges(rechargeFilters.value); rechargeRows.value = page.items; rechargeCursor.value = page.next_cursor || ''; success.value = '冲正已提交' }) }
+async function reverse() { await run(async () => { const id = reverseId.value.trim(), reason = reverseReason.value.trim(); const key = reversalAttempt.keyFor({ id, reason }); const result = await api.reverseRecharge(id, reason, key); reversalAttempt.clear(); rechargeResult.value = `冲正记录 ${result.ID}，实际扣回 ${formatPoints(result.RecoveredPoints)}，未追回 ${formatPoints(result.UnrecoveredPoints)}，余额 ${formatPoints(result.AvailableAfter)}`; reverseId.value = ''; reverseReason.value = ''; success.value = '冲正已提交'; await loadRechargePage() }) }
 async function makeKey() {
   await run(async () => {
     const sameSession = credentialSessionGuard()
@@ -1098,11 +1173,11 @@ async function viewKey(key: KeySummary) {
 }
 function modelId(model: Model) { return model.offering_id || '' }
 
- return { consumptionFocus, consumptionModel, openConfiguredModelConsumption, openKeyConsumption, clearConsumptionFocus, userRecharges, userRechargeCursor, userRechargeError, refreshUserRecharges, moreUserRecharges, closeUser, openRecharge, closeRecharge,
-   generationCounts, generationSummary, generationStatus, generationDownloadable, generationUnfinished, generationLastChecked, selectGenerationStatus, selectGenerationType, selectGenerationDownloadable, selectGenerationUnfinished, refreshGenerationProgress, loadGenerationPage, openRecentGeneration, downloadGeneration,
-    adminGenerationCounts, adminGenerationStatus, adminGenerationAppliedType, applyAdminGenerationQuickFilter, selectAdminGenerationStatus, refreshAdminGenerations, refundAdminGeneration, closeAdminGeneration, openModelFailureTasks,
+  return { adminReferralQueryRevision, readAdminReferralBranch, paymentEnabled, paymentApi, orderAttempt, pendingOrderPackage, orderRecoveryKeys, refundAttempt, pendingRefundAmounts, consumptionFocus, consumptionModel, openConfiguredModelConsumption, openKeyConsumption, clearConsumptionFocus, userRecharges, userRechargeCursor, userRechargeError, refreshUserRecharges, moreUserRecharges, closeUser, openReferralUser, openRecharge, closeRecharge,
+    generationCounts, generationSummary, generationStatus, generationDownloadable, generationUnfinished, generationLastChecked, selectGenerationStatus, selectGenerationType, selectGenerationDownloadable, selectGenerationUnfinished, refreshGenerationProgress, loadGenerationPage, openRecentGeneration, openOverviewKey, downloadGeneration,
+    adminGenerationCounts, adminGenerationStatus, selectAdminGenerationStatus, refreshAdminGenerations, refundAdminGeneration, closeAdminGeneration, openModelFailureTasks, openQueueTasks,
   skillTab, skillCatalog, skillCatalogError, chooseSkillTab, viewSkillManuals, updateSkillManual, uploadSkillCatalogItem, updateSkillCatalogItem, removeSkillCatalogItem,
-  skillRunPage, skillRunOffset, skillRunStage, loadSkillRuns, turnSkillRunPage, upstreamSnapshots, upstreamConfiguredExits, upstreamHasPrimary, modelImportsDisabled, selectUpstreamSnapshot, refreshUpstreamOfferings, props, api, environmentLabel, mockMode, consumptionFrom, consumptionTo, rechargeSubmittedFilters, rechargeAttempt, activationAttempt, bindingAttempt, reversalAttempt, admin, title, account, password, inviteCode, confirmPassword, mode, profile, restoringSession, currentTab, busy, alert, success, currentPassword, newPassword, newPasswordAgain, newAccount, inviteCodes, inviteCursor, referralCursor, inviteNote, freshInvite, referrals, adminReferrals, adminReferralCursor, groupedAdminReferrals, expandedReferralUpstreams, toggleReferralUpstream, adminReferralFilters, submittedReferralFilters, wallet, consumption, consumptionItems, consumptionCursor, consumptionType, operatorCodes, operatorCodeOffset, operatorCodeCursor, operatorCodeHasMore, operatorCodeEpoch, activationDuration, freshActivation, userSearch, userSearchSubmitted, users, userCursor, selectedUser, userActivations, userActivationOffset, userActivationCursor, userActivationHasMore, userActivationDuration, boundActivationCode, rechargeOpen, rechargeRows, rechargeCursor, rechargeFilters, rechargePoints, rechargeReason, rechargeResult, reverseId, reverseReason, keys, models, modelCatalogLoaded, publicModels, publicModelsLoading, publicModelsLoaded, publicModelsError, publicModelsEpoch, publicParameterNames, visibleParameterNames, publicText, freshKey, keyAlias, keyLimit, keyExpiry, selectedModels, selectedKey, keyUsage, keyUsageLoaded, keyUsageError, keyDetailEpoch, closeKey, generations, generationCursor, generationType, selectedGeneration, adminGenerations, adminGenerationCursor, adminGenerationFilters, upstreamSnapshot, upstreamCatalog, upstreamModelStatistics, upstreamOfferings, upstreamChanges, modelCatalogWarnings, tabs, displayName, clearMessages, explain, run, clearSession, logout, checkAccount, checkPassword, authenticate, refreshProfile, changePassword, rename, chooseTab, loadPublicModels, loadTab, loadOperatorCodes, moreOperatorCodes, queryAdminReferrals, applyRechargeFilters, applyAdminGenerationFilters, loadUpstreamCatalog, saveUpstreamPriceDraft, setUpstreamOfferingEnabled, syncUpstream, nextInvites, nextConsumption, nextGenerations, viewGeneration, nextAdminGenerations, nextReferrals, nextAdminReferrals, makeInvite, makeActivation, nextUsers, nextRecharges, viewUser, moreUserActivations, bindUserActivation, recharge, reverse, makeKey, updateKey, viewKey, modelId, formatTime, formatPoints }
+  skillRunPage, skillRunOffset, skillRunStage, loadSkillRuns, turnSkillRunPage, upstreamSnapshots, upstreamConfiguredExits, upstreamHasPrimary, modelImportsDisabled, selectUpstreamSnapshot, refreshUpstreamOfferings, props, api, consumptionFrom, consumptionTo, rechargeSubmittedFilters, rechargeAttempt, activationAttempt, bindingAttempt, reversalAttempt, admin, title, account, password, inviteCode, confirmPassword, mode, profile, restoringSession, currentTab, busy, alert, success, currentPassword, newPassword, newPasswordAgain, newAccount, inviteCodes, inviteCursor, referralCursor, inviteNote, freshInvite, referrals, adminReferrals, adminReferralCursor, adminReferralFilters, submittedReferralFilters, wallet, consumption, consumptionItems, consumptionCursor, consumptionType, operatorCodes, operatorCodeOffset, operatorCodeCursor, operatorCodeHasMore, operatorCodeEpoch, activationDuration, freshActivation, userSearch, userSearchSubmitted, users, userCursor, selectedUser, userActivations, userActivationOffset, userActivationCursor, userActivationHasMore, userActivationDuration, boundActivationCode, rechargeOpen, rechargeRows, rechargeCursor, rechargeFilters, rechargePoints, rechargeReason, rechargeResult, reverseId, reverseReason, keys, models, modelCatalogLoaded, publicModels, publicModelsLoading, publicModelsLoaded, publicModelsError, publicModelsEpoch, publicParameterNames, visibleParameterNames, publicText, freshKey, keyAlias, keyLimit, keyExpiry, selectedModels, selectedKey, keyUsage, keyUsageLoaded, keyUsageError, keyDetailEpoch, closeKey, generations, generationCursor, generationType, selectedGeneration, adminGenerations, adminGenerationCursor, adminGenerationFilters, upstreamSnapshot, upstreamCatalog, upstreamModelStatistics, upstreamOfferings, upstreamChanges, modelCatalogWarnings, tabs, displayName, clearMessages, explain, run, clearSession, logout, checkAccount, checkPassword, authenticate, refreshProfile, changePassword, rename, chooseTab, loadPublicModels, loadTab, loadOperatorCodes, moreOperatorCodes, queryAdminReferrals, applyRechargeFilters, applyAdminGenerationFilters, loadUpstreamCatalog, saveUpstreamPriceDraft, setUpstreamOfferingEnabled, syncUpstream, nextInvites, nextConsumption, nextGenerations, viewGeneration, nextAdminGenerations, nextReferrals, nextAdminReferrals, makeInvite, makeActivation, nextUsers, nextRecharges, viewUser, moreUserActivations, bindUserActivation, recharge, reverse, makeKey, updateKey, viewKey, modelId, formatTime, formatPoints }
 }
 
 export type WorkspaceState = UnwrapNestedRefs<ReturnType<typeof useWorkspace>>

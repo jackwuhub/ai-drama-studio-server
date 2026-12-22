@@ -17,6 +17,10 @@ import (
 
 type keyLiabilityFixtureTx struct{ pgx.Tx }
 
+func (tx keyLiabilityFixtureTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	return tx.Tx.Query(ctx, strings.ReplaceAll(sql, "public.", "pg_temp."), args...)
+}
+
 func (tx keyLiabilityFixtureTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	return tx.Tx.QueryRow(ctx, strings.ReplaceAll(sql, "public.", "pg_temp."), args...)
 }
@@ -56,15 +60,22 @@ func TestKeyLiabilitiesUnidentifiedSubmissionsPostgres(t *testing.T) {
 		`CREATE TEMP TABLE api_key_allowed_models (api_key_id uuid, offering_id uuid)`,
 		`CREATE TEMP TABLE users (id uuid)`,
 		`CREATE TEMP TABLE usage_records (job_id uuid)`,
-		`CREATE TEMP TABLE wallet_ledger (entry_type text, source_id uuid)`,
+		`CREATE TEMP TABLE wallet_ledger (id uuid, entry_type text, source_id uuid, user_id uuid, delta_available numeric,
+			delta_reserved numeric, available_after numeric, reserved_after numeric, description text)`,
+		`CREATE TEMP TABLE wallets (user_id uuid PRIMARY KEY, available_points numeric DEFAULT 0,
+			reserved_points numeric DEFAULT 0, version int DEFAULT 0, updated_at timestamptz)`,
 		`CREATE TEMP TABLE generation_jobs (id uuid DEFAULT gen_random_uuid(), user_id uuid, api_key_id uuid, reservation_id uuid,
 			status text DEFAULT 'submit_unknown', capability text DEFAULT 'video_generation', due_points numeric, quote_id uuid, upstream_request_id text,
-			upstream_task_id text, result_reference text, error_code text, completed_at timestamptz, updated_at timestamptz DEFAULT now(),
+			upstream_task_id text, result_reference text, result_expires_at timestamptz, billing_pending_since timestamptz, task_completed_at timestamptz,
+			offering_id uuid, price_version_id uuid, model_billing_snapshot jsonb, validated_parameters jsonb,
+			error_code text, completed_at timestamptz, updated_at timestamptz DEFAULT now(), created_at timestamptz DEFAULT now(),
 			reserved_points numeric DEFAULT 0, charged_points numeric DEFAULT 0, refunded_points numeric DEFAULT 0)`,
 		`CREATE TEMP TABLE upstream_calls (id uuid DEFAULT gen_random_uuid(), job_id uuid, sequence_no int DEFAULT 1, dispatch_review_id uuid,
 			dispatch_activation_id uuid, status text DEFAULT 'unknown', reconciliation_status text DEFAULT 'pending',
+			upstream_model_id text DEFAULT 'image-model', credential_scope text DEFAULT 'scope', dispatch_pricing jsonb, dispatch_constraints jsonb,
 			upstream_request_id text, upstream_task_id text, observed_result jsonb, inline_result bytea, completed_at timestamptz,
 			consume_raw numeric DEFAULT 0, refund_raw numeric DEFAULT 0, submitted_at timestamptz)`,
+		`CREATE TEMP TABLE price_versions (id uuid, offering_id uuid, upstream_reference jsonb)`,
 		`CREATE TEMP TABLE quotes (id uuid, max_points numeric)`,
 		`CREATE TEMP TABLE model_publication_reviews (id uuid, max_points numeric)`,
 		`CREATE TEMP TABLE model_activation_contracts (id uuid, max_points numeric)`,
@@ -169,7 +180,7 @@ func TestKeyLiabilitiesUnidentifiedSubmissionsPostgres(t *testing.T) {
 	}
 	update(`INSERT INTO users VALUES ($1)`, testUser)
 	update(`UPDATE generation_jobs SET user_id=$1 WHERE id=$2`, testUser, b)
-	update(`UPDATE upstream_calls SET submitted_at=statement_timestamp()-interval '16 minutes',upstream_request_id='protected' WHERE job_id=$1`, b)
+	update(`UPDATE upstream_calls SET submitted_at=statement_timestamp()-interval '16 minutes',upstream_request_id='protected',dispatch_activation_id=$2 WHERE job_id=$1`, b, testActivation)
 	if changed, err := r.expireUnconfirmed(ctx, pendingDispatch{JobID: b, UserID: testUser}); err != nil || changed {
 		t.Fatalf("known request must remain: %t %v", changed, err)
 	}
@@ -185,7 +196,7 @@ func TestKeyLiabilitiesUnidentifiedSubmissionsPostgres(t *testing.T) {
 	check("expired and unknown tasks do not trigger a rolling breaker", "3", true, nil)
 	stuck := insertUnknown("1 minute")
 	update(`UPDATE generation_jobs SET user_id=$1,status='submitting',capability='text',updated_at=statement_timestamp()-interval '4 minutes' WHERE id=$2`, testUser, stuck)
-	update(`UPDATE upstream_calls SET status='submitting',submitted_at=NULL WHERE job_id=$1`, stuck)
+	update(`UPDATE upstream_calls SET status='submitting',submitted_at=NULL,dispatch_activation_id=$2 WHERE job_id=$1`, stuck, testActivation)
 	item := pendingDispatch{JobID: stuck, UserID: testUser}
 	if changed, err := r.expireUnconfirmed(ctx, item); err != nil || changed {
 		t.Fatalf("recent submitting task expired: %t %v", changed, err)
@@ -194,4 +205,221 @@ func TestKeyLiabilitiesUnidentifiedSubmissionsPostgres(t *testing.T) {
 	if changed, err := r.expireUnconfirmed(ctx, item); err != nil || !changed {
 		t.Fatalf("stale submitting task not expired: %t %v", changed, err)
 	}
+	session := insertUnknown("16 minutes")
+	update(`UPDATE generation_jobs SET user_id=$1,api_key_id=NULL WHERE id=$2`, testUser, session)
+	if changed, err := r.expireUnconfirmed(ctx, pendingDispatch{JobID: session, UserID: testUser}); err != nil || changed {
+		t.Fatalf("historical session without modern provenance expired: %t %v", changed, err)
+	}
+	update(`UPDATE upstream_calls SET dispatch_activation_id=$2 WHERE job_id=$1`, session, testActivation)
+	if changed, err := r.expireUnconfirmed(ctx, pendingDispatch{JobID: session, UserID: testUser}); err != nil || !changed {
+		t.Fatalf("stale modern session not expired: %t %v", changed, err)
+	}
+
+	traceable := insertUnknown("1 hour")
+	update(`UPDATE generation_jobs SET user_id=$1,status='submitting',capability='text',updated_at=statement_timestamp()-interval '4 minutes' WHERE id=$2`, testUser, traceable)
+	update(`UPDATE upstream_calls SET status='submitting',dispatch_activation_id=$2,upstream_request_id='original-request' WHERE job_id=$1`, traceable, testActivation)
+	if recovered, err := r.recoverSubmitting(ctx); err != nil || len(recovered) != 0 {
+		t.Fatalf("active traceable submission must not be touched: %v %v", recovered, err)
+	}
+	update(`UPDATE generation_jobs SET updated_at=statement_timestamp()-interval '6 minutes' WHERE id=$1`, traceable)
+	if recovered, err := r.recoverSubmitting(ctx); err != nil || len(recovered) != 1 || recovered[0].JobID != traceable {
+		t.Fatalf("exactly the stale traceable submission should be recovered: %v %v", recovered, err)
+	}
+	var request string
+	if err := tx.QueryRow(ctx, `SELECT j.status,c.status,j.upstream_request_id FROM generation_jobs j JOIN upstream_calls c ON c.job_id=j.id
+		WHERE j.id=$1 AND j.upstream_request_id=c.upstream_request_id AND j.billing_pending_since IS NULL`, traceable).Scan(&jobStatus, &callStatus, &request); err != nil ||
+		jobStatus != "submit_unknown" || callStatus != "unknown" || request != "original-request" {
+		t.Fatalf("expected matching original ID and no delivery/billing state: %s %s %s %v", jobStatus, callStatus, request, err)
+	}
+	if recovered, err := r.recoverSubmitting(ctx); err != nil || len(recovered) != 0 {
+		t.Fatalf("recovery is not idempotent: %v %v", recovered, err)
+	}
+
+	lostResult := insertUnknown("2 hours")
+	update(`UPDATE generation_jobs SET user_id=$1,status='running',due_points=3,updated_at=statement_timestamp()-interval '2 hours' WHERE id=$2`, testUser, lostResult)
+	update(`UPDATE upstream_calls SET status='accepted',dispatch_activation_id=$2,upstream_request_id='known-bill',reconciliation_status='matched' WHERE job_id=$1`, lostResult, testActivation)
+	queryable := insertUnknown("2 hours")
+	update(`UPDATE generation_jobs SET user_id=$1,status='running',updated_at=statement_timestamp()-interval '2 hours' WHERE id=$2`, testUser, queryable)
+	update(`UPDATE upstream_calls SET status='accepted',dispatch_activation_id=$2,upstream_task_id='known-task' WHERE job_id=$1`, queryable, testActivation)
+	if recovered, err := r.recoverSubmitting(ctx); err != nil || len(recovered) != 1 || recovered[0].JobID != lostResult {
+		t.Fatalf("only unqueryable stale running result should be recovered: %v %v", recovered, err)
+	}
+	if err := tx.QueryRow(ctx, `SELECT j.status,c.status,c.reconciliation_status FROM generation_jobs j JOIN upstream_calls c ON c.job_id=j.id
+		WHERE j.id=$1 AND j.due_points=3 AND j.upstream_request_id='known-bill' AND j.error_code='UPSTREAM_RESULT_UNTRACEABLE'`, lostResult).
+		Scan(&jobStatus, &callStatus, &reconciliationStatus); err != nil || jobStatus != "submit_unknown" || callStatus != "unknown" || reconciliationStatus != "matched" {
+		t.Fatalf("running recovery cannot change verified money: %s %s %s %v", jobStatus, callStatus, reconciliationStatus, err)
+	}
+	update(`UPDATE generation_jobs SET updated_at=statement_timestamp(),reserved_points=2 WHERE id=$1`, queryable)
+	update(`UPDATE upstream_calls SET upstream_request_id='known-task-bill' WHERE job_id=$1`, queryable)
+	update(`UPDATE upstream_calls SET consume_raw=1 WHERE job_id=$1`, lostResult)
+	update(`INSERT INTO usage_records VALUES ($1)`, lostResult)
+	young := insertUnknown("59 minutes")
+	observed := insertUnknown("2 hours")
+	update(`UPDATE generation_jobs SET user_id=$1,status='running' WHERE id IN ($2,$3)`, testUser, young, observed)
+	update(`UPDATE upstream_calls SET status='accepted',dispatch_activation_id=$2,upstream_task_id='task' WHERE job_id IN ($1,$3)`, young, testActivation, observed)
+	update(`UPDATE upstream_calls SET observed_result='{}' WHERE job_id=$1`, observed)
+	deadlines, err := r.expireTraceableDeliveries(ctx)
+	if err != nil || len(deadlines) != 3 {
+		t.Fatalf("expected only traceable, unfinished overdue jobs: %v %v", deadlines, err)
+	}
+	for _, step := range []struct{ id, status, call, task, request string }{
+		{traceable, "failed", "unknown", "", "original-request"},
+		{lostResult, "failed", "unknown", "", "known-bill"},
+		{queryable, "failed", "accepted", "known-task", "known-task-bill"},
+		{young, "running", "accepted", "task", ""},
+		{observed, "running", "accepted", "task", ""},
+	} {
+		var status, call, task, request string
+		var deadline bool
+		if err := tx.QueryRow(ctx, `SELECT j.status,c.status,COALESCE(c.upstream_task_id,''),COALESCE(c.upstream_request_id,''),
+			COALESCE(j.error_code=$2 AND j.completed_at IS NOT NULL,false) FROM generation_jobs j
+			JOIN upstream_calls c ON c.job_id=j.id WHERE j.id=$1`, step.id, deliveryDeadlineCode).Scan(&status, &call, &task, &request, &deadline); err != nil ||
+			status != step.status || call != step.call || task != step.task || request != step.request || deadline != (step.status == "failed") {
+			t.Fatalf("deadline: got %s %s %s %s %t; want %+v; err=%v", status, call, task, request, deadline, step, err)
+		}
+	}
+	var evidence bool
+	if err := tx.QueryRow(ctx, `SELECT j.due_points=3 AND c.consume_raw=1 AND c.reconciliation_status='matched' AND
+		EXISTS (SELECT 1 FROM usage_records WHERE job_id=$1) AND (SELECT reserved_points=2 FROM generation_jobs WHERE id=$2)
+		FROM generation_jobs j JOIN upstream_calls c ON c.job_id=j.id WHERE j.id=$1`, lostResult, queryable).Scan(&evidence); err != nil || !evidence {
+		t.Fatalf("deadline lost a hold or verified billing evidence: %t %v", evidence, err)
+	}
+	if again, err := r.expireTraceableDeliveries(ctx); err != nil || len(again) != 0 {
+		t.Fatalf("deadline not idempotent: %v %v", again, err)
+	}
+	var overdueCall string
+	if err := tx.QueryRow(ctx, `SELECT id::text FROM upstream_calls WHERE job_id=$1`, queryable).Scan(&overdueCall); err != nil {
+		t.Fatal(err)
+	}
+	late, err := r.encodeObservation(ctx, &observedGeneration{Reference: "aicost-video:known-task"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.recordObservation(ctx, dispatchRecord{JobID: queryable, CallID: overdueCall}, late); err != nil {
+		t.Fatal(err)
+	}
+	var stillUnavailable bool
+	if err := tx.QueryRow(ctx, `SELECT status='failed' AND error_code=$2 AND result_reference IS NULL AND result_expires_at IS NULL
+		FROM generation_jobs WHERE id=$1`, queryable, deliveryDeadlineCode).Scan(&stillUnavailable); err != nil || !stillUnavailable {
+		t.Fatalf("late observation resurrected delivery: %t %v", stillUnavailable, err)
+	}
+
+	for _, complete := range []bool{true, false} {
+		stream := insertUnknown("0 seconds")
+		update(`UPDATE generation_jobs SET status='submitting',capability='text' WHERE id=$1`, stream)
+		update(`UPDATE upstream_calls SET status='submitting' WHERE job_id=$1`, stream)
+		d := dispatchRecord{JobID: stream, Status: "running"}
+		if err := tx.QueryRow(ctx, `SELECT id::text FROM upstream_calls WHERE job_id=$1`, stream).Scan(&d.CallID); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.recordRequestID(ctx, d, "stream-request"); err != nil {
+			t.Fatal(err)
+		}
+		assertStage := func(job, call string, evidence bool) {
+			t.Helper()
+			var ok bool
+			if err := tx.QueryRow(ctx, `SELECT j.status=$2 AND c.status=$3 AND j.upstream_request_id='stream-request'
+			 AND c.upstream_request_id=j.upstream_request_id AND (c.observed_result IS NOT NULL)=$4
+			 AND (j.task_completed_at IS NOT NULL)=$4 AND j.due_points IS NULL
+			 FROM generation_jobs j JOIN upstream_calls c ON c.job_id=j.id WHERE j.id=$1`, stream, job, call, evidence).Scan(&ok); err != nil || !ok {
+				t.Fatalf("expected job=%s call=%s evidence=%t: %v", job, call, evidence, err)
+			}
+		}
+		assertStage("submitting", "submitting", false)
+		if err := r.recordDispatch(ctx, d, "running", nil); err != nil {
+			t.Fatal(err)
+		}
+		assertStage("running", "running", false)
+		if complete {
+			if err := r.recordDispatch(ctx, d, "accepted", []byte(`{}`)); err != nil {
+				t.Fatal(err)
+			}
+			assertStage("running", "accepted", true)
+		} else {
+			d.Status = "submit_unknown"
+			if err := r.recordDispatch(ctx, d, "unknown", nil); err != nil {
+				t.Fatal(err)
+			}
+			assertStage("submit_unknown", "unknown", false)
+		}
+	}
+
+	image := insertUnknown("0 seconds")
+	update(`UPDATE generation_jobs SET user_id=$1,status='submitting',capability='image_generation',model_billing_snapshot='{}' WHERE id=$2`, testUser, image)
+	var imageCall string
+	update(`UPDATE upstream_calls SET status='submitting' WHERE job_id=$1`, image)
+	if err := tx.QueryRow(ctx, `SELECT id::text FROM upstream_calls WHERE job_id=$1`, image).Scan(&imageCall); err != nil {
+		t.Fatal(err)
+	}
+	const reference = "https://results.example.test/result.png"
+	raw, err := r.encodeObservation(ctx, &observedGeneration{Reference: reference})
+	if err != nil {
+		t.Fatal(err)
+	}
+	imageDispatch := dispatchRecord{JobID: image, CallID: imageCall, Status: "running", RequestID: "image-request"}
+	imageDispatch.TaskID = "image-task"
+	if err := r.recordDispatch(ctx, imageDispatch, "accepted", nil); err != nil {
+		t.Fatal(err)
+	}
+	var completed bool
+	if err := tx.QueryRow(ctx, `SELECT task_completed_at IS NOT NULL FROM generation_jobs WHERE id=$1`, image).Scan(&completed); err != nil || completed {
+		t.Fatalf("async acknowledgement alone cannot complete the task: %v %v", completed, err)
+	}
+	if err := r.recordObservation(ctx, imageDispatch, raw); err != nil {
+		t.Fatal(err)
+	}
+	var downloaded, awaitingBill bool
+	if err := tx.QueryRow(ctx, `SELECT j.status,c.status,j.result_reference=c.observed_result->>'Reference' AND j.result_expires_at > now(),
+		j.billing_pending_since IS NOT NULL AND j.task_completed_at IS NOT NULL AND j.due_points IS NULL AND c.inline_result IS NULL
+		FROM generation_jobs j JOIN upstream_calls c ON c.job_id=j.id WHERE j.id=$1`, image).Scan(&jobStatus, &callStatus, &downloaded, &awaitingBill); err != nil ||
+		jobStatus != "running" || callStatus != "accepted" || !downloaded || !awaitingBill {
+		t.Fatalf("ack + result + billing timestamp must be stored together: %s %s %t %t %v", jobStatus, callStatus, downloaded, awaitingBill, err)
+	}
+	assertDownload := func(want bool) {
+		t.Helper()
+		got, err := r.readDispatch(ctx, testUser, testKey, image, true)
+		if err != nil || got.Downloadable != want {
+			t.Fatalf("downloadable=%t, want %t: %v", got.Downloadable, want, err)
+		}
+	}
+	assertDownload(true)
+	update(`UPDATE generation_jobs SET status='settlement_pending' WHERE id=$1`, image)
+	assertDownload(true)
+	update(`UPDATE generation_jobs SET status='succeeded' WHERE id=$1`, image)
+	assertDownload(true)
+	update(`UPDATE generation_jobs SET status='failed' WHERE id=$1`, image)
+	assertDownload(false)
+
+	unsent := insertUnknown("0 seconds")
+	update(`UPDATE generation_jobs SET user_id=$1,status='submitting',reserved_points=2 WHERE id=$2`, testUser, unsent)
+	update(`UPDATE upstream_calls SET status='submitting',upstream_request_id='contradicts-pre-send' WHERE job_id=$1`, unsent)
+	update(`INSERT INTO wallets (user_id,available_points,reserved_points) VALUES ($1,4,2)`, testUser)
+	var unsentCall string
+	if err := tx.QueryRow(ctx, `SELECT id::text FROM upstream_calls WHERE job_id=$1`, unsent).Scan(&unsentCall); err != nil {
+		t.Fatal(err)
+	}
+	d := dispatchRecord{JobID: unsent, CallID: unsentCall}
+	if err := r.failUnsentDispatch(ctx, d); !errors.Is(err, ErrTransition) {
+		t.Fatalf("persisted request ID must override the provisional local classification: %v", err)
+	}
+	update(`UPDATE upstream_calls SET upstream_request_id=NULL WHERE job_id=$1`, unsent)
+	if err := r.failUnsentDispatch(ctx, d); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.failUnsentDispatch(ctx, d); !errors.Is(err, ErrTransition) {
+		t.Fatalf("failure not idempotent: %v", err)
+	}
+	var released bool
+	if err := tx.QueryRow(ctx, `SELECT j.status='failed' AND j.error_code='UPSTREAM_NOT_SENT' AND j.reserved_points=0
+		AND c.status='failed' AND c.reconciliation_status='not_required' AND w.available_points=6 AND w.reserved_points=0
+		AND (SELECT COUNT(*) FROM wallet_ledger WHERE source_id=j.id AND entry_type='generation_release')=1
+		FROM generation_jobs j JOIN upstream_calls c ON c.job_id=j.id JOIN wallets w ON w.user_id=j.user_id WHERE j.id=$1`, unsent).Scan(&released); err != nil || !released {
+		t.Fatalf("definite failure did not release exactly once: %t %v", released, err)
+	}
+	update(`UPDATE generation_jobs SET status='expired' WHERE id=$1`, image)
+	assertDownload(false)
+	update(`UPDATE generation_jobs SET status='running',result_expires_at=now()-interval '1 second' WHERE id=$1`, image)
+	assertDownload(false)
+	update(`UPDATE generation_jobs SET result_expires_at=now()+interval '1 day',result_reference='unverified' WHERE id=$1`, image)
+	assertDownload(false)
 }

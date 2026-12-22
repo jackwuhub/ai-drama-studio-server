@@ -39,7 +39,7 @@ func (r repository) lockPostpayJob(ctx context.Context, req PostpaySettlementReq
 		JOIN public.upstream_calls c ON c.job_id=j.id AND c.sequence_no=1
 		LEFT JOIN public.price_versions p ON `+dispatchPriceJoinSQL+`
 		WHERE j.id=$1 AND j.user_id=$2 AND c.id=$3 AND j.reservation_id IS NULL
-		AND `+dispatchPriceAvailableSQL+` AND (j.reserved_points=0 OR `+dispatchLedgerPricedSQL+`)
+		AND `+dispatchPriceAvailableSQL+` AND (j.reserved_points=0 OR `+dispatchLedgerPricedSQL+` OR COALESCE(p.billing_unit,`+jobBillingSnapshotSQL+`->>'billing_unit')='request')
 		AND c.request_fingerprint=j.request_fingerprint
 		AND (c.upstream_request_id IS NULL OR j.upstream_request_id IS NULL OR c.upstream_request_id=j.upstream_request_id)
 		AND (c.upstream_task_id IS NULL OR j.upstream_task_id IS NULL OR c.upstream_task_id=j.upstream_task_id)

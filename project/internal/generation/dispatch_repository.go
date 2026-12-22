@@ -18,6 +18,7 @@ type dispatchRecord struct {
 	Consume, Refund                                                    string
 	Downloadable, LedgerPriced                                         bool
 	BillPosted, NeedsWorkerBill                                        bool
+	BillingMode                                                        string
 }
 
 type pendingDispatch struct{ JobID, UserID string }
@@ -44,18 +45,30 @@ const dispatchProvenanceSQL = `(` + hasJobBillingSnapshotSQL + ` OR c.dispatch_r
 const dispatchPriceJoinSQL = `p.id=j.price_version_id AND p.offering_id=j.offering_id`
 const dispatchPriceAvailableSQL = `(` + hasJobBillingSnapshotSQL + ` OR p.id IS NOT NULL)`
 const dispatchPriceSourceSQL = `COALESCE(p.upstream_reference,` + jobBillingSnapshotSQL + `->'upstream_reference')`
-const dispatchLedgerPricedSQL = `COALESCE(` + dispatchPriceSourceSQL + `->>'price_multiplier','') <> ''`
+const dispatchResponsePricedSQL = `COALESCE(` + dispatchPriceSourceSQL + `->>'billing_mode','') = 'response_usage'`
+const dispatchLedgerPricedSQL = `(NOT (` + dispatchResponsePricedSQL + `) AND COALESCE(` + dispatchPriceSourceSQL + `->>'price_multiplier','') <> '')`
 const needsWorkerBillSQL = `(j.status='settlement_pending' AND NULLIF(c.upstream_request_id,'') IS NOT NULL
-	AND to_regclass('public.unconfirmed_submission_checks') IS NOT NULL)`
+	AND NOT (` + dispatchResponsePricedSQL + `) AND to_regclass('public.unconfirmed_submission_checks') IS NOT NULL)`
 
 func (r repository) pendingDispatches(ctx context.Context, after string) ([]pendingDispatch, error) {
+	return r.pendingDispatchLane(ctx, after, "")
+}
+
+func (r repository) pendingDispatchLane(ctx context.Context, after, lane string) ([]pendingDispatch, error) {
+	filter := ""
+	switch lane {
+	case "delivery":
+		filter = ` AND c.observed_result IS NULL`
+	case "billing":
+		filter = ` AND c.observed_result IS NOT NULL`
+	}
 	rows, err := r.tx.Query(ctx, `SELECT j.id::text,j.user_id::text
 		FROM public.generation_jobs j JOIN public.upstream_calls c ON c.job_id=j.id AND c.sequence_no=1
+		LEFT JOIN public.price_versions p ON `+dispatchPriceJoinSQL+`
 		WHERE j.reservation_id IS NULL AND `+dispatchProvenanceSQL+`
-		AND (j.status IN ('running','settlement_pending') OR (j.status='submit_unknown' AND
-			(c.observed_result IS NOT NULL OR (j.capability <> 'text' AND c.upstream_task_id IS NOT NULL))))
+		AND j.status IN ('running','settlement_pending','submit_unknown')
 		AND NOT `+needsWorkerBillSQL+`
-		AND (c.observed_result IS NOT NULL OR (c.upstream_task_id IS NOT NULL AND j.capability <> 'text'))
+		AND (c.observed_result IS NOT NULL OR (NULLIF(c.upstream_task_id,'') IS NOT NULL AND j.capability <> 'text'))`+filter+`
 		AND (NULLIF($1,'')::uuid IS NULL OR j.id>NULLIF($1,'')::uuid)
 		ORDER BY j.id LIMIT $2`, after, reconciliationBatchSize)
 	if err != nil {
@@ -78,10 +91,12 @@ func (r repository) readDispatch(ctx context.Context, userID, keyID, jobID strin
 	d.JobID = jobID
 	err := r.tx.QueryRow(ctx, `SELECT c.id::text,j.capability,c.upstream_model_id,j.status,
 		COALESCE(c.upstream_request_id,''),COALESCE(c.upstream_task_id,''),c.credential_scope,
-		c.dispatch_pricing,c.dispatch_constraints,j.validated_parameters,c.observed_result,
+		c.dispatch_pricing,CASE WHEN `+dispatchResponsePricedSQL+` THEN c.dispatch_constraints || jsonb_build_object('billing_mode','response_usage','response_billing_unit',COALESCE(to_jsonb(p)->>'billing_unit',`+jobBillingSnapshotSQL+`->>'billing_unit')) ELSE c.dispatch_constraints END,j.validated_parameters,c.observed_result,
 		NULL::bytea,c.consume_raw::text,c.refund_raw::text,
-		(j.status IN ('succeeded','settlement_pending') AND j.result_reference IS NOT NULL AND
-		 j.result_expires_at IS NOT NULL AND j.result_expires_at > clock_timestamp()),
+		COALESCE(j.capability IN ('image_generation','image_edit','video_generation') AND j.status IN ('succeeded','settlement_pending','running')
+		 AND NULLIF(j.result_reference,'') = (c.observed_result->>'Reference')
+		 AND c.observed_result->>'operator_confirmed' IS DISTINCT FROM 'true'
+		 AND j.result_expires_at > statement_timestamp(),false),
 		`+dispatchLedgerPricedSQL+`,EXISTS (SELECT 1 FROM public.wallet_ledger l
 		 WHERE l.entry_type='generation_charge' AND l.user_id=j.user_id AND l.source_id=j.id),
 		`+needsWorkerBillSQL+`
@@ -97,31 +112,73 @@ func (r repository) readDispatch(ctx context.Context, userID, keyID, jobID strin
 	return d, err
 }
 
-func (r repository) recordDispatch(ctx context.Context, d dispatchRecord, callStatus, jobStatus string) error {
-	tag, err := r.tx.Exec(ctx, `UPDATE public.upstream_calls SET upstream_request_id=NULLIF($2,''),
-		upstream_task_id=NULLIF($3,''),status=$4,submitted_at=clock_timestamp()
-		WHERE id=$1 AND job_id=$5 AND status='submitting'`, d.CallID, d.RequestID, d.TaskID, callStatus, d.JobID)
+func (r repository) recordRequestID(ctx context.Context, d dispatchRecord, requestID string) error {
+	_, err := r.tx.Exec(ctx, `WITH active_job AS (
+	 SELECT id FROM public.generation_jobs WHERE id=$2 AND status='submitting' FOR UPDATE
+	), recorded AS (
+	 UPDATE public.upstream_calls SET upstream_request_id=$3
+	 WHERE id=$1 AND job_id IN (SELECT id FROM active_job) AND status='submitting' AND NULLIF(upstream_request_id,'') IS NULL
+	 RETURNING job_id
+	) UPDATE public.generation_jobs SET upstream_request_id=$3,updated_at=clock_timestamp()
+	 WHERE id IN (SELECT job_id FROM recorded) AND status='submitting' AND NULLIF(upstream_request_id,'') IS NULL`, d.CallID, d.JobID, requestID)
+	return err
+}
+
+func (r repository) recordDispatch(ctx context.Context, d dispatchRecord, callStatus string, observation []byte) error {
+	// All state writers acquire the job before the call. The acknowledgement,
+	// optional synchronous evidence and its availability commit together. An
+	// in-flight text stream can publish running before finalizing this call.
+	tag, err := r.tx.Exec(ctx, `WITH active_job AS (
+	 SELECT id,status,upstream_request_id,upstream_task_id FROM public.generation_jobs
+	 WHERE id=$1 AND (status='submitting' OR (capability='text' AND status='running' AND $5::text<>'running')) FOR UPDATE
+	), recorded AS (
+	 UPDATE public.upstream_calls c SET
+	  upstream_request_id=COALESCE(NULLIF(c.upstream_request_id,''),NULLIF(j.upstream_request_id,''),NULLIF($3,'')),
+	  upstream_task_id=COALESCE(NULLIF(c.upstream_task_id,''),NULLIF(j.upstream_task_id,''),NULLIF($4,'')),
+	  status=$5,submitted_at=COALESCE(c.submitted_at,clock_timestamp()),observed_result=COALESCE(c.observed_result,$7::jsonb)
+	 FROM active_job j WHERE c.id=$2 AND c.job_id=j.id
+	 AND ((j.status='submitting' AND c.status='submitting') OR (j.status='running' AND c.status='running' AND c.observed_result IS NULL))
+	 RETURNING c.job_id,c.upstream_request_id,c.upstream_task_id,c.observed_result
+	) UPDATE public.generation_jobs j SET upstream_request_id=c.upstream_request_id,upstream_task_id=c.upstream_task_id,
+	 status=$6::text,error_code=CASE WHEN $6::text='submit_unknown' THEN
+	  CASE WHEN c.upstream_request_id IS NOT NULL OR c.upstream_task_id IS NOT NULL THEN 'UPSTREAM_RESPONSE_INCOMPLETE' ELSE 'UPSTREAM_SUBMISSION_UNKNOWN' END
+	  ELSE j.error_code END,
+	 result_reference=COALESCE(NULLIF(c.observed_result->>'Reference',''),j.result_reference),
+	 result_expires_at=COALESCE((c.observed_result->>'Expires')::timestamptz,j.result_expires_at),
+	 task_completed_at=CASE WHEN jsonb_typeof(c.observed_result)='object' AND c.observed_result->>'operator_confirmed' IS DISTINCT FROM 'true'
+	  THEN COALESCE(j.task_completed_at,clock_timestamp()) ELSE j.task_completed_at END,
+	 billing_pending_since=CASE WHEN c.observed_result IS NOT NULL AND c.observed_result->>'operator_confirmed' IS DISTINCT FROM 'true'
+	  THEN COALESCE(j.billing_pending_since,clock_timestamp()) ELSE j.billing_pending_since END,
+	 updated_at=clock_timestamp()
+	 FROM recorded c WHERE j.id=c.job_id`, d.JobID, d.CallID, d.RequestID, d.TaskID, callStatus, d.Status, observation)
 	if err != nil {
 		return err
 	}
 	if tag.RowsAffected() != 1 {
 		return ErrTransition
 	}
-	_, err = r.tx.Exec(ctx, `UPDATE public.generation_jobs SET upstream_request_id=NULLIF($2,''),upstream_task_id=NULLIF($3,''),
-		status=$4::text,error_code=CASE WHEN $4::text='submit_unknown' AND capability='text' THEN
-			CASE WHEN NULLIF($2,'') IS NOT NULL THEN 'UPSTREAM_RESPONSE_INCOMPLETE' ELSE 'UPSTREAM_SUBMISSION_UNKNOWN' END
-			ELSE error_code END,
-		updated_at=clock_timestamp() WHERE id=$1`, d.JobID, d.RequestID, d.TaskID, jobStatus)
-	return err
+	return nil
 }
 
 func (r repository) recordObservation(ctx context.Context, d dispatchRecord, observation []byte) error {
 	_, err := r.tx.Exec(ctx, `WITH active_job AS (
 		SELECT j.id FROM public.generation_jobs j JOIN public.upstream_calls c ON c.job_id=j.id
-		WHERE c.id=$1 AND j.status IN ('running','settlement_pending','submit_unknown') FOR UPDATE OF j
-	) UPDATE public.upstream_calls SET observed_result=$2
-		WHERE id=$1 AND job_id IN (SELECT id FROM active_job)
-		AND observed_result IS NULL AND status IN ('accepted','running','unknown')`, d.CallID, observation)
+		WHERE c.id=$1 AND j.status IN ('running','settlement_pending','submit_unknown')
+		AND NOT (`+deliveryDeadlineElapsedSQL+` AND COALESCE(NULLIF(c.upstream_request_id,''),NULLIF(c.upstream_task_id,'')) IS NOT NULL)
+		FOR UPDATE OF j
+	), recorded AS (
+	 UPDATE public.upstream_calls SET observed_result=$2::jsonb
+	 WHERE id=$1 AND job_id IN (SELECT id FROM active_job)
+	 AND observed_result IS NULL AND status IN ('accepted','running','unknown')
+	 RETURNING job_id,observed_result
+	) UPDATE public.generation_jobs j SET result_reference=COALESCE(NULLIF(c.observed_result->>'Reference',''),j.result_reference),
+	 result_expires_at=COALESCE((c.observed_result->>'Expires')::timestamptz,j.result_expires_at),
+	 status=CASE WHEN j.status='submit_unknown' AND NULLIF(c.observed_result->>'Reference','') IS NOT NULL THEN 'running' ELSE j.status END,
+	 error_code=CASE WHEN j.status='submit_unknown' AND NULLIF(c.observed_result->>'Reference','') IS NOT NULL THEN NULL ELSE j.error_code END,
+	 task_completed_at=COALESCE(j.task_completed_at,clock_timestamp()),
+	 billing_pending_since=COALESCE(j.billing_pending_since,clock_timestamp()),
+	 updated_at=clock_timestamp()
+	 FROM recorded c WHERE j.id=c.job_id AND c.observed_result->>'operator_confirmed' IS DISTINCT FROM 'true'`, d.CallID, observation)
 	return err
 }
 
@@ -131,7 +188,7 @@ func (r repository) markMismatch(ctx context.Context, callID string) error {
 	return err
 }
 
-func (r repository) markDispatchFailed(ctx context.Context, d dispatchRecord) (bool, error) {
+func (r repository) markDispatchFailed(ctx context.Context, d dispatchRecord, code string) (bool, error) {
 	// Match the user, job, and call lock order used by settlement.
 	var userID, heldPoints string
 	if err := r.tx.QueryRow(ctx, `SELECT u.id::text FROM public.users u
@@ -157,10 +214,10 @@ func (r repository) markDispatchFailed(ctx context.Context, d dispatchRecord) (b
 	if err := wallet.ReleasePostpayTx(ctx, r.tx, userID, d.JobID, hold); err != nil {
 		return false, err
 	}
-	_, err = r.tx.Exec(ctx, `UPDATE public.generation_jobs SET status='failed',error_code='UPSTREAM_FAILED',
+	_, err = r.tx.Exec(ctx, `UPDATE public.generation_jobs SET status='failed',error_code=$2,
 		due_points=CASE WHEN EXISTS (SELECT 1 FROM public.wallet_ledger l WHERE l.entry_type='generation_charge'
 		 AND l.user_id=generation_jobs.user_id AND l.source_id=generation_jobs.id) THEN due_points END,
-		reserved_points=0,updated_at=clock_timestamp(),completed_at=clock_timestamp() WHERE id=$1`, d.JobID)
+		reserved_points=0,updated_at=clock_timestamp(),completed_at=clock_timestamp() WHERE id=$1`, d.JobID, code)
 	return err == nil, err
 }
 

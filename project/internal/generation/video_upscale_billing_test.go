@@ -36,12 +36,12 @@ func TestUpscaleAdmitsWithoutQuoteOrHoldAndEnforcesFunding(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
 		constraints string
-		positive    bool
+		balance     string
 		wantErr     error
 	}{
-		{"upscale", upscaleConstraintsFixture, true, nil},
-		{"nonpositive balance", upscaleConstraintsFixture, false, wallet.ErrInsufficientPoints},
-		{"no frozen marker", `{}`, true, ErrAdmission},
+		{"upscale", upscaleConstraintsFixture, "0.000001", nil},
+		{"nonpositive balance", upscaleConstraintsFixture, "0", wallet.ErrInsufficientPoints},
+		{"no frozen marker", `{}`, "0.000001", ErrAdmission},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			req := upscaleRequest(t)
@@ -59,7 +59,7 @@ func TestUpscaleAdmitsWithoutQuoteOrHoldAndEnforcesFunding(t *testing.T) {
 						t.Fatalf("Key gate invented a ceiling or widened scope: %v", args)
 					}
 				}
-				steps = append(steps, activationSchemaStep(true), lockKeyForAdmissionStep(), key, rowStep("SELECT available_points>0", tc.positive))
+				steps = append(steps, activationSchemaStep(true), lockKeyForAdmissionStep(), key, walletFundingStep(t, "0", tc.balance))
 			}
 			if tc.wantErr == nil {
 				intent := rowStep("INSERT INTO public.generation_jobs", testJob)

@@ -45,12 +45,12 @@ func (r closeRepository) lockCalls(ctx context.Context, id string) error {
 	return err
 }
 
-const closeGenerationSQL = `UPDATE public.generation_jobs j SET status='expired',error_code='OPERATOR_CLOSED',
-	updated_at=clock_timestamp(),completed_at=clock_timestamp()
-	WHERE j.id=$1 AND j.status='submit_unknown' AND j.completed_at IS NULL
-	AND j.reservation_id IS NULL AND j.reserved_points=0 AND j.due_points IS NULL
-	AND j.charged_points=0 AND j.refunded_points=0 AND j.result_reference IS NULL
+const closeEligibleSQL = `(j.status='submit_unknown' AND j.completed_at IS NULL
+	AND j.reservation_id IS NULL AND j.reserved_points=0 AND j.result_reference IS NULL
 	AND NULLIF(j.upstream_task_id,'') IS NULL
+	AND ( ` + closeWithoutChargeSQL + ` OR ` + closeWithPostedChargeSQL + `))`
+
+const closeWithoutChargeSQL = `(j.due_points IS NULL AND j.charged_points=0 AND j.refunded_points=0
 	AND EXISTS (SELECT 1 FROM public.upstream_calls c WHERE c.job_id=j.id AND c.sequence_no=1)
 	AND NOT EXISTS (SELECT 1 FROM public.upstream_calls c WHERE c.job_id=j.id AND (
 	  c.status<>'unknown' OR c.reconciliation_status<>'pending' OR c.completed_at IS NOT NULL
@@ -61,7 +61,24 @@ const closeGenerationSQL = `UPDATE public.generation_jobs j SET status='expired'
 	      AND a.matched_at >= a.checked_at AND a.consume_amount=a.refund_amount))))
 	AND NOT EXISTS (SELECT 1 FROM public.usage_records u WHERE u.job_id=j.id)
 	AND NOT EXISTS (SELECT 1 FROM public.wallet_ledger l WHERE l.user_id=j.user_id AND l.source_id=j.id
-	  AND l.entry_type IN ('generation_charge','generation_reserve','generation_release','generation_refund'))
+	  AND l.entry_type IN ('generation_charge','generation_reserve','generation_release','generation_refund')))`
+
+// Closing a verified, charged but undeliverable request changes delivery
+// only. Unknown or unpaid liabilities require reconciliation instead.
+const closeWithPostedChargeSQL = `(j.due_points=j.charged_points AND EXISTS (
+ SELECT 1 FROM public.wallet_ledger l WHERE l.user_id=j.user_id AND l.source_id=j.id
+ AND l.entry_type='generation_charge' AND -(l.delta_available+l.delta_reserved)=j.charged_points
+ ) AND EXISTS (
+ SELECT 1 FROM public.upstream_calls c WHERE c.job_id=j.id AND c.sequence_no=1
+ AND c.status='unknown' AND c.reconciliation_status='matched' AND NULLIF(c.upstream_request_id,'') IS NOT NULL
+ AND COALESCE(c.submitted_at,j.created_at) <= statement_timestamp()-interval '15 minutes'
+ ) AND NOT EXISTS (SELECT 1 FROM public.upstream_calls c WHERE c.job_id=j.id AND (
+   c.observed_result IS NOT NULL OR c.inline_result IS NOT NULL OR NULLIF(c.upstream_task_id,'') IS NOT NULL OR c.completed_at IS NOT NULL
+ )))`
+
+const closeGenerationSQL = `UPDATE public.generation_jobs j SET status='expired',error_code='OPERATOR_CLOSED',
+	updated_at=clock_timestamp(),completed_at=clock_timestamp()
+	WHERE j.id=$1 AND ` + closeEligibleSQL + `
 	RETURNING j.id::text`
 
 func (r closeRepository) expireEligibleJob(ctx context.Context, id string) error {

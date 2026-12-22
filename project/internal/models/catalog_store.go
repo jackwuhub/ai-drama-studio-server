@@ -242,6 +242,7 @@ type PriceDraftInput struct {
 	ApplyToPublished    bool           `json:"apply_to_published,omitempty"`
 	LedgerOnly          bool           `json:"ledger_only,omitempty"`
 	TextWireProtocol    string         `json:"text_wire_protocol,omitempty"`
+	BillingMode         string         `json:"billing_mode,omitempty"`
 }
 
 type PriceSource struct {
@@ -256,7 +257,10 @@ type PriceSource struct {
 	PriceMultiplier     string          `json:"price_multiplier,omitempty"`
 	LedgerOnly          bool            `json:"ledger_only,omitempty"`
 	TextWireProtocol    string          `json:"text_wire_protocol,omitempty"`
-	VideoDurationPolicy string          `json:"video_duration_policy,omitempty"`
+	// BillingMode selects settlement for non-AiCost fixed/usage prices. Blank
+	// preserves the historical AiCost behavior.
+	BillingMode         string `json:"billing_mode,omitempty"`
+	VideoDurationPolicy string `json:"video_duration_policy,omitempty"`
 }
 
 type PriceDraft struct {
@@ -301,6 +305,9 @@ func (s CatalogStore) saveOperatorPriceDraft(ctx context.Context, operatorID, pu
 // anything, then commit that result together with the operator's configuration.
 func (s CatalogStore) resolveOperatorPriceDraft(ctx context.Context, operatorID, publicModelID, expectedScope string, input PriceDraftInput, manual *aicostCatalogData, resolved func(PriceDraftInput, PriceSource) (PriceDraft, error)) (PriceDraft, error) {
 	if !s.Available() || input.ExpectedVersion == 0 && input.TextWireProtocol != "" {
+		return PriceDraft{}, ErrCatalogInput
+	}
+	if input.BillingMode != "" && input.BillingMode != "provider_ledger" && input.BillingMode != "response_usage" {
 		return PriceDraft{}, ErrCatalogInput
 	}
 	if input.MarkupPercent == nil && input.AICostBilling == nil && input.Group == "" && input.Rule == (pricing.Rule{}) {
@@ -389,6 +396,7 @@ func (s CatalogStore) resolveOperatorPriceDraft(ctx context.Context, operatorID,
 		if !strings.EqualFold(input.SnapshotID, previous.Source.SnapshotID) || input.ModelID != previous.Source.ModelID ||
 			input.Capability != previous.Capability || input.LedgerOnly != previous.Source.LedgerOnly ||
 			input.TextWireProtocol != previous.Source.TextWireProtocol || !json.Valid(previous.Source.Specification) ||
+			input.BillingMode != previous.Source.BillingMode ||
 			(input.MediaInputTransport != "" && input.MediaInputTransport != previous.Source.MediaInputTransport) || previous.Source.PriceMultiplier == "" {
 			return PriceDraft{}, ErrPriceDraftConflict
 		}
@@ -493,7 +501,8 @@ func (s CatalogStore) resolveOperatorPriceDraft(ctx context.Context, operatorID,
 		}
 		source := PriceSource{Provider: "aicost", SnapshotID: strings.ToLower(input.SnapshotID),
 			CatalogVersion: data.CatalogVersion, ModelID: spec.ID, Group: input.Group, Specification: raw,
-			AICostBilling: input.AICostBilling, PriceMultiplier: multiplier, LedgerOnly: input.LedgerOnly, TextWireProtocol: input.TextWireProtocol}
+			AICostBilling: input.AICostBilling, PriceMultiplier: multiplier, LedgerOnly: input.LedgerOnly, TextWireProtocol: input.TextWireProtocol,
+			BillingMode: input.BillingMode}
 		source.MediaInputTransport = input.MediaInputTransport
 		if spec.videoUpscaleWire() {
 			if input.Capability != "video_generation" || input.Rule.Unit != pricing.Second || input.LedgerOnly || source.MediaInputTransport == "multipart" {

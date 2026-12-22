@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import TableAction from '../../components/TableAction.vue'
 import { AppstoreOutlined, FundOutlined, ThunderboltOutlined, WalletOutlined } from '@ant-design/icons-vue'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ApiError, formatActualCharge } from '../../api/client'
@@ -6,8 +7,8 @@ import type { Generation, UsageAlert, UsageAlerts, UsageDashboard, UsageDetailFi
 import ModelIcon from '../../components/ModelIcon.vue'
 import type { WorkspaceState } from '../../workspace/use-workspace'
 import { formatBusinessNumber } from '../../shared/business-number.ts'
-import { BUSINESS_TIME_LABEL, BUSINESS_TIME_ZONE, toBusinessWallTime } from '../../shared/business-time.ts'
-import { generationStatusLabel, inProgressStatuses, taskSettlementLabel } from '../generations/status'
+import { BUSINESS_TIME_ZONE, toBusinessWallTime } from '../../shared/business-time.ts'
+import { generationStatusLabel, inProgressStatuses, taskDeliveryProgressLabel, taskSettlementLabel } from '../generations/status'
 import UsageCharts from './UsageCharts.vue'
 import { otherModel } from './presentation'
 import { dashboardBucketLabel, dashboardTimestamp, periodChange, sumPointValues } from './dashboard-format'
@@ -179,12 +180,10 @@ function alertTitle(row: UsageAlert) {
   return `${row.key_alias || 'API Key'} · 剩余 ${formatBusinessNumber(row.remaining_points)} 积分`
 }
 
-async function openAlert(row: UsageAlert) {
+function openAlert(row: UsageAlert) {
   const { state } = props
   if (row.kind !== 'key_low_quota' && row.job_id) return state.openRecentGeneration(row.job_id)
-  await state.chooseTab('API Key')
-  const key = state.keys.find(key => key.key_id === row.key_id)
-  if (key && state.currentTab === 'API Key') await state.viewKey(key)
+  if (row.key_id) state.openOverviewKey(row.key_id)
 }
 
 async function load() {
@@ -243,9 +242,9 @@ onBeforeUnmount(() => { epoch++; trendRequest?.abort(); detailRequest?.abort() }
 
     <section class="summary-grid" aria-label="用量指标" :aria-busy="loading || trendsLoading">
       <article v-for="card in cards" :key="card.key" :class="['summary-card', `summary-${card.key}`]">
-        <div class="summary-title"><span class="summary-icon" aria-hidden="true"><component :is="card.icon" /></span>{{ card.title }}</div>
-        <strong class="summary-value">{{ errors[card.key] ? '—' : card.value }}</strong>
-        <span class="summary-note" :title="errors[card.key] || undefined">{{ errors[card.key] ? '暂无法加载' : card.note }}</span>
+        <div class="summary-title" data-workspace-reveal="content"><span class="summary-icon" aria-hidden="true"><component :is="card.icon" /></span>{{ card.title }}</div>
+        <strong class="summary-value" data-workspace-reveal="content">{{ errors[card.key] ? '—' : card.value }}</strong>
+        <span class="summary-note" data-workspace-reveal="content" :title="errors[card.key] || undefined">{{ errors[card.key] ? '暂无法加载' : card.note }}</span>
         <span v-if="card.compare" class="summary-comparison">较上一周期 {{ card.compare }}</span>
         <a-button v-if="card.open" size="small" type="link" class="summary-action" :disabled="state.busy" @click="card.open">查看积分流水 →</a-button>
       </article>
@@ -253,7 +252,7 @@ onBeforeUnmount(() => { epoch++; trendRequest?.abort(); detailRequest?.abort() }
 
     <section class="trend-section" aria-labelledby="overview-trends">
       <div class="section-heading">
-        <div><h2 id="overview-trends">使用分析</h2><p class="muted">{{ BUSINESS_TIME_LABEL }} · 今天实时统计，历史读取汇总；仅对比已结束的时段。</p></div>
+        <div><h2 id="overview-trends">使用分析</h2><p class="muted">今天实时统计，历史读取汇总；仅对比已结束的时段。</p></div>
         <div class="range-buttons">
            <a-segmented :value="range" :options="ranges" aria-label="选择统计范围"
              @change="(value: string | number) => (value === '24h' || value === '7d') && range !== value && loadTrends(value)" />
@@ -305,7 +304,7 @@ onBeforeUnmount(() => { epoch++; trendRequest?.abort(); detailRequest?.abort() }
     <a-card class="recent-section" title="最近生成 · 图片与视频" :loading="loading && !tasks.length && !errors.tasks">
       <template #extra><a-button type="link" :disabled="state.busy" @click="allTasks">全部任务 →</a-button></template>
       <a-alert v-if="errors.tasks" type="error" show-icon message="近期任务加载失败" :description="errors.tasks" />
-      <a-table v-else :data-source="tasks" :pagination="false" :scroll="{ x: 675 }" row-key="id" size="small">
+       <a-table v-else :data-source="tasks" :pagination="false" :scroll="{ x: 740 }" row-key="id" size="small">
         <template #emptyText>暂无图片或视频任务</template>
         <a-table-column key="model" title="模型">
           <template #default="{ record }">
@@ -316,13 +315,14 @@ onBeforeUnmount(() => { epoch++; trendRequest?.abort(); detailRequest?.abort() }
           </template>
         </a-table-column>
         <a-table-column key="type" title="类型"><template #default="{ record }">{{ record.type === 'image' ? '图片' : '视频' }}</template></a-table-column>
-        <a-table-column key="status" title="状态"><template #default="{ record }"><a-tag :color="statusColor(record.status)">{{ generationStatusLabel(record.status) }}</a-tag> <a-tag v-if="taskSettlementLabel(record) !== '—'">{{ taskSettlementLabel(record) }}</a-tag></template></a-table-column>
+         <a-table-column key="status" title="交付与账务"><template #default="{ record }"><a-tag :color="statusColor(record.status)">{{ taskDeliveryProgressLabel(record) }}</a-tag> <a-tag v-if="taskSettlementLabel(record) !== '—'">{{ taskSettlementLabel(record) }}</a-tag></template></a-table-column>
         <a-table-column key="actual_charged_points" title="实扣积分"><template #default="{ record }">{{ formatActualCharge(record) }}</template></a-table-column>
         <a-table-column key="refunded_points" title="已退积分"><template #default="{ record }">{{ formatBusinessNumber(record.refunded_points) }}</template></a-table-column>
         <a-table-column key="created_at" title="创建时间"><template #default="{ record }">{{ state.formatTime(record.created_at) }}</template></a-table-column>
-        <a-table-column key="actions" title="操作"><template #default="{ record }">
-          <a-button type="link" size="small" :disabled="state.busy" @click="state.openRecentGeneration(record.id)">详情</a-button>
-          <a-button v-if="record.download_available" type="link" size="small" :disabled="state.busy" @click="state.downloadGeneration(record)">下载</a-button>
+          <a-table-column key="actions" title="操作" fixed="right" :width="128"><template #default="{ record }"><a-space :size="6">
+            <TableAction label="查看任务详情" text="详情" tone="view" :disabled="state.busy" @click="state.openRecentGeneration(record.id)" />
+           <TableAction v-if="record.download_available" label="下载结果" text="下载" :disabled="state.busy" @click="state.downloadGeneration(record)" />
+         </a-space>
         </template></a-table-column>
       </a-table>
     </a-card>

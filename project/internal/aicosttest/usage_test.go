@@ -120,6 +120,12 @@ func TestReconcileUsageRejectsUncertainLedger(t *testing.T) {
 			if !errors.Is(err, ErrUnreconciled) || got.USD != nil {
 				t.Fatalf("expected unreconciled, got %+v, %v", got, err)
 			}
+			if tc.name == "empty" && errors.Is(err, ErrUsageConflict) {
+				t.Fatal("a ledger awaiting publication is not contradictory")
+			}
+			if (tc.name == "wrong amount" || tc.name == "wrong request" || tc.name == "wrong model") && !errors.Is(err, ErrUsageConflict) {
+				t.Fatalf("expected a distinct conflict for %s", tc.name)
+			}
 		})
 	}
 }

@@ -156,7 +156,7 @@ func TestRawMediaCreatesKeyBoundQuoteAndWalletHold(t *testing.T) {
 		quote, writeStep("INSERT INTO public.quote_usage_evidence"), lock,
 		activationSchemaStep(true), activation,
 		rowStep("e.activation_id=$2::uuid AND e.publication_review_id IS NULL", []byte(`{"requests":1}`), []byte(`{"requests":1}`), []byte(params), bounds.Fingerprint),
-		activationSchemaStep(true), lockKeyForAdmissionStep(), keyCheck, rowStep("SELECT available_points>0", true), writeStep("UPDATE public.quotes"),
+		activationSchemaStep(true), lockKeyForAdmissionStep(), keyCheck, walletFundingStep(t, maximum, maximum), writeStep("UPDATE public.quotes"),
 		rowStep("INSERT INTO public.generation_jobs", testJob), rowStep("dispatch_activation_id", testCall))
 	steps = append(steps, postpayWalletSteps(maximum)...)
 	steps = append(steps, writeStep("UPDATE public.wallets"), writeStep("INSERT INTO public.wallet_ledger"))
@@ -268,9 +268,9 @@ type rawMediaLookupTx struct{ *storeTx }
 
 func (rawMediaLookupTx) Rollback(context.Context) error { return nil }
 
-func TestRawMediaDirectDownloadRejectsUnsettledResult(t *testing.T) {
+func TestRawMediaDirectDownloadRejectsUnverifiedResult(t *testing.T) {
 	lookup := rowStep("j.api_key_id=NULLIF", testCall, "video_generation", "upstream-model", "settlement_pending", "req-id", "task-id", "scope",
-		json.RawMessage(nil), json.RawMessage(nil), json.RawMessage(`{"count":5}`), json.RawMessage(nil), []byte(nil), "0", "0", true, true, true, false)
+		json.RawMessage(nil), json.RawMessage(nil), json.RawMessage(`{"count":5}`), json.RawMessage(nil), []byte(nil), "0", "0", false, true, true, false)
 	lookup.queryArgs = func(args []any) {
 		if len(args) != 3 || args[0] != testJob || args[1] != testUser || args[2] != testKey {
 			t.Fatalf("missing owner and originating Key in content lookup: %v", args)
@@ -279,6 +279,6 @@ func TestRawMediaDirectDownloadRejectsUnsettledResult(t *testing.T) {
 	tx := &storeTx{t: t, steps: []storeStep{lookup}}
 	s := Service{DB: rawMediaMockDB{tx: rawMediaLookupTx{tx}}}
 	if _, _, err := s.RawMediaContent(t.Context(), testUser, testKey, testJob, RawVideo); !errors.Is(err, jobs.ErrNotFound) || len(tx.steps) != 0 {
-		t.Fatalf("unsettled content was not rejected: %v", err)
+		t.Fatalf("unverified content was not rejected: %v", err)
 	}
 }

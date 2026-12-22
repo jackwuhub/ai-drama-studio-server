@@ -23,7 +23,7 @@ func TestOwnerScopedSQLAndSafeProjection(t *testing.T) {
 		if !strings.Contains(query, "j.user_id=") || !strings.Contains(query, "image_generation','image_edit','video_generation") {
 			t.Fatalf("owner or media constraint missing: %s", query)
 		}
-		if !strings.Contains(query, "NULLIF(j.result_reference,'') IS NOT NULL") || strings.Contains(strings.ReplaceAll(query, "NULLIF(j.result_reference,'') IS NOT NULL", ""), "result_reference") {
+		if !strings.Contains(query, "NULLIF(j.result_reference,'') IS NOT NULL") || strings.Contains(strings.ReplaceAll(query, publishedResultSQL, ""), "result_reference") {
 			t.Error("result reference must only contribute to the availability boolean")
 		}
 		for _, forbidden := range []string{"upstream_task_id", "upstream_request_id", "public_input_summary", "pricing_rule", "upstream_reference", "applied_content", "SELECT *"} {
@@ -34,7 +34,7 @@ func TestOwnerScopedSQLAndSafeProjection(t *testing.T) {
 	}
 	for _, query := range []string{userListSQL, keyDetailSQL} {
 		for _, forbidden := range []string{"validated_parameters", "media_request_settings", "observed_result", "usage_dimensions"} {
-			if strings.Contains(query, forbidden) {
+			if strings.Contains(strings.SplitN(strings.ReplaceAll(query, publishedResultSQL, ""), " FROM public.generation_jobs j", 2)[0], forbidden) {
 				t.Errorf("list/key query must not project detail evidence: %s", forbidden)
 			}
 		}
@@ -370,9 +370,9 @@ func TestInjectedReaderRunsProductionProjections(t *testing.T) {
 	id1, id2 := "00000000-0000-0000-0000-000000000010", "00000000-0000-0000-0000-000000000009"
 	zero, two := "0", "2"
 	const oldName = "A.I.Cost 示例模型"
-	pending := mockReadRow{id2, "image_edit", oldName, "settlement_pending", "0", stamp.Add(-time.Second), stamp, true, (*string)(nil), "1", &two, "0.000000", "demo-edit", "https://invalid.example/a.png", "available", &stamp, []byte(nil)}
+	pending := mockReadRow{id2, "image_edit", oldName, "settlement_pending", "0", stamp.Add(-time.Second), stamp, true, (*string)(nil), "1", &two, "0.000000", "demo-edit", "https://invalid.example/a.png", "available", &stamp, []byte(nil), "delivered", "pending"}
 	q := &mockQueryer{rows: &mockReadRows{values: []mockReadRow{
-		{id1, "image_generation", "model", "succeeded", "0", stamp, stamp, true, &zero, "0", &zero, "0.000000", id1, "openai", "available", &stamp, []byte(nil)},
+		{id1, "image_generation", "model", "succeeded", "0", stamp, stamp, true, &zero, "0", &zero, "0.000000", id1, "openai", "available", &stamp, []byte(nil), "delivered", "settled"},
 		pending,
 	}}}
 	s := NewWithQueryer(pool, q)
@@ -432,7 +432,7 @@ func TestInjectedReaderRunsProductionProjections(t *testing.T) {
 			t.Fatalf("pending settlement and hold: %+v", task)
 		}
 	}
-	text := mockReadRow{id2, "text", "model", "succeeded", "2", stamp, stamp, false, &two, "0", &two, "1.000000", "demo-text", "", "", (*time.Time)(nil), []byte(nil)}
+	text := mockReadRow{id2, "text", "model", "succeeded", "2", stamp, stamp, false, &two, "0", &two, "1.000000", "demo-text", "", "", (*time.Time)(nil), []byte(nil), "delivered", "settled"}
 	q.detail = append(append(mockReadRow{}, text...), "", "", "2", "0", "3", "4", "", "", "", "", "", "", "", "", "", "", "", "", "", "")
 	detail, err = s.UserDetail(context.Background(), owner, id2)
 	if err != nil || detail.Type != "text" || detail.DownloadAvailable || detail.ActualChargedPoints == nil || detail.RefundedPoints != "1.000000" ||
@@ -457,11 +457,11 @@ func TestInjectedReaderRunsProductionProjections(t *testing.T) {
 		t.Fatalf("missing detail must hide existence: %v", err)
 	}
 	upstreamCharge := "0.00000001"
-	settledAdmin := mockReadRow{id1, "account", "video_generation", oldName, "succeeded", "2", stamp, &two, "0", &two, "1.000000", true, &upstreamCharge, &zero, &upstreamCharge, id1, "wan", "kling-video", ""}
-	pendingAdmin := mockReadRow{id2, "account", "text", "gpt-6.2-sol", "settlement_pending", "0", stamp.Add(-time.Second), (*string)(nil), "1", &two, "0.000000", false, (*string)(nil), (*string)(nil), (*string)(nil), id2, "", "gpt-6.2-sol-private-route", ""}
+	settledAdmin := mockReadRow{id1, "account", "video_generation", oldName, "succeeded", "2", stamp, &two, "0", &two, "1.000000", true, &upstreamCharge, &zero, &upstreamCharge, id1, "wan", "kling-video", "", "delivered", "settled", ""}
+	pendingAdmin := mockReadRow{id2, "account", "text", "gpt-6.2-sol", "settlement_pending", "0", stamp.Add(-time.Second), (*string)(nil), "1", &two, "0.000000", false, (*string)(nil), (*string)(nil), (*string)(nil), id2, "", "gpt-6.2-sol-private-route", "", "delivered", "pending", ""}
 	q.rows = &mockReadRows{values: []mockReadRow{settledAdmin}}
 	admin, err := s.AdminList(context.Background(), AdminFilter{Username: "account"}, "", 1)
-	if err != nil || len(admin.Items) != 1 || admin.Items[0].Type != "video" || admin.Items[0].ModelID != id1 || q.query != adminListSQL || len(q.args) != 10 || q.args[0] != "account" || q.args[7] != 2 || !q.rows.closed {
+	if err != nil || len(admin.Items) != 1 || admin.Items[0].Type != "video" || admin.Items[0].ModelID != id1 || q.query != adminListSQL || len(q.args) != 12 || q.args[0] != "account" || q.args[7] != 2 || !q.rows.closed {
 		t.Fatalf("production admin list: %+v, %v, %q, %#v", admin, err, q.query, q.args)
 	}
 	if item := admin.Items[0]; item.Model != oldName || !item.Refundable || item.RefundedPoints != "1.000000" || item.UpstreamConsumeRaw == nil || *item.UpstreamConsumeRaw != upstreamCharge || item.UpstreamRefundRaw == nil || *item.UpstreamRefundRaw != "0" || item.UpstreamNetUSD == nil || *item.UpstreamNetUSD != upstreamCharge {
@@ -554,7 +554,7 @@ func TestRepositoryOwnerBoundsAdminFiltersAndScanClose(t *testing.T) {
 	pool := &pgxpool.Pool{}
 	stamp := time.Date(2026, 12, 15, 8, 30, 12, 0, time.UTC)
 	id := "00000000-0000-0000-0000-000000000010"
-	q := &mockQueryer{rows: &mockReadRows{values: []mockReadRow{{id, "video_generation", "model", "queued", "0", stamp, stamp, false, (*string)(nil), "0", (*string)(nil), "0.000000", "demo-video", "", "pending", (*time.Time)(nil), []byte(nil)}}}}
+	q := &mockQueryer{rows: &mockReadRows{values: []mockReadRow{{id, "video_generation", "model", "queued", "0", stamp, stamp, false, (*string)(nil), "0", (*string)(nil), "0.000000", "demo-video", "", "pending", (*time.Time)(nil), []byte(nil), "pending", "awaiting_evidence"}}}}
 	s := NewWithQueryer(pool, q)
 	if _, err := s.UserList(context.Background(), owner, UserFilter{Type: "video"}, "", 100); err != nil {
 		t.Fatal(err)
@@ -575,13 +575,13 @@ func TestRepositoryOwnerBoundsAdminFiltersAndScanClose(t *testing.T) {
 		t.Fatal("invalid limits reached database")
 	}
 	from, to := stamp.Add(-time.Hour), stamp.Add(time.Hour)
-	f := AdminFilter{Username: "Example_1", ModelID: "demo-edit", Type: "image", Status: "settlement_pending", From: &from, To: &to}
-	q.rows = &mockReadRows{values: []mockReadRow{{id, "Example_1", "image_edit", "model", "settlement_pending", "0", stamp, (*string)(nil), "1", (*string)(nil), "0.000000", false, (*string)(nil), (*string)(nil), (*string)(nil), "demo-edit", "", "unknown-edit", ""}}}
+	f := AdminFilter{Username: "Example_1", ModelID: "demo-edit", Type: "image", Status: "settlement_pending", From: &from, To: &to, SettlementStatus: "pending"}
+	q.rows = &mockReadRows{values: []mockReadRow{{id, "Example_1", "image_edit", "model", "settlement_pending", "0", stamp, (*string)(nil), "1", (*string)(nil), "0.000000", false, (*string)(nil), (*string)(nil), (*string)(nil), "demo-edit", "", "unknown-edit", "", "delivered", "pending", ""}}}
 	admin, err := s.AdminList(context.Background(), f, "", 100)
 	if err != nil || len(admin.Items) != 1 || admin.Items[0].Type != "image" {
 		t.Fatalf("admin projection: %+v, %v", admin, err)
 	}
-	if !strings.Contains(q.query, "n.call_name=$5") || !strings.Contains(q.query, "j.offering_id=NULLIF($6::text,'')::uuid") || !reflect.DeepEqual(q.args, []any{f.Username, f.Type, f.From, f.To, f.ModelID, f.OfferingID, f.Status, 101, (*time.Time)(nil), (*string)(nil)}) {
+	if !strings.Contains(q.query, "n.call_name=$5") || !strings.Contains(q.query, "j.offering_id=NULLIF($6::text,'')::uuid") || !reflect.DeepEqual(q.args, []any{f.Username, f.Type, f.From, f.To, f.ModelID, f.OfferingID, f.Status, 101, (*time.Time)(nil), (*string)(nil), f.SettlementStatus, f.NeedsReview}) {
 		t.Fatalf("admin bound filters: %#v", q.args)
 	}
 	for _, tc := range []struct {

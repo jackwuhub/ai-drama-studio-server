@@ -667,18 +667,14 @@ func checkRawSourceDNS(ctx context.Context, body map[string]json.RawMessage, res
 	return nil
 }
 
-// ReadRawMedia enforces both the account and exact originating Key, then
-// refreshes using only the stored upstream task ID. A video UUID never routes
-// to the image endpoint (or vice versa).
+// ReadRawMedia returns the stored state for the account and originating Key.
+// Only the worker polls upstream status and reconciles billing.
 func (s *Service) ReadRawMedia(ctx context.Context, userID, keyID, jobID string, protocol RawMediaProtocol) (SubmitResult, error) {
 	d, err := s.lookupRawMedia(ctx, userID, keyID, jobID, protocol)
 	if err != nil {
 		return SubmitResult{}, err
 	}
-	if d.Status == "running" || d.Status == "submit_unknown" || d.Status == "settlement_pending" {
-		d, err = s.refreshDispatch(ctx, userID, keyID, d)
-	}
-	return d.result(false), err
+	return d.result(false), nil
 }
 
 func (s *Service) RawMediaContent(ctx context.Context, userID, keyID, jobID string, protocol RawMediaProtocol) ([]byte, string, error) {
@@ -686,9 +682,9 @@ func (s *Service) RawMediaContent(ctx context.Context, userID, keyID, jobID stri
 	if err != nil {
 		return nil, "", err
 	}
-	// Publishing the compatibility URL only on success is not enough: the
-	// caller can construct the path from its task ID before settlement.
-	if d.Status != string(Succeeded) || !d.Downloadable {
+	// Downloads require owner-scoped, verified, unexpired result evidence;
+	// an outstanding bill is not a reason to turn that result into a 404.
+	if !d.Downloadable {
 		return nil, "", jobs.ErrNotFound
 	}
 	return s.Content(ctx, userID, keyID, jobID)

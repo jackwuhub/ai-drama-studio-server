@@ -1,6 +1,8 @@
 package textstream
 
 import (
+	"ai-drama-studio-server/internal/upstream"
+
 	"bufio"
 	"bytes"
 	"context"
@@ -66,21 +68,19 @@ func (c *Client) postText(ctx context.Context, body []byte, path string, stream,
 	if err != nil {
 		return result, ErrRequest
 	}
-	req.GetBody = nil
 	req.Header.Set("Authorization", "Bearer "+c.token)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", accept)
 	if anthropic {
 		req.Header.Set("Anthropic-Version", anthropicVersion)
 	}
-	resp, err := c.http.Do(req)
+	resp, diagnostic, err := c.doText(req, stream)
 	if err != nil {
-		return result, ErrTransport
+		result.Diagnostic = diagnostic
+		return result, transportFailure(err)
 	}
 	defer resp.Body.Close()
-	if values := resp.Header.Values("X-Oneapi-Request-Id"); len(values) == 1 && requestIDPattern.MatchString(values[0]) {
-		result.RequestID = values[0]
-	}
+	result.RequestID = upstream.CaptureLedgerRequestID(ctx, resp.Header.Values(upstream.LedgerRequestIDHeader))
 	if resp.StatusCode != http.StatusOK {
 		result.HTTPStatus = resp.StatusCode
 		if (path == responsesPath || strings.HasPrefix(path, "/v1beta/models/")) && isUnimplementedConversion(resp) {
@@ -93,7 +93,7 @@ func (c *Client) postText(ctx context.Context, body []byte, path string, stream,
 		return result, ErrResponse
 	}
 	if stream {
-		result.Usage, result.Frames, err = parseStream(resp.Body, emit)
+		result.Usage, result.Frames, err = parseStream(resp.Body, observeStreamProgress(ctx, emit))
 	} else {
 		var payload []byte
 		payload, err = io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))

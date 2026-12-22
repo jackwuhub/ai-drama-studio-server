@@ -78,8 +78,9 @@ func main() {
 	}
 	generationService := &generation.Service{DB: pool, CredentialScope: generation.PrimaryCredentialScope, OperatorProbeQuotaPerUSD: cfg.AICostQuotaPerUSD}
 	generationService.TemporaryAssets = temporaryAssets
+	apiPressure := httpapi.NewAPIPressure()
 	if token := os.Getenv("AICOST_TOKEN"); token != "" {
-		clients, catalogClient, err := newUpstreamClients(token)
+		clients, catalogClient, err := newUpstreamClients(token, apiPressure)
 		if err != nil {
 			logger.Error("upstream configuration invalid")
 			os.Exit(1)
@@ -87,12 +88,12 @@ func main() {
 		generationService.Media = catalogClient
 		generationService.Exits = map[string]generation.UpstreamClients{generation.PrimaryCredentialScope: clients}
 	}
-	exits, catalogExits, err := loadUpstreamExits(os.Getenv)
+	exits, catalogExits, err := loadUpstreamExits(os.Getenv, apiPressure)
 	if err != nil {
 		logger.Error("AICost exit configuration invalid", "error", err)
 		os.Exit(1)
 	}
-	connections, err := loadChannelConnections(os.Getenv, exits, catalogExits)
+	connections, err := loadChannelConnections(os.Getenv, exits, catalogExits, apiPressure)
 	if err != nil {
 		logger.Error("channel connections configuration invalid", "error", err)
 		os.Exit(1)
@@ -132,11 +133,18 @@ func main() {
 	workerControl := generation.NewReconciliationController(generationService, logger, worker)
 	disableModelImports := os.Getenv("APP_DISABLE_MODEL_IMPORTS") == "1"
 	generationService.DisableModelImports = disableModelImports
+	paymentService, err := loadPayments(context.Background(), pool, os.Getenv)
+	if err != nil {
+		logger.Error("payment startup failed", "error", err)
+		os.Exit(1)
+	}
 	server := &http.Server{
 		Addr: cfg.HTTPAddr,
 		Handler: httpapi.NewBusinessRouter(logger, pool.Ping, authentication, httpapi.BusinessServices{
 			Invitations: authentication.Invitations(), Wallet: wallet.NewService(pool),
-			Activation: activationService, Keys: keyService,
+			Payments:    paymentService,
+			APIPressure: apiPressure,
+			Activation:  activationService, Keys: keyService,
 			AdminViews: adminview.New(pool), Skills: skills.NewPostgresService(pool), Manuals: &manualStore,
 			SkillPreviews:       skillPreviews,
 			Catalog:             catalogStore,
@@ -156,6 +164,9 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if paymentService != nil {
+		go paymentService.RunReconciliation(ctx, logger)
+	}
 	if operatorTests != nil {
 		go operatorTests.RunReceiptCleanup(ctx)
 	}
@@ -202,7 +213,7 @@ func main() {
 	}
 }
 
-func loadUpstreamExits(getenv func(string) string) (map[string]generation.UpstreamClients, map[string]httpapi.CatalogExit, error) {
+func loadUpstreamExits(getenv func(string) string, pressure *httpapi.APIPressure) (map[string]generation.UpstreamClients, map[string]httpapi.CatalogExit, error) {
 	exits := make(map[string]generation.UpstreamClients, 3)
 	catalog := make(map[string]httpapi.CatalogExit, 3)
 	seen := make(map[string]bool, 3)
@@ -219,7 +230,7 @@ func loadUpstreamExits(getenv func(string) string) (map[string]generation.Upstre
 		if len([]rune(scope)) > 120 {
 			return nil, nil, errors.New("group name too long for " + name + " exit")
 		}
-		clients, catalogClient, err := newUpstreamClients(token)
+		clients, catalogClient, err := newUpstreamClients(token, pressure)
 		if err != nil {
 			return nil, nil, errors.New("invalid " + name + " exit token")
 		}
@@ -230,7 +241,7 @@ func loadUpstreamExits(getenv func(string) string) (map[string]generation.Upstre
 	return exits, catalog, nil
 }
 
-func loadChannelConnections(getenv func(string) string, exits map[string]generation.UpstreamClients, catalog map[string]httpapi.CatalogExit) ([]upstream.Connection, error) {
+func loadChannelConnections(getenv func(string) string, exits map[string]generation.UpstreamClients, catalog map[string]httpapi.CatalogExit, pressure *httpapi.APIPressure) ([]upstream.Connection, error) {
 	path := getenv("APP_UPSTREAM_CHANNELS_FILE")
 	if path == "" {
 		return nil, nil
@@ -253,7 +264,7 @@ func loadChannelConnections(getenv func(string) string, exits map[string]generat
 		return nil, err
 	}
 	for _, connection := range connections {
-		clients, catalogClient, err := newUpstreamClients(getenv(connection.KeyEnv))
+		clients, catalogClient, err := newUpstreamClients(getenv(connection.KeyEnv), pressure)
 		if err != nil {
 			return nil, errors.New("invalid or missing upstream connection credential: " + connection.ID)
 		}
@@ -263,16 +274,16 @@ func loadChannelConnections(getenv func(string) string, exits map[string]generat
 	return connections, nil
 }
 
-func newUpstreamClients(token string) (generation.UpstreamClients, *aicost.Client, error) {
-	media, err := aicost.NewClient(token)
+func newUpstreamClients(token string, pressure *httpapi.APIPressure) (generation.UpstreamClients, *aicost.Client, error) {
+	media, err := aicost.NewClient(token, pressure.WrapUpstream)
 	if err != nil {
 		return generation.UpstreamClients{}, nil, err
 	}
-	text, err := textstream.NewClient(token)
+	text, err := textstream.NewClient(token, pressure.WrapUpstream)
 	if err != nil {
 		return generation.UpstreamClients{}, nil, err
 	}
-	ledger, err := aicosttest.NewClient(token)
+	ledger, err := aicosttest.NewClient(token, pressure.WrapUpstream)
 	if err != nil {
 		return generation.UpstreamClients{}, nil, err
 	}

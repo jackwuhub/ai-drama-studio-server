@@ -152,8 +152,6 @@ func testMediaValidationRollback(t *testing.T, skillEnabled bool) {
 		rowStep("FROM public.quotes", testOffering, testPrice, "2.000000", "2.000000", now.Add(time.Minute), false), activationSchemaStep(false), quoteModel,
 		rowStep("JOIN public.quote_usage_evidence", usage, usage, []byte(parameters), bounds.Fingerprint),
 		rowStep("WITH eligible AS", "upstream", testReview, "scope", constraints, "2.000000", []byte(`{}`), models.PriceSource{PriceMultiplier: "2"}),
-		rowStep("SELECT available_points>0", true),
-		writeStep("UPDATE public.quotes"), rowStep("INSERT INTO public.generation_jobs", testJob), rowStep("INSERT INTO public.upstream_calls", testCall),
 	)
 	walletPoints := "1.999999"
 	var skillID string
@@ -161,8 +159,10 @@ func testMediaValidationRollback(t *testing.T, skillEnabled bool) {
 	if skillEnabled {
 		skillID, walletPoints, wantErr = "00000000-0000-4000-8000-000000000099", "3.000000", ErrValidationSkill
 	}
-	steps = append(steps, postpayWalletSteps(walletPoints)...)
+	steps = append(steps, walletFundingStep(t, "2", walletPoints))
 	if skillEnabled {
+		steps = append(steps, writeStep("UPDATE public.quotes"), rowStep("INSERT INTO public.generation_jobs", testJob), rowStep("INSERT INTO public.upstream_calls", testCall))
+		steps = append(steps, postpayWalletSteps(walletPoints)...)
 		steps = append(steps, writeStep("UPDATE public.wallets"), writeStep("INSERT INTO public.wallet_ledger"), storeStep{sql: "FROM public.skills s", row: storeRow{err: pgx.ErrNoRows}, queryArgs: func(args []any) {
 			if !slices.Equal(args, []any{skillID, testOffering, capability}) {
 				t.Fatalf("Skill must be checked against the admitted offering UUID and capability: %v", args)

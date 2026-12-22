@@ -27,7 +27,7 @@ type adminRepoMock struct {
 }
 
 func (m *adminRepoMock) user(_ context.Context, id string) (User, error) {
-	m.calls = append(m.calls, repoCall{userProjection + ` WHERE u.id=$1`, []any{id}})
+	m.calls = append(m.calls, repoCall{userDetailQuery, []any{id}})
 	return m.userValue, m.userErr
 }
 func (m *adminRepoMock) users(_ context.Context, search string, limit, offset int) (pgx.Rows, error) {
@@ -189,6 +189,23 @@ func TestRepositoryProjectionsAndFilterArguments(t *testing.T) {
 	}
 	if !strings.Contains(m.calls[0].sql, "SELECT u.id::text,u.account,u.status") || strings.Contains(m.calls[0].sql, "SELECT *") {
 		t.Fatalf("privacy projection changed: %s", m.calls[0].sql)
+	}
+}
+
+func TestNetRechargeTotalIsAnOperatorDetailField(t *testing.T) {
+	now := time.Now().UTC()
+	fields := []any{"id", "alice", "active", "5", "2", 1, 3, now}
+	detail, err := scanUser(adminRow{values: append(fields, "123.456789")}, true)
+	if err != nil || detail.TotalRechargedPoints != "123.456789" || detail.RemainingEffectiveKeys != 9 {
+		t.Fatalf("user detail: %+v %v", detail, err)
+	}
+	list, err := scanUser(adminRow{values: fields}, false)
+	if err != nil || list.TotalRechargedPoints != "" {
+		t.Fatalf("user list: %+v %v", list, err)
+	}
+	if !strings.Contains(userDetailQuery, "'payment_recharge','payment_refund_capture'") ||
+		!strings.Contains(userDetailQuery, "sum(v.recovered_points)") || strings.Contains(userProjection, "wallet_ledger") {
+		t.Fatal("only the detail should aggregate recharge, reversal, and payment ledger amounts")
 	}
 }
 func TestSelfRechargesAndConfirmRepository(t *testing.T) {

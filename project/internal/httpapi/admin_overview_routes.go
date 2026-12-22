@@ -2,6 +2,8 @@ package httpapi
 
 import (
 	"context"
+	"errors"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -12,10 +14,12 @@ import (
 	"ai-drama-studio-server/internal/opsstats"
 	"ai-drama-studio-server/internal/workermetrics"
 	"github.com/gin-gonic/gin"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 type overviewReader interface {
 	Read(context.Context, int) (opsstats.Report, error)
+	ReadHistory(context.Context, int) (opsstats.Report, error)
 	ReadQueue(context.Context) (opsstats.Queue, error)
 }
 
@@ -30,25 +34,71 @@ type reconciliationController interface {
 	RestartReconciliation(string) bool
 }
 
-func registerOverviewRoutes(admin *gin.RouterGroup, stats overviewReader, host *hostmetrics.Sampler, live opsRuntimeReader, worker *workermetrics.Reconciliation, controller reconciliationController) {
-	admin.GET("/overview", func(c *gin.Context) {
-		c.Header("Cache-Control", "no-store")
-		days := 7
-		if raw, ok := c.GetQueryArray("days"); ok {
-			var err error
-			if len(raw) == 1 {
-				days, err = strconv.Atoi(raw[0])
-			}
-			if len(raw) != 1 || err != nil || days < 1 || days > 90 {
-				authError(c, http.StatusBadRequest, "INVALID_INPUT", "统计范围必须是 1 至 90 天")
-				return
-			}
+func overviewDays(c *gin.Context) (int, bool) {
+	days := 7
+	if raw, ok := c.GetQueryArray("days"); ok {
+		var err error
+		if len(raw) == 1 {
+			days, err = strconv.Atoi(raw[0])
 		}
+		if len(raw) != 1 || err != nil || days < 1 || days > 90 {
+			authError(c, http.StatusBadRequest, "INVALID_INPUT", "统计范围必须是 1 至 90 天")
+			return 0, false
+		}
+	}
+	return days, true
+}
+
+func registerOverviewRoutes(admin *gin.RouterGroup, stats overviewReader, host *hostmetrics.Sampler, live opsRuntimeReader, worker *workermetrics.Reconciliation, controller reconciliationController) {
+	readHost := func() hostmetrics.Snapshot {
 		local := hostmetrics.Snapshot{Scope: "local_host"}
 		if host != nil {
 			local = host.Read(time.Now().UTC())
 		}
-		out := gin.H{"stats": nil, "queue": nil, "host": local}
+		return local
+	}
+	admin.GET("/overview/live", func(c *gin.Context) {
+		c.Header("Cache-Control", "no-store")
+		out := gin.H{"queue": nil, "host": readHost(), "runtime": gin.H{"worker": worker.Read(time.Now())}}
+		if stats != nil {
+			ctx, cancel := context.WithTimeout(c.Request.Context(), time.Second)
+			defer cancel()
+			if queue, err := stats.ReadQueue(ctx); err == nil {
+				out["queue"] = queue
+			} else if c.Request.Context().Err() == nil {
+				var pgErr *pgconn.PgError
+				if errors.As(err, &pgErr) {
+					slog.Warn("live task queue unavailable", "sqlstate", pgErr.Code)
+				} else {
+					slog.Warn("live task queue unavailable", "timeout", errors.Is(ctx.Err(), context.DeadlineExceeded))
+				}
+			}
+		}
+		c.JSON(http.StatusOK, out)
+	})
+	admin.GET("/overview/history", func(c *gin.Context) {
+		c.Header("Cache-Control", "no-store")
+		days, ok := overviewDays(c)
+		if !ok {
+			return
+		}
+		out := gin.H{"stats": nil, "stats_unavailable": true}
+		if stats != nil {
+			ctx, cancel := context.WithTimeout(c.Request.Context(), 3*time.Second)
+			defer cancel()
+			if report, err := stats.ReadHistory(ctx, days); err == nil {
+				out = gin.H{"stats": report}
+			}
+		}
+		c.JSON(http.StatusOK, out)
+	})
+	admin.GET("/overview", func(c *gin.Context) {
+		c.Header("Cache-Control", "no-store")
+		days, ok := overviewDays(c)
+		if !ok {
+			return
+		}
+		out := gin.H{"stats": nil, "queue": nil, "host": readHost()}
 		runtime := gin.H{"worker": worker.Read(time.Now())}
 		if live != nil {
 			ctx, cancel := context.WithTimeout(c.Request.Context(), time.Second)

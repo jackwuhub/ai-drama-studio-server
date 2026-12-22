@@ -118,12 +118,12 @@ test('model table has two listing tabs and keeps category, search and media filt
   assert.match(modelPage, /<a-tabs v-model:active-key="listingTab"[\s\S]*key="published"[\s\S]*key="unpublished"/)
   assert.match(modelPage, /@toggle-listing="publishOffering\(record\)"/)
   assert.match(modelPage, /@remove="draftToRemove = record"/)
-  assert.match(rowActions, /<a-button v-if="removable"[^>]*danger[^>]*@click="emit\('remove'\)">移除<\/a-button>/)
+  assert.match(rowActions, /<TableAction v-if="removable"[^>]*text="移除"[^>]*tone="danger"[^>]*@click="emit\('remove'\)"/)
   assert.doesNotMatch(rowActions, /<a-dropdown|更多操作/)
   assert.match(modelPage, /title="移除模型记录"[\s\S]*?@ok="draftToRemove && removeDraft\(draftToRemove\)"/)
   assert.match(modelPage, /<a-popover v-if="publicationBlocker\(record\)"[\s\S]*?查看原因/)
-  assert.match(modelPage, /<div v-if="listingTab === 'published'" class="model-filters">\s*<a-radio-group v-model:value="typeFilter" aria-label="模型类别"/)
-  const filters = modelPage.match(/<div v-if="listingTab === 'published'" class="model-filters">[\s\S]*?<\/div>/)?.[0] ?? ''
+  assert.match(modelPage, /<div v-if="listingTab === 'published'" class="model-filters"[^>]*>\s*<a-radio-group v-model:value="typeFilter" aria-label="模型类别"/)
+  const filters = modelPage.match(/<div v-if="listingTab === 'published'" class="model-filters"[^>]*>[\s\S]*?<\/div>/)?.[0] ?? ''
   const controls = filters.match(/<a-(?:radio-group|input)\b[^>]*>/g) ?? []
   assert.equal(controls.length, 4)
   assert.ok(controls.every(control => control.includes(':size="filterSize"')))
@@ -153,7 +153,7 @@ test('unpublished model names show an icon without the platform ID', () => {
   const pending = modelPage.match(/<a-table v-if="listingTab === 'unpublished'"[\s\S]*?<a-table-column key="model"[\s\S]*?<\/a-table-column>/)?.[0] ?? ''
   assert.match(pending, /<ModelIcon :model-id="record\.model_id"/)
   assert.match(pending, /\{\{ record\.call_name \|\| record\.display_name \|\| record\.model_id \}\}/)
-  assert.match(pending, /type="link"[^>]*@click="detailOfferingId = record.offering_id">查看能力/)
+  assert.match(pending, /<TableAction label="查看能力" tone="view" @click="detailOfferingId = record.offering_id"/)
   assert.match(pending, /<a-tag :color="!publicationBlocker\(record\) \? 'gold' : undefined">/)
   assert.doesNotMatch(modelPage, /<a-table-column[^>]*title="状态"/)
   assert.match(modelPage, /\.model-summary\s*\{[^}]*gap: 6px/)
@@ -165,8 +165,8 @@ test('operator rows keep one status pill and move protocol details into the draw
   const actionsColumn = modelPage.match(/<a-table-column key="offerings"[\s\S]*?<\/a-table-column>/)?.[0] ?? ''
   assert.equal((modelColumn.match(/<a-tag/g) ?? []).length, 1)
   assert.doesNotMatch(modelColumn, /configured_api|advertised_protocols|v-for/)
-  assert.match(modelColumn, /type="link"[^>]*@click="detailId = record.model_id">查看能力/)
-  assert.match(modelPage, /key="channel-model"[\s\S]*?type="link"[^>]*@click="detailOfferingId = record.offering_id">查看能力/)
+  assert.match(modelColumn, /<TableAction label="查看能力" tone="view" @click="detailId = record.model_id"/)
+  assert.match(modelPage, /key="channel-model"[\s\S]*?<TableAction label="查看能力" tone="view" @click="detailOfferingId = record.offering_id"/)
   assert.doesNotMatch(rowActions, /查看能力/)
   assert.match(modelPage, /title="模型能力详情"[\s\S]*<ModelCapabilityDetails/)
   assert.doesNotMatch(actionsColumn, /configurableTextWires|配置.*Responses|配置.*Gemini/)
@@ -183,7 +183,7 @@ test('operator rows keep one status pill and move protocol details into the draw
   assert.ok(operationsBlock)
   assert.doesNotMatch(operationsBlock, /editManualMarkup|publishOffering|修改加价|>上架</)
   assert.doesNotMatch(operationsModal, /priceVersionId|price-version-id/)
-  assert.match(rowActions, /!published && publicationBlocker[\s\S]*disabled>上架/)
+  assert.match(rowActions, /!published && publicationBlocker[^>]*label="上架"[^>]*disabled/)
   assert.match(operationsModal, /:destroy-inactive-tab-pane="false"/)
   assert.doesNotMatch(actionsColumn, /\{\{ item\.public_model_id \}\}|offeringStatus\(|executionGroup\(/)
 })
@@ -191,7 +191,7 @@ test('operator rows keep one status pill and move protocol details into the draw
 test('model lists keep pricing inside the unified editor instead of the action column', () => {
   assert.equal((modelPage.match(/<ModelRowActions\b/g) ?? []).length, 3)
   assert.doesNotMatch(modelPage + rowActions, /openSavedPrice|售价查看\/修改/)
-  assert.match(rowActions, /published \? '下架' : '上架'[\s\S]*配置 \/ 测试[\s\S]*>移除<\/a-button>/)
+  assert.match(rowActions, /label="配置 \/ 测试"[\s\S]*published \? '下架' : '上架'[\s\S]*label="移除模型"/)
   assert.match(rowActions, /\.model-row-actions \{[^}]*flex-wrap: wrap/)
   assert.doesNotMatch(modelPage, /manualPriceEditor|priceEditor|saveUpstreamPriceDraft/)
   assert.match(operationsModal, /key="price" tab="平台售价"[\s\S]*v-model:value="markupInput"/)
@@ -419,7 +419,7 @@ test('new model price inputs are submitted atomically without modifying the tran
 })
 
 test('operator edits user-facing copy in its own tab and saves or clears it with the template', async () => {
-  const { createMockApi } = await import('../src/api/mock.ts')
+  const { createMockApi } = await import('./fixtures/mock.ts')
   const api = createMockApi('admin')
   api.setToken('mock-admin')
   const { items } = await api.upstreamOfferings()
@@ -845,7 +845,7 @@ test('publication requires saved pricing and server readiness, not a test verdic
 })
 
 test('mock accepts execution evidence from before pricing was saved and never publishes automatically', async () => {
-  const { createMockApi } = await import('../src/api/mock.ts')
+  const { createMockApi } = await import('./fixtures/mock.ts')
   const api = createMockApi('admin')
   api.setToken('mock-admin')
   const { changes } = await api.upstreamModelChanges()
@@ -893,7 +893,7 @@ test('mock accepts execution evidence from before pricing was saved and never pu
 })
 
 test('mock live save changes the public capability without unlisting or changing pricing', async () => {
-  const { createMockApi } = await import('../src/api/mock.ts')
+  const { createMockApi } = await import('./fixtures/mock.ts')
   const api = createMockApi('admin')
   api.setToken('mock-admin')
   const id = 'demo-text'
@@ -920,7 +920,7 @@ test('mock live save changes the public capability without unlisting or changing
 })
 
 test('mock keeps diagnostics independent of markup and publishes tiered pricing without a fixed quotation', async () => {
-  const { createMockApi } = await import('../src/api/mock.ts')
+  const { createMockApi } = await import('./fixtures/mock.ts')
   const api = createMockApi('admin')
   api.setToken('mock-admin')
   const input = { snapshot_id: 'snapshot-demo', model_id: 'demo-tiered', expected_version: 0, capability: 'text', markup_percent: '12.5' }

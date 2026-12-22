@@ -93,6 +93,7 @@ type Generation struct {
 	ModelID             string              `json:"model_id,omitempty"`
 	Icon                string              `json:"icon,omitempty"`
 	Status              string              `json:"status"`
+	DeliveryStatus      string              `json:"delivery_status"`
 	SettlementStatus    string              `json:"settlement_status"`
 	ChargedPoints       string              `json:"charged_points"`
 	ActualChargedPoints *string             `json:"actual_charged_points"`
@@ -117,6 +118,8 @@ type AdminJob struct {
 	Icon                string    `json:"icon,omitempty"`
 	Status              string    `json:"status"`
 	StatusReason        string    `json:"status_reason,omitempty"`
+	DeliveryStatus      string    `json:"delivery_status"`
+	ReviewReason        string    `json:"review_reason,omitempty"`
 	SettlementStatus    string    `json:"settlement_status"`
 	ChargedPoints       string    `json:"charged_points"`
 	ActualChargedPoints *string   `json:"actual_charged_points"`
@@ -133,9 +136,16 @@ type AdminJob struct {
 // AdminMediaDetail supplements the operator list without adding any result
 // retrieval information, user content, or extra billing data.
 type AdminMediaDetail struct {
-	ID      string             `json:"id"`
-	Type    string             `json:"type"`
-	Details *GenerationDetails `json:"details,omitempty"`
+	ID                string             `json:"id"`
+	Type              string             `json:"type"`
+	Details           *GenerationDetails `json:"details,omitempty"`
+	UpstreamRequestID string             `json:"upstream_request_id,omitempty"`
+	CanManuallySettle bool               `json:"can_manually_settle,omitempty"`
+	CanClose          bool               `json:"can_close,omitempty"`
+	Status            string             `json:"status,omitempty"`
+	DeliveryStatus    string             `json:"delivery_status,omitempty"`
+	StatusReason      string             `json:"status_reason,omitempty"`
+	ReviewReason      string             `json:"review_reason,omitempty"`
 }
 
 type UserFilter struct {
@@ -149,6 +159,8 @@ type AdminFilter struct {
 	Username, Type, Status string
 	ModelID, OfferingID    string
 	From, To               *time.Time
+	SettlementStatus       string
+	NeedsReview            bool
 }
 
 func validID(s string) bool {
@@ -221,13 +233,8 @@ func adminCursorScope(f AdminFilter) cursorScope {
 		}
 		return t.UTC().Format(time.RFC3339Nano)
 	}
-	if f.OfferingID != "" {
-		return makeCursorScope("admin", strings.ToLower(f.Username), f.Type, f.Status, format(f.From), format(f.To), "offering", strings.ToLower(f.OfferingID))
-	}
-	if f.ModelID != "" {
-		return makeCursorScope("admin", strings.ToLower(f.Username), f.Type, f.Status, format(f.From), format(f.To), f.ModelID)
-	}
-	return makeCursorScope("admin", strings.ToLower(f.Username), f.Type, f.Status, format(f.From), format(f.To))
+	return makeCursorScope("admin", strings.ToLower(f.Username), f.Type, f.Status, format(f.From), format(f.To),
+		f.ModelID, strings.ToLower(f.OfferingID), f.SettlementStatus, strconv.FormatBool(f.NeedsReview))
 }
 
 func encodeCursor(t time.Time, id string, scope cursorScope) string {
@@ -289,6 +296,11 @@ func validStatus(status string) bool {
 }
 
 func validAdminFilter(f AdminFilter) bool {
+	switch f.SettlementStatus {
+	case "", "not_applicable", "processing", "awaiting_evidence", "awaiting_bill", "pending", "settled":
+	default:
+		return false
+	}
 	return safeUsername(f.Username) && safeModelIDFilter(f.ModelID) && validType(f.Type) && validStatus(f.Status) &&
 		(f.OfferingID == "" || f.ModelID == "" && validID(f.OfferingID)) &&
 		(f.From == nil || f.To == nil || f.From.Before(*f.To))
@@ -395,6 +407,28 @@ func (s *Service) AdminMediaDetail(ctx context.Context, id string) (AdminMediaDe
 	return j, err
 }
 
+func (s *Service) AdminGenerationDetail(ctx context.Context, id string) (AdminMediaDetail, error) {
+	if !validID(id) || !s.Available() {
+		return AdminMediaDetail{}, ErrInvalid
+	}
+	j, err := (readRepository{q: s.reader()}).adminUpstreamDetail(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return AdminMediaDetail{}, ErrNotFound
+	}
+	if err != nil {
+		return AdminMediaDetail{}, err
+	}
+	j.Type = publicType(j.Type)
+	if j.Type != "text" {
+		media, err := s.AdminMediaDetail(ctx, id)
+		if err != nil {
+			return AdminMediaDetail{}, err
+		}
+		j.Details = media.Details
+	}
+	return j, nil
+}
+
 func (s *Service) AdminList(ctx context.Context, f AdminFilter, cursor string, limit int) (Page[AdminJob], error) {
 	scope := adminCursorScope(f)
 	anchor, err := page(cursor, limit, scope)
@@ -402,7 +436,7 @@ func (s *Service) AdminList(ctx context.Context, f AdminFilter, cursor string, l
 		return Page[AdminJob]{}, ErrInvalid
 	}
 	r := readRepository{q: s.reader()}
-	counts, err := r.statusCounts(ctx, adminStatusCountsSQL, f.Username, f.Type, f.From, f.To, f.ModelID, f.OfferingID)
+	counts, err := r.statusCounts(ctx, adminStatusCountsSQL, f.Username, f.Type, f.From, f.To, f.ModelID, f.OfferingID, f.SettlementStatus, f.NeedsReview)
 	if err != nil {
 		return Page[AdminJob]{}, err
 	}

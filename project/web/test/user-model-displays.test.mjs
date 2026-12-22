@@ -45,7 +45,7 @@ test('public catalog keeps its model icon without a per-card listing badge', () 
 
 test('public model cards and detail show the platform reference sale price from the catalog', () => {
   const catalog = readModule('public-models/index')
-  assert.match(readModule('public-models/PublicModelCard'), /<ModelPrice :price="model\.price" \/>/)
+  assert.match(readModule('public-models/PublicModelCard'), /<ModelPrice :price="model\.price"[^>]*\/>/)
   assert.match(catalog, /<ModelPrice :price="selectedModel\.price" \/>/)
   assert.match(readModule('public-models/ModelPrice'), /<strong>平台参考售价<\/strong>/)
 })

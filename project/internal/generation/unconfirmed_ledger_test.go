@@ -31,7 +31,7 @@ func TestUnconfirmedLedgerAmountsPreserveEvidence(t *testing.T) {
 func TestOutstandingLedgerClaimUsesSubmissionAgeAndNeverClaimsPostedCharge(t *testing.T) {
 	for _, want := range []string{
 		`j.status='submit_unknown' AND c.status='unknown' AND c.submitted_at <= statement_timestamp()-interval '10 minutes'`,
-		`j.status='running' AND c.submitted_at <= statement_timestamp()-interval '5 minutes'`,
+		`j.status='running' AND to_jsonb(c)->>'observed_result' IS NULL AND c.submitted_at <= statement_timestamp()-interval '5 minutes'`,
 		`j.status='settlement_pending' AND c.status='succeeded'`,
 		`NULLIF(c.upstream_request_id,'') IS NOT NULL`,
 		`l.entry_type='generation_charge' AND l.source_id=j.id`,

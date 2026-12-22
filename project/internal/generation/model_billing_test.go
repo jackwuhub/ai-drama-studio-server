@@ -57,13 +57,11 @@ func TestPostpayVideoHoldsQuotedSeconds(t *testing.T) {
 					"second", "0.207577 points per second", maxPoints, testReview, constraints, testPrice, 1, now.Add(-time.Minute), (*time.Time)(nil), []byte(videoBillingRule)),
 				rowStep("JOIN public.quote_usage_evidence", []byte(`{"seconds":5}`), []byte(`{"seconds":6}`), []byte(parameters), bounds.Fingerprint),
 				rowStep("WITH eligible AS", "upstream-video", testReview, "scope", constraints, maxPoints, []byte(`{}`), videoBillingSource()),
-				rowStep("SELECT available_points>0", true),
-				writeStep("UPDATE public.quotes"),
-				rowStep("INSERT INTO public.generation_jobs", testJob),
-				rowStep("INSERT INTO public.upstream_calls", testCall),
+				walletFundingStep(t, videoQuotedHold, tc.available),
 			)
-			steps = append(steps, postpayWalletSteps(tc.available)...)
 			if tc.wantErr == nil {
+				steps = append(steps, writeStep("UPDATE public.quotes"), rowStep("INSERT INTO public.generation_jobs", testJob), rowStep("INSERT INTO public.upstream_calls", testCall))
+				steps = append(steps, postpayWalletSteps(tc.available)...)
 				steps = append(steps, writeStep("UPDATE public.wallets"), storeStep{sql: "INSERT INTO public.wallet_ledger", exec: func(args []any) (pgconn.CommandTag, error) {
 					if args[2] != "generation_reserve" || args[3] != testJob || args[4] != "-"+videoQuotedHold || args[5] != videoQuotedHold || args[6] != "0.000000" {
 						t.Fatalf("unexpected video hold: %v", args)

@@ -1,96 +1,51 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import TableAction from '../../components/TableAction.vue'
+import { computed, onBeforeUnmount, ref } from 'vue'
 import { formatActualCharge, refundablePoints } from '../../api/client'
-import type { AdminGeneration, AdminMediaDetail } from '../../api/types'
+import type { AdminGeneration, AdminMediaDetail, TaskSettlementStatus } from '../../api/types'
 import ModelIcon from '../../components/ModelIcon.vue'
 import BusinessDatePicker from '../../components/BusinessDatePicker.vue'
+import CredentialValue from '../../components/CredentialValue.vue'
 import { formatBusinessNumber } from '../../shared/business-number.ts'
 import type { WorkspaceState } from '../../workspace/use-workspace'
 import GenerationParameters from '../generations/GenerationParameters.vue'
-import { generationStatusLabel, taskSettlementLabel } from '../generations/status'
-import GenerationFlow from './GenerationFlow.vue'
-const props = defineProps<{ state: WorkspaceState; filterTarget?: HTMLElement | null }>()
-
-const inlineFilters = ref<HTMLElement | null>(null)
-const inlineType = ref<HTMLElement | null>(null)
-const inlineStatus = ref<HTMLElement | null>(null)
-const headerFilters = ref<HTMLElement | null>(null)
-const filterShortcut = ref(false)
-let filterFrame = 0
-let filterObserver: ResizeObserver | undefined
-async function updateFilterShortcut() {
-  const header = props.filterTarget?.closest('header')
-  if (!header || !inlineType.value || !inlineStatus.value) return
-  const boundary = header.getBoundingClientRect().bottom
-  const origins = [inlineType.value.getBoundingClientRect(), inlineStatus.value.getBoundingClientRect()]
-  const visible = origins.every(origin => origin.bottom <= boundary)
-  if (visible === filterShortcut.value) return
-  filterShortcut.value = visible
-  if (!visible || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
-  await nextTick()
-  if (!filterShortcut.value) return
-  headerFilters.value?.querySelectorAll<HTMLElement>('.task-quick-filter').forEach((control, index) => {
-    const origin = origins[index]
-    if (!origin || typeof control.animate !== 'function') return
-    const end = control.getBoundingClientRect()
-    const x = origin.left + (origin.width - end.width) / 2 - end.left
-    const y = Math.max(origin.top, boundary) - end.top
-    control.animate([{ transform: `translate(${x}px, ${y}px) scale(.92)`, opacity: .35 }, { transform: 'translate(0, 0)', opacity: 1 }], {
-      duration: 270, easing: 'cubic-bezier(.22,.8,.3,1)',
-    })
-  })
-}
-function scheduleFilterShortcut() {
-  if (!filterFrame) filterFrame = requestAnimationFrame(() => {
-    filterFrame = 0
-    updateFilterShortcut()
-  })
-}
-onMounted(() => {
-  if (typeof window === 'undefined' || typeof requestAnimationFrame !== 'function') return
-  window.addEventListener('scroll', scheduleFilterShortcut, { passive: true })
-  window.addEventListener('resize', scheduleFilterShortcut)
-  if (typeof ResizeObserver !== 'undefined' && inlineFilters.value) {
-    filterObserver = new ResizeObserver(scheduleFilterShortcut)
-    filterObserver.observe(inlineFilters.value)
-    if (inlineFilters.value.parentElement) filterObserver.observe(inlineFilters.value.parentElement)
-  }
-  scheduleFilterShortcut()
-})
-onBeforeUnmount(() => {
-  filterObserver?.disconnect()
-  if (typeof window === 'undefined') return
-  window.removeEventListener('scroll', scheduleFilterShortcut)
-  window.removeEventListener('resize', scheduleFilterShortcut)
-  if (filterFrame) cancelAnimationFrame(filterFrame)
-})
+import { generationStatusLabel, settlementStatusOptions, taskDeliveryProgressLabel, taskSettlementLabel, taskSettlementReason, upstreamQueueNote } from '../generations/status'
+const props = defineProps<{ state: WorkspaceState }>()
 async function submitFilters() {
   if (props.state.busy) return
   await props.state.applyAdminGenerationFilters(props.state.adminGenerationFilters.status ?? '')
-  await nextTick()
-  if (props.filterTarget) scheduleFilterShortcut()
 }
+const settlementFilter = computed({
+  get: () => props.state.adminGenerationFilters.settlement_status ?? '',
+  set: (value: TaskSettlementStatus | '') => { props.state.adminGenerationFilters.settlement_status = value },
+})
+const visibleSettlementOptions = computed(() => settlementFilter.value === 'pending' || settlementFilter.value === 'awaiting_bill'
+  ? [...settlementStatusOptions, { value: settlementFilter.value, label: taskSettlementReason(settlementFilter.value) + '（首页下钻）', disabled: true }]
+  : settlementStatusOptions)
 
 const types: Record<string, string> = { text: '文本', image: '图片', video: '视频' }
-const taskStatuses = ['reserved', 'submitting', 'queued', 'running', 'submit_unknown', 'settlement_pending', 'succeeded', 'failed']
-const quickTypes = [{ value: '', label: '全部类型' }, ...Object.entries(types).map(([value, label]) => ({ value, label }))]
-const quickStatuses = [{ value: '', label: '全部状态' }, ...taskStatuses.map(value => ({ value, label: generationStatusLabel(value) }))]
-function changeQuickType(value: unknown) {
-  if (value === '' || value === 'text' || value === 'image' || value === 'video') {
-    void props.state.applyAdminGenerationQuickFilter({ type: value })
-  }
+const taskStatuses = ['submitting', 'running', 'submit_unknown', 'succeeded', 'failed']
+const typeOptions = [{ value: '', label: '全部类型' }, ...Object.entries(types).map(([value, label]) => ({ value, label }))]
+const statusOptions = [{ value: '', label: '全部任务状态' }, ...taskStatuses.map(value => ({ value, label: generationStatusLabel(value) }))]
+const reviewReasonLabels: Readonly<Record<string, string>> = {
+  charged_undelivered: '已扣费，未交付', submission_unconfirmed: '未确认上游是否受理', result_unverified: '尚未核实生成结果',
+  billing_mismatch: '账单金额不一致', billing_overdue: '账务等待超时',
 }
-function changeQuickStatus(value: unknown) {
-  if (typeof value === 'string' && (!value || taskStatuses.includes(value))) void props.state.applyAdminGenerationQuickFilter({ status: value })
-}
-function adminStatusLabel(task: Pick<AdminGeneration, 'status'>) {
-  return generationStatusLabel(task.status === 'expired' ? 'failed' : task.status)
+function reviewReason(task: AdminGeneration) {
+  const reason = task.review_reason
+  return reason ? (Object.hasOwn(reviewReasonLabels, reason) ? reviewReasonLabels[reason] : '待人工复核') : ''
 }
 const terminalReasonLabels: Record<string, string> = {
-  operator_closed: '运营结束', submit_timeout_unconfirmed: '超时未确认', legacy_expired: '历史任务已结束',
+  operator_closed: '运营结束', submit_timeout_unconfirmed: '提交超时，未能确认上游是否受理', legacy_expired: '历史任务已结束，未记录具体原因',
+  upstream_failed: '上游确认任务失败，但未记录具体原因', upstream_rejected: '上游拒绝执行任务', upstream_cancelled: '上游取消了任务',
+  content_policy_violation: '内容不符合上游服务的安全政策', content_filter: '内容被上游安全过滤拦截',
+  invalid_request_error: '上游判定请求无效', invalid_parameter: '上游判定生成参数无效', model_not_found: '上游找不到所选模型',
+  insufficient_quota: '上游服务额度不足', rate_limit_exceeded: '请求超过上游服务的频率限制', server_error: '上游服务发生内部错误',
 }
-function canClose(task: AdminGeneration) {
-  return task.status === 'submit_unknown' && !task.status_reason && taskSettlementLabel(task) === '—'
+function failureReason(task: Pick<AdminGeneration, 'status' | 'status_reason'>) {
+  if (task.status !== 'failed' && task.status !== 'expired') return ''
+  const code = task.status_reason
+  return code && Object.hasOwn(terminalReasonLabels, code) ? terminalReasonLabels[code] : '未记录具体失败原因'
 }
 // The wire field name is historical; this project's AiCost amounts are RMB.
 function upstreamNetCost(task: AdminGeneration) { return props.state.formatPoints(task.upstream_net_usd) }
@@ -98,8 +53,19 @@ const refundTask = ref<AdminGeneration | null>(null)
 const inspectedTask = ref<AdminGeneration | null>(null)
 const mediaDetail = ref<AdminMediaDetail | null>(null)
 const mediaDetailState = ref<'idle' | 'loading' | 'ready' | 'error'>('idle')
+const liveTask = computed(() => {
+  const task = inspectedTask.value
+  const status = mediaDetail.value?.status
+  if (!task || !status) return task
+  return { ...task, status, delivery_status: mediaDetail.value?.delivery_status ?? task.delivery_status,
+    status_reason: mediaDetail.value?.status_reason, review_reason: mediaDetail.value?.review_reason }
+})
+const activeDetail = computed(() => ['reserved', 'submitting', 'queued', 'running'].includes(liveTask.value?.status ?? ''))
+const inspectedFailureReason = computed(() => liveTask.value ? failureReason(liveTask.value) : '')
 let detailRequest: AbortController | null = null
+let detailTimer: ReturnType<typeof setTimeout> | undefined
 function closeSummary() {
+  clearTimeout(detailTimer)
   detailRequest?.abort()
   detailRequest = null
   inspectedTask.value = null
@@ -109,10 +75,15 @@ function closeSummary() {
 async function inspectTask(task: AdminGeneration) {
   closeSummary()
   inspectedTask.value = task
-  if (task.type === 'text') return
+  await refreshTaskDetail()
+}
+async function refreshTaskDetail() {
+  const task = inspectedTask.value
+  if (!task || detailRequest) return
+  clearTimeout(detailTimer)
   const request = new AbortController()
   detailRequest = request
-  mediaDetailState.value = 'loading'
+  if (!mediaDetail.value) mediaDetailState.value = 'loading'
   try {
     const detail = await props.state.api.adminMediaDetail(task.id, request.signal)
     if (detailRequest === request) {
@@ -122,14 +93,50 @@ async function inspectTask(task: AdminGeneration) {
   } catch {
     if (detailRequest === request) mediaDetailState.value = 'error'
   } finally {
-    if (detailRequest === request) detailRequest = null
+    if (detailRequest === request) {
+      detailRequest = null
+      if (activeDetail.value) detailTimer = setTimeout(() => { void refreshTaskDetail() }, 2000)
+    }
   }
 }
 onBeforeUnmount(closeSummary)
+const manualTask = ref<{ id: string; requestID: string } | null>(null)
+const manualConsume = ref('')
+const manualRefund = ref('0')
+const manualReason = ref('')
+const manualSaving = ref(false)
+const manualError = ref('')
+const usAmount = /^[0-9]{1,14}(\.[0-9]{1,12})?$/
+const manualValid = computed(() => usAmount.test(manualConsume.value.trim()) && usAmount.test(manualRefund.value.trim()) && !!manualReason.value.trim())
+const canManuallySettle = computed(() => mediaDetail.value?.can_manually_settle === true)
+const canClose = computed(() => mediaDetail.value?.can_close === true)
+function openManualSettlement() {
+  if (!inspectedTask.value || !canManuallySettle.value || !mediaDetail.value?.upstream_request_id || props.state.busy) return
+  manualTask.value = { id: inspectedTask.value.id, requestID: mediaDetail.value.upstream_request_id }
+  manualConsume.value = ''
+  manualRefund.value = '0'
+  manualReason.value = manualError.value = ''
+}
+async function confirmManualSettlement() {
+  const target = manualTask.value
+  if (!target || !manualValid.value || manualSaving.value) return
+  manualSaving.value = true
+  manualError.value = ''
+  try {
+    await props.state.api.manuallySettleGeneration(target.id, { request_id: target.requestID, consume_usd: manualConsume.value.trim(), refund_usd: manualRefund.value.trim(), reason: manualReason.value.trim() })
+    manualTask.value = null
+    closeSummary()
+    await props.state.refreshAdminGenerations()
+    props.state.success = '已补录账务证据，请核对交付与结算状态。'
+  } catch (error) {
+    manualError.value = props.state.explain(error)
+  } finally { manualSaving.value = false }
+}
 const refundReason = ref('')
 const reasonLength = computed(() => [...refundReason.value.trim()].length)
 const refundAmount = computed(() => refundTask.value ? refundablePoints(refundTask.value.actual_charged_points, refundTask.value.refunded_points) : '0')
 function openRefund(task: AdminGeneration) {
+  props.state.alert = ''
   refundReason.value = ''
   refundTask.value = task
 }
@@ -142,11 +149,11 @@ const taskToClose = ref<AdminGeneration | null>(null)
 const closeReason = ref('')
 const closeReasonLength = computed(() => [...closeReason.value.trim()].length)
 const closeReasonValid = computed(() => closeReasonLength.value > 0 && closeReasonLength.value <= 256)
-function openClose(task: AdminGeneration) {
-  if (!canClose(task) || props.state.busy) return
+function openClose() {
+  if (!inspectedTask.value || !canClose.value || props.state.busy) return
   props.state.alert = ''
   closeReason.value = ''
-  taskToClose.value = task
+  taskToClose.value = inspectedTask.value
 }
 function dismissClose() {
   if (props.state.busy) return
@@ -154,28 +161,29 @@ function dismissClose() {
   closeReason.value = ''
 }
 async function confirmClose() {
-  if (!taskToClose.value || !canClose(taskToClose.value) || !closeReasonValid.value || props.state.busy) return
-  if (await props.state.closeAdminGeneration(taskToClose.value.id, closeReason.value.trim())) dismissClose()
+  if (!taskToClose.value || taskToClose.value.id !== inspectedTask.value?.id || !canClose.value || !closeReasonValid.value || props.state.busy) return
+  if (await props.state.closeAdminGeneration(taskToClose.value.id, closeReason.value.trim())) {
+    dismissClose()
+    closeSummary()
+  }
 }
 </script>
 <template>
-  <GenerationFlow :counts="state.adminGenerationCounts" :busy="state.busy" @refresh="state.refreshAdminGenerations" />
-  <a-card title="生成任务运营列表" class="task-card operator-glass-task-card">
-  <p class="muted task-note">列表仅显示任务摘要；可查看完整编号、账务明细和已记录的媒体参数，不提供生成结果下载。</p>
-  <div ref="inlineFilters" class="task-filter-anchor">
+   <a-card title="生成任务运营列表" class="task-card">
+  <p class="muted task-note" data-workspace-reveal="content">交付与结算独立统计。详情可查看任务编号、账务明细及已记录的媒体参数，不提供结果下载。</p>
    <a-form layout="vertical" class="filter-form" @submit.prevent="submitFilters">
     <a-row :gutter="12" align="bottom">
-      <a-col :xs="24" :sm="12" :xl="3"><a-form-item label="用户名（精确匹配）"><a-input v-model:value="state.adminGenerationFilters.username" maxlength="32" /></a-form-item></a-col>
-      <a-col :xs="24" :sm="12" :xl="4"><a-form-item v-if="state.adminGenerationFilters.offering_id !== undefined" label="模型配置 UUID（精确匹配）"><a-input v-model:value="state.adminGenerationFilters.offering_id" allow-clear maxlength="36" /></a-form-item><a-form-item v-else label="模型 ID（精确匹配）"><a-input v-model:value="state.adminGenerationFilters.model_id" allow-clear maxlength="160" /></a-form-item></a-col>
-        <a-col :xs="24" :sm="12" :xl="3"><div ref="inlineType"><a-form-item label="类型"><a-select v-model:value="state.adminGenerationFilters.type" :options="quickTypes" /></a-form-item></div></a-col>
-        <a-col :xs="24" :sm="12" :xl="3"><div ref="inlineStatus"><a-form-item label="状态"><a-select v-model:value="state.adminGenerationFilters.status" aria-label="任务状态" :options="quickStatuses" /></a-form-item></div></a-col>
-      <a-col :xs="24" :sm="12" :xl="4"><a-form-item label="开始时间（UTC+8，含）"><BusinessDatePicker v-model:value="state.adminGenerationFilters.from" show-time format="YYYY-MM-DD HH:mm:ss" value-format="YYYY-MM-DDTHH:mm:ss" style="width:100%" /></a-form-item></a-col>
-      <a-col :xs="24" :sm="12" :xl="4"><a-form-item label="结束时间（UTC+8，不含）"><BusinessDatePicker v-model:value="state.adminGenerationFilters.to" show-time format="YYYY-MM-DD HH:mm:ss" value-format="YYYY-MM-DDTHH:mm:ss" style="width:100%" /></a-form-item></a-col>
+      <a-col :xs="24" :sm="12" :xl="3"><a-form-item label="用户名"><a-input v-model:value="state.adminGenerationFilters.username" placeholder="精确匹配" maxlength="32" /></a-form-item></a-col>
+      <a-col :xs="24" :sm="12" :xl="4"><a-form-item v-if="state.adminGenerationFilters.offering_id !== undefined" label="配置 UUID"><a-input v-model:value="state.adminGenerationFilters.offering_id" placeholder="精确匹配" allow-clear maxlength="36" /></a-form-item><a-form-item v-else label="模型 ID"><a-input v-model:value="state.adminGenerationFilters.model_id" placeholder="精确匹配" allow-clear maxlength="160" /></a-form-item></a-col>
+        <a-col :xs="24" :sm="12" :xl="3"><a-form-item label="类型"><a-select v-model:value="state.adminGenerationFilters.type" :options="typeOptions" /></a-form-item></a-col>
+         <a-col :xs="24" :sm="12" :xl="4"><a-form-item label="任务状态"><a-select v-model:value="state.adminGenerationFilters.status" aria-label="任务状态" :options="statusOptions" /></a-form-item></a-col>
+        <a-col :xs="24" :sm="12" :xl="4"><a-form-item label="账务状态"><a-select v-model:value="settlementFilter" :options="visibleSettlementOptions" /></a-form-item></a-col>
+      <a-col :xs="24" :sm="12" :xl="4"><a-form-item label="开始时间（含）"><BusinessDatePicker v-model:value="state.adminGenerationFilters.from" show-time format="YYYY-MM-DD HH:mm:ss" value-format="YYYY-MM-DDTHH:mm:ss" style="width:100%" /></a-form-item></a-col>
+      <a-col :xs="24" :sm="12" :xl="4"><a-form-item label="结束时间（不含）"><BusinessDatePicker v-model:value="state.adminGenerationFilters.to" show-time format="YYYY-MM-DD HH:mm:ss" value-format="YYYY-MM-DDTHH:mm:ss" style="width:100%" /></a-form-item></a-col>
       <a-col :xs="24" :sm="12" :xl="3"><a-form-item><a-button type="primary" html-type="submit" :loading="state.busy">查询</a-button></a-form-item></a-col>
     </a-row>
   </a-form>
-  </div>
-  <a-table class="task-table" size="small" table-layout="fixed" :data-source="state.adminGenerations" :loading="state.busy" :pagination="false" row-key="id" :scroll="{ x: 1120 }">
+    <a-table class="task-table" table-layout="fixed" :data-source="state.adminGenerations" :loading="state.busy" :pagination="false" row-key="id" :scroll="state.adminGenerations.length ? { x: 1320 } : undefined">
     <template #emptyText>暂无匹配任务</template>
     <a-table-column key="username" title="用户" :width="136"><template #default="{ record }"><span class="cell-ellipsis" :title="record.username">{{ record.username || '—' }}</span></template></a-table-column>
     <a-table-column key="model" title="模型" :width="260">
@@ -188,24 +196,29 @@ async function confirmClose() {
       </template>
     </a-table-column>
     <a-table-column key="type" title="类型" :width="64"><template #default="{ record }">{{ types[record.type] ?? record.type }}</template></a-table-column>
-    <a-table-column key="status" title="状态" :width="120"><template #default="{ record }">
-      {{ adminStatusLabel(record) }}
-      <div v-if="taskSettlementLabel(record) !== '—'" class="muted">{{ taskSettlementLabel(record) }}</div>
+    <a-table-column key="status" title="交付" :width="166"><template #default="{ record }">
+       <a-tag>{{ taskDeliveryProgressLabel(record) }}</a-tag>
+      <a-tooltip v-if="failureReason(record)" :trigger="['hover', 'focus']" placement="topLeft" :overlay-style="{ maxWidth: 'min(360px, calc(100vw - 32px))' }">
+        <template #title><div class="failure-tooltip">{{ failureReason(record) }}</div></template>
+        <span class="cell-ellipsis failure-reason" tabindex="0">{{ failureReason(record) }}</span>
+      </a-tooltip>
+      <div v-if="reviewReason(record)" class="muted">{{ reviewReason(record) }}</div>
     </template></a-table-column>
+    <a-table-column key="settlement_status" title="账务" :width="134"><template #default="{ record }">{{ taskSettlementLabel(record) }}</template></a-table-column>
     <a-table-column key="actual_charged_points" title="实扣积分" align="right" :width="116"><template #default="{ record }"><span class="cell-ellipsis number" :title="formatActualCharge(record)">{{ formatActualCharge(record) }}</span></template></a-table-column>
     <a-table-column key="upstream_net_cost" title="上游净成本（元）" align="right" :width="132"><template #default="{ record }"><span class="cell-ellipsis number" :title="upstreamNetCost(record)">{{ upstreamNetCost(record) }}</span></template></a-table-column>
     <a-table-column key="created_at" title="创建时间" :width="146"><template #default="{ record }"><span class="cell-ellipsis number" :title="state.formatTime(record.created_at)">{{ state.formatTime(record.created_at) }}</span></template></a-table-column>
-    <a-table-column key="actions" title="操作" fixed="right" :width="146"><template #default="{ record }">
-      <a-space size="small">
-        <a-button type="link" size="small" class="summary-link" @click="inspectTask(record)">查看摘要</a-button>
-        <a-button v-if="canClose(record)" type="link" size="small" danger class="summary-link" :disabled="state.busy" @click="openClose(record)">结束任务</a-button>
-      </a-space>
+     <a-table-column key="actions" title="操作" fixed="right" :width="166"><template #default="{ record }">
+       <a-space>
+         <TableAction label="查看任务详情" text="详情" tone="view" @click="inspectTask(record)" />
+         <TableAction v-if="record.refundable" label="退还积分" text="退还" tone="danger" :disabled="state.busy" @click="openRefund(record)" />
+       </a-space>
     </template></a-table-column>
-  </a-table>
+   </a-table>
   <a-button v-if="state.adminGenerationCursor" class="more" :disabled="state.busy" @click="state.nextAdminGenerations">加载更多</a-button>
   </a-card>
-  <a-drawer title="任务摘要" :open="!!inspectedTask" width="min(100vw, 520px)" @close="closeSummary">
-    <template v-if="inspectedTask">
+  <a-drawer title="任务详情" :open="!!inspectedTask" width="min(100vw, 520px)" @close="closeSummary">
+     <template v-if="inspectedTask && liveTask">
       <dl class="task-summary">
         <dt>任务 ID</dt><dd><code>{{ inspectedTask.id }}</code></dd>
         <dt>用户</dt><dd>{{ inspectedTask.username }}</dd>
@@ -220,34 +233,62 @@ async function confirmClose() {
           </span>
           <span v-else>—</span>
         </dd>
-        <dt>状态</dt><dd>{{ adminStatusLabel(inspectedTask) }}</dd>
-        <template v-if="inspectedTask.status_reason && terminalReasonLabels[inspectedTask.status_reason]">
-          <dt>失败原因</dt><dd>{{ terminalReasonLabels[inspectedTask.status_reason] }}</dd>
+         <dt>任务状态</dt><dd>{{ taskDeliveryProgressLabel(liveTask) }}<div v-if="upstreamQueueNote(liveTask)" class="muted">{{ upstreamQueueNote(liveTask) }}</div></dd>
+        <template v-if="reviewReason(liveTask)"><dt>复核原因</dt><dd>{{ reviewReason(liveTask) }}</dd></template>
+        <template v-if="inspectedFailureReason">
+          <dt>失败原因</dt><dd>{{ inspectedFailureReason }}</dd>
         </template>
-        <dt>计费状态</dt><dd>{{ taskSettlementLabel(inspectedTask) }}</dd>
-        <template v-if="inspectedTask.status_reason === 'response_incomplete'">
+           <dt>账务状态</dt><dd>{{ taskSettlementLabel(inspectedTask) }}<div v-if="taskSettlementReason(inspectedTask.settlement_status)" class="muted">{{ taskSettlementReason(inspectedTask.settlement_status) }}</div></dd>
+           <dt>上游 Request ID</dt>
+           <dd>
+             <CredentialValue v-if="mediaDetail?.upstream_request_id" :value="mediaDetail.upstream_request_id" label="上游 Request ID" />
+             <span v-else-if="mediaDetailState === 'loading'">读取中…</span>
+             <a-button v-else-if="mediaDetailState === 'error'" type="link" @click="refreshTaskDetail">读取失败，重试</a-button>
+             <span v-else-if="activeDetail" class="muted">暂未记录，自动刷新中</span>
+             <span v-else class="muted">未记录上游请求 ID</span>
+           </dd>
+        <template v-if="liveTask.status_reason === 'response_incomplete'">
           <dt>状态原因</dt><dd>响应不完整：已有上游请求号，但未保存完整响应；不代表未扣费，请勿直接重试。</dd>
         </template>
         <dt>创建时间</dt><dd>{{ state.formatTime(inspectedTask.created_at) }}</dd>
         <dt>已退积分</dt><dd>{{ state.formatPoints(inspectedTask.refunded_points) }}</dd>
         <dt>实扣积分</dt><dd>{{ formatActualCharge(inspectedTask) }}</dd>
         <dt>预占积分</dt><dd>{{ state.formatPoints(inspectedTask.reserved_points) }}</dd>
-        <dt>待扣积分</dt><dd>{{ state.formatPoints(taskSettlementLabel(inspectedTask) === '待结算' ? inspectedTask.due_points : null) }}</dd>
+        <dt>待扣积分</dt><dd>{{ state.formatPoints(inspectedTask.due_points) }}</dd>
         <dt>上游净成本（元）</dt><dd>{{ upstreamNetCost(inspectedTask) }}</dd>
         <dt>上游原始消耗（元）</dt><dd>{{ state.formatPoints(inspectedTask.upstream_consume_raw) }}</dd>
         <dt>上游原始退款（元）</dt><dd>{{ state.formatPoints(inspectedTask.upstream_refund_raw) }}</dd>
       </dl>
       <section v-if="inspectedTask.type !== 'text'" class="summary-media" aria-label="媒体参数">
-        <GenerationParameters v-if="mediaDetailState === 'ready'" :type="inspectedTask.type" :details="mediaDetail?.details" />
+        <GenerationParameters v-if="mediaDetail" :type="inspectedTask.type" :details="mediaDetail.details" />
         <p v-else-if="mediaDetailState === 'loading'" class="muted" role="status">正在读取媒体参数…</p>
         <div v-else-if="mediaDetailState === 'error'" role="status">
           <span class="muted">暂时无法读取媒体参数。</span>
-          <a-button type="link" size="small" @click="inspectTask(inspectedTask)">重试</a-button>
+          <a-button type="link" @click="refreshTaskDetail">重试</a-button>
         </div>
       </section>
-      <a-button v-if="inspectedTask.refundable" :disabled="state.busy" @click="openRefund(inspectedTask); closeSummary()">退还积分</a-button>
+    </template>
+    <template v-if="inspectedTask && (canManuallySettle || canClose)" #footer>
+      <a-space wrap>
+        <a-button v-if="canManuallySettle" type="primary" :disabled="state.busy || !mediaDetail?.upstream_request_id" @click="openManualSettlement">补录账单</a-button>
+        <a-button v-if="canClose" danger :disabled="state.busy" @click="openClose">结束任务</a-button>
+      </a-space>
     </template>
   </a-drawer>
+  <a-modal :open="!!manualTask" title="补录账单" ok-text="确认补录" cancel-text="取消" :confirm-loading="manualSaving"
+    :ok-button-props="{ danger: true, disabled: !manualValid }" :cancel-button-props="{ disabled: manualSaving }"
+    :mask-closable="false" :closable="!manualSaving" :keyboard="!manualSaving" @ok="confirmManualSettlement" @cancel="!manualSaving && (manualTask = null)">
+    <template v-if="manualTask">
+       <p>请先在上游后台核对同一请求的原始账单，再填写金额（元）。补录可能扣除用户积分，不会将未交付的结果标记为已交付，也不会恢复内容。</p>
+      <p class="muted">上游 Request ID：<code>{{ manualTask.requestID }}</code></p>
+      <a-form layout="vertical">
+         <a-form-item label="上游消耗（元）"><a-input v-model:value="manualConsume" inputmode="decimal" :disabled="manualSaving" /></a-form-item>
+         <a-form-item label="上游退款（元）"><a-input v-model:value="manualRefund" inputmode="decimal" :disabled="manualSaving" /></a-form-item>
+        <a-form-item label="核对说明"><a-textarea v-model:value="manualReason" :maxlength="256" :rows="2" :disabled="manualSaving" /></a-form-item>
+      </a-form>
+      <a-alert v-if="manualError" class="manual-error" type="error" show-icon :message="manualError" />
+    </template>
+  </a-modal>
   <a-modal :open="!!taskToClose" title="结束任务" ok-text="确认结束" cancel-text="取消" :confirm-loading="state.busy"
     :ok-button-props="{ danger: true, disabled: !closeReasonValid || state.busy }" :cancel-button-props="{ disabled: state.busy }"
     :mask-closable="false" :closable="!state.busy" :keyboard="!state.busy" @ok="confirmClose" @cancel="dismissClose">
@@ -261,14 +302,8 @@ async function confirmClose() {
       <a-alert v-if="state.alert" :message="state.alert" type="error" show-icon />
     </template>
   </a-modal>
-  <Teleport v-if="filterTarget && filterShortcut" :to="filterTarget">
-    <div ref="headerFilters" class="task-header-filters" role="group" aria-label="任务快捷筛选">
-      <a-select class="task-quick-filter" size="small" aria-label="快捷筛选任务类型" :value="state.adminGenerationAppliedType" :options="quickTypes" :disabled="state.busy" @change="changeQuickType" />
-      <a-select class="task-quick-filter" size="small" aria-label="快捷筛选任务状态" :value="state.adminGenerationStatus" :options="quickStatuses" :disabled="state.busy" @change="changeQuickStatus" />
-    </div>
-  </Teleport>
   <a-modal :open="!!refundTask" title="退还积分" ok-text="确认退还" cancel-text="取消" :confirm-loading="state.busy"
-    :ok-button-props="{ disabled: !reasonLength || reasonLength > 256 || refundAmount === '0' }"
+     :ok-button-props="{ danger: true, disabled: !reasonLength || reasonLength > 256 || refundAmount === '0' }"
     :cancel-button-props="{ disabled: state.busy }" :mask-closable="false" @ok="confirmRefund" @cancel="closeRefund">
     <template v-if="refundTask">
       <p>将此任务尚未退还的 <strong :title="refundAmount">{{ formatBusinessNumber(refundAmount) }}</strong> 积分退回用户 <strong>{{ refundTask.username }}</strong> 的钱包。已生成的结果不受影响。</p>
@@ -283,21 +318,17 @@ async function confirmClose() {
 
 <style scoped>
 .task-card { min-width: 0; }
-.task-filter-anchor { display: flow-root; }
-.task-header-filters { display: flex; gap: 6px; }
-.task-quick-filter { width: 104px; }
-@media (max-width: 560px) {
-  .task-quick-filter { width: 82px; }
-}
 .task-note { margin: 0 0 16px; }
 .task-table :deep(.ant-table-thead > tr > th), .task-table :deep(.ant-table-tbody > tr > td) { white-space: nowrap; vertical-align: middle; }
 .model-identity { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .cell-ellipsis { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.failure-reason { margin-top: 2px; color: var(--pro-muted); font-size: 12px; cursor: help; }
+.failure-tooltip { white-space: normal; overflow-wrap: anywhere; }
 .number { font-variant-numeric: tabular-nums; }
-.summary-link { padding-inline: 0; }
 .task-summary { display: grid; grid-template-columns: minmax(105px, 1fr) minmax(0, 2fr); margin: 0 0 20px; }
 .task-summary dt, .task-summary dd { margin: 0; padding-block: 8px; border-bottom: 1px solid var(--pro-line); }
 .task-summary dd { overflow-wrap: anywhere; }
 .summary-model-id { display: block; }
 .summary-media { margin-bottom: 20px; }
+.manual-error { margin-block-start: 14px; }
 </style>
