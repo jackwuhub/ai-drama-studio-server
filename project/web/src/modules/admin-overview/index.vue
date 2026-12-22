@@ -360,7 +360,7 @@ onBeforeUnmount(() => {
          </div>
         <dl class="pressure-stats" data-workspace-reveal="content" aria-label="近 5 分钟延迟与超时">
           <template v-for="{ label, sample } in pressureDirections" :key="label">
-            <div><dt>{{ label }} P95</dt><dd>{{ pressureLatency(sample?.p95_ms) }}</dd></div>
+            <div><dt>{{ label }} P95</dt><dd class="pressure-latency" :title="sample?.p95_ms == null ? undefined : `${sample.p95_ms} ms`">{{ pressureLatency(sample?.p95_ms) }}</dd></div>
             <div><dt>{{ label }}超时率</dt><dd>{{ pressureTimeoutRate(sample?.timeout_rate) }}</dd></div>
           </template>
         </dl>
@@ -657,6 +657,7 @@ onBeforeUnmount(() => {
 .pressure-active > :first-child { background: var(--pro-tint); }
 .pressure-active dt, .pressure-stats dt { color: var(--pro-muted); font-size: 11px; word-break: keep-all; }
 .pressure-active dd, .pressure-stats dd { margin: 0; color: var(--pro-text); font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.pressure-stats .pressure-latency { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pressure-active dd { font-size: 17px; }
 .pressure-trend { display: flex; justify-content: space-between; gap: 4px 8px; flex-wrap: wrap; align-items: baseline; margin-top: 8px; }
 .pressure-trend h4, .pressure-trend p { margin: 0; color: var(--pro-muted); font-size: 12px; }

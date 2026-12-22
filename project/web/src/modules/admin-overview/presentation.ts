@@ -30,9 +30,13 @@ export function percent(value?: number | null) {
   return percentValue(value) ? formatBusinessPercent(value) : '—'
 }
 
+const latencyFormat = new Intl.NumberFormat('en-US', { useGrouping: false, maximumFractionDigits: 2 })
+
 export function pressureLatency(value?: number | null) {
-  return typeof value === 'number' && Number.isFinite(value) && value >= 0
-    ? `${formatBusinessNumber(value)} ms` : '—'
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return '—'
+  if (value >= 60_000) return `${formatBusinessNumber(latencyFormat.format(value / 60_000))} min`
+  if (value >= 1000) return `${latencyFormat.format(value / 1000)} s`
+  return `${latencyFormat.format(value)} ms`
 }
 
 export function ratioPercent(ratio?: number | null) {
