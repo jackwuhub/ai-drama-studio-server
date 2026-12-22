@@ -3,8 +3,8 @@ import type { PublicModel } from '../../api/types'
 import { computed } from 'vue'
 import { publicPriceView } from './presentation'
 
-const props = defineProps<{ price?: PublicModel['price'] }>()
-const view = computed(() => publicPriceView(props.price))
+const props = defineProps<{ price?: PublicModel['price']; listing?: boolean }>()
+const view = computed(() => publicPriceView(props.price, props.listing))
 </script>
 
 <template>

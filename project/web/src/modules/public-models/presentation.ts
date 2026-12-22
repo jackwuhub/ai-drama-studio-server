@@ -29,17 +29,20 @@ const decimal = '\\d+(?:\\.\\d{1,6})?'
 const tokenRatePattern = new RegExp(`^(${tokenDimensions.join('|')}) (${decimal})$`)
 const fixedRatePattern = new RegExp(`^(?:约 )?(${decimal}) 积分 / (次|张|秒)(?:；按实际用量结算)?$`)
 
-export function publicPriceView(price?: PublicModel['price']) {
+export function publicPriceView(price?: PublicModel['price'], listing = false) {
   const unit = price?.unit ?? ''
   const billing = Object.hasOwn(billingUnitLabels, unit) ? billingUnitLabels[unit] : '计费方式待确认'
   const rule = typeof price?.rule === 'string' ? price.rule.trim() : ''
   const view = { billing, unitLabel: '', rates: [] as { label: string; points: string }[], note: '' }
   if (unit === 'tiered') {
+    // The operator list also shows the billing basis without a synthetic
+    // workload. Keep the illustrative calculation in model detail only.
+    if (listing) return { ...view, note: '按实际用量结算' }
     const sample = price?.tiered_estimate
     if (!sample || typeof sample.points !== 'string' || !/^(?:0|[1-9]\d{0,17})(?:\.\d{1,8})?$/.test(sample.points) || Number(sample.points) <= 0) return { ...view, note: noEstimate }
     const { input_tokens_per_request: input, output_tokens_per_request: output, requests } = sample
     if (![input, output, requests].every(n => Number.isSafeInteger(n) && n > 0 && n <= 1_000_000) || input !== 4 * output || (input + output) * requests !== 1_000_000) return { ...view, note: noEstimate }
-    return { ...view, rates: [{ label: '最低参考价', points: `${formatBusinessNumber(sample.points)} 积分 / 100 万 Token` }],
+    return { ...view, rates: [{ label: '计费示例', points: `${formatBusinessNumber(sample.points)} 积分 / 百万 Token` }],
       note: `短上下文、默认服务档、无缓存：${formatBusinessNumber(requests)} 次，每次 ${formatBusinessNumber(input)} 输入 + ${formatBusinessNumber(output)} 输出。仅为示例，实际按用量结算。` }
   }
   if (rule && (supplierCopy.test(rule) || /https?:\/\/|\bbearer\b|ads_sk_|\bsk-|[¥￥$]|\b(?:usd|cny)\b/i.test(rule))) return { ...view, note: noEstimate }

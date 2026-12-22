@@ -60,9 +60,13 @@ test('tiered model displays only the adjusted sample and its fixed assumptions',
   const price = { unit: 'tiered', rule: '渠道价 0.288 USD', tiered_estimate: sample }
   const view = publicPriceView(price)
   assert.equal(view.billing, '动态计费')
-  assert.deepEqual(view.rates, [{ label: '最低参考价', points: '0.3168 积分 / 100 万 Token' }])
+  assert.deepEqual(view.rates, [{ label: '计费示例', points: '0.3168 积分 / 百万 Token' }])
   assert.match(view.note, /短上下文、默认服务档、无缓存：10 次，每次 8万 输入 \+ 2万 输出。仅为示例，实际按用量结算/)
   assert.doesNotMatch(JSON.stringify(view), /渠道|0\.288|USD/)
+  const list = publicPriceView(price, true)
+  const operatorList = listingPriceSummary({ pricing_rule: { unit: 'tiered' } })
+  assert.equal(list.note, operatorList.note)
+  assert.deepEqual(list.rates, operatorList.rates)
   for (const invalid of [{ points: '0' }, { points: '1e-3' }, { requests: 11 }, { output_tokens_per_request: 40000 }]) {
     assert.deepEqual(publicPriceView({ ...price, tiered_estimate: { ...sample, ...invalid } }).rates, [])
   }
