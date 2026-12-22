@@ -174,6 +174,9 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	var dispatchDone <-chan struct{}
+	if asyncOptions != nil && (asyncRead || asyncOptions.Dispatching) {
+		go generationService.RunAsyncTextRetention(ctx)
+	}
 	if asyncOptions != nil && asyncOptions.Dispatching {
 		done := make(chan struct{})
 		dispatchDone = done

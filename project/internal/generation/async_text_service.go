@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -244,20 +245,10 @@ func (s *Service) RunAsyncTextDispatch(ctx context.Context, monitors ...*workerm
 	workers := make(chan struct{}, 8)
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
-	maintenance := time.NewTicker(15 * time.Second)
-	defer maintenance.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-maintenance.C:
-			work, stop := context.WithTimeout(ctx, 3*time.Second)
-			_, expireErr := store.Expire(work, 200)
-			_, resultErr := store.ExpireResults(work, 200)
-			stop()
-			if ctx.Err() == nil && (expireErr != nil || resultErr != nil) {
-				monitor.RecordError(workermetrics.ErrorWorkerTaskFailed, time.Now())
-			}
 		case <-ticker.C:
 			monitor.Heartbeat(time.Now())
 			select {
@@ -273,6 +264,41 @@ func (s *Service) RunAsyncTextDispatch(ctx context.Context, monitors ...*workerm
 			}()
 		}
 	}
+}
+
+// RunAsyncTextRetention never sends work or touches billing. It remains active
+// on read-only instances so pausing dispatch cannot extend payload retention.
+func (s *Service) RunAsyncTextRetention(ctx context.Context) {
+	store, _, err := s.asyncQueue()
+	if err != nil {
+		return
+	}
+	ticker := time.NewTicker(15 * time.Second)
+	defer ticker.Stop()
+	for ctx.Err() == nil {
+		work, cancel := context.WithTimeout(ctx, 3*time.Second)
+		err := maintainAsyncTextRetention(work, store)
+		cancel()
+		if err != nil && ctx.Err() == nil {
+			slog.WarnContext(ctx, "async text retention sweep failed")
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+type asyncTextRetentionStore interface {
+	Expire(context.Context, int) (int64, error)
+	ExpireResults(context.Context, int) (int64, error)
+}
+
+func maintainAsyncTextRetention(ctx context.Context, store asyncTextRetentionStore) error {
+	_, queueErr := store.Expire(ctx, 200)
+	_, bodyErr := store.ExpireResults(ctx, 200)
+	return errors.Join(queueErr, bodyErr)
 }
 
 func (s *Service) dispatchAsyncText(ctx context.Context, store AsyncQueueStore, opts *AsyncTextOptions, monitors ...*workermetrics.Reconciliation) {
