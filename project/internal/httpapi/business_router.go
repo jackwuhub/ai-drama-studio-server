@@ -107,7 +107,7 @@ func NewBusinessRouter(logger *slog.Logger, ping func(context.Context) error, au
 	RegisterAPIKeyRoutesToRouter(router, authentication, services.Keys, services.PublicModels)
 	RegisterKeyModelRoutes(router, services.Keys, services.PublicModels)
 	if services.AsyncText != nil {
-		RegisterAsyncTextBatchRoutes(router, services.AsyncTextRead || services.AsyncTextAccept, services.AsyncText, services.Keys)
+		RegisterAsyncTextBatchRoutes(router, services.AsyncTextAccept, services.AsyncTextRead || services.AsyncTextAccept, services.AsyncText, services.Keys)
 		RegisterAsyncTextOwnerRoutes(router, services.AsyncTextRead || services.AsyncTextAccept, services.AsyncText, authentication)
 	}
 	keyGroup := registerKeyGenerationRoutes(router, services.Generation, services.Keys, services.PublicModels, services.Jobs)

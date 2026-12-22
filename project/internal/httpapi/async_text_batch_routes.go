@@ -32,15 +32,19 @@ type AsyncTextBatchService interface {
 	AsyncTextTaskResult(ctx context.Context, userID, keyID, id string) (generation.AsyncTextTaskResult, error)
 }
 
-// RegisterAsyncTextBatchRoutes installs platform Key routes only when enabled.
-// Submission may separately be disabled at the service without blocking reads.
-func RegisterAsyncTextBatchRoutes(router *gin.Engine, enabled bool, service AsyncTextBatchService, keys protocolKeyAuthenticator) {
-	if !enabled || service == nil || keys == nil {
+// RegisterAsyncTextBatchRoutes installs no intake route on a read-only instance.
+// The service independently checks its intake flag before any queue writes.
+func RegisterAsyncTextBatchRoutes(router *gin.Engine, accept, read bool, service AsyncTextBatchService, keys protocolKeyAuthenticator) {
+	if (!accept && !read) || service == nil || keys == nil {
 		return
 	}
 	group := router.Group("/v1/text/batches", asyncTextAuthenticate(keys))
-	group.POST("", serveAsyncTextBatch(service))
-	registerAsyncTextReads(group, service, asyncTextKeyScope)
+	if accept {
+		group.POST("", serveAsyncTextBatch(service))
+	}
+	if read {
+		registerAsyncTextReads(group, service, asyncTextKeyScope)
+	}
 }
 
 // RegisterAsyncTextOwnerRoutes permits the active user session to read its own
