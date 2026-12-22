@@ -112,11 +112,14 @@ func (s AsyncQueueStore) Enqueue(ctx context.Context, in AsyncQueueIntake) (Asyn
 		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(742193,1)`); err != nil {
 			return err
 		}
-		var id, fp, offering, protocol string
-		err := tx.QueryRow(ctx, `SELECT id::text,request_fingerprint,offering_id::text,protocol FROM public.async_text_queue
-			WHERE user_id=$1 AND api_key_id=$2 AND item_key=$3`, in.UserID, in.KeyID, in.ItemKey).Scan(&id, &fp, &offering, &protocol)
+		var id, fp, protocol string
+		err := tx.QueryRow(ctx, `SELECT id::text,request_fingerprint,protocol FROM public.async_text_queue
+			WHERE user_id=$1 AND api_key_id=$2 AND item_key=$3`, in.UserID, in.KeyID, in.ItemKey).Scan(&id, &fp, &protocol)
 		if err == nil {
-			if fp != in.Fingerprint || offering != strings.ToLower(in.OfferingID) || protocol != in.Protocol {
+			// Rebinding a public model name between FindReplay and this
+			// transaction must not turn an identical inbound retry into a conflict.
+			// Never change the original task's pinned offering on replay.
+			if fp != in.Fingerprint || protocol != in.Protocol {
 				return ErrAsyncQueueConflict
 			}
 			got = AsyncQueueReceipt{ID: id, Replayed: true}

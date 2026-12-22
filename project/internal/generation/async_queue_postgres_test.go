@@ -99,6 +99,15 @@ func TestAsyncQueueStorePostgres(t *testing.T) {
 	if replay, err := store.Enqueue(ctx, first); err != nil || !replay.Replayed || replay.ID != first.ID {
 		t.Fatalf("full queue replay: %+v %v", replay, err)
 	}
+	rebound := first
+	rebound.ID, rebound.OfferingID = uid(9997), uid(9998)
+	if replay, err := store.Enqueue(ctx, rebound); err != nil || !replay.Replayed || replay.ID != first.ID {
+		t.Fatalf("identical retry after model alias rebound: %+v %v", replay, err)
+	}
+	var pinned string
+	if err := pool.QueryRow(ctx, `SELECT offering_id::text FROM public.async_text_queue WHERE id=$1`, first.ID).Scan(&pinned); err != nil || pinned != offering {
+		t.Fatalf("replay changed original offering: %s %v", pinned, err)
+	}
 	first.Fingerprint = strings.Repeat("b", 64)
 	if _, err := store.Enqueue(ctx, first); !errors.Is(err, ErrAsyncQueueConflict) {
 		t.Fatalf("conflicting item: %v", err)
