@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+"""Submit exactly one batch of 200 short prompts; never retry submissions."""
+
+import argparse
+from collections import Counter
+import json
+import os
+import re
+import sys
+import time
+import urllib.error
+import urllib.request
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--run-id', required=True, help='Stable unique ID for this run; retain it if the response is lost.')
+    parser.add_argument('--execute', action='store_true', help='Authorize up to 200 potentially billable jobs.')
+    args = parser.parse_args()
+    if not args.execute or not re.fullmatch(r'[a-zA-Z0-9_-]{8,64}', args.run_id):
+        parser.error('Provide --execute and a run ID of 8–64 letters, digits, underscores or hyphens.')
+    key = os.getenv('ADS_BATCH_TEST_API_KEY', '').strip()
+    if not key:
+        parser.error('Set ADS_BATCH_TEST_API_KEY to a dedicated, budget-limited platform key.')
+
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            return None
+
+    opener = urllib.request.build_opener(NoRedirect())
+
+    def post(path, payload):
+        req = urllib.request.Request('https://api.yuchuangworks.com/v1/text/batches' + path,
+                                     data=json.dumps(payload).encode(),
+                                     headers={'Authorization': 'Bearer ' + key, 'Content-Type': 'application/json'})
+        with opener.open(req, timeout=30) as response:
+            return json.load(response)
+
+    items = [{'idempotency_key': f'{args.run_id}-{i}', 'protocol': 'chat_completions',
+              'body': {'model': 'gpt-6-luna', 'stream': False, 'messages': [{'role': 'user', 'content': '你好'}]}}
+             for i in range(200)]
+    started = time.monotonic()
+    result = post('', {'items': items})
+    rows = result['items']
+    elapsed = time.monotonic() - started
+    ids = list(dict.fromkeys(row['task_id'] for row in rows if row.get('task_id')))
+    failures = Counter(row.get('error', {}).get('code', 'unknown') for row in rows if not row.get('task_id'))
+    print(json.dumps({'run_id': args.run_id, 'submitted_items': 200, 'accepted': len(ids),
+                      'replayed': sum(bool(r.get('replayed')) for r in rows), 'intake_seconds': round(elapsed, 3),
+                      'intake_items_per_second': round(len(ids) / elapsed, 2), 'rejected_by_code': failures}), flush=True)
+    if not ids:
+        return 1
+    deadline = started + 300
+    delivered = set()
+    status = []
+    while time.monotonic() < deadline:
+        status = post('/status', {'task_ids': ids})['items']
+        delivered.update(row['task_id'] for row in status if row.get('delivered'))
+        terminal = {row['task_id'] for row in status if row.get('delivered') or row['status'] in ('failed', 'expired')}
+        if len(terminal) == len(ids):
+            break
+        time.sleep(1)
+    elapsed = time.monotonic() - started
+    print(json.dumps({'delivered': len(delivered), 'pending_or_failed': len(ids) - len(delivered),
+                      'elapsed_seconds': round(elapsed, 3), 'end_to_end_items_per_second': round(len(delivered) / elapsed, 2),
+                      'observed_status': Counter(row['status'] for row in status)}))
+    return 0 if len(delivered) == 200 else 1
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except (urllib.error.URLError, TimeoutError, ValueError, KeyError) as exc:
+        message = f'HTTP {exc.code}' if isinstance(exc, urllib.error.HTTPError) else type(exc).__name__
+        sys.exit(f'{message}: stopped without automatically resubmitting the batch. Retain the original run ID.')

@@ -59,6 +59,8 @@ func loadAsyncText(ctx context.Context, pool *pgxpool.Pool, catalog models.Publi
 
 // A rule covers the entire upstream credential scope, not one model name.
 // Scope keys sharing the same real provider limit must name the same bucket.
+const maxSharedTextRequestsPerMinute = 12_000 // 200 requests/second, paced at 5 ms.
+
 func parseSharedTextQuota(raw string) (func(string, string) (string, time.Duration), error) {
 	type bucket struct {
 		Scope     string `json:"scope"`
@@ -96,7 +98,7 @@ func parseSharedTextQuota(raw string) (func(string, string) (string, time.Durati
 	}
 	limits := map[string]int{}
 	for credential, b := range byCredential {
-		if credential == "" || b.Scope == "" || len(b.Scope) > 128 || b.PerMinute < 1 || b.PerMinute > 10000 {
+		if credential == "" || b.Scope == "" || len(b.Scope) > 128 || b.PerMinute < 1 || b.PerMinute > maxSharedTextRequestsPerMinute {
 			return nil, invalid
 		}
 		for _, r := range b.Scope {

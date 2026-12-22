@@ -66,6 +66,19 @@ func TestSharedTextQuotaBindsCredentialsWithoutPerModelBuckets(t *testing.T) {
 	}
 }
 
+func TestSharedTextQuotaSupportsTwoHundredRequestsPerSecond(t *testing.T) {
+	lookup, err := parseSharedTextQuota(`{"primary-token":{"scope":"fixture","per_minute":12000}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if scope, spacing := lookup("primary-token", "gpt-6-luna"); scope != "fixture" || spacing != 5*time.Millisecond {
+		t.Fatalf("scope=%q spacing=%v", scope, spacing)
+	}
+	if _, err := parseSharedTextQuota(`{"primary-token":{"scope":"fixture","per_minute":12001}}`); err == nil {
+		t.Fatal("accepted rate above 200 requests/second")
+	}
+}
+
 func TestSharedTextQuotaRejectsAmbiguousConfiguration(t *testing.T) {
 	for _, raw := range []string{
 		`{"a":{"scope":"x","per_minute":180},"\u0061":{"scope":"y","per_minute":180}}`,
