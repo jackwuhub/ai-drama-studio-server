@@ -207,6 +207,8 @@ func (s AsyncQueueStore) Claim(ctx context.Context, lease time.Duration) (AsyncQ
 			SELECT q.id FROM public.async_text_queue q LEFT JOIN public.async_text_queue_fairness f USING(user_id)
 			WHERE q.queue_expires_at>statement_timestamp()
 			  AND (q.status='pending' OR (q.status='claimed' AND q.claim_until<=statement_timestamp()))
+			  AND NOT EXISTS (SELECT 1 FROM public.text_dispatch_quota quota
+			    WHERE quota.quota_scope=q.quota_scope AND quota.blocked_until>statement_timestamp())
 			ORDER BY COALESCE(f.last_turn,0),q.queued_at,q.id LIMIT 1 FOR UPDATE OF q SKIP LOCKED
 		) UPDATE public.async_text_queue q SET status='claimed',claim_token=gen_random_uuid(),
 			claim_until=LEAST(q.queue_expires_at,statement_timestamp()+$1*interval '1 microsecond')

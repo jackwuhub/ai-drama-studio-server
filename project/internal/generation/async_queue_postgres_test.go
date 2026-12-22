@@ -293,4 +293,25 @@ func TestAsyncQueueStorePostgres(t *testing.T) {
 	if delay, err := store.TryTextQuota(ctx, fairScope, time.Second, TextQuotaRealtime); err != nil || delay != 0 {
 		t.Fatalf("realtime turn not granted: %s %v", delay, err)
 	}
+	if err := store.DeferTextQuota(ctx, fairScope, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if claim, err := store.Claim(ctx, time.Second); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("blocked scope was still claimed: %s %v", claim.ID, err)
+	}
+	// Give this assertion its own capacity configuration rather than mutate
+	// unrelated queue rows: quota cooldown isn't a reason to reject intake.
+	room := AsyncQueueStore{DB: pool, Capacity: AsyncQueueCapacity{Global: 500, PerUser: 500}}
+	independent := makeItem(210, otherUser, otherKey)
+	independent.QuotaScope = "independent-quota"
+	if _, err := room.Enqueue(ctx, independent); err != nil {
+		t.Fatal(err)
+	}
+	if claim, err := store.Claim(ctx, time.Second); err != nil || claim.ID != independent.ID {
+		t.Fatalf("cooldown affected another scope: %s %v", claim.ID, err)
+	}
+	exec(`UPDATE public.text_dispatch_quota SET blocked_until=clock_timestamp() WHERE quota_scope=$1`, fairScope)
+	if claim, err := store.Claim(ctx, time.Second); err != nil || claim.QuotaScope != fairScope {
+		t.Fatalf("original scope did not resume: %s %v", claim.QuotaScope, err)
+	}
 }
