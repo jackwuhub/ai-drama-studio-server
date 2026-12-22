@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"strconv"
 	"strings"
 	"time"
 
@@ -28,6 +29,10 @@ func loadAsyncText(ctx context.Context, pool *pgxpool.Pool, catalog models.Publi
 	if (accept || dispatch) && (quotaConfig == "" || getenv("APP_TEXT_SHARED_QUOTA_READY") != "1") {
 		return nil, false, errors.New("async text requires verified rollout of shared quotas")
 	}
+	interval, workers, err := asyncDispatchTuning(getenv)
+	if err != nil {
+		return nil, false, err
+	}
 	var ready bool
 	if pool == nil {
 		return nil, false, errors.New("async text storage unavailable")
@@ -35,7 +40,7 @@ func loadAsyncText(ctx context.Context, pool *pgxpool.Pool, catalog models.Publi
 	if err := pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM public.schema_migrations WHERE version=102) AND to_regclass('public.async_text_queue') IS NOT NULL AND to_regclass('public.async_text_results') IS NOT NULL AND to_regclass('public.text_dispatch_quota') IS NOT NULL`).Scan(&ready); err != nil || !ready {
 		return nil, false, errors.New("async text storage unavailable")
 	}
-	opts := &generation.AsyncTextOptions{Accepting: accept, Dispatching: dispatch, Resolve: catalog.ResolveAcceptedModel, Capacity: generation.AsyncQueueCapacity{Global: 10000, PerUser: 512}}
+	opts := &generation.AsyncTextOptions{Accepting: accept, Dispatching: dispatch, Resolve: catalog.ResolveAcceptedModel, Capacity: generation.AsyncQueueCapacity{Global: 10000, PerUser: 512}, DispatchInterval: interval, DispatchWorkers: workers}
 	if accept || read || dispatch {
 		secret, err := base64.StdEncoding.DecodeString(getenv("APP_ASYNC_TEXT_KEY"))
 		if err != nil {
@@ -55,6 +60,29 @@ func loadAsyncText(ctx context.Context, pool *pgxpool.Pool, catalog models.Publi
 		opts.Quota = quota
 	}
 	return opts, read, nil
+}
+
+func asyncDispatchTuning(getenv func(string) string) (time.Duration, int, error) {
+	interval, workers := 100*time.Millisecond, 8
+	invalid := errors.New("invalid async text dispatch tuning")
+	if raw := getenv("APP_ASYNC_TEXT_DISPATCH_INTERVAL"); raw != "" {
+		value, err := time.ParseDuration(raw)
+		if err != nil {
+			return 0, 0, invalid
+		}
+		interval = value
+	}
+	if raw := getenv("APP_ASYNC_TEXT_DISPATCH_WORKERS"); raw != "" {
+		value, err := strconv.Atoi(raw)
+		if err != nil {
+			return 0, 0, invalid
+		}
+		workers = value
+	}
+	if !generation.ValidAsyncDispatchTuning(interval, workers) {
+		return 0, 0, invalid
+	}
+	return interval, workers, nil
 }
 
 // A rule covers the entire upstream credential scope, not one model name.

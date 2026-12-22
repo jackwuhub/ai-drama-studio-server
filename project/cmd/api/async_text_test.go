@@ -79,6 +79,26 @@ func TestSharedTextQuotaSupportsTwoHundredRequestsPerSecond(t *testing.T) {
 	}
 }
 
+func TestAsyncTextDispatchTuningIsExplicitAndBounded(t *testing.T) {
+	for _, tc := range []struct {
+		rawInterval, rawWorkers string
+		interval                time.Duration
+		workers                 int
+	}{
+		{"", "", 100 * time.Millisecond, 8},
+		{"5ms", "64", 5 * time.Millisecond, 64},
+		{"1ms", "64", 0, 0},
+		{"5ms", "512", 0, 0},
+		{"automatic", "64", 0, 0},
+	} {
+		getenv := map[string]string{"APP_ASYNC_TEXT_DISPATCH_INTERVAL": tc.rawInterval, "APP_ASYNC_TEXT_DISPATCH_WORKERS": tc.rawWorkers}
+		interval, workers, err := asyncDispatchTuning(func(key string) string { return getenv[key] })
+		if (err != nil) != (tc.workers == 0) || interval != tc.interval || workers != tc.workers {
+			t.Fatalf("%q/%q: got %s/%d/%v", tc.rawInterval, tc.rawWorkers, interval, workers, err)
+		}
+	}
+}
+
 func TestSharedTextQuotaRejectsAmbiguousConfiguration(t *testing.T) {
 	for _, raw := range []string{
 		`{"a":{"scope":"x","per_minute":180},"\u0061":{"scope":"y","per_minute":180}}`,

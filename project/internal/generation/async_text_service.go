@@ -27,9 +27,17 @@ type AsyncTextOptions struct {
 	Accepting, Dispatching bool
 	Resolve                func(context.Context, string) (models.AcceptedModel, error)
 	// Quota maps a trusted credential scope and upstream model to the real shared scope.
-	Quota    func(string, string) (string, time.Duration)
-	Envelope cipher.AEAD
-	Capacity AsyncQueueCapacity
+	Quota            func(string, string) (string, time.Duration)
+	Envelope         cipher.AEAD
+	Capacity         AsyncQueueCapacity
+	DispatchInterval time.Duration
+	DispatchWorkers  int
+}
+
+// ValidAsyncDispatchTuning bounds process-local scheduling. The persistent
+// upstream limiter still controls the shared rate across all processes.
+func ValidAsyncDispatchTuning(interval time.Duration, workers int) bool {
+	return interval >= 5*time.Millisecond && interval <= time.Second && workers >= 1 && workers <= 64
 }
 
 func NewAsyncTextEnvelope(key []byte) (cipher.AEAD, error) {
@@ -274,8 +282,12 @@ func (s *Service) RunAsyncTextDispatch(ctx context.Context, monitors ...*workerm
 	defer func() { active.Wait(); monitor.Stop() }()
 	// Workers never redrive a handed-off task. The separate reconciliation
 	// lanes retain sole ownership of possibly sent calls.
-	workers := make(chan struct{}, 8)
-	ticker := time.NewTicker(100 * time.Millisecond)
+	interval, concurrency := opts.DispatchInterval, opts.DispatchWorkers
+	if !ValidAsyncDispatchTuning(interval, concurrency) {
+		interval, concurrency = 100*time.Millisecond, 8
+	}
+	workers := make(chan struct{}, concurrency)
+	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
 		select {
