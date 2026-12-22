@@ -400,6 +400,10 @@ class InventoryTests(unittest.TestCase):
 
 
 class ActivationTests(unittest.TestCase):
+    def test_systemd_stop_timeout_exceeds_async_drain(self):
+        script = Path(__file__).with_name("activate.sh").read_text()
+        self.assertIn(r"\nTimeoutStopSec=220s\n", script)
+
     def test_activation_and_rollback(self):
         script = Path(__file__).with_name("activate.sh").read_bytes()
         old = "r-" + "1" * 32
