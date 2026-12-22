@@ -21,7 +21,7 @@ const testTemplate = ref<CapabilityTemplate>()
 const publicDescriptionInput = ref('')
 const savedDescription = ref('')
 const current = ref<OperatorModelConfiguration>()
-const markupInput = ref(props.newModel?.price.catalog_price?.markup_percent ?? props.newModel?.price.operator_declared?.markup_percent ?? '')
+const markupInput = ref('')
 const priceUnitLabels = { request: '按次', image: '按张', second: '按秒', token: '按 Token', tiered: '按实际用量 / 账单核对' }
 const channels = ref<UpstreamChannel[]>([])
 const modelName = computed(() => props.newModel?.displayName?.trim() || props.offering?.display_name?.trim() || props.offering?.model_id || props.importModelId || props.modelId)
@@ -34,7 +34,7 @@ const channelName = computed(() => {
 })
 onMounted(async () => {
   if (props.newModel) {
-    if (!markupInput.value && props.newModel.price.catalog_price) {
+    if (!markupInput.value && !props.newModel.existingOffering && props.newModel.catalogModel?.billing_unit) {
       try {
         const defaults = await props.state.api.upstreamMarkup()
         if (!markupInput.value) markupInput.value = defaults.markup_percent
@@ -48,17 +48,17 @@ onMounted(async () => {
 const descriptionLength = computed(() => Array.from(publicDescriptionInput.value.trim()).length)
 const descriptionChange = computed(() => publicDescriptionInput.value.trim() !== savedDescription.value ? publicDescriptionInput.value.trim() : undefined)
 const testBlocker = computed(() => props.blocker || (!props.newModel && !props.offering ? '请先选择模型和渠道。' : !editor.value?.canTest ? '请先检查当前配置并启用至少一项能力。' : ''))
-const supportsMarkup = computed(() => !!props.newModel || current.value?.supports_markup_edit === true)
-const priceUnit = computed(() => current.value?.billing_unit ?? current.value?.pricing_rule?.unit ?? props.newModel?.price.operator_declared?.billing_unit ?? props.newModel?.catalogModel?.billing_unit)
+const supportsMarkup = computed(() => props.newModel ? !props.newModel.existingOffering && !!props.newModel.catalogModel?.billing_unit : current.value?.supports_markup_edit === true)
+const priceUnit = computed(() => current.value?.billing_unit ?? current.value?.pricing_rule?.unit ?? props.newModel?.catalogModel?.billing_unit)
 const priceRows = computed(() => {
   const rule = current.value?.pricing_rule
   return rule ? priceFields[rule.unit].flatMap(field => rule[field] === undefined ? [] : [{ field, value: rule[field] }]) : []
 })
 const priceEstimate = computed(() => {
-  if (props.newModel) return newModelPriceEstimate(props.newModel, markupInput.value.trim())
+  if (props.newModel && !props.newModel.existingOffering) return newModelPriceEstimate(props.newModel, markupInput.value.trim())
   return current.value ? currentModelPriceEstimate(current.value, markupInput.value.trim(), props.offering) : []
 })
-const markupValid = computed(() => !supportsMarkup.value || validMarkup(markupInput.value.trim()))
+const markupValid = computed(() => !supportsMarkup.value || (!!props.newModel && !markupInput.value.trim()) || validMarkup(markupInput.value.trim()))
 const canEdit = computed(() => !!props.newModel || !!current.value && (current.value.revision > 0 || !!current.value.legacy_price_version_id))
 const readOnlyReason = computed(() => current.value && !canEdit.value ? '此历史模型没有可编辑的当前配置，不能在此处改写。' : '')
 const saveBlocked = computed(() => !canEdit.value || !markupValid.value || descriptionLength.value > 1000)
@@ -73,7 +73,7 @@ function applyConfiguration(configuration: OperatorModelConfiguration) {
   publicDescriptionInput.value = configuration.public_description
 }
 async function loadConfiguration() {
-  const configuration = await props.state.api.modelConfiguration(props.offering?.offering_id ?? props.modelId)
+  const configuration = await props.state.api.modelConfiguration(props.newModel?.existingOffering?.offering_id ?? props.offering?.offering_id ?? props.modelId)
   applyConfiguration(configuration)
   savedDescription.value = configuration.public_description
   return configuration
@@ -94,12 +94,24 @@ async function saveConfiguration(template: CapabilityTemplate) {
 }
 async function createConfiguration(template: CapabilityTemplate) {
   if (!props.newModel || saveBlocked.value) throw new Error('请检查新模型的配置和售价。')
-  const { price, channel } = props.newModel
-  const markup_percent = markupInput.value.trim()
-  const updatedPrice = price.catalog_price
-    ? { catalog_price: { ...price.catalog_price, markup_percent } }
-    : { operator_declared: { ...price.operator_declared, markup_percent } }
-  return props.state.api.createModelConfiguration({ ...updatedPrice, template, public_description: descriptionChange.value }, channel.id)
+  const { modelId, requestProtocol, snapshotId, channel, existingOffering } = props.newModel
+  if (existingOffering && !current.value) throw new Error('请先读取原有模型配置。')
+  const adapterProtocols = { openai_chat: 'openai_chat', openai_responses: 'openai_responses', claude_messages: 'anthropic_messages', gemini_text: 'gemini_generate_content', aicost_video: 'openai_videos' } as const
+  const kept = new Set<string>([requestProtocol])
+  for (const capability of template.capabilities) {
+    if (Object.hasOwn(adapterProtocols, capability.adapter)) kept.add(adapterProtocols[capability.adapter as keyof typeof adapterProtocols])
+    if (capability.adapter === 'openai_image' || capability.adapter === 'gemini_image') {
+      const images = capability.inputs.find(input => input.name === 'images')
+      if (!images?.required && capability.id !== 'image_edit') kept.add(capability.adapter === 'openai_image' ? 'openai_images' : 'gemini_image')
+      if (images || capability.id === 'image_edit') kept.add(capability.adapter === 'openai_image' ? 'openai_image_edit' : 'gemini_image_edit')
+    }
+  }
+  const removed = current.value?.request_protocols?.filter(protocol => !kept.has(protocol))
+  return props.state.api.createModelConfiguration({ model_id: modelId, request_protocol: requestProtocol,
+    snapshot_id: snapshotId, template, public_description: descriptionChange.value,
+    ...(existingOffering ? { expected_revision: current.value?.revision, expected_config_token: current.value?.config_token ?? current.value?.legacy_price_version_id,
+      ...(removed?.length ? { removed_request_protocols: removed } : {}) }
+      : { markup_percent: markupInput.value.trim() || undefined }) }, channel.id)
 }
 function configurationSaved(status: CapabilitySaveStatus, description?: string) {
   if (description !== undefined && description !== savedDescription.value) {
@@ -140,19 +152,17 @@ const popupContainer = (trigger?: HTMLElement) => trigger?.closest<HTMLElement>(
         <a-tabs class="operations-tabs" v-model:active-key="activeTab" :destroy-inactive-tab-pane="false">
           <a-tab-pane key="configuration" tab="模型配置" force-render>
             <CapabilityTemplateModal ref="editor" embedded :api="state.api" :model-id="modelId" :model-type="modelType" :snapshot-id="snapshotId || newModel?.snapshotId" :import-model-id="importModelId"
-              :published="offering?.status === 'published'" :load-configuration="newModel ? undefined : loadConfiguration" :save-configuration="newModel ? undefined : saveConfiguration"
-              :create-configuration="newModel ? createConfiguration : undefined" :initial-protocol="newModel?.price.operator_declared?.protocol" :save-blocked="saveBlocked"
+              :published="offering?.status === 'published'" :load-configuration="!newModel || newModel.existingOffering ? loadConfiguration : undefined" :save-configuration="newModel ? undefined : saveConfiguration"
+              :create-configuration="newModel ? createConfiguration : undefined" :initial-protocol="newModel?.requestProtocol" :save-blocked="saveBlocked"
               @busy="draftBusy = $event" @saved="configurationSaved" @created="emit('created', $event)" />
           </a-tab-pane>
           <a-tab-pane key="price" tab="平台售价">
             <section class="description-pane" aria-label="平台售价">
               <div class="model-copy">
-                <p v-if="newModel" class="muted">{{ newModel.price.operator_declared ? '运维声明价源' : '上游目录价源' }}；保存配置时一并保存，模型不会自动上架。</p>
+                <p v-if="newModel" class="muted">{{ newModel.existingOffering ? '重新配置接口不会改变已保存的售价或加价。' : '使用可核实的目录参考价。缺少有效报价时仍可保存未上架配置。' }}</p>
                 <p v-else-if="!current" class="muted">等待读取当前报价。</p>
-                <dl v-if="priceUnit || priceRows.length || newModel?.price.operator_declared" class="price-facts">
+                <dl v-if="priceUnit || priceRows.length" class="price-facts">
                   <div v-if="priceUnit"><dt>计费方式</dt><dd>{{ priceUnitLabels[priceUnit] }}</dd></div>
-                  <div v-if="newModel?.price.operator_declared"><dt>计费组</dt><dd>{{ newModel.price.operator_declared.billing_group }}</dd></div>
-                   <div v-if="newModel?.price.operator_declared?.upstream_usd"><dt>声明的上游单价（元）</dt><dd>{{ formatBusinessNumber(newModel.price.operator_declared.upstream_usd) }}</dd></div>
                     <div v-for="row in priceRows" :key="row.field"><dt>{{ current?.legacy_price_conversion ? '旧换算 · ' : current?.legacy_price_version_id ? '待保存 · ' : newModel ? '' : '已保存 · ' }}{{ priceFieldLabels[row.field] }}（积分）</dt><dd>{{ formatBusinessNumber(displayPriceRate(row.field, row.value)) }}</dd></div>
                  </dl>
                  <p v-if="current?.legacy_price_conversion" class="muted">此版本仍用旧换算。保存时按 1 元 = 1 积分重算，不改历史任务。</p>

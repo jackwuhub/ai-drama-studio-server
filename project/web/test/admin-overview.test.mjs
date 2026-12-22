@@ -8,7 +8,19 @@ import { ApiClient } from '../src/api/client.ts'
 import { createMockApi } from './fixtures/mock.ts'
 import { chartColors } from '../src/components/chart-colors.ts'
 import { activityChart, aiPressureChart, businessQueueChart, dollarsChart, pointsChart, rankChart, rankSwatch } from '../src/modules/admin-overview/charts.ts'
-import { availableHistory, count, decimal, generationSuccessRate, gib, lastCoveredDay, percent, pressureLatency, pressureTimeoutRate, taskSuccessRate, totalCalls } from '../src/modules/admin-overview/presentation.ts'
+import { availableHistory, count, decimal, generationSuccessRate, gib, lastCoveredDay, percent, platformQueueWait, pressureLatency, pressureTimeoutRate, taskSuccessRate, totalCalls } from '../src/modules/admin-overview/presentation.ts'
+
+test('platform queue chart and waiting age use available server snapshot values', () => {
+  const queue = businessQueueChart({ platform_queued: 11, queued: 90, flow_running: 2 })
+  assert.equal(queue.yAxis.data[0], '平台排队')
+  assert.equal(queue.series[0].data[0].value, 11)
+  assert.equal(businessQueueChart({ platform_queued: 0 }).series[0].data[0].value, 0)
+  assert.doesNotMatch(businessQueueChart({ queued: 90, flow_running: 2 }).yAxis.data.join(' '), /平台排队/)
+  assert.equal(platformQueueWait('2026-12-23T01:00:00Z', '2026-12-23T01:01:11Z'), '1 分 11 秒')
+  assert.equal(platformQueueWait('2026-12-23T01:01:00Z', '2026-12-23T01:00:00Z'), '—')
+  const view = readFileSync(new URL('../src/modules/admin-overview/index.vue', import.meta.url), 'utf8')
+  assert.match(view, /openQueueTasks\(\{ status: 'platform_queued' \}\)/)
+})
 
 test('live queue and pressure charts fill the spare height of their cards', () => {
   const view = readFileSync(new URL('../src/modules/admin-overview/index.vue', import.meta.url), 'utf8')
@@ -22,6 +34,17 @@ test('live queue and pressure charts fill the spare height of their cards', () =
   assert.match(view, /\.live-chart-slot > \.chart-stage \{ position: absolute; inset: 0;/)
   assert.doesNotMatch(view, /queue-stages|queue-summary|queue-details/)
   assert.match(view, /\.resource-capacity > span, \.sample-time time \{ white-space: nowrap;/)
+})
+
+test('queue exception tiles stack by card width and keep durations and counts together', () => {
+  const view = readFileSync(new URL('../src/modules/admin-overview/index.vue', import.meta.url), 'utf8')
+  assert.match(view, /\.queue-block \{ container: overview-queue \/ inline-size;/)
+  assert.match(view, /\.queue-timeouts \{[^}]*grid-template-columns: minmax\(0, 1fr\);/)
+  assert.match(view, /@container overview-queue \(min-width: 24rem\)\s*\{[^]*?\.queue-timeouts \{ grid-template-columns: repeat\(2, minmax\(0, 1fr\)\);/)
+  assert.match(view, /\.queue-timeouts > div \{[^}]*grid-template-columns: minmax\(0, 1fr\) auto;/)
+  assert.match(view, /等上游账单超 <span class="queue-timeout-duration">30 分钟<\/span>/)
+  assert.match(view, /\.queue-timeout-duration \{ white-space: nowrap;/)
+  assert.match(view, /\.queue-timeouts dd \{[^}]*text-align: end; white-space: nowrap;/)
 })
 
 test('analysis panels align and keep the same height across chart/list swaps', () => {
@@ -452,8 +475,8 @@ test('operator view renders independent live data and clears a replaced date ran
   const queueChart = () => collect(root).find(node => node.type === 'chart-stub' && node.props.label.startsWith('实时业务队列'))
   assert.equal(queueChart().props.label, '实时业务队列：提交中 —，处理中 —，待确认 2，结算中 —')
   assert.match(text(), /等上游账单\s+0\s+等计费凭证\s+8\s+待核算\s+—\s+待入账\s+4/)
-  assert.match(text(), /提交待确认超 15 分钟\s+1\s+待入账超 30 分钟\s+2/)
-  assert.match(text(), /等上游账单超 30 分钟\s+—\s+账单金额不一致\s+—/)
+  assert.match(text(), /提交待确认超\s+15 分钟\s+1\s+待入账超\s+30 分钟\s+2/)
+  assert.match(text(), /等上游账单超\s+30 分钟\s+—\s+账单金额不一致\s+—/)
   assert.doesNotMatch(text(), /未结束任务|预占阶段|待复核交付/)
   assert.doesNotMatch(text(), /提交超时结束/)
   assert.match(text(), /活跃对账循环\s+1\s+个/)
@@ -510,13 +533,23 @@ test('operator view renders independent live data and clears a replaced date ran
   refreshInterval()
   assert.equal(histories.length, 2, 'live refresh does not reload history')
   pressureReads[2].resolve({ ...pressureLegacy, downstream: { ...pressureLegacy, p95_ms: 2480, timeout_rate: 0, trend: [] } })
-  reads[1].resolve({ queue: { flow_submitting: 0, flow_running: 9, flow_submit_unknown: 0, flow_billing_ready: 0, flow_settling: 77, billing_awaiting_bill: 70, billing_awaiting_bill_stale: 15, billing_awaiting_evidence: 5, billing_pending: 2, billing_mismatch: 0, flow_failed: 3, completed_unsettled: 3 }, host: null })
+  reads[1].resolve({ queue: { flow_submitting: 0, flow_running: 9, flow_submit_unknown: 0, flow_billing_ready: 0, flow_settling: 77, billing_awaiting_bill: 70, billing_awaiting_bill_stale: 15, billing_awaiting_evidence: 5, billing_pending: 2, billing_mismatch: 0, flow_failed: 3, completed_unsettled: 3 }, host: null, runtime: { worker: { state: 'busy', active: 2, lanes: [
+    { kind: 'generation_dispatch', state: 'busy', active: 3, heartbeat_at: '2026-12-19T00:00:00Z' },
+    { kind: 'delivery_query', state: 'idle', active: 0 },
+    { kind: 'delivery_deadline', state: 'idle', active: 0 },
+    { kind: 'regular_settlement', state: 'busy', active: 2, last_error: { code: 'worker_task_failed', occurred_at: '2026-12-19T00:00:00Z' } },
+    { kind: 'ledger_audit', state: 'not_configured', active: 0 },
+  ] } } })
   await flush()
+  assert.match(text(), /生成派发\s+执行中\s+本节点执行 3 个/)
+  assert.match(text(), /交付查询\s+空闲.*交付超时收尾\s+空闲.*常规结算\s+执行中\s+本节点执行 2 个.*处理任务失败.*异常账单补查\s+未启用/)
+  assert.doesNotMatch(text(), /活跃对账循环/)
+  assert.match(text(), /两者均不控制生成派发/)
   assert.match(text(), /暂无上下游请求趋势.*下游 P95 2\.48 s 下游超时率 0%/)
   assert.doesNotMatch(text(), /上次读取/)
   assert.equal(queueChart().props.label, '实时业务队列：提交中 0，处理中 9，待确认 0，结算中 77')
   assert.match(text(), /等上游账单\s+70\s+等计费凭证\s+5\s+待核算\s+0\s+待入账\s+2/)
-  assert.match(text(), /等上游账单超 30 分钟\s+15\s+账单金额不一致\s+0/)
+  assert.match(text(), /等上游账单超\s+30 分钟\s+15\s+账单金额不一致\s+0/)
   assert.equal(flow().queue.flow_running, 9, 'the refreshed active count feeds the diagram')
   assert.equal(flow().queue.flow_failed, 3)
   assert.equal(flow().class, 'live-flow')

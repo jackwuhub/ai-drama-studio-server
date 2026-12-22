@@ -224,7 +224,7 @@ test('unified editor only offers presets and input controls for the model type',
       assert.equal(nodes().some(node => node.props['aria-label'] === `启用${foreignParameter}`), false)
       assert.ok(nodes().some(node => node.type === 'summary' && /历史配置/.test(nodeText(node))))
       assert.equal(nodes().some(node => node.props['aria-label'] === '文本协议'), type === 'text')
-      assert.equal(nodes().some(node => node.type === 'a-button' && nodeText(node) === '移除此协议'), type === 'text')
+      assert.equal(nodes().some(node => node.type === 'a-button' && nodeText(node) === '移除此协议'), false)
     } finally { app.unmount() }
   }
 })
@@ -381,7 +381,7 @@ test('published editor warns inline and saves immediately while optional tests r
   const { app, nodes, saves, events } = await mountModal({ current:saved(7, [chat], 'text'), render:true, published:true, resultStatus:'published' })
   const control = (name, value) => nodes().find(node => node.type === name && (node.props.message === value || nodeText(node) === value))
   try {
-    assert.ok(control('a-alert', '此模型已上架。可直接保存配置，无需先测试或下架。'))
+    assert.ok(control('a-alert', '此模型已上架。可直接保存不改变请求接口的配置；更换接口请先下架，再从添加模型重新配置。'))
     assert.equal(control('a-button', '测试当前配置'), undefined)
     assert.equal(saves.length, 0)
     await control('a-button', '保存模板').props.onClick()

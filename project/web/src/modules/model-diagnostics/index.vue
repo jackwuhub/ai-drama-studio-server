@@ -120,9 +120,9 @@ function configureAddedModel(item: UpstreamOffering | NewOperatorModelSelection)
   addingChannelModel.value = false
   if ('channel' in item) {
     props.state.clearMessages()
-    selectedOffering.value = undefined
+    selectedOffering.value = item.existingOffering
     operationsEditor.value = { modelId: item.modelId, modelType: item.modelType, snapshotId: item.snapshotId,
-      icon: item.icon, newModel: item, initialTab: 'price' }
+      icon: item.icon, newModel: item, initialTab: 'configuration' }
   } else {
     openChannelOperations(item)
   }
@@ -380,7 +380,7 @@ function displayComparedPrice(value?: string) {
   return formatted === '—' ? formatted : `¥${formatted}`
 }
 const listingPrices = computed(() => new Map([...pendingRows.value, ...(props.state.upstreamOfferings ?? [])].map(item => [item.offering_id,
-  listingPriceSummary(item, isPrimaryOffering(item) && !item.manual_source ? modelMetadata.value.get(item.model_id)?.catalog : undefined),
+  listingPriceSummary(item),
 ])))
 function offeringStatus(offering: UpstreamOffering) {
   if (offering.status === 'published') return '已上架'
@@ -388,7 +388,15 @@ function offeringStatus(offering: UpstreamOffering) {
   return '未上架'
 }
 const closedChanges = reactive(new Set<string>())
-const pendingChanges = computed(() => (props.state.upstreamChanges?.changes ?? []).filter(change => change.id && !closedChanges.has(change.id)))
+// Ignore legacy removal rows from an older API during rolling upgrades.
+const pendingChanges = computed(() => (props.state.upstreamChanges?.changes ?? []).filter(change => change.kind !== 'removed' && change.id && !closedChanges.has(change.id)))
+const pendingSyncNotices = computed(() => (props.state.upstreamChanges?.sync_notices ?? []).filter(notice => !closedChanges.has(notice.id)))
+const unreadCatalogNoticeCount = computed(() => pendingChanges.value.length + pendingSyncNotices.value.length)
+const syncNoticeCopy = {
+  sync_failed: { label: '目录同步失败', detail: '已保留上次有效目录；模型配置、售价和上下架状态不变。', color: 'volcano' },
+  coverage_unverified: { label: '目录范围待核对', detail: '上游未能证明本次目录完整，已保留上次有效目录；未判定任何型号下架。', color: 'orange' },
+  sync_recovered: { label: '目录同步恢复', detail: '已重新取得可用目录；该提醒不表示任何模型自动上架。', color: 'green' },
+}
 const updatesOpen = ref(false)
 const changeSearch = ref('')
 const changeError = ref('')
@@ -433,6 +441,22 @@ async function acknowledgeChange(id: string) {
     <a-alert v-for="warning in state.modelCatalogWarnings" :key="warning" type="warning" show-icon :message="warning" />
     <a-modal v-if="updatesOpen" open centered title="更新提醒" width="min(760px, calc(100vw - 24px))" :footer="null" @cancel="updatesOpen = false">
       <a-alert v-if="changeError" type="error" show-icon :message="changeError" />
+      <ul v-if="pendingSyncNotices.length" class="catalog-changes catalog-sync-notices" aria-label="目录同步提醒">
+        <li v-for="notice in pendingSyncNotices" :key="notice.id" class="catalog-change">
+          <div class="change-actions">
+            <a-button size="small" type="text" :aria-label="`标为已读：${syncNoticeCopy[notice.kind].label}`"
+              :loading="acknowledging.has(notice.id)" @click="acknowledgeChange(notice.id)">标为已读</a-button>
+          </div>
+          <div class="catalog-sync-body">
+            <div class="catalog-sync-summary">
+              <a-tag :color="syncNoticeCopy[notice.kind].color">{{ syncNoticeCopy[notice.kind].label }}</a-tag>
+              <strong>{{ notice.source_scope === AICOST_PRIMARY_SCOPE ? 'AICost 主渠道' : channelNames.get(notice.source_scope) ?? notice.source_scope }}</strong>
+              <time :datetime="notice.observed_at" class="muted">{{ state.formatTime(notice.observed_at) }}</time>
+            </div>
+            <p class="muted catalog-sync-detail">{{ syncNoticeCopy[notice.kind].detail }}</p>
+          </div>
+        </li>
+      </ul>
       <a-input v-if="pendingChanges.length > 4 || changeSearch" v-model:value="changeSearch" allow-clear
         placeholder="搜索变更模型" aria-label="搜索变更模型" class="change-search" />
       <ul v-if="changeRows.length" class="catalog-changes">
@@ -481,14 +505,14 @@ async function acknowledgeChange(id: string) {
           </details>
         </li>
       </ul>
-      <a-empty v-else :description="pendingChanges.length ? '没有匹配的模型变更' : state.upstreamChanges == null && !state.modelImportsDisabled ? '暂未读取到更新提醒' : '暂无更新提醒'" />
+      <a-empty v-else-if="!pendingSyncNotices.length || pendingChanges.length" :description="pendingChanges.length ? '没有匹配的模型变更' : state.upstreamChanges == null && !state.modelImportsDisabled ? '暂未读取到更新提醒' : '暂无更新提醒'" />
     </a-modal>
     <a-card title="模型列表" class="model-card">
       <template #extra>
         <div class="model-header-actions">
-          <a-button size="small" title="更新提醒" class="update-bell" :class="{ 'has-updates': pendingChanges.length > 0 }" :aria-label="pendingChanges.length ? `更新提醒，${formatBusinessNumber(pendingChanges.length)} 条未读` : '更新提醒'" @click="updatesOpen = true">
+           <a-button size="small" title="更新提醒" class="update-bell" :class="{ 'has-updates': unreadCatalogNoticeCount > 0 }" :aria-label="unreadCatalogNoticeCount ? `更新提醒，${formatBusinessNumber(unreadCatalogNoticeCount)} 条未读` : '更新提醒'" @click="updatesOpen = true">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4" /></svg>
-            <span v-if="pendingChanges.length" class="update-count" aria-hidden="true">{{ pendingChanges.length > 99 ? '99+' : formatBusinessNumber(pendingChanges.length) }}</span>
+             <span v-if="unreadCatalogNoticeCount" class="update-count" aria-hidden="true">{{ unreadCatalogNoticeCount > 99 ? '99+' : formatBusinessNumber(unreadCatalogNoticeCount) }}</span>
           </a-button>
           <a-button type="primary" size="small" class="add-model-action" @click="addingChannelModel = true">添加模型</a-button>
         </div>
@@ -672,6 +696,11 @@ async function acknowledgeChange(id: string) {
 .model-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 20px; }
 .model-filters :deep(.ant-input-affix-wrapper) { width: min(240px, 100%); }
 .catalog-changes { margin: 0; padding: 0 4px 0 0; list-style: none; max-height: min(55dvh, 400px); overflow: auto; overscroll-behavior: contain; }
+.catalog-sync-notices { margin-block: 14px; }
+.catalog-sync-body { grid-column: 1; grid-row: 1; min-width: 0; overflow-wrap: anywhere; }
+.catalog-sync-summary { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; }
+.catalog-sync-summary strong { min-width: 0; }
+.catalog-sync-detail { margin-block: 8px 0; overflow-wrap: anywhere; }
 .catalog-change { display: grid; align-items: start; grid-template-columns: minmax(0, 1fr) auto; column-gap: 10px; padding: 8px 0; }
 .catalog-change + .catalog-change { border-top: 1px solid var(--pro-line); }
 .change-details { grid-column: 1; grid-row: 1; margin-top: 2px; }

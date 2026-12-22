@@ -187,6 +187,7 @@ func submitGeminiText(c *gin.Context, service protocolTextSubmitter, model model
 	case outputErr != nil:
 		geminiGatewayError(c, 502, "UNAVAILABLE", "Upstream result could not be delivered.")
 	case err != nil && !result.TextProtocolComplete:
+		setTextQuotaRetry(c, err)
 		status, _, message := protocolGenerationError(err)
 		geminiGatewayError(c, status, geminiStatus(status), message)
 	case frames == 0 || (result.Status != string(generation.Succeeded) && !result.TextProtocolComplete):

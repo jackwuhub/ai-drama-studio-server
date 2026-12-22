@@ -142,6 +142,23 @@ func TestAdminOverviewRequiresOperatorAndScopesFailures(t *testing.T) {
 	}
 }
 
+func TestOverviewWorkerLanesExposeLiveLocalCountsAndIndependentErrors(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	worker := new(workermetrics.Reconciliation)
+	now := time.Now()
+	worker.Lane(workermetrics.LaneDispatch).StartTask(now)
+	worker.Lane(workermetrics.LaneAudit).RecordError(workermetrics.ErrorLedgerHTTPStatus, now)
+	w := httptest.NewRecorder()
+	router := gin.New()
+	registerOverviewRoutes(router.Group("/api/v1/admin"), nil, nil, nil, worker, nil)
+	router.ServeHTTP(w, httptest.NewRequest("GET", "/api/v1/admin/overview/live", nil))
+	got := w.Body.String()
+	if w.Code != 200 || !strings.Contains(got, `"lanes":[`) || !strings.Contains(got, `"kind":"generation_dispatch","state":"busy"`) ||
+		!strings.Contains(got, `"kind":"ledger_audit","state":"not_configured","active":0,"control_available":false,"restarting":false,"last_error":{"code":"ledger_http_status"`) {
+		t.Fatalf("worker response: %d %s", w.Code, got)
+	}
+}
+
 func TestWorkerControlsRequireOperatorAndAcceptIdempotentActions(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	worker := new(workermetrics.Reconciliation)

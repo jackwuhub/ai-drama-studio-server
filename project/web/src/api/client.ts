@@ -4,7 +4,7 @@ import { businessFilterISO } from '../shared/business-time.ts'
 import type { PaymentApi, PaymentOrder, PaymentOrderFilters, PaymentPackage, PaymentPackageInput, PaymentRefund } from './payment-types.ts'
 import type {
   ActivationCode, AdminGeneration, AdminGenerationClose, AdminGenerationFilters, AdminMediaDetail, AdminOverview, AdminOverviewAiPressure, AdminOverviewHistory, AdminOverviewLive, AdminOverviewTask, AdminOverviewTaskFilter, AdminRecharge, AdminRedemption,
-  AdminReferral, AdminReferralFilters, AdminUser, AdminUserDetail, AdminUserKeys, BoundActivation, ConsumptionPage,
+  AdminReferral, AdminReferralFilters, AdminUser, AdminUserDetail, AdminUserKeys, AsyncTextResult, BoundActivation, ConsumptionPage,
   CreatedInviteCode, CreatedKey, Domain, Generation, GenerationListOptions, GenerationPage, GenerationRefund, GenerationSubmission, InviteCode, KeyJob, KeyModels, KeySummary, LoginResult,
   MediaGenerationInput, Membership, Model, ModelReviewGap, ModelUsage, OperatorCode, Page, PendingModelSnapshot, TextGenerationInput,
   Profile, PublicModel, RechargeFilters, RechargeResult, Redemption, ReverseResult,
@@ -451,7 +451,7 @@ export class ApiClient implements PaymentApi {
   usageAlerts(signal?: AbortSignal) {
     return this.request<UsageAlerts>('/me/usage-dashboard/alerts', 'GET', undefined, true, undefined, signal)
   }
-  generations(type: Generation['type'] | 'media' | '' = '', cursor = '', status = '', downloadable = false, limit = 20, signal?: AbortSignal, { includeSummary, apiKeyId }: GenerationListOptions = {}) {
+  generations(type: Generation['type'] | 'media' | 'media_or_async_text' | '' = '', cursor = '', status = '', downloadable = false, limit = 20, signal?: AbortSignal, { includeSummary, apiKeyId }: GenerationListOptions = {}) {
     const q = new URLSearchParams({ limit: String(limit) })
     if (type) q.set('type', type)
     if (status) q.set('status', status)
@@ -462,6 +462,7 @@ export class ApiClient implements PaymentApi {
     return this.request<GenerationPage<Generation>>(`/generations?${q}`, 'GET', undefined, true, undefined, signal)
   }
   generation(id: string, signal?: AbortSignal) { return this.request<Generation>(`/generations/${encodeURIComponent(id)}`, 'GET', undefined, true, undefined, signal) }
+  asyncGenerationText(id: string, signal?: AbortSignal) { return this.request<AsyncTextResult>(`/text/batches/tasks/${encodeURIComponent(id)}/result`, 'GET', undefined, true, undefined, signal, 'no-store') }
   submitMediaGeneration(input: MediaGenerationInput, key: string) {
     return this.request<GenerationSubmission>('/generations', 'POST', input, true, key)
   }

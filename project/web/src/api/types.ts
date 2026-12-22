@@ -3,7 +3,7 @@ export type Domain = 'user' | 'admin'
 export interface Profile { id?: string; account?: string; username?: string; created_at?: string; status?: string; invite_code?: string; [field: string]: unknown }
 export interface LoginResult { access_token: string; expires_in?: number; refresh_token?: string; browser_session?: string; user?: Profile; operator?: Profile }
 export interface Page<T> { items: T[]; next_cursor?: string }
-export interface GenerationSummary { all: number; in_progress: number; download_available: number; unfinished: number }
+export interface GenerationSummary { all: number; in_progress: number; download_available: number; unfinished: number; platform_queued?: number }
 export interface GenerationListOptions { includeSummary?: boolean; apiKeyId?: string }
 export interface GenerationPage<T> extends Page<T> { status_counts: Record<string, number>; summary?: GenerationSummary }
 export type OverviewRange = 7 | 30
@@ -190,9 +190,12 @@ export interface GenerationDetails {
   video_resolution?: PixelSize
 }
 export interface GenerationProgress { percent?: number; stage?: string; updated_at?: string }
-export interface Generation extends TaskBilling { id: string; type: 'text' | 'image' | 'video'; model: string; model_id?: string; icon?: string; status: string; delivery_status?: TaskDeliveryStatus; charged_points: string; refunded_points?: string; created_at: string; updated_at: string; download_available: boolean; result_state?: 'pending' | 'available' | 'expired' | 'unavailable'; result_expires_at?: string; details?: GenerationDetails; progress?: GenerationProgress }
-export interface AdminGeneration extends TaskBilling { id: string; username: string; type: 'text' | 'image' | 'video'; model: string; model_id?: string; icon?: string; status: string; status_reason?: string; delivery_status?: TaskDeliveryStatus; review_reason?: string | null; charged_points: string; refunded_points: string; refundable: boolean; created_at: string; upstream_consume_raw: string | null; upstream_refund_raw: string | null; upstream_net_usd?: string | null }
-export interface AdminMediaDetail { id: string; type: 'text' | 'image' | 'video'; details?: GenerationDetails; upstream_request_id?: string; can_close?: boolean; can_manually_settle?: boolean; status?: string; delivery_status?: TaskDeliveryStatus; status_reason?: string; review_reason?: string }
+export interface GenerationQueueMeta { async_text?: boolean; queued_at?: string; queue_expires_at?: string }
+export interface GenerationResultMeta { result_state?: 'pending' | 'available' | 'expired' | 'unavailable'; result_expires_at?: string; delivered_at?: string }
+export interface Generation extends TaskBilling, GenerationQueueMeta, GenerationResultMeta { id: string; type: 'text' | 'image' | 'video'; model: string; model_id?: string; icon?: string; status: string; status_reason?: string; delivery_status?: TaskDeliveryStatus; charged_points: string; refunded_points?: string; created_at: string; updated_at: string; download_available: boolean; details?: GenerationDetails; progress?: GenerationProgress }
+export interface AdminGeneration extends TaskBilling, GenerationQueueMeta, GenerationResultMeta { id: string; username: string; type: 'text' | 'image' | 'video'; model: string; model_id?: string; icon?: string; status: string; status_reason?: string; delivery_status?: TaskDeliveryStatus; review_reason?: string | null; charged_points: string; refunded_points: string; refundable: boolean; created_at: string; upstream_consume_raw: string | null; upstream_refund_raw: string | null; upstream_net_usd?: string | null }
+export interface AdminMediaDetail extends GenerationQueueMeta, GenerationResultMeta { id: string; type: 'text' | 'image' | 'video'; details?: GenerationDetails; upstream_request_id?: string; can_close?: boolean; can_manually_settle?: boolean; status?: string; delivery_status?: TaskDeliveryStatus; status_reason?: string; review_reason?: string }
+export interface AsyncTextResult { task_id: string; text: string; expires_at: string }
 export interface GenerationRefund { id: string; refunded_points: string; refund_amount: string; replayed: boolean }
 export interface AdminGenerationClose { id: string; status: 'expired'; status_reason: 'operator_closed'; replayed: boolean }
 export interface AdminGenerationFilters { username?: string; model_id?: string; offering_id?: string; type?: 'text' | 'image' | 'video' | ''; status?: string; from?: string; to?: string; settlement_status?: TaskSettlementStatus | ''; needs_review?: boolean }
@@ -219,17 +222,23 @@ export interface AdminOverviewAiPressure extends AdminOverviewPressureSample {
   downstream?: AdminOverviewPressureSample
   upstream?: AdminOverviewPressureSample
 }
+type AdminOverviewWorkerState = 'idle' | 'busy' | 'stale' | 'restarting' | 'not_configured'
+interface AdminOverviewWorkerStatus {
+  scope: 'local_api'
+  state: AdminOverviewWorkerState
+  heartbeat_at?: string | null
+  active: number
+  last_error?: { code: string; occurred_at: string; recovered_at?: string } | null
+}
+export type AdminOverviewWorkerLaneKind = 'generation_dispatch' | 'delivery_query' | 'delivery_deadline' | 'regular_settlement' | 'ledger_audit'
+
 export interface AdminOverviewRuntime {
   model_stability?: { from: string; to: string; finished: number; models: { offering_id?: string; model_id?: string; model_name: string; failed: number; finished: number }[] } | null
-  worker?: {
-    scope: 'local_api'
+  worker?: AdminOverviewWorkerStatus & {
     kind: 'reconciliation'
-    state: 'idle' | 'busy' | 'stale' | 'restarting' | 'not_configured'
-    heartbeat_at?: string | null
-    active: number
     control_available?: boolean
     restarting?: boolean
-    last_error?: { code: string; occurred_at: string; recovered_at?: string } | null
+    lanes?: (AdminOverviewWorkerStatus & { kind: AdminOverviewWorkerLaneKind })[]
   } | null
   queue_timing?: {
     reserved_points?: string
@@ -308,6 +317,9 @@ export interface AdminOverviewQueue {
   reserved: number
   submitting: number
   queued: number
+  platform_queued?: number
+  oldest_platform_queued_at?: string | null
+  platform_queue_sampled_at?: string
   running: number
   submit_unknown: number
   settlement_pending: number
@@ -323,6 +335,7 @@ export interface AdminOverviewQueue {
   flow_failed_from_submitting?: number
   flow_failed_from_running?: number
   flow_failed_from_submit_unknown?: number
+  flow_failed_from_platform_queued?: number
   completed_unsettled?: number
   flow_submit_unknown?: number
   billing_awaiting_bill?: number
@@ -484,6 +497,12 @@ export type NativeTextWire = 'openai_responses' | 'gemini_generate_content'
 export interface UpstreamCatalogChanges {
   current_snapshot_id: string | null
   previous_snapshot_id: string | null
+  sync_notices?: {
+    id: string
+    source_scope: string
+    kind: 'sync_failed' | 'coverage_unverified' | 'sync_recovered'
+    observed_at: string
+  }[]
   changes: {
     id?: string
     snapshot_id?: string

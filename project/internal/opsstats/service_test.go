@@ -248,7 +248,11 @@ func TestPostgresReport(t *testing.T) {
 		t.Fatalf("late settlement/refund did not revise original cohorts: %+v, %+v", second.Trend, f)
 	}
 	refresh()
-	if again := read(); !reflect.DeepEqual(second, again) {
+	// Materialized history must be idempotent; the independent live queue
+	// includes a fresh server-side sampling time on every read.
+	again, stable := read(), second
+	again.Queue, stable.Queue = nil, nil
+	if !reflect.DeepEqual(stable, again) {
 		t.Fatalf("recomputation is not idempotent: %+v != %+v", second, again)
 	}
 	// A successful batch from before midnight cannot establish today's zeroes.
@@ -309,6 +313,31 @@ func TestPostgresReport(t *testing.T) {
 	if queue, err := s.ReadQueue(ctx); err != nil || queue.FlowFailed != 0 || queue.FlowFailedFromSubmitting != 0 || queue.FlowFailedFromRunning != 0 || queue.FlowFailedFromUnknown != 0 || queue.SubmitTimeout24h != 1 {
 		t.Fatalf("failed jobs outside the five-second window should not light the flow: %+v, %v", queue, err)
 	}
+	exec(`INSERT INTO public.api_keys (id,user_id,alias,key_prefix,secret_hash) VALUES
+		('00000000-0000-0000-0000-000000000333','00000000-0000-0000-0000-000000000001','queue fixture','queue',decode('3344','hex'));
+		INSERT INTO public.async_text_queue(user_id,api_key_id,offering_id,item_key,request_fingerprint,protocol,quota_scope,acceptance_snapshot,
+		payload_envelope,queued_at,queue_expires_at,idempotency_until,status,claim_token,claim_until,failure_code,failed_at)
+		SELECT '00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000333',
+		'00000000-0000-0000-0000-000000000003',name,repeat('a',64),'openai','fixture','{"fixture":true}',
+		CASE WHEN status<>'failed' THEN decode('01','hex') END,
+		statement_timestamp()-age,statement_timestamp()+interval '1 hour',statement_timestamp()+interval '2 hours',status,
+		CASE WHEN status='claimed' THEN gen_random_uuid() END,CASE WHEN status='claimed' THEN statement_timestamp()+interval '1 minute' END,
+		CASE WHEN status='failed' THEN 'ASYNC_QUEUE_TIMEOUT' END,statement_timestamp()-failed_ago
+		FROM (VALUES ('first','pending',interval '3 minutes',NULL::interval),('second','claimed',interval '2 minutes',NULL::interval),
+		('fresh','failed',interval '1 hour',interval '1 second'),('old','failed',interval '1 hour',interval '6 seconds')) q(name,status,age,failed_ago);`)
+	platform, err := s.ReadQueue(ctx)
+	if err != nil || platform.PlatformQueued == nil || *platform.PlatformQueued != 2 || platform.Queued != 1 || platform.FlowFailedFromPlatformQueued == nil ||
+		*platform.FlowFailedFromPlatformQueued != 1 || platform.FlowFailed != 1 || platform.OldestPlatformQueuedAt == nil || platform.PlatformQueueSampledAt == nil ||
+		platform.PlatformQueueSampledAt.Sub(*platform.OldestPlatformQueuedAt) < 3*time.Minute {
+		t.Fatalf("platform queue uses independent current counts and recent failure timestamps: %+v %v", platform, err)
+	}
+	exec(`ALTER TABLE public.async_text_queue RENAME TO async_text_queue_old_schema_fixture`)
+	platform, err = s.ReadQueue(ctx)
+	if err != nil || platform.PlatformQueued != nil || platform.FlowFailedFromPlatformQueued != nil || platform.PlatformQueueSampledAt != nil || platform.Queued != 1 {
+		t.Fatalf("old schema must still expose legacy live counters without reporting platform zero: %+v %v", platform, err)
+	}
+	exec(`ALTER TABLE public.async_text_queue_old_schema_fixture RENAME TO async_text_queue`)
+	exec(`UPDATE public.async_text_queue SET failed_at=statement_timestamp()-interval '6 seconds' WHERE status='failed'`)
 	// A verified positive bill is delivery evidence only for synchronous text;
 	// it does not need to have posted locally, and it can supersede a deadline.
 	exec(`UPDATE public.generation_jobs SET status='submit_unknown' WHERE idempotency_key='chart-22-1';

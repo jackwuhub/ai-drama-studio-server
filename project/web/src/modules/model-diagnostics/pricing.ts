@@ -60,15 +60,13 @@ function estimateMarkedRate(upstream: number | undefined, factor: number | undef
 export function newModelPriceEstimate(selection: NewOperatorModelSelection, markup: string) {
   const factor = markupFactor(markup)
   if (factor === undefined) return []
-  const manual = selection.price.operator_declared
   const model = selection.catalogModel
-  const unit = manual?.billing_unit ?? model?.billing_unit
+  const unit = model?.billing_unit
   const makeRow = (field: PriceField | 'tiered_sample', upstream: number | undefined) => {
     const estimated = estimateMarkedRate(upstream, factor)
     return upstream !== undefined && estimated !== undefined ? [{ field, upstream, estimated }] : []
   }
-  if (manual) return unit && manual.upstream_usd ? makeRow(unit === 'second' ? 'per_second' : 'per_request', nonnegativeRate(manual.upstream_usd)) : []
-  if (!model || !unit || selection.price.catalog_price?.ledger_only) return []
+  if (!model || !unit) return []
   if (unit === 'tiered') {
     const expression = model.upstream_spec.billing_expr
     if (typeof expression !== 'string') return []
@@ -103,12 +101,15 @@ export function currentModelPriceEstimate(configuration: Pick<OperatorModelConfi
     .filter(row => row.current !== undefined && row.upstream !== undefined && row.estimated !== undefined)
 }
 
+function isVideoUpscale(offering: UpstreamOffering) {
+  return offering.api?.some(route => route.mode === 'video_upscale') ||
+    offering.published_capability?.modes.includes('video_upscale') ||
+    ['火山-超分-720p', '火山-超分-1080p'].includes(offering.model_id)
+}
+
 export function savedMarkupComparison(offering: UpstreamOffering, markup: string) {
   const rule = offering.pricing_rule
-  const actualLedgerOnly = !!(offering.ledger_only || rule?.unit === 'tiered' ||
-    offering.api?.some(route => route.mode === 'video_upscale') ||
-    offering.published_capability?.modes.includes('video_upscale') ||
-    ['火山-超分-720p', '火山-超分-1080p'].includes(offering.model_id))
+  const actualLedgerOnly = !!(offering.ledger_only || rule?.unit === 'tiered' || isVideoUpscale(offering))
   if (actualLedgerOnly || !rule) return { actualLedgerOnly, rates: [] }
 
   const billing = offering.aicost_billing
@@ -154,64 +155,24 @@ export function lowestPricedChannel(pricing?: ChannelPricing | null) {
     (a.group < b.group ? -1 : Number(a.group > b.group)))[0]
 }
 
-export function listingPriceSummary(offering: UpstreamOffering, model?: UpstreamCatalogModel) {
-  // Distributor data is a suggestion only. Never overlay it onto a stored
-  // current rule (a later sync might change what the operator sees).
-  if (offering.current_configuration_revision) model = undefined
-  const billing = offering.aicost_billing
-  const markup = billing?.markup_percent ?? billing?.channel_markups?.[offering.group ?? '']
-  const factor = markup === undefined ? undefined : markupFactor(markup)
-  const points = nonnegativeRate(billing?.points_per_usd)
-  const unit = offering.pricing_rule?.unit
-  const rates: { label: string; upstream: number; marked: number; reference?: boolean; saved?: boolean; pinned?: boolean }[] = []
-  const listingLabels: Partial<Record<DisplayPriceField, string>> = { per_request: '/次', per_image: '/张', per_second: '/秒', tiered_sample: '/百万 Token 示例' }
-  const addRate = (field: DisplayPriceField, upstream: number, marked: number, flags?: Pick<(typeof rates)[number], 'reference' | 'saved' | 'pinned'>) => {
-    upstream = displayPriceRate(field, upstream)
-    marked = displayPriceRate(field, marked)
-    if (Number.isFinite(upstream) && Number.isFinite(marked)) {
-      rates.push({ label: listingLabels[field] ?? priceFieldLabels[field], upstream, marked, ...flags })
-    }
+export function listingPriceSummary(offering: UpstreamOffering) {
+  // The public catalogue projects these same persisted platform rates. Never
+  // recalculate them from draft markup, catalog groups, or an editor preview.
+  const rule = offering.pricing_rule
+  const rates: { label: string; points: string }[] = []
+  if (!rule || !Object.hasOwn(priceFields, rule.unit)) return { rates, unitLabel: '', note: '暂无平台售价' }
+  const { unit } = rule
+  const unitLabel = { request: '积分 / 次', image: '积分 / 张', second: '积分 / 秒', token: '积分 / 百万 Token', tiered: '' }[unit]
+  if (unit === 'tiered' || isVideoUpscale(offering)) {
+    return { rates, unitLabel: '', note: '按实际用量结算' }
   }
-  if (offering.price_preview && markup !== undefined) {
-    const preview = currentModelPriceEstimate({ supports_markup_edit: true, price_preview: offering.price_preview }, markup)
-    if (preview.length) {
-      const legacy = points !== undefined && points !== 1
-      for (const row of preview) {
-        // Keep a saved legacy tariff distinct from the new 1:1 estimate in the editor.
-        let marked = row.estimated
-        if (legacy) {
-          if (row.field === 'tiered_sample') continue
-          marked = nonnegativeRate(offering.pricing_rule?.[row.field])
-        }
-        if (row.upstream !== undefined && marked !== undefined) addRate(row.field, row.upstream, marked, { pinned: true })
-      }
-      return { markup, rates }
-    }
+  for (const field of priceFields[unit]) {
+    const raw = rule[field]
+    if (typeof raw !== 'string' || !/^\d+(?:\.\d{1,6})?$/.test(raw)) continue
+    const points = displayPriceRate(field, raw)
+    if (points !== undefined) rates.push({ label: unit === 'token' ? priceFieldLabels[field].replace(' / 百万 Token', '') : '参考价', points })
   }
-  if (factor === undefined || offering.ledger_only || !unit) return { markup, rates }
-  if (unit === 'tiered') {
-    const expression = model?.upstream_spec.billing_expr
-    if (model && typeof expression === 'string') {
-      const preview = buildTieredPreview(expression, tieredPriceGroups(model).filter(group => group.known))
-      const lowest = preview?.rows.reduce<number>((min, row) => Math.min(min, row.example.total), Infinity)
-      if (lowest !== undefined) addRate('tiered_sample', lowest, lowest * factor, { reference: true })
-    }
-    return { markup, rates }
-  }
-  if (savedMarkupComparison(offering, markup!).actualLedgerOnly) return { markup, rates }
-  const fields = priceFields[unit]
-  const required = unit === 'token' ? fields.slice(0, 2) : fields
-  const channels = model?.billing_unit === unit ? model.channel_prices?.filter(channel => required.every(field => channelRate(channel, field) !== undefined)) : undefined
-  const first = required[0]
-  const lowest = first ? channels?.reduce<UpstreamChannelPrice | undefined>((best, channel) => !best || channelRate(channel, first)! < channelRate(best, first)! ? channel : best, undefined) : undefined
-  for (const field of required) {
-    const saved = nonnegativeRate(offering.pricing_rule?.[field])
-    const upstream = lowest ? channelRate(lowest, field) : saved === undefined || !points ? undefined : saved / factor / points
-    const marked = lowest ? estimateMarkedRate(upstream, factor) : saved
-    if (upstream === undefined || marked === undefined) return { markup, rates: [] }
-    addRate(field, upstream, marked, !lowest ? { saved: true } : undefined)
-  }
-  return { markup, rates }
+  return { rates, unitLabel, note: rates.length ? '' : '按实际用量结算；暂无法提供价格预估' }
 }
 
 export function compareChannelPrices(before?: ChannelPricing | null, after?: ChannelPricing | null) {

@@ -405,16 +405,15 @@ export function createMockApi(domain: Domain, { canRevealAdminKeys = true } = {}
     },
     async createModelConfiguration(input: import('./model-templates').CreateOperatorModelInput, channel: string) {
       requireOperator()
-      const source = input.catalog_price ?? input.operator_declared
+      const source = input
       const scope = channel === 'aicost' ? AICOST_PRIMARY_SCOPE : channel.startsWith('channel:') ? channel : `channel:${channel}`
       const existing = source && offerings.find(item => item.model_id === source.model_id && item.credential_scope === scope)
-      if (!source || existing && existing.status !== 'retired') {
+      if (!source.model_id || existing?.status === 'published' || existing && existing.status !== 'retired' && input.expected_revision !== existing.current_configuration_revision) {
         throw new ApiError('该渠道模型已有配置', 409, 'MODEL_CONFIGURATION_CONFLICT')
       }
       const id = existing?.public_model_id ?? nextId('model')
       const template = structuredClone(input.template)
       template.model_id = id
-      const price = 'catalog_price' in input ? input.catalog_price : undefined
       const cap = template.capabilities[0]?.id ?? ''
       let base = (source.model_id.split(/[/\\:]/).at(-1) ?? '').toLowerCase().replace(/[^a-z0-9._㐀-鿿-]+/g, '-').replace(/^[-.]+|[-.]+$/g, '') || 'model'
       if (/^(mdl[-_]|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$)/.test(base)) base = `model-${base}`
@@ -432,14 +431,14 @@ export function createMockApi(domain: Domain, { canRevealAdminKeys = true } = {}
       const item: UpstreamOffering = { offering_id: existing?.offering_id ?? nextId('offering'), source_snapshot_id: snapshotId, public_model_id: id, model_id: source.model_id, display_name: source.model_id, call_name: callName,
         capability: cap.startsWith('video_') ? 'video_generation' : cap.startsWith('text_') ? 'text' : 'image_generation',
         status: 'unpublished', available: false, version: 1, credential_scope: scope,
-        current_configuration_revision: 1,
-        pricing_rule: price?.pricing_rule ?? { unit: 'request', per_request: '0.1' }, public_description: input.public_description,
-        aicost_billing: { markup_percent: source.markup_percent ?? '0', points_per_usd: '1', quota_per_usd: 1, evidence_reference: 'mock' },
+        current_configuration_revision: (existing?.current_configuration_revision ?? 0) + 1,
+        pricing_rule: existing?.pricing_rule, public_description: input.public_description ?? existing?.public_description,
+        aicost_billing: existing?.aicost_billing ?? { markup_percent: source.markup_percent ?? '0', points_per_usd: '1', quota_per_usd: 1, evidence_reference: 'mock' },
         test_passed: 0, test_total: 0,
       }
       if (existing) Object.assign(existing, item)
       else offerings.push(item)
-      capabilityDrafts.set(id, { version: 1, status: 'draft', source: 'saved', template, updated_at: now, model_type: item.capability === 'text' ? 'text' : item.capability === 'video_generation' ? 'video' : 'image' })
+      capabilityDrafts.set(id, { version: item.current_configuration_revision ?? 1, status: 'draft', source: 'saved', template, updated_at: now, model_type: item.capability === 'text' ? 'text' : item.capability === 'video_generation' ? 'video' : 'image' })
       return this.modelConfiguration(id)
     },
     async request<T>() { return {} as T },

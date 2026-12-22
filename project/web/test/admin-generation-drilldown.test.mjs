@@ -159,6 +159,19 @@ async function loadFlow() {
   return (await import(`data:text/javascript,${encodeURIComponent(js)}`)).default
 }
 
+test('platform queue diagram shares the queued and attributed recent failure counters', async () => {
+  const component = await loadFlow()
+  const html = await renderToString(h(component, { queue: { platform_queued: 11, flow_failed: 1, flow_failed_from_platform_queued: 1 } }))
+  assert.equal([...html.matchAll(/aria-label="平台排队：11"/g)].length, 2)
+  for (const edge of ['start-direct', 'start-queue', 'queue-submit', 'queue-failed']) {
+    const branches = [...html.matchAll(new RegExp(`<g data-edge="${edge}"[^>]*>.*?</g>`, 'gs'))]
+    assert.equal(branches.length, 2)
+    for (const [group] of branches) assert.equal(group.includes('class="branch-light"'), edge === 'queue-submit' || edge === 'queue-failed')
+  }
+  const old = await renderToString(h(component, { queue: { flow_failed: 0 } }))
+  assert.doesNotMatch(old, /data-node="platform_queued"/)
+})
+
 test('both flow layouts show activity and attributed failure lights without a direct-posting line', async () => {
   const component = await loadFlow()
   for (const props of [{}, { queue: null }, { queue: {} }]) {

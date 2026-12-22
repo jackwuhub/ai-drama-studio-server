@@ -4,6 +4,7 @@ import { test } from 'node:test'
 import ts from 'typescript'
 import { createRenderer, reactive } from 'vue'
 import { compileScript, parse } from 'vue/compiler-sfc'
+import { ApiError } from '../src/api/client.ts'
 import { generationStatusLabel, taskSettlementLabel } from '../src/modules/generations/status.ts'
 
 const url = new URL('../src/modules/user-generations/index.vue', import.meta.url)
@@ -82,6 +83,73 @@ test('task page filters by media type and result without fetching or selecting A
   assert.doesNotMatch(source, /generation-key-filter|selectGenerationKey|generationKeys/)
   assert.doesNotMatch(workspace, /generationKey(?:s)?\.value|selectGenerationKey/)
   assert.match(descriptor.template.content, /:value="state\.generationType"[^>]*@change="state\.selectGenerationType"/)
+})
+
+test('async queue is probed, filters by its own status and refreshes only platform reads', () => {
+  const workspace = readFileSync(new URL('../src/workspace/use-workspace.ts', import.meta.url), 'utf8')
+  const calls = []
+  const { app, state, view } = mount({ selectGenerationStatus: value => calls.push(value) })
+  try {
+    assert.equal(view.filters.some(filter => filter.key === 'queued'), false)
+    state.generationSummary = { all: 11, platform_queued: 0 }
+    assert.equal(view.filters.some(filter => filter.key === 'queued'), true)
+    assert.equal(view.filterCount('platform_queued'), '0')
+    view.selectFilter('queued')
+    assert.deepEqual(calls, ['platform_queued'])
+    assert.equal(taskSettlementLabel({ status: 'platform_queued', settlement_status: 'not_applicable' }), '未计费')
+    assert.equal(taskSettlementLabel({ status: 'failed', status_reason: 'ASYNC_QUEUE_TIMEOUT' }), '未计费')
+    assert.match(workspace, /'media_or_async_text'/)
+    assert.match(workspace, /if \(task\.status !== 'platform_queued' && !task\.async_text\)\s*{\s*try { await api\.refreshGeneration/)
+  } finally { app.unmount() }
+})
+
+test('explicit async text result is fetched on request and forgotten when switching tasks', async () => {
+  const calls = []
+  const task = { id: 'text-1', type: 'text', async_text: true, status: 'settlement_pending', delivery_status: 'delivered', result_state: 'available' }
+  const { app, state, view } = mount({ selectedGeneration: task, api: {
+    async asyncGenerationText(id, signal) {
+      calls.push({ id, signal })
+      return { task_id: id, text: '<strong>literal text</strong>\nfull response', expires_at: new Date(Date.now() + 60_000).toISOString() }
+    },
+  } })
+  try {
+    assert.equal(calls.length, 0)
+    assert.equal(view.canReadText({ ...task, delivery_status: 'pending' }), false)
+    assert.equal(view.resultLabel(task), '可查看正文')
+    await view.loadTextResult()
+    assert.equal(calls.length, 1)
+    assert.equal(view.textResult.text, '<strong>literal text</strong>\nfull response')
+    assert.doesNotMatch(source, /v-html/)
+    state.selectedGeneration = { ...task, status: 'succeeded' }
+    assert.ok(view.textResult)
+    state.selectedGeneration = { ...task, id: 'text-2' }
+    assert.equal(view.textResult, null)
+    assert.equal(calls.length, 1)
+  } finally { app.unmount() }
+})
+
+test('async result expiry is shown without retrying generation and a late response cannot leak into another task', async () => {
+  const task = { id: 'text-1', type: 'text', async_text: true, status: 'succeeded', delivery_status: 'delivered', result_state: 'available' }
+  let resolveResult, requestSignal, requests = 0
+  const { app, state, view } = mount({ selectedGeneration: task, api: {
+    asyncGenerationText(_id, signal) {
+      requestSignal = signal
+      if (++requests === 2) return Promise.reject(new ApiError('expired', 410))
+      return new Promise(resolve => { resolveResult = resolve })
+    },
+  } })
+  try {
+    const loading = view.loadTextResult()
+    state.selectedGeneration = { ...task, id: 'text-2' }
+    assert.equal(requestSignal.aborted, true)
+    resolveResult({ task_id: task.id, text: 'old result', expires_at: new Date(Date.now() + 60_000).toISOString() })
+    await loading
+    assert.equal(view.textResult, null)
+    await view.loadTextResult()
+    assert.equal(view.textState, 'expired')
+    await view.loadTextResult()
+    assert.equal(requests, 2)
+  } finally { app.unmount() }
 })
 
 test('task stage and result availability are independent; exact billing amounts stay in detail', () => {

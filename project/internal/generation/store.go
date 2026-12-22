@@ -44,6 +44,7 @@ type PostpayRequest struct {
 	rawMedia                                       bool
 	videoUpscale                                   string
 	legacyRequestFingerprint                       string // compare only for same-offering replay; never write
+	asyncJobID                                     string // trusted queue identity, never from public JSON
 }
 
 type PostpayJob struct {

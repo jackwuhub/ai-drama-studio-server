@@ -122,3 +122,23 @@ test('a posted bill does not finish a submission with an unconfirmed result', ()
     assert.equal(view.showBar, false)
   } finally { app.unmount() }
 })
+
+test('platform queue shows elapsed time without upstream progress and requires explicit text delivery', () => {
+  const { app, task, view } = mount({ status: 'platform_queued', async_text: true, queued_at: new Date(Date.now() - 8000).toISOString(), progress: { percent: 90 } })
+  try {
+    assert.equal(view.label, '平台排队中')
+    assert.equal(view.showBar, false)
+    assert.equal(view.percent, undefined)
+    assert.match(view.elapsed, /^已等待 8 秒$/)
+    task.status = 'succeeded'
+    task.delivery_status = 'delivered'
+    task.settlement_status = 'settled'
+    task.result_state = 'unavailable'
+    assert.equal(view.resultReady, false)
+    assert.equal(view.label, '正文不可读取')
+    task.result_state = 'available'
+    assert.equal(view.resultReady, true)
+    task.result_state = 'expired'
+    assert.equal(view.resultReady, true, 'expiry does not undo historical delivery')
+  } finally { app.unmount() }
+})

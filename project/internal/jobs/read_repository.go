@@ -158,7 +158,7 @@ const adminStatusReasonSQL = `CASE WHEN job_state.delivery_status='delivered' TH
          WHEN j.status='submit_unknown' AND j.error_code='UPSTREAM_RESPONSE_INCOMPLETE' THEN 'response_incomplete'
           WHEN j.status='submit_unknown' AND j.error_code='UPSTREAM_RESULT_UNTRACEABLE' THEN 'result_unverified' ELSE '' END`
 
-const adminListSQL = `SELECT j.id::text,u.account,j.capability,o.display_name,` + adminDisplayStatusSQL + `,j.charged_points::text,j.created_at` + billingColumns + `,
+const adminListBodySQL = `SELECT j.id::text,u.account,j.capability,o.display_name,` + adminDisplayStatusSQL + `,j.charged_points::text,j.created_at` + billingColumns + `,
   (j.refunded_points<j.charged_points AND ` + postedChargeSQL + `),upstream.consume_raw,upstream.refund_raw,upstream.net_usd` + modelIdentityColumns + `,o.upstream_model_id,` +
 	adminStatusReasonSQL + `,job_state.delivery_status,job_state.settlement_status,job_review.review_reason
 ` + adminJobsFromSQL + `
@@ -177,8 +177,9 @@ LEFT JOIN LATERAL (
     AND ($7='' OR ` + adminTaskFilterStatusSQL + `=$7 OR ($7 IN ('expired','settlement_pending','queued','reserved') AND j.status=$7))
    AND ($11='' OR job_state.settlement_status=$11 OR ($11='processing' AND job_state.settlement_status IN ('awaiting_evidence','awaiting_bill','pending'))
         OR ($11='settled' AND job_state.settlement_status='not_applicable')) AND (NOT $12::boolean OR ` + jobstate.DeliveryReview + `)
-  AND ($9::timestamptz IS NULL OR (j.created_at,j.id)<($9::timestamptz,$10::uuid))
-  ORDER BY j.created_at DESC,j.id DESC LIMIT $8`
+   AND ($9::timestamptz IS NULL OR (j.created_at,j.id)<($9::timestamptz,$10::uuid))`
+
+const adminListSQL = adminListBodySQL + ` ORDER BY j.created_at DESC,j.id DESC LIMIT $8`
 
 const userStatusCountsSQL = `SELECT j.status,count(*)` + userJobsFromSQL + userListScopeSQL + ` GROUP BY j.status`
 const userKeyStatusCountsSQL = `SELECT j.status,count(*)` + userJobsFromSQL + userListScopeSQL +
@@ -192,14 +193,21 @@ const adminStatusCountsSQL = `SELECT ` + adminTaskFilterStatusSQL + `,count(*)` 
 
 // readRepository owns only the SQL projections and scans. Validation, public
 // capability mapping, error translation and pagination remain Service policy.
-type readRepository struct{ q Queryer }
+type readRepository struct {
+	q     Queryer
+	async bool
+}
 
-func scanGeneration(row pgx.Row, destinations ...any) (Generation, error) {
+func scanGeneration(row pgx.Row, async bool, destinations ...any) (Generation, error) {
 	var j Generation
 	var progress []byte
 	base := []any{&j.ID, &j.Type, &j.Model, &j.Status, &j.ChargedPoints, &j.CreatedAt, &j.UpdatedAt, &j.DownloadAvailable,
 		&j.ActualChargedPoints, &j.ReservedPoints, &j.DuePoints, &j.RefundedPoints, &j.OfferingID, &j.Icon, &j.ResultState, &j.ResultExpiresAt, &progress,
 		&j.DeliveryStatus, &j.SettlementStatus}
+	if async {
+		base = append(base, j.AsyncTextMetadata.scanTargets()...)
+		base = append(base, &j.StatusReason)
+	}
 	err := row.Scan(append(base, destinations...)...)
 	if err == nil {
 		j.Model = models.PublicModelDisplayName(j.Model)
@@ -215,6 +223,12 @@ func (r readRepository) userList(ctx context.Context, owner string, f UserFilter
 	if f.APIKeyID != "" {
 		query, args = userKeyListSQL, append(args, f.APIKeyID)
 	}
+	if r.async {
+		query = asyncUserListQuery
+		if f.APIKeyID != "" {
+			query = asyncUserKeyListQuery
+		}
+	}
 	rows, err := r.q.Query(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -222,7 +236,7 @@ func (r readRepository) userList(ctx context.Context, owner string, f UserFilter
 	defer rows.Close()
 	items := []Generation{}
 	for rows.Next() {
-		j, err := scanGeneration(rows)
+		j, err := scanGeneration(rows, r.async)
 		if err != nil {
 			return nil, err
 		}
@@ -233,13 +247,23 @@ func (r readRepository) userList(ctx context.Context, owner string, f UserFilter
 
 func (r readRepository) generationSummary(ctx context.Context, owner string, f UserFilter) (GenerationSummary, error) {
 	var v GenerationSummary
-	err := r.q.QueryRow(ctx, userGenerationSummarySQL, owner, f.Type, f.APIKeyID).Scan(&v.All, &v.InProgress, &v.DownloadAvailable, &v.Unfinished)
+	query := userGenerationSummarySQL
+	targets := []any{&v.All, &v.InProgress, &v.DownloadAvailable, &v.Unfinished}
+	if r.async {
+		query = asyncUserSummaryQuery
+		targets = append(targets, &v.PlatformQueued)
+	}
+	err := r.q.QueryRow(ctx, query, owner, f.Type, f.APIKeyID).Scan(targets...)
 	return v, err
 }
 
 func (r readRepository) userDetail(ctx context.Context, owner, id string) (Generation, error) {
 	var evidence detailEvidence
-	j, err := scanGeneration(r.q.QueryRow(ctx, userDetailSQL, id, owner), evidence.scanTargets()...)
+	query := userDetailSQL
+	if r.async {
+		query = asyncUserDetailQuery
+	}
+	j, err := scanGeneration(r.q.QueryRow(ctx, query, id, owner), r.async, evidence.scanTargets()...)
 	if err == nil {
 		j.Details = generationDetails(j.Type, evidence)
 	}
@@ -247,7 +271,11 @@ func (r readRepository) userDetail(ctx context.Context, owner, id string) (Gener
 }
 
 func (r readRepository) keyDetail(ctx context.Context, owner, key, id string) (Generation, error) {
-	return scanGeneration(r.q.QueryRow(ctx, keyDetailSQL, id, owner, key))
+	query := keyDetailSQL
+	if r.async {
+		query = asyncKeyDetailQuery
+	}
+	return scanGeneration(r.q.QueryRow(ctx, query, id, owner, key), r.async)
 }
 
 func (r readRepository) adminMediaDetail(ctx context.Context, id string) (AdminMediaDetail, error) {
@@ -262,14 +290,24 @@ func (r readRepository) adminMediaDetail(ctx context.Context, id string) (AdminM
 
 func (r readRepository) adminUpstreamDetail(ctx context.Context, id string) (AdminMediaDetail, error) {
 	var j AdminMediaDetail
-	err := r.q.QueryRow(ctx, adminUpstreamDetailSQL, id).Scan(&j.ID, &j.Type, &j.UpstreamRequestID, &j.CanManuallySettle, &j.CanClose,
-		&j.Status, &j.DeliveryStatus, &j.StatusReason, &j.ReviewReason)
+	query, targets := adminUpstreamDetailSQL, []any{&j.ID, &j.Type, &j.UpstreamRequestID, &j.CanManuallySettle, &j.CanClose,
+		&j.Status, &j.DeliveryStatus, &j.StatusReason, &j.ReviewReason}
+	if r.async {
+		query = asyncAdminDetailQuery
+		targets = append(targets, j.AsyncTextMetadata.scanTargets()...)
+		targets = append(targets, &j.ResultState, &j.ResultExpiresAt)
+	}
+	err := r.q.QueryRow(ctx, query, id).Scan(targets...)
 	return j, err
 }
 
 func (r readRepository) adminList(ctx context.Context, f AdminFilter, anchor *pageAnchor, fetchLimit int) ([]AdminJob, error) {
 	afterTime, afterID := anchorArgs(anchor)
-	rows, err := r.q.Query(ctx, adminListSQL, f.Username, f.Type, f.From, f.To, f.ModelID, f.OfferingID, f.Status, fetchLimit, afterTime, afterID, f.SettlementStatus, f.NeedsReview)
+	query := adminListSQL
+	if r.async {
+		query = asyncAdminListQuery
+	}
+	rows, err := r.q.Query(ctx, query, f.Username, f.Type, f.From, f.To, f.ModelID, f.OfferingID, f.Status, fetchLimit, afterTime, afterID, f.SettlementStatus, f.NeedsReview)
 	if err != nil {
 		return nil, err
 	}
@@ -278,10 +316,15 @@ func (r readRepository) adminList(ctx context.Context, f AdminFilter, anchor *pa
 	for rows.Next() {
 		var j AdminJob
 		var upstreamModel string
-		if err := rows.Scan(&j.ID, &j.Username, &j.Type, &j.Model, &j.Status, &j.ChargedPoints, &j.CreatedAt,
+		targets := []any{&j.ID, &j.Username, &j.Type, &j.Model, &j.Status, &j.ChargedPoints, &j.CreatedAt,
 			&j.ActualChargedPoints, &j.ReservedPoints, &j.DuePoints, &j.RefundedPoints, &j.Refundable,
 			&j.UpstreamConsumeRaw, &j.UpstreamRefundRaw, &j.UpstreamNetUSD, &j.ModelID, &j.Icon, &upstreamModel, &j.StatusReason,
-			&j.DeliveryStatus, &j.SettlementStatus, &j.ReviewReason); err != nil {
+			&j.DeliveryStatus, &j.SettlementStatus, &j.ReviewReason}
+		if r.async {
+			targets = append(targets, j.AsyncTextMetadata.scanTargets()...)
+			targets = append(targets, &j.ResultState, &j.ResultExpiresAt)
+		}
+		if err := rows.Scan(targets...); err != nil {
 			return nil, err
 		}
 		// Platform IDs are opaque. Use the upstream name only to choose a known icon.

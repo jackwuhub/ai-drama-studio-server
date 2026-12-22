@@ -37,6 +37,7 @@ var (
 
 type Service struct {
 	TemporaryAssets *tempassets.Store
+	AsyncText       *AsyncTextOptions
 	DB              interface {
 		Begin(context.Context) (pgx.Tx, error)
 	}
@@ -544,6 +545,16 @@ func (s *Service) Submit(ctx context.Context, req SubmitRequest, emit func([]byt
 }
 
 func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit func([]byte) error) (SubmitResult, error) {
+	return s.submitWithHandoff(ctx, tx, req, emit, nil)
+}
+
+type asyncAdmissionHandoff struct {
+	jobID  string
+	check  func(context.Context, pgx.Tx, PostpayJob) error
+	result func(context.Context) error
+}
+
+func (s *Service) submitWithHandoff(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit func([]byte) error, handoff *asyncAdmissionHandoff) (SubmitResult, error) {
 	if s == nil || s.DB == nil || (req.Capability == "text" && emit == nil) {
 		return SubmitResult{}, ErrServiceUnavailable
 	}
@@ -567,12 +578,21 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 		}
 		defer tx.Rollback(context.WithoutCancel(ctx))
 	}
+	if handoff != nil {
+		if req.Capability != "text" || req.TextProtocol != TextOpenAI || handoff.check == nil || !storeUUID.MatchString(handoff.jobID) {
+			return SubmitResult{}, ErrStoreInput
+		}
+		admission.asyncJobID = handoff.jobID
+	}
 	job, err := (Store{}).AdmitPostpayTx(ctx, tx, admission)
 	if err != nil {
 		return SubmitResult{}, err
 	}
 	r := repository{tx: tx}
 	if job.Replayed {
+		if handoff != nil {
+			return SubmitResult{}, ErrStoreConflict
+		}
 		d, err := r.readDispatch(ctx, req.UserID, req.KeyID, job.JobID, false)
 		if err != nil {
 			return SubmitResult{}, err
@@ -778,6 +798,14 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 			return SubmitResult{}, err
 		}
 	}
+	if handoff != nil {
+		if textWire.streaming {
+			return SubmitResult{}, ErrStoreInput
+		}
+		if err := handoff.check(ctx, tx, job); err != nil {
+			return SubmitResult{}, err
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		// The commit result may be unknown. Retain inputs until the normal
 		// lifecycle check can determine whether the durable task exists.
@@ -795,6 +823,9 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 	// Keep collecting upstream evidence when the browser or desktop disconnects.
 	work, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Minute)
 	defer cancel()
+	if d.Capability == "text" {
+		work = s.asyncTextGate(work, d.Scope, d.Model, handoff != nil)
+	}
 	if responseBilling {
 		work = upstream.WithResponseBilling(work)
 	}
@@ -860,6 +891,13 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 			}
 			slog.WarnContext(work, "text dispatch failed", "job_id", d.JobID, "cause", kind, "wire", upstreamWire, "protocol", req.TextProtocol, "diagnostic", text.Diagnostic, "frames", text.Frames, "has_upstream_request_id", d.RequestID != "")
 		}
+		if handoff != nil && handoff.result != nil && text.Complete && err == nil && textOutputErr == nil && !relay.deliveryFailed {
+			persist, stop := context.WithTimeout(context.WithoutCancel(work), 5*time.Second)
+			if saveErr := handoff.result(persist); saveErr != nil {
+				slog.WarnContext(work, "async result not persisted", "job_id", d.JobID)
+			}
+			stop()
+		}
 	case "image_generation", "image_edit":
 		if nativeGemini != nil {
 			img, err = nativeGemini.CreateGeminiImageNative(work, job.UpstreamModel, geminiPayload, len(reference) > 0)
@@ -900,6 +938,9 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 		}
 		d.Status = "failed"
 		if d.Capability != "text" {
+			return d.result(false), err
+		}
+		if errors.Is(err, ErrTextQuota) {
 			return d.result(false), err
 		}
 		return d.result(false), ErrServiceUnavailable

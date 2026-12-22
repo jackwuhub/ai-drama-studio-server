@@ -30,6 +30,8 @@ type OperatorModelConfigurationView struct {
 	UpstreamModelID       string                       `json:"upstream_model_id"`
 	ModelType             string                       `json:"model_type"`
 	Status                string                       `json:"status"`
+	RequestProtocol       string                       `json:"request_protocol,omitempty"`
+	RequestProtocols      []string                     `json:"request_protocols"`
 	Revision              int64                        `json:"revision"`
 	ConfigToken           string                       `json:"config_token,omitempty"`
 	Template              Template                     `json:"template"`
@@ -82,6 +84,10 @@ func operatorModelView(id operatorModelIdentity, c models.CurrentConfiguration, 
 		if v.Template.Capabilities == nil {
 			v.Template.Capabilities = []Capability{}
 		}
+	}
+	v.RequestProtocol, v.RequestProtocols = requestProtocolsForView(v.Template, c.Specification)
+	if v.RequestProtocols == nil {
+		v.RequestProtocols = []string{}
 	}
 	if len(c.PricingRule) > 0 {
 		v.LegacyPriceConversion = models.HasLegacyAICostConversion(c)
@@ -242,11 +248,28 @@ func (s *Service) UpdateOperatorModel(ctx context.Context, operator, publicModel
 		if err != nil {
 			return err
 		}
+		var stored Template
+		if len(current.Specification) > 0 && json.Unmarshal(current.Specification, &stored) != nil {
+			return ErrStorage
+		}
+		// Permit old, never-published price-only drafts to initialize the
+		// capability they already own, but not to change their formal category.
+		if input.ExpectedRevision == 0 && id.status != "published" {
+			for protocol := range templateProtocols(input.Template) {
+				if operatorCapabilityCategory(models.OperatorRequestCapability(protocol)) != id.modelType {
+					return invalid("request_protocol", "请从添加模型重新配置请求接口")
+				}
+			}
+		} else if err := protectOperatorRequestProtocols(editableLegacyDraft(stored), input.Template); err != nil {
+			return err
+		}
+		raw, err = marshalOperatorTemplate(input.Template, storedOperatorRequestProtocol(current.Specification))
+		if err != nil || len(raw) > 128<<10 {
+			return ErrInvalid
+		}
 		next := current
 		if input.MarkupPercent != nil {
 			next, err = models.UpdateCurrentPriceMarkup(current, *input.MarkupPercent)
-		} else {
-			next, _, err = models.NormalizeCurrentAICostPrice(current)
 		}
 		if err != nil {
 			return err

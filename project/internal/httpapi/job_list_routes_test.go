@@ -22,12 +22,27 @@ func (emptyJobRows) Close()     {}
 
 type emptyJobReader struct {
 	jobs.Queryer
+	async   bool
 	queries [][]any
 }
 
 func (r *emptyJobReader) Query(_ context.Context, _ string, args ...any) (pgx.Rows, error) {
 	r.queries = append(r.queries, args)
 	return emptyJobRows{}, nil
+}
+
+type schemaJobRow bool
+
+func (row schemaJobRow) Scan(dst ...any) error {
+	*dst[0].(*bool) = bool(row)
+	return nil
+}
+
+func (r *emptyJobReader) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	if strings.Contains(sql, "to_regclass('public.async_text_queue')") {
+		return schemaJobRow(r.async)
+	}
+	return r.Queryer.QueryRow(ctx, sql, args...)
 }
 
 func TestJobListRoutesAcceptExactStatusesAndReturnCountObjects(t *testing.T) {
@@ -101,5 +116,28 @@ func TestClientMediaTaskListUsesOneOwnerScopedQueryForImagesAndVideos(t *testing
 	router.ServeHTTP(rec, httptest.NewRequest("GET", "/api/v1/generations?type=media&limit=20", nil))
 	if rec.Code != 200 || len(reader.queries) != 2 || reader.queries[0][0] != owner || reader.queries[0][1] != "media" || reader.queries[1][0] != owner || reader.queries[1][1] != "media" {
 		t.Fatalf("media list not scoped to the logged-in owner: %d %s, queries %#v", rec.Code, rec.Body.String(), reader.queries)
+	}
+}
+
+func TestAsyncJobFiltersExposeNoAccidentalLegacyQueue(t *testing.T) {
+	const owner = "00000000-0000-0000-0000-000000000001"
+	router := gin.New()
+	user := router.Group("/api/v1", func(c *gin.Context) {
+		c.Set(principalKey, auth.Principal{ID: owner, Domain: auth.User})
+	})
+	reader := &emptyJobReader{async: true}
+	RegisterJobRoutes(user, router.Group("/api/v1/admin"), jobs.NewWithQueryer(&pgxpool.Pool{}, reader))
+	for _, path := range []string{
+		"/api/v1/generations?type=media_or_async_text&status=platform_queued",
+		"/api/v1/admin/generations?status=platform_queue_failed",
+	} {
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest("GET", path, nil))
+		if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"items":[]`) {
+			t.Fatalf("%s: %d %s", path, rec.Code, rec.Body.String())
+		}
+	}
+	if len(reader.queries) != 4 || reader.queries[1][0] != owner || reader.queries[1][1] != jobs.MediaOrAsyncText || reader.queries[1][6] != jobs.PlatformQueued || reader.queries[3][6] != jobs.PlatformQueueFailed {
+		t.Fatalf("async route filters not passed to storage: %#v", reader.queries)
 	}
 }

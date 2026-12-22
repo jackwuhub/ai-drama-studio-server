@@ -3,15 +3,19 @@ import type { UpstreamCatalogModel, UpstreamModelType, UpstreamOffering } from '
 export type PickerCatalogModel = UpstreamCatalogModel & { type: UpstreamModelType }
 type PickerRow = { model_id: string; catalog?: PickerCatalogModel; offering?: UpstreamOffering }
 
-// Exact observed AICost mislabels. This affects the picker only, never dispatch.
-const imageMislabels = new Set([
-  'gemini-3-pro-image-preview', 'gemini-3.1-flash-image-preview',
-  'gemini-nano-banana-2.1', 'gemini-nano-banana-3', 'gemini-nano-banana-3-8k',
-  'gpt-image-2-4k', 'gpt-image-2.5-flare-4k', 'gpt-image-2.5-sunburst-4k',
-  'gpt-image-2.6-flare', 'gpt-image-2.6-flare-4k', 'gpt-image-2.6-flare-max',
-  'gpt-image-2.6-sunburst', 'gpt-image-2.6-sunburst-4k', 'gpt-image-2.6-sunburst-max',
-  'gpt-image-mj', 'seedream-5.5',
-])
+export const pickerRequestInterfaces = [
+  { value: 'openai_chat', type: 'text', label: 'Chat Completions · /v1/chat/completions' },
+  { value: 'openai_responses', type: 'text', label: 'Responses · /v1/responses' },
+  { value: 'anthropic_messages', type: 'text', label: 'Claude Messages · /v1/messages' },
+  { value: 'gemini_generate_content', type: 'text', label: 'Gemini 文本 · /v1beta/models/{model}:generateContent' },
+  { value: 'openai_images', type: 'image', label: '图片生成 · /v1/images/generations' },
+  { value: 'openai_image_edit', type: 'image', label: '图片编辑 · /v1/images/edits' },
+  { value: 'openai_videos', type: 'video', label: '视频 · /v1/videos' },
+] as const
+
+export function pickerRequestInterface(value: unknown) {
+  return pickerRequestInterfaces.find(item => item.value === value)
+}
 
 export function hasSavedModelConfiguration(offering: UpstreamOffering) {
   return (offering.current_configuration_revision ?? offering.configuration_version ?? 0) > 0
@@ -23,25 +27,19 @@ export function isPendingModel(offering: UpstreamOffering) {
 }
 
 export function pickerModelType(row: PickerRow): UpstreamModelType {
-  if (row.catalog?.type === 'image' || row.catalog?.type === 'video') return row.catalog.type
-  const id = row.model_id.toLowerCase()
-  if (imageMislabels.has(id)) return 'image'
-  if (id === 'kl-magi-2-1080p-2') return 'video'
-  if (row.catalog?.type === 'text') return 'text'
-  switch (row.offering?.capability) {
+  const offering = row.offering
+  if (!offering) return 'other'
+  if ('request_protocol' in offering && offering.request_protocol) return pickerRequestInterface(offering.request_protocol)?.type ?? 'other'
+  if (!offering.api?.length) return 'other'
+  // A persisted API may share a wire protocol across capabilities. Use the
+  // offering's capability with that saved evidence, never catalog metadata.
+  switch (offering.capability) {
     case 'text': return 'text'
     case 'image_generation':
     case 'image_edit': return 'image'
     case 'video_generation': return 'video'
     default: return 'other'
   }
-}
-
-export function pickerCatalogCapabilityMatches(row: PickerRow) {
-  const capability = row.catalog?.capability
-  const type = capability === 'image_generation' || capability === 'image_edit' ? 'image'
-    : capability === 'video_generation' ? 'video' : capability === 'text' ? 'text' : 'other'
-  return type !== 'other' && type === pickerModelType(row)
 }
 
 export function filterPickerModels(rows: PickerRow[], category: 'all' | UpstreamModelType, search: string) {
@@ -59,7 +57,7 @@ export function unlistedModels(choices: PickerCatalogModel[], offerings: Upstrea
     if (item.credential_scope !== scope && !(primary && !item.credential_scope && item.public_model_id === item.model_id)) continue
     if (item.status === 'retired') continue
     if (item.status === 'published') { excluded.add(item.model_id); continue }
-    if (isPendingModel(item)) { excluded.add(item.model_id); continue }
+    if (item.status !== 'draft' && item.status !== 'unpublished') continue
     models.set(item.model_id, { ...models.get(item.model_id), model_id: item.model_id, offering: item })
   }
   return [...models.values()].filter(row => !excluded.has(row.model_id))

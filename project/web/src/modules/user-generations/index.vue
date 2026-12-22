@@ -2,26 +2,30 @@
 import TableAction from '../../components/TableAction.vue'
 import { computed, onScopeDispose, shallowRef, watch } from 'vue'
 import { DownloadOutlined, EyeOutlined, ReloadOutlined } from '@ant-design/icons-vue'
-import { formatActualCharge } from '../../api/client'
-import type { Generation, GenerationDetails } from '../../api/types'
+import { ApiError, formatActualCharge } from '../../api/client'
+import type { AsyncTextResult, Generation, GenerationDetails } from '../../api/types'
 import ModelIcon from '../../components/ModelIcon.vue'
 import { formatBusinessNumber } from '../../shared/business-number.ts'
 import type { WorkspaceState } from '../../workspace/use-workspace'
-import { taskDeliveryProgressLabel, taskDeliveryLabel, taskSettlementLabel, taskSettlementReason, upstreamQueueNote } from '../generations/status'
+import { asyncTextDelivered, queueFailureReason, taskDeliveryProgressLabel, taskDeliveryLabel, taskSettlementLabel, taskSettlementReason, upstreamQueueNote } from '../generations/status'
 import GenerationParameters from '../generations/GenerationParameters.vue'
 import GenerationProgress from '../generations/GenerationProgress.vue'
 
 const props = defineProps<{ state: WorkspaceState }>()
-const filters = [
+const baseFilters = [
   { key: 'all', label: '全部', countKey: 'all' },
   { key: 'running', label: '生成中', countKey: 'in_progress' },
   { key: 'downloadable', label: '可下载', countKey: 'download_available' },
   { key: 'unfinished', label: '未完成', countKey: 'unfinished' },
 ] as const
-type FilterKey = typeof filters[number]['key']
-type CountKey = typeof filters[number]['countKey']
+const queuedFilter = { key: 'queued', label: '平台排队', countKey: 'platform_queued' } as const
+const supportsQueue = computed(() => props.state.generationSummary?.platform_queued !== undefined)
+const filters = computed(() => supportsQueue.value ? [...baseFilters, queuedFilter] : baseFilters)
+type FilterKey = typeof filters.value[number]['key']
+type CountKey = typeof filters.value[number]['countKey']
 const activeFilter = computed<FilterKey>(() => props.state.generationDownloadable ? 'downloadable'
-  : props.state.generationUnfinished ? 'unfinished' : props.state.generationStatus === 'in_progress' ? 'running' : 'all')
+  : props.state.generationUnfinished ? 'unfinished' : props.state.generationStatus === 'in_progress' ? 'running'
+  : props.state.generationStatus === 'platform_queued' ? 'queued' : 'all')
 
 function filterCount(key: CountKey) {
   return formatBusinessNumber(props.state.generationSummary?.[key])
@@ -32,18 +36,23 @@ function selectFilter(key: FilterKey) {
   const { state } = props
   if (key === 'downloadable') return state.selectGenerationDownloadable(true)
   if (key === 'unfinished') return state.selectGenerationUnfinished(true)
-  return state.selectGenerationStatus(key === 'running' ? 'in_progress' : '')
+  return state.selectGenerationStatus(key === 'running' ? 'in_progress' : key === 'queued' ? 'platform_queued' : '')
 }
 
-const processingStatuses = new Set(['reserved', 'submitting', 'pending', 'queued', 'running', 'processing', 'in_progress', 'settlement_pending'])
+const processingStatuses = new Set(['reserved', 'submitting', 'pending', 'queued', 'platform_queued', 'running', 'processing', 'in_progress', 'settlement_pending'])
 function canSave(task: Generation) {
   return task.type !== 'text' && task.download_available && (!task.result_state || task.result_state === 'available')
 }
 function canRefresh(task: Generation) { return processingStatuses.has(task.status) || task.status === 'submit_unknown' }
+function canReadText(task: Generation) {
+  return task.type === 'text' && !!task.async_text && task.status !== 'platform_queued' && task.result_state === 'available' && asyncTextDelivered(task)
+}
 function typeLabel(type: Generation['type']) { return ({ text: '文字', image: '图片', video: '视频' })[type] }
 function resultLabel(task: Generation) {
   if (canSave(task)) return '可下载'
   if (task.result_state === 'expired') return '结果已过期'
+  if (canReadText(task)) return '可查看正文'
+  if (task.type === 'text' && task.async_text && task.result_state === 'unavailable') return '正文不可读取'
   if (task.delivery_status === 'closed' || task.delivery_status === 'unconfirmed') return taskDeliveryLabel(task.delivery_status)
   if (task.delivery_status === 'failed') return '暂无可下载结果'
   if (task.status === 'submit_unknown') return '结果待确认'
@@ -51,6 +60,50 @@ function resultLabel(task: Generation) {
   if (task.result_state === 'pending' || task.delivery_status === 'pending' || (!task.result_state && processingStatuses.has(task.status))) return '等待结果'
   return '暂无可下载结果'
 }
+
+const textResult = shallowRef<AsyncTextResult | null>(null)
+const textState = shallowRef<'idle' | 'loading' | 'error' | 'expired'>('idle')
+let textRequest: AbortController | null = null
+let textExpiry: ReturnType<typeof setTimeout> | undefined
+function clearTextResult() {
+  textRequest?.abort()
+  textRequest = null
+  clearTimeout(textExpiry)
+  textResult.value = null
+  textState.value = 'idle'
+}
+async function loadTextResult() {
+  const task = props.state.selectedGeneration
+  if (!task || !canReadText(task) || textRequest || textResult.value || textState.value === 'expired') return
+  const request = new AbortController()
+  textRequest = request
+  textState.value = 'loading'
+  try {
+    const result = await props.state.api.asyncGenerationText(task.id, request.signal)
+    if (textRequest !== request) return
+    if (result.task_id !== task.id || typeof result.text !== 'string' || !Number.isFinite(Date.parse(result.expires_at))) throw new Error('Invalid result')
+    const remaining = Date.parse(result.expires_at) - Date.now()
+    if (remaining <= 0) { textState.value = 'expired'; return }
+    textResult.value = result
+    const checkExpiry = () => {
+      const wait = Date.parse(result.expires_at) - Date.now()
+      if (wait > 0) textExpiry = setTimeout(checkExpiry, Math.min(wait, 2_147_483_647))
+      else { textResult.value = null; textState.value = 'expired' }
+    }
+    checkExpiry()
+    textState.value = 'idle'
+  } catch (error) {
+    if (textRequest === request) textState.value = error instanceof ApiError && error.status === 410 ? 'expired' : 'error'
+  } finally {
+    if (textRequest === request) textRequest = null
+  }
+}
+watch([
+  () => props.state.selectedGeneration?.id,
+  () => props.state.selectedGeneration?.result_expires_at,
+  () => !!props.state.selectedGeneration && canReadText(props.state.selectedGeneration),
+], clearTextResult, { flush: 'sync' })
+onScopeDispose(clearTextResult)
 function chargedWithoutDelivery(task: Generation) {
   const actual = task.actual_charged_points ?? ''
   return !!task.delivery_status && task.delivery_status !== 'delivered' && !canSave(task) && task.result_state !== 'expired' &&
@@ -122,7 +175,7 @@ onScopeDispose(clearPreview)
 
 <template>
   <div class="generations-page">
-    <div class="task-filters" data-workspace-reveal="surface" role="group" aria-label="按任务结果筛选" :aria-busy="state.busy">
+    <div class="task-filters" :class="{ 'with-queue': supportsQueue }" data-workspace-reveal="surface" role="group" aria-label="按任务结果筛选" :aria-busy="state.busy">
       <button v-for="filter in filters" :key="filter.key" type="button" class="filter-button"
         :aria-pressed="activeFilter === filter.key" :disabled="state.busy" @click="selectFilter(filter.key)">
         <span class="filter-label">{{ filter.label }}</span>
@@ -136,6 +189,7 @@ onScopeDispose(clearPreview)
             <label class="muted" for="generation-type-filter">任务类型</label>
             <a-select id="generation-type-filter" class="generation-type-select" :value="state.generationType" :disabled="state.busy" @change="state.selectGenerationType">
               <a-select-option value="">全部</a-select-option>
+              <a-select-option v-if="supportsQueue" value="text">文本</a-select-option>
               <a-select-option value="image">图片</a-select-option>
               <a-select-option value="video">视频</a-select-option>
             </a-select>
@@ -178,13 +232,14 @@ onScopeDispose(clearPreview)
         <section class="result-panel" aria-labelledby="generation-result-title">
           <div class="result-heading">
             <h3 id="generation-result-title">生成结果</h3>
-            <a-tag :color="canSave(state.selectedGeneration) ? 'green' : 'default'">{{ resultLabel(state.selectedGeneration) }}</a-tag>
+            <a-tag :color="textState !== 'expired' && (canSave(state.selectedGeneration) || canReadText(state.selectedGeneration)) ? 'green' : 'default'">{{ textState === 'expired' ? '结果已过期' : resultLabel(state.selectedGeneration) }}</a-tag>
           </div>
            <GenerationProgress class="detail-progress" :task="state.selectedGeneration" />
            <a-alert v-if="chargedWithoutDelivery(state.selectedGeneration)" class="delivery-notice" type="warning" show-icon
              message="此任务已有实扣积分，但尚未交付结果。" />
-          <p v-if="state.selectedGeneration.result_expires_at && (canSave(state.selectedGeneration) || state.selectedGeneration.result_state === 'expired')" class="muted result-expiry">
-            {{ state.selectedGeneration.result_state === 'expired' ? '过期时间' : '可下载至' }}：{{ state.formatTime(state.selectedGeneration.result_expires_at) }}
+          <p v-if="queueFailureReason(state.selectedGeneration)" class="muted result-expiry">{{ queueFailureReason(state.selectedGeneration) }}</p>
+          <p v-if="state.selectedGeneration.result_expires_at && (canSave(state.selectedGeneration) || canReadText(state.selectedGeneration) || state.selectedGeneration.result_state === 'expired')" class="muted result-expiry">
+            {{ state.selectedGeneration.result_state === 'expired' || textState === 'expired' ? '过期时间' : state.selectedGeneration.type === 'text' ? '可查看至' : '可下载至' }}：{{ state.formatTime(state.selectedGeneration.result_expires_at) }}
           </p>
           <div v-if="canSave(state.selectedGeneration)" class="preview-frame">
             <template v-if="preview">
@@ -197,6 +252,14 @@ onScopeDispose(clearPreview)
               <template v-else>视频不会自动加载。点击下方按钮后加载，可能消耗较多流量。</template>
             </div>
           </div>
+          <template v-else-if="state.selectedGeneration.type === 'text' && state.selectedGeneration.async_text">
+            <pre v-if="textResult" class="text-result" tabindex="0" aria-label="生成正文">{{ textResult.text }}</pre>
+            <p v-else-if="textState === 'error'" class="muted text-result-feedback" role="status">暂时无法读取正文。可以重试读取，无需重新生成。</p>
+            <p v-else-if="textState === 'expired' || state.selectedGeneration.result_state === 'expired'" class="muted result-expiry">正文已超过保留期限，无法读取。</p>
+            <div v-if="canReadText(state.selectedGeneration) && !textResult && textState !== 'expired'" class="detail-actions text-result-actions">
+              <a-button type="primary" :loading="textState === 'loading'" @click="loadTextResult">{{ textState === 'error' ? '重试读取正文' : '读取完整正文' }}</a-button>
+            </div>
+          </template>
           <p v-else-if="state.selectedGeneration.result_state === 'expired'" class="muted result-expiry">结果已超过下载有效期，无法预览或下载。</p>
           <div v-if="canSave(state.selectedGeneration) || canRefresh(state.selectedGeneration)" class="detail-actions">
             <a-button v-if="canSave(state.selectedGeneration)" type="primary" :disabled="state.busy || previewState === 'loading'" @click="state.downloadGeneration(state.selectedGeneration, preview?.blob)"><template #icon><DownloadOutlined /></template>下载结果</a-button>
@@ -235,6 +298,7 @@ onScopeDispose(clearPreview)
 
 <style scoped>
 .task-filters { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-bottom: var(--pro-section-gap, 20px); }
+.task-filters.with-queue { grid-template-columns: repeat(5, minmax(0, 1fr)); }
 .filter-button { display: grid; grid-template-columns: minmax(0, 1fr); align-content: center; justify-items: start; gap: 4px; min-height: 88px; padding: 12px 16px; border: 1px solid var(--pro-line); border-radius: 10px; background: var(--pro-surface); color: var(--pro-text); font: inherit; text-align: start; overflow-wrap: anywhere; cursor: pointer; }
 .filter-count { font-size: 24px; line-height: 1.2; font-variant-numeric: tabular-nums; }
 .filter-button:hover:not(:disabled), .filter-button[aria-pressed='true'] { border-color: var(--pro-primary); background: var(--pro-tint); color: var(--pro-primary); }
@@ -266,13 +330,16 @@ onScopeDispose(clearPreview)
 .preview-frame video { background: var(--pro-media-bg); }
 .preview-placeholder { padding: 20px 12px; text-align: center; }
 .detail-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
+.text-result { margin: 14px 0 0; padding: 12px; max-block-size: min(45vh, 420px); overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.text-result-feedback { margin-block: 14px 0; }
+.text-result-actions { margin-top: 14px; }
 .task-parameters { margin-top: 16px; }
 .task-parameters h3 { margin: 0 0 8px; font-size: 14px; }
 .billing-details { margin-top: 14px; }
 .billing-details summary { color: var(--pro-muted); cursor: pointer; }
 .billing-details :deep(.ant-descriptions) { margin-top: 8px; }
 @media (max-width: 600px) {
-  .task-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .task-filters, .task-filters.with-queue { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .task-toolbar-filters, .task-field { width: 100%; }
   .task-field label { min-width: 64px; }
   .task-field .ant-select { flex: 1; }

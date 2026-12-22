@@ -1,4 +1,4 @@
-import type { ManualAICostModelInput, PriceDraftInput, PricingRule, PricingUnit, UpstreamCatalogModel, UpstreamChannel, UpstreamModelType } from './types'
+import type { PricingRule, PricingUnit, UpstreamCatalogModel, UpstreamChannel, UpstreamModelType, UpstreamOffering } from './types'
 
 export interface CapabilityField {
   name: string; label: string; type: 'text' | 'integer' | 'number' | 'enum' | 'boolean'; required: boolean
@@ -45,6 +45,8 @@ export interface OperatorModelConfiguration {
   markup_percent?: string
   supports_markup_edit: boolean
   legacy_price_version_id?: string
+  request_protocol?: OperatorRequestProtocol
+  request_protocols?: OperatorRequestProtocol[]
   updated_at?: string
 }
 export interface UpdateOperatorModelInput {
@@ -56,13 +58,18 @@ export interface UpdateOperatorModelInput {
   markup_percent?: string
   public_description?: string
 }
-export type OperatorModelPriceInput = { catalog_price: PriceDraftInput; operator_declared?: never } |
-  { operator_declared: ManualAICostModelInput; catalog_price?: never }
-export type CreateOperatorModelInput = OperatorModelPriceInput & { template: CapabilityTemplate; public_description?: string }
+export type OperatorRequestProtocol = 'openai_chat' | 'openai_responses' | 'anthropic_messages' | 'gemini_generate_content' | 'openai_images' | 'openai_image_edit' | 'openai_videos'
+export interface CreateOperatorModelInput {
+  model_id: string; request_protocol: OperatorRequestProtocol; snapshot_id?: string; markup_percent?: string
+  expected_revision?: number; expected_config_token?: string
+  removed_request_protocols?: OperatorRequestProtocol[]
+  template: CapabilityTemplate; public_description?: string
+}
 export type CreateOperatorModelResult = OperatorModelConfiguration & { status: 'unpublished' }
 export interface NewOperatorModelSelection {
   channel: UpstreamChannel
-  price: OperatorModelPriceInput
+  requestProtocol: OperatorRequestProtocol
+  existingOffering?: UpstreamOffering
   catalogModel?: UpstreamCatalogModel
   modelId: string
   modelType: UpstreamModelType

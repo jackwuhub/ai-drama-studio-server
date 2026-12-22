@@ -133,6 +133,14 @@ func main() {
 	workerControl := generation.NewReconciliationController(generationService, logger, worker)
 	disableModelImports := os.Getenv("APP_DISABLE_MODEL_IMPORTS") == "1"
 	generationService.DisableModelImports = disableModelImports
+	asyncCheck, asyncCancel := context.WithTimeout(context.Background(), cfg.DatabaseTimeout)
+	asyncOptions, asyncRead, err := loadAsyncText(asyncCheck, pool, models.NewPublicStore(pool), os.Getenv)
+	asyncCancel()
+	if err != nil {
+		logger.Error("async text startup failed", "error", err)
+		os.Exit(1)
+	}
+	generationService.AsyncText = asyncOptions
 	paymentService, err := loadPayments(context.Background(), pool, os.Getenv)
 	if err != nil {
 		logger.Error("payment startup failed", "error", err)
@@ -153,6 +161,7 @@ func main() {
 			TemporaryAssets:     temporaryAssets,
 			Upstream:            generationService.Media, UpstreamExits: catalogExits, Channels: connections, Jobs: jobs.New(pool),
 			PublicModels: models.NewPublicStore(pool), ModelMetrics: modelMetrics, Generation: generationService,
+			AsyncText: generationService, AsyncTextRead: asyncRead, AsyncTextAccept: asyncOptions != nil && asyncOptions.Accepting,
 			OperatorTests: operatorTests,
 			Overview:      overview, HostMetrics: host, OverviewRuntime: opsruntime.New(pool), WorkerMetrics: worker, WorkerControl: workerControl,
 			CreatorStats: creator, CreatorInsights: creatorinsights.New(pool),
@@ -164,6 +173,9 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if asyncOptions != nil && asyncOptions.Dispatching {
+		go generationService.RunAsyncTextDispatch(ctx, worker.Lane(workermetrics.LaneDispatch))
+	}
 	if paymentService != nil {
 		go paymentService.RunReconciliation(ctx, logger)
 	}

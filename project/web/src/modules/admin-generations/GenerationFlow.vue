@@ -6,10 +6,11 @@ import { count, validCount } from '../admin-overview/presentation.ts'
 
 const props = defineProps<{ queue?: FlowQueue | null }>()
 const liveCounters = {
-  submitting: 'flow_submitting', running: 'flow_running', submit_unknown: 'flow_submit_unknown',
+  platform_queued: 'platform_queued', submitting: 'flow_submitting', running: 'flow_running', submit_unknown: 'flow_submit_unknown',
   settling: 'flow_settling', failed: 'flow_failed',
 } as const satisfies Record<string, keyof AdminOverviewQueue>
 const failureCounters = {
+  platform_queued: 'flow_failed_from_platform_queued',
   submitting: 'flow_failed_from_submitting', running: 'flow_failed_from_running',
   submit_unknown: 'flow_failed_from_submit_unknown',
 } as const satisfies Partial<Record<Node['id'], keyof AdminOverviewQueue>>
@@ -47,18 +48,20 @@ function showsCount(id: Node['id']) {
 }
 
 const uid = useId()
-const layouts = [
-  { key: 'wide', box: '0 0 870 250' },
-  { key: 'compact', box: '0 0 324 314' },
-] as const
+const hasPlatformQueue = computed(() => validCount(props.queue?.platform_queued))
+const layouts = computed(() => [
+  { key: 'wide', box: hasPlatformQueue.value ? '0 -82 870 332' : '0 0 870 250' },
+  { key: 'compact', box: hasPlatformQueue.value ? '0 -89 324 403' : '0 0 324 314' },
+] as const)
 
 type Point = readonly [number, number]
 type Tone = 'warning' | 'danger' | 'handoff'
 type Node = { id: LiveNode | 'start' | 'evidence' | 'delivered' | 'settled'; label: string; wide: Point; compact: Point; tone?: Tone; note: string }
 const nodes: Node[] = [
   { id: 'start', label: '发起任务', wide: [58, 31], compact: [45, 29], note: '系统创建任务记录，不代表上游已经受理。' },
+  { id: 'platform_queued', label: '平台排队', wide: [172, -54], compact: [156, -64], note: '平台已接收但尚未向上游发送，不预占、不扣费；与上游排队不同。' },
   { id: 'submitting', label: generationStatusLabel('submitting'), wide: [292, 31], compact: [158, 29], note: '任务已创建，正在准备、向上游提交或等待开始回传。' },
-  { id: 'running', label: generationStatusLabel('running'), wide: [526, 31], compact: [268, 102], note: '文本流已开始向下游转发，尚未完整交付；异步任务已被上游受理，包含排队、生成和查单。' },
+  { id: 'running', label: generationStatusLabel('running'), wide: [526, 31], compact: [268, 102], note: '文本流已开始向下游转发，尚未完整交付；异步任务已被上游受理，包含上游排队、生成和查单。' },
   { id: 'evidence', label: '结果／用量', wide: [643, 31], compact: [158, 183], tone: 'handoff', note: '系统已保存上游返回的结果或用量证据；仅拿到受理编号不算，也不代表已经入账。' },
   { id: 'delivered', label: taskDeliveryLabel('delivered'), wide: [810, 31], compact: [277, 183], note: '结果已可交付或任务已标记为交付完成，不必等待账务结算。' },
   { id: 'submit_unknown', label: generationStatusLabel('submit_unknown'), wide: [292, 124], compact: [45, 102], tone: 'warning', note: '例如提交超时或响应不完整，无法确认上游是否受理或拿到有效结果。系统只查原单，不重复提交。' },
@@ -71,6 +74,9 @@ type Edge = { id: string; from: Node['id']; to: Node['id']; wide: string; compac
   caption?: { text: string; compactText?: string; wide: Point; compact: Point } }
 const edges: Edge[] = [
   { id: 'start-direct', from: 'start', to: 'submitting', wide: 'M69 31 H279', compact: 'M56 29 H145', caption: { text: '转发请求', wide: [174, 22], compact: [101, 21] } },
+  { id: 'start-queue', from: 'start', to: 'platform_queued', wide: 'M58 19 V-46 Q58 -54 66 -54 H159', compact: 'M45 17 V-56 Q45 -64 53 -64 H143', note: '异步任务先入平台队列' },
+  { id: 'queue-submit', from: 'platform_queued', to: 'submitting', wide: 'M183 -54 H284 Q292 -54 292 -46 V18', compact: 'M166 -59 H197 Q205 -59 205 -51 V5 Q205 14 196 14 H175 L167 21', note: '核对权限和额度后首次发送' },
+  { id: 'queue-failed', from: 'platform_queued', to: 'failed', wide: 'M182 -59 H449 Q457 -59 457 -51 V65 Q457 76 446 76 H421', compact: 'M167 -67 H306 Q314 -67 314 -59 V63 Q314 72 305 72 H225 Q217 72 212 79 L170 98', tone: 'danger', note: '排队超时或派发前条件失效，未向上游发送' },
   { id: 'submit-direct', from: 'submitting', to: 'running', wide: 'M303 31 H513', compact: 'M169 29 H261 Q268 29 268 36 V89', caption: { text: '受理／开始回传', wide: [408, 22], compact: [222, 21] } },
   { id: 'run-result', from: 'running', to: 'evidence', wide: 'M537 31 H630', compact: 'M258 106 H232 Q224 106 224 114 V152 Q224 160 216 160 H173 Q166 160 163 171', caption: { text: '保存结果', wide: [583, 22], compact: [253, 160] } },
   { id: 'result-delivery', from: 'evidence', to: 'delivered', wide: 'M654 31 H797', compact: 'M169 183 H264', note: '交付不等待入账，流文本边接收边返回' },
@@ -84,7 +90,9 @@ const edges: Edge[] = [
 ]
 
 // Show the next step from each occupied queue, not the path into that queue.
-const nextEdges = new Set(['submit-direct', 'run-result', 'review-result', 'settling-settled'])
+const activeNodes = computed(() => hasPlatformQueue.value ? nodes : nodes.filter(node => node.id !== 'platform_queued'))
+const activeEdges = computed(() => hasPlatformQueue.value ? edges : edges.filter(edge => edge.from !== 'platform_queued' && edge.to !== 'platform_queued'))
+const nextEdges = new Set(['queue-submit', 'submit-direct', 'run-result', 'review-result', 'settling-settled'])
 function edgeHasLight(edge: Edge) {
   if (edge.to === 'failed' && Object.hasOwn(failureCounters, edge.from)) {
     return queueCount(failureCounters[edge.from as FailureSource]) > 0
@@ -145,17 +153,17 @@ onBeforeUnmount(() => {
       <span>当前任务数 · 每 5 秒刷新 · 失败仅统计最近 5 秒新增</span>
     </header>
     <div class="flow-rail" data-workspace-reveal="content" role="region" aria-label="任务流转图" :aria-describedby="`${uid}-desc`">
-      <p :id="`${uid}-desc`" class="sr-only">除失败外，节点数字是当前任务数。有任务的节点会点亮通往下一步的常规连线，表示当前有任务等待推进，不代表已到达下一步。失败只统计最近 5 秒内新失败或关闭的任务，仅有对应来源记录的失败连线会亮。数字增加时短暂高亮。文本流首次向下游成功转发即进入处理中；异步任务从上游受理起进入处理中，排队是进度说明。预占是账务动作，不是任务状态。提交待确认只查原单。结果交付不等待扣费；结果和用量证据通过虚线异步交给结算。等待账单、核实用量和尚未入账也归入结算中，原因见任务详情。</p>
+      <p :id="`${uid}-desc`" class="sr-only">除失败外，节点数字是当前任务数。有任务的节点会点亮通往下一步的常规连线，表示当前有任务等待推进，不代表已到达下一步。失败只统计最近 5 秒内新失败或关闭的任务，仅有对应来源记录的失败连线会亮。数字增加时短暂高亮。文本流首次向下游成功转发即进入处理中；异步任务从上游受理起进入处理中，包含上游排队。平台排队未向上游发送。预占是账务动作，不是任务状态。提交待确认只查原单。结果交付不等待扣费；结果和用量证据通过虚线异步交给结算。等待账单、核实用量和尚未入账也归入结算中，原因见任务详情。</p>
       <svg v-for="layout in layouts" :key="layout.key" :class="`flow-${layout.key}`" :viewBox="layout.box" role="group" aria-label="生成交付与异步计费">
         <defs><marker :id="`${uid}-${layout.key}`" viewBox="0 0 6 6" refX="5" refY="3" markerWidth="6" markerHeight="6" orient="auto"><path class="arrow-tip" d="M1 1 L5 3 L1 5" /></marker></defs>
-        <g v-for="edge in edges" :key="edge.id" :data-edge="edge.id" :data-tone="edge.tone">
+        <g v-for="edge in activeEdges" :key="edge.id" :data-edge="edge.id" :data-tone="edge.tone">
           <title>{{ label.get(edge.from) }} → {{ label.get(edge.to) }}：{{ edge.note ?? edge.caption?.text }}</title>
           <path :d="edge[layout.key]" fill="none" class="branch-line" :marker-end="`url(#${uid}-${layout.key})`" />
           <path v-if="edgeHasLight(edge)" :d="edge[layout.key]" fill="none"
             class="branch-light" pathLength="100" aria-hidden="true" />
           <text v-if="edge.caption" class="edge-caption" :x="edge.caption[layout.key][0]" :y="edge.caption[layout.key][1]">{{ layout.key === 'compact' ? edge.caption.compactText ?? edge.caption.text : edge.caption.text }}</text>
         </g>
-          <g v-for="node in nodes" :key="node.id" :data-node="node.id" :data-tone="node.tone" class="flow-node" :transform="`translate(${node[layout.key].join(' ')})`"
+          <g v-for="node in activeNodes" :key="node.id" :data-node="node.id" :data-tone="node.tone" class="flow-node" :transform="`translate(${node[layout.key].join(' ')})`"
             @pointerenter="setHelp('hover', node, $event, true)" @pointerleave="setHelp('hover', node, $event, false)"
             @mousedown.prevent
             @focus="setHelp('focus', node, $event, true)" @blur="setHelp('focus', node, $event, false)"

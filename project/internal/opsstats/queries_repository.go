@@ -1,6 +1,11 @@
 package opsstats
 
-import "ai-drama-studio-server/internal/jobstate"
+import (
+	"strings"
+
+	"ai-drama-studio-server/internal/jobs"
+	"ai-drama-studio-server/internal/jobstate"
+)
 
 const lockRefreshSQL = `SELECT pg_try_advisory_xact_lock($1)`
 const cutoffSQL = `SELECT COALESCE($1::timestamptz,clock_timestamp())`
@@ -204,3 +209,20 @@ const queueSQL = `SELECT count(*) FILTER (WHERE j.status='reserved'), count(*) F
   count(*) FILTER (WHERE job_state.settlement_status='awaiting_bill' AND ` + billingWaitStartedSQL + ` < statement_timestamp() - interval '30 minutes'),
   count(*) FILTER (WHERE job_review.review_reason='billing_mismatch')
   FROM public.generation_jobs j` + jobstate.Join
+
+// Count the pre-admission queue alongside the existing live projection in the
+// same SQL snapshot and relative to the same server time. Claimed tasks are
+// still waiting until handoff commits. Never mix legacy generation_jobs.queued
+// with platform admission, or count later failed handed-off jobs here.
+var platformQueueSQL = `SELECT legacy.*,
+  platform.waiting, platform.oldest,
+  statement_timestamp(),
+  (SELECT count(*) FROM public.async_text_queue WHERE status='failed'
+   AND failed_at>statement_timestamp()-interval '5 seconds' AND failed_at<=statement_timestamp())
+   FROM (` + strings.NewReplacer(
+	`job_state.delivery_status`, `(CASE WHEN aq.id IS NOT NULL THEN `+jobs.AsyncTextDeliverySQL(`j.status`, `ar.delivered_at`)+` ELSE job_state.delivery_status END)`,
+	`FROM public.generation_jobs j`, `FROM public.generation_jobs j
+   LEFT JOIN public.async_text_queue aq ON aq.handoff_job_id=j.id
+   LEFT JOIN public.async_text_results ar ON ar.job_id=j.id`).Replace(queueSQL) + `) legacy
+  CROSS JOIN (SELECT count(*) waiting, min(queued_at) oldest FROM public.async_text_queue
+   WHERE status IN ('pending','claimed')) platform`

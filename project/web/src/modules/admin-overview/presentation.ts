@@ -1,4 +1,4 @@
-import type { AdminOverviewDay, AdminOverviewHistory } from '../../api/types'
+import type { AdminOverviewDay, AdminOverviewHistory, AdminOverviewQueue } from '../../api/types'
 import { formatBusinessNumber, formatBusinessPercent } from '../../shared/business-number.ts'
 import { toBusinessWallTime } from '../../shared/business-time.ts'
 import { generationStatusLabel } from '../generations/status.ts'
@@ -9,6 +9,21 @@ export const queueStages = [
   { key: 'flow_submit_unknown', label: '待确认' },
   { key: 'flow_settling', label: '结算中' },
 ] as const
+
+export function businessQueueStages(queue?: AdminOverviewQueue | null) {
+  return validCount(queue?.platform_queued) ? [{ key: 'platform_queued', label: '平台排队' } as const, ...queueStages] : queueStages
+}
+
+export function platformQueueWait(oldest?: string | null, sampledAt?: string) {
+  if (!oldest || !sampledAt) return '—'
+  const duration = Date.parse(sampledAt) - Date.parse(oldest)
+  if (!Number.isFinite(duration) || duration < 0) return '—'
+  const seconds = Math.floor(duration / 1000)
+  if (seconds < 60) return `${seconds} 秒`
+  const minutes = Math.floor(seconds / 60)
+  if (minutes < 60) return `${minutes} 分 ${seconds % 60} 秒`
+  return `${Math.floor(minutes / 60)} 小时 ${minutes % 60} 分`
+}
 
 export function validCount(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0

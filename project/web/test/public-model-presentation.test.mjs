@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import ts from 'typescript'
+import { listingPriceSummary } from '../src/modules/model-diagnostics/pricing.ts'
+import { formatBusinessNumber } from '../src/shared/business-number.ts'
 
 const shared = new URL('../src/shared/model-catalog.ts', import.meta.url)
 const number = new URL('../src/shared/business-number.ts', import.meta.url)
@@ -10,6 +12,20 @@ const js = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind
   .replace(/from ['"]\.\.\/\.\.\/shared\/model-catalog['"]/, `from ${JSON.stringify(shared.href)}`)
   .replace(/from ['"]\.\.\/\.\.\/shared\/business-number\.ts['"]/, `from ${JSON.stringify(number.href)}`)
 const { publicConnectivity, publicModes, publicProtocols, publicPriceView } = await import(`data:text/javascript,${encodeURIComponent(js)}`)
+
+test('operator and public lists display the same saved platform tariff', () => {
+  for (const [pricing_rule, rule] of [
+    [{ unit: 'request', per_request: '3.190000' }, '约 3.190000 积分 / 次；按实际用量结算'],
+    [{ unit: 'second', per_second: '0.350000' }, '约 0.350000 积分 / 秒；按实际用量结算'],
+    [{ unit: 'token', per_1000_uncached_input: '0.0123', per_1000_output: '0.0246', per_1000_cache_read: '0' },
+      '每 100 万 Token 参考积分：未缓存输入 12.3，输出 24.6，缓存读取 0；按实际用量结算'],
+  ]) {
+    const operator = listingPriceSummary({ pricing_rule })
+    const publicView = publicPriceView({ unit: pricing_rule.unit, rule })
+    assert.equal(operator.unitLabel, publicView.unitLabel)
+    assert.deepEqual(operator.rates.map(({ label, points }) => ({ label, points: formatBusinessNumber(points) })), publicView.rates)
+  }
+})
 
 test('public token pricing formats available dimensions and distinguishes zero from unknown', () => {
   const result = publicPriceView({ unit: 'token', rule: '每 100 万 Token 参考积分：未缓存输入 0.001234，输出 123450.678，缓存读取 0，缓存写入 1234.567；按实际用量结算' })

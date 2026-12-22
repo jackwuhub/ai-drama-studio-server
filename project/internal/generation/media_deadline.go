@@ -4,9 +4,11 @@ import (
 	"context"
 	"log/slog"
 	"time"
+
+	"ai-drama-studio-server/internal/workermetrics"
 )
 
-func (s *Service) finalizeMediaDeadline(ctx context.Context, logger *slog.Logger, item pendingDispatch) {
+func (s *Service) finalizeMediaDeadline(ctx context.Context, logger *slog.Logger, item pendingDispatch, monitors ...*workermetrics.Reconciliation) {
 	// Give provider reads a small, independent budget. Neither a hung GET nor
 	// an unavailable ledger may keep the customer's hold beyond the deadline.
 	check, stopCheck := context.WithTimeout(ctx, 9*time.Second)
@@ -46,6 +48,9 @@ func (s *Service) finalizeMediaDeadline(ctx context.Context, logger *slog.Logger
 		code, err = r.finishMediaDeadline(finalize, item, evidence)
 		return err
 	}); err != nil {
+		if len(monitors) > 0 && ctx.Err() == nil {
+			monitors[0].RecordError(workermetrics.ErrorSubmissionTimeoutFinalize, time.Now())
+		}
 		logger.Warn("media deadline finalization deferred", "job_id", item.JobID)
 	} else if code != "" {
 		logger.Info("media deadline reached", "job_id", item.JobID, "code", code, "fresh_bill_verified", evidence != nil)

@@ -1,14 +1,14 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import { ApiError } from '../../api'
-import type { AdminOverviewAiPressure, AdminOverviewHistory, AdminOverviewLive } from '../../api/types'
+import type { AdminOverviewAiPressure, AdminOverviewHistory, AdminOverviewLive, AdminOverviewWorkerLaneKind } from '../../api/types'
 import EChart from '../../components/EChart.vue'
 import ModelIcon from '../../components/ModelIcon.vue'
 import GenerationFlow from '../admin-generations/GenerationFlow.vue'
 import type { WorkspaceState } from '../../workspace/use-workspace'
 import { formatBusinessTime as time } from '../../shared/business-time.ts'
 import { activityChart, aiPressureChart, businessQueueChart, capabilityCount, capabilityKeys, capabilityName, dollarsChart, pointsChart, rankChart, rankSwatch } from './charts'
-import { availableHistory, count, decimal, gib, lastCoveredDay, percent, percentValue, pressureLatency, pressureTimeoutRate, queueStages, ratioPercent, totalCalls, validCount } from './presentation'
+import { availableHistory, businessQueueStages, count, decimal, gib, lastCoveredDay, percent, percentValue, platformQueueWait, pressureLatency, pressureTimeoutRate, ratioPercent, totalCalls, validCount } from './presentation'
 
 const props = defineProps<{ state: WorkspaceState }>()
 const options = [1, 7, 30] as const
@@ -39,14 +39,14 @@ let pressureRequest: AbortController | undefined
 
 const queue = computed(() => live.value?.queue)
 const queueOption = computed(() => businessQueueChart(queue.value))
-const queueLabel = computed(() => `实时业务队列：${queueStages.map(({ key, label }) => `${label} ${count(queue.value?.[key])}`).join('，')}`)
+const queueLabel = computed(() => `实时业务队列：${businessQueueStages(queue.value).map(({ key, label }) => `${label} ${count(queue.value?.[key])}`).join('，')}`)
 const settlementDetails = [
   { key: 'billing_awaiting_bill', label: '等上游账单' },
   { key: 'billing_awaiting_evidence', label: '等计费凭证' },
   { key: 'flow_billing_ready', label: '待核算' },
   { key: 'billing_pending', label: '待入账' },
 ] as const
-const queueHelp = '文本流首次向下游成功转发后就计入处理中；异步任务从上游受理起计入，包含上游排队。待核算指响应计费数据已齐、尚未完成后台核算；待入账指应扣金额已确认、尚未入账。等账单超时和账单金额不一致可能是同一批任务，不能相加。0 表示没有任务，— 表示未取得该项数据。'
+const queueHelp = '平台排队任务已接收但未向上游发送，不计入上游排队或结算。文本流首次向下游成功转发后就计入处理中；异步任务从上游受理起计入，包含上游排队。待核算指响应计费数据已齐、尚未完成后台核算；待入账指应扣金额已确认、尚未入账。等账单超时和账单金额不一致可能是同一批任务，不能相加。0 表示没有任务，— 表示未取得该项数据。'
 const pressureHelp = '仅统计当前 API 进程。下游是用户侧业务和模型网关请求，不含运营端和健康检查；上游是本进程向模型供应商发出的 HTTP 请求，包括后台轮询、对账和目录请求。每 5 秒按请求开始时间计数，快速完成的请求也会计入。P95 至少需要 5 个完成样本；超时率按已完成请求计算。'
 const pressureDirections = computed(() => [
   { label: '下游', sample: pressure.value?.downstream },
@@ -54,13 +54,18 @@ const pressureDirections = computed(() => [
 ])
 const worker = computed(() => live.value?.runtime?.worker)
 const workerStates = { idle: '空闲', busy: '执行中', stale: '心跳已超时', restarting: '重启中', not_configured: '未启用' }
+const workerLaneLabels: Record<AdminOverviewWorkerLaneKind, string> = {
+  generation_dispatch: '生成派发', delivery_query: '交付查询', delivery_deadline: '交付超时收尾',
+  regular_settlement: '常规结算', ledger_audit: '异常账单补查',
+}
 const workerErrorLabels: Record<string, string> = {
-  reconciliation_scan_failed: '读取待对账任务失败',
+  reconciliation_scan_failed: '扫描待办失败',
   submission_timeout_scan_failed: '扫描提交超时任务失败',
   submission_timeout_finalize_failed: '处理提交超时任务失败',
   upstream_scope_unavailable: '上游凭证或服务范围不可用',
   ledger_http_status: '上游账单接口返回异常状态',
   reconciliation_pending: '账单核对暂未完成',
+  worker_task_failed: '处理任务失败',
 }
 const workerActionPending = ref(false)
 const workerActionMessage = ref('')
@@ -316,6 +321,12 @@ onBeforeUnmount(() => {
           </div>
           <a-tag :color="queue && !error ? 'processing' : 'default'">{{ error && queue ? '上次读取' : queue ? '实时快照' : '快照不可用' }}</a-tag>
         </header>
+        <button v-if="validCount(queue?.platform_queued)" class="platform-queue-drilldown" type="button"
+          @click="state.openQueueTasks({ status: 'platform_queued' })">
+          <span>平台排队 <strong>{{ count(queue?.platform_queued) }}</strong></span>
+          <span class="muted">最老等待 {{ platformQueueWait(queue?.oldest_platform_queued_at, queue?.platform_queue_sampled_at) }}</span>
+          <span class="platform-queue-link">查看排队任务 →</span>
+        </button>
         <div class="live-chart-slot queue-chart-slot" data-workspace-reveal="content">
           <EChart v-if="queueOption" class="chart-stage" :option="queueOption" :label="queueLabel" height="fill" />
           <p v-else class="live-chart-placeholder muted">{{ loading && !live ? '正在读取队列…' : queue ? 'API 未返回当前版本的任务状态计数。' : '未取得任务队列快照，不能视为 0 单。' }}</p>
@@ -324,9 +335,9 @@ onBeforeUnmount(() => {
           <div v-for="{ key, label } in settlementDetails" :key="key"><dt>{{ label }}</dt><dd>{{ count(queue[key]) }}</dd></div>
         </dl>
         <dl class="queue-timeouts" aria-label="异常监控" data-workspace-reveal="content">
-          <div><dt>提交待确认超 15 分钟</dt><dd>{{ count(queue?.submit_unknown_stale) }}</dd></div>
-          <div><dt>待入账超 30 分钟</dt><dd>{{ count(queue?.settlement_pending_stale) }}</dd></div>
-          <div><dt>等上游账单超 30 分钟</dt><dd>{{ count(queue?.billing_awaiting_bill_stale) }}</dd></div>
+          <div><dt>提交待确认超 <span class="queue-timeout-duration">15 分钟</span></dt><dd>{{ count(queue?.submit_unknown_stale) }}</dd></div>
+          <div><dt>待入账超 <span class="queue-timeout-duration">30 分钟</span></dt><dd>{{ count(queue?.settlement_pending_stale) }}</dd></div>
+          <div><dt>等上游账单超 <span class="queue-timeout-duration">30 分钟</span></dt><dd>{{ count(queue?.billing_awaiting_bill_stale) }}</dd></div>
           <div><dt>账单金额不一致</dt><dd>{{ count(queue?.billing_mismatch) }}</dd></div>
         </dl>
       </section>
@@ -407,19 +418,37 @@ onBeforeUnmount(() => {
            <h3 id="ops-worker">本 API 节点后台执行</h3>
           <div class="worker-controls"><a-space wrap>
               <a-button size="small" :loading="workerActionPending" :disabled="!worker?.control_available || worker?.restarting" @click="controlWorker('run')">立即执行</a-button>
-              <a-popconfirm title="确认重启本 API 节点的对账 Worker？" description="当前处理中任务会先收到取消信号，等待任务退出后再启动 Worker。" ok-text="确认重启" cancel-text="取消" @confirm="controlWorker('restart')">
+              <a-popconfirm title="确认重启本 API 节点的对账 Worker？" description="只重启本节点对账与交付相关 Worker，不影响生成派发。等待当前处理退出后再启动。" ok-text="确认重启" cancel-text="取消" @confirm="controlWorker('restart')">
                 <a-button size="small" :loading="workerActionPending || worker?.restarting" :disabled="!worker?.control_available">重启 Worker</a-button>
               </a-popconfirm>
             </a-space><span v-if="!worker?.control_available" class="muted footnote">当前实例未启用可控 Worker。</span>
           </div>
         </header>
+        <p class="muted footnote">立即执行触发本节点交付查询及其超时预处理、常规结算和已启用的账单补查；重启仅作用于本节点对账与交付 Worker。两者均不控制生成派发。</p>
+        <div v-if="worker?.lanes?.length" class="worker-lane-list" data-workspace-reveal="content" aria-label="本节点 Worker 执行详情">
+          <article v-for="lane in worker.lanes" :key="lane.kind" class="worker-lane">
+            <h4>{{ workerLaneLabels[lane.kind] ?? '其他 Worker' }}</h4>
+            <div class="worker-metadata">
+              <p><a-tag :color="lane.state === 'stale' ? 'orange' : lane.state === 'busy' ? 'processing' : 'default'">{{ workerStates[lane.state] ?? '状态未知' }}</a-tag>
+                本节点执行 {{ count(lane.active) }} 个</p>
+              <p class="muted">最近心跳：{{ time(lane.heartbeat_at) }}</p>
+              <p v-if="lane.last_error" class="worker-last-error" :class="{ 'worker-error-recovered': lane.last_error.recovered_at }">
+                <strong>{{ lane.last_error.recovered_at ? '历史扫描异常（已恢复）：' : '最近错误：' }}</strong>{{ workerErrorLabels[lane.last_error.code] ?? 'Worker 执行异常' }} · {{ time(lane.last_error.occurred_at) }}
+              </p>
+              <p v-else class="muted">最近错误：暂无记录</p>
+            </div>
+          </article>
+          <p class="muted">执行数只统计本节点正在处理的任务，不是上方实时业务队列的全站待办数。</p>
+        </div>
         <div class="worker-metadata" data-workspace-reveal="content">
+          <template v-if="!worker?.lanes?.length">
           <p><a-tag :color="worker?.state === 'stale' ? 'orange' : worker?.state === 'busy' ? 'processing' : 'default'">{{ worker ? workerStates[worker.state] ?? '状态未知' : '暂无观测' }}</a-tag>
             <template v-if="worker?.state === 'idle' || worker?.state === 'busy'">活跃对账循环 {{ count(worker.active) }} 个</template>
           </p>
            <p class="muted footnote">最近心跳：{{ time(worker?.heartbeat_at) }} · 仅显示此 API 进程内的后台执行状态。</p>
            <p v-if="worker?.last_error" class="worker-last-error" :class="{ 'worker-error-recovered': worker.last_error.recovered_at }" role="status"><strong>{{ worker.last_error.recovered_at ? '历史扫描异常（已恢复）：' : '最近错误：' }}</strong>{{ workerErrorLabels[worker.last_error.code] ?? 'Worker 执行异常' }} · {{ time(worker.last_error.occurred_at) }}</p>
           <p v-else class="muted footnote">最近错误：暂无记录</p>
+          </template>
           <p v-if="workerActionMessage" class="muted footnote" role="status">{{ workerActionMessage }}，稍后刷新状态确认。</p>
           <p v-if="workerActionError" class="worker-last-error" role="alert">{{ workerActionError }}</p>
         </div>
@@ -632,19 +661,28 @@ onBeforeUnmount(() => {
   .live-flow { grid-column: 1 / -1; }
 }
 .queue-block, .pressure-card { display: flex; flex-direction: column; }
+.queue-block { container: overview-queue / inline-size; }
 .host-card { display: flex; flex-direction: column; }
 .host-card > .host-sample { margin-block-start: auto; padding-block-start: 9px; }
 .live-chart-slot { position: relative; flex: 1 0 auto; min-width: 0; margin-top: 6px; }
 .live-chart-slot > .chart-stage { position: absolute; inset: 0; }
 .queue-chart-slot { min-height: 128px; }
+.platform-queue-drilldown { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; width: 100%; margin-block: 8px 2px; padding: 8px; border: 1px solid var(--pro-line); border-radius: 8px; background: var(--pro-subtle); color: var(--pro-text); text-align: start; cursor: pointer; }
+.platform-queue-drilldown:focus-visible { outline: 2px solid var(--pro-primary); outline-offset: 2px; }
+.platform-queue-drilldown strong { font-variant-numeric: tabular-nums; }
+.platform-queue-link { margin-inline-start: auto; color: var(--pro-primary); }
 .queue-settlement { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 5px; margin: 6px 0 0; }
 .queue-settlement > div { padding: 4px; border-radius: 6px; background: var(--pro-subtle); text-align: center; }
 .queue-settlement dt { color: var(--pro-muted); font-size: 11px; }
 .queue-settlement dd { margin: 0; font-weight: 650; font-variant-numeric: tabular-nums; }
-.queue-timeouts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 10px 0 0; }
-.queue-timeouts > div { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 8px; border: 1px solid var(--pro-line); border-radius: 12px; background: var(--pro-subtle); }
+.queue-timeouts { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin: 10px 0 0; }
+@container overview-queue (min-width: 24rem) {
+  .queue-timeouts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+.queue-timeouts > div { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px; padding: 8px; border: 1px solid var(--pro-line); border-radius: 12px; background: var(--pro-subtle); }
 .queue-timeouts dt { color: var(--pro-muted); font-size: 11px; }
-.queue-timeouts dd { margin: 0; color: var(--pro-warning-text); font-size: 16px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.queue-timeout-duration { white-space: nowrap; }
+.queue-timeouts dd { margin: 0; color: var(--pro-warning-text); font-size: 16px; font-weight: 650; font-variant-numeric: tabular-nums; text-align: end; white-space: nowrap; }
 .pressure-chart-slot { min-height: 112px; }
 .live-title { display: flex; align-items: center; gap: 6px; }
 .live-help { display: inline-grid; place-items: center; flex: none; width: 22px; height: 22px; padding: 0; border: 1px solid var(--pro-line); border-radius: 50%; color: var(--pro-muted); background: var(--pro-subtle); font: inherit; font-size: 12px; font-weight: 600; cursor: help; }
@@ -679,6 +717,10 @@ onBeforeUnmount(() => {
 .finance-charts h4 { margin: 0; color: var(--pro-text); font-size: 14px; }
 .worker-status { margin-block-start: 12px; padding-block: 12px; }
 .worker-metadata { margin-top: 7px; gap: 5px 12px; }
+.worker-lane-list { display: grid; gap: 10px; margin-block-start: 14px; }
+.worker-lane-list > p { margin: 0; }
+.worker-lane { min-width: 0; padding-block-end: 8px; border-block-end: 1px solid var(--pro-line); }
+.worker-lane h4 { margin: 0; color: var(--pro-text); }
 .worker-metadata p, .worker-controls .footnote { margin: 0; }
 .worker-last-error { flex: 0 0 100%; padding-inline-start: 8px; border-inline-start: 2px solid var(--pro-warning-line); color: var(--pro-warning-text); font-size: 12px; overflow-wrap: anywhere; }
 .worker-error-recovered { border-color: var(--pro-line); color: var(--pro-muted); }

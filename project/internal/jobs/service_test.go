@@ -327,6 +327,7 @@ func (r *mockReadRows) Err() error { return r.rowsError }
 func (r *mockReadRows) Close()     { r.closed = true }
 
 type mockQueryer struct {
+	async       bool
 	query       string
 	args        []any
 	rows        *mockReadRows
@@ -342,7 +343,7 @@ type mockQueryer struct {
 
 func (q *mockQueryer) Query(_ context.Context, sql string, args ...any) (pgx.Rows, error) {
 	q.calls++
-	if sql == userStatusCountsSQL || sql == userKeyStatusCountsSQL || sql == adminStatusCountsSQL {
+	if sql == userStatusCountsSQL || sql == userKeyStatusCountsSQL || sql == adminStatusCountsSQL || sql == asyncUserCountsQuery || sql == asyncUserKeyCountsQuery || sql == asyncAdminCountsQuery {
 		q.countQuery, q.countArgs = sql, args
 		return &mockReadRows{values: q.countRows}, nil
 	}
@@ -350,9 +351,12 @@ func (q *mockQueryer) Query(_ context.Context, sql string, args ...any) (pgx.Row
 	return q.rows, nil
 }
 func (q *mockQueryer) QueryRow(_ context.Context, sql string, args ...any) pgx.Row {
+	if sql == asyncSchemaAvailable {
+		return mockReadRow{q.async}
+	}
 	q.calls++
 	q.detailQuery, q.detailArgs = sql, args
-	if sql != userGenerationSummarySQL {
+	if sql != userGenerationSummarySQL && sql != asyncUserSummaryQuery {
 		q.query, q.args = sql, args
 	}
 	if q.rowError != nil {

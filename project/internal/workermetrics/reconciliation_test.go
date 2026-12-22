@@ -69,3 +69,41 @@ func TestReconciliationKeepsSafeLatestErrorAndControlState(t *testing.T) {
 		t.Fatalf("latest safe error not retained: %+v", got.LastError)
 	}
 }
+
+func TestWorkerLanesReportIndependentLocalStateAndControlScope(t *testing.T) {
+	now := time.Now().UTC()
+	w := new(Reconciliation)
+	dispatch := w.Lane(LaneDispatch)
+	delivery := w.Lane(LaneDelivery)
+	billing := w.Lane(LaneBilling)
+	dispatch.StartTask(now)
+	for i := 0; i < 2; i++ {
+		billing.StartTask(now)
+	}
+	delivery.Heartbeat(now)
+	billing.RecordError(ErrorScanFailed, now)
+	w.Heartbeat(now)
+	w.SetControlState(true, true)
+	snapshot := w.Read(now)
+	if len(snapshot.Lanes) != 5 || snapshot.Active != 2 || snapshot.State != "restarting" {
+		t.Fatalf("aggregate: %+v", snapshot)
+	}
+	for i, kind := range lanesInOrder {
+		if lane := snapshot.Lanes[i]; lane.Kind != string(kind) || lane.ControlAvailable || lane.Scope != "local_api" {
+			t.Fatalf("lane %d: %+v", i, lane)
+		}
+	}
+	if got := snapshot.Lanes[0]; got.State != "busy" || got.Active != 1 || got.LastError != nil {
+		t.Fatalf("dispatcher mislabeled: %+v", got)
+	}
+	if got := snapshot.Lanes[3]; got.State != "restarting" || got.Active != 2 || got.LastError == nil {
+		t.Fatalf("billing: %+v", got)
+	}
+	if snapshot.Lanes[1].LastError != nil || snapshot.Lanes[4].State != "not_configured" {
+		t.Fatalf("state leaked between lanes: %+v", snapshot.Lanes)
+	}
+	billing.ScanRecovered(ErrorScanFailed, now.Add(time.Second))
+	if got := billing.Read(now.Add(time.Second)); got.LastError.RecoveredAt.IsZero() || !snapshot.Lanes[3].LastError.RecoveredAt.IsZero() {
+		t.Fatalf("snapshots should not share a mutable error: %+v", got)
+	}
+}

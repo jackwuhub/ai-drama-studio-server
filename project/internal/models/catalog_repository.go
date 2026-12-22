@@ -124,21 +124,51 @@ func (r pgCatalogRepository) insertSnapshot(ctx context.Context, id string, snap
 			storedID = id
 			return err
 		}
-		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('aicost-catalog:' || $1, 0))`, snapshot.SourceScope); err != nil {
+		if err := lockCatalogScope(ctx, tx, snapshot.SourceScope); err != nil {
 			return err
 		}
+		noticesAvailable, err := catalogSyncNoticeAvailable(ctx, tx)
+		if err != nil {
+			return err
+		}
+		var state catalogSyncObservation
+		if noticesAvailable {
+			state, err = readCatalogSyncObservation(ctx, tx, snapshot.SourceScope)
+			if err != nil {
+				return err
+			}
+			if !state.observedAt.IsZero() && !snapshot.FetchedAt.After(state.observedAt) {
+				return ErrCatalogSnapshotStale
+			}
+		}
 		var previousID string
-		var samePayload, olderObservation bool
-		err := tx.QueryRow(ctx, `SELECT id::text, payload = $2::jsonb, GREATEST(fetched_at,
-			(SELECT observed_at FROM public.aicost_catalog_observations WHERE source_scope=$1)) >= $3
+		var samePayload, olderObservation, membershipLoss bool
+		err = tx.QueryRow(ctx, `SELECT id::text, payload = $2::jsonb, GREATEST(fetched_at,
+			(SELECT observed_at FROM public.aicost_catalog_observations WHERE source_scope=$1)) >= $3,
+			EXISTS (SELECT spec->>'model_name' FROM jsonb_array_elements(payload #> '{data,models}') AS before_item(spec)
+				EXCEPT SELECT spec->>'model_name' FROM jsonb_array_elements($2::jsonb #> '{data,models}') AS after_item(spec))
 			FROM public.upstream_catalog_snapshots WHERE source_scope=$1 AND fetch_status='succeeded' AND catalog_version IS DISTINCT FROM $4
 			ORDER BY fetched_at DESC, id DESC LIMIT 1`, snapshot.SourceScope, []byte(snapshot.Payload), snapshot.FetchedAt, manualCatalogVersion).
-			Scan(&previousID, &samePayload, &olderObservation)
+			Scan(&previousID, &samePayload, &olderObservation, &membershipLoss)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
 		if olderObservation && !samePayload {
 			return ErrCatalogSnapshotStale
+		}
+		if membershipLoss || aicostCatalogExplicitlyPartial(snapshot.Payload) {
+			if noticesAvailable && !olderObservation {
+				if err := writeCatalogSyncObservation(ctx, tx, snapshot.SourceScope, snapshot.FetchedAt, state.outcome, catalogSyncCoverageUnverified); err != nil {
+					return err
+				}
+			}
+			// Commit the scope notice, but do not persist an ambiguous snapshot.
+			return nil
+		}
+		if noticesAvailable && !olderObservation {
+			if err := writeCatalogSyncObservation(ctx, tx, snapshot.SourceScope, snapshot.FetchedAt, state.outcome, catalogSyncAccepted); err != nil {
+				return err
+			}
 		}
 		// Keep the latest observation time even when the immutable snapshot is reused.
 		if !olderObservation {
@@ -165,6 +195,9 @@ func (r pgCatalogRepository) insertSnapshot(ctx context.Context, id string, snap
 		_, err = tx.Exec(ctx, `SELECT public.record_aicost_catalog_changes($1,$2)`, previousID, id)
 		return err
 	})
+	if err == nil && storedID == "" {
+		return "", ErrCatalogCoverageUnverified
+	}
 	return storedID, err
 }
 
@@ -214,6 +247,11 @@ type catalogSnapshotPair struct {
 func (r pgCatalogRepository) catalogChanges(ctx context.Context) (CatalogChanges, error) {
 	out := CatalogChanges{Changes: []CatalogModelChange{}}
 	err := pgx.BeginTxFunc(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		var err error
+		out.SyncNotices, err = readPendingCatalogSyncNotices(ctx, tx)
+		if err != nil {
+			return err
+		}
 		pair, err := latestDistinctSnapshots(ctx, tx)
 		if err != nil || pair.currentID == nil {
 			return err
@@ -228,7 +266,7 @@ func (r pgCatalogRepository) catalogChanges(ctx context.Context) (CatalogChanges
 				SELECT spec FROM jsonb_array_elements($2::jsonb #> '{data,models}') AS models(spec)
 				WHERE c.kind='added' AND spec->>'model_name'=c.model_id LIMIT 1
 			) current_model ON true
-			WHERE c.acknowledged_at IS NULL
+			WHERE c.acknowledged_at IS NULL AND c.kind <> 'removed'
 			AND (c.kind <> 'added' OR (
 				NOT EXISTS (SELECT 1 FROM public.model_offerings o WHERE o.upstream_model_id=c.model_id)
 				AND current_model.spec IS NOT NULL
@@ -281,7 +319,11 @@ func changesFromSnapshotPair(pair catalogSnapshotPair) (CatalogChanges, error) {
 	if err != nil {
 		return CatalogChanges{}, err
 	}
-	out.Changes = diffCatalogModels(previous, current)
+	for _, change := range diffCatalogModels(previous, current) {
+		if change.Kind != "removed" {
+			out.Changes = append(out.Changes, change)
+		}
+	}
 	return out, nil
 }
 
@@ -319,7 +361,7 @@ func (r pgCatalogRepository) acknowledgeCatalogChange(ctx context.Context, opera
 	)
 	SELECT EXISTS(SELECT 1 FROM public.aicost_catalog_changes WHERE id=$1)`, id, operatorID).Scan(&exists)
 	if err == nil && !exists {
-		return ErrCatalogNotFound
+		return r.acknowledgeCatalogSyncNotice(ctx, operatorID, id)
 	}
 	return err
 }

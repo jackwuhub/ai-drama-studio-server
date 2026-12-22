@@ -356,6 +356,9 @@ func (s *Service) runOperatorProbeWithObservation(ctx context.Context, plan Oper
 	report(update)
 	work, cancel := context.WithTimeout(ctx, generateFor)
 	defer cancel()
+	if p.mode == ProbeText {
+		work = s.asyncTextGate(work, p.target.Scope, p.target.Model, false)
+	}
 	if p.contract.MediaInputTransport == "url" && (len(p.reference) != 0 || len(p.videoFile) != 0) {
 		ids, err := p.stageSource(work)
 		if err != nil {

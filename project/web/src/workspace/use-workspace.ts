@@ -150,7 +150,7 @@ function closeKey() {
 }
 const generations = ref<Generation[]>([])
 const generationCursor = ref('')
- const generationType = ref<'image' | 'video' | ''>('')
+ const generationType = ref<'text' | 'image' | 'video' | ''>('')
  const generationStatus = ref('')
  const generationUnfinished = computed(() => generationStatus.value === 'unfinished')
  const generationLastChecked = ref('')
@@ -739,11 +739,17 @@ async function clearConsumptionFocus() {
 async function loadGenerationPage(status = generationStatus.value, type = generationType.value, downloadable = generationDownloadable.value, append = false) {
   stopGenerationPoll()
   const owner = profile.value?.id
-  const page = await api.generations(type || 'media', append ? generationCursor.value : '', status, downloadable, undefined, undefined, { includeSummary: true })
+  const cursor = append ? generationCursor.value : ''
+  const taskType = type || (generationSummary.value?.platform_queued !== undefined ? 'media_or_async_text' : 'media')
+  let page = await api.generations(taskType, cursor, status, downloadable, undefined, undefined, { includeSummary: true })
+  const upgraded = taskType === 'media' && page.summary?.platform_queued !== undefined
+  if (upgraded && profile.value?.id === owner && currentTab.value === '生成任务') {
+    page = await api.generations('media_or_async_text', '', status, downloadable, undefined, undefined, { includeSummary: true })
+  }
   if (profile.value?.id !== owner || currentTab.value !== '生成任务') return
   generationStatus.value = status; generationType.value = type; generationDownloadable.value = downloadable
   generationSummary.value = page.summary ?? null
-  generations.value = append ? [...generations.value, ...page.items] : page.items
+  generations.value = append && !upgraded ? [...generations.value, ...page.items] : page.items
   generationCursor.value = page.next_cursor || ''
   generationCounts.value = page.status_counts ?? null
   generationLastChecked.value = new Date().toISOString()
@@ -765,9 +771,15 @@ async function readGenerationProgress(signal: AbortSignal, owner: string) {
   const stillCurrent = () => !signal.aborted && profile.value?.id === owner && currentTab.value === '生成任务' &&
     generationStatus.value === status && generationType.value === type && generationDownloadable.value === available
   // Preserve the current viewing depth and recompute the cursor for that slice.
-  const page = await api.generations(type || 'media', '', status, available, Math.min(100, Math.max(20, generations.value.length)), signal, { includeSummary: true })
+  const taskType = type || (generationSummary.value?.platform_queued !== undefined ? 'media_or_async_text' : 'media')
+  const limit = Math.min(100, Math.max(20, generations.value.length))
+  let page = await api.generations(taskType, '', status, available, limit, signal, { includeSummary: true })
+  const upgraded = taskType === 'media' && page.summary?.platform_queued !== undefined
+  if (upgraded && stillCurrent()) {
+    page = await api.generations('media_or_async_text', '', status, available, limit, signal, { includeSummary: true })
+  }
   if (!stillCurrent()) return
-  if (generations.value.length <= 100) {
+  if (upgraded || generations.value.length <= 100) {
     generations.value = page.items
     generationCursor.value = page.next_cursor || ''
   } else {
@@ -804,7 +816,10 @@ async function refreshGenerationProgress(task: Generation) {
     const timeout = window.setTimeout(() => request.abort(), 30_000)
     try {
       let failure: unknown
-      try { await api.refreshGeneration(task.id, request.signal) } catch (err) { failure = err }
+      // Asynchronous tasks (including handed-off ones) are refreshed only from platform reads.
+      if (task.status !== 'platform_queued' && !task.async_text) {
+        try { await api.refreshGeneration(task.id, request.signal) } catch (err) { failure = err }
+      }
       if (!request.signal.aborted) await readGenerationProgress(request.signal, owner)
       if (failure && !request.signal.aborted) throw failure
     } finally { window.clearTimeout(timeout); if (generationPoll === request) generationPoll = undefined }

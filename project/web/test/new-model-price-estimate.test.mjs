@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { currentModelPriceEstimate, displayPriceRate, listingPriceSummary, newModelPriceEstimate } from '../src/modules/model-diagnostics/pricing.ts'
-import { formatPriceEstimate } from '../src/shared/business-number.ts'
 
 test('catalog preview uses one comparable group and updates with markup before saving', () => {
   const selection = { price: { catalog_price: {} }, catalogModel: { billing_unit: 'token', upstream_spec: {}, channel_prices: [
@@ -18,12 +17,11 @@ test('catalog preview uses one comparable group and updates with markup before s
   assert.deepEqual(newModelPriceEstimate(selection, ''), [])
 })
 
-test('declared fixed rate previews, while unknown or unverified rates are not invented', () => {
-  assert.deepEqual(newModelPriceEstimate({ price: { operator_declared: { billing_unit: 'second', upstream_usd: '2' } } }, '10'), [
+test('catalog fixed rates can be previewed, while missing rates are not invented', () => {
+  assert.deepEqual(newModelPriceEstimate({ catalogModel: { billing_unit: 'second', upstream_spec: {}, channel_prices: [{ group: 'g', usd_rates: { per_second: '2' } }] } }, '10'), [
     { field: 'per_second', upstream: 2, estimated: 2.2 },
   ])
-  assert.deepEqual(newModelPriceEstimate({ price: { operator_declared: {} } }, '10'), [])
-  assert.deepEqual(newModelPriceEstimate({ price: { catalog_price: { ledger_only: true } } }, '10'), [])
+  assert.deepEqual(newModelPriceEstimate({}, '10'), [])
 })
 
 test('editing shows the saved-markup preview immediately and updates without fetching catalog pricing', () => {
@@ -38,32 +36,22 @@ test('editing shows the saved-markup preview immediately and updates without fet
   assert.deepEqual(currentModelPriceEstimate({ ...dynamic, price_preview: undefined }, '25'), [])
 })
 
-test('table shows the saved dynamic price estimate without an upstream catalog refresh', () => {
+test('table leaves tiered prices to usage settlement rather than treating the editing sample as a tariff', () => {
   const model = { current_configuration_revision: 1, pricing_rule: { unit: 'tiered' }, aicost_billing: { markup_percent: '25' },
     price_preview: { points_per_yuan: '1', tiered_sample: { points: '4' } } }
-  assert.deepEqual(listingPriceSummary(model), { markup: '25', rates: [{ label: '/百万 Token 示例', upstream: 4, marked: 5, pinned: true }] })
-  assert.deepEqual(listingPriceSummary({ ...model, price_preview: undefined }), { markup: '25', rates: [] })
+  assert.deepEqual(listingPriceSummary(model), { unitLabel: '', rates: [], note: '按实际用量结算' })
 })
 
-test('listing displays all pinned token dimensions per million, including legacy saved points', () => {
-  const upstream_rates = { unit: 'token', per_1000_uncached_input: '0.00032', per_1000_output: '0.0016',
-    per_1000_cache_read: '0.000016', per_1000_cache_write: '0.0004' }
-  const offering = { current_configuration_revision: 1, pricing_rule: upstream_rates,
-    aicost_billing: { markup_percent: '10', points_per_usd: '1' }, price_preview: { points_per_yuan: '1', upstream_rates } }
-  const display = rates => rates.map(({ label, upstream, marked }) => [label, formatPriceEstimate(upstream), formatPriceEstimate(marked)])
-  assert.deepEqual(display(listingPriceSummary(offering).rates), [
-    ['未缓存输入 / 百万 Token', '0.32', '0.352'], ['输出 / 百万 Token', '1.6', '1.76'],
-    ['缓存读取 / 百万 Token', '0.016', '0.0176'], ['缓存写入 / 百万 Token', '0.4', '0.44'],
+test('listing displays the saved token tariff per million, independent of preview and legacy markup', () => {
+  const pricing_rule = { unit: 'token', per_1000_uncached_input: '0.000352', per_1000_output: '0.001760',
+    per_1000_cache_read: '0', per_1000_cache_write: 'unknown' }
+  const offering = { current_configuration_revision: 1, pricing_rule,
+    aicost_billing: { markup_percent: '10', points_per_usd: '7.2' }, price_preview: { points_per_yuan: '1', upstream_rates: { unit: 'token', per_1000_uncached_input: '200' } } }
+  const { unitLabel, rates } = listingPriceSummary(offering)
+  assert.equal(unitLabel, '积分 / 百万 Token')
+  assert.deepEqual(rates, [
+    { label: '未缓存输入', points: '0.352' }, { label: '输出', points: '1.76' }, { label: '缓存读取', points: '0' },
   ])
-  const legacyBilling = { markup_percent: '25', points_per_usd: '2' }
-  assert.deepEqual(display(listingPriceSummary({ ...offering, aicost_billing: legacyBilling }).rates)[2],
-    ['缓存读取 / 百万 Token', '0.016', '0.016'])
-  assert.deepEqual(display(listingPriceSummary({ ...offering, aicost_billing: legacyBilling, price_preview: undefined }).rates), [
-    ['未缓存输入 / 百万 Token', '0.128', '0.32'], ['输出 / 百万 Token', '0.64', '1.6'],
-  ])
-  assert.deepEqual(display(listingPriceSummary({ ...offering, current_configuration_revision: undefined, price_preview: undefined }, {
-    billing_unit: 'token', channel_prices: [{ group: 'main', usd_rates: upstream_rates }],
-  }).rates), [['未缓存输入 / 百万 Token', '0.32', '0.352'], ['输出 / 百万 Token', '1.6', '1.76']])
 })
 
 test('display conversion preserves exact decimal rates and leaves non-token units alone', () => {
@@ -83,7 +71,6 @@ test('legacy factors explain saved prices but never multiply new AICost estimate
   const [fallback] = currentModelPriceEstimate(config, '50', offering)
   assert.ok(Math.abs(fallback.estimated - 3) < 1e-12)
   assert.equal(fallback.current, '18')
-  assert.deepEqual(listingPriceSummary({ ...offering, price_preview }).rates, [{ label: '/秒', upstream: 2, marked: 18, pinned: true }])
-  assert.deepEqual(listingPriceSummary({ ...offering, current_configuration_revision: undefined }, { billing_unit: 'second',
-    channel_prices: [{ group: 'g', usd_rates: { per_second: '2' } }] }).rates, [{ label: '/秒', upstream: 2, marked: 2.5 }])
+  assert.deepEqual(listingPriceSummary({ ...offering, price_preview }).rates, [{ label: '参考价', points: '18' }])
+  assert.deepEqual(listingPriceSummary({ ...offering, api: [{ mode: 'video_upscale' }] }).rates, [])
 })

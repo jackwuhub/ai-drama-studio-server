@@ -9,7 +9,7 @@ import CredentialValue from '../../components/CredentialValue.vue'
 import { formatBusinessNumber } from '../../shared/business-number.ts'
 import type { WorkspaceState } from '../../workspace/use-workspace'
 import GenerationParameters from '../generations/GenerationParameters.vue'
-import { generationStatusLabel, settlementStatusOptions, taskDeliveryProgressLabel, taskSettlementLabel, taskSettlementReason, upstreamQueueNote } from '../generations/status'
+import { generationStatusLabel, queueFailureReason, settlementStatusOptions, taskDeliveryProgressLabel, taskSettlementLabel, taskSettlementReason, upstreamQueueNote } from '../generations/status'
 const props = defineProps<{ state: WorkspaceState }>()
 async function submitFilters() {
   if (props.state.busy) return
@@ -26,7 +26,10 @@ const visibleSettlementOptions = computed(() => settlementFilter.value === 'pend
 const types: Record<string, string> = { text: '文本', image: '图片', video: '视频' }
 const taskStatuses = ['submitting', 'running', 'submit_unknown', 'succeeded', 'failed']
 const typeOptions = [{ value: '', label: '全部类型' }, ...Object.entries(types).map(([value, label]) => ({ value, label }))]
-const statusOptions = [{ value: '', label: '全部任务状态' }, ...taskStatuses.map(value => ({ value, label: generationStatusLabel(value) }))]
+const statusOptions = computed(() => {
+  const withQueue = props.state.adminGenerationCounts?.platform_queued !== undefined || props.state.adminGenerationFilters.status === 'platform_queued'
+  return [{ value: '', label: '全部任务状态' }, ...(withQueue ? ['platform_queued', ...taskStatuses] : taskStatuses).map(value => ({ value, label: generationStatusLabel(value) }))]
+})
 const reviewReasonLabels: Readonly<Record<string, string>> = {
   charged_undelivered: '已扣费，未交付', submission_unconfirmed: '未确认上游是否受理', result_unverified: '尚未核实生成结果',
   billing_mismatch: '账单金额不一致', billing_overdue: '账务等待超时',
@@ -48,7 +51,7 @@ const terminalReasonLabels: Record<string, string> = {
 function failureReason(task: Pick<AdminGeneration, 'status' | 'status_reason'>) {
   if (task.status !== 'failed' && task.status !== 'expired') return ''
   const code = task.status_reason
-  return code && Object.hasOwn(terminalReasonLabels, code) ? terminalReasonLabels[code] : '未记录具体失败原因'
+  return queueFailureReason(task) || (code && Object.hasOwn(terminalReasonLabels, code) ? terminalReasonLabels[code] : '未记录具体失败原因')
 }
 // The wire field name is historical; this project's AiCost amounts are RMB.
 function upstreamNetCost(task: AdminGeneration) { return props.state.formatPoints(task.upstream_net_usd) }
@@ -61,9 +64,14 @@ const liveTask = computed(() => {
   const status = mediaDetail.value?.status
   if (!task || !status) return task
   return { ...task, status, delivery_status: mediaDetail.value?.delivery_status ?? task.delivery_status,
+    async_text: mediaDetail.value?.async_text ?? task.async_text,
+    queued_at: mediaDetail.value?.queued_at ?? task.queued_at, queue_expires_at: mediaDetail.value?.queue_expires_at ?? task.queue_expires_at,
+    result_state: mediaDetail.value?.result_state ?? task.result_state, result_expires_at: mediaDetail.value?.result_expires_at ?? task.result_expires_at,
+    delivered_at: mediaDetail.value?.delivered_at ?? task.delivered_at,
     status_reason: mediaDetail.value?.status_reason, review_reason: mediaDetail.value?.review_reason }
 })
-const activeDetail = computed(() => ['reserved', 'submitting', 'queued', 'running'].includes(liveTask.value?.status ?? ''))
+const activeDetail = computed(() => ['reserved', 'submitting', 'queued', 'platform_queued', 'running'].includes(liveTask.value?.status ?? ''))
+const neverSent = (task: Pick<AdminGeneration, 'status' | 'status_reason'>) => task.status === 'platform_queued' || !!queueFailureReason(task)
 const inspectedFailureReason = computed(() => liveTask.value ? failureReason(liveTask.value) : '')
 let detailRequest: AbortController | null = null
 let detailTimer: ReturnType<typeof setTimeout> | undefined
@@ -111,8 +119,8 @@ const manualSaving = ref(false)
 const manualError = ref('')
 const usAmount = /^[0-9]{1,14}(\.[0-9]{1,12})?$/
 const manualValid = computed(() => usAmount.test(manualConsume.value.trim()) && usAmount.test(manualRefund.value.trim()) && !!manualReason.value.trim())
-const canManuallySettle = computed(() => mediaDetail.value?.can_manually_settle === true)
-const canClose = computed(() => mediaDetail.value?.can_close === true)
+const canManuallySettle = computed(() => !!liveTask.value && !neverSent(liveTask.value) && mediaDetail.value?.can_manually_settle === true)
+const canClose = computed(() => !!liveTask.value && !neverSent(liveTask.value) && mediaDetail.value?.can_close === true)
 function openManualSettlement() {
   if (!inspectedTask.value || !canManuallySettle.value || !mediaDetail.value?.upstream_request_id || props.state.busy) return
   manualTask.value = { id: inspectedTask.value.id, requestID: mediaDetail.value.upstream_request_id }
@@ -214,7 +222,7 @@ async function confirmClose() {
      <a-table-column key="actions" title="操作" fixed="right" :width="166"><template #default="{ record }">
        <a-space>
          <TableAction label="查看任务详情" text="详情" tone="view" @click="inspectTask(record)" />
-         <TableAction v-if="record.refundable" label="退还积分" text="退还" tone="danger" :disabled="state.busy" @click="openRefund(record)" />
+          <TableAction v-if="record.refundable && !neverSent(record)" label="退还积分" text="退还" tone="danger" :disabled="state.busy" @click="openRefund(record)" />
        </a-space>
     </template></a-table-column>
    </a-table>
@@ -241,7 +249,8 @@ async function confirmClose() {
         <template v-if="inspectedFailureReason">
           <dt>失败原因</dt><dd>{{ inspectedFailureReason }}</dd>
         </template>
-           <dt>账务状态</dt><dd>{{ taskSettlementLabel(inspectedTask) }}<div v-if="taskSettlementReason(inspectedTask.settlement_status)" class="muted">{{ taskSettlementReason(inspectedTask.settlement_status) }}</div></dd>
+           <dt>账务状态</dt><dd>{{ taskSettlementLabel(liveTask) }}<div v-if="!neverSent(liveTask) && taskSettlementReason(liveTask.settlement_status)" class="muted">{{ taskSettlementReason(liveTask.settlement_status) }}</div></dd>
+         <template v-if="!neverSent(liveTask)">
            <dt>上游 Request ID</dt>
            <dd>
              <CredentialValue v-if="mediaDetail?.upstream_request_id" :value="mediaDetail.upstream_request_id" label="上游 Request ID" />
@@ -250,6 +259,15 @@ async function confirmClose() {
              <span v-else-if="activeDetail" class="muted">暂未记录，自动刷新中</span>
              <span v-else class="muted">未记录上游请求 ID</span>
            </dd>
+         </template>
+         <template v-if="liveTask.queued_at">
+           <dt>进入平台队列</dt><dd>{{ state.formatTime(liveTask.queued_at) }}</dd>
+           <template v-if="liveTask.status === 'platform_queued' && liveTask.queue_expires_at">
+             <dt>最晚等待至</dt><dd>{{ state.formatTime(liveTask.queue_expires_at) }}</dd>
+           </template>
+           <template v-if="liveTask.delivered_at"><dt>正文交付时间</dt><dd>{{ state.formatTime(liveTask.delivered_at) }}</dd></template>
+           <template v-if="liveTask.result_state === 'expired'"><dt>正文保留</dt><dd>结果已过期</dd></template>
+         </template>
         <template v-if="liveTask.status_reason === 'response_incomplete'">
           <dt>状态原因</dt><dd>响应不完整：已有上游请求号，但未保存完整响应；不代表未扣费，请勿直接重试。</dd>
         </template>

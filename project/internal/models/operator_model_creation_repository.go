@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"ai-drama-studio-server/internal/pricing"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
@@ -17,6 +18,44 @@ type PreparedOperatorModelCreation struct {
 	operator, scope, snapshot string
 	price                     PriceDraft
 	manualAt                  time.Time
+	explicit                  bool
+	store                     CatalogStore
+	defaultMarkup             string
+}
+
+// OperatorRequestCapability maps an explicit protocol independently of directory labels and price evidence.
+func OperatorRequestCapability(protocol string) string {
+	switch protocol {
+	case "openai_chat", "openai_responses", "anthropic_messages", "gemini_generate_content":
+		return "text"
+	case "openai_images", "gemini_image":
+		return "image_generation"
+	case "openai_image_edit", "gemini_image_edit":
+		return "image_edit"
+	case "openai_videos":
+		return "video_generation"
+	}
+	return ""
+}
+
+func (s CatalogStore) PrepareExplicitOperatorModelCreation(ctx context.Context, operator, scope, model, snapshot, protocol string, readd bool) (PreparedOperatorModelCreation, error) {
+	capability := OperatorRequestCapability(protocol)
+	if !s.Available() || !validCatalogUUID(operator) || !validIdentifier(model, 160) || !validPublicText(model, 160, true) ||
+		capability == "" || snapshot != "" && !validCatalogUUID(snapshot) || scope != AICostPrimaryScope && (!strings.HasPrefix(scope, "channel:") || len(scope) == len("channel:")) ||
+		VideoUpscaleResolution(model) != "" && (scope != AICostPrimaryScope || protocol != "openai_videos") {
+		return PreparedOperatorModelCreation{}, ErrCatalogInput
+	}
+	var defaultMarkup Markup
+	if !readd {
+		var err error
+		defaultMarkup, err = s.currentMarkup(ctx)
+		if err != nil {
+			return PreparedOperatorModelCreation{}, err
+		}
+	}
+	return PreparedOperatorModelCreation{operator: operator, scope: scope, snapshot: snapshot, explicit: true, store: s, defaultMarkup: defaultMarkup.Percent,
+		price: PriceDraft{PublicModelID: ChannelModelID(scope, model), Capability: capability, DisplayName: model, Source: PriceSource{ModelID: model}},
+	}, nil
 }
 
 func (p PreparedOperatorModelCreation) PublicModelID() string   { return p.price.PublicModelID }
@@ -74,7 +113,7 @@ func (s CatalogStore) PrepareOperatorModelCreation(ctx context.Context, operator
 // WriteInitialConfiguration creates the sole current configuration, reusing
 // the model identity when a removed offering is re-added. A competing save of
 // an active offering conflicts rather than overwriting its configuration.
-func (p PreparedOperatorModelCreation) WriteInitialConfiguration(ctx context.Context, tx pgx.Tx, specification []byte, publicDescription string, executable bool) (CurrentConfiguration, error) {
+func (p PreparedOperatorModelCreation) WriteInitialConfiguration(ctx context.Context, tx pgx.Tx, specification []byte, publicDescription string, executable bool, edits ...OperatorModelReadd) (CurrentConfiguration, error) {
 	var empty CurrentConfiguration
 	if tx == nil || !validCatalogUUID(p.operator) || p.price.PublicModelID == "" || !json.Valid(specification) {
 		return empty, ErrCatalogInput
@@ -105,6 +144,12 @@ func (p PreparedOperatorModelCreation) WriteInitialConfiguration(ctx context.Con
 	}
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('aicost-price-group:' || $1, 0))`, groupLock); err != nil {
 		return empty, err
+	}
+	if p.explicit {
+		if len(edits) != 1 {
+			return empty, ErrCatalogInput
+		}
+		return p.writeExplicitConfiguration(ctx, tx, specification, publicDescription, edits[0])
 	}
 	var exists bool
 	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM public.model_offerings o
@@ -198,6 +243,201 @@ func (p PreparedOperatorModelCreation) WriteInitialConfiguration(ctx context.Con
 		return empty, err
 	}
 	return WriteCurrentConfiguration(ctx, tx, p.operator, 0, next)
+}
+
+// OperatorModelReadd binds an edit to the exact revision first read by the operator.
+type OperatorModelReadd struct {
+	ExpectedRevision *int64
+	ExpectedToken    string
+	MarkupPercent    *string
+	KeepDescription  bool
+	PrepareTemplate  func(CurrentConfiguration) ([]byte, error)
+}
+
+func (p PreparedOperatorModelCreation) writeExplicitConfiguration(ctx context.Context, tx pgx.Tx, specification []byte, description string, edit OperatorModelReadd) (CurrentConfiguration, error) {
+	var current CurrentConfiguration
+	// Fresh/retired imports read a snapshot; take that scope lock before any
+	// execution/offering lock, matching the catalog repricer's lock order.
+	if edit.ExpectedRevision == nil {
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('aicost-catalog:' || $1, 0))`, p.scope); err != nil {
+			return current, err
+		}
+	}
+	var id, status string
+	err := tx.QueryRow(ctx, `SELECT id::text,status FROM public.model_offerings
+		WHERE channel_scope=$1 AND upstream_model_id=$2
+		ORDER BY (status='retired'),updated_at DESC,created_at DESC,id LIMIT 1`, p.scope, p.UpstreamModelID()).Scan(&id, &status)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return current, err
+	}
+	if id != "" {
+		// Use the same key as the current editor/legacy writers, before taking the offering lock.
+		if _, err := tx.Exec(ctx, `SELECT public.lock_model_execution_configuration(public.offering_legacy_model_key($1::uuid))`, id); err != nil {
+			return current, err
+		}
+		if err := tx.QueryRow(ctx, `SELECT status FROM public.model_offerings WHERE id=$1 FOR UPDATE`, id).Scan(&status); err != nil {
+			return current, err
+		}
+		if status != "unpublished" && status != "draft" && status != "retired" {
+			return current, ErrCurrentConfigurationConflict
+		}
+	}
+	if id != "" && status != "retired" {
+		var legacyPriceID string
+		current, err = ReadCurrentConfiguration(ctx, tx, id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			legacyPriceID, current, err = ReadLegacyPriceForAdoption(ctx, tx, id)
+			if errors.Is(err, pgx.ErrNoRows) {
+				// Do not overwrite a historical review/activation or untrusted retained price.
+				var hasPrice bool
+				if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM public.price_versions WHERE offering_id=$1)`, id).Scan(&hasPrice); err != nil {
+					return CurrentConfiguration{}, err
+				}
+				if hasPrice {
+					return CurrentConfiguration{}, ErrCurrentConfigurationConflict
+				}
+				current, err = CurrentConfiguration{OfferingID: id}, nil
+			}
+		}
+		if err != nil {
+			return CurrentConfiguration{}, err
+		}
+		token := current.Token
+		if legacyPriceID != "" {
+			token = legacyPriceID
+		}
+		if edit.ExpectedRevision == nil || *edit.ExpectedRevision != current.Revision || edit.ExpectedToken != token || edit.MarkupPercent != nil {
+			return CurrentConfiguration{}, ErrCurrentConfigurationConflict
+		}
+		if edit.PrepareTemplate != nil {
+			specification, err = edit.PrepareTemplate(current)
+			if err != nil {
+				return CurrentConfiguration{}, err
+			}
+		}
+		if _, err = tx.Exec(ctx, `UPDATE public.model_offerings SET capability=$2,
+			operator_public_description=CASE WHEN $3 THEN operator_public_description ELSE $4 END,
+			updated_by=$5,updated_at=clock_timestamp() WHERE id=$1`, id, p.price.Capability, edit.KeepDescription, description, p.operator); err != nil {
+			return CurrentConfiguration{}, err
+		}
+	} else {
+		if edit.ExpectedRevision != nil || edit.ExpectedToken != "" {
+			return CurrentConfiguration{}, ErrCurrentConfigurationConflict
+		}
+		snapshot, terms, err := p.explicitCatalogTerms(ctx, tx, edit.MarkupPercent)
+		if err != nil {
+			return CurrentConfiguration{}, err
+		}
+		current = terms
+		if id == "" {
+			id, err = catalogUUID()
+			if err != nil {
+				return CurrentConfiguration{}, err
+			}
+			inserted, err := tx.Exec(ctx, `INSERT INTO public.model_offerings
+				(id,upstream_snapshot_id,upstream_model_id,display_name,capability,created_by,updated_by,channel_scope,operator_public_description,status)
+				VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,'unpublished') ON CONFLICT DO NOTHING`,
+				id, snapshot, p.UpstreamModelID(), p.price.DisplayName, p.price.Capability, p.operator, p.scope, description)
+			if err != nil {
+				return CurrentConfiguration{}, err
+			}
+			if inserted.RowsAffected() != 1 {
+				return CurrentConfiguration{}, ErrCurrentConfigurationConflict
+			}
+		} else if _, err := tx.Exec(ctx, `UPDATE public.model_offerings SET upstream_snapshot_id=$2,capability=$3,operator_public_description=$4,
+			status='unpublished',listed_at=NULL,updated_by=$5,updated_at=clock_timestamp() WHERE id=$1 AND status='retired'`,
+			id, snapshot, p.price.Capability, description, p.operator); err != nil {
+			return CurrentConfiguration{}, err
+		}
+	}
+	next := current
+	next.OfferingID, next.Specification = id, specification
+	previous := current
+	if status == "" || status == "retired" {
+		previous = CurrentConfiguration{}
+	}
+	next, err = PrepareEditableConfiguration(ctx, tx, previous, next, true)
+	if err != nil {
+		return CurrentConfiguration{}, err
+	}
+	return WriteCurrentConfiguration(ctx, tx, p.operator, previous.Revision, next)
+}
+
+func (p PreparedOperatorModelCreation) explicitCatalogTerms(ctx context.Context, tx pgx.Tx, markup *string) (string, CurrentConfiguration, error) {
+	var terms CurrentConfiguration
+	var snapshot, version string
+	var spec json.RawMessage
+	err := tx.QueryRow(ctx, `WITH latest AS (SELECT id,catalog_version,payload FROM public.upstream_catalog_snapshots
+		WHERE source_scope=$1 AND fetch_status='succeeded' AND catalog_version IS DISTINCT FROM $2
+		ORDER BY fetched_at DESC,id DESC LIMIT 1)
+		SELECT id::text,catalog_version,(SELECT m FROM jsonb_array_elements(latest.payload#>'{data,models}') m WHERE m->>'model_name'=$3)
+		FROM latest`, p.scope, manualCatalogVersion, p.UpstreamModelID()).Scan(&snapshot, &version, &spec)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", terms, ErrCatalogNotFound
+	}
+	if err != nil {
+		return "", terms, err
+	}
+	if p.snapshot != "" && !strings.EqualFold(p.snapshot, snapshot) {
+		return "", terms, ErrCatalogSnapshotStale
+	}
+	if len(spec) == 0 || string(spec) == "null" {
+		return "", terms, ErrCatalogNotFound
+	}
+	if markup == nil {
+		markup = &p.defaultMarkup
+	}
+	terms, err = p.catalogTermsForExplicitProtocol(snapshot, version, spec, *markup)
+	return snapshot, terms, err
+}
+
+func (p PreparedOperatorModelCreation) catalogTermsForExplicitProtocol(snapshot, version string, spec json.RawMessage, markup string) (CurrentConfiguration, error) {
+	var terms CurrentConfiguration
+	if aicostMarkupFactor(markup) == nil {
+		return terms, ErrCatalogInput
+	}
+	billing := AICostBilling{MarkupPercent: aicostUSDDecimal(aicostCatalogDecimal(markup)), PointsPerUSD: AICostPointsPerYuan, QuotaPerUSD: p.store.quotaPerUSD}
+	multiplier := p.store.priceMultiplier
+	if multiplier == "" {
+		multiplier = "1"
+	}
+	parsed, err := decodeAICostPricingSpec(spec)
+	if err != nil || parsed.ID != p.UpstreamModelID() || parsed.billingUnit() == pricing.Tiered || billing.QuotaPerUSD == 0 {
+		return terms, nil // Do not infer a cost from an uncomparable or incomplete rate.
+	}
+	delete(parsed.enabledGroups, "auto") // Routing-policy pseudo-group, not a real quote.
+	var group string
+	var best AICostUSDPricing
+	for candidate := range parsed.enabledGroups {
+		quote, err := parsed.usdPricing(candidate, billing.QuotaPerUSD)
+		if err != nil || !MatchesAICostExitScope(p.scope, p.price.Capability, candidate) || !SupportsDispatchBilling(p.price.Capability, quote.Unit(), true) {
+			continue
+		}
+		if group == "" || quote.comparisonRate().Cmp(best.comparisonRate()) < 0 || quote.comparisonRate().Cmp(best.comparisonRate()) == 0 && candidate < group {
+			group, best = candidate, quote
+		}
+	}
+	if group == "" {
+		return terms, nil // No inferred or synthetic cost; this is an unpriced draft.
+	}
+	billing.Group = group
+	factor, err := billing.MarkupMultiplier(group, multiplier)
+	if err != nil {
+		return terms, ErrCatalogInput
+	}
+	rule, err := best.pricingRuleForEstimate(AICostPointsPerYuan, factor, true)
+	if err != nil || validateListingRule(rule) != nil {
+		return terms, nil
+	}
+	source := PriceSource{Provider: "aicost", SnapshotID: snapshot, CatalogVersion: version, ModelID: p.UpstreamModelID(), Group: group,
+		Specification: spec, AICostBilling: &billing, PriceMultiplier: multiplier}
+	terms.BillingUnit = string(rule.Unit)
+	terms.PricingRule, err = json.Marshal(rule)
+	if err != nil {
+		return CurrentConfiguration{}, err
+	}
+	terms.UpstreamReference, err = json.Marshal(source)
+	return terms, err
 }
 
 // BindCurrentConfigurationOffering stores the same UUID as the row FK,

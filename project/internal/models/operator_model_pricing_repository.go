@@ -78,9 +78,19 @@ func CurrentOperatorPricePreview(c CurrentConfiguration) *OperatorPricePreview {
 		}
 		return preview
 	}
-	price, err := DecodeAICostDispatchPricing(source.Specification, source.Group, billing.QuotaPerUSD, false)
+	price, err := currentAICostReferencePricing(source, pricing.Unit(c.BillingUnit))
 	if err != nil || string(price.Unit()) != c.BillingUnit {
 		return nil
+	}
+	if source.CatalogPriceBasis != nil {
+		// Preserve unknown token dimensions in the preview for the same reason
+		// the publication rule preserves them; absence is not free.
+		rule, err := price.pricingRuleForEstimate("1", big.NewRat(1, 1), true)
+		if err != nil {
+			return nil
+		}
+		preview.UpstreamRates = &rule
+		return preview
 	}
 	rule, err := price.pricingRuleForEstimate("1", big.NewRat(1, 1), false)
 	if err != nil {
@@ -147,12 +157,12 @@ func repriceCurrentAICost(c CurrentConfiguration, source PriceSource, billing AI
 		return CurrentConfiguration{}, err
 	}
 	source.AICostBilling = &billing
-	price, err := DecodeAICostDispatchPricing(source.Specification, source.Group, billing.QuotaPerUSD, source.LedgerOnly)
+	price, err := currentAICostReferencePricing(source, rule.Unit)
 	if err != nil {
 		// Deliberately unpriced media is display-only. It can still record
 		// the operator's intended markup without inventing an executable rate.
 		var spec aicostModelSpec
-		if rule != (pricing.Rule{Unit: pricing.Tiered}) || json.Unmarshal(source.Specification, &spec) != nil || spec.BillingSource != "operator-unpriced-media" {
+		if source.CatalogPriceBasis != nil || rule != (pricing.Rule{Unit: pricing.Tiered}) || json.Unmarshal(source.Specification, &spec) != nil || spec.BillingSource != "operator-unpriced-media" {
 			return CurrentConfiguration{}, ErrPriceDraftConflict
 		}
 	} else if price.Unit() != rule.Unit {
@@ -171,4 +181,11 @@ func repriceCurrentAICost(c CurrentConfiguration, source PriceSource, billing AI
 		return CurrentConfiguration{}, ErrCatalogStorage
 	}
 	return c, nil
+}
+
+func currentAICostReferencePricing(source PriceSource, unit pricing.Unit) (AICostUSDPricing, error) {
+	if source.CatalogPriceBasis != nil {
+		return source.CatalogPriceBasis.pricing(source.ModelID, unit)
+	}
+	return DecodeAICostDispatchPricing(source.Specification, source.Group, source.AICostBilling.QuotaPerUSD, source.LedgerOnly)
 }
