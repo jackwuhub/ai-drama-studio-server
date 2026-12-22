@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -86,7 +88,11 @@ func TestAsyncTextServicePostgres(t *testing.T) {
 	const fixturePrice = `{"unit":"token","per_1000_uncached_input":"2","per_1000_output":"3","per_1000_cache_read":"0","per_1000_cache_write":"0"}`
 	const spec = `{"model_name":"async-service-fixture","model_type":"language","quota_type":0,"model_ratio":1,"completion_ratio":1,"enable_groups":["fixture"],"group_ratios":{"fixture":1}}`
 	const constraints = `{"activation_max_output_tokens":1024,"platform_text_config_version":1,"text_wire_protocols":["openai_chat"],"aicost_billing":{"group":"fixture","quota_per_usd":500000}}`
-	const prompt = "fixture-only-input"
+	prompt := "fixture-only-input"
+	loadRun := os.Getenv("ASYNC_SERVICE_TEST_500") == "1"
+	if loadRun {
+		prompt = "你好"
+	}
 	const completed = "First line\n第二行 — complete response."
 	exec := func(query string, args ...any) {
 		t.Helper()
@@ -118,13 +124,18 @@ func TestAsyncTextServicePostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	calls := 0
+	var loadCalls atomic.Int64
 	truncateResponse := false
 	limitResponse := false
 	var signalShutdown context.CancelFunc
 	client, err := textstream.NewClient("test-only-credential", func(_ http.RoundTripper) http.RoundTripper {
 		// This replaces the transport without retaining any path to a network.
 		return asyncServiceTransport(func(r *http.Request) (*http.Response, error) {
-			calls++
+			if loadRun {
+				loadCalls.Add(1)
+			} else {
+				calls++
+			}
 			var request struct {
 				Model    string                     `json:"model"`
 				Stream   *bool                      `json:"stream"`
@@ -135,7 +146,7 @@ func TestAsyncTextServicePostgres(t *testing.T) {
 				t.Fatalf("invalid mock upstream request: %+v, %v", request, err)
 			}
 			var count int
-			if err := pool.QueryRow(ctx, `SELECT count(*) FROM public.upstream_calls WHERE upstream_model_id=$1 AND status='submitting'`, model).Scan(&count); err != nil || count != 1 {
+			if err := pool.QueryRow(ctx, `SELECT count(*) FROM public.upstream_calls WHERE upstream_model_id=$1 AND status='submitting'`, model).Scan(&count); err != nil || count < 1 || (!loadRun && count != 1) {
 				t.Fatalf("upstream called without committed first-call fence: count=%d err=%v", count, err)
 			}
 			if limitResponse {
@@ -172,6 +183,44 @@ func TestAsyncTextServicePostgres(t *testing.T) {
 	}}
 	request := SubmitRequest{UserID: user, KeyID: key, ModelID: callName, Capability: "text", TextProtocol: TextOpenAI,
 		IdempotencyKey: "async-one", Body: []byte(`{"stream":false,"messages":[{"role":"user","content":"` + prompt + `"}]}`)}
+	if loadRun {
+		exec(`UPDATE public.wallets SET available_points=10000 WHERE user_id=$1`, user)
+		service.AsyncText.Capacity = AsyncQueueCapacity{Global: 512, PerUser: 512}
+		service.AsyncText.DispatchInterval = 5 * time.Millisecond
+		service.AsyncText.DispatchWorkers = 8
+		service.AsyncText.Quota = func(string, string) (string, time.Duration) { return "load-fixture", 5 * time.Millisecond }
+		workerCtx, stop := context.WithCancel(ctx)
+		workerDone := make(chan struct{})
+		go func() { defer close(workerDone); service.RunAsyncTextDispatch(workerCtx) }()
+		defer func() { stop(); <-workerDone }()
+		started := time.Now()
+		lastWave := started
+		for i := 0; i < 500; i++ {
+			if i > 0 && i%230 == 0 {
+				time.Sleep(time.Until(lastWave.Add(time.Second)))
+				lastWave = time.Now()
+			}
+			request.IdempotencyKey = fmt.Sprintf("load-fixture-%03d", i)
+			if result, err := service.AdmitAsyncText(ctx, request); err != nil || result.TaskID == "" || result.Replayed {
+				t.Fatalf("load fixture intake item %d: %+v %v", i, result, err)
+			}
+		}
+		var delivered int
+		for ctx.Err() == nil {
+			if err := pool.QueryRow(ctx, `SELECT count(*) FROM public.async_text_results`).Scan(&delivered); err != nil {
+				t.Fatal(err)
+			}
+			if delivered == 500 {
+				break
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		if delivered != 500 || loadCalls.Load() != 500 {
+			t.Fatalf("load fixture delivered=%d mock calls=%d", delivered, loadCalls.Load())
+		}
+		t.Logf("500 queued jobs and 500 mock responses persisted in %v", time.Since(started).Round(time.Millisecond))
+		return
+	}
 	invalid := request
 	invalid.Body = []byte(`{"stream":false,"messages":[{"role":"user","content":"fixture"}],"max_tokens":"bad"}`)
 	if _, err := service.AdmitAsyncText(ctx, invalid); !errors.Is(err, ErrStoreInput) {
