@@ -49,6 +49,16 @@ const currentConfigurationVerifySourceSQL = `SELECT COALESCE(s.source_scope=$2 A
 // current may be a revision-zero value holding only the offering ID and a
 // legacy price with a populated, previously verified channel scope.
 func PrepareCurrentConfiguration(ctx context.Context, db quoteReader, current, next CurrentConfiguration, forPublication bool) (CurrentConfiguration, error) {
+	return prepareCurrentConfiguration(ctx, db, current, next, forPublication, false, true)
+}
+
+// PrepareEditableConfiguration saves valid editor data even when the execution
+// adapter cannot represent it. The non-executable projection cannot admit jobs.
+func PrepareEditableConfiguration(ctx context.Context, db quoteReader, current, next CurrentConfiguration, executable bool) (CurrentConfiguration, error) {
+	return prepareCurrentConfiguration(ctx, db, current, next, false, true, executable)
+}
+
+func prepareCurrentConfiguration(ctx context.Context, db quoteReader, current, next CurrentConfiguration, forPublication, editor, executable bool) (CurrentConfiguration, error) {
 	if !validCatalogUUID(next.OfferingID) || current.OfferingID != "" && current.OfferingID != next.OfferingID ||
 		current.Revision < 0 || current.Revision == math.MaxInt64 {
 		return CurrentConfiguration{}, ErrCatalogInput
@@ -101,7 +111,21 @@ func PrepareCurrentConfiguration(ctx context.Context, db quoteReader, current, n
 	if next.VerifiedChannelScope != "" && next.VerifiedChannelScope != c.Scope {
 		return CurrentConfiguration{}, &ActivationBlocker{Reason: "售价与当前渠道的来源不一致。"}
 	}
-	return deriveCurrentConfiguration(c, current, next, status == "published")
+	if executable {
+		prepared, err := deriveCurrentConfiguration(c, current, next, status == "published")
+		if err == nil || !editor || !errors.Is(err, ErrActivationConfiguration) {
+			return prepared, err
+		}
+	}
+	// Keep source verification and pricing validation above this fallback.
+	next.EndpointType = c.Capability
+	if c.Capability == "text" {
+		next.EndpointType = "chat"
+	}
+	next.ExecutionConstraints = []byte(`{"publication_only":true}`)
+	next.PublicParameters = []byte(`{}`)
+	next.PublicPriceRule = "按已保存售价计费"
+	return next, nil
 }
 
 func clearCurrentConfigurationProjection(next *CurrentConfiguration) {

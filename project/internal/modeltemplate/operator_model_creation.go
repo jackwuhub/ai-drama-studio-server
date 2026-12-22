@@ -47,13 +47,8 @@ func (s *Service) CreateOperatorModel(ctx context.Context, catalog models.Catalo
 		return result, ErrInvalid
 	}
 	template.ModelID = publicID
-	if err := ValidateEditable(template); err != nil {
+	if err := ValidateOperatorFields(template); err != nil {
 		return result, err
-	}
-	for _, c := range template.Capabilities {
-		if !allowsCapability(candidate.ModelType(), candidate.UpstreamModelID(), c.ID) {
-			return result, invalid(c.ID, "该能力与当前模型分类不符，请移除后重试")
-		}
 	}
 	raw, err := json.Marshal(template)
 	if err != nil || len(raw) > 128<<10 {
@@ -61,7 +56,8 @@ func (s *Service) CreateOperatorModel(ctx context.Context, catalog models.Catalo
 	}
 	err = pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 		var err error
-		result.Configuration, err = candidate.WriteInitialConfiguration(ctx, tx, raw, description)
+		executable := Validate(template) == nil && ValidateModelType(Template{ModelID: candidate.UpstreamModelID(), Capabilities: template.Capabilities}, candidate.ModelType()) == nil
+		result.Configuration, err = candidate.WriteInitialConfiguration(ctx, tx, raw, description, executable)
 		if err != nil {
 			return err
 		}

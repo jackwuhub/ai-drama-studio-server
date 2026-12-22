@@ -91,13 +91,15 @@ func freezeConfiguredVideo(p *preparedActivation, version int64, raw []byte) err
 			}
 			seen[field.Name] = "count"
 			spec.Minimum, spec.Maximum = videoduration.MinimumSeconds, videoduration.MaximumSeconds
-			if field.Minimum != nil {
+			if len(field.Numbers) > 0 {
+				spec.Minimum, spec.Maximum = slices.Min(field.Numbers), slices.Max(field.Numbers)
+			} else if field.Minimum != nil {
 				spec.Minimum = *field.Minimum
 			}
-			if field.Maximum != nil {
+			if len(field.Numbers) == 0 && field.Maximum != nil {
 				spec.Maximum = *field.Maximum
 			}
-			if field.Step != nil {
+			if len(field.Numbers) == 0 && field.Step != nil {
 				if *field.Step == 0 {
 					return block("视频时长步长无效。")
 				}
@@ -107,14 +109,7 @@ func freezeConfiguredVideo(p *preparedActivation, version int64, raw []byte) err
 				return block("视频时长须为可表示的正整数，且最小值不能大于最大值。")
 			}
 			spec.Numbers = field.Numbers
-			for _, n := range spec.Numbers {
-				if !spec.AcceptsNumber(n) {
-					return block("视频时长选项与范围或步长不一致。")
-				}
-			}
-			if len(spec.Numbers) > 0 {
-				spec.Maximum = slices.Max(spec.Numbers)
-			} else if spec.Step > 0 {
+			if len(spec.Numbers) == 0 && spec.Step > 0 {
 				spec.Maximum -= (spec.Maximum - spec.Minimum) % spec.Step
 			}
 			if !spec.AcceptsNumber(spec.Maximum) {

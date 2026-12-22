@@ -154,8 +154,9 @@ const popupContainer = (trigger?: HTMLElement) => trigger?.closest<HTMLElement>(
                   <div v-if="priceUnit"><dt>计费方式</dt><dd>{{ priceUnitLabels[priceUnit] }}</dd></div>
                   <div v-if="newModel?.price.operator_declared"><dt>计费组</dt><dd>{{ newModel.price.operator_declared.billing_group }}</dd></div>
                    <div v-if="newModel?.price.operator_declared?.upstream_usd"><dt>声明的上游单价（元）</dt><dd>{{ formatBusinessNumber(newModel.price.operator_declared.upstream_usd) }}</dd></div>
-                   <div v-for="row in priceRows" :key="row.field"><dt>{{ priceFieldLabels[row.field] }}（积分）</dt><dd>{{ formatBusinessNumber(row.value) }}</dd></div>
-                </dl>
+                    <div v-for="row in priceRows" :key="row.field"><dt>{{ current?.legacy_price_conversion ? '旧换算 · ' : current?.legacy_price_version_id ? '待保存 · ' : newModel ? '' : '已保存 · ' }}{{ priceFieldLabels[row.field] }}（积分）</dt><dd>{{ formatBusinessNumber(row.value) }}</dd></div>
+                 </dl>
+                 <p v-if="current?.legacy_price_conversion" class="muted">此版本仍用旧换算。保存时按 1 元 = 1 积分重算，不改历史任务。</p>
                 <label v-if="supportsMarkup" for="model-price-markup">加价百分比</label>
                 <a-input v-if="supportsMarkup" id="model-price-markup" v-model:value="markupInput" inputmode="decimal" suffix="%" :disabled="draftBusy"
                   :status="markupValid ? undefined : 'error'" aria-describedby="model-price-markup-help" />

@@ -77,7 +77,7 @@ func (s CatalogStore) PrepareOperatorModelCreation(ctx context.Context, operator
 // WriteInitialConfiguration creates the sole current configuration, reusing
 // the model identity when a removed offering is re-added. A competing save of
 // an active offering conflicts rather than overwriting its configuration.
-func (p PreparedOperatorModelCreation) WriteInitialConfiguration(ctx context.Context, tx pgx.Tx, specification []byte, publicDescription string) (CurrentConfiguration, error) {
+func (p PreparedOperatorModelCreation) WriteInitialConfiguration(ctx context.Context, tx pgx.Tx, specification []byte, publicDescription string, executable bool) (CurrentConfiguration, error) {
 	var empty CurrentConfiguration
 	if tx == nil || !validCatalogUUID(p.operator) || p.price.PublicModelID == "" || !json.Valid(specification) {
 		return empty, ErrCatalogInput
@@ -194,9 +194,9 @@ func (p PreparedOperatorModelCreation) WriteInitialConfiguration(ctx context.Con
 	if err != nil {
 		return empty, err
 	}
-	next, err := PrepareCurrentConfiguration(ctx, tx, empty, CurrentConfiguration{
+	next, err := PrepareEditableConfiguration(ctx, tx, empty, CurrentConfiguration{
 		OfferingID: id, Specification: specification, BillingUnit: string(p.price.Rule.Unit), PricingRule: rule, UpstreamReference: reference,
-	}, false)
+	}, executable)
 	if err != nil {
 		return empty, err
 	}

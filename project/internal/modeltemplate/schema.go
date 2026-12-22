@@ -211,6 +211,16 @@ func allowsCapability(modelType, model, capability string) bool {
 }
 
 func Validate(t Template) error {
+	return validateTemplate(t, false)
+}
+
+// ValidateOperatorFields checks the editor's data, not whether the supplier or
+// execution adapter can use the selected feature combination.
+func ValidateOperatorFields(t Template) error {
+	return validateTemplate(t, true)
+}
+
+func validateTemplate(t Template, editor bool) error {
 	if err := validateModelID(t.ModelID); err != nil {
 		return err
 	}
@@ -219,7 +229,10 @@ func Validate(t Template) error {
 	}
 	ids := map[string]bool{}
 	for _, c := range t.Capabilities {
-		if _, err := ResolveRoute(c, t.ModelID); err != nil {
+		if editor && (!namePattern.MatchString(c.ID) || !namePattern.MatchString(c.Adapter)) {
+			return invalid("adapter", "能力或适配器标识无效")
+		}
+		if _, err := ResolveRoute(c, t.ModelID); err != nil && !editor {
 			return err
 		}
 		if ids[c.ID] || !cleanLabel(c.Label) {
@@ -230,9 +243,9 @@ func Validate(t Template) error {
 			return invalid(c.ID, "配置项过多")
 		}
 		if transport := c.MediaInputTransport; transport != "" {
-			if (transport != "multipart" && transport != "url") || len(c.Inputs) == 0 ||
+			if (transport != "multipart" && transport != "url") || !editor && (len(c.Inputs) == 0 ||
 				c.ID == "video_upscale" && transport != "url" ||
-				(c.Adapter != "aicost_video" && (c.Adapter != "openai_image" || c.ID != "image_edit" && c.ID != "image_generation")) {
+				(c.Adapter != "aicost_video" && (c.Adapter != "openai_image" || c.ID != "image_edit" && c.ID != "image_generation"))) {
 				return invalid("media_input_transport", "该能力不支持所选素材传输方式")
 			}
 		}
@@ -242,7 +255,7 @@ func Validate(t Template) error {
 				return invalid(c.ID, "参数名称重复或无效")
 			}
 			names[f.Name] = true
-			if !allowedParameter(c.ID, f.Name) {
+			if !editor && !allowedParameter(c.ID, f.Name) {
 				return invalid(f.Name, "该参数尚未接入通用协议")
 			}
 			if f.Name == "prompt" && f.Type != "text" {
@@ -256,13 +269,13 @@ func Validate(t Template) error {
 			if !allowedInput(in.Name) || names[in.Name] || !cleanLabel(in.Label) || in.MaxCount < 1 || in.MaxCount > 100 || in.MaxBytes < 1 || in.MaxBytes > 1<<30 || len(in.MIMETypes) < 1 || len(in.MIMETypes) > 10 {
 				return invalid(in.Name, "素材配置无效")
 			}
-			if !allowsCapabilityInput(c.ID, in.Name) {
+			if !editor && !allowsCapabilityInput(c.ID, in.Name) {
 				return invalid(in.Name, "此素材类型不适用于当前生成模板")
 			}
-			if c.ID == "video_upscale" && (in.Name != "videos" || in.MaxCount != 1) {
+			if !editor && c.ID == "video_upscale" && (in.Name != "videos" || in.MaxCount != 1) {
 				return invalid(in.Name, "视频超分需要单个源视频")
 			}
-			if (in.Name == "start_frame" || in.Name == "end_frame") && in.MaxCount != 1 {
+			if !editor && (in.Name == "start_frame" || in.Name == "end_frame") && in.MaxCount != 1 {
 				return invalid(in.Name, "首尾帧各只能一张")
 			}
 			names[in.Name] = true
@@ -282,7 +295,7 @@ func Validate(t Template) error {
 					required = true
 				}
 			}
-			if !required {
+			if !editor && !required {
 				return invalid(c.ID, "此能力必须配置必填参考图片或源视频")
 			}
 		}
@@ -311,7 +324,7 @@ func Validate(t Template) error {
 				}
 				options := map[string]Field{}
 				for _, f := range c.Parameters {
-					if f.Type == "enum" || f.Name == "duration_seconds" && f.Type == "integer" && strings.HasPrefix(c.ID, "video_") {
+					if f.Type == "enum" || f.Name == "duration_seconds" && f.Type == "integer" && (editor || strings.HasPrefix(c.ID, "video_")) {
 						options[f.Name] = f
 					}
 				}
@@ -393,6 +406,7 @@ func allowedMIME(name, mime string) bool {
 	return false
 }
 func validateField(f Field) error {
+	f = effectiveField(f)
 	switch f.Type {
 	case "text", "boolean", "enum", "integer", "number":
 	default:
@@ -447,7 +461,17 @@ func validateField(f Field) error {
 	}
 	return nil
 }
+
+// Explicit duration choices replace inherited range controls.
+func effectiveField(f Field) Field {
+	if f.Name == "duration_seconds" && f.Type == "integer" && len(f.AllowedValues) > 0 {
+		f.Minimum, f.Maximum, f.Step = nil, nil, nil
+	}
+	return f
+}
+
 func validateValue(f Field, raw json.RawMessage) error {
+	f = effectiveField(f)
 	var value any
 	if json.Unmarshal(raw, &value) != nil || value == nil {
 		return invalid(f.Name, "值无效")

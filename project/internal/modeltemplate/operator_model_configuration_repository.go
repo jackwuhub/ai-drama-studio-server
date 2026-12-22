@@ -25,22 +25,24 @@ type UpdateOperatorModelInput struct {
 // OperatorModelConfigurationView is safe for the operator client. No raw
 // upstream pricing source, private request contract, or credential is exposed.
 type OperatorModelConfigurationView struct {
-	PublicModelID        string                       `json:"public_model_id"`
-	OfferingID           string                       `json:"offering_id"`
-	UpstreamModelID      string                       `json:"upstream_model_id"`
-	ModelType            string                       `json:"model_type"`
-	Status               string                       `json:"status"`
-	Revision             int64                        `json:"revision"`
-	ConfigToken          string                       `json:"config_token,omitempty"`
-	Template             Template                     `json:"template"`
-	PublicDescription    string                       `json:"public_description"`
-	BillingUnit          string                       `json:"billing_unit,omitempty"`
-	PricingRule          *pricing.Rule                `json:"pricing_rule,omitempty"`
-	PricePreview         *models.OperatorPricePreview `json:"price_preview,omitempty"`
-	MarkupPercent        string                       `json:"markup_percent,omitempty"`
-	SupportsMarkupEdit   bool                         `json:"supports_markup_edit"`
-	LegacyPriceVersionID string                       `json:"legacy_price_version_id,omitempty"`
-	UpdatedAt            *time.Time                   `json:"updated_at,omitempty"`
+	PublicModelID         string                       `json:"public_model_id"`
+	OfferingID            string                       `json:"offering_id"`
+	UpstreamModelID       string                       `json:"upstream_model_id"`
+	ModelType             string                       `json:"model_type"`
+	Status                string                       `json:"status"`
+	Revision              int64                        `json:"revision"`
+	ConfigToken           string                       `json:"config_token,omitempty"`
+	Template              Template                     `json:"template"`
+	PublicDescription     string                       `json:"public_description"`
+	BillingUnit           string                       `json:"billing_unit,omitempty"`
+	PricingRule           *pricing.Rule                `json:"pricing_rule,omitempty"`
+	PricePreview          *models.OperatorPricePreview `json:"price_preview,omitempty"`
+	LegacyPriceConversion bool                         `json:"legacy_price_conversion,omitempty"`
+	DisplayOnly           bool                         `json:"display_only,omitempty"`
+	MarkupPercent         string                       `json:"markup_percent,omitempty"`
+	SupportsMarkupEdit    bool                         `json:"supports_markup_edit"`
+	LegacyPriceVersionID  string                       `json:"legacy_price_version_id,omitempty"`
+	UpdatedAt             *time.Time                   `json:"updated_at,omitempty"`
 }
 
 type operatorModelIdentity struct {
@@ -83,6 +85,21 @@ func operatorModelView(id operatorModelIdentity, c models.CurrentConfiguration, 
 		}
 	}
 	if len(c.PricingRule) > 0 {
+		v.LegacyPriceConversion = models.HasLegacyAICostConversion(c)
+		var execution struct {
+			PublicationOnly bool `json:"publication_only"`
+		}
+		if json.Unmarshal(c.ExecutionConstraints, &execution) == nil {
+			v.DisplayOnly = execution.PublicationOnly
+		}
+		// A price-only draft is not serving traffic. Present its normalized
+		// editable price; adoption persists a new version on save.
+		if legacyPriceID != "" && v.LegacyPriceConversion {
+			if normalized, changed, err := models.NormalizeCurrentAICostPrice(c); err == nil && changed {
+				c = normalized
+				v.LegacyPriceConversion = false
+			}
+		}
 		v.PricingRule = new(pricing.Rule)
 		if err := json.Unmarshal(c.PricingRule, v.PricingRule); err != nil || string(v.PricingRule.Unit) != c.BillingUnit {
 			return OperatorModelConfigurationView{}, ErrStorage
@@ -163,7 +180,7 @@ func (s *Service) UpdateOperatorModel(ctx context.Context, operator, publicModel
 			return OperatorModelConfigurationView{}, ErrInvalid
 		}
 	}
-	if err := ValidateEditable(input.Template); err != nil {
+	if err := ValidateOperatorFields(input.Template); err != nil {
 		return OperatorModelConfigurationView{}, err
 	}
 	raw, err := json.Marshal(input.Template)
@@ -211,11 +228,6 @@ func (s *Service) UpdateOperatorModel(ctx context.Context, operator, publicModel
 		if input.Template.ModelID != id.offeringID && input.Template.ModelID != id.modelID {
 			return ErrInvalid
 		}
-		for _, c := range input.Template.Capabilities {
-			if !allowsCapability(id.modelType, id.upstreamID, c.ID) {
-				return invalid(c.ID, "该能力与当前模型分类不符，请移除后重试")
-			}
-		}
 		current, err := models.ReadCurrentConfiguration(ctx, tx, id.offeringID)
 		if input.ExpectedRevision == 0 {
 			if !errors.Is(err, pgx.ErrNoRows) {
@@ -250,7 +262,8 @@ func (s *Service) UpdateOperatorModel(ctx context.Context, operator, publicModel
 		if err != nil {
 			return err
 		}
-		next, err = models.PrepareCurrentConfiguration(ctx, tx, current, next, id.status == "published")
+		executable := Validate(input.Template) == nil && ValidateModelType(Template{ModelID: id.upstreamID, Capabilities: input.Template.Capabilities}, id.modelType) == nil
+		next, err = models.PrepareEditableConfiguration(ctx, tx, current, next, executable)
 		if err != nil {
 			return err
 		}

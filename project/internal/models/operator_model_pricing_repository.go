@@ -108,6 +108,13 @@ func UpdateCurrentPriceMarkup(c CurrentConfiguration, markup string) (CurrentCon
 	return repriceCurrentAICost(c, source, billing)
 }
 
+// HasLegacyAICostConversion reports whether this stored price uses an old factor.
+func HasLegacyAICostConversion(c CurrentConfiguration) bool {
+	var source PriceSource
+	return strictJSON(c.UpstreamReference, &source) == nil && source.Provider == "aicost" &&
+		source.AICostBilling != nil && source.AICostBilling.PointsPerUSD != AICostPointsPerYuan
+}
+
 // NormalizeCurrentAICostPrice rebuilds a mutable current price from its pinned
 // quote basis and original markup, replacing only the old FX conversion.
 // Callers must prepare and save the new publication projection in a transaction.

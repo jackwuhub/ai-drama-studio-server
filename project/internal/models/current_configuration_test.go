@@ -106,6 +106,10 @@ func TestPrepareCurrentConfigurationUsesFinalPriceAndTemplate(t *testing.T) {
 	if _, err := PrepareCurrentConfiguration(t.Context(), currentTestIdentity(t, "published", false), prepared, price, false); !errors.Is(err, ErrActivationConfiguration) {
 		t.Fatalf("unsupported live template silently accepted: %v", err)
 	}
+	editable, err := PrepareEditableConfiguration(t.Context(), currentTestIdentity(t, "published", false), prepared, price, true)
+	if err != nil || !publicationOnly(editable.ExecutionConstraints) || string(editable.Specification) != string(price.Specification) {
+		t.Fatalf("editor must retain input without activating an unsupported route: %+v, %v", editable, err)
+	}
 }
 
 func TestPrepareCurrentConfigurationRejectsRunnableDowngrade(t *testing.T) {

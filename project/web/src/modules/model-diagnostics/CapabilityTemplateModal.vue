@@ -40,6 +40,8 @@ const imageInputs = ['images', 'start_frame', 'end_frame']
 const allowedIds = computed<ModelCapability['id'][]>(() => modelType.value === 'video' && ['火山-超分-720p', '火山-超分-1080p'].includes(props.importModelId ?? modelId)
   ? ['video_upscale'] : capabilityIds[modelType.value] ?? [])
 const allowedPresets = computed(() => allowedIds.value.flatMap(id => presets.value.filter(preset => preset.id === id)))
+const unrestrictedEditor = computed(() => !!(props.saveConfiguration || props.createConfiguration))
+const editorPresets = computed(() => unrestrictedEditor.value ? presets.value : allowedPresets.value)
 const mediaPreset = computed(() => modelType.value === 'image' || modelType.value === 'video' ? allowedPresets.value[0] : undefined)
 const enabledCapability = (id: string) => template.value.capabilities.find(c => c.id === id)
 const current = computed(() => enabledCapability(selected.value))
@@ -84,6 +86,7 @@ const textParameterOptions = [promptOption, ['max_output_tokens', '最大输出 
 const inputLabels: Record<string, string> = { images: '参考图片', videos: '源视频', audios: '参考音频（audios）', audio_reference: '参考音频（audio_reference）', start_frame: '首帧', end_frame: '尾帧' }
 const textAdapters = { text_chat: 'openai_chat', text_responses: 'openai_responses', text_claude: 'claude_messages', text_gemini: 'gemini_text' } as const
 function allowedInputNames(id?: ModelCapability['id']): string[] {
+  if (unrestrictedEditor.value) return Object.keys(inputLabels)
   switch (id) {
     case 'image_generation': case 'image_edit': return ['images']
     case 'video_generation': return [...imageInputs, 'videos', 'audios', 'audio_reference']
@@ -99,6 +102,7 @@ function adapterValues(id: ModelCapability['id']): ModelCapability['adapter'][] 
   return []
 }
 function supportsMediaTransport(capability: ModelCapability) {
+  if (unrestrictedEditor.value) return capability.inputs.length > 0
   return capability.inputs.some(input => allowedInputNames(capability.id).includes(input.name)) && (
     ['image_generation', 'image_edit'].includes(capability.id) && capability.adapter === 'openai_image' ||
     capability.id.startsWith('video_') && capability.id !== 'video_upscale' && capability.adapter === 'aicost_video'
@@ -113,7 +117,7 @@ function setMediaTransport(value: ModelCapability['media_input_transport']) {
 }
 function setAdapter(adapter: ModelCapability['adapter']) {
   const c = current.value
-  if (busy.value || !c || !adapterValues(c.id).includes(adapter)) return
+  if (busy.value || !c || !(unrestrictedEditor.value ? Object.hasOwn(adapterLabels, adapter) : adapterValues(c.id).includes(adapter))) return
   c.adapter = adapter
   if (!supportsMediaTransport(c)) delete c.media_input_transport
 }
@@ -137,7 +141,7 @@ const adapterLabels: Record<ModelCapability['adapter'], string> = {
   openai_chat: 'OpenAI Chat Completions', openai_responses: 'OpenAI Responses', claude_messages: 'Claude Messages', gemini_text: 'Gemini 文本',
   openai_image: 'OpenAI 图片', gemini_image: 'Gemini 图片', aicost_video: 'AICost 视频',
 }
-const adapterOptions = computed(() => current.value ? adapterValues(current.value.id).map(value => ({ value, label: adapterLabels[value] })) : [])
+const adapterOptions = computed(() => current.value ? (unrestrictedEditor.value ? Object.keys(adapterLabels) as ModelCapability['adapter'][] : adapterValues(current.value.id)).map(value => ({ value, label: adapterLabels[value] })) : [])
 const routes = computed<{ path: string; condition?: string }[]>(() => {
   const c = current.value
   if (!c || !adapterOptions.value.some(({ value }) => value === c.adapter)) return []
@@ -267,8 +271,8 @@ onMounted(() => {
   })
 })
 function selectProtocol(id: string) {
-  if (busy.value || !loaded.value || modelType.value !== 'text') return
-  const preset = allowedPresets.value.find(p => p.id === id)
+  if (busy.value || !loaded.value || (!unrestrictedEditor.value && modelType.value !== 'text')) return
+  const preset = editorPresets.value.find(p => p.id === id)
   if (!preset) return
   if (!enabledCapability(id)) {
     const previous = detachedCapabilities.get(id)
@@ -279,13 +283,14 @@ function selectProtocol(id: string) {
 }
 function removeCapability(id: string) {
   const c = enabledCapability(id)
-  if (busy.value || !loaded.value || !c || id === mediaPreset.value?.id) return
+  if (busy.value || !loaded.value || !c || (!unrestrictedEditor.value && id === mediaPreset.value?.id)) return
   detachedCapabilities.set(id, copy(c))
   template.value.capabilities = template.value.capabilities.filter(c => c.id !== id)
   if (selected.value === id) selected.value = mediaPreset.value?.id ?? template.value.capabilities[0]?.id ?? ''
 }
 
 function availableParameters(c: ModelCapability) {
+  if (unrestrictedEditor.value) return [...mediaParameterOptions, ...textParameterOptions.slice(1)]
   if (c.id.startsWith('text_')) return textParameterOptions.filter(([name]) => !(name === 'temperature' && c.id === 'text_responses'))
   const available = c.id === 'video_upscale' ? ['resolution', 'fps']
     : c.id.startsWith('video_') ? ['prompt', 'duration_seconds', 'resolution', 'aspect_ratio', 'size']
@@ -309,7 +314,7 @@ function orderedRows(c: ModelCapability): FieldRow[] {
 const fieldRows = computed(() => current.value ? orderedRows(current.value) : [])
 const capsules = computed<Capsule[]>(() => {
   const c = current.value
-  if (!c || !allowedIds.value.includes(c.id)) return []
+  if (!c || (!unrestrictedEditor.value && !allowedIds.value.includes(c.id))) return []
   const present = new Set(fieldRows.value.map(row => row.name))
   return [
     ...availableParameters(c).map(([name, label]) => ({ name, label, kind: 'parameter' as const })),
@@ -318,9 +323,8 @@ const capsules = computed<Capsule[]>(() => {
 })
 const activeInput = (name: string) => current.value?.inputs.find(input => input.name === name)
 const activeField = (name: string) => current.value?.parameters.find(field => field.name === name)
-const usedByRule = (name: string) => current.value?.rules.some(rule => rule.fields.includes(name)) ?? false
-const mandatorySource = (name: string) => current.value?.id === 'video_upscale' && name === 'videos'
-const fileCountLimit = (name: string) => mandatorySource(name) || name === 'start_frame' || name === 'end_frame' ? 1 : 100
+const lockedField = (name: string) => !unrestrictedEditor.value && (current.value?.id === 'video_upscale' && name === 'videos' || current.value?.rules.some(rule => rule.fields.includes(name)))
+const fileCountLimit = (name: string) => !unrestrictedEditor.value && (current.value?.id === 'video_upscale' && name === 'videos' || name === 'start_frame' || name === 'end_frame') ? 1 : 100
 const optionEntry = ref<Record<string, string>>({})
 const optionErrors = ref<Record<string, string>>({})
 const announcement = ref('')
@@ -355,10 +359,11 @@ function addField(name: string) {
 }
 function removeField(name: string) {
   const c = current.value, field = activeInput(name) ?? activeField(name)
-  if (!c || !field || busy.value || usedByRule(name) || mandatorySource(name)) return
+  if (!c || !field || busy.value || lockedField(name)) return
   detachedFields.set(`${c.id}:${name}`, copy(field))
   c.parameters = c.parameters.filter(field => field.name !== name)
   c.inputs = c.inputs.filter(input => input.name !== name)
+  c.rules = c.rules.filter(rule => !rule.fields.includes(name))
   c.field_order = orderedRows(c).map(row => row.name)
   if (!supportsMediaTransport(c)) delete c.media_input_transport
   delete optionEntry.value[name]; delete optionErrors.value[name]
@@ -433,6 +438,7 @@ const fieldOptions = computed(() => fieldRows.value.map(row => ({ value: row.nam
 function optionsFor(name: string) {
   const field = activeField(name)
   if (field?.name === 'duration_seconds' && field.type === 'integer') {
+    if (field.allowed_values?.length) return field.allowed_values.map(value => ({ value: String(value), label: `${value} 秒` }))
     return Array.from({ length: 11 }, (_, i) => i + 5).filter(value => value >= (field.minimum ?? 5) && value <= (field.maximum ?? 15) &&
       (!field.step || (value - (field.minimum ?? 0)) % field.step === 0) && (!field.allowed_values?.length || field.allowed_values.includes(value)))
       .map(value => ({ value: String(value), label: `${value} 秒` }))
@@ -464,7 +470,7 @@ function commonToggle(name: string, checked: boolean) {
 function setCommonFileCount(name: string, value: number | string | null) {
   const input = activeInput(name)
   const count = Number(value)
-  if (!busy.value && input && !mandatorySource(name) && Number.isInteger(count) && count >= 1 && count <= fileCountLimit(name)) input.max_count = count
+  if (!busy.value && input && Number.isInteger(count) && count >= 1 && count <= fileCountLimit(name)) input.max_count = count
 }
 function addCommonOption(field: CapabilityField) {
   if (busy.value) return
@@ -528,7 +534,7 @@ async function save() {
       savedStatus.value = saved.status
       savedModelType.value = saved.model_type
       unsaved.value = false
-      success.value = saved.status === 'published' ? '配置已保存，模型保持上架。新请求使用此配置。' : '配置已保存。'
+      success.value = saved.display_only ? '配置已保存，当前仅展示，不接收新调用。' : '配置已保存。'
       emit('saved', saved.status === 'published' ? 'published' : 'draft', saved.public_description)
       return
     }
@@ -545,7 +551,7 @@ async function save() {
   if (created) emit('created', created)
 }
 const validTemplate = computed(() => loaded.value && !busy.value && !invalidCapabilities.value.length)
-const canSave = computed(() => validTemplate.value && !props.saveBlocked && !creationCommitted.value)
+const canSave = computed(() => (props.saveConfiguration || props.createConfiguration ? loaded.value && !busy.value : validTemplate.value) && !props.saveBlocked && !creationCommitted.value)
 const canTest = computed(() => validTemplate.value && !props.createConfiguration && template.value.capabilities.length > 0)
 function currentTestTemplate() { return canTest.value ? copy(template.value) : undefined }
 defineExpose({ save, canSave, canTest, currentTestTemplate, error, success })
@@ -555,7 +561,7 @@ defineExpose({ save, canSave, canTest, currentTestTemplate, error, success })
   <a-config-provider component-size="small">
   <div class="capability-workspace">
     <a-alert v-if="liveEditing" class="live-save-notice" type="warning" show-icon
-      :message="saveConfiguration ? '此模型已上架。兼容的配置保存后，新调用将立即使用，无需先下架。' : '此模型已上架。保存后，新调用将立即使用此配置，无需先测试或下架。'" />
+      :message="saveConfiguration ? '此模型已上架。配置可直接保存；无法执行的配置不会接收新调用。' : '此模型已上架。保存后，新调用将立即使用此配置，无需先测试或下架。'" />
     <div ref="editorScroll" class="editor-scroll" aria-label="模型配置内容" role="region" tabindex="0">
     <header class="model-context">
       <a-tag color="blue">{{ modelTypeLabels[modelType] }}</a-tag>
@@ -565,16 +571,16 @@ defineExpose({ save, canSave, canTest, currentTestTemplate, error, success })
       </div>
     </header>
     <slot name="introduction" />
-    <div v-if="loaded && (modelType === 'text' || incompatibleCapabilities.length)" class="protocol-bar">
-      <div v-if="modelType === 'text'" class="protocol-list" aria-label="文本协议">
-        <strong>文本协议</strong>
-        <a-button v-for="preset in allowedPresets" :key="preset.id" size="small" :type="selected === preset.id ? 'primary' : 'default'"
+    <div v-if="loaded && (unrestrictedEditor || modelType === 'text' || incompatibleCapabilities.length)" class="protocol-bar">
+      <div v-if="unrestrictedEditor || modelType === 'text'" class="protocol-list" aria-label="配置能力">
+        <strong>{{ unrestrictedEditor ? '配置能力' : '文本协议' }}</strong>
+        <a-button v-for="preset in editorPresets" :key="preset.id" size="small" :type="selected === preset.id ? 'primary' : 'default'"
           :aria-pressed="selected === preset.id" :disabled="busy" @click="selectProtocol(preset.id)">
-          {{ adapterLabels[preset.adapter] }} <template v-if="!enabledCapability(preset.id)">＋</template>
+          {{ unrestrictedEditor ? capabilityLabel(preset) : adapterLabels[preset.adapter] }} <template v-if="!enabledCapability(preset.id)">＋</template>
         </a-button>
-        <a-button v-if="current && allowedIds.includes(current.id)" danger type="link" size="small" :disabled="busy" @click="removeCapability(current.id)">移除此协议</a-button>
+        <a-button v-if="current && (unrestrictedEditor || allowedIds.includes(current.id))" danger type="link" size="small" :disabled="busy" @click="removeCapability(current.id)">移除此协议</a-button>
       </div>
-      <details v-if="incompatibleCapabilities.length" class="advanced-warning">
+      <details v-if="incompatibleCapabilities.some(item => !editorPresets.some(preset => preset.id === item.id))" class="advanced-warning">
         <summary>有 {{ formatBusinessNumber(incompatibleCapabilities.length) }} 项历史配置需要核对</summary>
         <div class="protocol-list">
           <a-button v-if="mediaPreset" size="small" :disabled="busy" @click="selected = mediaPreset.id">返回{{ capabilityLabel(mediaPreset) }}</a-button>
@@ -590,7 +596,7 @@ defineExpose({ save, canSave, canTest, currentTestTemplate, error, success })
         <a-button v-if="mediaPreset" :disabled="busy" size="small" @click="enableMedia">启用{{ capabilityLabel(mediaPreset) }}</a-button>
       </template>
       <template v-else>
-          <a-alert v-if="currentIssues.length" class="capability-issues" type="warning" show-icon message="配置需要调整">
+          <a-alert v-if="!unrestrictedEditor && currentIssues.length" class="capability-issues" type="warning" show-icon message="配置需要调整">
             <template #description>
               <ul><li v-for="issue in currentIssues" :key="issue">{{ issue }}</li></ul>
               <div v-if="!allowedIds.includes(current.id)" class="protocol-list">
@@ -606,10 +612,10 @@ defineExpose({ save, canSave, canTest, currentTestTemplate, error, success })
           <div v-for="name in commonInputs" :key="name" class="common-row">
             <strong>{{ activeInput(name)?.label ?? inputLabels[name] }}</strong>
             <template v-for="input in [activeInput(name)]" :key="name">
-              <a-switch :checked="!!input" :aria-label="`启用${inputLabels[name]}`" :disabled="busy || usedByRule(name) || mandatorySource(name)" @change="(checked: boolean) => commonToggle(name, checked)" />
+              <a-switch :checked="!!input" :aria-label="`启用${inputLabels[name]}`" :disabled="busy || lockedField(name)" @change="(checked: boolean) => commonToggle(name, checked)" />
               <div v-if="input" class="common-controls">
                 <span class="muted">{{ input.required ? '必填' : '选填' }} · 最多</span>
-                <a-input-number :value="input.max_count" :aria-label="`${inputLabels[name]}最多数量`" :min="1" :max="fileCountLimit(name)" :precision="0" :disabled="busy || mandatorySource(name)" @change="(value: number | string | null) => setCommonFileCount(name, value)" />
+                <a-input-number :value="input.max_count" :aria-label="`${inputLabels[name]}最多数量`" :min="1" :max="fileCountLimit(name)" :precision="0" :disabled="busy" @change="(value: number | string | null) => setCommonFileCount(name, value)" />
                 <span class="muted">{{ name === 'images' ? '张' : '段' }}</span>
               </div>
             </template>
@@ -619,7 +625,7 @@ defineExpose({ save, canSave, canTest, currentTestTemplate, error, success })
           <h3 class="pane-heading">生成参数</h3>
           <div v-for="{ name, label, field } in commonParameters" :key="name" class="common-row">
             <strong>{{ field?.label ?? label }}</strong>
-            <a-switch :checked="!!field" :aria-label="`启用${label}`" :disabled="busy || usedByRule(name)" @change="(checked: boolean) => commonToggle(name, checked)" />
+            <a-switch :checked="!!field" :aria-label="`启用${label}`" :disabled="busy || lockedField(name)" @change="(checked: boolean) => commonToggle(name, checked)" />
             <div v-if="field" class="common-controls">
               <span class="muted">{{ field.required ? '必填' : '选填' }}</span>
               <template v-if="commonChoiceField(field)">
@@ -640,7 +646,7 @@ defineExpose({ save, canSave, canTest, currentTestTemplate, error, success })
             </div>
           </div>
         </section>
-          <details v-if="modelType !== 'text'" class="advanced-setting advanced-pane">
+           <details v-if="unrestrictedEditor || modelType !== 'text'" class="advanced-setting advanced-pane">
             <summary>高级设置 <small v-if="current.rules.length">· {{ formatBusinessNumber(current.rules.length) }} 条组合规则</small></summary>
             <a-form layout="vertical" :disabled="busy">
               <div class="settings-grid">
@@ -650,7 +656,7 @@ defineExpose({ save, canSave, canTest, currentTestTemplate, error, success })
                   <a-select :value="current.media_input_transport ?? 'multipart'" :options="mediaTransportOptions" @change="setMediaTransport" />
                 </a-form-item>
               </div>
-              <p v-if="current.id === 'video_upscale'" class="muted">视频超分固定使用临时 HTTPS 链接。</p>
+               <p v-if="!unrestrictedEditor && current.id === 'video_upscale'" class="muted">视频超分固定使用临时 HTTPS 链接。</p>
               <p v-else-if="current.media_input_transport === 'url'" class="muted">需要服务端配置公网 HTTPS 临时素材托管。</p>
               <p v-for="route in routes" :key="route.path" class="route-note">POST <code>{{ route.path }}</code><template v-if="route.condition">（{{ route.condition }}）</template></p>
                <h3 v-if="current.rules.length" class="pane-heading">已有组合规则</h3>
@@ -705,7 +711,7 @@ defineExpose({ save, canSave, canTest, currentTestTemplate, error, success })
         <span class="sr-only">{{ announcement }}</span>
         <a-alert v-if="error" type="error" show-icon :message="error" />
         <p v-else-if="success" class="muted">{{ success }}</p>
-        <p v-else-if="invalidCapabilities.length" class="inline-warning">调整标记的配置后即可保存。</p>
+        <p v-else-if="!unrestrictedEditor && invalidCapabilities.length" class="inline-warning">调整标记的配置后即可保存。</p>
       </div>
       <div v-if="!embedded" class="footer-actions">
         <a-button :disabled="busy" @click="emit('cancel')">取消</a-button>

@@ -38,7 +38,7 @@ func TestConfiguredVideoProjectionAcceptsOperatorInputsWithoutCatalogSupport(t *
 		{`[]`, []string{"text_to_video"}, false, 0},
 	} {
 		p := makeBase()
-		raw := []byte(`{"schema_version":1,"capabilities":[{"id":"video_generation","adapter":"aicost_video","parameters":[{"name":"prompt","type":"text"},{"name":"duration_seconds","type":"integer","minimum":2,"maximum":30,"default":2,"allowed_values":[2,30]},{"name":"resolution","type":"enum","default":"480p","options":["480p","540p"]},{"name":"aspect_ratio","type":"enum","options":["16:9","21:9"]}],"inputs":` + tc.inputs + `}]}`)
+		raw := []byte(`{"schema_version":1,"capabilities":[{"id":"video_generation","adapter":"aicost_video","parameters":[{"name":"prompt","type":"text"},{"name":"duration_seconds","type":"integer","minimum":5,"maximum":15,"step":2,"default":2,"allowed_values":[2,45]},{"name":"resolution","type":"enum","default":"480p","options":["480p","540p"]},{"name":"aspect_ratio","type":"enum","options":["16:9","21:9"]}],"inputs":` + tc.inputs + `}]}`)
 		if err := freezeConfiguredVideo(&p, 2, raw); err != nil {
 			t.Fatal(err)
 		}
@@ -52,7 +52,7 @@ func TestConfiguredVideoProjectionAcceptsOperatorInputsWithoutCatalogSupport(t *
 		if !slices.Equal(tc.modes, m.Modes) || len(routes) != 1 || routes[0].MediaInputs["images"] != tc.count || routes[0].VideoUploads["images"].Required != tc.required {
 			t.Fatalf("wrong public modes or uploads: %+v", m)
 		}
-		if count, ok := m.Parameters["count"].(map[string]any); !ok || count["default"] != float64(2) || count["maximum"] != float64(30) || len(count["values"].([]any)) != 2 {
+		if count, ok := m.Parameters["count"].(map[string]any); !ok || count["default"] != float64(2) || count["maximum"] != float64(45) || count["step"] != nil || len(count["values"].([]any)) != 2 || p.Activation.MaxPoints != "90.000000" {
 			t.Fatalf("missing configured duration: %+v", m.Parameters)
 		}
 		p.Activation.ID = "current"
@@ -64,7 +64,7 @@ func TestConfiguredVideoProjectionAcceptsOperatorInputsWithoutCatalogSupport(t *
 			raw   string
 			valid bool
 		}{
-			{`{"count":2,"resolution":"480p"}`, true}, {`{"count":30,"resolution":"540p","aspect_ratio":"21:9"}`, true},
+			{`{"count":2,"resolution":"480p"}`, true}, {`{"count":45,"resolution":"540p","aspect_ratio":"21:9"}`, true},
 			{`{"count":7,"resolution":"480p"}`, false}, {`{"count":2,"resolution":"720p"}`, false},
 		} {
 			if _, err := pricing.DeriveBounds(contract, p.Activation.Price, []byte(tc.raw)); (err == nil) != tc.valid {

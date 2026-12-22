@@ -275,10 +275,32 @@ func TestInvalidEditableTemplateIsRejected(t *testing.T) {
 	}
 }
 
+func TestOperatorFieldsDoNotRequireModelCompatibility(t *testing.T) {
+	c := Presets()[1]
+	c.Adapter = "openai_chat"
+	tmpl := templateWith(c)
+	if err := ValidateOperatorFields(tmpl); err != nil {
+		t.Fatalf("valid editor values rejected: %v", err)
+	}
+	if Validate(tmpl) == nil {
+		t.Fatal("incompatible configuration became executable")
+	}
+	c.Label = ""
+	if ValidateOperatorFields(templateWith(c)) == nil {
+		t.Fatal("invalid field accepted")
+	}
+}
+
 func TestNumericChoicesAndLinkedSizeRatio(t *testing.T) {
 	c := Presets()[1]
-	c.Parameters[1].AllowedValues = []float64{5, 10, 15}
+	minSeconds, maxSeconds, step := float64(5), float64(15), float64(2)
+	c.Parameters[1].Minimum, c.Parameters[1].Maximum, c.Parameters[1].Step = &minSeconds, &maxSeconds, &step
+	c.Parameters[1].AllowedValues = []float64{5, 10, 15, 45}
+	c.Parameters[1].Default = json.RawMessage("45")
 	tmpl := templateWith(c)
+	if err := Validate(tmpl); err != nil {
+		t.Fatalf("explicit durations should override stale range and step: %v", err)
+	}
 	v := Values{Capability: c.ID, Parameters: map[string]json.RawMessage{"prompt": json.RawMessage(`"scene"`), "duration_seconds": json.RawMessage("6")}}
 	if _, err := Check(tmpl, v); err == nil {
 		t.Fatal("discrete duration not enforced")
