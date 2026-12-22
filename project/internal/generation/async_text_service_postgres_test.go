@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"ai-drama-studio-server/internal/jobs"
 	"ai-drama-studio-server/internal/models"
 	"ai-drama-studio-server/internal/textstream"
 	"github.com/jackc/pgx/v5"
@@ -287,5 +288,30 @@ func TestAsyncTextServicePostgres(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM public.generation_jobs WHERE id=$1) OR
 		EXISTS(SELECT 1 FROM public.wallet_ledger WHERE source_id=$1)`, drained.TaskID).Scan(&admitted); err != nil || admitted {
 		t.Fatalf("depleted wallet left a job or ledger entry: %v %v", admitted, err)
+	}
+	exec(`UPDATE public.wallets SET available_points=10 WHERE user_id=$1`, user)
+	request.IdempotencyKey = "async-key-revoked-after-intake"
+	revoked, err := service.AdmitAsyncText(ctx, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec(`UPDATE public.api_keys SET status='revoked',revoked_at=clock_timestamp() WHERE id=$1`, key)
+	service.dispatchAsyncText(ctx, store, opts)
+	statuses, err = service.AsyncTextTaskStatuses(ctx, user, "", []string{revoked.TaskID})
+	if err != nil || len(statuses) != 1 || statuses[0].Status != "failed" || statuses[0].FailureCode != "QUEUE_ADMISSION_CHANGED" || calls != 3 {
+		t.Fatalf("owner should see a failed, unsent task after key revocation: statuses=%+v calls=%d err=%v", statuses, calls, err)
+	}
+	if rows, err := service.AsyncTextTaskStatuses(ctx, user, key, []string{revoked.TaskID, first.TaskID}); err != nil || len(rows) != 0 {
+		t.Fatalf("revoked key can see task status: %+v %v", rows, err)
+	}
+	if _, err := service.AsyncTextTaskResult(ctx, user, key, first.TaskID); !errors.Is(err, jobs.ErrNotFound) {
+		t.Fatalf("revoked key can still read result: %v", err)
+	}
+	if result, err := service.AsyncTextTaskResult(ctx, user, "", first.TaskID); err != nil || result.Text != completed {
+		t.Fatalf("owner cannot read historical result after key revocation: %v", err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM public.generation_jobs WHERE id=$1) OR
+		EXISTS(SELECT 1 FROM public.wallet_ledger WHERE source_id=$1)`, revoked.TaskID).Scan(&admitted); err != nil || admitted {
+		t.Fatalf("revoked key left a job or ledger entry: %v %v", admitted, err)
 	}
 }
