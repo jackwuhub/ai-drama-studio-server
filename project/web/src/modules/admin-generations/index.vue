@@ -9,7 +9,7 @@ import CredentialValue from '../../components/CredentialValue.vue'
 import { formatBusinessNumber } from '../../shared/business-number.ts'
 import type { WorkspaceState } from '../../workspace/use-workspace'
 import GenerationParameters from '../generations/GenerationParameters.vue'
-import { generationStatusLabel, queueFailureReason, settlementStatusOptions, taskDeliveryProgressLabel, taskSettlementLabel, taskSettlementReason, upstreamQueueNote } from '../generations/status'
+import { asyncSubmissionTimeoutNote, generationStatusLabel, queueFailureReason, settlementStatusOptions, taskDeliveryProgressLabel, taskSettlementLabel, taskSettlementReason, upstreamQueueNote } from '../generations/status'
 const props = defineProps<{ state: WorkspaceState }>()
 async function submitFilters() {
   if (props.state.busy) return
@@ -48,10 +48,10 @@ const terminalReasonLabels: Record<string, string> = {
   invalid_request_error: '上游判定请求无效', invalid_parameter: '上游判定生成参数无效', model_not_found: '上游找不到所选模型',
   insufficient_quota: '上游服务额度不足', rate_limit_exceeded: '请求超过上游服务的频率限制', server_error: '上游服务发生内部错误',
 }
-function failureReason(task: Pick<AdminGeneration, 'status' | 'status_reason'>) {
+function failureReason(task: Pick<AdminGeneration, 'status' | 'status_reason' | 'async_text'>) {
   if (task.status !== 'failed' && task.status !== 'expired') return ''
   const code = task.status_reason
-  return queueFailureReason(task) || (code && Object.hasOwn(terminalReasonLabels, code) ? terminalReasonLabels[code] : '未记录具体失败原因')
+  return queueFailureReason(task) || asyncSubmissionTimeoutNote(task) || (code && Object.hasOwn(terminalReasonLabels, code) ? terminalReasonLabels[code] : '未记录具体失败原因')
 }
 // The wire field name is historical; this project's AiCost amounts are RMB.
 function upstreamNetCost(task: AdminGeneration) { return props.state.formatPoints(task.upstream_net_usd) }

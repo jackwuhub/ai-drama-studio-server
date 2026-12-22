@@ -7,7 +7,7 @@ import type { AsyncTextResult, Generation, GenerationDetails } from '../../api/t
 import ModelIcon from '../../components/ModelIcon.vue'
 import { formatBusinessNumber } from '../../shared/business-number.ts'
 import type { WorkspaceState } from '../../workspace/use-workspace'
-import { asyncTextDelivered, queueFailureReason, taskDeliveryProgressLabel, taskDeliveryLabel, taskSettlementLabel, taskSettlementReason, upstreamQueueNote } from '../generations/status'
+import { asyncSubmissionTimeoutNote, asyncTextDelivered, queueFailureReason, taskDeliveryProgressLabel, taskDeliveryLabel, taskSettlementLabel, taskSettlementReason, upstreamQueueNote } from '../generations/status'
 import GenerationParameters from '../generations/GenerationParameters.vue'
 import GenerationProgress from '../generations/GenerationProgress.vue'
 
@@ -237,7 +237,8 @@ onScopeDispose(clearPreview)
            <GenerationProgress class="detail-progress" :task="state.selectedGeneration" />
            <a-alert v-if="chargedWithoutDelivery(state.selectedGeneration)" class="delivery-notice" type="warning" show-icon
              message="此任务已有实扣积分，但尚未交付结果。" />
-          <p v-if="queueFailureReason(state.selectedGeneration)" class="muted result-expiry">{{ queueFailureReason(state.selectedGeneration) }}</p>
+           <p v-if="queueFailureReason(state.selectedGeneration)" class="muted result-expiry">{{ queueFailureReason(state.selectedGeneration) }}</p>
+           <p v-if="asyncSubmissionTimeoutNote(state.selectedGeneration)" class="muted result-expiry">{{ asyncSubmissionTimeoutNote(state.selectedGeneration) }}</p>
           <p v-if="state.selectedGeneration.result_expires_at && (canSave(state.selectedGeneration) || canReadText(state.selectedGeneration) || state.selectedGeneration.result_state === 'expired')" class="muted result-expiry">
             {{ state.selectedGeneration.result_state === 'expired' || textState === 'expired' ? '过期时间' : state.selectedGeneration.type === 'text' ? '可查看至' : '可下载至' }}：{{ state.formatTime(state.selectedGeneration.result_expires_at) }}
           </p>

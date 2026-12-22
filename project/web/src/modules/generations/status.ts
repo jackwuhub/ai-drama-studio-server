@@ -95,6 +95,11 @@ export function queueFailureReason(task: { status?: string; status_reason?: stri
   return task.status === 'failed' && code && Object.hasOwn(queueFailures, code) ? queueFailures[code] : ''
 }
 
+export function asyncSubmissionTimeoutNote(task: GenerationQueueMeta & { status?: string; status_reason?: string }) {
+  if (!task.async_text || task.status !== 'expired' || task.status_reason?.toLowerCase() !== 'submit_timeout_unconfirmed') return ''
+  return '已结束自动核对，仍无法确认上游是否受理。平台不会自动重发。'
+}
+
 export function upstreamQueueNote(task: { status: string; delivery_status?: TaskDeliveryStatus; progress?: { stage?: string } }) {
   return (!task.delivery_status || task.delivery_status === 'pending') &&
     (task.status === 'queued' || (task.status === 'running' && task.progress?.stage === 'queued')) ? '上游排队中' : ''

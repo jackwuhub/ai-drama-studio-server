@@ -5,7 +5,7 @@ import ts from 'typescript'
 import { createRenderer, reactive } from 'vue'
 import { compileScript, parse } from 'vue/compiler-sfc'
 import { ApiError } from '../src/api/client.ts'
-import { generationStatusLabel, taskSettlementLabel } from '../src/modules/generations/status.ts'
+import { asyncSubmissionTimeoutNote, generationStatusLabel, queueFailureReason, taskSettlementLabel } from '../src/modules/generations/status.ts'
 
 const url = new URL('../src/modules/user-generations/index.vue', import.meta.url)
 const source = readFileSync(url, 'utf8')
@@ -20,6 +20,14 @@ const linked = js.replace(/from ['"](vue|@ant-design\/icons-vue|\.\.?\/[^'"]+)['
 })
 const { default: component } = await import(`data:text/javascript,${encodeURIComponent(linked)}`)
 const renderer = createRenderer({ createComment: () => ({}), insert: () => {}, remove: () => {} })
+
+test('an expired unconfirmed submission never claims the provider was not called', () => {
+  const task = { async_text: true, status: 'expired', status_reason: 'SUBMIT_TIMEOUT_UNCONFIRMED' }
+  assert.match(asyncSubmissionTimeoutNote(task), /无法确认上游是否受理.*不会自动重发/)
+  assert.equal(queueFailureReason(task), '')
+  assert.equal(asyncSubmissionTimeoutNote({ ...task, async_text: false }), '')
+  assert.equal(asyncSubmissionTimeoutNote({ ...task, status: 'submit_unknown' }), '')
+})
 function mount(options) {
   const state = reactive({ generationStatus: '', generationDownloadable: false, generationUnfinished: false,
     generationSummary: null, ...options })
