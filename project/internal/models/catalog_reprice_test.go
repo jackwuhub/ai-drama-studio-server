@@ -161,10 +161,17 @@ func TestCatalogRepricePreservesExecutionAndMarkupUsesNewBasis(t *testing.T) {
 
 func TestCatalogRepriceExecutionComparison(t *testing.T) {
 	current := CurrentConfiguration{EndpointType: "video_generation", VerifiedChannelScope: "primary-token", PublicParameters: []byte(`{"images":true}`), Specification: []byte(`{}`), ExecutionConstraints: []byte(`{"platform_media_config_version":1,"aicost_billing":{"group":"a"}}`)}
+	current.UpstreamReference = []byte(`{"group":"a","snapshot_id":"original","billing_mode":"provider_ledger"}`)
 	next := current
+	next.UpstreamReference = []byte(`{"group":"a","snapshot_id":"original","billing_mode":"provider_ledger","catalog_price_basis":{"group":"lower"}}`)
 	next.ExecutionConstraints = []byte(`{"platform_media_config_version":2,"aicost_billing":{"group":"a"}}`)
 	if !sameCatalogRepriceExecution(current, next) {
 		t.Fatal("metadata-only revision must match")
+	}
+	unsafe := next
+	unsafe.UpstreamReference = []byte(`{"group":"a","snapshot_id":"new","billing_mode":"provider_ledger"}`)
+	if sameCatalogRepriceExecution(current, unsafe) {
+		t.Fatal("changing the pinned evidence must fail even with identical routing")
 	}
 	next.ExecutionConstraints = []byte(`{"platform_media_config_version":2,"aicost_billing":{"group":"b"}}`)
 	if sameCatalogRepriceExecution(current, next) {

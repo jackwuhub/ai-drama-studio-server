@@ -256,6 +256,11 @@ func sameCatalogRepriceExecution(current, next CurrentConfiguration) bool {
 		!equalCatalogJSON(current.Specification, next.Specification) || !equalCatalogJSON(current.PublicParameters, next.PublicParameters) {
 		return false
 	}
+	// A price-only update must also preserve the pinned evidence used by
+	// admission and reconciliation, even if the derived routing looks identical.
+	if !sameCatalogExecutionSource(current.UpstreamReference, next.UpstreamReference) {
+		return false
+	}
 	var old, candidate map[string]json.RawMessage
 	if json.Unmarshal(current.ExecutionConstraints, &old) != nil || json.Unmarshal(next.ExecutionConstraints, &candidate) != nil {
 		return false
@@ -271,4 +276,16 @@ func sameCatalogRepriceExecution(current, next CurrentConfiguration) bool {
 	a, _ := json.Marshal(old)
 	b, _ := json.Marshal(candidate)
 	return equalCatalogJSON(a, b)
+}
+
+func sameCatalogExecutionSource(before, after []byte) bool {
+	var old, next map[string]json.RawMessage
+	if json.Unmarshal(before, &old) != nil || json.Unmarshal(after, &next) != nil || len(old) == 0 || len(next) == 0 {
+		return false
+	}
+	delete(old, "catalog_price_basis")
+	delete(next, "catalog_price_basis")
+	a, _ := json.Marshal(old)
+	b, _ := json.Marshal(next)
+	return len(old) > 0 && equalCatalogJSON(a, b)
 }
