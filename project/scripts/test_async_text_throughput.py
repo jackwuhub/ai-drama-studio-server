@@ -72,3 +72,33 @@ class ThroughputTest(unittest.TestCase):
         self.assertEqual(waves, [(0, 230), (1, 230), (2, 40)])
         self.assertEqual(len(set(keys)), 500)
         self.assertEqual(queries, [256, 244])
+
+    def test_lost_second_response_stops_submission_but_checks_first_wave(self):
+        sent, checked = [], []
+
+        def respond(req, timeout):
+            data = json.loads(req.data)
+            if req.full_url.endswith('/status'):
+                checked.extend(data['task_ids'])
+                rows = [{'task_id': i, 'status': 'succeeded', 'delivered': True} for i in checked]
+            else:
+                sent.append(len(data['items']))
+                if len(sent) == 2:
+                    raise TimeoutError()
+                rows = [{'task_id': str(i)} for i in range(sent[0])]
+            return io.BytesIO(json.dumps({'items': rows}).encode())
+
+        argv = ['script', '--execute', '--run-id', 'fixture-loss', '--items', '500', '--wave-size', '230']
+        with patch.object(sys, 'argv', argv), \
+                patch.dict(throughput.os.environ, {'ADS_BATCH_TEST_API_KEY': 'fixture-only'}), \
+                patch.object(throughput.time, 'sleep'), \
+                patch.object(throughput.urllib.request, 'build_opener') as opener, \
+                contextlib.redirect_stdout(io.StringIO()) as capture:
+            opener.return_value.open.side_effect = respond
+            self.assertEqual(throughput.main(), 1)
+        self.assertEqual(sent, [230, 230])
+        self.assertEqual(checked, [str(i) for i in range(230)])
+        intake, final = map(json.loads, capture.getvalue().splitlines())
+        self.assertEqual(intake['unconfirmed_items'], 230)
+        self.assertEqual(intake['not_attempted'], 40)
+        self.assertEqual(final['delivered'], 230)

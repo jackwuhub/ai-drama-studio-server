@@ -59,20 +59,29 @@ def main():
              for i in range(args.items)]
     started = time.monotonic()
     rows = []
+    attempted = 0
+    intake_error = None
     last_start = None
     for offset in range(0, len(items), args.wave_size):
         if last_start is not None:
             time.sleep(max(0, last_start + 1 - time.monotonic()))
         last_start = time.monotonic()
         wave = items[offset:offset + args.wave_size]
-        result = post('', {'items': wave})['items']
-        if len(result) != len(wave):
-            raise ValueError('unexpected batch response count')
+        attempted += len(wave)
+        try:
+            result = post('', {'items': wave})['items']
+            if not isinstance(result, list) or len(result) != len(wave) or any(not isinstance(row, dict) for row in result):
+                raise ValueError('unexpected batch response')
+        except (urllib.error.URLError, TimeoutError, ValueError, KeyError) as exc:
+            intake_error = f'HTTP {exc.code}' if isinstance(exc, urllib.error.HTTPError) else type(exc).__name__
+            break  # Don't send later waves after a possibly committed submission.
         rows.extend(result)
     elapsed = time.monotonic() - started
     ids = list(dict.fromkeys(row['task_id'] for row in rows if row.get('task_id')))
     failures = Counter(row.get('error', {}).get('code', 'unknown') for row in rows if not row.get('task_id'))
-    print(json.dumps({'run_id': args.run_id, 'submitted_items': args.items, 'accepted': len(ids),
+    print(json.dumps({'run_id': args.run_id, 'planned_items': args.items, 'submitted_items': attempted,
+                      'unconfirmed_items': attempted - len(rows), 'not_attempted': args.items - attempted,
+                      'submission_error': intake_error, 'accepted': len(ids),
                       'replayed': sum(bool(r.get('replayed')) for r in rows), 'intake_seconds': round(elapsed, 3),
                       'intake_items_per_second': round(len(ids) / elapsed, 2), 'rejected_by_code': failures}), flush=True)
     if not ids:
