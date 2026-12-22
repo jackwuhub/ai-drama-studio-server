@@ -370,7 +370,8 @@ func ImportAICostSnapshot(payload []byte, sourceScope string, fetchedAt time.Tim
 	if len(payload) == 0 || len(payload) > MaxCatalogBytes || !validIdentifier(sourceScope, 120) || fetchedAt.IsZero() {
 		return Snapshot{}, errors.New("invalid catalog metadata or size")
 	}
-	if bytes.TrimSpace(payload)[0] != '{' {
+	trimmed := bytes.TrimSpace(payload)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
 		return Snapshot{}, errors.New("catalog root must be an object")
 	}
 	var envelope struct {

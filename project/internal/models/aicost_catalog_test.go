@@ -58,6 +58,7 @@ func TestImportAICostSnapshotRejectsUnsafeCatalog(t *testing.T) {
 		"trailing":        `{"success":true,"data":{"catalog_version":"v","models":[{"model_name":"m"}]}} {}`,
 		"secret":          `{"success":true,"data":{"catalog_version":"v","models":[{"model_name":"m","private":{"api_key":"secret"}}]}}`,
 		"root-null":       `null`,
+		"whitespace-only": " \t\r\n ",
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := ImportAICostSnapshot([]byte(raw), "scope", now); err == nil {
