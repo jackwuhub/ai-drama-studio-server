@@ -243,7 +243,7 @@ func TestCombatManualSelectionAndOverride(t *testing.T) {
 		t.Fatalf("single hit selected: %v", got)
 	}
 	keys := combatManualKeys("御剑交锋，雷霆刀剑与拳掌相接")
-	if len(keys) != 9 || keys[0] != "library/combat/binding-template" || keys[4] != "library/combat/unarmed-styles" || keys[8] != "library/combat/sword-styles" {
+	if len(keys) != 7 || keys[0] != "library/combat/screen-rehearsal" || keys[1] != "core/effect_continuity.md" || keys[2] != "library/combat/unarmed-styles" || keys[6] != "library/combat/sword-styles" {
 		t.Fatalf("combat selection order or limit: %v", keys)
 	}
 	ctx := context.Background()
@@ -251,10 +251,15 @@ func TestCombatManualSelectionAndOverride(t *testing.T) {
 	for _, key := range keys {
 		base = append(base, []any{key, "body " + key, "builtin", int64(1)})
 	}
+	req := StageRequest{Stage: "storyboard", StoryText: "御剑交锋，雷霆刀剑与拳掌相接"}
+	out, err := (ManualStore{DB: &fakeManualDB{resultRows: base}}).AssembleTextSystem(ctx, req)
+	if err != nil || !strings.Contains(out, "body library/combat/screen-rehearsal") || !strings.Contains(out, "body core/effect_continuity.md") {
+		t.Fatalf("triggered storyboard must receive the updated action manuals: %v", err)
+	}
 	base = append(base, []any{"library/combat", "my combat", "override", int64(1)})
 	db := &fakeManualDB{resultRows: base}
-	out, err := (ManualStore{DB: db}).AssembleTextSystem(ctx, StageRequest{Stage: "storyboard", StoryText: "御剑交锋，雷霆刀剑与拳掌相接"})
-	if err != nil || !strings.Contains(out, "my combat") || strings.Contains(out, "body library/combat/") {
+	out, err = (ManualStore{DB: db}).AssembleTextSystem(ctx, req)
+	if err != nil || !strings.Contains(out, "my combat") || strings.Contains(out, "body library/combat/") || strings.Contains(out, "body core/effect_continuity.md") {
 		t.Fatalf("override must replace whole group: %v %s", err, out)
 	}
 	if queried := db.args[0][0].([]string); queried[len(queried)-2] != "library/combat" {
@@ -274,8 +279,8 @@ func TestAssembleTextSystemSelectionAndOrder(t *testing.T) {
 		keys []string
 	}{
 		{"outline", StageRequest{Stage: "outline"}, []string{"core/15_prose_policy", "core/12_source_modes", "core/10_outline_architect"}},
-		{"entities", StageRequest{Stage: "entities"}, []string{"core/15_prose_policy", "core/20_continuity_bible", "core/50_asset_prompt_adapter"}},
-		{"derivatives", StageRequest{Stage: "derivatives"}, nil},
+		{"entities", StageRequest{Stage: "entities"}, []string{"core/entity_character_design"}},
+		{"derivatives", StageRequest{Stage: "derivatives"}, []string{"core/25_derivative_assets"}},
 		{"video prompt", StageRequest{Stage: "video_prompt"}, nil},
 		{"script ingest", StageRequest{Stage: "script", SourceMode: "script"}, []string{"core/15_prose_policy", "core/12_source_modes", "core/16_script_ingest"}},
 		{"script creative", StageRequest{Stage: "script", SourceMode: "novel"}, []string{"core/15_prose_policy", "core/12_source_modes", "core/30_screenwriter"}},

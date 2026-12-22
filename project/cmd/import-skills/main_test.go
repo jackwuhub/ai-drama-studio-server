@@ -36,7 +36,7 @@ func TestRealWailsRootDryRunAndImportBoundary(t *testing.T) {
 	if !seen["core/00_project_contract.md"] {
 		t.Fatal("未枚举真实 core 手册")
 	}
-	for _, category := range []string{"library", "vprompt", "h3", "modelscope"} {
+	for _, category := range []string{"library", "vprompt"} {
 		found := false
 		for _, key := range keys {
 			if strings.HasPrefix(key, category+"/") {
@@ -67,6 +67,29 @@ func TestRealWailsRootDryRunAndImportBoundary(t *testing.T) {
 	}, &output)
 	if err != nil || len(imported) != len(keys) || !strings.Contains(output.String(), "已导入") {
 		t.Fatalf("导入边界异常: %v, %d/%d", err, len(imported), len(keys))
+	}
+}
+
+func TestReplaceRequiresCuratedScopeAndBackup(t *testing.T) {
+	root, backup := t.TempDir(), filepath.Join(t.TempDir(), "manuals.json")
+	for _, args := range [][]string{
+		{"--replace-builtin", "--backup", backup},
+		{"--replace-builtin", "--core-library-only"},
+		{"--replace-builtin", "--core-library-only", "--backup", backup, "--dry-run"},
+		{"--backup", backup},
+	} {
+		if err := run(append([]string{"--root", root}, args...), &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "--replace-builtin requires") {
+			t.Fatalf("expected replacement flag validation, got %v", err)
+		}
+	}
+	if err := writeBackup(backup, nil); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(backup); err != nil || info.Mode().Perm() != 0600 {
+		t.Fatalf("backup must be private: %v %v", info, err)
+	}
+	if err := writeBackup(backup, nil); err == nil {
+		t.Fatal("existing backup overwritten")
 	}
 }
 

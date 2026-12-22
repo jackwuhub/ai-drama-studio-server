@@ -41,7 +41,8 @@ var (
 		"30_screenwriter": true, "35_staging_planner": true,
 		"40_storyboard_director": true, "47_camera_essentials": true,
 		"50_asset_prompt_adapter": true, "60_video_prompt_adapter": true,
-		"70_audio_director": true, "80_quality_reviewer": true,
+		"entity_character_design": true,
+		"70_audio_director":       true, "80_quality_reviewer": true,
 		"90_recovery_policy": true,
 	}
 )
@@ -344,8 +345,10 @@ func (s ManualStore) AssembleTextSystem(ctx context.Context, req StageRequest) (
 	case "outline":
 		keys = []string{"core/15_prose_policy", "core/12_source_modes", "core/10_outline_architect"}
 	case "entities":
-		keys = []string{"core/15_prose_policy", "core/20_continuity_bible", "core/50_asset_prompt_adapter"}
-	case "derivatives", "video_prompt":
+		keys = []string{"core/entity_character_design"}
+	case "derivatives":
+		keys = []string{"core/25_derivative_assets"}
+	case "video_prompt":
 		// The caller supplies the stage's task prompt. Shared contract, attached
 		// documents and legacy stage extras are resolved below.
 	case "asset_prompt":
@@ -398,6 +401,10 @@ func (s ManualStore) AssembleTextSystem(ctx context.Context, req StageRequest) (
 
 var combatActionWords = []string{"刀", "剑", "枪", "矛", "戟", "棍", "棒", "锤", "斧", "鞭", "锏", "弓", "弩", "拳", "掌", "踢", "打斗", "厮杀", "出手", "招式", "招数", "格挡", "闪避", "劈", "砍", "刺", "斩", "挥刀", "掷出", "跃起", "翻滚", "轻功", "内力", "真气", "武功", "武学", "擒拿", "交锋", "过招", "拆招"}
 
+const actionEffectManual = "core/effect_continuity.md"
+
+var actionDirectionKeys = []string{"library/combat/screen-rehearsal", actionEffectManual}
+
 func combatManualKeys(text string) []string {
 	if strings.TrimSpace(text) == "" {
 		return nil
@@ -411,7 +418,7 @@ func combatManualKeys(text string) []string {
 	if hits < 2 {
 		return nil
 	}
-	keys := []string{"library/combat/binding-template", "library/combat/pacing-completion-rate", "library/combat/combat-core", "library/combat/combat-camera"}
+	keys := append([]string(nil), actionDirectionKeys...)
 	contains := func(words ...string) bool {
 		for _, word := range words {
 			if strings.Contains(text, word) {
@@ -449,8 +456,8 @@ func combatManualKeys(text string) []string {
 	pick("military-cqc", "擒拿", "捕快", "捕头", "锁链", "铁尺", "弩")
 	pick("sword-styles", "刀", "剑")
 	pick("qinggong", "轻功", "纵身", "飞檐", "踏瓦", "翻越")
-	if len(keys)-4 > 5 {
-		keys = append(keys[:4], keys[len(keys)-5:]...)
+	if n := len(actionDirectionKeys); len(keys)-n > 5 {
+		keys = append(keys[:n], keys[len(keys)-5:]...)
 	}
 	return keys
 }
@@ -470,7 +477,7 @@ func (s ManualStore) assembleStageWithTrace(ctx context.Context, stage, base, ha
 	}
 	var normalKeys []string
 	for _, key := range keys {
-		if (!validRuntimeManualPath(key) && !containsString(required, key)) || strings.TrimSuffix(key, ".md") == projectContract || key == "library/combat" || strings.HasPrefix(key, "stage/") {
+		if (!validRuntimeManualPath(key) && !containsString(required, key) && !(stage == "storyboard" && key == actionEffectManual)) || strings.TrimSuffix(key, ".md") == projectContract || key == "library/combat" || strings.HasPrefix(key, "stage/") {
 			return "", ErrInvalidManual
 		}
 		if !isUploadedSkillKey(key) {
@@ -571,7 +578,7 @@ func assembleManualsWithTrace(stage string, keys []string, manuals map[string]Ma
 		filtered := make([]string, 0, len(keys)+1)
 		combatAdded := false
 		for _, key := range keys {
-			if strings.HasPrefix(key, "library/combat/") {
+			if strings.HasPrefix(key, "library/combat/") || key == actionEffectManual {
 				if !combatAdded {
 					filtered = append(filtered, "library/combat")
 					combatAdded = true
@@ -587,7 +594,7 @@ func assembleManualsWithTrace(stage string, keys []string, manuals map[string]Ma
 	}
 	ordered := append([]string{projectContract}, keys...)
 	for _, key := range attached {
-		if stage == "storyboard" && manuals["library/combat"].Source == "override" && strings.HasPrefix(key, "library/combat/") {
+		if stage == "storyboard" && manuals["library/combat"].Source == "override" && (strings.HasPrefix(key, "library/combat/") || key == actionEffectManual) {
 			continue
 		}
 		ordered = append(ordered, key)
