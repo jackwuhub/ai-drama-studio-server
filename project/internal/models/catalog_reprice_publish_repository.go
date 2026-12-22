@@ -101,6 +101,12 @@ func (s CatalogStore) PublishAICostCatalogReprice(ctx context.Context, operatorI
 		if !selected.HasPublicationContract() || !sameCatalogRepriceExecution(current, selected) {
 			return nil
 		}
+		// Lock contention and configuration projection can outlive the original
+		// freshness check. Recheck against the database clock at publication.
+		fresh, err := catalogRepriceRoundStillCurrent(ctx, tx, trusted)
+		if err != nil || !fresh {
+			return err
+		}
 		if _, err := WriteCurrentConfiguration(ctx, tx, operator, current.Revision, selected); err != nil {
 			return err
 		}
@@ -152,7 +158,6 @@ func verifyCatalogRepriceReceipts(ctx context.Context, tx pgx.Tx, expectedScopes
 		}
 	}
 	out := make([]CatalogRepriceSnapshot, 0, len(scopes))
-	var earliest, latest time.Time
 	for _, scope := range scopes {
 		i := slices.IndexFunc(values, func(x CatalogRepriceSnapshot) bool { return x.Snapshot.SourceScope == scope })
 		if i < 0 || !values[i].Complete || !validCatalogUUID(values[i].ReceiptID) {
@@ -186,21 +191,33 @@ func verifyCatalogRepriceReceipts(ctx context.Context, tx pgx.Tx, expectedScopes
 		}
 		input.Snapshot = stored
 		out = append(out, input)
-		if earliest.IsZero() || observedAt.Before(earliest) {
-			earliest = observedAt
+	}
+	fresh, err := catalogRepriceRoundStillCurrent(ctx, tx, out)
+	if err != nil || !fresh {
+		return nil, err
+	}
+	return out, nil
+}
+
+func catalogRepriceRoundStillCurrent(ctx context.Context, tx pgx.Tx, snapshots []CatalogRepriceSnapshot) (bool, error) {
+	var earliest, latest time.Time
+	for _, snapshot := range snapshots {
+		at := snapshot.Snapshot.FetchedAt
+		if at.IsZero() {
+			return false, nil
 		}
-		if observedAt.After(latest) {
-			latest = observedAt
+		if earliest.IsZero() || at.Before(earliest) {
+			earliest = at
+		}
+		if at.After(latest) {
+			latest = at
 		}
 	}
 	var now time.Time
 	if err := tx.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&now); err != nil {
-		return nil, err
+		return false, err
 	}
-	if !currentCatalogPriceRound(now, earliest, latest) {
-		return nil, nil
-	}
-	return out, nil
+	return currentCatalogPriceRound(now, earliest, latest), nil
 }
 
 func buildCurrentCatalogReprice(current CurrentConfiguration, decision CatalogRepriceDecision, receiptID string) (CurrentConfiguration, error) {
