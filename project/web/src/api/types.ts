@@ -503,6 +503,14 @@ export interface UpstreamCatalogChanges {
     kind: 'sync_failed' | 'coverage_unverified' | 'sync_recovered'
     observed_at: string
   }[]
+  price_notices?: {
+    id: string
+    model_id: string
+    display_name: string
+    effective_at: string
+    before: PricingRule
+    after: PricingRule
+  }[]
   changes: {
     id?: string
     snapshot_id?: string

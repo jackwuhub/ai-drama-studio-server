@@ -7,6 +7,7 @@ import { compileScript, parse } from 'vue/compiler-sfc'
 import { channelRate, compareChannelPrices, listingPriceSummary, lowestPricedChannel, modelTestBlocker, priceEditBlocker, pricedChannels, publicationBlocker, savedMarkupComparison, validMarkup } from '../src/modules/model-diagnostics/pricing.ts'
 import { modeSummary, publicModelParameters } from '../src/shared/model-catalog.ts'
 import { filterPickerModels, pickerModelType, pickerRequestInterface, unlistedModels } from '../src/modules/model-diagnostics/model-picker.ts'
+import { effectivePriceNoticeRows } from '../src/modules/model-diagnostics/price-notice.ts'
 
 const publicPage = readFileSync(new URL('../src/modules/public-models/index.vue', import.meta.url), 'utf8')
 const publicCard = readFileSync(new URL('../src/modules/public-models/PublicModelCard.vue', import.meta.url), 'utf8')
@@ -244,6 +245,24 @@ async function loadModelSetup(state) {
   state.clearMessages ??= function () { this.alert = '' }
   return loadSetup('index.vue', modelPage, { state })
 }
+
+test('confirmed price notices share the bell count and acknowledgement without rounding prices', async () => {
+  const before = { unit: 'request', per_request: '100000.000001' }
+  const after = { unit: 'token', per_1000_uncached_input: '0.000001', per_1000_output: '0.200001' }
+  const notice = { id: 'version-2', model_id: 'fixture', display_name: 'Fixture', effective_at: '2026-01-01T00:00:00Z', before, after }
+  const calls = []
+  const page = await loadModelSetup(reactive({ upstreamOfferings: [], upstreamChanges: { changes: [], price_notices: [notice] },
+    api: { acknowledgeModelChange: async id => calls.push(id) } }))
+  assert.equal(page.unreadCatalogNoticeCount, 1)
+  assert.equal(page.pendingPriceNotices[0].id, notice.id)
+  assert.deepEqual(effectivePriceNoticeRows(before, after).map(({ before, after }) => [before, after]), [
+    ['100000.000001', undefined], [undefined, '0.001'], [undefined, '200.001'],
+  ])
+  assert.match(modelPage, /平台售价已生效[\s\S]*notice\.effective_at[\s\S]*priceNoticeUnits\[notice\.before\.unit\][\s\S]*priceNoticeUnits\[notice\.after\.unit\]/)
+  await page.acknowledgeChange(notice.id)
+  assert.deepEqual(calls, [notice.id])
+  assert.equal(page.unreadCatalogNoticeCount, 0)
+})
 
 test('catalog price changes format read-only values without losing access to the exact comparison', async () => {
   const page = await loadModelSetup({ upstreamOfferings: [] })

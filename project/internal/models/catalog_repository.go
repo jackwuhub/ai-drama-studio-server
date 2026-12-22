@@ -252,6 +252,10 @@ func (r pgCatalogRepository) catalogChanges(ctx context.Context) (CatalogChanges
 		if err != nil {
 			return err
 		}
+		out.PriceNotices, err = readPendingCatalogPriceNotices(ctx, tx)
+		if err != nil {
+			return err
+		}
 		pair, err := latestDistinctSnapshots(ctx, tx)
 		if err != nil || pair.currentID == nil {
 			return err
@@ -361,7 +365,10 @@ func (r pgCatalogRepository) acknowledgeCatalogChange(ctx context.Context, opera
 	)
 	SELECT EXISTS(SELECT 1 FROM public.aicost_catalog_changes WHERE id=$1)`, id, operatorID).Scan(&exists)
 	if err == nil && !exists {
-		return r.acknowledgeCatalogSyncNotice(ctx, operatorID, id)
+		err = r.acknowledgeCatalogSyncNotice(ctx, operatorID, id)
+		if errors.Is(err, ErrCatalogNotFound) {
+			return r.acknowledgeCatalogPriceNotice(ctx, operatorID, id)
+		}
 	}
 	return err
 }

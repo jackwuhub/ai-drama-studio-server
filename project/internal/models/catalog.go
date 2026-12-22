@@ -215,6 +215,7 @@ type CatalogChanges struct {
 	PreviousSnapshotID *string              `json:"previous_snapshot_id"`
 	Changes            []CatalogModelChange `json:"changes"`
 	SyncNotices        []CatalogSyncNotice  `json:"sync_notices,omitempty"`
+	PriceNotices       []CatalogPriceNotice `json:"price_notices,omitempty"`
 }
 
 type CatalogModelChange struct {
