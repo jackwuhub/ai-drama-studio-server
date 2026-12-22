@@ -127,6 +127,16 @@ func readCatalogRepriceVersion(ctx context.Context, tx pgx.Tx, offeringID string
 	return id, at, err
 }
 
+// Keep publication bounded even when the scheduler has stopped and the newest
+// retained receipt in each scope is individually valid but no longer current.
+const catalogPriceRoundMaxAge = 30 * time.Minute
+const catalogPriceRoundMaxSpread = time.Minute
+
+func currentCatalogPriceRound(now, earliest, latest time.Time) bool {
+	return !earliest.IsZero() && !latest.Before(earliest) && !latest.After(now) &&
+		!earliest.Before(now.Add(-catalogPriceRoundMaxAge)) && latest.Sub(earliest) <= catalogPriceRoundMaxSpread
+}
+
 func verifyCatalogRepriceReceipts(ctx context.Context, tx pgx.Tx, expectedScopes []string, values []CatalogRepriceSnapshot) ([]CatalogRepriceSnapshot, error) {
 	if len(expectedScopes) == 0 || len(values) != len(expectedScopes) {
 		return nil, nil
@@ -142,6 +152,7 @@ func verifyCatalogRepriceReceipts(ctx context.Context, tx pgx.Tx, expectedScopes
 		}
 	}
 	out := make([]CatalogRepriceSnapshot, 0, len(scopes))
+	var earliest, latest time.Time
 	for _, scope := range scopes {
 		i := slices.IndexFunc(values, func(x CatalogRepriceSnapshot) bool { return x.Snapshot.SourceScope == scope })
 		if i < 0 || !values[i].Complete || !validCatalogUUID(values[i].ReceiptID) {
@@ -175,6 +186,19 @@ func verifyCatalogRepriceReceipts(ctx context.Context, tx pgx.Tx, expectedScopes
 		}
 		input.Snapshot = stored
 		out = append(out, input)
+		if earliest.IsZero() || observedAt.Before(earliest) {
+			earliest = observedAt
+		}
+		if observedAt.After(latest) {
+			latest = observedAt
+		}
+	}
+	var now time.Time
+	if err := tx.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&now); err != nil {
+		return nil, err
+	}
+	if !currentCatalogPriceRound(now, earliest, latest) {
+		return nil, nil
 	}
 	return out, nil
 }

@@ -25,6 +25,28 @@ func repriceSnapshot(scope, raw string) CatalogRepriceSnapshot {
 	}}
 }
 
+func TestCurrentCatalogPriceRoundRejectsStaleFutureAndMixedReceipts(t *testing.T) {
+	now := time.Unix(10000, 0)
+	for _, tt := range []struct {
+		name       string
+		start, end time.Time
+		ok         bool
+	}{
+		{"same refresh", now.Add(-time.Minute), now.Add(-20 * time.Second), true},
+		{"no timestamp", time.Time{}, now, false},
+		{"different refreshes", now.Add(-2 * time.Minute), now, false},
+		{"stale", now.Add(-31 * time.Minute), now.Add(-31 * time.Minute), false},
+		{"future", now, now.Add(time.Second), false},
+		{"inverted", now, now.Add(-time.Second), false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := currentCatalogPriceRound(now, tt.start, tt.end); got != tt.ok {
+				t.Errorf("currentCatalogPriceRound=%t, want %t", got, tt.ok)
+			}
+		})
+	}
+}
+
 func TestPlanAICostCatalogRepriceLowestDoesNotWriteExecutionBinding(t *testing.T) {
 	current := repriceFixture(pricing.Rule{Unit: pricing.Request, PerRequest: "3.8"})
 	primary := repriceSnapshot(AICostPrimaryScope, `{"model_name":"model","model_type":"video","quota_type":1,"video_billing_unit":"request","enable_groups":["execution"],"group_model_prices":{"execution":3.8}}`)
