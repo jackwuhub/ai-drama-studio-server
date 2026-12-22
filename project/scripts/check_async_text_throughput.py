@@ -3,6 +3,7 @@
 
 import argparse
 from collections import Counter
+from datetime import datetime, timedelta
 import json
 import os
 import re
@@ -10,6 +11,21 @@ import sys
 import time
 import urllib.error
 import urllib.request
+
+
+def delivery_metrics(delivered_at):
+    """Measure completions using server timestamps, not the polling cadence."""
+    times = sorted(delivered_at.values())
+    if not times:
+        return {}
+    left = peak = 0
+    for right, stamp in enumerate(times):
+        while stamp - times[left] >= timedelta(seconds=1):
+            left += 1
+        peak = max(peak, right - left + 1)
+    span = (times[-1] - times[0]).total_seconds()
+    return {'timestamped_deliveries': len(times), 'delivery_span_seconds': round(span, 3),
+            'peak_deliveries_in_one_second': peak}
 
 
 def main():
@@ -52,10 +68,17 @@ def main():
         return 1
     deadline = started + 300
     delivered = set()
+    delivered_at = {}
+    requested = set(ids)
     status = []
     while time.monotonic() < deadline:
-        status = post('/status', {'task_ids': ids})['items']
+        status = [row for row in post('/status', {'task_ids': ids})['items'] if row['task_id'] in requested]
         delivered.update(row['task_id'] for row in status if row.get('delivered'))
+        for row in status:
+            if row.get('delivered') and row.get('delivered_at'):
+                stamp = datetime.fromisoformat(row['delivered_at'].replace('Z', '+00:00'))
+                if stamp.tzinfo is not None:
+                    delivered_at[row['task_id']] = stamp
         terminal = {row['task_id'] for row in status if row.get('delivered') or row['status'] in ('failed', 'expired')}
         if len(terminal) == len(ids):
             break
@@ -63,7 +86,9 @@ def main():
     elapsed = time.monotonic() - started
     print(json.dumps({'delivered': len(delivered), 'pending_or_failed': len(ids) - len(delivered),
                       'elapsed_seconds': round(elapsed, 3), 'end_to_end_items_per_second': round(len(delivered) / elapsed, 2),
-                      'observed_status': Counter(row['status'] for row in status)}))
+                      'observed_status': Counter(row['status'] for row in status),
+                      'failure_codes': Counter(row['failure_code'] for row in status if row.get('failure_code')),
+                      **delivery_metrics(delivered_at)}))
     return 0 if len(delivered) == 200 else 1
 
 
