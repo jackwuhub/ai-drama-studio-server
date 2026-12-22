@@ -96,7 +96,7 @@ func (r repository) encodeObservation(ctx context.Context, o *observedGeneration
 	return json.Marshal(o)
 }
 
-func (s *Service) reconcile(ctx context.Context, userID string, d dispatchRecord, o observedGeneration, contract dispatchContract, p models.AICostUSDPricing, ledger UsageLedger) (dispatchRecord, error) {
+func (s *Service) reconcile(ctx context.Context, userID string, d dispatchRecord, o observedGeneration, contract dispatchContract, p models.AICostUSDPricing, ledger UsageLedger, billingWorker bool) (dispatchRecord, error) {
 	if contract.BillingMode == models.BillingResponseUsage {
 		usage := o.Usage
 		if o.OperatorConfirmed || !models.SupportsResponseBilling(d.Capability, contract.ResponseUnit) {
@@ -128,7 +128,13 @@ func (s *Service) reconcile(ctx context.Context, userID string, d dispatchRecord
 		if ledger == nil || d.RequestID == "" {
 			return d, ErrReconciliation
 		}
-		actual, err := ledger.ReconcileUsage(ctx, d.RequestID, d.Model)
+		readLedger := ledger.ReconcileUsage
+		if fastLedger, ok := ledger.(interface {
+			ReconcileBillingUsage(context.Context, string, string) (aicosttest.UsageSummary, error)
+		}); ok && billingWorker {
+			readLedger = fastLedger.ReconcileBillingUsage
+		}
+		actual, err := readLedger(ctx, d.RequestID, d.Model)
 		if err != nil {
 			if errors.Is(err, aicosttest.ErrUsageConflict) {
 				if saveErr := s.updateDispatch(ctx, func(r repository) error { return r.markMismatch(ctx, d.CallID) }); saveErr != nil {
@@ -276,7 +282,7 @@ func (s *Service) refreshDispatch(ctx context.Context, userID, keyID string, d d
 	if d.Capability != "text" {
 		s.recordProgress(ctx, d.JobID, "reconciling", nil)
 	}
-	return s.reconcile(ctx, userID, d, o, contract, p, clients.Ledger)
+	return s.reconcile(ctx, userID, d, o, contract, p, clients.Ledger, lane == "billing")
 }
 
 func (s *Service) recordUpstreamFailure(ctx context.Context, d dispatchRecord, status, code string) (dispatchRecord, error) {

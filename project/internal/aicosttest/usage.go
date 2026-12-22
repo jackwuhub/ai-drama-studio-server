@@ -67,6 +67,16 @@ type usagePage struct {
 // the displayed amount must agree exactly, otherwise reconciliation fails.
 // Documentation: https://www.aicost.me/api/api-docs (token-usage-logs).
 func (c *Client) ReconcileUsage(ctx context.Context, requestID, model string) (UsageSummary, error) {
+	return c.reconcileUsage(ctx, requestID, model, false)
+}
+
+// ReconcileBillingUsage is reserved for the bounded settlement worker. It
+// verifies the same evidence but paces starts rather than serializing jobs.
+func (c *Client) ReconcileBillingUsage(ctx context.Context, requestID, model string) (UsageSummary, error) {
+	return c.reconcileUsage(ctx, requestID, model, true)
+}
+
+func (c *Client) reconcileUsage(ctx context.Context, requestID, model string, billing bool) (UsageSummary, error) {
 	if !validTaskID(requestID) || !validModel(model) && model != "seedance2.0-480p-100%" && model != "seedance2.0-720p-100%" || c == nil || c.http == nil || c.token == "" || ctx == nil {
 		return UsageSummary{}, ErrInput
 	}
@@ -74,10 +84,15 @@ func (c *Client) ReconcileUsage(ctx context.Context, requestID, model string) (U
 	if limiter == nil {
 		limiter = &sharedUsageLimiter
 	}
-	if err := limiter.claim(time.Now()); err != nil {
-		return UsageSummary{}, err
+	wait, result := limiter.wait, limiter.result
+	if billing {
+		wait, result = limiter.waitBilling, limiter.billingResult
+	} else {
+		if err := limiter.claim(time.Now()); err != nil {
+			return UsageSummary{}, err
+		}
+		defer limiter.release()
 	}
-	defer limiter.release()
 	seenLogs := make(map[int64]string)
 	seenCursors := make(map[int64]bool)
 	consumeQuota, refundQuota := new(big.Int), new(big.Int)
@@ -97,11 +112,17 @@ func (c *Client) ReconcileUsage(ctx context.Context, requestID, model string) (U
 				query.Set("end_timestamp", strconv.FormatInt(end, 10))
 			}
 		}
-		if err := limiter.wait(ctx); err != nil {
+		if err := wait(ctx); err != nil {
 			return UsageSummary{}, err
 		}
-		body, err := c.request(ctx, http.MethodGet, "/api/usage/token/logs?"+query.Encode(), nil)
-		limiter.result(time.Now(), err)
+		pageCtx := ctx
+		cancel := func() {}
+		if billing {
+			pageCtx, cancel = context.WithTimeout(ctx, 3*time.Second)
+		}
+		body, err := c.request(pageCtx, http.MethodGet, "/api/usage/token/logs?"+query.Encode(), nil)
+		cancel()
+		result(time.Now(), err)
 		if err != nil {
 			return UsageSummary{}, err
 		}

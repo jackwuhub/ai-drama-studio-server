@@ -229,7 +229,7 @@ test('unified editor only offers presets and input controls for the model type',
   }
 })
 
-test('unified existing configuration does not materialize suggestions during a price-only edit', async () => {
+test('empty existing media configuration opens directly without applying catalog suggestions', async () => {
   const calls = []
   let finishSuggestion
   const loadingSuggestion = new Promise(resolve => { finishSuggestion = resolve })
@@ -245,19 +245,23 @@ test('unified existing configuration does not materialize suggestions during a p
     },
     modelId, modelType: 'image', snapshotId,
     loadConfiguration: async () => current,
-    saveConfiguration: async template => { calls.push(template); return { ...current, revision: 6 } },
+    saveConfiguration: async template => { calls.push(structuredClone(JSON.parse(JSON.stringify(template)))); return { ...current, template, revision: 6 } },
   })
   const editor = app.mount(root).$.setupState
   try {
     await settle()
-    assert.equal(editor.current, undefined)
+    assert.equal(editor.current.id, 'image_generation')
+    assert.deepEqual(editor.current.inputs, [])
+    assert.deepEqual(editor.current.parameters, [])
+    assert.equal(calls.length, 0)
     assert.equal(editor.canSave, true)
     await editor.save()
-    assert.deepEqual(calls, [setupTemplate([])])
+    assert.deepEqual(calls.map(template => template.capabilities.map(c => c.id)), [['image_generation']])
     finishSuggestion(suggest([image]))
     await settle()
     assert.equal(editor.catalogEvidence.snapshot_id, snapshotId)
-    assert.equal(editor.current, undefined)
+    assert.equal(editor.current.id, 'image_generation')
+    assert.deepEqual(editor.current.inputs, [])
     assert.equal(editor.unsaved, false)
   } finally { app.unmount() }
 })

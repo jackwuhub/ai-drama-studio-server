@@ -1038,6 +1038,13 @@ func mediaSubmissionDiagnostic(err error) string {
 }
 
 func (s *Service) updateDispatch(ctx context.Context, update func(repository) error) error {
+	release, err := acquireBillingDBSlot(ctx)
+	if err != nil {
+		return err
+	}
+	if release != nil {
+		defer release()
+	}
 	tx, err := s.DB.Begin(ctx)
 	if err != nil {
 		return err
@@ -1055,6 +1062,13 @@ func (s *Service) lookup(ctx context.Context, userID, keyID, jobID string, conte
 	}
 	if !storeUUID.MatchString(userID) || !storeUUID.MatchString(jobID) || (keyID != "" && !storeUUID.MatchString(keyID)) {
 		return dispatchRecord{}, jobs.ErrInvalid
+	}
+	release, err := acquireBillingDBSlot(ctx)
+	if err != nil {
+		return dispatchRecord{}, err
+	}
+	if release != nil {
+		defer release()
 	}
 	tx, err := s.DB.Begin(ctx)
 	if err != nil {

@@ -56,11 +56,13 @@ func (r repository) pendingDispatches(ctx context.Context, after string) ([]pend
 
 func (r repository) pendingDispatchLane(ctx context.Context, after, lane string) ([]pendingDispatch, error) {
 	filter := ""
+	limit := reconciliationBatchSize
 	switch lane {
 	case "delivery":
 		filter = ` AND c.observed_result IS NULL`
 	case "billing":
 		filter = ` AND c.observed_result IS NOT NULL`
+		limit = billingBatchSize
 	}
 	rows, err := r.tx.Query(ctx, `SELECT j.id::text,j.user_id::text
 		FROM public.generation_jobs j JOIN public.upstream_calls c ON c.job_id=j.id AND c.sequence_no=1
@@ -70,7 +72,7 @@ func (r repository) pendingDispatchLane(ctx context.Context, after, lane string)
 		AND NOT `+needsWorkerBillSQL+`
 		AND (c.observed_result IS NOT NULL OR (`+mediaTaskIDSQL+` IS NOT NULL AND j.capability <> 'text'))`+filter+`
 		AND (NULLIF($1,'')::uuid IS NULL OR j.id>NULLIF($1,'')::uuid)
-		ORDER BY j.id LIMIT $2`, after, reconciliationBatchSize)
+		ORDER BY j.id LIMIT $2`, after, limit)
 	if err != nil {
 		return nil, err
 	}

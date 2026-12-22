@@ -31,22 +31,26 @@ func (*usageRateLimitError) Is(target error) bool {
 }
 
 // Shared across clients and scopes: the provider may enforce account/IP limits.
-// One reconciliation owns the gate through pagination, with spacing per GET.
-// Competing jobs fail fast, leaving the scheduler's cursor to provide fairness.
+// Legacy reads remain serial through pagination. The settlement lane paces GET
+// starts independently; an upstream cooldown applies to both lanes.
 var sharedUsageLimiter usageLimiter
 
 type usageLimiter struct {
-	mu       sync.Mutex
-	busy     bool
-	next     time.Time
-	strikes  uint
-	interval time.Duration // zero selects the production default
+	mu   sync.Mutex
+	busy bool
+	next time.Time
+	// Only the ordinary settlement worker uses the faster start-time gate.
+	// Both lanes honor the same upstream cooldown, across credentials.
+	billingNext  time.Time
+	blockedUntil time.Time
+	strikes      uint
+	interval     time.Duration // zero selects the production default
 }
 
 func (l *usageLimiter) claim(now time.Time) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.busy || now.Before(l.next) {
+	if l.busy || now.Before(l.next) || now.Before(l.blockedUntil) {
 		return ErrUsageRateLimited
 	}
 	l.busy = true
@@ -60,12 +64,50 @@ func (l *usageLimiter) release() {
 }
 
 func (l *usageLimiter) wait(ctx context.Context) error {
-	l.mu.Lock()
-	delay := time.Until(l.next)
-	l.mu.Unlock()
-	if delay <= 0 {
-		return ctx.Err()
+	for {
+		l.mu.Lock()
+		if time.Now().Before(l.blockedUntil) {
+			l.mu.Unlock()
+			return ErrUsageRateLimited
+		}
+		delay := time.Until(l.next)
+		l.mu.Unlock()
+		if delay <= 0 {
+			return ctx.Err()
+		}
+		if err := waitUsageSlot(ctx, delay); err != nil {
+			return err
+		}
 	}
+}
+
+const billingUsageSpacing = 50 * time.Millisecond // 20 GET starts/sec/process, including pagination.
+
+func (l *usageLimiter) waitBilling(ctx context.Context) error {
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		l.mu.Lock()
+		now := time.Now()
+		if now.Before(l.blockedUntil) {
+			l.mu.Unlock()
+			return ErrUsageRateLimited
+		}
+		delay := l.billingNext.Sub(now)
+		if delay <= 0 {
+			l.billingNext = now.Add(billingUsageSpacing)
+			l.mu.Unlock()
+			return nil
+		}
+		l.mu.Unlock()
+		if err := waitUsageSlot(ctx, delay); err != nil {
+			return err
+		}
+	}
+}
+
+func waitUsageSlot(ctx context.Context, delay time.Duration) error {
 	timer := time.NewTimer(delay)
 	defer timer.Stop()
 	select {
@@ -84,8 +126,28 @@ func (l *usageLimiter) result(now time.Time, err error) {
 		interval = 2 * time.Second
 	}
 	l.next = now.Add(interval)
+	if l.recordCooldown(now, err) && l.blockedUntil.After(l.next) {
+		l.next = l.blockedUntil
+	}
+}
+
+func (l *usageLimiter) billingResult(now time.Time, err error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.recordCooldown(now, err)
+}
+
+// Caller holds mu. Concurrent responses from the same wave must not
+// multiply the backoff or let a late success clear an active cooldown.
+func (l *usageLimiter) recordCooldown(now time.Time, err error) bool {
 	var limited *usageRateLimitError
 	if errors.As(err, &limited) {
+		if now.Before(l.blockedUntil) {
+			if until := now.Add(limited.retryAfter); until.After(l.blockedUntil) {
+				l.blockedUntil = until
+			}
+			return true
+		}
 		delay := 30 * time.Second * time.Duration(1<<min(l.strikes, 4))
 		if delay > 5*time.Minute {
 			delay = 5 * time.Minute
@@ -93,13 +155,15 @@ func (l *usageLimiter) result(now time.Time, err error) {
 		if limited.retryAfter > delay {
 			delay = limited.retryAfter
 		}
-		l.next = now.Add(delay)
+		l.blockedUntil = now.Add(delay)
 		if l.strikes < 4 {
 			l.strikes++
 		}
-	} else if err == nil {
+		return true
+	} else if err == nil && !now.Before(l.blockedUntil) {
 		l.strikes = 0
 	}
+	return false
 }
 
 func parseRetryAfter(raw string, now time.Time) time.Duration {

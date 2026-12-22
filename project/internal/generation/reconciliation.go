@@ -39,15 +39,15 @@ func (s *Service) runMonitoredReconciliation(ctx context.Context, logger *slog.L
 	}
 	ticker := time.NewTicker(reconciliationInterval)
 	defer ticker.Stop()
-	billingCtx, cancelBilling := context.WithCancel(ctx)
+	billingCtx, cancelBilling := context.WithCancel(context.WithValue(ctx, billingDBSlotsKey{}, make(chan struct{}, billingDBConcurrency)))
 	billingDone := make(chan struct{})
 	billingRequests := make(chan time.Time, 1)
 	go func() {
 		defer close(billingDone)
-		billingTick := time.NewTicker(reconciliationInterval)
+		billingTick := time.NewTicker(billingInterval)
 		defer billingTick.Stop()
 		runReconciliationScheduler(billingCtx, billingTick.C, reconciliationScheduler{
-			concurrency: 2, capacity: reconciliationBatchSize, timeout: 15 * time.Second, monitor: monitor, manual: billingRequests,
+			concurrency: billingConcurrency, capacity: billingBatchSize, timeout: 15 * time.Second, monitor: monitor, manual: billingRequests,
 			scan: func(ctx context.Context, cursor string) ([]pendingDispatch, error) {
 				return s.pendingReconciliation(ctx, cursor, "billing")
 			},
@@ -222,6 +222,13 @@ func (s *Service) expireUnconfirmedSubmissions(ctx context.Context, logger *slog
 func (s *Service) pendingReconciliation(ctx context.Context, cursor, lane string) ([]pendingDispatch, error) {
 	query, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
+	release, err := acquireBillingDBSlot(query)
+	if err != nil {
+		return nil, err
+	}
+	if release != nil {
+		defer release()
+	}
 	tx, err := s.DB.Begin(query)
 	if err != nil {
 		return nil, err

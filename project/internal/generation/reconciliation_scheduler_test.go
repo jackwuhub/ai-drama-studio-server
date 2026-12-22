@@ -195,3 +195,26 @@ func TestManualReconciliationAlsoSignalsLedgerAudit(t *testing.T) {
 	cancel()
 	receiveScheduler(t, done)
 }
+
+func TestBillingDBSlotsLimitOnlyBillingWork(t *testing.T) {
+	ctx := context.WithValue(t.Context(), billingDBSlotsKey{}, make(chan struct{}, billingDBConcurrency))
+	var releases []func()
+	for range billingDBConcurrency {
+		release, err := acquireBillingDBSlot(ctx)
+		if err != nil || release == nil {
+			t.Fatalf("could not reserve slot: %v", err)
+		}
+		releases = append(releases, release)
+	}
+	blocked, cancel := context.WithTimeout(ctx, 10*time.Millisecond)
+	defer cancel()
+	if _, err := acquireBillingDBSlot(blocked); err != context.DeadlineExceeded {
+		t.Fatalf("billing work exceeded DB budget: %v", err)
+	}
+	if release, err := acquireBillingDBSlot(t.Context()); release != nil || err != nil {
+		t.Fatalf("foreground work uses billing slots: %v", err)
+	}
+	for _, release := range releases {
+		release()
+	}
+}

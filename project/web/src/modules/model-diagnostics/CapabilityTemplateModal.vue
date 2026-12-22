@@ -192,10 +192,6 @@ function selectInitial(addMediaPreset = true) {
   if (addMediaPreset && preset && !enabledCapability(preset.id)) template.value.capabilities.unshift(emptyCapability(preset))
   selected.value = (preset && enabledCapability(preset.id) ? preset.id : template.value.capabilities[0]?.id) ?? ''
 }
-function enableMedia() {
-  if (busy.value || !loaded.value || !mediaPreset.value) return
-  selectInitial()
-}
 function seedNewProtocol() {
   const id = ({ openai_chat: 'text_chat', openai_responses: 'text_responses', anthropic_messages: 'text_claude',
     gemini_generate_content: 'text_gemini', openai_images: 'image_generation', openai_image_edit: 'image_generation', openai_videos: 'video_generation' } as Record<string, ModelCapability['id']>)[props.initialProtocol ?? '']
@@ -244,7 +240,14 @@ onMounted(() => {
         void loadSuggestion()
       }
       if (props.createConfiguration && props.initialProtocol) seedNewProtocol()
-      // Never synthesize fields into a saved template on a price/copy-only edit.
+      // An empty existing media template should open its form directly, without
+      // applying catalog defaults or changing any stored fields on open.
+      if (initial && !template.value.capabilities.length && mediaPreset.value) {
+        const preset = mediaPreset.value
+        const capability = emptyCapability(preset)
+        if (preset.id !== 'video_upscale') capability.inputs = []
+        template.value.capabilities.push(capability)
+      }
       selectInitial(canSeed)
       loaded.value = true
       return
@@ -590,7 +593,6 @@ defineExpose({ save, canSave, canTest, currentTestTemplate, error, success })
       <p v-if="!loaded" class="muted" role="status">{{ busy ? '正在加载配置…' : '配置未加载' }}</p>
       <template v-else-if="!current">
         <a-empty :description="modelType === 'text' ? '选择文本协议后配置参数' : '当前模型暂无可配置字段'" />
-        <a-button v-if="mediaPreset" :disabled="busy" size="small" @click="enableMedia">启用{{ capabilityLabel(mediaPreset) }}</a-button>
       </template>
       <template v-else>
           <a-alert v-if="(!unrestrictedEditor || !allowedIds.includes(current.id)) && currentIssues.length" class="capability-issues" type="warning" show-icon message="配置需要调整">

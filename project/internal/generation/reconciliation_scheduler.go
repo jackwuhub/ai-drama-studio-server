@@ -12,7 +12,28 @@ const (
 	reconciliationInterval    = 5 * time.Second
 	reconciliationBatchSize   = 48
 	reconciliationConcurrency = 6
+	billingInterval           = time.Second
+	billingBatchSize          = 128
+	billingConcurrency        = 32
+	billingDBConcurrency      = 4
 )
+
+// The billing lane waits for upstream replies without owning DB connections.
+// Cap its concurrent DB work separately to leave room for foreground calls.
+type billingDBSlotsKey struct{}
+
+func acquireBillingDBSlot(ctx context.Context) (func(), error) {
+	slots, ok := ctx.Value(billingDBSlotsKey{}).(chan struct{})
+	if !ok {
+		return nil, nil
+	}
+	select {
+	case slots <- struct{}{}:
+		return func() { <-slots }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
 
 type reconciliationScheduler struct {
 	concurrency, capacity int
