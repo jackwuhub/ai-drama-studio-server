@@ -38,7 +38,6 @@ type OperatorModelConfigurationView struct {
 	PricingRule           *pricing.Rule                `json:"pricing_rule,omitempty"`
 	PricePreview          *models.OperatorPricePreview `json:"price_preview,omitempty"`
 	LegacyPriceConversion bool                         `json:"legacy_price_conversion,omitempty"`
-	DisplayOnly           bool                         `json:"display_only,omitempty"`
 	MarkupPercent         string                       `json:"markup_percent,omitempty"`
 	SupportsMarkupEdit    bool                         `json:"supports_markup_edit"`
 	LegacyPriceVersionID  string                       `json:"legacy_price_version_id,omitempty"`
@@ -86,12 +85,6 @@ func operatorModelView(id operatorModelIdentity, c models.CurrentConfiguration, 
 	}
 	if len(c.PricingRule) > 0 {
 		v.LegacyPriceConversion = models.HasLegacyAICostConversion(c)
-		var execution struct {
-			PublicationOnly bool `json:"publication_only"`
-		}
-		if json.Unmarshal(c.ExecutionConstraints, &execution) == nil {
-			v.DisplayOnly = execution.PublicationOnly
-		}
 		// A price-only draft is not serving traffic. Present its normalized
 		// editable price; adoption persists a new version on save.
 		if legacyPriceID != "" && v.LegacyPriceConversion {

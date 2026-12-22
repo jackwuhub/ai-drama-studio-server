@@ -348,6 +348,9 @@ func setOfferingActivatedTx(ctx context.Context, tx pgx.Tx, operatorID, offering
 	if err != nil {
 		return err
 	}
+	if publicationOnly(prepared.Activation.Constraints) {
+		return &ActivationBlocker{Reason: "请保存平台能转发和计费的请求接口配置。无需进行连通性测试。"}
+	}
 	if candidate.Capability == "text" || candidate.Capability == "video_generation" || candidate.Capability == "image_generation" || candidate.Capability == "image_edit" {
 		var hasBinding bool
 		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM public.schema_migrations WHERE version=43)`).Scan(&hasBinding); err != nil {

@@ -40,8 +40,9 @@ const currentConfigurationPriceEligible = ` (NOT EXISTS (SELECT 1 FROM public.sc
 const currentConfigurationPublicFrom = ` FROM public.model_offerings o
 JOIN public.model_current_configurations c ON c.offering_id=o.id
 JOIN public.model_source_receipts s ON s.id=o.upstream_snapshot_id ` + currentConfigurationPriceJoin + `
-WHERE o.status='published' AND o.published_at<=$1 AND c.updated_at<=$1
+ WHERE o.status='published' AND o.published_at<=$1 AND c.updated_at<=$1
 	AND c.endpoint_type=CASE WHEN o.capability='text' THEN 'chat' ELSE o.capability END
+	AND COALESCE(c.execution_constraints->>'publication_only','false')<>'true'
 	AND ` + currentConfigurationSourceMatches + ` AND ` + currentConfigurationPriceEligible
 
 func currentConfigurationPublicQuery(includePrice bool) string {

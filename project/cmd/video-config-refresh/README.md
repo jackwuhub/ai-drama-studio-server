@@ -25,3 +25,9 @@ upstream source, price, executable bounds, and non-template adapter fields. It
 requires an active operator and uses the editor's advisory and offering locks,
 with a compare-and-swap of each current revision in a single transaction. It
 does not modify historical prices, jobs, or offering status.
+
+For ordinary video models with the obsolete display-only projection, use
+`--repair-legacy` with exact offering UUIDs. Preview first. This mode rebuilds
+the route from the saved operator template and existing price, preserving the
+listing status. The computed public price description and reservation ceiling
+may change, but the billing unit, price rule, and upstream source must not.

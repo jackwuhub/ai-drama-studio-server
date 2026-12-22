@@ -603,7 +603,7 @@ func (r pgCatalogRepository) listOfferings(ctx context.Context, now time.Time) (
 	if single {
 		statusFilter = ` AND o.status<>'retired'`
 		currentJoin = `LEFT JOIN public.model_current_configurations cfg ON cfg.offering_id=o.id`
-		currentProjection = `COALESCE(cfg.revision,0), cfg.endpoint_type IS NOT NULL, cfg.execution_constraints, cfg.specification IS NOT NULL,
+		currentProjection = `COALESCE(cfg.revision,0), (cfg.endpoint_type IS NOT NULL AND COALESCE(cfg.execution_constraints->>'publication_only','false')<>'true'), cfg.execution_constraints, cfg.specification IS NOT NULL,
 			COALESCE(CASE WHEN pinned.id IS NULL THEN cfg.verified_channel_scope ELSE pinned.verified_channel_scope END,'')`
 		// Reuse the existing safe projection for fields common to old and current
 		// prices. Current rows always win, even when the saved price is incomplete.

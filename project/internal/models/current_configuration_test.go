@@ -107,8 +107,8 @@ func TestPrepareCurrentConfigurationUsesFinalPriceAndTemplate(t *testing.T) {
 		t.Fatalf("unsupported live template silently accepted: %v", err)
 	}
 	editable, err := PrepareEditableConfiguration(t.Context(), currentTestIdentity(t, "published", false), prepared, price, true)
-	if err != nil || !publicationOnly(editable.ExecutionConstraints) || string(editable.Specification) != string(price.Specification) {
-		t.Fatalf("editor must retain input without activating an unsupported route: %+v, %v", editable, err)
+	if !errors.Is(err, ErrActivationConfiguration) {
+		t.Fatalf("editor must not replace a published route with a hidden listing: %+v, %v", editable, err)
 	}
 }
 
@@ -120,8 +120,8 @@ func TestPrepareCurrentConfigurationRejectsRunnableDowngrade(t *testing.T) {
 	}
 	prepared.Revision = 1
 	next := currentTestPrice(t, aicostTextPricingSpec+`,"supported_endpoint_types":["unsupported"]}`)
-	if cfg, err := PrepareCurrentConfiguration(t.Context(), currentTestIdentity(t, "draft", true), CurrentConfiguration{}, next, false); err != nil || !cfg.HasPublicationContract() || !publicationOnly(cfg.ExecutionConstraints) {
-		t.Fatalf("expected display-only leaf configuration, got %s; %v", cfg.ExecutionConstraints, err)
+	if cfg, err := PrepareEditableConfiguration(t.Context(), currentTestIdentity(t, "draft", true), CurrentConfiguration{}, next, false); err != nil || cfg.HasPublicationContract() || len(cfg.ExecutionConstraints) != 0 {
+		t.Fatalf("incomplete draft must not persist a display-only projection, got %s; %v", cfg.ExecutionConstraints, err)
 	}
 	if _, err := PrepareCurrentConfiguration(t.Context(), currentTestIdentity(t, "published", true), prepared, next, false); !errors.Is(err, ErrActivationConfiguration) {
 		t.Fatalf("runnable live model silently downgraded: %v", err)

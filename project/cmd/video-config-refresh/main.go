@@ -28,6 +28,7 @@ import (
 type options struct {
 	modelIDs   []string
 	apply      bool
+	repair     bool
 	operatorID string
 }
 
@@ -81,6 +82,7 @@ func parseOptions(args []string, diagnostics io.Writer) (options, error) {
 		return nil
 	})
 	flags.BoolVar(&opts.apply, "apply", false, "commit all changes atomically (default: read-only preview)")
+	flags.BoolVar(&opts.repair, "repair-legacy", false, "rebuild a legacy display-only projection from its saved template and unchanged price")
 	flags.StringVar(&opts.operatorID, "operator-id", "", "active operator UUID (required with --apply)")
 	if err := flags.Parse(args); err != nil {
 		return options{}, err
@@ -161,7 +163,16 @@ func refresh(ctx context.Context, conn interface {
 		var operator string
 		if opts.apply {
 			// Match the editor's advisory -> active operator -> offering lock order.
-			for _, id := range modelIDs {
+			lockIDs := slices.Clone(modelIDs)
+			if opts.repair {
+				for i, id := range modelIDs {
+					if err := tx.QueryRow(ctx, `SELECT public.offering_legacy_model_key(id) FROM public.model_offerings WHERE id=$1::uuid`, id).Scan(&lockIDs[i]); err != nil {
+						return fmt.Errorf("resolve configuration lock for %q: %w", id, err)
+					}
+				}
+				slices.Sort(lockIDs)
+			}
+			for _, id := range lockIDs {
 				if _, err := tx.Exec(ctx, lockConfigurationSQL, id); err != nil {
 					return fmt.Errorf("lock configuration for %q: %w", id, err)
 				}
@@ -180,7 +191,7 @@ func refresh(ctx context.Context, conn interface {
 		var writes []pending
 		var blocked []string
 		for _, modelID := range modelIDs {
-			entry, next, err := prepareRefresh(ctx, tx, modelID, opts.apply)
+			entry, next, err := prepareRefresh(ctx, tx, modelID, opts.apply, opts.repair)
 			if err != nil {
 				return fmt.Errorf("refresh %q: %w", modelID, err)
 			}
@@ -220,11 +231,18 @@ func refresh(ctx context.Context, conn interface {
 	return result, nil
 }
 
-func prepareRefresh(ctx context.Context, tx pgx.Tx, modelID string, apply bool) (change, models.CurrentConfiguration, error) {
+func prepareRefresh(ctx context.Context, tx pgx.Tx, modelID string, apply, repair bool) (change, models.CurrentConfiguration, error) {
 	query := findOfferingSQL
 	var id pgtype.UUID
 	if len(modelID) == 36 && id.Scan(modelID) == nil && id.Valid {
 		query = findOfferingUUIDSQL
+	}
+	if repair {
+		if query != findOfferingUUIDSQL {
+			return change{}, models.CurrentConfiguration{}, errors.New("legacy repair requires an exact offering UUID")
+		}
+		query = strings.Replace(query, "o.status='published'", "o.status IN ('published','unpublished')", 1)
+		query = strings.Replace(query, "o.published_at<=statement_timestamp()", "(o.published_at IS NULL OR o.published_at<=statement_timestamp())", 1)
 	}
 	if apply {
 		query += ` FOR UPDATE OF o`
@@ -242,6 +260,25 @@ func prepareRefresh(ctx context.Context, tx pgx.Tx, modelID string, apply bool) 
 	current, err := models.ReadCurrentConfiguration(ctx, tx, offeringID)
 	if err != nil {
 		return change{}, models.CurrentConfiguration{}, fmt.Errorf("read current configuration: %w", err)
+	}
+	if repair {
+		var contract videoContract
+		if json.Unmarshal(current.ExecutionConstraints, &contract) != nil || !contract.PublicationOnly || len(current.Specification) == 0 {
+			return change{}, models.CurrentConfiguration{}, errors.New("not a legacy display-only video configuration")
+		}
+		next, err := models.RebuildLegacyPublication(ctx, tx, current)
+		if err != nil || !next.HasPublicationContract() {
+			return change{}, models.CurrentConfiguration{}, fmt.Errorf("cannot rebuild the saved video route: %w", errors.Join(err, models.ErrActivationConfiguration))
+		}
+		if current.BillingUnit != next.BillingUnit || current.VerifiedChannelScope != next.VerifiedChannelScope ||
+			!equalJSON(current.Specification, next.Specification) || !equalJSON(current.UpstreamReference, next.UpstreamReference) ||
+			!equalJSON(current.PricingRule, next.PricingRule) {
+			return change{}, models.CurrentConfiguration{}, errors.New("repair must preserve the saved template and price source")
+		}
+		before, _, _ := summarize(current)
+		after, _, _ := summarize(next)
+		after.Revision = current.Revision + 1
+		return change{ModelID: modelID, Before: before, After: after, ChangedFields: []string{"execution_constraints", "public_parameters", "public_price_rule", "max_points"}}, next, nil
 	}
 	saved, err := eligible(current)
 	if err != nil {

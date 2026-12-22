@@ -10,12 +10,12 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// HasPublicationContract reports whether a saved configuration is complete
-// enough to publish. A priced, deliberately display-only model also qualifies.
+// HasPublicationContract requires a stored route, not a legacy display-only marker.
 func (c CurrentConfiguration) HasPublicationContract() bool {
 	var rule pricing.Rule
 	var source PriceSource
 	return c.EndpointType != "" && c.PublicPriceRule != "" && isConfigObject(c.ExecutionConstraints) && isConfigObject(c.PublicParameters) &&
+		!publicationOnly(c.ExecutionConstraints) && connectivityWire(c.EndpointType, c.ExecutionConstraints) != "" &&
 		strictJSON(c.UpstreamReference, &source) == nil && validCatalogUUID(source.SnapshotID) && source.ModelID != "" &&
 		strictJSON(c.PricingRule, &rule) == nil && string(rule.Unit) == c.BillingUnit && validateListingRule(rule) == nil
 }
@@ -52,10 +52,15 @@ func PrepareCurrentConfiguration(ctx context.Context, db quoteReader, current, n
 	return prepareCurrentConfiguration(ctx, db, current, next, forPublication, false, true)
 }
 
-// PrepareEditableConfiguration saves valid editor data even when the execution
-// adapter cannot represent it. The non-executable projection cannot admit jobs.
+// PrepareEditableConfiguration preserves incomplete drafts without manufacturing
+// a publication state. Published models must keep a real route.
 func PrepareEditableConfiguration(ctx context.Context, db quoteReader, current, next CurrentConfiguration, executable bool) (CurrentConfiguration, error) {
 	return prepareCurrentConfiguration(ctx, db, current, next, false, true, executable)
+}
+
+// RebuildLegacyPublication requires the existing saved settings to produce a real route.
+func RebuildLegacyPublication(ctx context.Context, db quoteReader, current CurrentConfiguration) (CurrentConfiguration, error) {
+	return prepareCurrentConfiguration(ctx, db, current, current, true, true, true)
 }
 
 func prepareCurrentConfiguration(ctx context.Context, db quoteReader, current, next CurrentConfiguration, forPublication, editor, executable bool) (CurrentConfiguration, error) {
@@ -113,18 +118,29 @@ func prepareCurrentConfiguration(ctx context.Context, db quoteReader, current, n
 	}
 	if executable {
 		prepared, err := deriveCurrentConfiguration(c, current, next, status == "published", editor, source)
-		if err == nil || !editor || !errors.Is(err, ErrActivationConfiguration) {
+		if err == nil && prepared.HasPublicationContract() {
+			if _, visible := reviewedPublicModelWithUpscale(c.OfferingID, c.PublicID, c.Name, c.Description, c.Capability,
+				prepared.PublicParameters, prepared.BillingUnit, prepared.PublicPriceRule, prepared.MaxPoints,
+				resolvedPublicUpscale(c.UpstreamModel, prepared.ExecutionConstraints)); visible {
+				return prepared, nil
+			}
+		}
+		if err == nil {
+			err = ErrActivationConfiguration
+		}
+		if !editor || !errors.Is(err, ErrActivationConfiguration) {
 			return prepared, err
 		}
+		if strict {
+			var blocker *ActivationBlocker
+			if errors.As(err, &blocker) {
+				return CurrentConfiguration{}, err
+			}
+		}
 	}
-	// Keep source verification and pricing validation above this fallback.
-	next.EndpointType = c.Capability
-	if c.Capability == "text" {
-		next.EndpointType = "chat"
+	if strict {
+		return CurrentConfiguration{}, &ActivationBlocker{Reason: "请保存平台能转发和计费的请求接口配置。无需进行连通性测试。"}
 	}
-	next.ExecutionConstraints = []byte(`{"publication_only":true}`)
-	next.PublicParameters = []byte(`{}`)
-	next.PublicPriceRule = "按已保存售价计费"
 	return next, nil
 }
 

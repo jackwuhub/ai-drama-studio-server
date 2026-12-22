@@ -146,6 +146,11 @@ func freezeConfiguredVideo(p *preparedActivation, version int64, raw []byte) err
 			}
 			public["count"], params["count"] = projected, spec
 		case "resolution", "aspect_ratio", "size":
+			// An optional free-text setting travels in the native API request,
+			// independently of the numeric reservation inputs. Do not invent choices.
+			if field.Type == "text" && !field.Required && len(field.Options)+len(field.Numbers)+len(field.Default) == 0 && field.Minimum == nil && field.Maximum == nil && field.Step == nil {
+				continue
+			}
 			if field.Type != "enum" || len(field.Options) < 1 || len(field.Options) > 30 || field.Minimum != nil || field.Maximum != nil || field.Step != nil || len(field.Numbers) > 0 {
 				return block("视频参数需要有效的选项：" + field.Name)
 			}
