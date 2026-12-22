@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"ai-drama-studio-server/internal/jobstate"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -27,7 +28,7 @@ func TestOwnerScopedSQLAndSafeProjection(t *testing.T) {
 			t.Error("result reference must only contribute to the availability boolean")
 		}
 		for _, forbidden := range []string{"upstream_task_id", "upstream_request_id", "public_input_summary", "pricing_rule", "upstream_reference", "applied_content", "SELECT *"} {
-			if strings.Contains(strings.ReplaceAll(query, modelIdentityColumns, ""), forbidden) {
+			if strings.Contains(strings.ReplaceAll(strings.ReplaceAll(query, jobstate.TextLedgerDelivery, ""), modelIdentityColumns, ""), forbidden) {
 				t.Errorf("query exposes %s", forbidden)
 			}
 		}
@@ -43,7 +44,7 @@ func TestOwnerScopedSQLAndSafeProjection(t *testing.T) {
 		t.Fatal("ownership must be constrained by bound SQL arguments before pagination")
 	}
 	for _, forbidden := range []string{"result_reference", "upstream_task_id", "upstream_request_id", "public_input_summary", "validated_parameters", "pricing_rule", "upstream_reference", "applied_content", "SELECT *"} {
-		if strings.Contains(strings.ReplaceAll(adminListSQL, modelIdentityColumns, ""), forbidden) {
+		if strings.Contains(strings.ReplaceAll(strings.ReplaceAll(adminListSQL, jobstate.TextLedgerDelivery, ""), modelIdentityColumns, ""), forbidden) {
 			t.Errorf("admin projection exposes %s", forbidden)
 		}
 	}

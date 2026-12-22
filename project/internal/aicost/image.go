@@ -351,7 +351,7 @@ func parseImageItem(item imageEnvelope) (ImageResult, error) {
 	case encoded != "" && (reference == "" || validImageReference(reference)) && !strings.ContainsAny(encoded, "\r\n"):
 		image, err := base64.StdEncoding.Strict().DecodeString(encoded)
 		if err == nil && len(image) != 0 {
-			return ImageResult{image: image}, nil
+			return ImageResult{reference: reference, image: image}, nil
 		}
 	}
 	return ImageResult{}, ErrResponse

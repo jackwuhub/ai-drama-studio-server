@@ -17,3 +17,10 @@ test('wallet distribution uses server totals, not current history rows', async (
   for (const key of Object.keys(usage)) assert.ok(view.includes(`points: usage?.${key}`))
   assert.doesNotMatch(view, /title="(?:可用积分|预占积分)"/)
 })
+
+test('wallet model filter shows shared icons without replacing searchable labels', () => {
+  const view = readFileSync(new URL('../src/modules/wallet/index.vue', import.meta.url), 'utf8')
+  assert.match(view, /:options="modelOptions" show-search option-filter-prop="label" allow-clear/)
+  assert.match(view, /<template #option="\{ model, label \}">\s*<span[^>]*><ModelIcon :model-id="model" size="small" \/><span>\{\{ label \}\}/)
+  assert.match(view, /<template #optionLabel="option">\s*<span[^>]*><ModelIcon :model-id="option\.model" size="small" \/><span>\{\{ option\.label \}\}/)
+})

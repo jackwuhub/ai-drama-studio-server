@@ -123,7 +123,7 @@ test('recharge and referral queries keep the last good cursor after a failed sea
 test('delivery and billing are independent and every failure route ends at the same node', () => {
   const flow = readFileSync(new URL('../src/modules/admin-generations/GenerationFlow.vue', import.meta.url), 'utf8')
   assert.doesNotMatch(flow, /(?:label:|caption: \{ text:)\s*['"](?:上游明确失败|提交超时|超时关闭)/)
-  for (const edge of ['start-direct', 'submit-direct', 'review-result', 'review-failed', 'async-handoff', 'worker-settling', 'settling-settled']) {
+  for (const edge of ['start-direct', 'submit-direct', 'review-result', 'review-failed', 'async-handoff', 'settling-settled']) {
     assert.match(flow, new RegExp(`id: '${edge}'`))
   }
   assert.equal([...flow.matchAll(/id: 'failed', label:/g)].length, 1)
@@ -159,24 +159,18 @@ async function loadFlow() {
   return (await import(`data:text/javascript,${encodeURIComponent(js)}`)).default
 }
 
-test('both flow layouts retain static paths without a direct-posting line', async () => {
+test('both flow layouts show activity and attributed failure lights without a direct-posting line', async () => {
   const component = await loadFlow()
-  const billingNodes = html => [...html.matchAll(/<g data-node="billing_worker"[^>]*>.*?<\/g>/gs)].map(([group]) => group)
-  for (const props of [{}, { queue: null }, { queue: {} }, { queue: { flow_billing_ready: 0 } }]) {
+  for (const props of [{}, { queue: null }, { queue: {} }]) {
     const empty = await renderToString(h(component, props))
-    assert.equal([...empty.matchAll(/class="node-count"[^>]*>0</g)].length, 10)
-    const workers = billingNodes(empty)
-    assert.equal(workers.length, 2)
-    for (const worker of workers) {
-      assert.match(worker, /aria-label="后台计费：0"/)
-      assert.match(worker, /class="node-count"[^>]*>0</)
-    }
+    assert.equal([...empty.matchAll(/class="node-count"[^>]*>0</g)].length, 8)
     assert.doesNotMatch(empty, /branch-light/)
   }
-  const markup = await renderToString(h(component, { queue: { flow_submitting: 1, flow_running: 0, flow_settling: 1, flow_billing_ready: 2 } }))
-  for (const worker of billingNodes(markup)) assert.match(worker, /aria-label="后台计费：2"/)
+  const markup = await renderToString(h(component, { queue: { flow_submitting: 1, flow_running: 0, flow_settling: 4, flow_billing_ready: 2 } }))
+  assert.doesNotMatch(markup, /等待计费|data-node="billing_worker"/)
+  assert.match(markup, /<h3>任务流转<\/h3>/)
   assert.match(markup, /当前任务数 · 每 5 秒刷新/)
-  assert.doesNotMatch(markup, /<button\b|测试数据|恢复实时数据/)
+  assert.doesNotMatch(markup, /模拟测试|<button\b|<dialog\b/)
   const layouts = [...markup.matchAll(/<svg class="flow-(?:wide|compact)"[^>]*>(.*?)<\/svg>/gs)].map(match => match[1])
   assert.equal(layouts.length, 2)
   for (const layout of layouts) {
@@ -188,7 +182,7 @@ test('both flow layouts retain static paths without a direct-posting line', asyn
       assert.match(content, /<desc[^>]*>[^<]+<\/desc>/)
       return [id, content]
     }))
-    assert.equal(groups.size, 10)
+    assert.equal(groups.size, 9)
     assert.equal(groups.has('reserved') || groups.has('queued'), false)
     assert.match(layout, /data-edge="async-handoff"[\s\S]*证据异步交给计费/)
     assert.equal(groups.has('awaiting_evidence'), false)
@@ -196,13 +190,12 @@ test('both flow layouts retain static paths without a direct-posting line', asyn
     assert.match(groups.get('settling'), />结算中</)
     assert.match(groups.get('submitting'), /node-count[^>]*>1</)
     assert.match(groups.get('running'), /node-count[^>]*>0</)
-    assert.match(groups.get('settling'), /node-count[^>]*>1</)
-    assert.match(groups.get('billing_worker'), /node-count[^>]*>2</)
+    assert.match(groups.get('settling'), /node-count[^>]*>4</)
     for (const id of ['start', 'evidence', 'delivered', 'failed', 'settled']) assert.doesNotMatch(groups.get(id), /node-count/)
     assert.match(groups.get('submit_unknown'), /只查原单，不重复提交/)
     assert.match(groups.get('settled'), /不一定代表扣了费/)
-    assert.doesNotMatch(layout, /branch-light|node-count-rise|worker-settled|直接入账/)
-    assert.match(layout, /data-edge="worker-settling"/)
+    assert.doesNotMatch(layout, /node-count-rise|worker-settled|直接入账/)
+    assert.doesNotMatch(layout, /data-edge="worker-settling"/)
     assert.match(layout, /data-edge="settling-settled"/)
   }
   const failureEdges = {
@@ -241,12 +234,22 @@ test('both flow layouts retain static paths without a direct-posting line', asyn
       }
     }
   }
+  const litByStage = {
+    flow_submitting: ['submit-direct'],
+    flow_running: ['run-result'],
+    flow_submit_unknown: ['review-result'],
+    flow_settling: ['settling-settled'],
+  }
+  for (const [key, expected] of Object.entries(litByStage)) {
+    const html = await renderToString(h(component, { queue: { [key]: 1 } }))
+    const litEdges = [...html.matchAll(/<g data-edge="([^"]+)"[^>]*>(.*?)<\/g>/gs)]
+      .filter(([, , group]) => group.includes('class="branch-light"')).map(([, edge]) => edge)
+    assert.deepEqual(litEdges.sort(), [...expected, ...expected].sort())
+  }
 })
 
-test('only increases between valid snapshots highlight the new count in both layouts', async t => {
-  t.mock.timers.enable({ apis: ['setTimeout'] })
-  const component = await loadFlow()
-  const renderer = createRenderer({
+function createFlowRenderer() {
+  return createRenderer({
     createElement: tag => ({ tag, children: [] }), createText: text => ({ text }), createComment: () => ({}),
     setText: (node, text) => { node.text = text }, setElementText: (node, text) => { node.text = text },
     patchProp: (node, key, _, value) => { node[key] = value },
@@ -258,6 +261,12 @@ test('only increases between valid snapshots highlight the new count in both lay
     parentNode: node => node.parent, nextSibling: node => node.parent?.children[node.parent.children.indexOf(node) + 1],
     querySelector: () => ({ children: [] }),
   })
+}
+
+test('only increases between valid snapshots highlight the new count in both layouts', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const component = await loadFlow()
+  const renderer = createFlowRenderer()
   const root = { children: [] }
   const queue = shallowRef(null)
   const previousWindow = globalThis.window

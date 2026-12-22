@@ -20,6 +20,7 @@ func TestPaymentRoutesDisabledAndRequireCorrectAuthentication(t *testing.T) {
 		for _, tt := range []struct{ method, path string }{
 			{"GET", "/api/v1/me/recharge-packages"}, {"POST", "/api/v1/me/payment-orders"},
 			{"GET", "/api/v1/admin/payment-packages"}, {"POST", "/api/v1/admin/payment-orders/untrusted/refunds"},
+			{"DELETE", "/api/v1/admin/payment-packages/00000000-0000-0000-0000-000000000001"},
 		} {
 			w := httptest.NewRecorder()
 			r.ServeHTTP(w, httptest.NewRequest(tt.method, tt.path, nil))

@@ -90,6 +90,8 @@ type Queue struct {
 	FlowFailedFromRunning     int64      `json:"flow_failed_from_running"`
 	FlowFailedFromUnknown     int64      `json:"flow_failed_from_submit_unknown"`
 	CompletedUnsettled        int64      `json:"completed_unsettled"`
+	BillingAwaitingBillStale  int64      `json:"billing_awaiting_bill_stale"`
+	BillingMismatch           int64      `json:"billing_mismatch"`
 }
 
 func (s *Service) refresh(ctx context.Context, asOf *time.Time) error {
@@ -132,7 +134,8 @@ func (s *Service) ReadQueue(ctx context.Context) (Queue, error) {
 		&q.SubmitUnknownStale, &q.SettlementPendingStale, &q.OldestSubmitUnknownAt, &q.OldestSettlementPendingAt, &q.FlowSubmitUnknown,
 		&q.BillingAwaitingBill, &q.BillingAwaitingEvidence, &q.BillingPending, &q.DeliveryReview, &q.SubmitTimeout24h,
 		&q.FlowBillingReady, &q.FlowSettling, &q.FlowSubmitting, &q.FlowRunning, &q.FlowFailed,
-		&q.FlowFailedFromSubmitting, &q.FlowFailedFromRunning, &q.FlowFailedFromUnknown, &q.CompletedUnsettled); err != nil {
+		&q.FlowFailedFromSubmitting, &q.FlowFailedFromRunning, &q.FlowFailedFromUnknown, &q.CompletedUnsettled,
+		&q.BillingAwaitingBillStale, &q.BillingMismatch); err != nil {
 		return Queue{}, fmt.Errorf("read current job queue: %w", err)
 	}
 	return q, nil

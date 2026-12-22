@@ -3,7 +3,7 @@ import TableAction from '../../components/TableAction.vue'
 import { AlipayCircleOutlined, CheckCircleOutlined, WechatOutlined } from '@ant-design/icons-vue'
 import { computed, onScopeDispose, ref, watch } from 'vue'
 import { ApiError } from '../../api'
-import type { PaymentOrder, PaymentPackage } from '../../api/payment-types.ts'
+import type { PaymentOrder, PaymentPackage, RechargeHistoryItem } from '../../api/payment-types.ts'
 import { formatBusinessTime } from '../../shared/business-time.ts'
 import type { WorkspaceState } from '../../workspace/use-workspace'
 import PackageCards from '../payment/PackageCards.vue'
@@ -11,8 +11,10 @@ import { hasPayment, money, nativePaymentCode, paymentStatusLabel } from '../pay
 
 const props = defineProps<{ state: WorkspaceState }>()
 const recordsPage = computed(() => props.state.currentTab === '我的充值记录')
+const historyRequest = new AbortController()
 const packages = ref<PaymentPackage[]>([])
-const userOrders = ref<PaymentOrder[]>([])
+const history = ref<RechargeHistoryItem[]>([])
+const openingOrder = ref(false)
 const cursor = ref('')
 const loading = ref(false)
 const packagesSettled = ref(false)
@@ -33,10 +35,11 @@ let nextPoll = 0
 
 function updateOrder(item: PaymentOrder) {
   order.value = item
-  userOrders.value = userOrders.value.map(row => row.id === item.id ? item : row)
+  history.value = history.value.map(row => row.source === 'wechat' && row.id === item.id
+    ? { ...row, status: item.status, paid_fen: hasPayment(item) ? item.priceFen : undefined } : row)
   if (item.status !== 'pending' || item.codeUrl) props.state.orderRecoveryKeys.delete(item.id)
 }
-function openPayment(item: PaymentOrder) {
+function openPayment(item: PaymentOrder, refresh = true) {
   request?.abort(); request = undefined; detailLoading.value = false
   detailError.value = ''
   paymentMethod.value = 'wechat'
@@ -44,26 +47,43 @@ function openPayment(item: PaymentOrder) {
   now.value = Date.now()
   nextPoll = Date.now()
   updateOrder(item)
-  void refreshOrder()
+  if (refresh) void refreshOrder()
+}
+
+async function openHistoryOrder(id: string) {
+  if (!props.state.paymentEnabled || openingOrder.value) return
+  openingOrder.value = true
+  pageError.value = ''
+  try {
+    const api = await props.state.paymentApi()
+    const item = await api.paymentOrder(id, historyRequest.signal)
+    if (!disposed) openPayment(item, false)
+  } catch (error) { if (!disposed) pageError.value = props.state.explain(error) }
+  finally { openingOrder.value = false }
 }
 
 async function loadPage(more = false) {
-  if (!props.state.paymentEnabled || loading.value) return
+  if ((!recordsPage.value && !props.state.paymentEnabled) || loading.value) return
   loading.value = true; pageError.value = ''
   try {
-    const api = await props.state.paymentApi()
     if (recordsPage.value) {
-      const page = await api.paymentOrders(more ? cursor.value : '')
+      const page = await props.state.api.rechargeHistory(more ? cursor.value : '', historyRequest.signal)
       if (disposed) return
-      const existing = new Set(userOrders.value.map(item => item.id))
-      userOrders.value = more ? [...userOrders.value, ...page.items.filter(item => !existing.has(item.id))] : page.items
+      const existing = new Set(history.value.map(item => `${item.source}:${item.id}`))
+      history.value = more ? [...history.value, ...page.items.filter(item => !existing.has(`${item.source}:${item.id}`))] : page.items
       cursor.value = page.next_cursor ?? ''
     } else {
+      const api = await props.state.paymentApi()
       const page = await api.rechargePackages()
       if (!disposed) packages.value = page.items
     }
   } catch (error) { if (!disposed) pageError.value = props.state.explain(error) }
   finally { loading.value = false; if (!recordsPage.value) packagesSettled.value = true }
+}
+
+function historyStatus(record: RechargeHistoryItem) {
+  if (record.source === 'wechat') return paymentStatusLabel(record.status)
+  return record.status === 'reversed' ? { color: 'default', label: '已冲正' } : { color: 'green', label: '已到账' }
 }
 
 async function createOrder(pkg: PaymentPackage) {
@@ -122,15 +142,15 @@ function closePayment() {
   request?.abort(); request = undefined
   detailLoading.value = false; order.value = undefined
 }
-watch(() => props.state.paymentEnabled, enabled => { if (enabled) void loadPage() }, { immediate: true })
+watch(() => recordsPage.value || props.state.paymentEnabled, enabled => { if (enabled) void loadPage() }, { immediate: true })
 const clock = window.setInterval(tick, 1_000)
 document.addEventListener('visibilitychange', tick)
-onScopeDispose(() => { disposed = true; window.clearInterval(clock); document.removeEventListener('visibilitychange', tick); request?.abort() })
+onScopeDispose(() => { disposed = true; window.clearInterval(clock); document.removeEventListener('visibilitychange', tick); request?.abort(); historyRequest.abort() })
 </script>
 
 <template>
-  <a-card v-if="!state.paymentEnabled" :title="recordsPage ? '充值记录' : '购买积分'">
-    <a-alert type="info" message="微信支付暂不可用" :description="recordsPage ? '支付服务可用后可在此查询充值记录。' : '支付服务可用后可在此购买积分。'" show-icon />
+  <a-card v-if="!recordsPage && !state.paymentEnabled" title="购买积分">
+    <a-alert type="info" message="微信支付暂不可用" description="支付服务可用后可在此购买积分。" show-icon />
   </a-card>
   <a-card v-else-if="!recordsPage" class="points-purchase" data-workspace-collection :data-workspace-collection-settled="packagesSettled ? '' : undefined">
     <template #title>
@@ -145,23 +165,27 @@ onScopeDispose(() => { disposed = true; window.clearInterval(clock); document.re
     <PackageCards v-else-if="!pageError || packages.length" :packages="packages" :busy="creating || !!uncertain" @purchase="createOrder" />
   </a-card>
 
-  <a-card v-else class="purchase-records" title="购买订单">
-    <template #extra><a-button type="primary" @click="state.chooseTab('购买积分')">购买积分</a-button></template>
-    <p class="purchase-note" data-workspace-reveal="content">仅展示当前账号的购买订单，可查看详情或继续付款。</p>
+  <a-card v-else class="purchase-records" title="充值明细">
+    <template v-if="state.paymentEnabled" #extra><a-button type="primary" @click="state.chooseTab('购买积分')">购买积分</a-button></template>
+    <p class="purchase-note" data-workspace-reveal="content">仅展示当前账号的充值记录。人工充值不计为在线实付。</p>
     <a-alert v-if="pageError" class="wallet-note" type="error" :message="pageError" show-icon />
     <a-button v-if="pageError" class="wallet-note" @click="loadPage()">重新加载</a-button>
-    <a-table :loading="loading" :data-source="userOrders" row-key="id" :pagination="false" :scroll="userOrders.length ? { x: 720 } : undefined">
+    <a-table :loading="loading" :data-source="history" :row-key="(record: RechargeHistoryItem) => `${record.source}:${record.id}`" :pagination="false" :scroll="history.length ? { x: 760 } : undefined">
       <template #emptyText>{{ loading ? '正在读取…' : pageError ? '充值记录暂不可用' : '暂无充值记录' }}</template>
-      <a-table-column key="createdAt" title="创建时间"><template #default="{ record }">{{ formatBusinessTime(record.createdAt) }}</template></a-table-column>
-      <a-table-column key="packageName" title="套餐" data-index="packageName" />
-      <a-table-column key="points" title="积分"><template #default="{ record }">{{ record.points.toLocaleString('zh-CN') }}</template></a-table-column>
-      <a-table-column key="paidAmount" title="实付金额"><template #default="{ record }">{{ hasPayment(record) ? money(record.priceFen) : '—' }}</template></a-table-column>
-      <a-table-column key="status" title="订单状态">
-        <template #default="{ record }"><a-tag :color="paymentStatusLabel(record.status).color">{{ paymentStatusLabel(record.status).label }}</a-tag></template>
+      <a-table-column key="createdAt" title="充值时间"><template #default="{ record }">{{ formatBusinessTime(record.created_at) }}</template></a-table-column>
+      <a-table-column key="source" title="充值类型"><template #default="{ record }">{{ record.source === 'manual' ? '人工充值' : '微信支付' }}</template></a-table-column>
+      <a-table-column key="packageName" title="套餐"><template #default="{ record }">{{ record.package_name ?? '—' }}</template></a-table-column>
+      <a-table-column key="points" title="积分" align="right"><template #default="{ record }">{{ state.formatPoints(record.points) }}</template></a-table-column>
+      <a-table-column key="paidAmount" title="实付金额" align="right"><template #default="{ record }">{{ record.paid_fen == null ? '—' : money(record.paid_fen) }}</template></a-table-column>
+      <a-table-column key="status" title="状态">
+        <template #default="{ record }"><a-tag :color="historyStatus(record).color">{{ historyStatus(record).label }}</a-tag><div v-if="record.recovered_points != null" class="muted">扣回 {{ state.formatPoints(record.recovered_points) }}</div></template>
       </a-table-column>
        <a-table-column key="actions" title="操作" fixed="right" :width="104"><template #default="{ record }">
-        <TableAction v-if="record.status === 'pending' && Date.parse(record.expiresAt) > Date.now()" label="继续支付" tone="primary" @click="openPayment({ ...record, codeUrl: undefined })" />
-         <TableAction v-else label="查看订单详情" text="详情" tone="view" @click="openPayment({ ...record, codeUrl: undefined })" />
+        <template v-if="record.source === 'wechat' && state.paymentEnabled">
+          <TableAction v-if="record.status === 'pending' && Date.parse(record.expires_at) > Date.now()" label="继续支付" tone="primary" :disabled="openingOrder" @click="openHistoryOrder(record.id)" />
+          <TableAction v-else label="查看订单详情" text="详情" tone="view" :disabled="openingOrder" @click="openHistoryOrder(record.id)" />
+        </template>
+        <span v-else>—</span>
       </template></a-table-column>
     </a-table>
     <a-button v-if="cursor" class="more" :loading="loading" @click="loadPage(true)">加载更多</a-button>

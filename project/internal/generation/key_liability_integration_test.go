@@ -59,7 +59,7 @@ func TestKeyLiabilitiesUnidentifiedSubmissionsPostgres(t *testing.T) {
 			reserved_points numeric DEFAULT 0, status text DEFAULT 'active', expires_at timestamptz)`,
 		`CREATE TEMP TABLE api_key_allowed_models (api_key_id uuid, offering_id uuid)`,
 		`CREATE TEMP TABLE users (id uuid)`,
-		`CREATE TEMP TABLE usage_records (job_id uuid)`,
+		`CREATE TEMP TABLE usage_records (job_id uuid, upstream_call_id uuid, sequence_no int, source text, reconciliation_status text, upstream_event_id text)`,
 		`CREATE TEMP TABLE wallet_ledger (id uuid, entry_type text, source_id uuid, user_id uuid, delta_available numeric,
 			delta_reserved numeric, available_after numeric, reserved_after numeric, description text)`,
 		`CREATE TEMP TABLE wallets (user_id uuid PRIMARY KEY, available_points numeric DEFAULT 0,
@@ -77,6 +77,8 @@ func TestKeyLiabilitiesUnidentifiedSubmissionsPostgres(t *testing.T) {
 			consume_raw numeric DEFAULT 0, refund_raw numeric DEFAULT 0, submitted_at timestamptz)`,
 		`CREATE TEMP TABLE price_versions (id uuid, offering_id uuid, upstream_reference jsonb)`,
 		`CREATE TEMP TABLE quotes (id uuid, max_points numeric)`,
+		`CREATE TEMP TABLE unconfirmed_submission_checks (call_id uuid PRIMARY KEY,checked_at timestamptz,matched_at timestamptz,
+			consume_amount numeric,refund_amount numeric)`,
 		`CREATE TEMP TABLE model_publication_reviews (id uuid, max_points numeric)`,
 		`CREATE TEMP TABLE model_activation_contracts (id uuid, max_points numeric)`,
 	}
@@ -185,11 +187,11 @@ func TestKeyLiabilitiesUnidentifiedSubmissionsPostgres(t *testing.T) {
 		t.Fatalf("known request must remain: %t %v", changed, err)
 	}
 	update(`UPDATE upstream_calls SET upstream_request_id=NULL WHERE job_id=$1`, b)
-	if changed, err := r.expireUnconfirmed(ctx, pendingDispatch{JobID: b, UserID: testUser}); err != nil || !changed {
-		t.Fatalf("old unknown not expired: %t %v", changed, err)
+	if code, err := r.finishMediaDeadline(ctx, pendingDispatch{JobID: b, UserID: testUser}, nil); err != nil || code != mediaSubmitNoChargeCode {
+		t.Fatalf("old unknown not closed: %q %v", code, err)
 	}
-	if changed, err := r.expireUnconfirmed(ctx, pendingDispatch{JobID: b, UserID: testUser}); err != nil || changed {
-		t.Fatalf("expiry not idempotent: %t %v", changed, err)
+	if code, err := r.finishMediaDeadline(ctx, pendingDispatch{JobID: b, UserID: testUser}, nil); err != nil || code != "" {
+		t.Fatalf("expiry not idempotent: %q %v", code, err)
 	}
 	check("expired job no longer reserves budget", "3", true, nil)
 	_ = insertUnknown("4 minutes")
@@ -211,8 +213,8 @@ func TestKeyLiabilitiesUnidentifiedSubmissionsPostgres(t *testing.T) {
 		t.Fatalf("historical session without modern provenance expired: %t %v", changed, err)
 	}
 	update(`UPDATE upstream_calls SET dispatch_activation_id=$2 WHERE job_id=$1`, session, testActivation)
-	if changed, err := r.expireUnconfirmed(ctx, pendingDispatch{JobID: session, UserID: testUser}); err != nil || !changed {
-		t.Fatalf("stale modern session not expired: %t %v", changed, err)
+	if code, err := r.finishMediaDeadline(ctx, pendingDispatch{JobID: session, UserID: testUser}, nil); err != nil || code != mediaSubmitNoChargeCode {
+		t.Fatalf("stale modern session not closed: %q %v", code, err)
 	}
 
 	traceable := insertUnknown("1 hour")
@@ -252,37 +254,49 @@ func TestKeyLiabilitiesUnidentifiedSubmissionsPostgres(t *testing.T) {
 	update(`UPDATE generation_jobs SET updated_at=statement_timestamp(),reserved_points=2 WHERE id=$1`, queryable)
 	update(`UPDATE upstream_calls SET upstream_request_id='known-task-bill' WHERE job_id=$1`, queryable)
 	update(`UPDATE upstream_calls SET consume_raw=1 WHERE job_id=$1`, lostResult)
-	update(`INSERT INTO usage_records VALUES ($1)`, lostResult)
+	update(`INSERT INTO usage_records (job_id) VALUES ($1)`, lostResult)
+	billedText := insertUnknown("20 minutes")
+	update(`UPDATE generation_jobs SET user_id=$1,capability='text' WHERE id=$2`, testUser, billedText)
+	update(`UPDATE upstream_calls SET dispatch_activation_id=$2,upstream_request_id='billed-text',consume_raw=1,reconciliation_status='matched' WHERE job_id=$1`, billedText, testActivation)
+	update(`INSERT INTO usage_records SELECT job_id,id,1,'upstream_log','matched',upstream_request_id FROM upstream_calls WHERE job_id=$1`, billedText)
 	young := insertUnknown("59 minutes")
 	observed := insertUnknown("2 hours")
 	update(`UPDATE generation_jobs SET user_id=$1,status='running' WHERE id IN ($2,$3)`, testUser, young, observed)
 	update(`UPDATE upstream_calls SET status='accepted',dispatch_activation_id=$2,upstream_task_id='task' WHERE job_id IN ($1,$3)`, young, testActivation, observed)
 	update(`UPDATE upstream_calls SET observed_result='{}' WHERE job_id=$1`, observed)
+	update(`INSERT INTO wallets (user_id,reserved_points) VALUES ($1,2)`, testUser)
 	deadlines, err := r.expireTraceableDeliveries(ctx)
-	if err != nil || len(deadlines) != 3 {
-		t.Fatalf("expected only traceable, unfinished overdue jobs: %v %v", deadlines, err)
+	if err != nil || len(deadlines) != 1 || deadlines[0].JobID != traceable {
+		t.Fatalf("expected only traceable, unfinished overdue text job: %v %v", deadlines, err)
 	}
-	for _, step := range []struct{ id, status, call, task, request string }{
-		{traceable, "failed", "unknown", "", "original-request"},
-		{lostResult, "failed", "unknown", "", "known-bill"},
-		{queryable, "failed", "accepted", "known-task", "known-task-bill"},
-		{young, "running", "accepted", "task", ""},
-		{observed, "running", "accepted", "task", ""},
+	for _, step := range []struct{ id, status, call, task, request, code string }{
+		{traceable, "failed", "unknown", "", "original-request", deliveryDeadlineCode},
+		{lostResult, "failed", "unknown", "", "known-bill", deliveryDeadlineCode},
+		{queryable, "failed", "accepted", "known-task", "known-task-bill", mediaDeliveryNoChargeCode},
+		{young, "running", "accepted", "task", "", ""},
+		{observed, "running", "accepted", "task", "", ""},
+		{billedText, "submit_unknown", "unknown", "", "billed-text", ""},
 	} {
+		if step.id != traceable {
+			if code, err := r.finishMediaDeadline(ctx, pendingDispatch{JobID: step.id, UserID: testUser}, nil); err != nil || code != step.code {
+				t.Fatalf("media deadline: got %q %v; want %+v", code, err, step)
+			}
+		}
 		var status, call, task, request string
 		var deadline bool
 		if err := tx.QueryRow(ctx, `SELECT j.status,c.status,COALESCE(c.upstream_task_id,''),COALESCE(c.upstream_request_id,''),
 			COALESCE(j.error_code=$2 AND j.completed_at IS NOT NULL,false) FROM generation_jobs j
-			JOIN upstream_calls c ON c.job_id=j.id WHERE j.id=$1`, step.id, deliveryDeadlineCode).Scan(&status, &call, &task, &request, &deadline); err != nil ||
+			JOIN upstream_calls c ON c.job_id=j.id WHERE j.id=$1`, step.id, step.code).Scan(&status, &call, &task, &request, &deadline); err != nil ||
 			status != step.status || call != step.call || task != step.task || request != step.request || deadline != (step.status == "failed") {
 			t.Fatalf("deadline: got %s %s %s %s %t; want %+v; err=%v", status, call, task, request, deadline, step, err)
 		}
 	}
 	var evidence bool
 	if err := tx.QueryRow(ctx, `SELECT j.due_points=3 AND c.consume_raw=1 AND c.reconciliation_status='matched' AND
-		EXISTS (SELECT 1 FROM usage_records WHERE job_id=$1) AND (SELECT reserved_points=2 FROM generation_jobs WHERE id=$2)
+		EXISTS (SELECT 1 FROM usage_records WHERE job_id=$1) AND (SELECT reserved_points=0 FROM generation_jobs WHERE id=$2)
+		AND EXISTS (SELECT 1 FROM wallet_ledger WHERE source_id=$2 AND entry_type='generation_release' AND delta_available=2 AND delta_reserved=-2)
 		FROM generation_jobs j JOIN upstream_calls c ON c.job_id=j.id WHERE j.id=$1`, lostResult, queryable).Scan(&evidence); err != nil || !evidence {
-		t.Fatalf("deadline lost a hold or verified billing evidence: %t %v", evidence, err)
+		t.Fatalf("deadline did not release unbilled hold or preserve verified billing: %t %v", evidence, err)
 	}
 	if again, err := r.expireTraceableDeliveries(ctx); err != nil || len(again) != 0 {
 		t.Fatalf("deadline not idempotent: %v %v", again, err)
@@ -300,8 +314,88 @@ func TestKeyLiabilitiesUnidentifiedSubmissionsPostgres(t *testing.T) {
 	}
 	var stillUnavailable bool
 	if err := tx.QueryRow(ctx, `SELECT status='failed' AND error_code=$2 AND result_reference IS NULL AND result_expires_at IS NULL
-		FROM generation_jobs WHERE id=$1`, queryable, deliveryDeadlineCode).Scan(&stillUnavailable); err != nil || !stillUnavailable {
+		FROM generation_jobs WHERE id=$1`, queryable, mediaDeliveryNoChargeCode).Scan(&stillUnavailable); err != nil || !stillUnavailable {
 		t.Fatalf("late observation resurrected delivery: %t %v", stillUnavailable, err)
+	}
+	for _, tc := range []struct {
+		capability, age, status, code, task, want string
+		bill                                      bool
+	}{
+		{"image_generation", "14 minutes", "submit_unknown", "", "", "", false},
+		{"image_generation", "16 minutes", "submit_unknown", "", "", mediaSubmitNoChargeCode, false},
+		{"image_edit", "16 minutes", "submit_unknown", "", "", mediaSubmitNoChargeCode, false},
+		{"video_generation", "16 minutes", "submit_unknown", "", "recovered-task", "", false},
+		{"video_generation", "61 minutes", "failed", deliveryDeadlineCode, "", mediaDeliveryNoChargeCode, false},
+		{"video_generation", "16 minutes", "submit_unknown", "", "", mediaDeliveryCostAbsorbedCode, true},
+		{"video_generation", "61 minutes", "failed", deliveryDeadlineCode, "", mediaDeliveryCostAbsorbedCode, true},
+	} {
+		id := insertUnknown(tc.age)
+		update(`UPDATE generation_jobs SET user_id=$1,capability=$3,status=$4,error_code=NULLIF($5,''),
+			completed_at=CASE WHEN $4='failed' THEN now() END WHERE id=$2`, testUser, id, tc.capability, tc.status, tc.code)
+		update(`UPDATE upstream_calls SET dispatch_activation_id=$2,upstream_request_id='original',upstream_task_id=NULLIF($3,'') WHERE job_id=$1`, id, testActivation, tc.task)
+		releasesHold := tc.want == mediaSubmitNoChargeCode || tc.want == mediaDeliveryNoChargeCode || tc.want == mediaDeliveryCostAbsorbedCode
+		if releasesHold || tc.bill {
+			update(`UPDATE generation_jobs SET reserved_points=1.155 WHERE id=$1`, id)
+			update(`UPDATE wallets SET reserved_points=1.155 WHERE user_id=$1`, testUser)
+		}
+		var bill *PostpayEvidence
+		if tc.bill {
+			bill = &PostpayEvidence{Source: "upstream_log", UpstreamEventID: "original", ConsumeRaw: "1", RefundRaw: "0"}
+		}
+		item := pendingDispatch{JobID: id, UserID: testUser}
+		due, err := r.pendingMediaDeadlines(ctx, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, candidate := range due {
+			found = found || candidate == item
+		}
+		if found != (tc.want != "") {
+			t.Fatalf("media deadline scan: %+v: eligible=%t", tc, found)
+		}
+		if code, err := r.finishMediaDeadline(ctx, item, bill); err != nil || code != tc.want {
+			t.Fatalf("media deadline: %+v: %q, %v", tc, code, err)
+		}
+		if releasesHold {
+			if code, err := r.finishMediaDeadline(ctx, item, bill); err != nil || code != "" {
+				t.Fatalf("media deadline replay: %+v: %q, %v", tc, code, err)
+			}
+		}
+		if tc.bill {
+			var audited bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM unconfirmed_submission_checks a JOIN upstream_calls c ON c.id=a.call_id
+				WHERE c.job_id=$1 AND a.consume_amount=1 AND a.refund_amount=0)`, id).Scan(&audited); err != nil || !audited {
+				t.Fatalf("provider cost evidence lost for %+v: %t, %v", tc, audited, err)
+			}
+		}
+		if releasesHold || tc.bill {
+			var correct bool
+			if err := tx.QueryRow(ctx, `SELECT j.charged_points=0 AND
+				j.reserved_points=0 AND w.reserved_points=0
+				AND (SELECT count(*) FROM wallet_ledger WHERE source_id=j.id AND entry_type='generation_release' AND delta_available=1.155 AND delta_reserved=-1.155)=1
+				AND NOT EXISTS (SELECT 1 FROM wallet_ledger WHERE source_id=j.id AND entry_type='generation_charge')
+				FROM generation_jobs j JOIN wallets w ON w.user_id=j.user_id WHERE j.id=$1`, id).Scan(&correct); err != nil || !correct {
+				t.Fatalf("wrong hold disposition for %+v: %t, %v", tc, correct, err)
+			}
+		}
+		if tc.status == "failed" {
+			var callID string
+			if err := tx.QueryRow(ctx, `SELECT id::text FROM upstream_calls WHERE job_id=$1`, id).Scan(&callID); err != nil {
+				t.Fatal(err)
+			}
+			late := PostpayEvidence{Source: "upstream_log", UpstreamEventID: "original", ConsumeRaw: "1.05", RefundRaw: "0"}
+			if ok, err := r.auditLateMediaBill(ctx, unconfirmedLedgerCall{id, testUser, callID, "original"}, late); err != nil || !ok {
+				t.Fatalf("late cost audit: %t, %v", ok, err)
+			}
+			var audited bool
+			if err := tx.QueryRow(ctx, `SELECT j.reserved_points=0 AND j.charged_points=0 AND a.consume_amount=1.05
+				AND (SELECT count(*) FROM wallet_ledger WHERE source_id=j.id AND entry_type='generation_release' AND delta_available=1.155)=1
+				AND NOT EXISTS (SELECT 1 FROM wallet_ledger WHERE source_id=j.id AND entry_type='generation_charge')
+				FROM generation_jobs j JOIN unconfirmed_submission_checks a ON a.call_id=$2 WHERE j.id=$1`, id, callID).Scan(&audited); err != nil || !audited {
+				t.Fatalf("released legacy hold or late audit missing: %t, %v", audited, err)
+			}
+		}
 	}
 
 	for _, complete := range []bool{true, false} {
@@ -393,7 +487,7 @@ func TestKeyLiabilitiesUnidentifiedSubmissionsPostgres(t *testing.T) {
 	unsent := insertUnknown("0 seconds")
 	update(`UPDATE generation_jobs SET user_id=$1,status='submitting',reserved_points=2 WHERE id=$2`, testUser, unsent)
 	update(`UPDATE upstream_calls SET status='submitting',upstream_request_id='contradicts-pre-send' WHERE job_id=$1`, unsent)
-	update(`INSERT INTO wallets (user_id,available_points,reserved_points) VALUES ($1,4,2)`, testUser)
+	update(`UPDATE wallets SET available_points=4,reserved_points=2 WHERE user_id=$1`, testUser)
 	var unsentCall string
 	if err := tx.QueryRow(ctx, `SELECT id::text FROM upstream_calls WHERE job_id=$1`, unsent).Scan(&unsentCall); err != nil {
 		t.Fatal(err)

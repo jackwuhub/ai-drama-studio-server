@@ -3,7 +3,10 @@ package httpapi
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"image"
+	"image/png"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -61,6 +64,37 @@ func TestRawMediaStatusPublishesVerifiedResultBeforeSettlement(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || w.Code != http.StatusOK ||
 		body.Status != "succeeded" || body.Progress != 100 || body.URL != "/v1/videos/"+testRawMediaJob+"/content" {
 		t.Fatalf("verified video blocked by billing: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestRawImageInlineOnlyIsDeliveredOnPOST(t *testing.T) {
+	var pixels bytes.Buffer
+	if err := png.Encode(&pixels, image.NewRGBA(image.Rect(0, 0, 2, 3))); err != nil {
+		t.Fatal(err)
+	}
+	res := generation.SubmitResult{JobID: testRawMediaJob, Status: "running", InlineImage: pixels.Bytes()}
+	for _, tc := range []struct {
+		method   string
+		protocol generation.RawMediaProtocol
+		field    string
+	}{
+		{http.MethodPost, generation.RawImageGeneration, "b64_json"},
+		{http.MethodPost, generation.RawImageEdit, "b64_json"},
+		{http.MethodPost, generation.RawGeminiImage, "inlineData"},
+		{http.MethodGet, generation.RawImageGeneration, ""},
+	} {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(tc.method, "/image", nil)
+		writeRawMedia(c, &rawMediaRoutesFake{}, "owner-user", "owner-key", tc.protocol, res, nil, "url")
+		body := w.Body.String()
+		encoded := base64.StdEncoding.EncodeToString(pixels.Bytes())
+		if w.Code != http.StatusOK || strings.Contains(body, "/content") || strings.Contains(body, encoded) != (tc.field != "") {
+			t.Fatalf("%s %s: %d %s", tc.method, tc.protocol, w.Code, body)
+		}
+		if tc.field != "" && (!strings.Contains(body, `"`+tc.field+`"`) || !strings.Contains(body, `"status":"succeeded"`) || w.Header().Get("Cache-Control") != "no-store") {
+			t.Fatalf("missing immediate image result: %s", body)
+		}
 	}
 }
 

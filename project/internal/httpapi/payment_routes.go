@@ -155,6 +155,13 @@ func registerPaymentRoutes(r *gin.Engine, authn *auth.Service, service *payments
 	}
 	admin.POST("/payment-packages", save)
 	admin.PATCH("/payment-packages/:id", save)
+	admin.DELETE("/payment-packages/:id", func(c *gin.Context) {
+		if err := store.DeletePackage(c.Request.Context(), c.Param("id")); err != nil {
+			paymentError(c, err)
+			return
+		}
+		c.Status(http.StatusNoContent)
+	})
 	admin.GET("/payment-orders", func(c *gin.Context) {
 		limit, offset, ok := paymentPage(c)
 		if !ok {

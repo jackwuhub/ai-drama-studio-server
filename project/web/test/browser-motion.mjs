@@ -24,7 +24,7 @@ const userViews = [
   ['生成任务', '.generations-page'],
   ['可用模型目录', '.public-catalog .catalog-card', modelFixture.name],
   ['平台 API Key', '.ant-card', '我的 Key'],
-  ['充值（购买积分）', '.points-purchase .package-grid'],
+  ['充值', '.points-purchase .package-grid'],
   ['充值记录', '.purchase-records'],
   ['积分明细', '.wallet-history'],
   ['分享关系', '.invite-layout'],
@@ -52,7 +52,7 @@ const pageTargets = {
     '生成任务': [shell('.task-filters'), ...tableCard('.task-card'), block('.task-toolbar')],
     '可用模型目录': [shell('.catalog-controls'), block('.catalog-controls-title'), block('.model-toolbar'), shell('.catalog-card'), block('.catalog-card .model-header'), block('.catalog-card .price-panel')],
     '平台 API Key': tableCard(),
-    '充值（购买积分）': [shell('.points-purchase'), block('.points-purchase .ant-card-head'), block('.purchase-note'), shell('.package-option'), block('.package-name'), block('.package-breakdown')],
+    '充值': [shell('.points-purchase'), block('.points-purchase .ant-card-head'), block('.purchase-note'), shell('.package-option'), block('.package-name'), block('.package-breakdown')],
     '充值记录': tableCard('.purchase-records'),
     '积分明细': [shell('.wallet-usage'), block('.points-bar'), block('.points-legend'), ...tableCard('.wallet-history'), block('.wallet-history .filter-form')],
     '分享关系': [shell('.invite-create-card'), block('.invite-create-card .ant-card-body'), ...tableCard('.invite-history')],
@@ -94,6 +94,7 @@ function fixtureRoutes(domain) {
     '/me/activation-codes': () => api.redemptions(),
     '/me/recharge-packages': () => ({ items: [packageFixture] }),
     '/me/payment-orders': () => empty,
+    '/wallet/recharges': () => empty,
     '/admin/payment-packages': () => ({ items: [packageFixture] }),
     '/admin/payment-orders': () => empty,
     '/admin/recharges': () => api.adminRecharges(),
@@ -448,7 +449,12 @@ async function checkWorkspace(browser, origin, domain, viewport, reduced) {
       const runningCount = flow.locator('svg:visible [data-node="running"] .node-count')
       await runningCount.getByText('46', { exact: true }).waitFor()
       assert.equal(await flow.locator('svg:visible .node-count').count(), 5)
-      assert.equal(await flow.locator('.branch-light, [data-edge="worker-settled"], .node-count-rise').count(), 0)
+      assert.equal(await flow.locator('[data-edge="worker-settled"], .node-count-rise').count(), 0)
+      const litEdges = flow.locator('svg:visible .branch-light')
+      assert.deepEqual(await litEdges.evaluateAll(paths => paths.map(path => path.parentElement.dataset.edge).sort()),
+        ['review-result', 'run-result', 'settling-settled', 'submit-direct'])
+      assert.deepEqual(await litEdges.evaluateAll(paths => paths.map(path => getComputedStyle(path).display)),
+        Array(4).fill(reduced ? 'none' : 'inline'))
       flowRunning = 47
       await runningCount.getByText('47', { exact: true }).waitFor()
       const riseAnimation = await runningCount.evaluate(node => getComputedStyle(node).animationName)

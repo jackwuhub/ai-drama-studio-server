@@ -28,7 +28,7 @@ const gradient = (from: string, to: string, x2: number, y2: number) => ({
 })
 const coloredFill = (tone: string, x2: number, y2: number) => gradient(tone, depth.get(tone) ?? chartColor('blue-depth'), x2, y2)
 export const rankSwatch = (index: number) => `linear-gradient(135deg, ${rankTone(index)}, ${depth.get(rankTone(index)) ?? chartColor('blue-depth')})`
-const base: EChartsCoreOption = { animation: false, color: colors }
+const base: EChartsCoreOption = { animation: true, animationDuration: 0, animationDurationUpdate: 350, animationEasingUpdate: 'cubicOut', color: colors }
 // Rich text tooltips don't inject model names or other server strings as HTML.
 const tooltip = { trigger: 'axis', renderMode: 'richText', confine: true, axisPointer: { type: 'shadow', shadowStyle: { color: chartColor('hover') } }, valueFormatter: formatBusinessNumber }
 const valueAxis = { type: 'value', axisLabel: { formatter: formatBusinessNumber }, splitLine: { lineStyle: { type: 'dashed', color: chartColor('grid') } } }
@@ -45,7 +45,7 @@ export function coveragePercent(ratio?: number | null) {
   return typeof ratio === 'number' && percentValue(ratio * 100) ? ratio * 100 : null
 }
 
-type Series = { name: string; values: (number | null)[]; kind?: 'bar' | 'line'; axis?: 0 | 1; stack?: string; display?: (index: number) => string; tone: string; fill?: boolean }
+type Series = { id?: string; name: string; values: (number | null)[]; kind?: 'bar' | 'line'; axis?: 0 | 1; stack?: string; display?: (index: number) => string; tone: string; fill?: boolean }
 const linePaint = (tone: string) => ({
   lineStyle: { color: tone, width: 2, shadowColor: chartColor('halo'), shadowBlur: 6 },
   itemStyle: { color: tone },
@@ -57,8 +57,8 @@ function daily(dates: string[], series: Series[], yAxis: unknown = countAxis): E
     ...base, tooltip, legend, yAxis,
     grid: { top: 57, left: 58, right: Array.isArray(yAxis) ? 62 : 24, bottom: 28 },
     xAxis: { ...categoryAxis, data: dates, axisLabel: { ...categoryAxis.axisLabel, formatter: (date: string) => date.slice(5) } },
-    series: series.map(({ name, values, kind = 'line', axis = 0, stack, display, tone, fill }) => ({
-      name, type: kind, yAxisIndex: axis, data: values, color: tone,
+    series: series.map(({ name, id = name, values, kind = 'line', axis = 0, stack, display, tone, fill }) => ({
+      id: `${id}:${kind}`, name, type: kind, yAxisIndex: axis, data: values, color: tone,
       ...(display ? { tooltip: { valueFormatter: (_value: unknown, index: number) => display(index) } } : {}),
       ...(kind === 'line'
         ? { ...linePaint(tone), connectNulls: false, symbolSize: dates.length <= 7 ? 6 : 4, ...(fill ? { areaStyle: areaPaint } : {}) }
@@ -99,7 +99,7 @@ export function activityChart(days: AdminOverviewDay[], covered: Covered, view: 
   ], { ...countAxis, name: '人' })
   const keys = capabilityKeys(days, covered)
   return daily(dates, [
-    ...keys.map((key, index) => ({ name: `${capabilityName(key)}调用`, kind: 'bar' as const, tone: capabilityTones[index % capabilityTones.length], stack: 'calls_by_type', values: coordinates(days, covered, day => capabilityCount(day, key)) })),
+    ...keys.map((key, index) => ({ id: `capability:${key}`, name: `${capabilityName(key)}调用`, kind: 'bar' as const, tone: capabilityTones[index % capabilityTones.length], stack: 'calls_by_type', values: coordinates(days, covered, day => capabilityCount(day, key)) })),
     { name: '全部调用', kind: keys.length ? 'line' : 'bar', tone: blue, fill: true, values: coordinates(days, covered, day => int(day.calls)) },
   ], { ...countAxis, name: '次' })
 }
@@ -132,7 +132,7 @@ export function rankChart(models: AdminOverviewModel[], metric: AdminOverviewRan
   if (!data.some(value => value !== null && value < 0)) {
     const sliceIndexes = models.flatMap((_, index) => (data[index] ?? 0) > 0 ? [index] : [])
     if (!sliceIndexes.length) return null
-    const slices = sliceIndexes.map(index => ({ name: label(models[index], index), value: data[index], itemStyle: { color: coloredFill(rankTone(index), 1, 1) } }))
+    const slices = sliceIndexes.map(index => ({ id: JSON.stringify([models[index].model_id, models[index].capability]), name: label(models[index], index), value: data[index], itemStyle: { color: coloredFill(rankTone(index), 1, 1) } }))
     const total = slices.reduce((sum, slice) => sum + (slice.value ?? 0), 0)
     return {
       ...base,
@@ -141,7 +141,7 @@ export function rankChart(models: AdminOverviewModel[], metric: AdminOverviewRan
           const share = percent((slices[dataIndex]?.value ?? 0) / total * 100)
           return `${name} · ${display(sliceIndexes[dataIndex])}（${share}）`
         } },
-      series: [{ name: rankMetrics.find(item => item.key === metric)?.label, type: 'pie', radius: ['56%', '82%'], center: ['50%', '51%'],
+      series: [{ id: `rank:${metric}:pie`, name: rankMetrics.find(item => item.key === metric)?.label, type: 'pie', radius: ['56%', '82%'], center: ['50%', '51%'],
         label: { show: false }, labelLine: { show: false }, itemStyle: { borderWidth: .5, shadowColor: chartColor('halo'), shadowBlur: 10 },
         emphasis: { scaleSize: 3 }, data: slices }],
     }
@@ -151,7 +151,7 @@ export function rankChart(models: AdminOverviewModel[], metric: AdminOverviewRan
     grid: { top: 12, left: 28, right: 24, bottom: 28 },
     xAxis: metric === 'net_points' ? valueAxis : countAxis,
     yAxis: { ...categoryAxis, inverse: true, data: models.map(label), axisLabel: { formatter: (_: string, index: number) => formatBusinessNumber(index + 1) }, axisTick: { show: false }, axisLine: { onZero: false } },
-    series: [{ name: rankMetrics.find(item => item.key === metric)?.label, type: 'bar', tooltip: { valueFormatter: (_value: unknown, index: number) => display(index) }, data: data.map((value, index) => ({ value, itemStyle: { color: coloredFill(rankTone(index), 1, 0), borderRadius: 3 } })), barMaxWidth: 20 }],
+    series: [{ id: `rank:${metric}:bar`, name: rankMetrics.find(item => item.key === metric)?.label, type: 'bar', tooltip: { valueFormatter: (_value: unknown, index: number) => display(index) }, data: data.map((value, index) => ({ id: JSON.stringify([models[index].model_id, models[index].capability]), value, itemStyle: { color: coloredFill(rankTone(index), 1, 0), borderRadius: 3 } })), barMaxWidth: 20 }],
   }
 }
 
@@ -163,10 +163,10 @@ export function businessQueueChart(queue?: AdminOverviewQueue | null): EChartsCo
   return {
     ...base,
     tooltip: { ...tooltip, axisPointer: { ...tooltip.axisPointer, axis: 'y' } },
-    grid: { top: 5, left: 77, right: 36, bottom: 5 },
-    xAxis: { ...countAxis, show: false, max: data.every(value => value == null || value === 0) ? 1 : undefined },
+    grid: { top: 5, left: 56, right: 16, bottom: 5 },
+    xAxis: { ...countAxis, show: false, max: data.every(value => value == null || value === 0) ? 1 : null },
     yAxis: { ...categoryAxis, inverse: true, data: queueStages.map(stage => stage.label), axisTick: { show: false } },
-    series: [{ name: '业务任务数', type: 'bar', barMaxWidth: 12, showBackground: false,
+    series: [{ id: 'business-queue', name: '业务任务数', type: 'bar', barMaxWidth: 12, showBackground: false,
       label: { show: false },
       data: data.map((value, index) => ({ value, itemStyle: { color: coloredFill(queueStages[index].key === 'flow_submit_unknown' ? amber : cyan, 1, 0), borderRadius: 3 } })) }],
   }
@@ -183,7 +183,8 @@ export function aiPressureChart(pressure?: AdminOverviewAiPressure | null): ECha
       const sampled = point && typeof point.time === 'string' ? Date.parse(point.time) : NaN
       return sampled >= start && sampled <= end ? [[sampled, int(point.requests)] as const] : []
     }).sort(([a], [b]) => a - b)
-    return data.some(([, value]) => value !== null) ? [{ name, type: 'bar', itemStyle: { color: tone }, barMaxWidth: 8, data }] : []
+    return data.some(([, value]) => value !== null) ? [{ id: name, name, type: 'bar', itemStyle: { color: tone }, barMaxWidth: 8,
+      data: data.map(value => ({ id: String(value[0]), value })) }] : []
   })
   if (!series.length) return null
   const clock = (value: number) => toBusinessWallTime(value).slice(11, 19)

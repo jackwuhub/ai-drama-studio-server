@@ -4,16 +4,18 @@ import { generationStatusLabel, taskDeliveryLabel, taskSettlementLabel } from '.
 import type { AdminOverviewQueue } from '../../api/types.ts'
 import { count, validCount } from '../admin-overview/presentation.ts'
 
-const props = defineProps<{ queue?: AdminOverviewQueue | null }>()
+const props = defineProps<{ queue?: FlowQueue | null }>()
 const liveCounters = {
   submitting: 'flow_submitting', running: 'flow_running', submit_unknown: 'flow_submit_unknown',
-  billing_worker: 'flow_billing_ready', settling: 'flow_settling', failed: 'flow_failed',
+  settling: 'flow_settling', failed: 'flow_failed',
 } as const satisfies Record<string, keyof AdminOverviewQueue>
-const failureCounters: Partial<Record<Node['id'], keyof AdminOverviewQueue>> = {
+const failureCounters = {
   submitting: 'flow_failed_from_submitting', running: 'flow_failed_from_running',
   submit_unknown: 'flow_failed_from_submit_unknown',
-}
+} as const satisfies Partial<Record<Node['id'], keyof AdminOverviewQueue>>
 type LiveNode = keyof typeof liveCounters
+type FailureSource = keyof typeof failureCounters
+type FlowQueue = Pick<AdminOverviewQueue, (typeof liveCounters)[LiveNode] | (typeof failureCounters)[FailureSource]>
 const liveNodes = Object.keys(liveCounters) as LiveNode[]
 const rising = shallowRef(new Set<LiveNode>())
 watch(() => liveNodes.map(id => props.queue?.[liveCounters[id]]), (current, previous, onCleanup) => {
@@ -33,8 +35,8 @@ function isLiveNode(id: Node['id']): id is LiveNode {
 function countIsRising(id: Node['id']) {
   return isLiveNode(id) && rising.value.has(id)
 }
-function queueCount(key?: keyof AdminOverviewQueue) {
-  const value = key === undefined ? undefined : props.queue?.[key]
+function queueCount(key: keyof FlowQueue) {
+  const value = props.queue?.[key]
   return validCount(value) ? value : 0
 }
 function nodeCount(id: Node['id']) {
@@ -55,14 +57,13 @@ type Tone = 'warning' | 'danger' | 'handoff'
 type Node = { id: LiveNode | 'start' | 'evidence' | 'delivered' | 'settled'; label: string; wide: Point; compact: Point; tone?: Tone; note: string }
 const nodes: Node[] = [
   { id: 'start', label: '发起任务', wide: [58, 31], compact: [45, 29], note: '系统创建任务记录，不代表上游已经受理。' },
-  { id: 'submitting', label: generationStatusLabel('submitting'), wide: [292, 31], compact: [158, 29], note: '任务已创建，正在准备或向上游提交，尚未确认受理。' },
-  { id: 'running', label: generationStatusLabel('running'), wide: [526, 31], compact: [268, 102], note: '上游已受理但结果尚未完整交付，例如正在排队、生成、查单或流式回传。' },
+  { id: 'submitting', label: generationStatusLabel('submitting'), wide: [292, 31], compact: [158, 29], note: '任务已创建，正在准备、向上游提交或等待开始回传。' },
+  { id: 'running', label: generationStatusLabel('running'), wide: [526, 31], compact: [268, 102], note: '文本流已开始向下游转发，尚未完整交付；异步任务已被上游受理，包含排队、生成和查单。' },
   { id: 'evidence', label: '结果／用量', wide: [643, 31], compact: [158, 183], tone: 'handoff', note: '系统已保存上游返回的结果或用量证据；仅拿到受理编号不算，也不代表已经入账。' },
   { id: 'delivered', label: taskDeliveryLabel('delivered'), wide: [810, 31], compact: [277, 183], note: '结果已可交付或任务已标记为交付完成，不必等待账务结算。' },
   { id: 'submit_unknown', label: generationStatusLabel('submit_unknown'), wide: [292, 124], compact: [45, 102], tone: 'warning', note: '例如提交超时或响应不完整，无法确认上游是否受理或拿到有效结果。系统只查原单，不重复提交。' },
   { id: 'failed', label: generationStatusLabel('failed'), wide: [409, 82], compact: [158, 102], tone: 'danger', note: '例如上游明确拒绝、生成失败，或无法确认结果后任务已关闭。具体原因见任务详情。' },
-  { id: 'billing_worker', label: '后台计费', wide: [678, 194], compact: [283, 259], tone: 'handoff', note: '统计已保存结果证据、按响应返回的用量计费且仍在核算的任务。' },
-  { id: 'settling', label: taskSettlementLabel({ settlement_status: 'processing' }), wide: [410, 194], compact: [162, 259], tone: 'warning', note: '账务进入核算或待入账阶段，例如等待上游账单、核实用量或积分不足暂未入账。' },
+  { id: 'settling', label: taskSettlementLabel({ settlement_status: 'processing' }), wide: [410, 194], compact: [162, 259], tone: 'warning', note: '账务待办总数，包括尚未核算、等上游账单、核实用量或待入账。' },
   { id: 'settled', label: taskSettlementLabel({ settlement_status: 'settled' }), wide: [142, 194], compact: [41, 259], note: '账务已入账，或任务已确认无需结算且没有预占。显示已结算不一定代表扣了费。' },
 ]
 const label = new Map(nodes.map(node => [node.id, node.label]))
@@ -70,7 +71,7 @@ type Edge = { id: string; from: Node['id']; to: Node['id']; wide: string; compac
   caption?: { text: string; compactText?: string; wide: Point; compact: Point } }
 const edges: Edge[] = [
   { id: 'start-direct', from: 'start', to: 'submitting', wide: 'M69 31 H279', compact: 'M56 29 H145', caption: { text: '转发请求', wide: [174, 22], compact: [101, 21] } },
-  { id: 'submit-direct', from: 'submitting', to: 'running', wide: 'M303 31 H513', compact: 'M169 29 H261 Q268 29 268 36 V89', caption: { text: '上游受理', wide: [408, 22], compact: [222, 21] } },
+  { id: 'submit-direct', from: 'submitting', to: 'running', wide: 'M303 31 H513', compact: 'M169 29 H261 Q268 29 268 36 V89', caption: { text: '受理／开始回传', wide: [408, 22], compact: [222, 21] } },
   { id: 'run-result', from: 'running', to: 'evidence', wide: 'M537 31 H630', compact: 'M258 106 H232 Q224 106 224 114 V152 Q224 160 216 160 H173 Q166 160 163 171', caption: { text: '保存结果', wide: [583, 22], compact: [253, 160] } },
   { id: 'result-delivery', from: 'evidence', to: 'delivered', wide: 'M654 31 H797', compact: 'M169 183 H264', note: '交付不等待入账，流文本边接收边返回' },
   { id: 'submit-review', from: 'submitting', to: 'submit_unknown', wide: 'M282 36 H246 Q238 36 238 44 V116 Q238 124 246 124 H279', compact: 'M148 35 L87 84 Q82 89 75 91 L57 97', tone: 'warning', caption: { text: '受理不明', wide: [203, 87], compact: [97, 75] } },
@@ -78,10 +79,18 @@ const edges: Edge[] = [
   { id: 'submit-failed', from: 'submitting', to: 'failed', wide: 'M302 36 L399 73', compact: 'M168 35 L192 52 V76 L168 94', tone: 'danger', note: '提交失败' },
   { id: 'run-failed', from: 'running', to: 'failed', wide: 'M516 36 L419 73', compact: 'M257 102 H171', tone: 'danger', note: '处理失败' },
   { id: 'review-failed', from: 'submit_unknown', to: 'failed', wide: 'M302 119 L397 86', compact: 'M56 102 H145', tone: 'danger', note: '核查未果' },
-  { id: 'async-handoff', from: 'evidence', to: 'billing_worker', wide: 'M654 36 H669 Q678 36 678 45 V181', compact: 'M168 189 H196 Q205 189 205 198 V220 Q205 228 214 228 H275 Q283 228 283 237 V246', tone: 'handoff', note: '证据异步交给计费，不阻塞交付', caption: { text: '异步交接证据', compactText: '证据交接', wide: [738, 148], compact: [231, 220] } },
-  { id: 'worker-settling', from: 'billing_worker', to: 'settling', wide: 'M667 194 H423', compact: 'M272 259 H175', caption: { text: '继续核算', wide: [545, 211], compact: [222, 276] } },
+  { id: 'async-handoff', from: 'evidence', to: 'settling', wide: 'M654 36 H669 Q678 36 678 45 V186 Q678 194 670 194 H423', compact: 'M168 189 H196 Q205 189 205 198 V242 Q205 259 192 259 H175', tone: 'handoff', note: '证据异步交给计费，不阻塞交付', caption: { text: '异步交接证据', compactText: '证据交接', wide: [545, 184], compact: [239, 230] } },
   { id: 'settling-settled', from: 'settling', to: 'settled', wide: 'M399 194 H155', compact: 'M151 259 H54', caption: { text: '结算完成', wide: [277, 211], compact: [102, 276] } },
 ]
+
+// Show the next step from each occupied queue, not the path into that queue.
+const nextEdges = new Set(['submit-direct', 'run-result', 'review-result', 'settling-settled'])
+function edgeHasLight(edge: Edge) {
+  if (edge.to === 'failed' && Object.hasOwn(failureCounters, edge.from)) {
+    return queueCount(failureCounters[edge.from as FailureSource]) > 0
+  }
+  return nextEdges.has(edge.id) && nodeCount(edge.from) > 0
+}
 
 type Trigger = { node: Node; element: SVGGElement }
 const hovered = shallowRef<Trigger>()
@@ -136,13 +145,13 @@ onBeforeUnmount(() => {
       <span>当前任务数 · 每 5 秒刷新 · 失败仅统计最近 5 秒新增</span>
     </header>
     <div class="flow-rail" data-workspace-reveal="content" role="region" aria-label="任务流转图" :aria-describedby="`${uid}-desc`">
-      <p :id="`${uid}-desc`" class="sr-only">除失败外，节点数字是各阶段当前的任务数。失败只统计最近 5 秒内新失败或关闭的任务，仅实际进入失败的连线有流光。数字增加时短暂高亮；静态箭头只表示可能的路径。上游受理即进入处理中，排队是进度说明。预占是账务动作，不是任务状态。提交待确认只查原单。结果交付不等待扣费；证据通过虚线交给后台计费，账务从右向左流转。等待账单、核实用量和尚未入账都归入结算中，原因见任务详情。</p>
+      <p :id="`${uid}-desc`" class="sr-only">除失败外，节点数字是当前任务数。有任务的节点会点亮通往下一步的常规连线，表示当前有任务等待推进，不代表已到达下一步。失败只统计最近 5 秒内新失败或关闭的任务，仅有对应来源记录的失败连线会亮。数字增加时短暂高亮。文本流首次向下游成功转发即进入处理中；异步任务从上游受理起进入处理中，排队是进度说明。预占是账务动作，不是任务状态。提交待确认只查原单。结果交付不等待扣费；结果和用量证据通过虚线异步交给结算。等待账单、核实用量和尚未入账也归入结算中，原因见任务详情。</p>
       <svg v-for="layout in layouts" :key="layout.key" :class="`flow-${layout.key}`" :viewBox="layout.box" role="group" aria-label="生成交付与异步计费">
         <defs><marker :id="`${uid}-${layout.key}`" viewBox="0 0 6 6" refX="5" refY="3" markerWidth="6" markerHeight="6" orient="auto"><path class="arrow-tip" d="M1 1 L5 3 L1 5" /></marker></defs>
         <g v-for="edge in edges" :key="edge.id" :data-edge="edge.id" :data-tone="edge.tone">
           <title>{{ label.get(edge.from) }} → {{ label.get(edge.to) }}：{{ edge.note ?? edge.caption?.text }}</title>
           <path :d="edge[layout.key]" fill="none" class="branch-line" :marker-end="`url(#${uid}-${layout.key})`" />
-          <path v-if="edge.to === 'failed' && queueCount(failureCounters[edge.from]) > 0" :d="edge[layout.key]" fill="none"
+          <path v-if="edgeHasLight(edge)" :d="edge[layout.key]" fill="none"
             class="branch-light" pathLength="100" aria-hidden="true" />
           <text v-if="edge.caption" class="edge-caption" :x="edge.caption[layout.key][0]" :y="edge.caption[layout.key][1]">{{ layout.key === 'compact' ? edge.caption.compactText ?? edge.caption.text : edge.caption.text }}</text>
         </g>
@@ -198,9 +207,9 @@ onBeforeUnmount(() => {
 .branch-light { display: none; }
 @media (prefers-reduced-motion: no-preference) {
   .node-count-rise { animation: task-count-rise 700ms ease-out; }
-  .branch-light { display: inline; stroke: var(--flow-ink); stroke-width: 2px; stroke-linecap: round; stroke-dasharray: 10 110; stroke-dashoffset: 10; pointer-events: none; animation: task-failure-light 2.2s linear infinite; }
+  .branch-light { display: inline; stroke: var(--flow-ink); stroke-width: 2px; stroke-linecap: round; stroke-dasharray: 14 100; pointer-events: none; filter: drop-shadow(0 0 2px var(--flow-ink)); animation: task-flow-light 1.7s linear infinite; }
 }
-@keyframes task-failure-light { to { stroke-dashoffset: -110; } }
+@keyframes task-flow-light { from { stroke-dashoffset: 14; } to { stroke-dashoffset: -100; } }
 @keyframes task-count-rise {
   from { fill: var(--flow-ink); }
   to { fill: var(--pro-text); }

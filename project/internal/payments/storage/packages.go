@@ -19,7 +19,7 @@ func scanPackage(row interface{ Scan(...any) error }) (Package, error) {
 }
 
 func (r *Repository) ListPackages(ctx context.Context, enabledOnly bool) ([]Package, error) {
-	rows, err := r.pool.Query(ctx, `SELECT `+packageCols+` FROM public.payment_packages WHERE NOT $1 OR enabled ORDER BY sort,id`, enabledOnly)
+	rows, err := r.pool.Query(ctx, `SELECT `+packageCols+` FROM public.payment_packages WHERE deleted_at IS NULL AND (NOT $1 OR enabled) ORDER BY sort,id`, enabledOnly)
 	if err != nil {
 		return nil, err
 	}
@@ -39,7 +39,7 @@ func (r *Repository) GetPackage(ctx context.Context, id string) (Package, error)
 	if !uuid(id) {
 		return Package{}, ErrInvalid
 	}
-	return scanPackage(r.pool.QueryRow(ctx, `SELECT `+packageCols+` FROM public.payment_packages WHERE id=$1`, id))
+	return scanPackage(r.pool.QueryRow(ctx, `SELECT `+packageCols+` FROM public.payment_packages WHERE id=$1 AND deleted_at IS NULL`, id))
 }
 
 func (r *Repository) SavePackage(ctx context.Context, id string, in PackageInput) (Package, error) {
@@ -56,15 +56,15 @@ func (r *Repository) SavePackage(ctx context.Context, id string, in PackageInput
 		VALUES($1,$2,$3,$4,$5,$6) RETURNING `+packageCols, args...))
 	}
 	return scanPackage(r.pool.QueryRow(ctx, `UPDATE public.payment_packages SET name=$1,points=$2,base_price_fen=$3,markup_bps=$4,enabled=$5,sort=$6
-	WHERE id=$7 RETURNING `+packageCols, append(args, id)...))
+	WHERE id=$7 AND deleted_at IS NULL RETURNING `+packageCols, append(args, id)...))
 }
 
-// DeletePackage removes a package from sale without breaking historical orders.
+// DeletePackage hides the package from both catalogs without breaking existing orders.
 func (r *Repository) DeletePackage(ctx context.Context, id string) error {
 	if !uuid(id) {
 		return ErrInvalid
 	}
-	tag, err := r.pool.Exec(ctx, `UPDATE public.payment_packages SET enabled=false WHERE id=$1`, id)
+	tag, err := r.pool.Exec(ctx, `UPDATE public.payment_packages SET enabled=false,deleted_at=COALESCE(deleted_at,clock_timestamp()) WHERE id=$1`, id)
 	if err == nil && tag.RowsAffected() == 0 {
 		return ErrNotFound
 	}

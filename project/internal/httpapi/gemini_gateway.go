@@ -128,7 +128,8 @@ func submitGeminiText(c *gin.Context, service protocolTextSubmitter, model model
 	result, err := service.Submit(c.Request.Context(), generation.SubmitRequest{
 		UserID: userID, KeyID: keyID, ModelID: model.LegacyID, AcceptedModel: model, Capability: "text", IdempotencyKey: idem,
 		TextProtocol: generation.TextGemini, Body: payload, Skill: skill,
-		TextProtocolJob: func(id string) { c.Header("X-Generation-Job-Id", id) },
+		TextProtocolJob:        func(id string) { c.Header("X-Generation-Job-Id", id) },
+		TextStreamBytesWritten: c.Writer.Size,
 	}, func(raw []byte) error {
 		frame := bytes.TrimSpace(raw)
 		data := frame

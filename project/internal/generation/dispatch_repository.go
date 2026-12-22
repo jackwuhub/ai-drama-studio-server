@@ -68,7 +68,7 @@ func (r repository) pendingDispatchLane(ctx context.Context, after, lane string)
 		WHERE j.reservation_id IS NULL AND `+dispatchProvenanceSQL+`
 		AND j.status IN ('running','settlement_pending','submit_unknown')
 		AND NOT `+needsWorkerBillSQL+`
-		AND (c.observed_result IS NOT NULL OR (NULLIF(c.upstream_task_id,'') IS NOT NULL AND j.capability <> 'text'))`+filter+`
+		AND (c.observed_result IS NOT NULL OR (`+mediaTaskIDSQL+` IS NOT NULL AND j.capability <> 'text'))`+filter+`
 		AND (NULLIF($1,'')::uuid IS NULL OR j.id>NULLIF($1,'')::uuid)
 		ORDER BY j.id LIMIT $2`, after, reconciliationBatchSize)
 	if err != nil {
@@ -90,7 +90,7 @@ func (r repository) readDispatch(ctx context.Context, userID, keyID, jobID strin
 	var d dispatchRecord
 	d.JobID = jobID
 	err := r.tx.QueryRow(ctx, `SELECT c.id::text,j.capability,c.upstream_model_id,j.status,
-		COALESCE(c.upstream_request_id,''),COALESCE(c.upstream_task_id,''),c.credential_scope,
+		COALESCE(NULLIF(c.upstream_request_id,''),NULLIF(j.upstream_request_id,''),''),COALESCE(`+mediaTaskIDSQL+`,''),c.credential_scope,
 		c.dispatch_pricing,CASE WHEN `+dispatchResponsePricedSQL+` THEN c.dispatch_constraints || jsonb_build_object('billing_mode','response_usage','response_billing_unit',COALESCE(to_jsonb(p)->>'billing_unit',`+jobBillingSnapshotSQL+`->>'billing_unit')) ELSE c.dispatch_constraints END,j.validated_parameters,c.observed_result,
 		NULL::bytea,c.consume_raw::text,c.refund_raw::text,
 		COALESCE(j.capability IN ('image_generation','image_edit','video_generation') AND j.status IN ('succeeded','settlement_pending','running')
@@ -161,10 +161,18 @@ func (r repository) recordDispatch(ctx context.Context, d dispatchRecord, callSt
 }
 
 func (r repository) recordObservation(ctx context.Context, d dispatchRecord, observation []byte) error {
+	return r.recordObservationWithDeadline(ctx, d, observation, false)
+}
+
+func (r repository) recordObservationWithDeadline(ctx context.Context, d dispatchRecord, observation []byte, finalMediaCheck bool) error {
+	deadline := `AND NOT (NOT (` + mediaCapabilitySQL + `) AND ` + deliveryDeadlineElapsedSQL + ` AND COALESCE(NULLIF(c.upstream_request_id,''),NULLIF(c.upstream_task_id,'')) IS NOT NULL)`
+	if finalMediaCheck {
+		deadline = `AND ` + mediaCapabilitySQL + ` AND ` + mediaTaskIDSQL + ` IS NOT NULL`
+	}
 	_, err := r.tx.Exec(ctx, `WITH active_job AS (
 		SELECT j.id FROM public.generation_jobs j JOIN public.upstream_calls c ON c.job_id=j.id
 		WHERE c.id=$1 AND j.status IN ('running','settlement_pending','submit_unknown')
-		AND NOT (`+deliveryDeadlineElapsedSQL+` AND COALESCE(NULLIF(c.upstream_request_id,''),NULLIF(c.upstream_task_id,'')) IS NOT NULL)
+		`+deadline+`
 		FOR UPDATE OF j
 	), recorded AS (
 	 UPDATE public.upstream_calls SET observed_result=$2::jsonb

@@ -221,8 +221,18 @@ func TestPostgresReport(t *testing.T) {
 	if state, err := s.ReadQueue(ctx); err != nil || state.BillingAwaitingEvidence != 1 || state.BillingAwaitingBill != 0 || state.BillingPending != 0 {
 		t.Fatalf("result without usable bill counted as due: %+v, %v", state, err)
 	}
+	exec(`UPDATE public.upstream_calls SET upstream_request_id='stats-waiting-bill',reconciliation_status='mismatch' WHERE job_id='00000000-0000-0000-0000-000000000013';
+         UPDATE public.generation_jobs SET billing_pending_since=statement_timestamp()-interval '31 minutes' WHERE idempotency_key='13'`)
+	if state, err := s.ReadQueue(ctx); err != nil || state.BillingAwaitingBill != 1 || state.BillingAwaitingBillStale != 1 || state.BillingMismatch != 1 || state.SettlementPendingStale != 0 {
+		t.Fatalf("overdue upstream bill and mismatch must be visible separately from pending debit: %+v, %v", state, err)
+	}
+	exec(`UPDATE public.generation_jobs SET billing_pending_since=statement_timestamp()-interval '1 minute' WHERE idempotency_key='13'`)
+	if state, err := s.ReadQueue(ctx); err != nil || state.BillingAwaitingBill != 1 || state.BillingAwaitingBillStale != 0 || state.BillingMismatch != 1 {
+		t.Fatalf("a fresh wait is not overdue even if the bill mismatches: %+v, %v", state, err)
+	}
+	exec(`UPDATE public.upstream_calls SET upstream_request_id=NULL,reconciliation_status='matched' WHERE job_id='00000000-0000-0000-0000-000000000013'`)
 	exec(`UPDATE public.generation_jobs SET status='settlement_pending',due_points=2 WHERE idempotency_key='13'`)
-	if state, err := s.ReadQueue(ctx); err != nil || state.BillingAwaitingBill != 0 || state.BillingPending != 1 || state.SettlementPendingStale != 0 {
+	if state, err := s.ReadQueue(ctx); err != nil || state.BillingAwaitingBill != 0 || state.BillingPending != 1 || state.SettlementPendingStale != 0 || state.BillingAwaitingBillStale != 0 || state.BillingMismatch != 0 {
 		t.Fatalf("verified due should start its own timer: %+v, %v", state, err)
 	}
 	execFile("testdata/late.sql")
@@ -298,6 +308,32 @@ func TestPostgresReport(t *testing.T) {
          WHERE idempotency_key='chart-22-2'`)
 	if queue, err := s.ReadQueue(ctx); err != nil || queue.FlowFailed != 0 || queue.FlowFailedFromSubmitting != 0 || queue.FlowFailedFromRunning != 0 || queue.FlowFailedFromUnknown != 0 || queue.SubmitTimeout24h != 1 {
 		t.Fatalf("failed jobs outside the five-second window should not light the flow: %+v, %v", queue, err)
+	}
+	// A verified positive bill is delivery evidence only for synchronous text;
+	// it does not need to have posted locally, and it can supersede a deadline.
+	exec(`UPDATE public.generation_jobs SET status='submit_unknown' WHERE idempotency_key='chart-22-1';
+         INSERT INTO public.upstream_calls (id,job_id,sequence_no,credential_scope,upstream_model_id,status,request_fingerprint,
+            upstream_request_id,consume_raw,refund_raw,reconciliation_status)
+         SELECT gen_random_uuid(),id,1,'test','test','unknown',request_fingerprint,idempotency_key,1,0,'matched'
+         FROM public.generation_jobs WHERE idempotency_key IN ('14','chart-22-1');
+         INSERT INTO public.usage_records (id,job_id,upstream_call_id,sequence_no,source,upstream_event_id,usage_dimensions,reconciliation_status,occurred_at)
+         SELECT gen_random_uuid(),job_id,id,1,'upstream_log',upstream_request_id,'{}','matched',statement_timestamp()
+         FROM public.upstream_calls WHERE upstream_request_id IN ('14','chart-22-1')`)
+	assertUnknown := func(want int64) {
+		t.Helper()
+		if queue, err := s.ReadQueue(ctx); err != nil || queue.FlowSubmitUnknown != want {
+			t.Fatalf("unexpected submission-review count (want %d): %+v, %v", want, queue, err)
+		}
+	}
+	assertUnknown(1) // Media still needs its result.
+	exec(`UPDATE public.upstream_calls SET refund_raw=consume_raw WHERE upstream_request_id='14'`)
+	assertUnknown(2) // A fully refunded bill does not establish delivery.
+	exec(`UPDATE public.upstream_calls SET refund_raw=0,upstream_task_id='async' WHERE upstream_request_id='14'`)
+	assertUnknown(2) // A text request with an asynchronous task still needs a result.
+	exec(`UPDATE public.upstream_calls SET upstream_task_id=NULL WHERE upstream_request_id='14';
+         UPDATE public.generation_jobs SET status='failed',error_code='DELIVERY_DEADLINE_EXCEEDED',completed_at=statement_timestamp() WHERE idempotency_key='14'`)
+	if queue, err := s.ReadQueue(ctx); err != nil || queue.FlowFailed != 0 {
+		t.Fatalf("a billed synchronous text stream should not remain a delivery failure: %+v, %v", queue, err)
 	}
 
 	var retired bool

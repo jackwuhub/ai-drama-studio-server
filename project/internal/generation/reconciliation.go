@@ -60,6 +60,31 @@ func (s *Service) runMonitoredReconciliation(ctx context.Context, logger *slog.L
 		})
 	}()
 	defer func() { cancelBilling(); <-billingDone }()
+	deadlineCtx, cancelDeadlines := context.WithCancel(ctx)
+	deadlineDone := make(chan struct{})
+	go func() {
+		defer close(deadlineDone)
+		tick := time.NewTicker(reconciliationInterval)
+		defer tick.Stop()
+		runReconciliationScheduler(deadlineCtx, tick.C, reconciliationScheduler{
+			concurrency: 2, capacity: reconciliationBatchSize, timeout: 16 * time.Second, monitor: monitor,
+			scan: func(ctx context.Context, cursor string) (items []pendingDispatch, err error) {
+				work, cancel := context.WithTimeout(ctx, 5*time.Second)
+				defer cancel()
+				err = s.updateDispatch(work, func(r repository) error {
+					var scanErr error
+					items, scanErr = r.pendingMediaDeadlines(work, cursor)
+					return scanErr
+				})
+				if err != nil && ctx.Err() == nil {
+					logger.Warn("media deadline scan failed")
+				}
+				return
+			},
+			refresh: func(ctx context.Context, item pendingDispatch) { s.finalizeMediaDeadline(ctx, logger, item) },
+		})
+	}()
+	defer func() { cancelDeadlines(); <-deadlineDone }()
 	monitor.Heartbeat(time.Now())
 	logger.Info("generation reconciliation worker started", "interval_seconds", reconciliationInterval.Seconds(),
 		"batch_size", reconciliationBatchSize, "concurrency", reconciliationConcurrency)

@@ -144,10 +144,11 @@ test('the operator homepage owns the read-only flow while the task list keeps st
     assert.ok(view.includes(`label="${label}"><a-input v-model:value="state.adminGenerationFilters.${field}" placeholder="精确匹配"`))
   }
   const flow = read('../src/modules/admin-generations/GenerationFlow.vue')
-  for (const step of ['start', 'submitting', 'running', 'evidence', 'delivered', 'submit_unknown', 'failed', 'billing_worker', 'settling', 'settled']) {
+  for (const step of ['start', 'submitting', 'running', 'evidence', 'delivered', 'submit_unknown', 'failed', 'settling', 'settled']) {
     assert.match(flow, new RegExp(`id: '${step}', label:`))
   }
-  assert.match(flow, /id: 'async-handoff', from: 'evidence', to: 'billing_worker'/)
+  assert.match(flow, /id: 'async-handoff', from: 'evidence', to: 'settling'/)
+  assert.doesNotMatch(flow, /(?:from|to): 'billing_worker'/)
   assert.match(flow, /class="flow-rail"[^>]* role="region"/)
   assert.doesNotMatch(flow, /overflow-x:\s*auto|min-width:\s*1000px|emit\('select'/)
   assert.match(flow, /@container task-flow \(width < \d+px\)/)

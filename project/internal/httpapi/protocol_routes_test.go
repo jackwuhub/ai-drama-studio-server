@@ -102,8 +102,15 @@ func TestChatValidationLogsRequestIDWithoutPayloadOrKey(t *testing.T) {
 func TestChatOutputCapHeaderIsAvailableBeforeStreaming(t *testing.T) {
 	r := protocolTestRouter(t, func(_ context.Context, req generation.SubmitRequest, emit func([]byte) error) (generation.SubmitResult, error) {
 		req.TextOutputCapped(4096)
+		before := req.TextStreamBytesWritten()
+		if err := emit([]byte("data: {\"object\":\"chat.completion.chunk\",\"choices\":[],\"usage\":{}}\n\n")); err != nil || req.TextStreamBytesWritten() != before {
+			t.Fatalf("filtered usage was counted as forwarded: %v", err)
+		}
 		if err := emit([]byte("data: {\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"}}]}\n\n")); err != nil {
 			t.Fatal(err)
+		}
+		if req.TextStreamBytesWritten() <= 0 {
+			t.Fatal("streamed content was not counted as forwarded")
 		}
 		if err := emit([]byte("data: [DONE]\n\n")); err != nil {
 			t.Fatal(err)

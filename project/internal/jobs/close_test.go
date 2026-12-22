@@ -36,14 +36,14 @@ func TestClosePostedUndeliveredOnPostgres(t *testing.T) {
 	}
 	defer tx.Rollback(context.Background())
 	for _, query := range []string{
-		`CREATE TEMP TABLE generation_jobs(id uuid, user_id uuid, status text, completed_at timestamptz, reservation_id uuid, reserved_points numeric DEFAULT 0,
+		`CREATE TEMP TABLE generation_jobs(id uuid, user_id uuid, capability text DEFAULT 'text', status text, completed_at timestamptz, reservation_id uuid, reserved_points numeric DEFAULT 0,
           result_reference text, upstream_task_id text, upstream_request_id text, due_points numeric, charged_points numeric DEFAULT 0, refunded_points numeric DEFAULT 0,
           error_code text, created_at timestamptz DEFAULT now(), updated_at timestamptz DEFAULT now())`,
 		`CREATE TEMP TABLE upstream_calls(id uuid, job_id uuid, sequence_no int, status text, reconciliation_status text, completed_at timestamptz,
           observed_result jsonb, inline_result bytea, upstream_task_id text, consume_raw numeric DEFAULT 0, refund_raw numeric DEFAULT 0,
           upstream_request_id text, submitted_at timestamptz)`,
 		`CREATE TEMP TABLE unconfirmed_submission_checks(call_id uuid, matched_at timestamptz, checked_at timestamptz, consume_amount numeric, refund_amount numeric)`,
-		`CREATE TEMP TABLE usage_records(job_id uuid)`,
+		`CREATE TEMP TABLE usage_records(job_id uuid,upstream_call_id uuid,sequence_no int,source text)`,
 		`CREATE TEMP TABLE wallet_ledger(user_id uuid, source_id uuid, entry_type text, delta_available numeric, delta_reserved numeric)`,
 		`INSERT INTO generation_jobs(id,user_id,status,upstream_request_id,due_points,charged_points) VALUES ('` + refundJobID + `','` + owner + `','submit_unknown','original',2,2)`,
 		`INSERT INTO upstream_calls(id,job_id,sequence_no,status,reconciliation_status,upstream_request_id,submitted_at) VALUES

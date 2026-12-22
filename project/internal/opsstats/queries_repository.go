@@ -177,19 +177,21 @@ const flowSettlingSQL = `(job_state.settlement_status IN ('awaiting_evidence','a
 const flowRecentFailureSQL = `(` + jobstate.TaskStatus + `='failed'
     AND j.completed_at > statement_timestamp() - interval '5 seconds' AND j.completed_at <= statement_timestamp())`
 
+const billingWaitStartedSQL = `COALESCE(NULLIF(to_jsonb(j)->>'billing_pending_since','')::timestamptz,state_call.completed_at,state_evidence.submitted_at)`
+
 const queueSQL = `SELECT count(*) FILTER (WHERE j.status='reserved'), count(*) FILTER (WHERE j.status='submitting'),
   count(*) FILTER (WHERE j.status='queued'), count(*) FILTER (WHERE j.status='running'),
-  count(*) FILTER (WHERE j.status='submit_unknown' AND job_state.settlement_status<>'settled'), count(*) FILTER (WHERE j.status='settlement_pending'),
-  count(*) FILTER (WHERE j.status='submit_unknown' AND job_state.settlement_status<>'settled' AND state_evidence.submitted_at < statement_timestamp() - interval '15 minutes'),
-  count(*) FILTER (WHERE j.status='settlement_pending' AND COALESCE(NULLIF(to_jsonb(j)->>'billing_pending_since','')::timestamptz,state_call.completed_at,state_evidence.submitted_at) < statement_timestamp() - interval '30 minutes'),
-  min(state_evidence.submitted_at) FILTER (WHERE j.status='submit_unknown' AND job_state.settlement_status<>'settled'),
-  min(COALESCE(NULLIF(to_jsonb(j)->>'billing_pending_since','')::timestamptz,state_call.completed_at,state_evidence.submitted_at)) FILTER (WHERE j.status='settlement_pending'),
+  count(*) FILTER (WHERE j.status='submit_unknown' AND job_state.delivery_status='unconfirmed' AND job_state.settlement_status<>'settled'), count(*) FILTER (WHERE j.status='settlement_pending'),
+  count(*) FILTER (WHERE j.status='submit_unknown' AND job_state.delivery_status='unconfirmed' AND job_state.settlement_status<>'settled' AND state_evidence.submitted_at < statement_timestamp() - interval '15 minutes'),
+  count(*) FILTER (WHERE j.status='settlement_pending' AND ` + billingWaitStartedSQL + ` < statement_timestamp() - interval '30 minutes'),
+  min(state_evidence.submitted_at) FILTER (WHERE j.status='submit_unknown' AND job_state.delivery_status='unconfirmed' AND job_state.settlement_status<>'settled'),
+  min(` + billingWaitStartedSQL + `) FILTER (WHERE j.status='settlement_pending'),
   count(*) FILTER (WHERE job_state.delivery_status='unconfirmed'),
   count(*) FILTER (WHERE job_state.settlement_status='awaiting_bill'),
   count(*) FILTER (WHERE job_state.settlement_status='awaiting_evidence'),
   count(*) FILTER (WHERE job_state.settlement_status='pending'),
   count(*) FILTER (WHERE ` + jobstate.DeliveryReview + `),
-  count(*) FILTER (WHERE j.error_code='SUBMIT_TIMEOUT_UNCONFIRMED' AND j.completed_at >= statement_timestamp()-interval '24 hours'),
+  count(*) FILTER (WHERE j.error_code IN ('SUBMIT_TIMEOUT_UNCONFIRMED','MEDIA_SUBMIT_TIMEOUT_NO_CHARGE') AND j.completed_at >= statement_timestamp()-interval '24 hours'),
   count(*) FILTER (WHERE state_evidence.observed AND job_state.delivery_status='delivered' AND job_state.settlement_status='processing'),
   count(*) FILTER (WHERE ` + flowSettlingSQL + `),
   count(*) FILTER (WHERE ` + jobstate.TaskStatus + `='submitting'),
@@ -198,5 +200,7 @@ const queueSQL = `SELECT count(*) FILTER (WHERE j.status='reserved'), count(*) F
   count(*) FILTER (WHERE ` + flowRecentFailureSQL + ` AND j.failure_source_stage='submitting'),
   count(*) FILTER (WHERE ` + flowRecentFailureSQL + ` AND j.failure_source_stage='running'),
   count(*) FILTER (WHERE ` + flowRecentFailureSQL + ` AND j.failure_source_stage='submit_unknown'),
-  count(*) FILTER (WHERE job_state.delivery_status='delivered' AND ` + flowSettlingSQL + `)
+  count(*) FILTER (WHERE job_state.delivery_status='delivered' AND ` + flowSettlingSQL + `),
+  count(*) FILTER (WHERE job_state.settlement_status='awaiting_bill' AND ` + billingWaitStartedSQL + ` < statement_timestamp() - interval '30 minutes'),
+  count(*) FILTER (WHERE job_review.review_reason='billing_mismatch')
   FROM public.generation_jobs j` + jobstate.Join

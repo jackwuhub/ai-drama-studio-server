@@ -3,8 +3,10 @@ package generation
 import (
 	"context"
 	"errors"
+	"strings"
 
 	"ai-drama-studio-server/internal/aicost"
+	"ai-drama-studio-server/internal/jobstate"
 	"ai-drama-studio-server/internal/textstream"
 	"ai-drama-studio-server/internal/wallet"
 	"github.com/jackc/pgx/v5"
@@ -14,6 +16,7 @@ import (
 // a platform timeout, not a claim that an unidentifiable provider call is free.
 const unconfirmedTimeoutPredicate = `j.reservation_id IS NULL AND ` + dispatchProvenanceSQL + `
  AND ((j.status='submit_unknown' AND c.status='unknown') OR (j.status='submitting' AND c.status='submitting'))
+ AND NOT (j.status='submit_unknown' AND ` + mediaCapabilitySQL + `)
  AND CASE WHEN j.error_code='UPSTREAM_RESULT_UNTRACEABLE' THEN GREATEST(c.submitted_at,j.updated_at)
   ELSE COALESCE(c.submitted_at,j.updated_at) END <= statement_timestamp()-CASE
   WHEN j.status='submit_unknown' AND j.capability='text' AND j.reserved_points=0 THEN interval '2 minutes'
@@ -71,11 +74,12 @@ func (r repository) expireTraceableDeliveries(ctx context.Context) ([]pendingDis
 	rows, err := r.tx.Query(ctx, `WITH candidates AS (
  SELECT j.id FROM public.generation_jobs j
  JOIN public.upstream_calls c ON c.job_id=j.id AND c.sequence_no=1
- WHERE j.reservation_id IS NULL AND `+dispatchProvenanceSQL+`
+ WHERE j.reservation_id IS NULL AND `+dispatchProvenanceSQL+` AND NOT (`+mediaCapabilitySQL+`)
  AND ((j.status='running' AND c.status IN ('accepted','running','unknown')) OR (j.status='submit_unknown' AND c.status='unknown'))
  AND COALESCE(NULLIF(c.upstream_request_id,''),NULLIF(j.upstream_request_id,''),NULLIF(c.upstream_task_id,''),NULLIF(j.upstream_task_id,'')) IS NOT NULL
  AND j.result_reference IS NULL AND c.observed_result IS NULL AND c.inline_result IS NULL
  AND j.completed_at IS NULL AND c.completed_at IS NULL AND `+deliveryDeadlineElapsedSQL+`
+ AND NOT COALESCE(`+strings.ReplaceAll(jobstate.TextLedgerDelivery, "state_call", "c")+`,false)
  ORDER BY COALESCE(c.submitted_at,j.created_at),j.id LIMIT 12 FOR UPDATE OF j,c SKIP LOCKED
  ) UPDATE public.generation_jobs j SET status='failed',error_code=$1,completed_at=clock_timestamp(),updated_at=clock_timestamp()
  FROM candidates x WHERE j.id=x.id RETURNING j.id::text,j.user_id::text`, deliveryDeadlineCode)

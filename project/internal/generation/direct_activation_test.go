@@ -237,7 +237,7 @@ func TestPendingDispatchIncludesCurrentAndLegacyProvenance(t *testing.T) {
 			t.Errorf("pending dispatch SQL missing %q", predicate)
 		}
 	}
-	if !strings.Contains(query, "(c.observed_result IS NOT NULL OR (NULLIF(c.upstream_task_id,'') IS NOT NULL AND j.capability <> 'text'))") {
+	if !strings.Contains(query, "(c.observed_result IS NOT NULL OR ("+mediaTaskIDSQL+" IS NOT NULL AND j.capability <> 'text'))") {
 		t.Fatal("response-incomplete text tasks must not be treated as output-bearing reconciliations")
 	}
 }

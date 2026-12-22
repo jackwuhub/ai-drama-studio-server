@@ -83,6 +83,7 @@ func TestCreateImageResponseShapes(t *testing.T) {
 		body   string
 		status string
 		inline string
+		url    string
 	}{
 		{name: "inline", body: `{"data":[{"b64_json":"AQID"}]}`, inline: "\x01\x02\x03"},
 		{name: "inline object", body: `{"data":{"b64_json":"AQID"}}`, inline: "\x01\x02\x03"},
@@ -97,7 +98,7 @@ func TestCreateImageResponseShapes(t *testing.T) {
 		{name: "mixed task and data", body: `{"task_id":"task_123","status":"processing","data":[{"b64_json":"AQID"}]}`},
 		{name: "wrapped twice", body: `{"data":{"data":{"task_id":"task_123","status":"processing"}}}`},
 		{name: "invalid base64", body: `{"data":[{"b64_json":"private-value"}]}`},
-		{name: "url and base64", body: `{"data":[{"url":"https://www.aicost.me/img","b64_json":"AQID"}]}`, inline: "\x01\x02\x03"},
+		{name: "url and base64", body: `{"data":[{"url":"https://www.aicost.me/img","b64_json":"AQID"}]}`, inline: "\x01\x02\x03", url: "https://www.aicost.me/img"},
 		{name: "unsafe url and base64", body: `{"data":[{"url":"http://www.aicost.me/img","b64_json":"AQID"}]}`},
 		{name: "url and invalid base64", body: `{"data":[{"url":"https://www.aicost.me/img","b64_json":"private-value"}]}`},
 		{name: "multiple images", body: `{"data":[{"b64_json":"AQID"},{"b64_json":"AQID"}]}`},
@@ -114,7 +115,7 @@ func TestCreateImageResponseShapes(t *testing.T) {
 				io.WriteString(w, tc.body)
 			})
 			result, err := c.CreateImage(context.Background(), json.RawMessage(imagePayload))
-			if result.RequestID != "req_123" || result.ResultReference() != "" || string(result.ImageBytes()) != tc.inline || result.Status != tc.status {
+			if result.RequestID != "req_123" || result.ResultReference() != tc.url || string(result.ImageBytes()) != tc.inline || result.Status != tc.status {
 				t.Fatalf("unexpected parsed image result: %v (%v)", result, err)
 			}
 			if tc.status == "" && tc.inline == "" {

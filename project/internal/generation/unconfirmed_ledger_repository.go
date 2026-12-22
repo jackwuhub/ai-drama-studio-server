@@ -8,10 +8,13 @@ import (
 	"time"
 
 	"ai-drama-studio-server/internal/aicosttest"
+	"ai-drama-studio-server/internal/models"
 	"github.com/jackc/pgx/v5"
 )
 
 type unconfirmedLedgerCall struct{ job, owner, call, request string }
+
+const mediaNoChargeTerminalSQL = `(j.status='failed' AND to_jsonb(j)->>'error_code' IN ('` + mediaSubmitNoChargeCode + `','` + mediaDeliveryNoChargeCode + `','` + mediaDeliveryCostAbsorbedCode + `'))`
 
 // Claims are shared across API nodes. Older audit matches still require a
 // fresh lookup; they were not checked against the admission quota unit.
@@ -20,15 +23,20 @@ const claimUnconfirmedLedgerSQL = `WITH candidate AS (
   FROM public.generation_jobs j JOIN public.upstream_calls c ON c.job_id=j.id AND c.sequence_no=1
   LEFT JOIN public.price_versions p ON ` + dispatchPriceJoinSQL + `
   LEFT JOIN public.unconfirmed_submission_checks a ON a.call_id=c.id
-  WHERE j.reservation_id IS NULL AND ` + dispatchProvenanceSQL + ` AND NOT (` + dispatchResponsePricedSQL + `)
-    AND ((j.status='submit_unknown' AND c.status='unknown' AND c.submitted_at <= statement_timestamp()-interval '10 minutes')
-       OR (j.status='running' AND to_jsonb(c)->>'observed_result' IS NULL AND c.submitted_at <= statement_timestamp()-interval '5 minutes')
-       OR (j.status='settlement_pending' AND c.status='succeeded')
-       OR (j.status='failed' AND to_jsonb(j)->>'error_code'='DELIVERY_DEADLINE_EXCEEDED'))
-    AND NULLIF(c.upstream_request_id,'') IS NOT NULL
-    AND NOT EXISTS (SELECT 1 FROM public.wallet_ledger l WHERE l.entry_type='generation_charge' AND l.source_id=j.id AND l.user_id=j.user_id)
-    AND (a.call_id IS NULL OR a.checked_at <= statement_timestamp()-interval '5 minutes')
- ORDER BY COALESCE(a.checked_at,c.submitted_at,j.created_at),j.id LIMIT 1 FOR UPDATE OF c SKIP LOCKED
+   WHERE j.reservation_id IS NULL AND ` + dispatchProvenanceSQL + `
+     AND ((` + ledgerRecoverableMediaSQL + ` AND c.submitted_at <= statement_timestamp()-interval '5 minutes')
+       OR (` + mediaNoChargeTerminalSQL + ` AND GREATEST(j.updated_at,j.completed_at) >= statement_timestamp()-interval '24 hours'
+           AND (a.call_id IS NULL OR a.checked_at <= statement_timestamp()-interval '30 minutes'))
+       OR (` + ledgerDeadlineMediaSQL + ` AND j.completed_at >= statement_timestamp()-interval '24 hours')
+       OR (NOT (` + dispatchResponsePricedSQL + `)
+     AND ((j.status='submit_unknown' AND c.status='unknown' AND c.submitted_at <= statement_timestamp()-interval '10 minutes')
+        OR (j.status='running' AND to_jsonb(c)->>'observed_result' IS NULL AND c.submitted_at <= statement_timestamp()-interval '5 minutes')
+        OR (j.status='settlement_pending' AND c.status='succeeded')
+         OR (j.status='failed' AND to_jsonb(j)->>'error_code'='DELIVERY_DEADLINE_EXCEEDED' AND NOT (` + ledgerMediaCapabilitySQL + `)))
+     AND NOT EXISTS (SELECT 1 FROM public.wallet_ledger l WHERE l.entry_type='generation_charge' AND l.source_id=j.id AND l.user_id=j.user_id)))
+     AND NULLIF(c.upstream_request_id,'') IS NOT NULL
+     AND (a.call_id IS NULL OR a.checked_at <= statement_timestamp()-interval '5 minutes')
+ ORDER BY CASE WHEN ` + mediaNoChargeTerminalSQL + ` THEN 1 ELSE 0 END,COALESCE(a.checked_at,c.submitted_at,j.created_at),j.id LIMIT 1 FOR UPDATE OF c SKIP LOCKED
  ), claimed AS (
  INSERT INTO public.unconfirmed_submission_checks AS a (call_id,checked_at)
  SELECT call_id,statement_timestamp() FROM candidate
@@ -71,14 +79,14 @@ func (s *Service) checkOutstandingLedger(ctx context.Context, logger *slog.Logge
 	if err != nil {
 		return
 	}
-	clients, ok := s.upstreamClients(d.Scope)
-	if !ok || clients.Ledger == nil {
-		logger.Warn("outstanding generation ledger unavailable", "job_id", call.job)
-		return
-	}
-	usage, err := clients.Ledger.ReconcileUsage(ctx, call.request, d.Model)
+	responsePriced := contract.BillingMode == models.BillingResponseUsage
+	usage, err := s.readOriginalLedger(ctx, d)
 	if err != nil {
-		if errors.Is(err, aicosttest.ErrUsageConflict) {
+		if errors.Is(err, ErrServiceUnavailable) {
+			logger.Warn("outstanding generation ledger unavailable", "job_id", call.job)
+			return
+		}
+		if !responsePriced && errors.Is(err, aicosttest.ErrUsageConflict) {
 			s.recordLedgerConflict(ctx, logger, call)
 			return
 		}
@@ -88,10 +96,41 @@ func (s *Service) checkOutstandingLedger(ctx context.Context, logger *slog.Logge
 	}
 	consume, refund, ok := verifiedLedgerBill(usage, contract.Billing.QuotaPerUSD)
 	if !ok {
-		s.recordLedgerConflict(ctx, logger, call)
+		if !responsePriced {
+			s.recordLedgerConflict(ctx, logger, call)
+		}
+		return
+	}
+	if _, err := s.recoverLedgerTask(ctx, call, d, usage); err != nil {
+		logger.Warn("generation ledger task recovery deferred", "job_id", call.job)
+	}
+	if d.Status == string(Failed) && isGeneratedMedia(d.Capability) {
+		var auditOnly bool
+		err := s.updateDispatch(ctx, func(r repository) error {
+			var err error
+			auditOnly, err = r.auditLateMediaBill(ctx, call, PostpayEvidence{Source: "upstream_log", UpstreamEventID: call.request, ConsumeRaw: consume, RefundRaw: refund})
+			return err
+		})
+		if err != nil {
+			logger.Warn("late media bill audit deferred", "job_id", call.job)
+		} else if auditOnly && usage.ConsumeUSD.Cmp(usage.RefundUSD) > 0 {
+			logger.Info("undelivered media has verified upstream cost", "job_id", call.job)
+		}
+		return
+	}
+	if d.BillPosted {
 		return
 	}
 	evidence := PostpayEvidence{Source: "upstream_log", UpstreamEventID: call.request, ConsumeRaw: consume, RefundRaw: refund}
+	if isGeneratedMedia(d.Capability) && (d.Status == string(SubmitUnknown) || d.Status == string(Running)) {
+		if err := s.updateDispatch(ctx, func(r repository) error { return r.auditActiveMediaBill(ctx, call, evidence) }); err != nil {
+			logger.Warn("active media bill audit deferred", "job_id", call.job)
+		}
+		return
+	}
+	if responsePriced {
+		return
+	}
 	err = s.updateDispatch(ctx, func(r repository) error {
 		return r.applyWorkerBill(ctx, call, d, price, evidence)
 	})

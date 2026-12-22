@@ -19,7 +19,7 @@ const modelOptions = computed(() => {
   return [...choices].map(([value, label]) => {
     const ordinal = (index.get(label) ?? 0) + 1
     index.set(label, ordinal)
-    return { value, label: (counts.get(label) ?? 0) > 1 ? `${label}（${ordinal}）` : label }
+    return { value, model: label, label: (counts.get(label) ?? 0) > 1 ? `${label}（${ordinal}）` : label }
   })
 })
 onMounted(async () => {
@@ -103,7 +103,18 @@ const taskTypes: Record<string, string> = { text: '文本', image: '图片', ima
     </a-row>
     <a-form layout="vertical" class="filter-form" @submit.prevent="state.loadTab">
       <a-row :gutter="12" align="bottom">
-        <a-col :xs="24" :sm="12" :lg="6"><a-form-item label="模型"><a-select v-model:value="state.consumptionModel" :options="modelOptions" show-search option-filter-prop="label" allow-clear placeholder="全部模型" aria-label="筛选模型" /></a-form-item></a-col>
+        <a-col :xs="24" :sm="12" :lg="6">
+          <a-form-item label="模型">
+            <a-select v-model:value="state.consumptionModel" :options="modelOptions" show-search option-filter-prop="label" allow-clear placeholder="全部模型" aria-label="筛选模型">
+              <template #option="{ model, label }">
+                <span class="model-filter-label"><ModelIcon :model-id="model" size="small" /><span>{{ label }}</span></span>
+              </template>
+              <template #optionLabel="option">
+                <span v-if="option" class="model-filter-label"><ModelIcon :model-id="option.model" size="small" /><span>{{ option.label }}</span></span>
+              </template>
+            </a-select>
+          </a-form-item>
+        </a-col>
         <a-col :xs="24" :sm="12" :lg="4"><a-form-item label="任务类型"><a-select v-model:value="state.consumptionType" allow-clear placeholder="全部类型"><a-select-option value="text">文本</a-select-option><a-select-option value="image">图片</a-select-option><a-select-option value="video">视频</a-select-option></a-select></a-form-item></a-col>
         <a-col :xs="24" :sm="12" :lg="5"><a-form-item label="开始时间"><BusinessDatePicker v-model:value="state.consumptionFrom" show-time format="YYYY-MM-DD HH:mm" value-format="YYYY-MM-DDTHH:mm:ss" style="width:100%" /></a-form-item></a-col>
         <a-col :xs="24" :sm="12" :lg="5"><a-form-item label="结束时间"><BusinessDatePicker v-model:value="state.consumptionTo" show-time format="YYYY-MM-DD HH:mm" value-format="YYYY-MM-DDTHH:mm:ss" style="width:100%" /></a-form-item></a-col>
@@ -141,6 +152,8 @@ const taskTypes: Record<string, string> = { text: '文本', image: '图片', ima
 .billing-toggle[aria-expanded='true'] .billing-chevron { transform: rotate(180deg); }
 .billing-info { margin: 0 0 14px; padding: 8px 12px; border-inline-start: 2px solid var(--pro-info-line); border-radius: 4px; color: var(--pro-info-text); background: var(--pro-info-bg); font-size: 12px; }
 .model-label { display: inline-flex; align-items: center; gap: 6px; overflow-wrap: anywhere; }
+.model-filter-label { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; vertical-align: middle; }
+.model-filter-label > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wallet-usage { margin-bottom: 16px; }
 .points-bar { display: flex; overflow: hidden; height: 22px; border-radius: 7px; background: var(--pro-progression-track, var(--pro-line)); }
 .points-status { align-self: center; margin-inline: 8px; color: var(--pro-text); font-size: 12px; }

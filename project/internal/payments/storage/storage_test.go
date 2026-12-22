@@ -278,13 +278,39 @@ func TestStoragePostgres(t *testing.T) {
 	_, err = r.CloseOrder(ctx, next.MerchantOrderNo)
 	must(err)
 	must(r.DeletePackage(ctx, q.ID))
-	packages, err := r.ListPackages(ctx, true)
+	must(r.DeletePackage(ctx, q.ID))
+	in.Enabled = false
+	_, err = r.SavePackage(ctx, p.ID, in)
 	must(err)
-	for _, active := range packages {
-		if active.ID == q.ID {
-			t.Fatal("disabled package is visible")
+	for _, enabledOnly := range []bool{false, true} {
+		packages, err := r.ListPackages(ctx, enabledOnly)
+		must(err)
+		foundDisabled := false
+		for _, pkg := range packages {
+			if pkg.ID == q.ID {
+				t.Fatalf("deleted package is visible, enabledOnly=%t", enabledOnly)
+			}
+			foundDisabled = foundDisabled || pkg.ID == p.ID
+		}
+		if foundDisabled == enabledOnly {
+			t.Fatalf("unexpected visibility for disabled package, enabledOnly=%t", enabledOnly)
 		}
 	}
+	_, err = r.GetPackage(ctx, q.ID)
+	expect(err, ErrNotFound)
+	in.Enabled = true
+	_, err = r.SavePackage(ctx, q.ID, in)
+	expect(err, ErrNotFound)
 	_, err = r.CreateOrder(ctx, owner, q.ID, "closed-package")
 	expect(err, ErrNotFound)
+	historical, err := r.GetOrder(ctx, owner, closed.ID)
+	must(err)
+	if historical.PackageID != q.ID || historical.PackageName != q.Name || historical.PriceFen != q.PriceFen || historical.Status != "closed" {
+		t.Fatalf("historical order changed after package deletion: %+v", historical)
+	}
+	replayAfterDeletion, err := r.CreateOrder(ctx, owner, q.ID, "close-2")
+	must(err)
+	if replayAfterDeletion.ID != closed.ID || replayAfterDeletion.Created {
+		t.Fatalf("historical replay changed after package deletion: %+v", replayAfterDeletion)
+	}
 }

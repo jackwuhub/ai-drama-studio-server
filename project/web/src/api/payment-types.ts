@@ -16,6 +16,11 @@ export interface PaymentPackage extends PaymentPackageInput {
 
 export type PaymentOrderStatus = 'pending' | 'paid' | 'refunding' | 'partially_refunded' | 'refunded' | 'closed'
 
+export type RechargeHistoryItem = { id: string; points: string; created_at: string } & (
+  | { source: 'manual'; status: 'credited' | 'reversed'; recovered_points?: string }
+  | { source: 'wechat'; status: PaymentOrderStatus; package_name: string; paid_fen?: number; expires_at: string }
+)
+
 export interface PaymentRefund {
   id: string
   orderId: string
@@ -67,6 +72,7 @@ export interface PaymentApi {
   adminPaymentPackages(cursor?: string): Promise<Page<PaymentPackage>>
   createPaymentPackage(input: PaymentPackageInput): Promise<PaymentPackage>
   updatePaymentPackage(id: string, input: PaymentPackageInput): Promise<PaymentPackage>
+  deletePaymentPackage(id: string): Promise<void>
   adminPaymentOrders(filters?: PaymentOrderFilters, cursor?: string): Promise<Page<PaymentOrder>>
   adminPaymentOrder(id: string): Promise<PaymentOrder>
   refreshPaymentOrder(id: string): Promise<PaymentOrder>

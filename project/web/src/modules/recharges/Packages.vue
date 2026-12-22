@@ -15,7 +15,10 @@ const packages = ref<PaymentPackage[]>([])
 const cursor = ref('')
 const loading = ref(false)
 const saving = ref(false)
+const deletingId = ref('')
+const deleteError = ref('')
 const loadError = ref('')
+const actionsDisabled = computed(() => loading.value || saving.value || !!deletingId.value || !!editing.value)
 let disposed = false
 onScopeDispose(() => { disposed = true })
 watch(() => props.state.paymentEnabled, enabled => { if (enabled) void loadPackages() }, { immediate: true })
@@ -51,9 +54,10 @@ const parsedDraft = computed(() => {
 })
 
 function openEditor(item?: PaymentPackage) {
-  if (!props.state.paymentEnabled || editing.value || saving.value) return
+  if (!props.state.paymentEnabled || actionsDisabled.value) return
   error.value = ''
   notice.value = ''
+  deleteError.value = ''
   editing.value = item
     ? { id: item.id, name: item.name, yuan: money(item.basePriceFen).slice(1), markup: String(item.markupBps / 100), points: String(item.points), sort: String(item.sort), enabled: item.enabled }
     : { name: '', yuan: '', markup: '0', points: '', sort: String((packages.value.at(-1)?.sort ?? 0) + 1), enabled: false }
@@ -78,6 +82,21 @@ async function saveEditor() {
   } finally { saving.value = false }
 }
 
+async function deletePackage(item: PaymentPackage) {
+  if (!props.state.paymentEnabled || actionsDisabled.value) return
+  deletingId.value = item.id
+  deleteError.value = ''; notice.value = ''
+  try {
+    const api = await props.state.paymentApi()
+    await api.deletePaymentPackage(item.id)
+    if (disposed) return
+    packages.value = packages.value.filter(pkg => pkg.id !== item.id)
+    notice.value = '套餐已删除。'
+    if (cursor.value) await loadPackages()
+  } catch (cause) {
+    if (!disposed) deleteError.value = props.state.explain(cause)
+  } finally { deletingId.value = '' }
+}
 </script>
 
 <template>
@@ -85,19 +104,30 @@ async function saveEditor() {
     <a-alert type="info" message="微信支付暂不可用" description="请完成服务端微信支付配置并启用支付，之后可在此管理积分套餐。人工充值不受影响。" show-icon />
   </a-card>
   <a-card v-else title="充值套餐">
-    <template #extra><a-button type="primary" :disabled="loading" @click="openEditor()">新增套餐</a-button></template>
+    <template #extra><a-button type="primary" :disabled="actionsDisabled" @click="openEditor()">新增套餐</a-button></template>
     <p v-if="notice" role="status" class="muted">{{ notice }}</p>
+    <a-alert v-if="deleteError" class="wallet-note" :message="deleteError" type="error" show-icon />
     <a-alert v-if="loadError" class="wallet-note" :message="loadError" type="error" show-icon />
-    <a-button v-if="loadError" class="wallet-note" @click="loadPackages()">重新加载</a-button>
-    <a-table :loading="loading" :data-source="packages" :pagination="false" row-key="id" :scroll="{ x: 690 }">
+    <a-button v-if="loadError" class="wallet-note" :disabled="actionsDisabled" @click="loadPackages()">重新加载</a-button>
+    <a-table :loading="loading" :data-source="packages" :pagination="false" row-key="id" :scroll="{ x: 770 }">
       <a-table-column title="套餐名称" data-index="name" />
       <a-table-column title="最终售价"><template #default="{ record }">{{ money(record.priceFen) }}</template></a-table-column>
       <a-table-column title="到账积分"><template #default="{ record }">{{ formatPoints(record.points) }}</template></a-table-column>
       <a-table-column title="排序" data-index="sort" />
       <a-table-column title="状态"><template #default="{ record }"><a-tag :color="record.enabled ? 'green' : 'default'">{{ record.enabled ? '已上架' : '已停用' }}</a-tag></template></a-table-column>
-      <a-table-column title="操作" :width="116" fixed="right"><template #default="{ record }"><TableAction :label="`编辑${record.name}`" text="编辑套餐" tone="primary" @click="openEditor(record)" /></template></a-table-column>
+      <a-table-column title="操作" :width="196" fixed="right">
+        <template #default="{ record }">
+          <a-space>
+            <TableAction :label="`编辑${record.name}`" text="编辑套餐" tone="primary" :disabled="actionsDisabled" @click="openEditor(record)" />
+            <a-popconfirm :title="`确定删除「${record.name}」？`" description="删除后不可恢复，用户无法再购买此套餐，已有订单不受影响。"
+              ok-text="删除" cancel-text="取消" :ok-button-props="{ danger: true }" :disabled="actionsDisabled" @confirm="deletePackage(record)">
+              <TableAction :label="`删除${record.name}`" text="删除套餐" tone="danger" :disabled="actionsDisabled" :loading="deletingId === record.id" />
+            </a-popconfirm>
+          </a-space>
+        </template>
+      </a-table-column>
     </a-table>
-    <a-button v-if="cursor" class="more" :loading="loading" @click="loadPackages(true)">加载更多</a-button>
+    <a-button v-if="cursor" class="more" :loading="loading" :disabled="actionsDisabled" @click="loadPackages(true)">加载更多</a-button>
   </a-card>
   <a-modal v-if="editing" :open="true" :width="860" :title="editing.id ? '编辑套餐' : '新增套餐'" :footer="null" :mask-closable="!saving" :closable="!saving" :keyboard="!saving" @cancel="!saving && (editing = null)">
     <div class="package-editor">

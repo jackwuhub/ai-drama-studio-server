@@ -1,10 +1,20 @@
 package generation
 
 import (
+	"bytes"
+	"context"
+	"encoding/base64"
 	"encoding/json"
+	"image"
+	"image/png"
+	"io"
+	"net/http"
 	"testing"
 
 	"ai-drama-studio-server/internal/aicost"
+	"ai-drama-studio-server/internal/models"
+	"ai-drama-studio-server/internal/pricing"
+	"ai-drama-studio-server/internal/textstream"
 )
 
 func TestRequestedVideoSecondsRejectsMissingOrUntrustedValues(t *testing.T) {
@@ -32,6 +42,62 @@ func TestImageObservationRejectsMissingUpstreamReference(t *testing.T) {
 	observation, err := imageObservation(d, contract, image)
 	if err == nil || observation.Reference != "" {
 		t.Fatalf("missing reference accepted: observation=%+v err=%v", observation, err)
+	}
+}
+
+type imageFixtureTransport func(*http.Request) (*http.Response, error)
+
+func (f imageFixtureTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestSynchronousImageDeliveryWithAndWithoutResultURL(t *testing.T) {
+	var pixels bytes.Buffer
+	if err := png.Encode(&pixels, image.NewRGBA(image.Rect(0, 0, 2, 3))); err != nil {
+		t.Fatal(err)
+	}
+	const trusted = "https://www.aicost.me/static-custom/generated-images/test.png"
+	for _, tc := range []struct {
+		name, url, wantURL                               string
+		native, wantedInline, responseBilling, wantError bool
+	}{
+		{name: "trusted URL survives alongside bytes", url: trusted, wantURL: trusted, native: true},
+		{name: "inline only native", native: true, wantedInline: true},
+		{name: "inline only response billing", native: true, wantedInline: true, responseBilling: true},
+		{name: "untrusted URL falls back to inline", url: "https://untrusted.example/image.png", native: true, wantedInline: true},
+		{name: "legacy wrapper cannot deliver inline", responseBilling: true, wantError: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client, err := aicost.NewClient("fixture-token", func(http.RoundTripper) http.RoundTripper {
+				return imageFixtureTransport(func(*http.Request) (*http.Response, error) {
+					item := map[string]string{"b64_json": base64.StdEncoding.EncodeToString(pixels.Bytes())}
+					if tc.url != "" {
+						item["url"] = tc.url
+					}
+					body, _ := json.Marshal(map[string]any{"data": []map[string]string{item}})
+					return &http.Response{StatusCode: 200, Header: http.Header{"X-Oneapi-Request-Id": {"req_image_fixture"}}, Body: io.NopCloser(bytes.NewReader(body))}, nil
+				})
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			img, err := client.CreateImage(context.Background(), json.RawMessage(`{"model":"image-model","prompt":"test"}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			contract := dispatchContract{ResultHosts: []string{"www.aicost.me"}}
+			if tc.responseBilling {
+				contract.BillingMode = models.BillingResponseUsage
+			}
+			o, err := synchronousObservation(dispatchRecord{Model: "image-model", Capability: "image_generation"}, contract, pricing.Request, img, textstream.Result{}, tc.native)
+			if tc.wantError {
+				if err != ErrEvidence {
+					t.Fatalf("expected evidence error, got %v", err)
+				}
+				return
+			}
+			if err != nil || o == nil || o.Reference != tc.wantURL || o.InlineResponse != tc.wantedInline || o.ResultWidth != 2 || o.ResultHeight != 3 {
+				t.Fatalf("unexpected observation: %+v, %v", o, err)
+			}
+		})
 	}
 }
 

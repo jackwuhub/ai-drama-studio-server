@@ -73,33 +73,6 @@ func TestLedgerRequestIDCapturedBeforeIncompleteBody(t *testing.T) {
 	}
 }
 
-func TestStreamAcceptancePrecedesForwardingAndDoesNotCompletePartialOutput(t *testing.T) {
-	const delta = "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n"
-	c := testClient(t, func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/event-stream")
-		w.Header().Set(upstream.LedgerRequestIDHeader, "ledger-early")
-		fmt.Fprint(w, ": ping\n\ndata: {\"choices\":[]}\n\n"+delta+delta)
-	})
-	var id string
-	var accepted int
-	ctx := upstream.WithLedgerRequestObserver(t.Context(), func(requestID string) { id = requestID })
-	ctx = WithStreamAccepted(ctx, func() {
-		if id != "ledger-early" {
-			t.Fatalf("acceptance before Request ID: %q", id)
-		}
-		accepted++
-	})
-	result, err := c.Stream(ctx, []byte(validBody), func(frame []byte) error {
-		if string(frame) == delta && accepted != 1 || string(frame) != delta && accepted != 0 {
-			t.Fatalf("acceptance=%d while forwarding %q", accepted, frame)
-		}
-		return nil
-	})
-	if accepted != 1 || result.Complete || !errors.Is(err, ErrResponse) {
-		t.Fatalf("partial stream accepted=%d complete=%t err=%v", accepted, result.Complete, err)
-	}
-}
-
 func TestIncompleteAndUnknownCannotSettle(t *testing.T) {
 	tests := []struct {
 		name, body string

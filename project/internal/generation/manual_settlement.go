@@ -69,7 +69,7 @@ func (s *Service) ManuallySettle(ctx context.Context, actor auth.Principal, id, 
 			}
 		}
 		if observation == nil {
-			if posted || locked.callStatus != "unknown" || (netUpstreamAmount(e).Sign() == 0 && locked.due == nil) {
+			if isGeneratedMedia(d.Capability) || posted || locked.callStatus != "unknown" || (netUpstreamAmount(e).Sign() == 0 && locked.due == nil) {
 				return ErrTransition // Use the audited close path instead of inventing a zero bill.
 			}
 			if err := r.applyUnconfirmedVerifiedBill(ctx, req, locked, e); err != nil {

@@ -120,9 +120,9 @@ const adminUpstreamDetailSQL = `SELECT j.id::text,j.capability,
  COALESCE(j.status IN ('running','submit_unknown','settlement_pending') AND j.reservation_id IS NULL
    AND NULLIF(d.upstream_request_id,'') IS NOT NULL
    AND (jsonb_typeof(d.observed_result)='object' OR (j.status='submit_unknown' AND d.observed_result IS NULL AND
-     COALESCE(COALESCE(p.upstream_reference,to_jsonb(j)->'model_billing_snapshot'->'upstream_reference')->>'price_multiplier','') <> ''))
-   AND NOT EXISTS (
-     SELECT 1 FROM public.wallet_ledger l WHERE l.user_id=j.user_id AND l.source_id=j.id AND l.entry_type='generation_charge'),false), ` + closeEligibleSQL + `,
+      j.capability='text' AND COALESCE(COALESCE(p.upstream_reference,to_jsonb(j)->'model_billing_snapshot'->'upstream_reference')->>'price_multiplier','') <> ''))
+    AND NOT EXISTS (
+      SELECT 1 FROM public.wallet_ledger l WHERE l.user_id=j.user_id AND l.source_id=j.id AND l.entry_type='generation_charge'),false), (` + closeEligibleSQL + ` AND job_state.delivery_status<>'delivered'),
  ` + jobstate.TaskStatus + `,job_state.delivery_status,` + adminStatusReasonSQL + `,job_review.review_reason
  FROM public.generation_jobs j LEFT JOIN public.upstream_calls d ON d.job_id=j.id AND d.sequence_no=1
  LEFT JOIN public.price_versions p ON p.id=j.price_version_id AND p.offering_id=j.offering_id` + jobstate.Join + `
@@ -143,7 +143,12 @@ const adminDisplayStatusSQL = `(CASE WHEN j.status='expired' THEN 'failed' ELSE 
 // changing the raw workflow state used by operator actions or older callers.
 const adminTaskFilterStatusSQL = jobstate.TaskStatus
 
-const adminStatusReasonSQL = `CASE WHEN j.status='expired' AND j.error_code='OPERATOR_CLOSED' THEN 'operator_closed'
+const adminStatusReasonSQL = `CASE WHEN job_state.delivery_status='delivered' THEN ''
+         WHEN j.status='failed' AND j.error_code='MEDIA_SUBMIT_TIMEOUT_NO_CHARGE' THEN 'media_submit_timeout_no_charge'
+          WHEN j.status='failed' AND j.error_code='MEDIA_DELIVERY_TIMEOUT_NO_CHARGE' THEN 'media_delivery_timeout_no_charge'
+          WHEN j.status='failed' AND j.error_code='MEDIA_DELIVERY_TIMEOUT_COST_ABSORBED' THEN 'media_delivery_timeout_cost_absorbed'
+         WHEN j.status='failed' AND j.error_code='DELIVERY_DEADLINE_EXCEEDED' THEN 'delivery_deadline_exceeded'
+         WHEN j.status='expired' AND j.error_code='OPERATOR_CLOSED' THEN 'operator_closed'
         WHEN j.status='expired' AND j.error_code='SUBMIT_TIMEOUT_UNCONFIRMED' THEN 'submit_timeout_unconfirmed'
         WHEN j.status='expired' THEN 'legacy_expired'
         WHEN j.status='failed' AND j.error_code='UPSTREAM_FAILED' THEN 'upstream_failed'
@@ -158,13 +163,16 @@ const adminListSQL = `SELECT j.id::text,u.account,j.capability,o.display_name,` 
 	adminStatusReasonSQL + `,job_state.delivery_status,job_state.settlement_status,job_review.review_reason
 ` + adminJobsFromSQL + `
 LEFT JOIN LATERAL (
-  SELECT (sum(c.consume_raw) FILTER (WHERE c.reconciliation_status='matched' OR c.consume_raw<>0 OR c.refund_raw<>0))::text AS consume_raw,
-    (sum(c.refund_raw) FILTER (WHERE c.reconciliation_status='matched' OR c.consume_raw<>0 OR c.refund_raw<>0))::text AS refund_raw,
-    CASE WHEN bool_and(c.reconciliation_status='matched' AND EXISTS (
+  SELECT sum(COALESCE(posted.consume_raw,a.consume_amount))::text AS consume_raw,
+    sum(COALESCE(posted.refund_raw,a.refund_amount))::text AS refund_raw,
+    CASE WHEN bool_and((posted.consume_raw IS NULL AND a.matched_at IS NOT NULL) OR (c.reconciliation_status='matched' AND EXISTS (
       SELECT 1 FROM public.usage_records u WHERE u.upstream_call_id=c.id AND u.job_id=j.id
       AND u.source='upstream_log' AND u.reconciliation_status='matched'
-    )) THEN sum(c.consume_raw-c.refund_raw)::text END AS net_usd
-  FROM public.upstream_calls c WHERE c.job_id=j.id
+    ))) THEN sum(COALESCE(posted.consume_raw-posted.refund_raw,a.consume_amount-a.refund_amount))::text END AS net_usd
+  FROM public.upstream_calls c
+  LEFT JOIN public.unconfirmed_submission_checks a ON a.call_id=c.id AND j.capability IN ('image_generation','image_edit','video_generation')
+  LEFT JOIN LATERAL (SELECT c.consume_raw,c.refund_raw WHERE c.reconciliation_status='matched' OR c.consume_raw<>0 OR c.refund_raw<>0) posted ON true
+  WHERE c.job_id=j.id
  ) upstream ON true` + adminListScopeSQL + `
     AND ($7='' OR ` + adminTaskFilterStatusSQL + `=$7 OR ($7 IN ('expired','settlement_pending','queued','reserved') AND j.status=$7))
    AND ($11='' OR job_state.settlement_status=$11 OR ($11='processing' AND job_state.settlement_status IN ('awaiting_evidence','awaiting_bill','pending'))

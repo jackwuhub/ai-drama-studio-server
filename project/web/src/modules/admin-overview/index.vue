@@ -40,7 +40,13 @@ let pressureRequest: AbortController | undefined
 const queue = computed(() => live.value?.queue)
 const queueOption = computed(() => businessQueueChart(queue.value))
 const queueLabel = computed(() => `实时业务队列：${queueStages.map(({ key, label }) => `${label} ${count(queue.value?.[key])}`).join('，')}`)
-const queueHelp = '处理中统计上游已受理、尚未交付结果的任务，包含上游排队。结果已交付、只等入账的任务不再算处理中。尚未进入账务核算的提交或生成任务不算结算中。后台计费中是任务数，不是 Worker 数，可能与结算中重叠。'
+const settlementDetails = [
+  { key: 'billing_awaiting_bill', label: '等上游账单' },
+  { key: 'billing_awaiting_evidence', label: '等计费凭证' },
+  { key: 'flow_billing_ready', label: '待核算' },
+  { key: 'billing_pending', label: '待入账' },
+] as const
+const queueHelp = '文本流首次向下游成功转发后就计入处理中；异步任务从上游受理起计入，包含上游排队。待核算指响应计费数据已齐、尚未完成后台核算；待入账指应扣金额已确认、尚未入账。等账单超时和账单金额不一致可能是同一批任务，不能相加。0 表示没有任务，— 表示未取得该项数据。'
 const pressureHelp = '仅统计当前 API 进程。下游是用户侧业务和模型网关请求，不含运营端和健康检查；上游是本进程向模型供应商发出的 HTTP 请求，包括后台轮询、对账和目录请求。每 5 秒按请求开始时间计数，快速完成的请求也会计入。P95 至少需要 5 个完成样本；超时率按已完成请求计算。'
 const pressureDirections = computed(() => [
   { label: '下游', sample: pressure.value?.downstream },
@@ -63,6 +69,7 @@ const host = computed(() => live.value?.host)
 const hasHostSample = computed(() => percentValue(host.value?.cpu_percent) || percentValue(host.value?.memory_percent) || percentValue(host.value?.disk_percent) || validCount(host.value?.memory_total_bytes) || validCount(host.value?.memory_used_bytes))
 const history = computed(() => availableHistory(historyData.value))
 const trend = computed(() => Array.isArray(history.value?.trend) ? history.value.trend : [])
+const historyChartKey = computed(() => `${days.value}:${trend.value.map(day => day.date).join(',')}`)
 const cutoffDay = computed(() => lastCoveredDay(history.value?.generated_at))
 const isCovered = (date: string) => !!cutoffDay.value && date <= cutoffDay.value
 const coveredTrend = computed(() => trend.value.filter(day => isCovered(day.date)))
@@ -313,9 +320,14 @@ onBeforeUnmount(() => {
           <EChart v-if="queueOption" class="chart-stage" :option="queueOption" :label="queueLabel" height="fill" />
           <p v-else class="live-chart-placeholder muted">{{ loading && !live ? '正在读取队列…' : queue ? 'API 未返回当前版本的任务状态计数。' : '未取得任务队列快照，不能视为 0 单。' }}</p>
         </div>
-        <dl class="queue-timeouts" aria-label="超时监控" data-workspace-reveal="content">
+        <dl v-if="queue" class="queue-settlement" aria-label="结算明细" data-workspace-reveal="content">
+          <div v-for="{ key, label } in settlementDetails" :key="key"><dt>{{ label }}</dt><dd>{{ count(queue[key]) }}</dd></div>
+        </dl>
+        <dl class="queue-timeouts" aria-label="异常监控" data-workspace-reveal="content">
           <div><dt>提交待确认超 15 分钟</dt><dd>{{ count(queue?.submit_unknown_stale) }}</dd></div>
           <div><dt>待入账超 30 分钟</dt><dd>{{ count(queue?.settlement_pending_stale) }}</dd></div>
+          <div><dt>等上游账单超 30 分钟</dt><dd>{{ count(queue?.billing_awaiting_bill_stale) }}</dd></div>
+          <div><dt>账单金额不一致</dt><dd>{{ count(queue?.billing_mismatch) }}</dd></div>
         </dl>
       </section>
 
@@ -450,7 +462,7 @@ onBeforeUnmount(() => {
          <div :key="trendView" class="analysis-viewport" data-workspace-reveal="content">
           <p v-if="!trend.length" class="empty-copy">{{ history ? '该范围内没有每日明细。' : '— 暂无可展示的历史数据' }}</p>
           <template v-else-if="trendView === 'chart'">
-            <EChart v-if="activityOption" class="chart-stage" :option="activityOption" label="每日分类调用堆叠图与调用总量，数值可切换列表查看" :height="300" />
+            <EChart v-if="activityOption" :key="historyChartKey" class="chart-stage" :option="activityOption" label="每日分类调用堆叠图与调用总量，数值可切换列表查看" :height="300" />
             <p v-else class="empty-copy">— 暂无可展示的历史数据</p>
           </template>
           <div v-else class="chart-scroll" data-local-table-scroll tabindex="0" role="region" aria-label="每日调用统计明细">
@@ -476,7 +488,7 @@ onBeforeUnmount(() => {
         </div>
          <div :key="rankingView" class="analysis-viewport" data-workspace-reveal="content">
           <div v-if="rankingView === 'chart' && rankOption" class="rank-figure">
-            <EChart class="chart-stage" :option="rankOption" label="按调用量排行，数值见明细" height="fill" />
+            <EChart :key="historyChartKey" class="chart-stage" :option="rankOption" label="按调用量排行，数值见明细" height="fill" />
             <ol class="rank-key" aria-label="排名前五的模型">
               <li v-for="(model, index) in ranking.slice(0, 5)" :key="`${model.offering_id || model.model_id}:${model.capability}`">
                 <span class="rank-dot" :style="{ backgroundImage: rankSwatch(index) }" aria-hidden="true" />
@@ -516,12 +528,12 @@ onBeforeUnmount(() => {
       <div v-if="financeView === 'chart'" class="finance-charts">
         <div>
           <h4>积分收支</h4>
-          <EChart v-if="pointsOption" class="chart-stage" :option="pointsOption" label="用户实扣、退款及净额积分，数值见明细" />
+          <EChart v-if="pointsOption" :key="historyChartKey" class="chart-stage" :option="pointsOption" label="用户实扣、退款及净额积分，数值见明细" />
           <p v-else class="empty-copy">— 暂无可展示的积分明细</p>
         </div>
         <div>
           <h4>利润与覆盖率（元 / %）</h4>
-          <EChart v-if="dollarsOption" class="chart-stage" :option="dollarsOption" label="可比对积分折值、上游净成本、利润及覆盖率，数值见明细" />
+          <EChart v-if="dollarsOption" :key="historyChartKey" class="chart-stage" :option="dollarsOption" label="可比对积分折值、上游净成本、利润及覆盖率，数值见明细" />
           <p v-else class="empty-copy">— 暂无可展示的利润或覆盖率</p>
         </div>
       </div>
@@ -625,6 +637,10 @@ onBeforeUnmount(() => {
 .live-chart-slot { position: relative; flex: 1 0 auto; min-width: 0; margin-top: 6px; }
 .live-chart-slot > .chart-stage { position: absolute; inset: 0; }
 .queue-chart-slot { min-height: 128px; }
+.queue-settlement { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 5px; margin: 6px 0 0; }
+.queue-settlement > div { padding: 4px; border-radius: 6px; background: var(--pro-subtle); text-align: center; }
+.queue-settlement dt { color: var(--pro-muted); font-size: 11px; }
+.queue-settlement dd { margin: 0; font-weight: 650; font-variant-numeric: tabular-nums; }
 .queue-timeouts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 10px 0 0; }
 .queue-timeouts > div { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 8px; border: 1px solid var(--pro-line); border-radius: 12px; background: var(--pro-subtle); }
 .queue-timeouts dt { color: var(--pro-muted); font-size: 11px; }

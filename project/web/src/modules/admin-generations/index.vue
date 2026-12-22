@@ -37,6 +37,9 @@ function reviewReason(task: AdminGeneration) {
 }
 const terminalReasonLabels: Record<string, string> = {
   operator_closed: '运营结束', submit_timeout_unconfirmed: '提交超时，未能确认上游是否受理', legacy_expired: '历史任务已结束，未记录具体原因',
+  media_submit_timeout_no_charge: '提交未确认超时，未扣费', media_delivery_timeout_no_charge: '交付超时，未扣费',
+  media_delivery_timeout_cost_absorbed: '交付超时，已释放预占；上游费用由平台承担',
+  delivery_deadline_exceeded: '交付超时',
   upstream_failed: '上游确认任务失败，但未记录具体原因', upstream_rejected: '上游拒绝执行任务', upstream_cancelled: '上游取消了任务',
   content_policy_violation: '内容不符合上游服务的安全政策', content_filter: '内容被上游安全过滤拦截',
   invalid_request_error: '上游判定请求无效', invalid_parameter: '上游判定生成参数无效', model_not_found: '上游找不到所选模型',

@@ -93,7 +93,7 @@ func (c *Client) postText(ctx context.Context, body []byte, path string, stream,
 		return result, ErrResponse
 	}
 	if stream {
-		result.Usage, result.Frames, err = parseStream(resp.Body, observeStreamProgress(ctx, emit))
+		result.Usage, result.Frames, err = parseStream(resp.Body, emit)
 	} else {
 		var payload []byte
 		payload, err = io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))

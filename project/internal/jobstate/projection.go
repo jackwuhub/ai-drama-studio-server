@@ -1,8 +1,27 @@
 // Package jobstate defines the operational projection shared by task lists and counters.
 package jobstate
 
-// Join expects generation_jobs aliased j. Only durable evidence can advance
-// delivery or billing; a provider's acceptance ID is not a result.
+// TextLedgerDelivery accepts a verified positive net charge on the original
+// synchronous text request. An acceptance ID, unmatched bill or fully refunded
+// bill is not enough, and asynchronous tasks still require a result.
+// It expects generation_jobs as j and the first upstream call as state_call.
+const TextLedgerDelivery = `(j.capability='text'
+  AND (j.status IN ('running','submit_unknown','settlement_pending')
+       OR (j.status='failed' AND to_jsonb(j)->>'error_code'='DELIVERY_DEADLINE_EXCEEDED'))
+  AND state_call.reconciliation_status='matched'
+  AND state_call.status IN ('accepted','running','unknown','succeeded')
+  AND NULLIF(to_jsonb(state_call)->>'upstream_task_id','') IS NULL
+  AND NULLIF(to_jsonb(j)->>'upstream_task_id','') IS NULL
+  AND NULLIF(to_jsonb(state_call)->>'upstream_request_id','') IS NOT NULL
+  AND COALESCE(NULLIF(to_jsonb(j)->>'upstream_request_id',''),to_jsonb(state_call)->>'upstream_request_id')=to_jsonb(state_call)->>'upstream_request_id'
+  AND EXISTS (SELECT 1 FROM public.usage_records text_bill
+    WHERE text_bill.job_id=j.id AND text_bill.upstream_call_id=state_call.id AND text_bill.sequence_no=1
+      AND text_bill.source='upstream_log' AND to_jsonb(text_bill)->>'reconciliation_status'='matched'
+      AND to_jsonb(text_bill)->>'upstream_event_id'=to_jsonb(state_call)->>'upstream_request_id'
+      AND (to_jsonb(state_call)->>'consume_raw')::numeric > (to_jsonb(state_call)->>'refund_raw')::numeric))`
+
+// Join expects generation_jobs aliased j. Delivery and settlement still use
+// separate evidence: a confirmed upstream bill need not be posted locally yet.
 const Join = `
   LEFT JOIN public.upstream_calls state_call ON state_call.job_id=j.id AND state_call.sequence_no=1
   LEFT JOIN public.price_versions state_price ON state_price.id=j.price_version_id AND state_price.offering_id=j.offering_id
@@ -19,7 +38,8 @@ const Join = `
   COALESCE(to_jsonb(state_price)->>'billing_unit',to_jsonb(j)->'model_billing_snapshot'->>'billing_unit') AS billing_unit,
   NULLIF(to_jsonb(state_call)->>('upstream_'||'request_id'),'') IS NOT NULL AS has_request) state_evidence
  CROSS JOIN LATERAL (SELECT
- CASE WHEN j.status='expired' THEN 'closed' WHEN j.status='failed' THEN 'failed'
+  CASE WHEN ` + TextLedgerDelivery + ` THEN 'delivered'
+       WHEN j.status='expired' THEN 'closed' WHEN j.status='failed' THEN 'failed'
        WHEN to_jsonb(j)->>'task_completed_at' IS NOT NULL OR state_evidence.observed OR (j.status='succeeded' AND state_call.observed_result->>'operator_confirmed' IS DISTINCT FROM 'true') THEN 'delivered'
       WHEN j.status IN ('submit_unknown','succeeded') THEN 'unconfirmed' ELSE 'pending' END AS delivery_status,
  CASE WHEN state_evidence.posted OR (j.status='succeeded' AND j.charged_points=0) THEN 'settled'

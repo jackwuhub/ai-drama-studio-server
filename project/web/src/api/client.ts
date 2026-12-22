@@ -291,6 +291,11 @@ export class ApiClient implements PaymentApi {
   changePassword(currentPassword: string, newPassword: string) { return this.request(this.domain === 'admin' ? '/admin/me/change-password' : '/auth/change-password', 'POST', { current_password: currentPassword, new_password: newPassword }) }
   rename(account: string) { return this.request<Profile>('/admin/me', 'PATCH', { account }) }
   wallet() { return this.request<Wallet>('/wallet') }
+  rechargeHistory(cursor = '', signal?: AbortSignal) {
+    const query = new URLSearchParams({ limit: '20' })
+    if (cursor) query.set('cursor', cursor)
+    return this.request<Page<import('./payment-types.ts').RechargeHistoryItem>>(`/wallet/recharges?${query}`, 'GET', undefined, true, undefined, signal, 'no-store')
+  }
   consumption(cursor = '', type = '', from = '', to = '', keyId = '', offeringId = '') {
     const q = new URLSearchParams({ limit: '20' })
     if (cursor) q.set('cursor', cursor)
@@ -349,6 +354,7 @@ export class ApiClient implements PaymentApi {
   adminPaymentPackages(cursor = '') { return this.request<Page<PaymentPackage>>(`/admin/payment-packages?${this.paymentQuery(cursor)}`, 'GET', undefined, true, undefined, undefined, 'no-store') }
   createPaymentPackage(input: PaymentPackageInput) { return this.request<PaymentPackage>('/admin/payment-packages', 'POST', input) }
   updatePaymentPackage(id: string, input: PaymentPackageInput) { return this.request<PaymentPackage>(`/admin/payment-packages/${encodeURIComponent(id)}`, 'PATCH', input) }
+  deletePaymentPackage(id: string) { return this.request<void>(`/admin/payment-packages/${encodeURIComponent(id)}`, 'DELETE') }
   adminPaymentOrders(filters: PaymentOrderFilters = {}, cursor = '') {
     return this.request<Page<PaymentOrder>>(`/admin/payment-orders?${this.paymentQuery(cursor, filters)}`, 'GET', undefined, true, undefined, undefined, 'no-store')
   }

@@ -6,8 +6,7 @@ import { generationStatusLabel } from '../generations/status.ts'
 export const queueStages = [
   { key: 'flow_submitting', label: generationStatusLabel('submitting') },
   { key: 'flow_running', label: generationStatusLabel('running') },
-  { key: 'flow_submit_unknown', label: generationStatusLabel('submit_unknown') },
-  { key: 'flow_billing_ready', label: '后台计费中' },
+  { key: 'flow_submit_unknown', label: '待确认' },
   { key: 'flow_settling', label: '结算中' },
 ] as const
 

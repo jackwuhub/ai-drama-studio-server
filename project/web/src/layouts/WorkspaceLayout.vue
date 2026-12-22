@@ -1,6 +1,11 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, reactive, ref, watch, watchPostEffect } from 'vue'
-import { MenuFoldOutlined, MenuUnfoldOutlined, DashboardOutlined, UserOutlined, WalletOutlined, TeamOutlined, KeyOutlined, GiftOutlined, FileTextOutlined, AppstoreOutlined, SettingOutlined, LogoutOutlined, SafetyCertificateOutlined, DownOutlined } from '@ant-design/icons-vue'
+import {
+  AccountBookOutlined, AppstoreOutlined, CreditCardOutlined, DashboardOutlined, DownOutlined,
+  GiftOutlined, HistoryOutlined, KeyOutlined, LogoutOutlined, MenuFoldOutlined, MenuUnfoldOutlined,
+  NodeIndexOutlined, SettingOutlined, ShareAltOutlined, ShoppingOutlined, TeamOutlined,
+  ToolOutlined, UnorderedListOutlined, WalletOutlined,
+} from '@ant-design/icons-vue'
 import type { Domain } from '../api'
 import { useWorkspace } from '../workspace/use-workspace'
 import AuthPanel from '../components/auth/AuthPanel.vue'
@@ -82,13 +87,31 @@ const pageDescription = computed(() => {
   if (state.currentTab === '模型目录') return '按能力查看已上架模型、公开说明和参考积分售价。'
   if (state.currentTab === '积分钱包') return '查看可用余额、任务预占和积分消耗记录。'
   if (state.currentTab === '购买积分') return '选择固定积分包，查看应付金额并使用微信扫码付款。'
-  if (state.currentTab === '我的充值记录') return '查看购买金额、到账积分及订单状态；可继续未完成的付款。'
+  if (state.currentTab === '我的充值记录') return '查看购买订单和人工充值记录；可继续未完成的付款。'
   if (state.currentTab === '积分套餐') return '编辑套餐售价、到账积分、展示顺序和上架状态。'
   if (state.currentTab === '充值记录') return state.paymentEnabled ? '查询支付订单及人工充值；在原订单内查单或申请原路退款。' : '查看人工充值及冲正记录。'
   if (!state.admin && state.currentTab === '生成任务') return '仅查看当前账户图片与视频任务的安全摘要；不展示提示词、内部引用或原始参数。'
   return state.admin ? '查看业务记录并处理当前工作事项。' : '查看账户信息与创作资源。'
 })
-const navigationGroups = computed(() => state.admin
+const navigationIcons = {
+  概览: DashboardOutlined,
+  生成任务: UnorderedListOutlined,
+  模型目录: AppstoreOutlined,
+  'API Key': KeyOutlined,
+  购买积分: CreditCardOutlined,
+  我的充值记录: HistoryOutlined,
+  积分钱包: WalletOutlined,
+  邀请码: ShareAltOutlined,
+  积分套餐: ShoppingOutlined,
+  充值记录: AccountBookOutlined,
+  用户管理: TeamOutlined,
+  邀请关系: NodeIndexOutlined,
+  激活码: GiftOutlined,
+  模型配置: SettingOutlined,
+  'Skill 工作台': ToolOutlined,
+}
+type NavigationGroup = { title: string; items: (keyof typeof navigationIcons)[] }
+const navigationGroups = computed<NavigationGroup[]>(() => state.admin
   ? [
       { title: '工作台', items: ['概览'] },
       { title: '财务与积分', items: ['积分套餐', '充值记录'] },
@@ -103,7 +126,7 @@ const navigationGroups = computed(() => state.admin
 function label(tab: string) {
   const labels: Record<string, string> = state.admin
     ? { 概览: '运营总览', 充值记录: '充值管理', 生成任务: '任务执行查看', 我的账户: '账户设置' }
-    : { 概览: '工作台概览', 购买积分: '充值（购买积分）', 积分钱包: '积分明细', 我的充值记录: '充值记录', 邀请码: '分享关系', 'API Key': '平台 API Key', 模型目录: '可用模型目录', 我的账户: '账户设置' }
+    : { 概览: '工作台概览', 购买积分: '充值', 积分钱包: '积分明细', 我的充值记录: '充值记录', 邀请码: '分享关系', 'API Key': '平台 API Key', 模型目录: '可用模型目录', 我的账户: '账户设置' }
   return labels[tab] || tab
 }
 function selectTab(tab: string) {
@@ -123,17 +146,8 @@ function selectTab(tab: string) {
           <a-menu class="pro-menu" mode="inline" :selected-keys="[state.currentTab]" @click="({ key }: { key: string | number }) => selectTab(String(key))">
             <a-menu-item v-for="tab in group.items" :key="tab" :disabled="state.busy" :aria-label="label(tab)">
               <template #icon>
-                <DashboardOutlined v-if="tab === '概览'" />
-                 <UserOutlined v-else-if="tab === '用户管理'" />
-                 <WalletOutlined v-else-if="['积分钱包', '充值记录', '购买积分', '我的充值记录', '积分套餐'].includes(tab)" />
-                <TeamOutlined v-else-if="tab === '邀请关系' || tab === '邀请码'" />
-                <KeyOutlined v-else-if="tab === 'API Key'" />
-                <GiftOutlined v-else-if="tab === '激活码'" />
-                <FileTextOutlined v-else-if="tab === '生成任务' || tab === 'Skill 工作台'" />
-                <AppstoreOutlined v-else-if="tab === '模型目录'" />
-                <SafetyCertificateOutlined v-else-if="tab === '模型配置'" />
-                <SettingOutlined v-else />
-               </template>{{ label(tab) }}
+                <component :is="navigationIcons[tab]" aria-hidden="true" />
+              </template>{{ label(tab) }}
             </a-menu-item>
           </a-menu>
         </section>

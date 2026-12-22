@@ -27,26 +27,29 @@ type observedGeneration struct {
 	OutputTokens      *int64  `json:"output_tokens,omitempty"`
 	ResultWidth       uint32  `json:"result_width,omitempty"`
 	ResultHeight      uint32  `json:"result_height,omitempty"`
+	InlineResponse    bool    `json:"inline_response,omitempty"`
 }
 
 func imageObservation(d dispatchRecord, contract dispatchContract, img aicost.ImageResult) (observedGeneration, error) {
 	o := observedGeneration{Usage: pricing.Usage{Requests: 1}, Reference: img.ResultReference()}
+	if o.Reference != "" {
+		registry, err := media.NewRegistry([]media.Contract{{ModelID: d.Model, Endpoint: media.ImageGeneration,
+			Reviewed: true, ContractPassed: true, Fields: map[string]media.Field{"prompt": {Values: []string{"unused"}}}, ResultHosts: contract.ResultHosts}})
+		if err != nil || registry.ValidateResultURL(d.Model, media.ImageGeneration, o.Reference) != nil {
+			o.Reference = ""
+		}
+	}
 	if inline := img.ImageBytes(); len(inline) > 0 {
 		mime, err := media.ValidateImage(inline)
 		if err != nil {
 			return o, err
 		}
 		o.ResultWidth, o.ResultHeight = media.ImageSize(inline, mime)
-		o.Reference = "inline-image"
-	} else {
 		if o.Reference == "" {
-			return o, ErrEvidence
+			o.Reference = "inline-image"
 		}
-		registry, err := media.NewRegistry([]media.Contract{{ModelID: d.Model, Endpoint: media.ImageGeneration,
-			Reviewed: true, ContractPassed: true, Fields: map[string]media.Field{"prompt": {Values: []string{"unused"}}}, ResultHosts: contract.ResultHosts}})
-		if err != nil || registry.ValidateResultURL(d.Model, media.ImageGeneration, o.Reference) != nil {
-			return o, ErrEvidence
-		}
+	} else if o.Reference == "" {
+		return o, ErrEvidence
 	}
 	return o, nil
 }
@@ -65,13 +68,13 @@ func downloadImage(ctx context.Context, model, reference string, hosts []string)
 	return data, mime, err
 }
 
-func (s *Service) saveObservation(ctx context.Context, d dispatchRecord, o observedGeneration) error {
+func (s *Service) saveObservationWithDeadline(ctx context.Context, d dispatchRecord, o observedGeneration, finalMediaCheck bool) error {
 	return s.updateDispatch(ctx, func(r repository) error {
 		raw, err := r.encodeObservation(ctx, &o)
 		if err != nil {
 			return err
 		}
-		return r.recordObservation(ctx, d, raw)
+		return r.recordObservationWithDeadline(ctx, d, raw, finalMediaCheck)
 	})
 }
 
@@ -101,8 +104,9 @@ func (s *Service) reconcile(ctx context.Context, userID string, d dispatchRecord
 		}
 		switch contract.ResponseUnit {
 		case pricing.Request:
-			if d.Capability != "text" && (o.Reference == "" || o.Expires == nil) {
-				return d, ErrEvidence // A result that cannot be retrieved is not a verified deliverable.
+			if d.Capability != "text" && (o.Reference == "" || o.Expires == nil) &&
+				!((d.Capability == "image_generation" || d.Capability == "image_edit") && o.InlineResponse) {
+				return d, ErrEvidence
 			}
 			usage = pricing.Usage{Requests: 1}
 		case pricing.Token:
@@ -178,10 +182,12 @@ func (s *Service) Refresh(ctx context.Context, userID, keyID, jobID string) erro
 }
 
 func (s *Service) refreshDispatch(ctx context.Context, userID, keyID string, d dispatchRecord, lane string) (dispatchRecord, error) {
-	if _, loaded := s.refreshes.LoadOrStore(d.JobID, struct{}{}); loaded {
-		return d, nil
+	if lane != "deadline" {
+		if _, loaded := s.refreshes.LoadOrStore(d.JobID, struct{}{}); loaded {
+			return d, nil
+		}
+		defer s.refreshes.Delete(d.JobID)
 	}
-	defer s.refreshes.Delete(d.JobID)
 	// The authorization read may predate another completed refresh. Re-read
 	// after acquiring the local claim before making any upstream request.
 	var err error
@@ -195,7 +201,7 @@ func (s *Service) refreshDispatch(ctx context.Context, userID, keyID string, d d
 	if d.NeedsWorkerBill {
 		return d, nil
 	}
-	if lane == "delivery" && len(d.Observation) != 0 || lane == "billing" && len(d.Observation) == 0 {
+	if (lane == "delivery" || lane == "deadline") && len(d.Observation) != 0 || lane == "billing" && len(d.Observation) == 0 {
 		return d, nil
 	}
 	if d.Status == "submit_unknown" && d.TaskID == "" && len(d.Observation) == 0 {
@@ -253,10 +259,10 @@ func (s *Service) refreshDispatch(ctx context.Context, userID, keyID string, d d
 		if !completedUpstream(state) {
 			return d, nil
 		}
-		if err := s.saveObservation(ctx, d, o); err != nil {
+		if err := s.saveObservationWithDeadline(ctx, d, o, lane == "deadline"); err != nil {
 			return d, err
 		}
-		if lane == "delivery" {
+		if lane == "delivery" || lane == "deadline" {
 			return d, nil // Persisted evidence is the billing lane's durable queue.
 		}
 		d, err = s.lookup(ctx, userID, keyID, d.JobID, false)

@@ -62,6 +62,52 @@ func TestReconcileUsageRefundAcrossPages(t *testing.T) {
 	}
 }
 
+func TestReconcileUsageAssociatedTaskID(t *testing.T) {
+	for _, tt := range []struct{ name, consumeTask, refundTask, want string }{
+		{"same task on both pages", `"task_123"`, `"task_123"`, "task_123"},
+		{"optional on consume", "", `"task_123"`, "task_123"},
+		{"optional on refund", `"task_123"`, "", "task_123"},
+		{"no association", "", "", ""},
+		{"request is not a task", `"req_123"`, "", ""},
+		{"contradiction across pages", `"task_123"`, `"task_456"`, ""},
+		{"malformed association", `"task_123"`, `"../other"`, ""},
+		{"wrong JSON type", `42`, `"task_123"`, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			withTask := func(item, task string) string {
+				if task != "" {
+					return strings.TrimSuffix(item, "}") + `,"task_id":` + task + "}"
+				}
+				return item
+			}
+			first := withTask(ledgerItem(42, "consume", "req_123", "model-one", 25, "0.05"), tt.consumeTask)
+			second := withTask(ledgerItem(41, "refund", "req_123", "model-one", 5, "0.01"), tt.refundTask)
+			client := testUsageClient(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Query().Get("before_id") == "42" {
+					fmt.Fprint(w, ledgerPage("["+second+"]", false, 0, "CNY", 500))
+					return
+				}
+				fmt.Fprint(w, ledgerPage("["+first+"]", true, 42, "CNY", 500))
+			})
+			got, err := client.ReconcileUsage(t.Context(), "req_123", "model-one")
+			if err != nil || got.AssociatedTaskID("req_123") != tt.want || got.USD == nil || got.USD.RatString() != "1/25" {
+				t.Fatalf("association or independent amount incorrect: %+v, %v", got, err)
+			}
+		})
+	}
+}
+
+func TestReconcileUsageRejectsTaskAssociationFromWrongModel(t *testing.T) {
+	row := strings.TrimSuffix(ledgerItem(42, "consume", "req_123", "model-other", 25, "0.05"), "}") + `,"task_id":"task_123"}`
+	client := testUsageClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, ledgerPage("["+row+"]", false, 0, "CNY", 500))
+	})
+	got, err := client.ReconcileUsage(t.Context(), "req_123", "model-one")
+	if !errors.Is(err, ErrUsageConflict) || got.AssociatedTaskID("req_123") != "" {
+		t.Fatalf("wrong model returned recovery evidence: %+v, %v", got, err)
+	}
+}
+
 func TestReconcileUsageRejectsReplayAcrossCursor(t *testing.T) {
 	first := ledgerItem(42, "consume", "req_123", "model-one", 25, "0.05")
 	calls := 0

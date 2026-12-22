@@ -27,6 +27,17 @@ type UsageSummary struct {
 	USD, ConsumeUSD, RefundUSD *big.Rat
 	QuotaPerUSD                *big.Int
 	LogCount                   int
+	// TaskID is an optional, unambiguous association from the ledger rows.
+	// It is not evidence that the task ran or that a result is available.
+	TaskID string
+}
+
+// AssociatedTaskID never allows the original request ID to be used for polling.
+func (s UsageSummary) AssociatedTaskID(requestID string) string {
+	if s.TaskID != requestID && validTaskID(s.TaskID) {
+		return s.TaskID
+	}
+	return ""
 }
 
 type usagePage struct {
@@ -36,6 +47,7 @@ type usagePage struct {
 			ID        int64           `json:"id"`
 			Type      string          `json:"type"`
 			RequestID string          `json:"request_id"`
+			TaskID    json.RawMessage `json:"task_id"`
 			Model     string          `json:"model"`
 			Quota     json.RawMessage `json:"quota"`
 			Amount    json.RawMessage `json:"amount"`
@@ -71,6 +83,8 @@ func (c *Client) ReconcileUsage(ctx context.Context, requestID, model string) (U
 	consumeQuota, refundQuota := new(big.Int), new(big.Int)
 	var unit *big.Int
 	var currency string
+	var taskID string
+	var invalidTaskAssociation bool
 	var start, end int64
 	var cursor int64
 	for pageNo := 0; pageNo < maxUsagePages; pageNo++ {
@@ -130,6 +144,17 @@ func (c *Client) ReconcileUsage(ctx context.Context, requestID, model string) (U
 				return UsageSummary{}, ErrUnreconciled
 			}
 			seenLogs[item.ID] = item.Type
+			// The optional task_id is documented only for associated async
+			// tasks. A malformed or conflicting association must not direct
+			// polling, but does not invalidate the independent bill amounts.
+			if len(item.TaskID) != 0 {
+				var id string
+				if json.Unmarshal(item.TaskID, &id) != nil || id != "" && (!validTaskID(id) || id == requestID || taskID != "" && taskID != id) {
+					invalidTaskAssociation = true
+				} else if id != "" {
+					taskID = id
+				}
+			}
 			if item.Type == "consume" {
 				consumeQuota.Add(consumeQuota, quota)
 			} else {
@@ -145,8 +170,11 @@ func (c *Client) ReconcileUsage(ctx context.Context, requestID, model string) (U
 			}
 			consume := new(big.Rat).SetFrac(consumeQuota, unit)
 			refund := new(big.Rat).SetFrac(refundQuota, unit)
+			if invalidTaskAssociation {
+				taskID = ""
+			}
 			return UsageSummary{USD: new(big.Rat).Sub(consume, refund), ConsumeUSD: consume, RefundUSD: refund,
-				QuotaPerUSD: unit, LogCount: len(seenLogs)}, nil
+				QuotaPerUSD: unit, LogCount: len(seenLogs), TaskID: taskID}, nil
 		}
 		cursor = page.Data.NextBeforeID
 		if cursor <= 0 || seenCursors[cursor] || len(page.Data.Items) == 0 || cursor != previousID {

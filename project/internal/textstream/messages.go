@@ -234,7 +234,7 @@ func (c *Client) StreamMessages(ctx context.Context, body []byte, emit func([]by
 		unknown.Diagnostic = "messages_unexpected_response_format"
 		return unknown, ErrResponse
 	}
-	s := messagesStream{model: model, emit: observeStreamProgress(ctx, emit)}
+	s := messagesStream{model: model, emit: emit}
 	usage, err := s.read(resp.Body)
 	if err != nil {
 		unknown.Frames = s.frames

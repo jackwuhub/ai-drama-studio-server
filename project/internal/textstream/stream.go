@@ -159,7 +159,6 @@ func (c *Client) Stream(ctx context.Context, body []byte, emit func([]byte) erro
 	if resp.ContentLength > maxResponseBytes {
 		return unknown, ErrResponse
 	}
-	emit = observeStreamProgress(ctx, emit)
 	reader := bufio.NewReader(io.LimitReader(resp.Body, maxResponseBytes+1))
 	var frame []byte
 	var total int64

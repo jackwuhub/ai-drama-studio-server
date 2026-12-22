@@ -3,6 +3,7 @@ package jobs
 import (
 	"context"
 
+	"ai-drama-studio-server/internal/jobstate"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -79,6 +80,8 @@ const closeWithPostedChargeSQL = `(j.due_points=j.charged_points AND EXISTS (
 const closeGenerationSQL = `UPDATE public.generation_jobs j SET status='expired',error_code='OPERATOR_CLOSED',
 	updated_at=clock_timestamp(),completed_at=clock_timestamp()
 	WHERE j.id=$1 AND ` + closeEligibleSQL + `
+	AND NOT EXISTS (SELECT 1 FROM public.upstream_calls state_call
+	  WHERE state_call.job_id=j.id AND state_call.sequence_no=1 AND ` + jobstate.TextLedgerDelivery + `)
 	RETURNING j.id::text`
 
 func (r closeRepository) expireEligibleJob(ctx context.Context, id string) error {

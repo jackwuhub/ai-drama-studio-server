@@ -135,6 +135,10 @@ type SubmitRequest struct {
 	TextProtocolJob func(jobID string)
 	// TextOutputCapped reports the applied Chat limit after admission commits.
 	TextOutputCapped func(limit uint64)
+	// TextStreamBytesWritten reports downstream body bytes when the emitter can
+	// consume a frame without writing it (for example, a filtered usage event).
+	// Without it, a successful streaming emitter call must forward the frame.
+	TextStreamBytesWritten func() int
 	// ValidationSkillID selects a Skill only for a new operator validation job.
 	ValidationSkillID      string
 	autoQuote              bool
@@ -153,6 +157,9 @@ type SubmitResult struct {
 	// TextProtocolComplete means the upstream text response completed and the
 	// observation was saved. Worker reconciliation may still be pending.
 	TextProtocolComplete bool `json:"-"`
+	// InlineImage is available only on the original native media response.
+	// Never persist it or include it in job/status JSON.
+	InlineImage []byte `json:"-"`
 }
 
 type dispatchContract struct {
@@ -799,22 +806,23 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 	var text textstream.Result
 	var textOutputErr error
 	var upstreamStatus, failureCode string
-	var streamAccepted, runningRecorded bool
+	var textResponseSeen, runningRecorded bool
 	switch d.Capability {
 	case "text":
-		work = textstream.WithStreamAccepted(work, func() {
-			streamAccepted = true
-			progress := d
-			progress.Status = "running"
-			persist, stop := context.WithTimeout(context.WithoutCancel(work), 2*time.Second)
-			defer stop()
-			if err := s.updateDispatch(persist, func(r repository) error { return r.recordDispatch(persist, progress, "running", nil) }); err != nil {
-				slog.WarnContext(work, "text stream progress not persisted", "job_id", d.JobID)
-				return
+		var onForwarded func()
+		if req.TextProtocol == "" || textWire.streaming {
+			onForwarded = func() {
+				progress := d
+				progress.Status = "running"
+				persist, stop := context.WithTimeout(context.WithoutCancel(work), 2*time.Second)
+				defer stop()
+				if err := s.updateDispatch(persist, func(r repository) error { return r.recordDispatch(persist, progress, "running", nil) }); err != nil {
+					slog.WarnContext(work, "text stream progress not persisted", "job_id", d.JobID)
+					return
+				}
+				runningRecorded = true
 			}
-			runningRecorded = true
-		})
-		var deliveryFailed bool
+		}
 		stream := clients.Text.Stream
 		if upstreamWire == wireAnthropic {
 			stream = clients.Text.StreamMessages
@@ -822,12 +830,9 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 		if req.TextProtocol != "" {
 			stream = textWire.stream(clients.Text, stream)
 		}
-		text, err = stream(work, payload, func(frame []byte) error {
-			if !deliveryFailed && ctx.Err() == nil {
-				deliveryFailed = emit(frame) != nil
-			}
-			return nil
-		})
+		relay := textRelay{ctx: ctx, emit: emit, bytesWritten: req.TextStreamBytesWritten, onForwarded: onForwarded}
+		text, err = stream(work, payload, relay.forward)
+		textResponseSeen = relay.responseSeen
 		if errors.Is(err, ErrTextProtocolOutput) && text.Complete {
 			// A projection error does not erase completed upstream evidence.
 			// Continue persisting observation and reconciling as for native text.
@@ -882,7 +887,7 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 		d.RequestID, d.TaskID, upstreamStatus = video.RequestID, video.TaskID, video.Status
 		failureCode = video.FailureCode
 	}
-	if !streamAccepted && definitivePreSendFailure(d, err) {
+	if !textResponseSeen && definitivePreSendFailure(d, err) {
 		persist, stop := context.WithTimeout(context.WithoutCancel(work), 10*time.Second)
 		defer stop()
 		if saveErr := s.updateDispatch(persist, func(r repository) error { return r.failUnsentDispatch(persist, d) }); saveErr != nil {
@@ -909,7 +914,7 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 	var observation *observedGeneration
 	var observationErr error
 	if submitErr == nil && !failedUpstream(upstreamStatus) {
-		observation, observationErr = synchronousObservation(d, contract, upstreamPrice.Unit(), img, text)
+		observation, observationErr = synchronousObservation(d, contract, upstreamPrice.Unit(), img, text, req.rawMedia != "")
 		if observationErr != nil && d.TaskID == "" {
 			d.Status, callStatus = "submit_unknown", "unknown"
 		}
@@ -948,11 +953,14 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 		return result, textOutputErr
 	}
 	result.TextProtocolComplete = req.TextProtocol != "" && text.Complete
+	if observation != nil && observation.InlineResponse {
+		result.InlineImage = img.ImageBytes()
+	}
 	// The durable observation is picked up by the reconciliation worker.
 	return result, nil
 }
 
-func synchronousObservation(d dispatchRecord, contract dispatchContract, unit pricing.Unit, img aicost.ImageResult, text textstream.Result) (*observedGeneration, error) {
+func synchronousObservation(d dispatchRecord, contract dispatchContract, unit pricing.Unit, img aicost.ImageResult, text textstream.Result, inlineResponse bool) (*observedGeneration, error) {
 	var observation observedGeneration
 	switch d.Capability {
 	case "text":
@@ -990,12 +998,13 @@ func synchronousObservation(d dispatchRecord, contract dispatchContract, unit pr
 			return nil, err
 		}
 		if d.TaskID == "" && observation.Reference == "inline-image" {
-			// Without a queryable upstream task, a synchronous inline-only image
-			// cannot be served later without retaining its bytes. Do not retain it.
-			if contract.BillingMode == models.BillingResponseUsage {
+			// Without a task or URL, only the original native response can
+			// deliver the bytes. Do not advertise a download or retain the bytes.
+			if !inlineResponse && contract.BillingMode == models.BillingResponseUsage {
 				return nil, ErrEvidence
 			}
 			observation.Reference = ""
+			observation.InlineResponse = inlineResponse
 		}
 	case "video_generation":
 		if d.TaskID == "" {

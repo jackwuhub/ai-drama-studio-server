@@ -29,7 +29,8 @@ const money = (value: number | null) => value === null ? '–' : formatMoney(val
 </template>
 
 <style scoped>
-.package-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 165px), 1fr)); gap: 12px; }
+/* Keep a single package the same width as one in a full row. */
+.package-grid { display: grid; grid-template-columns: repeat(auto-fill, min(100%, 260px)); gap: 12px; }
 .package-option { display: grid; gap: 8px; padding: 14px; border: 1px solid var(--pro-line); border-radius: 9px; color: var(--pro-text); background: var(--pro-subtle); }
 .package-option:hover { border-color: var(--pro-primary); }
 .package-name { color: var(--pro-muted); overflow-wrap: anywhere; }

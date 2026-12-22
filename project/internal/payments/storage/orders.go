@@ -61,12 +61,13 @@ func (r *Repository) CreateOrder(ctx context.Context, userID, packageID, key str
 		}
 		o, err := getOrder(ctx, tx, `o.user_id=$1 AND o.package_id=$2 AND o.status='pending' FOR SHARE OF o`, userID, packageID)
 		if errors.Is(err, ErrNotFound) {
+			// Serialize new order snapshots with package updates and deletion.
 			var id string
 			err = tx.QueryRow(ctx, `WITH instant AS MATERIALIZED (SELECT date_trunc('second',clock_timestamp()) AS ts)
 			INSERT INTO public.payment_orders(user_id,package_id,package_name,points,base_price_fen,price_fen,created_at,expires_at)
 			SELECT u.id,p.id,p.name,p.points,p.base_price_fen,(p.base_price_fen*(10000+p.markup_bps)+5000)/10000,instant.ts,instant.ts+interval '15 minutes'
 			FROM public.payment_packages p CROSS JOIN instant JOIN public.users u ON u.id=$1 AND u.status='active'
-			WHERE p.id=$2 AND p.enabled RETURNING id::text`, userID, packageID).Scan(&id)
+			WHERE p.id=$2 AND p.enabled AND p.deleted_at IS NULL FOR SHARE OF p RETURNING id::text`, userID, packageID).Scan(&id)
 			if err != nil {
 				return Order{}, err
 			}

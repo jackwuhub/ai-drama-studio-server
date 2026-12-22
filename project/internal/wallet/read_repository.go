@@ -19,6 +19,48 @@ type readQuerier interface {
 
 type readRepository struct{ q readQuerier }
 
+const manualRechargeHistorySQL = `SELECT r.id,'manual'::text AS source,r.points::text,r.created_at,v.recovered_points::text,
+ NULL::text AS package_name,NULL::bigint AS paid_fen,CASE WHEN v.recharge_id IS NULL THEN 'credited' ELSE 'reversed' END AS status,NULL::timestamptz AS expires_at
+ FROM public.recharges r LEFT JOIN public.recharge_reversals v ON v.recharge_id=r.id
+ WHERE r.user_id=$1 AND r.source='manual_recharge'`
+
+const wechatRechargeHistorySQL = ` UNION ALL
+ SELECT id,'wechat',points::text,created_at,NULL::text,package_name,
+ CASE WHEN paid_at IS NOT NULL THEN price_fen END,status,expires_at
+ FROM public.payment_orders WHERE user_id=$1`
+
+func (r readRepository) rechargeHistory(ctx context.Context, userID, source, cursor string, limit int) (RechargeHistoryPage, error) {
+	page := RechargeHistoryPage{Items: []RechargeHistoryItem{}}
+	var hasPayments bool
+	if err := r.q.QueryRow(ctx, `SELECT to_regclass('public.payment_orders') IS NOT NULL`).Scan(&hasPayments); err != nil {
+		return page, err
+	}
+	projection := manualRechargeHistorySQL
+	if hasPayments {
+		projection += wechatRechargeHistorySQL
+	}
+	rows, err := r.q.Query(ctx, `WITH history AS (`+projection+`)
+ SELECT id::text,source,points,created_at,recovered_points,package_name,paid_fen,status,expires_at FROM history
+ WHERE NULLIF($3,'') IS NULL OR (created_at,id,source) < (SELECT created_at,id,source FROM history WHERE id=NULLIF($3,'')::uuid AND source=$2)
+ ORDER BY created_at DESC,id DESC,source DESC LIMIT $4`, userID, source, cursor, limit+1)
+	if err != nil {
+		return page, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var item RechargeHistoryItem
+		if err := rows.Scan(&item.ID, &item.Source, &item.Points, &item.CreatedAt, &item.RecoveredPoints, &item.PackageName, &item.PaidFen, &item.Status, &item.ExpiresAt); err != nil {
+			return page, err
+		}
+		page.Items = append(page.Items, item)
+	}
+	if len(page.Items) > limit {
+		page.Items = page.Items[:limit]
+		page.NextCursor = page.Items[limit-1].Source + ":" + page.Items[limit-1].ID
+	}
+	return page, rows.Err()
+}
+
 func (r readRepository) balance(ctx context.Context, userID string) (Balance, error) {
 	var out Balance
 	err := r.q.QueryRow(ctx, `SELECT COALESCE(w.available_points,0)::text,COALESCE(w.reserved_points,0)::text,

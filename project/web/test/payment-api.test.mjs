@@ -15,7 +15,7 @@ function harness(domain, responses) {
       payload: init.body == null ? undefined : JSON.parse(init.body), auth: init.headers.Authorization,
       key: init.headers['Idempotency-Key'], cache: init.cache, signal: init.signal })
     const [status, payload] = responses.shift()
-    return Response.json(payload, { status })
+    return status === 204 ? new Response(null, { status }) : Response.json(payload, { status })
   }, base, undefined, false)
   client.setToken(`${domain}-fixture`)
   return { client, calls }
@@ -73,6 +73,14 @@ test('operator transport writes package inputs and integer cents; order filters 
   assert.equal(calls[5].payload, undefined)
   assert.deepEqual(calls[6].payload, { amountFen: 101 })
   assert.equal(calls[6].key, 'same-refund')
+})
+
+test('operator transport deletes a package with authentication and no request body', async () => {
+  const { client, calls } = harness('admin', [[204]])
+  await client.deletePaymentPackage('pack/id')
+  assert.deepEqual(calls.map(({ path, method, auth, payload }) => ({ path, method, auth, payload })), [
+    { path: '/api/v1/admin/payment-packages/pack%2Fid', method: 'DELETE', auth: 'Bearer admin-fixture', payload: undefined },
+  ])
 })
 
 test('Native QR display requires an unexpired pending WeChat code; cents never pass through floating input arithmetic', () => {

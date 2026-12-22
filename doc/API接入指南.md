@@ -133,6 +133,8 @@ Content-Type: application/json
 
 只传画面描述，不上传源图。下面是 OpenAI Images 格式；有即时图片结果可直接保存，异步任务按第 5 节查询。
 
+若上游同步返回图片字节、但没有可供后续读取的可信链接或任务 ID，平台在原始 `POST` 响应返回 `200` 和 `data[0].b64_json`（Gemini 使用 `inlineData`）。客户端应直接保存这些字节，即使请求了 `response_format: "url"`；这种结果不提供后续下载，幂等重放也不重传图片。收到 `202` 时才按异步任务处理。
+
 ```http
 POST /v1/images/generations
 Authorization: Bearer <平台 API Key>

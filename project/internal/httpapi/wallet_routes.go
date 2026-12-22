@@ -35,6 +35,18 @@ func RegisterWalletRoutes(user, admin *gin.RouterGroup, service wallet.Service, 
 		}
 		c.JSON(http.StatusOK, gin.H{"available_points": value.Available, "reserved_points": value.Reserved, "version": value.Version})
 	})
+	user.GET("/wallet/recharges", func(c *gin.Context) {
+		limit, _, ok := pagination(c)
+		if !ok {
+			return
+		}
+		page, err := service.RechargeHistory(c.Request.Context(), UserID(c), c.Query("cursor"), limit)
+		if err != nil {
+			businessError(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, page)
+	})
 	user.GET("/wallet/consumption", func(c *gin.Context) {
 		limit, _, ok := pagination(c)
 		if !ok {

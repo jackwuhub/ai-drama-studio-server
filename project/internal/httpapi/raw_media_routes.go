@@ -538,6 +538,18 @@ func writeRawMedia(c *gin.Context, service RawMediaService, userID, keyID string
 		return
 	}
 	c.Header("X-Generation-Job-Id", res.JobID)
+	if err == nil && c.Request.Method == http.MethodPost && protocol != generation.RawVideo && len(res.InlineImage) > 0 {
+		contentType, err := media.ValidateImage(res.InlineImage)
+		if err != nil {
+			generationError(c, generation.ErrEvidence)
+			return
+		}
+		c.Header("Cache-Control", "no-store")
+		result := gin.H{"task_id": res.JobID, "status": "succeeded"}
+		writeEncodedImage(result, protocol, res.InlineImage, contentType)
+		c.JSON(http.StatusOK, result)
+		return
+	}
 	phase, progress := "processing", 0
 	switch res.Status {
 	case "submitting":
@@ -576,13 +588,17 @@ func writeRawMedia(c *gin.Context, service RawMediaService, userID, keyID string
 				generationError(c, generation.ErrEvidence)
 				return
 			}
-			encoded := base64.StdEncoding.EncodeToString(data)
-			if protocol == generation.RawGeminiImage {
-				result["candidates"] = []gin.H{{"content": gin.H{"role": "model", "parts": []gin.H{{"inlineData": gin.H{"mimeType": contentType, "data": encoded}}}}}}
-			} else {
-				result["data"] = []gin.H{{"b64_json": encoded}}
-			}
+			writeEncodedImage(result, protocol, data, contentType)
 		}
 	}
 	c.JSON(status, result)
+}
+
+func writeEncodedImage(result gin.H, protocol generation.RawMediaProtocol, data []byte, contentType string) {
+	encoded := base64.StdEncoding.EncodeToString(data)
+	if protocol == generation.RawGeminiImage {
+		result["candidates"] = []gin.H{{"content": gin.H{"role": "model", "parts": []gin.H{{"inlineData": gin.H{"mimeType": contentType, "data": encoded}}}}}}
+	} else {
+		result["data"] = []gin.H{{"b64_json": encoded}}
+	}
 }
