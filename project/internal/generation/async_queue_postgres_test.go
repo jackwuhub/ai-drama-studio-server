@@ -307,8 +307,30 @@ func TestAsyncQueueStorePostgres(t *testing.T) {
 	if _, err := room.Enqueue(ctx, independent); err != nil {
 		t.Fatal(err)
 	}
-	if claim, err := store.Claim(ctx, time.Second); err != nil || claim.ID != independent.ID {
+	independentClaim, err := store.Claim(ctx, time.Second)
+	if claim := independentClaim; err != nil || claim.ID != independent.ID {
 		t.Fatalf("cooldown affected another scope: %s %v", claim.ID, err)
+	}
+	// Backdate only this private fixture, so expiry races against a claimed
+	// row without a sleep or changing the database clock.
+	exec(`UPDATE public.async_text_queue SET queued_at=statement_timestamp()-interval '2 minutes',
+		queue_expires_at=statement_timestamp()-interval '1 second',claim_until=statement_timestamp()-interval '1 second' WHERE id=$1`, independent.ID)
+	if n, err := store.Expire(ctx, 1); err != nil || n != 1 {
+		t.Fatalf("expiry sweep: %d %v", n, err)
+	}
+	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error { return LockAsyncClaimTx(ctx, tx, independentClaim) }); !errors.Is(err, ErrAsyncClaimLost) {
+		t.Fatalf("expired worker can still hand off: %v", err)
+	}
+	if statuses, err := store.BatchStatus(ctx, otherUser, otherKey, []string{independent.ID}); err != nil || len(statuses) != 1 || statuses[0].Status != "failed" || statuses[0].FailureCode != "ASYNC_QUEUE_TIMEOUT" || statuses[0].FailedAt == nil || statuses[0].DeliveredAt != nil {
+		t.Fatalf("expired queue outcome: %+v %v", statuses, err)
+	}
+	var safeExpiry bool
+	if err := pool.QueryRow(ctx, `SELECT q.payload_envelope IS NULL AND NOT EXISTS(SELECT 1 FROM public.generation_jobs WHERE id=q.id)
+		AND NOT EXISTS(SELECT 1 FROM public.wallet_ledger WHERE source_id=q.id) FROM public.async_text_queue q WHERE q.id=$1`, independent.ID).Scan(&safeExpiry); err != nil || !safeExpiry {
+		t.Fatalf("expiry retained request payload or created generation/ledger records: %t %v", safeExpiry, err)
+	}
+	if replay, err := room.Enqueue(ctx, independent); err != nil || !replay.Replayed || replay.ID != independent.ID {
+		t.Fatalf("expiry must not permit resubmission under the same key: %+v %v", replay, err)
 	}
 	exec(`UPDATE public.text_dispatch_quota SET blocked_until=clock_timestamp() WHERE quota_scope=$1`, fairScope)
 	if claim, err := store.Claim(ctx, time.Second); err != nil || claim.QuotaScope != fairScope {
