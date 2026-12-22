@@ -218,7 +218,17 @@ func TestAsyncTextServicePostgres(t *testing.T) {
 		if delivered != 500 || loadCalls.Load() != 500 {
 			t.Fatalf("load fixture delivered=%d mock calls=%d", delivered, loadCalls.Load())
 		}
-		t.Logf("500 queued jobs and 500 mock responses persisted in %v", time.Since(started).Round(time.Millisecond))
+		var linked, peak int
+		var spanSeconds float64
+		if err := pool.QueryRow(ctx, `SELECT count(*), EXTRACT(epoch FROM max(r.delivered_at)-min(r.delivered_at))::float8,
+			(SELECT max(n) FROM (SELECT count(*) OVER (ORDER BY delivered_at RANGE BETWEEN CURRENT ROW AND interval '999999 microseconds' FOLLOWING) AS n FROM public.async_text_results) windows)
+			FROM public.async_text_results r
+			JOIN public.async_text_queue q ON q.id=r.job_id AND q.handoff_job_id=r.job_id AND q.status='handed_off'
+			JOIN public.upstream_calls c ON c.job_id=r.job_id AND c.sequence_no=1
+			WHERE r.body_envelope IS NOT NULL`).Scan(&linked, &spanSeconds, &peak); err != nil || linked != 500 {
+			t.Fatalf("missing persisted handoff or result evidence: linked=%d err=%v", linked, err)
+		}
+		t.Logf("500 queued jobs and 500 mock responses persisted in %v; database delivery span %.3fs, peak %d deliveries in one second", time.Since(started).Round(time.Millisecond), spanSeconds, peak)
 		return
 	}
 	invalid := request
