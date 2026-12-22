@@ -77,7 +77,7 @@ func TestPublishAICostCatalogRepricePostgres(t *testing.T) {
 	}
 	store := models.NewCatalogStore(pool).WithAICostPriceMultiplier("1").WithAICostBillingDefaults("1", 500000, "1").WithAICostVisibility(func(context.Context, string, string) error { return nil })
 	service := New(pool).PlatformOnly()
-	base := time.Now().Add(-time.Minute).Truncate(time.Microsecond)
+	base := time.Now().Add(-4 * time.Minute).Truncate(time.Microsecond)
 	save := func(scope, version, group, cost, unit string, at time.Time) models.CatalogRepriceSnapshot {
 		t.Helper()
 		payload := fmt.Sprintf(`{"success":true,"data":{"catalog_version":%q,"models":[{"model_name":%q,"model_type":"video","quota_type":1,"video_billing_unit":%q,"enable_groups":[%q],"group_model_prices":{%q:%s},"supported_endpoint_types":["video"]}]}}`, version, modelID, unit, group, group, cost)
@@ -217,4 +217,13 @@ func TestPublishAICostCatalogRepricePostgres(t *testing.T) {
 	secondsPrimary := save(bound, "round-four-primary", "execution", "0.3", "second", base.Add(4*time.Second))
 	secondsSecondary := save(comparison, "round-four-secondary", "discount", "0.2", "second", base.Add(4*time.Second))
 	assertHeld([]models.CatalogRepriceSnapshot{secondsPrimary, secondsSecondary}, afterMarkup.Price.ID)
+
+	// Both are the latest accepted receipts and agree with the currently active
+	// unit, but they were not collected in the same refresh window.
+	earlier := save(bound, "mixed-age-primary", "execution", "3.6", "request", base.Add(5*time.Second))
+	newer := save(comparison, "mixed-age-secondary", "discount", "2.6", "request", base.Add(3*time.Minute))
+	assertHeld([]models.CatalogRepriceSnapshot{earlier, newer}, afterMarkup.Price.ID)
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM public.aicost_catalog_price_changes WHERE offering_id=$1`, id).Scan(&versions); err != nil || versions != 1 {
+		t.Fatalf("rejected quote pair emitted a price change: %d %v", versions, err)
+	}
 }
