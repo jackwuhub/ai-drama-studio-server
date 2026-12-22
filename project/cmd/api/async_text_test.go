@@ -1,11 +1,37 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"testing"
 	"time"
 
 	"ai-drama-studio-server/internal/models"
 )
+
+func TestDrainAsyncDispatchHonorsWorkerAndDeadline(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan struct{})
+	result := make(chan error, 1)
+	go func() { result <- drainAsyncDispatch(ctx, done) }()
+	select {
+	case err := <-result:
+		t.Fatalf("shutdown did not wait for dispatcher: %v", err)
+	default:
+	}
+	close(done)
+	if err := <-result; err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	if err := drainAsyncDispatch(ctx, make(chan struct{})); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	if err := drainAsyncDispatch(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestAsyncTextIsOffWithoutConfig(t *testing.T) {
 	opts, read, err := loadAsyncText(t.Context(), nil, models.PublicStore{}, func(string) string { return "" })

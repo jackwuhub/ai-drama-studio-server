@@ -173,8 +173,14 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	var dispatchDone <-chan struct{}
 	if asyncOptions != nil && asyncOptions.Dispatching {
-		go generationService.RunAsyncTextDispatch(ctx, worker.Lane(workermetrics.LaneDispatch))
+		done := make(chan struct{})
+		dispatchDone = done
+		go func() {
+			defer close(done)
+			generationService.RunAsyncTextDispatch(ctx, worker.Lane(workermetrics.LaneDispatch))
+		}()
 	}
 	if paymentService != nil {
 		go paymentService.RunReconciliation(ctx, logger)
@@ -210,18 +216,39 @@ func main() {
 	case <-ctx.Done():
 		stop()
 		grace := 10 * time.Second
-		if os.Getenv("APP_DEV_DRAIN_GENERATIONS") == "1" {
-			// A development reload must let in-flight upstream calls finish
-			// and persist their dispatch outcome before replacing this process.
+		if dispatchDone != nil || os.Getenv("APP_DEV_DRAIN_GENERATIONS") == "1" {
+			// Detached upstream work can outlive the HTTP server. Keep the pool
+			// open while admitted workers finish and record their outcome.
 			grace = 200 * time.Second
 		}
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), grace)
 		defer cancel()
-		if err := server.Shutdown(shutdownCtx); err != nil {
-			logger.Error("api shutdown failed", "error", err)
+		httpErr := server.Shutdown(shutdownCtx)
+		if httpErr != nil {
+			logger.Error("api shutdown failed", "error", httpErr)
+		}
+		dispatchErr := drainAsyncDispatch(shutdownCtx, dispatchDone)
+		if dispatchErr != nil {
+			// The durable handoff remains non-replayable if the process has
+			// exhausted the grace period; the next process only reconciles it.
+			logger.Error("async text dispatch drain timed out", "error", dispatchErr)
+		}
+		if httpErr != nil || dispatchErr != nil {
 			os.Exit(1)
 		}
 		logger.Info("api stopped")
+	}
+}
+
+func drainAsyncDispatch(ctx context.Context, done <-chan struct{}) error {
+	if done == nil {
+		return nil
+	}
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }
 
