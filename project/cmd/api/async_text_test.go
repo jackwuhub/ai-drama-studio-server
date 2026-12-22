@@ -65,3 +65,18 @@ func TestSharedTextQuotaBindsCredentialsWithoutPerModelBuckets(t *testing.T) {
 		t.Fatal("conflicting limits")
 	}
 }
+
+func TestSharedTextQuotaRejectsAmbiguousConfiguration(t *testing.T) {
+	for _, raw := range []string{
+		`{"a":{"scope":"x","per_minute":180},"\u0061":{"scope":"y","per_minute":180}}`,
+		`{"a":{"scope":"x","scope":"y","per_minute":180}}`,
+		`{"a":{"scope":"x","per_minute":180,"per_minut":9000}}`,
+		`{"a":{"Scope":"x","per_minute":180}}`,
+		`{"a":{"scope":"x","per_minute":180}} {}`,
+		`{" a":{"scope":"x","per_minute":180}}`,
+	} {
+		if _, err := parseSharedTextQuota(raw); err == nil {
+			t.Fatalf("ambiguous configuration accepted: %s", raw)
+		}
+	}
+}
