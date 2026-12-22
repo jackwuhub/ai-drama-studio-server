@@ -119,6 +119,7 @@ func TestAsyncTextServicePostgres(t *testing.T) {
 	}
 	calls := 0
 	truncateResponse := false
+	limitResponse := false
 	var signalShutdown context.CancelFunc
 	client, err := textstream.NewClient("test-only-credential", func(_ http.RoundTripper) http.RoundTripper {
 		// This replaces the transport without retaining any path to a network.
@@ -136,6 +137,9 @@ func TestAsyncTextServicePostgres(t *testing.T) {
 			var count int
 			if err := pool.QueryRow(ctx, `SELECT count(*) FROM public.upstream_calls WHERE upstream_model_id=$1 AND status='submitting'`, model).Scan(&count); err != nil || count != 1 {
 				t.Fatalf("upstream called without committed first-call fence: count=%d err=%v", count, err)
+			}
+			if limitResponse {
+				return &http.Response{StatusCode: http.StatusTooManyRequests, Header: http.Header{"Retry-After": {"60"}, "Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"error":{"code":"rate_limit_exceeded"}}`))}, nil
 			}
 			content, _ := json.Marshal(completed)
 			body := `{"id":"fixture-response","object":"chat.completion","model":"async-service-fixture","choices":[{"index":0,"message":{"role":"assistant","content":` + string(content) + `},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":20,"total_tokens":30}}`
@@ -322,6 +326,38 @@ func TestAsyncTextServicePostgres(t *testing.T) {
 		t.Fatalf("unpublished model left a job or ledger entry: %v %v", admitted, err)
 	}
 	exec(`UPDATE public.model_offerings SET status='published',published_at=clock_timestamp() WHERE id=$1`, offering)
+	request.IdempotencyKey = "async-provider-cooldown"
+	limited, err := service.AdmitAsyncText(ctx, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	limitResponse = true
+	service.dispatchAsyncText(ctx, store, opts)
+	limitResponse = false
+	if statuses, err := service.AsyncTextTaskStatuses(ctx, user, key, []string{limited.TaskID}); err != nil || len(statuses) != 1 || statuses[0].Status != "submit_unknown" || statuses[0].Delivered || calls != 4 {
+		t.Fatalf("provider 429 alone must not assert delivery or non-submission: %+v calls=%d err=%v", statuses, calls, err)
+	}
+	request.IdempotencyKey = "async-waits-after-provider-cooldown"
+	waiting, err := service.AdmitAsyncText(ctx, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherProcess := Service{DB: pool, AsyncText: opts, Text: client, CredentialScope: PrimaryCredentialScope}
+	otherProcess.dispatchAsyncText(ctx, store, opts)
+	if statuses, err := service.AsyncTextTaskStatuses(ctx, user, key, []string{waiting.TaskID}); err != nil || len(statuses) != 1 || statuses[0].Status != "platform_queued" || calls != 4 {
+		t.Fatalf("second worker bypassed durable provider cooldown: %+v calls=%d err=%v", statuses, calls, err)
+	}
+	if delay, err := store.TryTextQuota(ctx, "async-service-fixture", time.Millisecond, TextQuotaRealtime); err != nil || delay < 50*time.Second {
+		t.Fatalf("real-time lane bypassed provider Retry-After: %v %v", delay, err)
+	}
+	// Advance the fixture past both the provider cooldown and the preceding
+	// realtime caller's fairness window; the real clock has not advanced.
+	exec(`UPDATE public.text_dispatch_quota SET blocked_until=statement_timestamp(),realtime_waiter_at=statement_timestamp()-interval '1 second'
+		WHERE quota_scope='async-service-fixture'`)
+	otherProcess.dispatchAsyncText(ctx, store, opts)
+	if result, err := service.AsyncTextTaskResult(ctx, user, key, waiting.TaskID); err != nil || result.Text != completed || calls != 5 {
+		t.Fatalf("queue did not resume after cooldown, or replayed original: calls=%d err=%v", calls, err)
+	}
 	request.IdempotencyKey = "async-key-revoked-after-intake"
 	revoked, err := service.AdmitAsyncText(ctx, request)
 	if err != nil {
@@ -330,7 +366,7 @@ func TestAsyncTextServicePostgres(t *testing.T) {
 	exec(`UPDATE public.api_keys SET status='revoked',revoked_at=clock_timestamp() WHERE id=$1`, key)
 	service.dispatchAsyncText(ctx, store, opts)
 	statuses, err = service.AsyncTextTaskStatuses(ctx, user, "", []string{revoked.TaskID})
-	if err != nil || len(statuses) != 1 || statuses[0].Status != "failed" || statuses[0].FailureCode != "QUEUE_ADMISSION_CHANGED" || calls != 3 {
+	if err != nil || len(statuses) != 1 || statuses[0].Status != "failed" || statuses[0].FailureCode != "QUEUE_ADMISSION_CHANGED" || calls != 5 {
 		t.Fatalf("owner should see a failed, unsent task after key revocation: statuses=%+v calls=%d err=%v", statuses, calls, err)
 	}
 	if rows, err := service.AsyncTextTaskStatuses(ctx, user, key, []string{revoked.TaskID, first.TaskID}); err != nil || len(rows) != 0 {
