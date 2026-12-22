@@ -112,7 +112,7 @@ func prepareCurrentConfiguration(ctx context.Context, db quoteReader, current, n
 		return CurrentConfiguration{}, &ActivationBlocker{Reason: "售价与当前渠道的来源不一致。"}
 	}
 	if executable {
-		prepared, err := deriveCurrentConfiguration(c, current, next, status == "published")
+		prepared, err := deriveCurrentConfiguration(c, current, next, status == "published", editor, source)
 		if err == nil || !editor || !errors.Is(err, ErrActivationConfiguration) {
 			return prepared, err
 		}
@@ -145,8 +145,15 @@ func sameCurrentPriceOrigin(current CurrentConfiguration, next PriceSource) bool
 		equalCatalogJSON(previous.Specification, next.Specification)
 }
 
-func deriveCurrentConfiguration(c activationCandidate, current, next CurrentConfiguration, published bool) (CurrentConfiguration, error) {
-	prepared, err := c.preparePublicationForTemplate(c.Capability == "video_generation" && len(next.Specification) > 0)
+func deriveCurrentConfiguration(c activationCandidate, current, next CurrentConfiguration, published, editor bool, source PriceSource) (CurrentConfiguration, error) {
+	configuredVideo := c.Capability == "video_generation" && len(next.Specification) > 0
+	var prepared preparedActivation
+	var err error
+	if editor && len(next.Specification) > 0 {
+		prepared, err = prepareOperatorExecution(c, next, source, configuredVideo)
+	} else {
+		prepared, err = c.preparePublicationForTemplate(configuredVideo)
+	}
 	if err != nil {
 		return CurrentConfiguration{}, err
 	}
@@ -162,6 +169,11 @@ func deriveCurrentConfiguration(c activationCandidate, current, next CurrentConf
 				return CurrentConfiguration{}, err
 			}
 			prepared = projected
+		} else if editor && (c.Capability == "image_generation" || c.Capability == "image_edit") {
+			if err := freezeMediaConfigurationWithOperatorOptions(&projected, config.Version, config.Spec, true); err != nil {
+				return CurrentConfiguration{}, err
+			}
+			prepared = projected
 		} else if err := config.apply(&projected); err == nil {
 			prepared = projected
 		} else if c.Capability != "image_generation" && c.Capability != "image_edit" && c.Capability != "video_generation" {
@@ -174,4 +186,40 @@ func deriveCurrentConfiguration(c activationCandidate, current, next CurrentConf
 	next.PublicPriceRule = prepared.publicRule
 	next.MaxPoints = prepared.Activation.MaxPoints
 	return next, nil
+}
+
+func prepareOperatorExecution(c activationCandidate, next CurrentConfiguration, source PriceSource, configuredVideo bool) (preparedActivation, error) {
+	var template struct {
+		Capabilities []struct{ Adapter string } `json:"capabilities"`
+	}
+	if json.Unmarshal(next.Specification, &template) != nil || len(template.Capabilities) == 0 {
+		return preparedActivation{}, ErrActivationConfiguration
+	}
+	adapter := template.Capabilities[0].Adapter
+	switch c.Capability {
+	case "text":
+		adapter = "text" // The text projection applies all protocols selected by the operator.
+	case "image_generation", "image_edit":
+		if adapter != "openai_image" && adapter != "gemini_image" {
+			return preparedActivation{}, ErrActivationConfiguration
+		}
+	case "video_generation":
+		if adapter != "aicost_video" {
+			return preparedActivation{}, ErrActivationConfiguration
+		}
+	default:
+		return preparedActivation{}, ErrActivationConfiguration
+	}
+	var rule pricing.Rule
+	if strictJSON(next.PricingRule, &rule) != nil {
+		return preparedActivation{}, ErrActivationConfiguration
+	}
+	endpoint, constraints, params, label, maximum, err := activationConfigurationForOperator(c.Capability, c.Scope, source, rule, configuredVideo, adapter)
+	if err != nil {
+		return preparedActivation{}, err
+	}
+	return preparedActivation{OfferingConnectivityTarget: OfferingConnectivityTarget{Activation: Activation{
+		Capability: c.Capability, Endpoint: endpoint, CredentialScope: c.Scope, UpstreamModel: c.UpstreamModel,
+		Constraints: constraints, MaxPoints: maximum, Price: pricing.Version{ID: c.PriceID, OfferingID: c.OfferingID, Rule: rule},
+	}}, params: params, publicRule: label}, nil
 }

@@ -81,16 +81,19 @@ async function loadModels() {
   const { items, imports_disabled } = await state.api.upstreamModels()
   if (imports_disabled) return
   const snap = items.find(item => item.source_scope === scope.value)
-  const visible = await state.api.upstreamModelVisibility(exit())
-  const found = new Map<string, PickerCatalogModel>(visible.model_ids.map(model_id => [model_id, { model_id, type: 'other', upstream_spec: {} }]))
-  if (!snap) defaultMarkup = (await state.api.upstreamMarkup()).markup_percent
+  const found = new Map<string, PickerCatalogModel>()
+  // Live visibility discovers models missing from the catalog, but does not gate saved catalog entries.
+  const visible = await state.api.upstreamModelVisibility(exit()).catch(() => undefined)
+  for (const model_id of visible?.model_ids ?? []) found.set(model_id, { model_id, type: 'other', upstream_spec: {} })
   if (snap) {
     const catalog = await state.api.upstreamModelCatalog(snap.id)
     defaultMarkup = catalog.default_markup_percent ?? ''
     snapshotId.value = snap.id
     for (const type of Object.keys(types) as UpstreamModelType[]) {
-      for (const item of catalog[type] ?? []) if (found.has(item.model_id)) found.set(item.model_id, { ...item, type })
+      for (const item of catalog[type] ?? []) found.set(item.model_id, { ...item, type })
     }
+  } else {
+    defaultMarkup = (await state.api.upstreamMarkup()).markup_percent
   }
   choices.value = [...found.values()]
 }
@@ -193,7 +196,9 @@ function continueConfiguration() {
 <style scoped>
 .picker { max-height:65dvh; overflow:auto; overscroll-behavior:contain }
 .picker-filters { display:grid; grid-template-columns:minmax(105px, 1fr) minmax(100px, 2fr) auto; gap:8px; margin-top:8px }
-.picker-categories { display:flex; flex-wrap:wrap; row-gap:4px; margin-top:8px }
+.picker-categories { display:inline-flex; max-width:100%; flex-wrap:wrap; gap:4px; margin-top:8px }
+.picker-categories :deep(.ant-radio-button-wrapper) { border-radius:999px; border-inline-start-width:1px; white-space:nowrap }
+.picker-categories :deep(.ant-radio-button-wrapper::before) { display:none }
 .picker-hint { margin:8px 0; color:var(--pro-muted, #666) }
 .picker-table-scroll { max-height: min(31dvh, 260px); overflow: auto; }
 .picker-declaration { margin-top: 12px }

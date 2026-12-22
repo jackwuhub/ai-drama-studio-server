@@ -107,14 +107,17 @@ const statusColor = (status: string) => status === 'succeeded' ? 'success' : sta
 
 async function loadTrends(nextRange = range.value) {
   trendRequest?.abort()
-  closeDetails()
   const request = new AbortController()
   trendRequest = request
+  const rangeChanged = range.value !== nextRange
   range.value = nextRange
-  selectedModel.value = null
+  if (rangeChanged) {
+    closeDetails()
+    selectedModel.value = null
+    report.value = null
+  }
   trendsLoading.value = true
   trendsError.value = ''
-  report.value = null
   try {
     const result = await props.state.api.usageDashboard(nextRange, undefined, request.signal)
     if (!request.signal.aborted) report.value = result
@@ -257,6 +260,7 @@ onBeforeUnmount(() => { epoch++; trendRequest?.abort(); detailRequest?.abort() }
            <a-segmented :value="range" :options="ranges" aria-label="选择统计范围"
              @change="(value: string | number) => (value === '24h' || value === '7d') && range !== value && loadTrends(value)" />
           <a-checkbox v-model:checked="compare">显示上一周期</a-checkbox>
+          <a-button size="small" :loading="trendsLoading" @click="loadTrends()">刷新数据</a-button>
         </div>
       </div>
       <a-alert v-if="trendsError" type="error" show-icon message="趋势加载失败" :description="trendsError">
@@ -264,7 +268,7 @@ onBeforeUnmount(() => { epoch++; trendRequest?.abort(); detailRequest?.abort() }
       </a-alert>
       <template v-else>
         <a-alert v-if="report && !report.current.complete" type="info" show-icon message="历史汇总尚未全部就绪；缺失时段不计为零。" />
-        <UsageCharts :model-calls="modelCalls" :key-trend="keyTrend" :key-trends="keyTrends" :model-net="modelNet" :selected-model="selectedModel" :compare="compare" :loading="trendsLoading"
+        <UsageCharts :model-calls="modelCalls" :key-trend="keyTrend" :key-trends="keyTrends" :model-net="modelNet" :selected-model="selectedModel" :compare="compare" :loading="trendsLoading" :has-data="!!report" :range-key="range"
           @select-model="selectedModel = $event" @select-bucket="openBucket" />
       </template>
     </section>

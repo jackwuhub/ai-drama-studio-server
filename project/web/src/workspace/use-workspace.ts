@@ -701,9 +701,7 @@ async function setUpstreamOfferingEnabled(id: string, enabled: boolean) {
     if (epoch !== upstreamCatalogEpoch) return
     updated = true
     await refreshUpstreamOfferings()
-    const offering = upstreamOfferings.value?.find(item => item.offering_id === id)
     success.value = !enabled ? '已下架。' : '已上架。'
-    if (enabled && offering && !offering.available) alert.value = '服务端报告模型暂不可调用，请刷新后核对。'
   })
   return updated
 }

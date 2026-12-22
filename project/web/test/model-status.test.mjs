@@ -629,14 +629,13 @@ test('catalog warnings do not override listing readiness from current configurat
     async setUpstreamOfferingEnabled(id, value) { enabled.push([id, value]); return true },
   })
   const page = await loadModelSetup(state)
-  assert.equal(page.supportReason(page.modelRows[0]), reason)
   assert.deepEqual(page.pendingRows.map(row => row.offering_id), [item.offering_id])
   assert.equal(publicationBlocker(page.pendingRows[0]), '')
   await page.publishOffering(page.pendingRows[0])
   assert.deepEqual(enabled, [[item.offering_id, true]])
   assert.match(publicationBlocker({ ...item, can_publish: false }), /尚未确认/)
   assert.match(publicationBlocker({ ...item, price_ready: false }), /未就绪/)
-  assert.match(modelPage, /class="model-support-reason">\{\{ supportReason\(selectedRow\) \}\}/)
+  assert.doesNotMatch(modelPage, /调用异常|未接通：/)
 })
 
 test('published picture filters compose with search', async () => {
@@ -723,7 +722,6 @@ test('only exact live list IDs appear, pricing-only and missing-history entries 
   const page = await loadModelSetup(state)
   assert.deepEqual(page.modelRows.map(row => row.model_id), [image.model_id, 'list-only'])
   assert.doesNotMatch(modelPage, /历史配置|historicalOfferings/)
-  assert.match(page.supportReason(page.modelRows[1]), /还没拿到/)
   page.typeFilter = 'other'
   assert.deepEqual(page.filteredRows.map(row => row.model_id), [])
   const failed = await loadModelSetup(reactive({ upstreamCatalog: state.upstreamCatalog, api: { upstreamModelVisibility: async () => { throw Error('offline') } } }))

@@ -4,7 +4,7 @@ import ModelIcon from '../../components/ModelIcon.vue'
 import { formatBusinessNumber, formatBusinessPercent } from '../../shared/business-number.ts'
 import KeyTrendChart from './KeyTrendChart.vue'
 import {
-  bucketSlots, bucketTicks, donutArc, keyCountTrend, modelCallDonut, modelNetStack, otherModel, usageModelColors,
+  bucketSlots, bucketTicks, donutArc, keyCountTrend, modelCallDonut, modelNetStack, motionPath, otherModel, usageModelColors,
   type KeyTrendPoint, type ModelCallSeries, type ModelNetBucket, type UsageBucketSelection,
 } from './presentation'
 
@@ -16,6 +16,8 @@ const props = defineProps<{
   selectedModel?: string | null
   compare?: boolean
   loading?: boolean
+  hasData?: boolean
+  rangeKey?: string
 }>()
 const emit = defineEmits<{
   'select-model': [model: string | null]
@@ -106,14 +108,14 @@ const netTicks = computed(() => netPlot.value.ticks.filter(tick => tick.label ==
 
 <template>
   <div class="usage-grid" :aria-busy="loading">
-    <a-card class="usage-card" title="模型调用量" :loading="loading">
+    <a-card class="usage-card" title="模型调用量" :loading="loading && !hasData">
       <p class="chart-caption">统计所有渠道，显示调用量最高的 5 个模型。</p>
       <div v-if="donut.total" class="donut-layout">
         <div class="donut-graphic" aria-hidden="true" @pointerleave="hoverModel = undefined">
-          <svg viewBox="0 0 100 100">
+          <svg :key="rangeKey" class="chart-enter" viewBox="0 0 100 100">
             <circle cx="50" cy="50" r="40" fill="none" stroke="var(--pro-line)" stroke-width="12" />
             <path v-for="slice in donut.slices" :key="slice.model" :d="donutArc(slice.start, slice.length)"
-              fill="none" :stroke="color(slice.model)" stroke-width="12"
+              fill="none" :stroke="color(slice.model)" stroke-width="12" :style="{ d: motionPath(donutArc(slice.start, slice.length)) }"
               :class="['donut-slice', { dimmed: selectedModel != null && !sliceSelected(slice) }]"
               @pointerenter="hoverModel = slice.model" @click="toggleModel(slice.model)" />
           </svg>
@@ -150,10 +152,10 @@ const netTicks = computed(() => netPlot.value.ticks.filter(tick => tick.label ==
       </div>
     </a-card>
 
-    <a-card class="usage-card" title="API Key 调用量趋势" :loading="loading">
+    <a-card class="usage-card" title="API Key 调用量趋势" :loading="loading && !hasData">
       <p class="chart-caption">每把 API Key 一条线，使用同一刻度。悬浮查看各 Key 名称和请求量。</p>
       <div v-if="keyTrends?.length" class="key-trends">
-        <KeyTrendChart :series="keyTrends" :compare="compare"
+        <KeyTrendChart :series="keyTrends" :compare="compare" :range-key="rangeKey"
           @details="(bucket, keyId) => emit('select-bucket', { bucket, source: 'key-trend', ...(keyId ? { keyId } : {}) })" />
       </div>
       <template v-else-if="keyTrends === undefined && keyPoint">
@@ -163,13 +165,13 @@ const netTicks = computed(() => netPlot.value.ticks.filter(tick => tick.label ==
             <span v-for="tick in keyPlot.ticks" :key="tick.position" :style="{ top: `${tick.position}%` }">{{ formatBusinessNumber(tick.label) }}</span>
           </div>
           <div class="plot-frame key-frame" @pointerleave="keyHover = false">
-            <svg viewBox="0 0 100 100" preserveAspectRatio="none">
+            <svg :key="rangeKey" class="chart-enter" viewBox="0 0 100 100" preserveAspectRatio="none">
               <path d="M0 8H100 M0 51H100 M0 94H100" class="chart-grid" vector-effect="non-scaling-stroke" />
               <line :x1="keyPlot.x(keyIndex)" :x2="keyPlot.x(keyIndex)" y1="8" y2="94" class="chart-marker" vector-effect="non-scaling-stroke" />
-              <path v-for="path in keyPlot.previous.paths" :key="path" :d="path" class="previous-line" vector-effect="non-scaling-stroke" />
-              <path v-for="path in keyPlot.current.paths" :key="path" :d="path" class="current-line" vector-effect="non-scaling-stroke" />
-              <path v-for="dot in keyPlot.previous.dots" :key="dot.index" :d="`M${dot.x},${dot.y}h.001`" :class="['previous-dot', { 'active-dot': dot.index === keyIndex }]" vector-effect="non-scaling-stroke" />
-              <path v-for="dot in keyPlot.current.dots" :key="dot.index" :d="`M${dot.x},${dot.y}h.001`" :class="['current-dot', { 'active-dot': dot.index === keyIndex }]" vector-effect="non-scaling-stroke" />
+              <path v-for="(path, i) in keyPlot.previous.paths" :key="`prev-line:${keyPlot.previous.pathKeys[i]}`" :d="path" :style="{ d: motionPath(path) }" class="previous-line" vector-effect="non-scaling-stroke" />
+              <path v-for="(path, i) in keyPlot.current.paths" :key="`curr-line:${keyPlot.current.pathKeys[i]}`" :d="path" :style="{ d: motionPath(path) }" class="current-line" vector-effect="non-scaling-stroke" />
+              <path v-for="dot in keyPlot.previous.dots" :key="`prev-dot:${keyTrend[dot.index].bucket}`" :d="`M${dot.x},${dot.y}h.001`" :style="{ d: motionPath(`M${dot.x},${dot.y}h.001`) }" :class="['previous-dot', { 'active-dot': dot.index === keyIndex }]" vector-effect="non-scaling-stroke" />
+              <path v-for="dot in keyPlot.current.dots" :key="`curr-dot:${keyTrend[dot.index].bucket}`" :d="`M${dot.x},${dot.y}h.001`" :style="{ d: motionPath(`M${dot.x},${dot.y}h.001`) }" :class="['current-dot', { 'active-dot': dot.index === keyIndex }]" vector-effect="non-scaling-stroke" />
             </svg>
             <div class="key-hit-areas">
               <div v-for="(point, i) in keyTrend" :key="point.bucket" :class="['key-target', { unavailable: point.count == null }]"
@@ -196,7 +198,7 @@ const netTicks = computed(() => netPlot.value.ticks.filter(tick => tick.label ==
       <a-empty v-else description="暂无 API Key 调用趋势" />
     </a-card>
 
-    <a-card class="usage-card net-card" title="按模型统计净积分消耗" :loading="loading">
+    <a-card class="usage-card net-card" title="按模型统计净积分消耗" :loading="loading && !hasData">
       <template #extra><button v-if="selectedModel != null" type="button" class="detail-action" @click="emit('select-model', null)">清除模型高亮</button></template>
       <p class="chart-caption">统计所有渠道。净消耗 = 实扣积分 − 退还积分，负值显示在零线下方；阴影表示数据不完整。</p>
       <template v-if="netBucket">
@@ -205,13 +207,14 @@ const netTicks = computed(() => netPlot.value.ticks.filter(tick => tick.label ==
             <span v-for="tick in netTicks" :key="tick.position" :style="{ top: `${tick.position}%` }" :title="formatBusinessNumber(tick.label)">{{ formatBusinessNumber(tick.label) }}</span>
           </div>
           <div class="plot-frame net-frame" @pointerleave="netHover = false">
-            <svg viewBox="0 0 100 100" preserveAspectRatio="none">
+            <svg :key="rangeKey" class="chart-enter" viewBox="0 0 100 100" preserveAspectRatio="none">
               <path d="M0 8H100 M0 51H100 M0 94H100" class="chart-grid" vector-effect="non-scaling-stroke" />
               <rect v-for="(bucket, i) in modelNet" :key="bucket.bucket" :x="netSlot.step * i" y="0" :width="netSlot.step" height="100"
                 :class="['plot-target', { incomplete: bucket.incomplete }]" @pointerenter="netHover = false; inspectNet(i)" @click="openNet(i)" />
               <line :x1="netPlot.x(netIndex)" :x2="netPlot.x(netIndex)" y1="8" y2="94" class="chart-marker" vector-effect="non-scaling-stroke" />
-              <line x1="0" x2="100" :y1="netPlot.baseline" :y2="netPlot.baseline" class="chart-baseline" vector-effect="non-scaling-stroke" />
-              <rect v-for="bar in netPlot.bars" :key="`${bar.index}-${bar.model}`" :x="bar.left" :y="bar.top" :width="bar.width" :height="bar.height"
+              <path :d="`M0 ${netPlot.baseline}H100`" :style="{ d: motionPath(`M0 ${netPlot.baseline}H100`) }" class="chart-baseline" vector-effect="non-scaling-stroke" />
+              <rect v-for="bar in netPlot.bars" :key="JSON.stringify([modelNet[bar.index].bucket, bar.model])" :x="bar.left" :y="bar.top" :width="bar.width" :height="bar.height"
+                :style="{ x: `${bar.left}px`, y: `${bar.top}px`, width: `${bar.width}px`, height: `${bar.height}px` }"
                 :fill="color(bar.model)" :class="['net-segment', { dimmed: selectedModel != null && selectedModel !== bar.model, aggregate: bar.model === otherModel }]"
                 @pointerenter="inspectNet(bar.index, bar.model); netHover = true" @click="openNet(bar.index, bar.model)" />
             </svg>
@@ -341,6 +344,12 @@ const netTicks = computed(() => netPlot.value.ticks.filter(tick => tick.label ==
 .detail-action:hover { text-decoration: underline; }
 .detail-action:disabled { color: var(--pro-muted); cursor: not-allowed; text-decoration: none; }
 .legend-item:focus-visible, .detail-action:focus-visible { outline: 2px solid var(--pro-primary); outline-offset: 2px; }
+@media (prefers-reduced-motion: no-preference) {
+  .chart-enter, .current-line, .previous-line, .net-segment, .donut-slice { animation: usage-chart-enter 350ms ease-out; }
+  .donut-slice, .current-line, .previous-line, .current-dot, .previous-dot, .chart-baseline { transition: d 350ms ease-out; }
+  .net-segment { transition: x 350ms ease-out, y 350ms ease-out, width 350ms ease-out, height 350ms ease-out; }
+}
+@keyframes usage-chart-enter { from { opacity: 0; } }
 @media (max-width: 860px) { .usage-grid { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 440px) { .donut-layout { grid-template-columns: 1fr; } .chart-dates span { max-width: 33%; } }
 @container (max-width: 405px) { .donut-layout { grid-template-columns: minmax(0, 1fr); } }

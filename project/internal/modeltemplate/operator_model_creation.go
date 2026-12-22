@@ -56,7 +56,7 @@ func (s *Service) CreateOperatorModel(ctx context.Context, catalog models.Catalo
 	}
 	err = pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 		var err error
-		executable := Validate(template) == nil && ValidateModelType(Template{ModelID: candidate.UpstreamModelID(), Capabilities: template.Capabilities}, candidate.ModelType()) == nil
+		executable := len(template.Capabilities) > 0
 		result.Configuration, err = candidate.WriteInitialConfiguration(ctx, tx, raw, description, executable)
 		if err != nil {
 			return err

@@ -123,9 +123,8 @@ func freezeConfiguredVideo(p *preparedActivation, version int64, raw []byte) err
 				spec.Default = strconv.FormatUint(n, 10)
 			}
 			if p.Activation.Price.Rule.Unit == pricing.Second {
-				if !field.Required && spec.Default == "" && spec.Minimum != spec.Maximum {
-					return block("按秒计费的视频时长必须设为必填或配置默认值。")
-				}
+				// Require a duration at request time if no default is provided,
+				// rather than rejecting the operator's saved model configuration.
 				spec.Optional = false
 				quote["fixed_maximum"], _ = json.Marshal(spec.Maximum)
 				quote["platform_maximum"] = quote["fixed_maximum"]

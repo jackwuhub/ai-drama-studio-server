@@ -262,7 +262,7 @@ func (s *Service) UpdateOperatorModel(ctx context.Context, operator, publicModel
 		if err != nil {
 			return err
 		}
-		executable := Validate(input.Template) == nil && ValidateModelType(Template{ModelID: id.upstreamID, Capabilities: input.Template.Capabilities}, id.modelType) == nil
+		executable := len(input.Template.Capabilities) > 0
 		next, err = models.PrepareEditableConfiguration(ctx, tx, current, next, executable)
 		if err != nil {
 			return err

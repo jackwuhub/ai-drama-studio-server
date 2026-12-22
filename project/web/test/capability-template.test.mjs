@@ -351,7 +351,7 @@ test('published editor warns inline and saves immediately while optional tests r
   const { app, nodes, saves, events } = await mountModal({ current:saved(7, [chat], 'text'), render:true, published:true, resultStatus:'published' })
   const control = (name, value) => nodes().find(node => node.type === name && (node.props.message === value || nodeText(node) === value))
   try {
-    assert.ok(control('a-alert', '此模型已上架。保存后，新调用将立即使用此配置，无需先测试或下架。'))
+    assert.ok(control('a-alert', '此模型已上架。可直接保存配置，无需先测试或下架。'))
     assert.equal(control('a-button', '测试当前配置'), undefined)
     assert.equal(saves.length, 0)
     await control('a-button', '保存模板').props.onClick()

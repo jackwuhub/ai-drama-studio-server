@@ -307,13 +307,6 @@ function rowModeSummary(row: ModelRow) {
   }
   return `已公开：${modeSummary([...modes], '待确认')}`
 }
-function supportReason(row?: ModelRow) {
-  if (!row) return ''
-  if (!row.catalog && primaryVisibility.value?.has(row.model_id)) {
-    return '凭据可以看到这个型号，但还没拿到它的价格和调用资料，暂时不能上架。'
-  }
-  return row.catalog?.support_issue?.trim() ?? ''
-}
 function modelModeTags(row: ModelRow) {
   const configured = new Set([...(row.catalog?.configured_modes ?? []), ...videoRouteModes(row.catalog?.configured_api)])
   return Array.from(new Set([...(row.catalog?.advertised_modes ?? []), ...configured]))
@@ -395,7 +388,7 @@ const listingPrices = computed(() => new Map([...pendingRows.value, ...(props.st
   listingPriceSummary(item, isPrimaryOffering(item) && !item.manual_source ? modelMetadata.value.get(item.model_id)?.catalog : undefined),
 ])))
 function offeringStatus(offering: UpstreamOffering) {
-  if (offering.status === 'published') return offering.available ? '已上架' : '已上架 · 调用异常'
+  if (offering.status === 'published') return '已上架'
   if (offering.status === 'retired') return '已退役'
   return '未上架'
 }
@@ -568,7 +561,7 @@ async function acknowledgeChange(id: string) {
               <ModelIcon :model-id="record.model_id" />
               <span class="model-id">{{ record.call_name || record.display_name || record.model_id }}</span>
             </div>
-            <div class="model-overview"><a-tag :color="record.available ? 'green' : undefined">{{ offeringStatus(record) }}</a-tag></div>
+            <div class="model-overview"><a-tag :color="record.status === 'published' ? 'green' : undefined">{{ offeringStatus(record) }}</a-tag></div>
             <TableAction label="查看能力" tone="view" @click="detailOfferingId = record.offering_id" />
           </div>
         </template></a-table-column>
@@ -649,10 +642,6 @@ async function acknowledgeChange(id: string) {
           <a-descriptions-item label="渠道">{{ officialOffering(selectedRow)?.credential_scope === AICOST_PRIMARY_SCOPE ? 'AICost 主渠道' : officialOffering(selectedRow)?.credential_scope || '未记录' }}</a-descriptions-item>
         </a-descriptions>
         <p class="muted">{{ rowModeSummary(selectedRow) }} · {{ rowState(selectedRow) }}<template v-if="selectedRow.catalog?.billing_unit"> · {{ units[selectedRow.catalog.billing_unit] }}</template></p>
-        <p v-if="supportReason(selectedRow)" class="model-support-reason">{{ supportReason(selectedRow) }}</p>
-        <p v-else-if="modelModeTags(selectedRow).some(tag => !tag.configured)" class="model-support-reason">
-          未接通：{{ modelModeTags(selectedRow).filter(tag => !tag.configured).map(tag => tag.label).join('、') }}
-        </p>
         <h4>调用协议</h4>
         <p class="muted">上游声明：{{ (selectedRow.catalog?.advertised_protocols ?? []).map(protocol => protocolLabels[protocol] ?? protocol).join('、') || '未提供' }}</p>
         <ModelCapabilityDetails :offering="officialOffering(selectedRow)" />
@@ -699,8 +688,6 @@ async function acknowledgeChange(id: string) {
 .model-id { min-width: 0; overflow-wrap: anywhere; white-space: normal; }
 .model-overview { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 8px; font-size: 12px; }
 .model-overview :deep(.ant-tag) { margin: 0; }
-.model-support-reason { font-size: 13px; overflow-wrap: anywhere; }
-.model-support-reason { color: var(--pro-warning-text); }
 .currency-warning { margin-bottom: 16px; }
 .model-table { --catalog-model-width: 230px; }
 .model-listing-table :deep(.ant-table-tbody > tr > td) { vertical-align: middle; }

@@ -99,7 +99,7 @@ func manualAICostSnapshot(scope string, in ManualAICostModel, now time.Time) (Sn
 }
 
 func (s CatalogStore) SaveManualAICostModel(ctx context.Context, operatorID, scope string, input ManualAICostModel) (PriceDraft, error) {
-	prepared, err := s.prepareManualAICostModel(ctx, operatorID, scope, input)
+	prepared, err := s.prepareManualAICostModel(ctx, operatorID, scope, input, true)
 	if err != nil {
 		return PriceDraft{}, err
 	}
@@ -139,7 +139,7 @@ type preparedManualAICostModel struct {
 	fetchedAt time.Time
 }
 
-func (s CatalogStore) prepareManualAICostModel(ctx context.Context, operatorID, scope string, input ManualAICostModel) (preparedManualAICostModel, error) {
+func (s CatalogStore) prepareManualAICostModel(ctx context.Context, operatorID, scope string, input ManualAICostModel, checkVisibility bool) (preparedManualAICostModel, error) {
 	snapshot, err := manualAICostSnapshot(scope, input, time.Now())
 	if err != nil || !s.Available() || !validCatalogUUID(operatorID) {
 		return preparedManualAICostModel{}, ErrCatalogInput
@@ -147,14 +147,13 @@ func (s CatalogStore) prepareManualAICostModel(ctx context.Context, operatorID, 
 	if err := s.authorizeOperator(ctx, operatorID); err != nil {
 		return preparedManualAICostModel{}, err
 	}
-	// The price route still verifies visibility of an upstream ID. Check
-	// before saving the private evidence as well, and avoid a duplicate GET.
-	verify := s.verifyVisibility
-	if verify == nil {
-		return preparedManualAICostModel{}, ErrCatalogStorage
-	}
-	if err := verify(ctx, scope, input.ModelID); err != nil {
-		return preparedManualAICostModel{}, err
+	if checkVisibility {
+		if s.verifyVisibility == nil {
+			return preparedManualAICostModel{}, ErrCatalogStorage
+		}
+		if err := s.verifyVisibility(ctx, scope, input.ModelID); err != nil {
+			return preparedManualAICostModel{}, err
+		}
 	}
 	id, err := catalogUUID()
 	if err != nil {

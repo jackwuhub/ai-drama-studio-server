@@ -97,13 +97,8 @@ func freezeVideoUploads(frozen map[string]json.RawMessage, inputs []VideoUploadI
 	return writeVideoUploads(frozen, inputs, sources, true)
 }
 
-// Catalog data may help spell the supplier field, but never grants or caps
-// uploads when the operator has explicitly saved the platform configuration.
+// Keep the exact field names and transport chosen by the operator.
 func freezeConfiguredVideoUploads(frozen map[string]json.RawMessage, inputs []VideoUploadInput, transport string) bool {
-	var hints map[string]int
-	if raw := frozen["raw_video_sources"]; len(raw) > 0 && json.Unmarshal(raw, &hints) != nil {
-		return false
-	}
 	switch transport {
 	case "", "multipart":
 		delete(frozen, "media_input_transport")
@@ -112,7 +107,7 @@ func freezeConfiguredVideoUploads(frozen map[string]json.RawMessage, inputs []Vi
 	default:
 		return false
 	}
-	return writeVideoUploads(frozen, inputs, hints, false)
+	return writeVideoUploads(frozen, inputs, nil, false)
 }
 
 func writeVideoUploads(frozen map[string]json.RawMessage, inputs []VideoUploadInput, sources map[string]int, constrain bool) bool {

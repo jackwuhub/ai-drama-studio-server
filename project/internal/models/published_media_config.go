@@ -10,6 +10,10 @@ import (
 // Only narrow fields already recognized by the adapter and quote engine. Do
 // not infer new billable combinations or rewrite the reservation ceiling.
 func freezeMediaConfiguration(p *preparedActivation, version int64, raw []byte) error {
+	return freezeMediaConfigurationWithOperatorOptions(p, version, raw, false)
+}
+
+func freezeMediaConfigurationWithOperatorOptions(p *preparedActivation, version int64, raw []byte, operatorOptions bool) error {
 	block := &ActivationBlocker{Reason: "媒体配置无法全部映射到当前公开调用协议。"}
 	var saved struct {
 		SchemaVersion int `json:"schema_version"`
@@ -17,6 +21,7 @@ func freezeMediaConfiguration(p *preparedActivation, version int64, raw []byte) 
 			ID, Adapter string
 			Parameters  []struct {
 				Name, Type                      string
+				Required                        bool
 				Options                         []string
 				Default, Minimum, Maximum, Step json.RawMessage
 				AllowedValues                   json.RawMessage `json:"allowed_values"`
@@ -77,8 +82,12 @@ func freezeMediaConfiguration(p *preparedActivation, version int64, raw []byte) 
 		if raw := frozen["media_input_transport"]; len(raw) > 0 && json.Unmarshal(raw, &originalTransport) != nil {
 			return block
 		}
-		if c.Transport != "" && (adapter == "gemini_image" || c.Transport != originalTransport && !(originalTransport == "" && c.Transport == "multipart")) {
+		if c.Transport != "" && (adapter == "gemini_image" && c.Transport != "multipart" ||
+			!operatorOptions && (adapter == "gemini_image" || c.Transport != originalTransport && !(originalTransport == "" && c.Transport == "multipart"))) {
 			return block
+		}
+		if operatorOptions && c.Transport == "url" {
+			frozen["media_input_transport"] = json.RawMessage(`"url"`)
 		}
 		input.Name, input.Required = "image", true // The image-edit endpoint always requires one source.
 		frozen["platform_image_upload"], _ = json.Marshal(input)
@@ -115,6 +124,14 @@ func freezeMediaConfiguration(p *preparedActivation, version int64, raw []byte) 
 		if field.Name == "prompt" && field.Type == "text" && len(field.Default) == 0 && len(field.Options) == 0 {
 			continue
 		}
+		if operatorOptions && field.Name == "count" && field.Type == "integer" {
+			// This adapter can account for exactly one image per request.
+			one := func(value json.RawMessage) bool { return len(value) == 0 || string(value) == "1" }
+			if !one(field.Minimum) || !one(field.Maximum) || !one(field.Default) || len(field.Options) > 0 {
+				return block
+			}
+			continue
+		}
 		switch field.Name {
 		case "size", "aspect_ratio", "resolution", "quality", "output_format":
 		case "moderation":
@@ -125,25 +142,30 @@ func freezeMediaConfiguration(p *preparedActivation, version int64, raw []byte) 
 			return block
 		}
 		original, ok := params[field.Name]
-		if !ok || field.Type != "enum" || len(field.Options) == 0 || len(field.Options) > 30 {
+		if (!operatorOptions && !ok) || field.Type != "enum" || len(field.Options) == 0 || len(field.Options) > 30 {
 			return block
 		}
 		for i, option := range field.Options {
-			if !slices.Contains(original.Values, option) || slices.Contains(field.Options[:i], option) {
+			if (!operatorOptions && !slices.Contains(original.Values, option)) || slices.Contains(field.Options[:i], option) {
 				return block
 			}
 		}
-		settings := map[string]any{"values": field.Options, "required": true}
+		required := !operatorOptions || field.Required
+		settings := map[string]any{"values": field.Options, "required": required}
+		parameter := pricing.ParameterSpec{Values: field.Options, Optional: !required}
 		if len(field.Default) > 0 {
-			// Raw media admission already fills a single frozen option. A
-			// multi-choice default is not materialized and must not be advertised.
+			// Legacy catalog projections only materialize a frozen single choice.
 			var value string
-			if len(field.Options) != 1 || json.Unmarshal(field.Default, &value) != nil || value != field.Options[0] {
+			if json.Unmarshal(field.Default, &value) != nil || !slices.Contains(field.Options, value) || !operatorOptions && len(field.Options) != 1 {
 				return block
 			}
 			settings["default"] = value
+			if operatorOptions {
+				parameter.Default = value
+				settings["required"] = false
+			}
 		}
-		params[field.Name] = pricing.ParameterSpec{Values: field.Options}
+		params[field.Name] = parameter
 		public[field.Name] = settings
 	}
 	var rules []pricing.ParameterPairRule

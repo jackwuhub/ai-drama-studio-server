@@ -235,7 +235,7 @@ onMounted(() => {
       } else {
         savedModelType.value = props.modelType
       }
-      const canSeed = !initial || initial.revision === 0 && !!initial.legacy_price_version_id
+      const canSeed = !initial
       if (snapshotId && canSeed) {
         await loadSuggestion()
         if (!template.value.capabilities.length && eligibleDefaults.value.length) {
@@ -276,7 +276,7 @@ function selectProtocol(id: string) {
   if (!preset) return
   if (!enabledCapability(id)) {
     const previous = detachedCapabilities.get(id)
-    const catalog = eligibleDefaults.value.find(c => c.id === id)
+    const catalog = props.createConfiguration ? eligibleDefaults.value.find(c => c.id === id) : undefined
     template.value.capabilities.push(previous ? copy(previous) : catalog ? editableCapability(copy(catalog)) : emptyCapability(preset))
   }
   selected.value = id
@@ -534,7 +534,7 @@ async function save() {
       savedStatus.value = saved.status
       savedModelType.value = saved.model_type
       unsaved.value = false
-      success.value = saved.display_only ? '配置已保存，当前仅展示，不接收新调用。' : '配置已保存。'
+      success.value = '配置已保存。'
       emit('saved', saved.status === 'published' ? 'published' : 'draft', saved.public_description)
       return
     }
@@ -561,7 +561,7 @@ defineExpose({ save, canSave, canTest, currentTestTemplate, error, success })
   <a-config-provider component-size="small">
   <div class="capability-workspace">
     <a-alert v-if="liveEditing" class="live-save-notice" type="warning" show-icon
-      :message="saveConfiguration ? '此模型已上架。配置可直接保存；无法执行的配置不会接收新调用。' : '此模型已上架。保存后，新调用将立即使用此配置，无需先测试或下架。'" />
+      message="此模型已上架。可直接保存配置，无需先测试或下架。" />
     <div ref="editorScroll" class="editor-scroll" aria-label="模型配置内容" role="region" tabindex="0">
     <header class="model-context">
       <a-tag color="blue">{{ modelTypeLabels[modelType] }}</a-tag>

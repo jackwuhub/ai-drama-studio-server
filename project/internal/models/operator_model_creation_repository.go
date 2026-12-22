@@ -34,8 +34,8 @@ func (p PreparedOperatorModelCreation) ModelType() string {
 	}
 }
 
-// PrepareOperatorModelCreation performs all upstream network access and price
-// resolution before a database transaction is opened. Exactly one source is
+// PrepareOperatorModelCreation resolves pricing without checking live upstream
+// visibility before a database transaction is opened. Exactly one source is
 // required; the handler supplies the credential scope of the selected channel.
 func (s CatalogStore) PrepareOperatorModelCreation(ctx context.Context, operator, scope string, catalog *PriceDraftInput, manual *ManualAICostModel) (PreparedOperatorModelCreation, error) {
 	var prepared PreparedOperatorModelCreation
@@ -43,18 +43,15 @@ func (s CatalogStore) PrepareOperatorModelCreation(ctx context.Context, operator
 		(scope != AICostPrimaryScope && (!strings.HasPrefix(scope, "channel:") || len(scope) == len("channel:"))) {
 		return prepared, ErrCatalogInput
 	}
-	if s.verifyVisibility == nil {
-		return prepared, ErrCatalogStorage
-	}
+	s.verifyVisibility = nil
 	var input PriceDraftInput
 	var manualData *aicostCatalogData
 	if manual != nil {
-		declaration, err := s.prepareManualAICostModel(ctx, operator, scope, *manual)
+		declaration, err := s.prepareManualAICostModel(ctx, operator, scope, *manual, false)
 		if err != nil {
 			return prepared, err
 		}
 		input, manualData, prepared.manualAt = declaration.input, &declaration.data, declaration.fetchedAt
-		s.verifyVisibility = nil // The manual preparation already verified visibility.
 	} else {
 		input = *catalog
 		if input.ExpectedVersion != 0 || input.ApplyToPublished || input.ReusePriceSource ||

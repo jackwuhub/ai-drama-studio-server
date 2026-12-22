@@ -382,6 +382,11 @@ func activationConfiguration(capability, scope string, source PriceSource, rule 
 }
 
 func activationConfigurationForTemplate(capability, scope string, source PriceSource, rule pricing.Rule, configuredVideo bool) (string, []byte, []byte, string, string, error) {
+	return activationConfigurationForOperator(capability, scope, source, rule, configuredVideo, "")
+}
+
+// operatorAdapter is selected in the saved template, never inferred from a model name.
+func activationConfigurationForOperator(capability, scope string, source PriceSource, rule pricing.Rule, configuredVideo bool, operatorAdapter string) (string, []byte, []byte, string, string, error) {
 	invalid := func() (string, []byte, []byte, string, string, error) {
 		return "", nil, nil, "", "", ErrActivationConfiguration
 	}
@@ -432,6 +437,13 @@ func activationConfigurationForTemplate(capability, scope string, source PriceSo
 	switch capability {
 	case "text":
 		endpoint = "chat"
+		if operatorAdapter == "text" {
+			// The template supplies the protocols below; only retain the gateway's
+			// output safety ceiling while constructing the billing contract.
+			contract["activation_max_output_tokens"] = 4096
+			public["stream"] = true
+			break
+		}
 		switch source.TextWireProtocol {
 		case "openai_responses", "gemini_generate_content":
 			if !spec.supportsNativeTextWire(source.TextWireProtocol) {
@@ -452,6 +464,15 @@ func activationConfigurationForTemplate(capability, scope string, source PriceSo
 	case "image_generation", "image_edit":
 		if source.ModelID != spec.ID {
 			return invalid()
+		}
+		if operatorAdapter == "openai_image" || operatorAdapter == "gemini_image" {
+			contract["result_hosts"] = []string{"aicost.me"}
+			if operatorAdapter == "gemini_image" {
+				contract["image_wire_protocol"] = "gemini_generate_content"
+			}
+			public["n"] = 1
+			params["n"] = pricing.ParameterSpec{Minimum: 1, Maximum: 1}
+			break
 		}
 		var imageContract map[string]any
 		imageContract, public, params, err = imageConfiguration(spec, capability)
@@ -480,6 +501,13 @@ func activationConfigurationForTemplate(capability, scope string, source PriceSo
 			break
 		}
 		contract["video_duration_as"] = "duration"
+		if configuredVideo && operatorAdapter == "aicost_video" {
+			contract["result_hosts"] = []string{"aicost.me"}
+			if rule.Unit == pricing.Second {
+				params["count"] = pricing.ParameterSpec{Minimum: videoduration.MinimumSeconds, Maximum: videoduration.MaximumSeconds}
+			}
+			break
+		}
 		if spec.verifiedVideoWire() {
 			_, resolution := verifiedVideoSpec(spec.ID)
 			contract["result_hosts"] = []string{"aicost.me"}
@@ -615,7 +643,7 @@ func activationConfigurationForTemplate(capability, scope string, source PriceSo
 	default:
 		return invalid()
 	}
-	if source.MediaInputTransport != "" {
+	if source.MediaInputTransport != "" && operatorAdapter == "" {
 		if source.MediaInputTransport != "multipart" && source.MediaInputTransport != "url" {
 			return invalid()
 		}

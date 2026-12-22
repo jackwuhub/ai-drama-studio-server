@@ -19,6 +19,7 @@ test('donut sorts by count and model ID, keeping pre-aggregated Other outside th
   assert.deepEqual(modelCallDonut([{ model: 'b', count: 1 }, { model: 'a', count: 1 }]).top.map(item => item.model), ['a', 'b'])
   assert.deepEqual(modelCallDonut([{ model: 'empty', count: 0 }]).slices, [])
   assert.equal(donutArc(0, 100).match(/A/g).length, 2)
+  assert.equal(donutArc(9, 20).match(/A40,40 0 0 1/g).length, 2)
   assert.equal(usageModelColors(result.top, [])(otherModel), otherColor)
 })
 
@@ -38,6 +39,11 @@ test('key trends keep null gaps, distinguish zero and independently scale compar
   const current = keyCountTrend(data, false)
   assert.deepEqual(current.previous.dots, [])
   assert.equal(current.ticks[0].label, '6')
+  const updated = keyCountTrend(data.map(point => ({ ...point, count: point.count === 3 ? 1 : point.count })), false)
+  assert.deepEqual(updated.current.pathKeys, current.current.pathKeys)
+  assert.notDeepEqual(updated.current.paths, current.current.paths)
+  const filled = keyCountTrend(data.map(point => ({ ...point, count: point.count ?? 0 })), false)
+  assert.notDeepEqual(filled.current.pathKeys, current.current.pathKeys)
 })
 
 test('points stacks positive and negative totals separately and preserves exact axis labels', () => {
@@ -98,6 +104,8 @@ test('the chart offers button and range controls as alternatives to SVG interact
   const root = make('root')
   const selected = ref(null)
   const individualKeys = ref(undefined)
+  const rangeKey = ref('7d')
+  const refreshing = ref(false)
   const buckets = []
   const app = renderer.createApp({ render: () => h(component, {
     modelCalls: [{ model: 'm-1', label: '模型一', count: 12345 }, { model: otherModel, count: 5 },
@@ -106,10 +114,10 @@ test('the chart offers button and range controls as alternatives to SVG interact
     modelNet: [{ bucket: 'net-start', models: [
       { model: 'm-1', charge: '0.000001', refund: '12345.000000', net: '-12344.999999' },
       { model: otherModel, charge: '2.0', refund: '0.0', net: '2.0' },
-    ] }], selectedModel: selected.value,
+    ] }], selectedModel: selected.value, rangeKey: rangeKey.value, loading: refreshing.value, hasData: true,
     onSelectModel: value => { selected.value = value }, onSelectBucket: value => { buckets.push(value) },
   }) })
-  app.component('a-card', { render() { return h('section', [this.$slots.extra?.(), this.$slots.default?.()]) } })
+  app.component('a-card', { props: ['loading'], render() { return h('section', this.loading ? [] : [this.$slots.extra?.(), this.$slots.default?.()]) } })
   app.component('a-empty', { render() { return h('div') } })
   app.component('a-select', {
     props: ['value'], emits: ['update:value'],
@@ -190,4 +198,22 @@ test('the chart offers button and range controls as alternatives to SVG interact
   await nextTick()
   hit.props.onClick()
   assert.deepEqual(buckets.at(-1), { bucket: 'key-start', source: 'key-trend', keyId: 'own-b' })
+  const trendSVG = () => collect(root).find(node => node.props.class === 'key-trend').children.flatMap(collect).find(node => node.type === 'svg')
+  const oldSVG = trendSVG()
+  const [line, movingLine] = collect(oldSVG).filter(node => node.props.class === 'line')
+  const datum = line.props.d, movingDatum = movingLine.props.d
+  refreshing.value = true
+  await nextTick()
+  assert.equal(trendSVG(), oldSVG, 'same-range fetch keeps the chart mounted')
+  individualKeys.value = individualKeys.value.map(key => key.id === 'own-b' ? { ...key, points: [{ ...key.points[0], count: 20 }] } : key)
+  refreshing.value = false
+  await nextTick()
+  assert.equal(trendSVG(), oldSVG)
+  assert.ok(collect(oldSVG).includes(line))
+  assert.equal(line.props.d, datum, 'unchanged geometry does not transition')
+  assert.ok(collect(oldSVG).includes(movingLine))
+  assert.notEqual(movingLine.props.d, movingDatum, 'changed geometry updates the existing path')
+  rangeKey.value = '24h'
+  await nextTick()
+  assert.notEqual(trendSVG(), oldSVG, 'new range uses a fresh SVG rather than morphing date buckets')
 })

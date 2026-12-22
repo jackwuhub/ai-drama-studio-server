@@ -66,9 +66,12 @@ export function donutArc(start: number, length: number) {
     const angle = (position / 100 - .25) * 2 * Math.PI
     return `${50 + Math.cos(angle) * 40},${50 + Math.sin(angle) * 40}`
   }
-  if (length >= 100) return `M${point(start)}A40,40 0 0 1 ${point(start + 50)}A40,40 0 0 1 ${point(start)}`
-  return `M${point(start)}A40,40 0 ${length > 50 ? 1 : 0} 1 ${point(start + length)}`
+  // Two half arcs keep the command shape and flags stable as slices cross
+  // 50% or cover the whole ring, so the SVG path can interpolate.
+  return `M${point(start)}A40,40 0 0 1 ${point(start + length / 2)}A40,40 0 0 1 ${point(start + length)}`
 }
+
+export const motionPath = (path: string) => `path("${path}")`
 
 /** Use the same model color in the two charts, with top-five models having distinct colors. */
 export function usageModelColors(top: readonly ModelCallSeries[], buckets: readonly ModelNetBucket[]) {
@@ -97,20 +100,29 @@ export function keyCountTrend(data: readonly KeyTrendPoint[], compare: boolean, 
   const y = (count: number) => 94 - (top ? count / top : 0) * 86
   function series(values: readonly (number | null | undefined)[]) {
     const paths: string[] = []
+    const pathKeys: string[] = []
     const dots: { x: number; y: number; index: number }[] = []
     let path = ''
+    let buckets: string[] = []
+    function closePath() {
+      if (!path) return
+      paths.push(path)
+      pathKeys.push(JSON.stringify(buckets))
+      path = ''
+      buckets = []
+    }
     values.forEach((value, index) => {
       if (!validCount(value)) {
-        if (path) paths.push(path)
-        path = ''
+        closePath()
         return
       }
       const point = { x: x(index), y: y(value), index }
       dots.push(point)
+      buckets.push(data[index].bucket)
       path += `${path ? ' L' : 'M'}${point.x},${point.y}`
     })
-    if (path) paths.push(path)
-    return { paths, dots }
+    closePath()
+    return { paths, pathKeys, dots }
   }
   const ticks = [...(top ? [{ position: y(top), label: String(top) }] : []), { position: y(0), label: '0' }]
   return { current: series(current), previous: series(previous), ticks, x }

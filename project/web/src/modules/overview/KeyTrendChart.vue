@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { formatBusinessNumber } from '../../shared/business-number.ts'
-import { bucketSlots, bucketTicks, keyCountTrend, type KeyTrendPoint } from './presentation'
+import { bucketSlots, bucketTicks, keyCountTrend, motionPath, type KeyTrendPoint } from './presentation'
 
-const props = defineProps<{ series: readonly { id: string; alias: string; points: readonly KeyTrendPoint[] }[]; compare?: boolean }>()
+const props = defineProps<{ series: readonly { id: string; alias: string; points: readonly KeyTrendPoint[] }[]; compare?: boolean; rangeKey?: string }>()
 const emit = defineEmits<{ details: [bucket: string, keyId?: string] }>()
 const points = computed(() => props.series[0]?.points ?? [])
 const selected = ref(0), hovered = ref<number | null>(null), activeKey = ref('')
@@ -38,13 +38,13 @@ function details(i: number) {
     <div class="plot" aria-hidden="true" @pointerleave="hovered = null">
       <span class="axis top" v-if="top">{{ formatBusinessNumber(top) }}</span><span class="axis zero">0</span>
       <div class="frame">
-        <svg viewBox="0 0 100 100" preserveAspectRatio="none">
+        <svg :key="rangeKey" class="chart-enter" viewBox="0 0 100 100" preserveAspectRatio="none">
           <path d="M0 8H100 M0 51H100 M0 94H100" class="grid" vector-effect="non-scaling-stroke" />
           <line v-if="hovered !== null" :x1="x" :x2="x" y1="8" y2="94" class="grid" vector-effect="non-scaling-stroke" />
           <g v-for="key in lines" :key="key.id" :style="{ color: key.color, opacity: activeKey && activeKey !== key.id ? .22 : 1 }">
             <g v-for="(layer, i) in [key.plot.previous, key.plot.current]" :key="i" :class="i === 0 ? 'previous' : 'current'">
-              <path v-for="path in layer.paths" :key="path" :d="path" class="line" vector-effect="non-scaling-stroke" />
-              <path v-for="dot in layer.dots" :key="dot.index" :d="`M${dot.x},${dot.y}h.001`" :class="['dot', { active: dot.index === index }]" vector-effect="non-scaling-stroke" />
+              <path v-for="(path, j) in layer.paths" :key="`line:${layer.pathKeys[j]}`" :d="path" :style="{ d: motionPath(path) }" class="line" vector-effect="non-scaling-stroke" />
+              <path v-for="dot in layer.dots" :key="`dot:${key.points[dot.index].bucket}`" :d="`M${dot.x},${dot.y}h.001`" :style="{ d: motionPath(`M${dot.x},${dot.y}h.001`) }" :class="['dot', { active: dot.index === index }]" vector-effect="non-scaling-stroke" />
             </g>
           </g>
         </svg>
@@ -85,4 +85,9 @@ svg,.hit { position: absolute; inset: 0; width: 100%; height: 100%; }
 .controls { margin-top: 8px; } .controls input { accent-color: var(--pro-primary); min-width: 0; max-width: 55%; }
 .controls button:disabled { opacity: .5; cursor: default; }
 .selected-counts { overflow-wrap: anywhere; }
+@media (prefers-reduced-motion: no-preference) {
+  .chart-enter, .line { animation: key-chart-enter 350ms ease-out; }
+  .line, .dot { transition: d 350ms ease-out; }
+}
+@keyframes key-chart-enter { from { opacity: 0; } }
 </style>
