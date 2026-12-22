@@ -273,4 +273,19 @@ func TestAsyncTextServicePostgres(t *testing.T) {
 	if calls != 3 {
 		t.Fatalf("result persistence failure retried upstream: %d total calls", calls)
 	}
+	request.IdempotencyKey = "async-wallet-drained-after-intake"
+	drained, err := service.AdmitAsyncText(ctx, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec(`UPDATE public.wallets SET available_points=0 WHERE user_id=$1`, user)
+	service.dispatchAsyncText(ctx, store, opts)
+	statuses, err := service.AsyncTextTaskStatuses(ctx, user, key, []string{drained.TaskID})
+	if err != nil || len(statuses) != 1 || statuses[0].Status != "failed" || statuses[0].FailureCode != "QUEUE_INSUFFICIENT_QUOTA" || calls != 3 {
+		t.Fatalf("depleted wallet must fail before generation: statuses=%+v calls=%d err=%v", statuses, calls, err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM public.generation_jobs WHERE id=$1) OR
+		EXISTS(SELECT 1 FROM public.wallet_ledger WHERE source_id=$1)`, drained.TaskID).Scan(&admitted); err != nil || admitted {
+		t.Fatalf("depleted wallet left a job or ledger entry: %v %v", admitted, err)
+	}
 }

@@ -87,6 +87,7 @@ const queueFailures: Readonly<Record<string, string>> = {
   QUEUE_ROUTE_CHANGED: '排队期间模型、价格或线路已变更，未发送给上游，未扣费',
   QUEUE_PAYLOAD_UNREADABLE: '无法读取排队请求，未发送给上游，未扣费',
   QUEUE_ADMISSION_CHANGED: '排队期间不再满足派发条件，未发送给上游，未扣费',
+  QUEUE_INSUFFICIENT_QUOTA: '派发时账户余额或 API Key 额度不足，未发送给上游，未扣费',
 }
 
 export function queueFailureReason(task: { status?: string; status_reason?: string }) {

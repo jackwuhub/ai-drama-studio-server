@@ -98,6 +98,7 @@ test('async queue is probed, filters by its own status and refreshes only platfo
     assert.deepEqual(calls, ['platform_queued'])
     assert.equal(taskSettlementLabel({ status: 'platform_queued', settlement_status: 'not_applicable' }), '未计费')
     assert.equal(taskSettlementLabel({ status: 'failed', status_reason: 'ASYNC_QUEUE_TIMEOUT' }), '未计费')
+    assert.equal(taskSettlementLabel({ status: 'failed', status_reason: 'QUEUE_INSUFFICIENT_QUOTA' }), '未计费')
     assert.match(workspace, /'media_or_async_text'/)
     assert.match(workspace, /if \(task\.status !== 'platform_queued' && !task\.async_text\)\s*{\s*try { await api\.refreshGeneration/)
   } finally { app.unmount() }
