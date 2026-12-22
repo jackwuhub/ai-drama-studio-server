@@ -33,10 +33,11 @@ def main():
     parser.add_argument('--run-id', required=True, help='Stable unique ID for this run; retain it if the response is lost.')
     parser.add_argument('--items', type=int, choices=range(1, 501), metavar='1..500', default=200)
     parser.add_argument('--wave-size', type=int, choices=range(1, 231), metavar='1..230', default=200)
+    parser.add_argument('--preflight', action='store_true', help='Check the authenticated status route without creating jobs.')
     parser.add_argument('--execute', action='store_true', help='Authorize the requested number of potentially billable jobs.')
     args = parser.parse_args()
-    if not args.execute or not re.fullmatch(r'[a-zA-Z0-9_-]{8,64}', args.run_id):
-        parser.error('Provide --execute and a run ID of 8–64 letters, digits, underscores or hyphens.')
+    if args.execute == args.preflight or not re.fullmatch(r'[a-zA-Z0-9_-]{8,64}', args.run_id):
+        parser.error('Choose exactly one of --preflight or --execute and provide a valid run ID.')
     key = os.getenv('ADS_BATCH_TEST_API_KEY', '').strip()
     if not key:
         parser.error('Set ADS_BATCH_TEST_API_KEY to a dedicated, budget-limited platform key.')
@@ -53,6 +54,15 @@ def main():
                                      headers={'Authorization': 'Bearer ' + key, 'Content-Type': 'application/json'})
         with opener.open(req, timeout=30) as response:
             return json.load(response)
+
+    if args.preflight:
+        # The status endpoint requires auth and accepts absent UUIDs. No
+        # submission path is contacted, even if the server is misconfigured.
+        result = post('/status', {'task_ids': ['00000000-0000-4000-8000-000000000000']})
+        if not isinstance(result.get('items'), list):
+            raise ValueError('unexpected status response')
+        print(json.dumps({'read_route_authenticated': True, 'submitted_items': 0}))
+        return 0
 
     items = [{'idempotency_key': f'{args.run_id}-{i}', 'protocol': 'chat_completions',
               'body': {'model': 'gpt-6-luna', 'stream': False, 'messages': [{'role': 'user', 'content': '你好'}]}}

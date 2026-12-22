@@ -10,6 +10,18 @@ import check_async_text_throughput as throughput
 
 
 class ThroughputTest(unittest.TestCase):
+    def test_preflight_only_contacts_status(self):
+        argv = ['script', '--preflight', '--run-id', 'fixture-check']
+        with patch.object(sys, 'argv', argv), \
+                patch.dict(throughput.os.environ, {'ADS_BATCH_TEST_API_KEY': 'fixture-only'}), \
+                patch.object(throughput.urllib.request, 'build_opener') as opener, \
+                contextlib.redirect_stdout(io.StringIO()) as capture:
+            opener.return_value.open.return_value = io.BytesIO(b'{"items":[]}')
+            self.assertEqual(throughput.main(), 0)
+        opener.return_value.open.assert_called_once()
+        self.assertTrue(opener.return_value.open.call_args.args[0].full_url.endswith('/status'))
+        self.assertEqual(json.loads(capture.getvalue())['submitted_items'], 0)
+
     def test_one_submission_and_independent_server_timing(self):
         ids = [str(i) for i in range(200)]
         start = datetime(2026, 12, 23, tzinfo=timezone.utc)
