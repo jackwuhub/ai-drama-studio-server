@@ -119,6 +119,7 @@ func TestAsyncTextServicePostgres(t *testing.T) {
 	}
 	calls := 0
 	truncateResponse := false
+	var signalShutdown context.CancelFunc
 	client, err := textstream.NewClient("test-only-credential", func(_ http.RoundTripper) http.RoundTripper {
 		// This replaces the transport without retaining any path to a network.
 		return asyncServiceTransport(func(r *http.Request) (*http.Response, error) {
@@ -140,6 +141,9 @@ func TestAsyncTextServicePostgres(t *testing.T) {
 			body := `{"id":"fixture-response","object":"chat.completion","model":"async-service-fixture","choices":[{"index":0,"message":{"role":"assistant","content":` + string(content) + `},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":20,"total_tokens":30}}`
 			if truncateResponse {
 				body = body[:len(body)-1] // Incomplete wire JSON, not a valid length-limited completion.
+			}
+			if signalShutdown != nil {
+				signalShutdown()
 			}
 			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body))}, nil
 		})
@@ -189,7 +193,14 @@ func TestAsyncTextServicePostgres(t *testing.T) {
 		t.Fatalf("enqueue created a call or changed wallet funds: uncharged=%v err=%v", uncharged, err)
 	}
 	store, opts, _ := service.asyncQueue()
-	service.dispatchAsyncText(ctx, store, opts)
+	workerCtx, cancelWorker := context.WithCancel(ctx)
+	defer cancelWorker()
+	signalShutdown = cancelWorker // AFTER handoff, BEFORE the text is delivered.
+	service.dispatchAsyncText(workerCtx, store, opts)
+	signalShutdown = nil
+	if !errors.Is(workerCtx.Err(), context.Canceled) {
+		t.Fatal("fixture did not simulate shutdown")
+	}
 	if result, err := service.AsyncTextTaskResult(ctx, user, key, first.TaskID); err != nil || result.Text != completed || result.ExpiresAt.Before(time.Now()) || calls != 1 {
 		t.Fatalf("expected exactly one first dispatch and complete persistent result: %+v calls=%d err=%v", result, calls, err)
 	}

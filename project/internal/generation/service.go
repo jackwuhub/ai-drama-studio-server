@@ -864,7 +864,14 @@ func (s *Service) submitWithHandoff(ctx context.Context, tx pgx.Tx, req SubmitRe
 		if req.TextProtocol != "" {
 			stream = textWire.stream(clients.Text, stream)
 		}
-		relay := textRelay{ctx: ctx, emit: emit, bytesWritten: req.TextStreamBytesWritten, onForwarded: onForwarded}
+		relayContext := ctx
+		if handoff != nil {
+			// A signal stops new claims, not result delivery for a task that
+			// already crossed the durable handoff. Its sink is storage, not a
+			// live HTTP connection; keep it alive for the upstream work budget.
+			relayContext = work
+		}
+		relay := textRelay{ctx: relayContext, emit: emit, bytesWritten: req.TextStreamBytesWritten, onForwarded: onForwarded}
 		text, err = stream(work, payload, relay.forward)
 		textResponseSeen = relay.responseSeen
 		if errors.Is(err, ErrTextProtocolOutput) && text.Complete {
