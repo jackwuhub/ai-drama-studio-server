@@ -71,7 +71,7 @@ func (s ManualStore) WorkbenchManuals(ctx context.Context, id string) ([]Workben
 		item := WorkbenchManual{Name: name, Condition: spec.condition, Available: ok, Markdown: m.Body}
 		if ok {
 			item.ManualKey, item.Version, item.Editable = spec.key, manualVersion(m.Source, m.Revision), true
-			item.Shared = strings.HasPrefix(spec.key, "core/") || spec.key == "vprompt/performance"
+			item.Shared = strings.HasPrefix(spec.key, "core/") || spec.key == "vprompt/performance" || strings.HasPrefix(id, "reference.")
 		}
 		out = append(out, item)
 	}
@@ -80,6 +80,14 @@ func (s ManualStore) WorkbenchManuals(ctx context.Context, id string) ([]Workben
 
 func manualPreviewSpecs(id string) []manualPreviewSpec {
 	var specs []manualPreviewSpec
+	for _, reference := range workbenchReferences {
+		if id == reference.id {
+			for _, key := range reference.keys {
+				specs = append(specs, manualPreviewSpec{key, reference.suggestion, false})
+			}
+			return specs
+		}
+	}
 	if option, ok := wailsOption(id); ok {
 		specs = append(specs, manualPreviewSpec{option.key, "选择该选项并执行适用的文本阶段时使用。", false})
 		switch option.Kind {

@@ -68,7 +68,7 @@ const changeStage = (value: unknown) => props.state.loadSkillRuns(String(value))
             <ul v-if="record.manuals?.length" class="skill-run-manuals">
               <li v-for="manual in record.manuals" :key="manual.path">
                 <code class="skill-run-code">{{ manual.path }}</code>
-                <div class="skill-run-meta">{{ sourceLabels.get(manual.source) ?? manual.source }} · 版本 {{ manual.revision }}</div>
+                <div class="skill-run-meta">{{ sourceLabels.get(manual.source) ?? manual.source }} · 版本 {{ manual.revision }}<span v-if="manual.part"> · {{ manual.part }}</span></div>
               </li>
             </ul>
           </details>

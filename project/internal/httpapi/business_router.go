@@ -141,9 +141,6 @@ func NewBusinessRouter(logger *slog.Logger, ping func(context.Context) error, au
 			registerGeminiGateway(beta, services.Generation, nil, lookup, lookupOffering)
 		}
 	}
-	if keyGroup != nil && services.Manuals != nil && services.Manuals.DB != nil {
-		registerWailsSkillRoutes(keyGroup, services.Manuals, services.SkillPreviews)
-	}
 	_, rawMediaAvailable := services.Generation.(RawMediaService)
 	registerCatalogRoutes(router, authentication, services.Upstream, services.Catalog, services.UpstreamExits,
 		services.TemporaryAssets != nil && services.Keys != nil && rawMediaAvailable, services.DisableModelImports, services.ModelTemplates)

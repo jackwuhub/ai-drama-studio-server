@@ -121,7 +121,7 @@ export interface SkillRun {
   option_ids: string[]
   asset_kind?: string
   recognition: { combat_hint: boolean }
-  manuals: { path: string; source: string; revision: number }[]
+  manuals: { path: string; source: string; revision: number; part?: string }[]
   created_at: string
 }
 export interface SkillRunPage { items: SkillRun[]; has_more: boolean }

@@ -118,6 +118,9 @@ func (s *Service) upstreamClients(scope string) (UpstreamClients, bool) {
 
 type SkillContext struct {
 	Stage       string   `json:"stage"`
+	Phase       string   `json:"phase,omitempty"`
+	Profile     string   `json:"profile,omitempty"`
+	Episode     int      `json:"episode,omitempty"`
 	SourceMode  string   `json:"source_mode,omitempty"`
 	StoryStyle  string   `json:"story_style,omitempty"`
 	CinemaStyle string   `json:"cinema_style,omitempty"`
@@ -315,7 +318,11 @@ func prepareGeneration(req SubmitRequest) (map[string]json.RawMessage, PostpayRe
 	if req.Skill != nil && !skillStageMatchesCapability(req.Capability, req.Skill.Stage) {
 		return nil, PostpayRequest{}, ErrStoreInput
 	}
-	if req.Skill != nil && req.Capability != "text" && (req.Skill.SourceMode != "" || req.Skill.StoryStyle != "" || req.Skill.CinemaStyle != "") {
+	if req.Skill != nil && (req.Skill.Profile != "" || req.Skill.Episode != 0) &&
+		(!skills.ValidSkillInvocation(req.Skill.Profile, req.Skill.Stage, req.Skill.Phase, req.Skill.SourceMode, req.Skill.Episode) || req.Capability != "text") {
+		return nil, PostpayRequest{}, ErrStoreInput
+	}
+	if req.Skill != nil && req.Capability != "text" && (req.Skill.Phase != "" || req.Skill.SourceMode != "" || req.Skill.StoryStyle != "" || req.Skill.CinemaStyle != "") {
 		return nil, PostpayRequest{}, ErrStoreInput // media uses option IDs, not legacy text overrides
 	}
 	if req.ValidationSkillID != "" && (!storeUUID.MatchString(req.ValidationSkillID) || req.KeyID != "" || req.Skill != nil) {
@@ -517,6 +524,9 @@ func applySkill(ctx context.Context, manuals stageAssembler, body map[string]jso
 	if err != nil {
 		return err
 	}
+	if prompt == "" {
+		return nil
+	}
 	system, _ := json.Marshal(map[string]string{"role": "system", "content": prompt})
 	body["messages"], _ = json.Marshal(append([]json.RawMessage{system}, messages...))
 	return nil
@@ -524,7 +534,7 @@ func applySkill(ctx context.Context, manuals stageAssembler, body map[string]jso
 
 func assembleTextSkill(ctx context.Context, manuals stageAssembler, skill SkillContext, story string, trace *skills.SkillTrace) (string, error) {
 	prompt, err := manuals.AssembleTextSystem(ctx, skills.StageRequest{
-		Stage: skill.Stage, SourceMode: skill.SourceMode, StoryStyle: skill.StoryStyle,
+		Stage: skill.Stage, Phase: skill.Phase, Profile: skill.Profile, Episode: skill.Episode, SourceMode: skill.SourceMode, StoryStyle: skill.StoryStyle,
 		CinemaStyle: skill.CinemaStyle, StoryText: story,
 		OptionIDs: skill.OptionIDs, AssetKind: skill.AssetKind, Trace: trace,
 	})
@@ -533,6 +543,9 @@ func assembleTextSkill(ctx context.Context, manuals stageAssembler, skill SkillC
 	}
 	if errors.Is(err, skills.ErrWailsOptionUnavailable) {
 		return "", err
+	}
+	if err == nil && prompt == "" && skill.Profile == skills.WailsRemoteProfile && skill.Stage == "storyboard" && skill.Phase == "draft" {
+		return "", nil
 	}
 	if err != nil || strings.TrimSpace(prompt) == "" {
 		return "", ErrServiceUnavailable

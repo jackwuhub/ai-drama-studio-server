@@ -152,12 +152,12 @@ func submitGenerationFor(c *gin.Context, service GenerationService, userID, keyI
 		return
 	}
 	var input struct {
-		ModelID    string                   `json:"model_id"`
-		Capability string                   `json:"capability"`
-		QuoteID    string                   `json:"quote_id"`
-		Body       json.RawMessage          `json:"body"`
-		Skill      *generation.SkillContext `json:"skill"`
-		SkillID    string                   `json:"validation_skill_id"`
+		ModelID    string          `json:"model_id"`
+		Capability string          `json:"capability"`
+		QuoteID    string          `json:"quote_id"`
+		Body       json.RawMessage `json:"body"`
+		Skill      json.RawMessage `json:"skill"`
+		SkillID    string          `json:"validation_skill_id"`
 	}
 	body, err := limitGenerationBody(c)
 	if err == nil {
@@ -182,6 +182,10 @@ func submitGenerationFor(c *gin.Context, service GenerationService, userID, keyI
 		authError(c, http.StatusUnprocessableEntity, "INVALID_INPUT", "需要模型、生成类型和请求参数")
 		return
 	}
+	if len(input.Skill) != 0 {
+		authError(c, http.StatusUnprocessableEntity, "INVALID_INPUT", "Skill 调用请使用 POST /v1/chat/completions")
+		return
+	}
 	var emit func([]byte) error
 	switch input.Capability {
 	case "text":
@@ -201,7 +205,7 @@ func submitGenerationFor(c *gin.Context, service GenerationService, userID, keyI
 		authError(c, http.StatusUnprocessableEntity, "INVALID_INPUT", "无效生成类型")
 		return
 	}
-	if (!operatorValidation && input.SkillID != "") || (operatorValidation && input.Skill != nil) {
+	if !operatorValidation && input.SkillID != "" {
 		generationError(c, generation.ErrStoreInput)
 		return
 	}
@@ -212,7 +216,7 @@ func submitGenerationFor(c *gin.Context, service GenerationService, userID, keyI
 	}
 	request := generation.SubmitRequest{
 		UserID: userID, KeyID: keyID, ModelID: model.LegacyID, AcceptedModel: model, Capability: input.Capability,
-		QuoteID: input.QuoteID, IdempotencyKey: key, Body: input.Body, Skill: input.Skill,
+		QuoteID: input.QuoteID, IdempotencyKey: key, Body: input.Body,
 	}
 	if input.SkillID != "" {
 		if !requiredID(c, input.SkillID) {

@@ -16,6 +16,21 @@ type WailsStage struct {
 	AssetKinds  []string `json:"asset_kinds,omitempty"`
 }
 
+const (
+	WailsPhotographyPhase = "photography"
+	WailsLockedVideoPhase = "locked_refinement"
+)
+
+func ValidWailsSourceMode(stage, mode string) bool {
+	return mode == "" || stage == "script" && mode == "script"
+}
+
+func ValidWailsSkillPhase(stage, phase string) bool {
+	return phase == "" || stage == "storyboard" && phase == WailsPhotographyPhase || stage == "video_prompt" && phase == WailsLockedVideoPhase
+}
+
+var photographyFoundationKeys = []string{"core/47_camera_essentials", "library/cinema/_base", "library/cinema/_nature", "library/cinema/_taxonomy", "library/cinema/_vocabulary"}
+
 func WailsStages() []WailsStage {
 	return []WailsStage{
 		{"outline", "故事大纲", "从创意、小说或现成剧本提炼故事结构。", []string{"story"}, nil},
@@ -23,7 +38,7 @@ func WailsStages() []WailsStage {
 		{"script", "剧本", "撰写对白和场景，或整理已有剧本；可选题材、时代、画风和摄影。", []string{"story", "era", "art", "cinema"}, nil},
 		{"storyboard", "分镜", "将剧本转成镜头、调度与表演。", []string{"story", "cinema"}, nil},
 		{"derivatives", "衍生资产", "根据基础设定拆分服装、状态等资产变体。", []string{}, nil},
-		{"asset_prompt", "资产图提示词", "按角色、场景或道具编写出图提示词。", []string{"art", "era"}, []string{"character", "scene", "prop", "character_derivative", "scene_derivative", "prop_derivative"}},
+		{"asset_prompt", "资产图提示词", "按角色、场景或道具编写出图提示词；摄影仅用于场景设定图。", []string{"art", "era", "cinema"}, []string{"character", "scene", "prop", "character_derivative", "scene_derivative", "prop_derivative"}},
 		{"video_prompt", "视频提示词精修", "按目标视频模型的写作协议和分镜事实优化提示词。", []string{"video_profile", "story", "cinema"}, nil},
 	}
 }
@@ -43,6 +58,9 @@ type WailsOption struct {
 func (o WailsOption) HasUploadedPreview() bool { return o.hasPreview }
 
 func (o WailsOption) supportsStage(stage WailsStage) bool {
+	if o.custom && o.Kind == "cinema" && stage.ID == "asset_prompt" {
+		return false // Uploaded cinema options keep their existing DB stage contract.
+	}
 	return containsString(stage.OptionKinds, o.Kind) && (o.stages == nil || containsString(o.stages, stage.ID))
 }
 
@@ -94,9 +112,20 @@ func wailsOptionKeys(stage string, option WailsOption) []string {
 // WailsOptions only returns curated metadata whose required text exists. SQL
 // The public projection never returns private prompt bodies.
 func (s ManualStore) WailsOptions(ctx context.Context, stageID string) ([]WailsOption, error) {
+	return s.WailsSceneOptions(ctx, stageID, "", "")
+}
+
+func (s ManualStore) WailsSceneOptions(ctx context.Context, stageID, phase, assetKind string) ([]WailsOption, error) {
 	stage, ok := wailsStage(stageID)
-	if !ok {
+	if !ok || !ValidWailsSkillPhase(stageID, phase) || assetKind != "" && !containsString(stage.AssetKinds, assetKind) {
 		return nil, ErrInvalidManual
+	}
+	if phase == WailsPhotographyPhase {
+		stage.OptionKinds = []string{"cinema"}
+	} else if phase == WailsLockedVideoPhase {
+		stage.OptionKinds = []string{"video_profile"}
+	} else if stageID == "asset_prompt" && assetKind != "scene" {
+		stage.OptionKinds = []string{"art", "era"}
 	}
 	out := []WailsOption{}
 	if len(stage.OptionKinds) == 0 {
@@ -104,6 +133,9 @@ func (s ManualStore) WailsOptions(ctx context.Context, stageID string) ([]WailsO
 	}
 	var candidates []WailsOption
 	var keys []string
+	if phase == WailsPhotographyPhase {
+		keys = append(keys, photographyFoundationKeys...)
+	}
 	custom, err := s.customWailsOptions(ctx)
 	if err != nil {
 		return nil, err
@@ -125,6 +157,9 @@ func (s ManualStore) WailsOptions(ctx context.Context, stageID string) ([]WailsO
 	found, err := s.availableManualKeys(ctx, keys)
 	if err != nil {
 		return nil, err
+	}
+	if phase == WailsPhotographyPhase && !allManualKeysPresent(found, photographyFoundationKeys) {
+		return out, nil
 	}
 	for _, option := range candidates {
 		if option.custom {
@@ -177,6 +212,9 @@ func (s ManualStore) wailsSelection(ctx context.Context, req StageRequest) (requ
 	if !ok || len(req.OptionIDs) > len(stage.OptionKinds) {
 		return nil, nil, ErrInvalidManual
 	}
+	if req.Phase != "" && (req.StoryStyle != "" || req.CinemaStyle != "") {
+		return nil, nil, ErrInvalidManual // Use the canonical photography option ID.
+	}
 	if req.Stage == "asset_prompt" {
 		if !containsString(stage.AssetKinds, req.AssetKind) {
 			return nil, nil, ErrInvalidManual
@@ -192,6 +230,9 @@ func (s ManualStore) wailsSelection(ctx context.Context, req StageRequest) (requ
 			return nil, nil, err
 		}
 		if !option.supportsStage(stage) || selected[option.Kind].ID != "" ||
+			(req.Phase == WailsPhotographyPhase && option.Kind != "cinema") ||
+			(req.Phase == WailsLockedVideoPhase && option.Kind != "video_profile") ||
+			(req.Stage == "asset_prompt" && option.Kind == "cinema" && req.AssetKind != "scene") ||
 			(option.Kind == "story" && strings.TrimSpace(req.StoryStyle) != "") ||
 			(option.Kind == "cinema" && strings.TrimSpace(req.CinemaStyle) != "") {
 			return nil, nil, ErrInvalidManual
@@ -210,6 +251,15 @@ func (s ManualStore) wailsSelection(ctx context.Context, req StageRequest) (requ
 		if kind == "art" && req.Stage == "asset_prompt" && !option.custom {
 			optional = append(optional, strings.TrimSuffix(option.key, "/style")+"/art_prompt/art_"+req.AssetKind)
 		}
+	}
+	if req.Stage == "asset_prompt" && (req.AssetKind == "character" || req.AssetKind == "scene" || req.AssetKind == "prop") {
+		optional = append(optional, "library/art/_shared/art_prompt/art_"+req.AssetKind+".md")
+	}
+	if req.Stage == "asset_prompt" && req.AssetKind == "scene" {
+		if selected["cinema"].ID == "" {
+			optional = append(optional, "library/cinema/nolan-imax/camera")
+		}
+		optional = append(optional, "library/cinema/_base")
 	}
 	return required, optional, nil
 }

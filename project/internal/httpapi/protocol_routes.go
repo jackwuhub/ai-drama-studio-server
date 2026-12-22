@@ -230,7 +230,11 @@ func parseTextProtocolInput(raw []byte, protocol generation.TextProtocol) (proto
 	if err != nil {
 		return input, err
 	}
-	input.skill, err = takeGatewaySkill(body)
+	if protocol == generation.TextOpenAI {
+		input.skill, err = takeGatewaySkill(body)
+	} else {
+		err = rejectSkillOutsideChat(body)
+	}
 	if err != nil {
 		return input, err
 	}

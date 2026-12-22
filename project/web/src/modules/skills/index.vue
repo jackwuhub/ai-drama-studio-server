@@ -9,7 +9,7 @@ defineProps<{ state: WorkspaceState }>()
 <template>
   <a-card class="skill-workbench-card" data-workspace-collection :data-workspace-collection-settled="state.skillCatalog || state.skillCatalogError ? '' : undefined">
     <a-tabs :active-key="state.skillTab" aria-label="Skill 工作台视图" @change="state.chooseSkillTab">
-      <a-tab-pane key="catalog" tab="分类与预览" :disabled="state.busy && state.skillTab !== 'catalog'">
+      <a-tab-pane key="catalog" tab="配置与预览" :disabled="state.busy && state.skillTab !== 'catalog'">
         <SkillCatalogView v-if="state.skillTab === 'catalog'" :state="state" />
       </a-tab-pane>
       <a-tab-pane key="runs" tab="调用记录" :disabled="state.busy && state.skillTab !== 'runs'">

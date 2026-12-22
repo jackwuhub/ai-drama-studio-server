@@ -195,14 +195,13 @@ func rawMediaSubmitForModel(service RawMediaService, protocol generation.RawMedi
 			generationError(c, err)
 			return
 		}
-		skill, err := takeGatewaySkill(fields)
-		if err != nil {
-			generationError(c, generation.ErrStoreInput)
+		if err := rejectSkillOutsideChat(fields); err != nil {
+			authError(c, http.StatusUnprocessableEntity, "INVALID_INPUT", err.Error())
 			return
 		}
 		// For the OpenAI-shaped protocols, the raw submitter expects the ID in
 		// the body. Video multipart already resolved it before checking limits.
-		rewrite := skill != nil
+		rewrite := false
 		if protocol != generation.RawGeminiImage && !videoMultipart {
 			var name string
 			if json.Unmarshal(fields["model"], &name) == nil && validRawMediaModelName(name) {
@@ -227,7 +226,7 @@ func rawMediaSubmitForModel(service RawMediaService, protocol generation.RawMedi
 			modelID = model.LegacyID
 		}
 		res, err := service.SubmitRawMedia(c.Request.Context(), generation.RawMediaRequest{UserID: userID,
-			KeyID: keyID, IdempotencyKey: idem, ModelID: modelID, AcceptedModel: model, Protocol: protocol, Body: payload, VideoFiles: videoFiles, VideoMultipart: videoMultipart, Skill: skill})
+			KeyID: keyID, IdempotencyKey: idem, ModelID: modelID, AcceptedModel: model, Protocol: protocol, Body: payload, VideoFiles: videoFiles, VideoMultipart: videoMultipart})
 		writeRawMedia(c, service, userID, keyID, protocol, res, err, responseFormat)
 	}
 }

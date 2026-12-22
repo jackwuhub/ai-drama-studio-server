@@ -31,6 +31,9 @@ func parseUploadedSkillID(id string) (string, bool) {
 func uploadStages(kind string, selected []string) ([]string, error) {
 	var allowed []string
 	for _, stage := range WailsStages() {
+		if kind == "cinema" && stage.ID == "asset_prompt" {
+			continue
+		}
 		if containsString(stage.OptionKinds, kind) {
 			allowed = append(allowed, stage.ID)
 		}

@@ -56,7 +56,7 @@ Authorization: Bearer <平台 API Key>
 
 ## 3. 模型使用教学
 
-**用平台 API Key 调第 2 节返回的标准端点。** 无论是否使用 Skill，都走同一个端点，不先调用报价接口。以下为最小请求示例；实际参数以型号配置为准。新生成请求建议加 `Idempotency-Key: <本次请求UUID>`；超时先查任务，不换键自动重发。
+**用平台 API Key 调第 2 节返回的标准端点，不先调用报价接口。** 以下是普通生成示例；使用远程 Skill 编排文字时统一走第 9 节的 Chat 入口。新生成请求建议加 `Idempotency-Key: <本次请求UUID>`；超时先查任务，不换键自动重发。
 
 - **放行与扣费：** 可用积分不大于零，或可信的单次费用超过可用余额，拒绝新任务。按次计费（含流文本）以及以冻结规则可计算额度的媒体请求会在提交前预占适用额度；预占不是实扣。按 Token／阶梯计价的文本不按理论最大输出预占，正余额且 Key、模型和参数检查通过即可开始生成；结束后按核实的账单和冻结价格结算。实际费用超出原可用积分时，已获准的流不中止，新请求待充值恢复为正后再放行。
 - **流文本断连：** 平台能确认首个上游连接在发送 HTTP 请求前失败时，会在同一个平台任务内最多再连一次，不再预占或创建第二单。若可能已经发出、已见上游响应或已输出部分文本，不盲目重发。同一幂等键复查原任务，不重播已结束的流；用户如明确另发一次新生成，用新键，第二次可能单独计费。
@@ -78,7 +78,7 @@ OpenAI SDK 的 `baseURL` 为 `https://api.yuchuangworks.com/v1`；Claude、Gemin
 | 文生视频 | 动作描述 + 模型要求的视频参数 | `/v1/videos`，不传参考素材 |
 | 视频生视频 | 源视频 + 修改描述 | `/v1/videos`，选择支持 `videos` 输入的生成模型；不是超分 |
 
-以下六种场景共享第 9 节的 Skill 模块：默认不带 Skill，需要时附加同一个 `skill` 对象，不换端点。
+以下是普通生成场景。需要 Skill 的资产或视频，先按第 9 节编排提示词，再把结果送到对应媒体接口，不在媒体请求附加 `skill`。
 
 ### 文生文
 
@@ -307,40 +307,41 @@ Content-Type: application/json
 
 ## 8. Skill 获取
 
-登录后即可展示 Skill 选择器，不用填 API Key。先取阶段，再按选中的阶段获取列表：
+Wails 专用参数矩阵、当前线上与目标契约的差异及切换验收，见 [Wails 远程 Skill 接入说明](Wails-Skill接入说明.md)。
 
-```http
-GET /api/v1/skills/stages
-Authorization: Bearer <access_token>
-```
+**目录统一用 `GET /api/v1/skills`，携带用户登录 Token。** 不带查询参数返回阶段 `items` 和场景 `scenes`；带 `stage` 及场景所需的 `phase`、`source_mode` 或 `asset_kind` 返回 `items:[{id,kind,label,preview_url?}]`；带 `preview=<选项ID>` 返回样图字节，不与阶段参数混用。存在 `preview_url` 时用同一登录 Token 自动加载，只供展示。旧的 `/skills/stages`、`/skills/options`、`/skills/previews/:id` 和 `/v1/skills` 目录不再提供。客户端不下载私有手册正文。
 
-```http
-GET /api/v1/skills/options?stage=script
-Authorization: Bearer <access_token>
-```
+## 9. Skill 调用：统一文字入口
 
-例如列表可返回 `{"items":[{"id":"story.wuxia","kind":"story","label":"武侠","preview_url":"/api/v1/skills/previews/story.wuxia"}]}`。界面显示 `label`、按 `kind` 分组。**有 `preview_url` 就随列表自动加载封面，不用用户再点一次。** JSON 返回的是图片地址，不包含图片数据；实际图片请求如下，同样用登录 Token：
-
-```http
-GET /api/v1/skills/previews/story.wuxia
-Authorization: Bearer <access_token>
-```
-
-无图就只展示文字。封面只供展示，不作为生成素材。**客户端接口不提供 Skill 正文、私有提示词或手册下载。**
-
-## 9. Skill 使用：六种创作共用的可选模块
-
-客户端先从第 8 节的目录读取 Skill 选择项，再把**阶段 ID、选项 ID 和适用的阶段配置**组装到一个 `skill` 对象。不需要为六种创作重复实现 Skill，也不需要请求或上传手册正文。没选时直接用第 3 节的请求；选了时**路径、API Key 和响应协议不变，仅加 `skill`**。例如：
+**所有远程 Skill 都使用 `POST /v1/chat/completions`。** 通过 JSON 顶层 `skill` 参数选择场景，不为不同场景切换请求地址。服务器默认按 Wails 规则装配；不带 `skill` 时按普通聊天处理。客户端继续提供原任务契约、材料和校验，不重复附上由服务器装配的手册。示例：
 
 ```http
 POST /v1/chat/completions
 Authorization: Bearer <平台 API Key>
 Content-Type: application/json
 
-{"model":"<模型ID>","messages":[{"role":"user","content":"根据下面的大纲写一场戏：……"}],"stream":false,"skill":{"stage":"script","option_ids":["story.wuxia"]}}
+{"model":"<公开文字模型ID>","messages":[{"role":"system","content":"<Wails 原任务契约，不含已迁移手册>"},{"role":"user","content":"<本集原文和项目事实>"}],"stream":false,"skill":{"stage":"script","source_mode":"novel","episode":1,"option_ids":["story.drama"]}}
 ```
 
-- `stage` 用阶段 ID，`option_ids` 只传该阶段列表里的选项 ID，每种 `kind` 最多选一项。没有选项可省略 `option_ids`。整理已有剧本可传 `source_mode:"script"`。
-- 文生文选适用的文字创作阶段；文生图、图生图用 `stage:"asset_prompt"` 并传阶段允许的 `asset_kind`（如 `scene`）；图生视频、文生视频和视频生视频都用 `stage:"video_prompt"`。纯视频超分不带 Skill。
-- multipart 请求加一个名为 `skill` 的**文本字段**，例如 `--form-string 'skill={"stage":"asset_prompt","asset_kind":"scene"}'`，不上传 Skill 文件或封面。
-- 手册由服务端按 ID 装配。选项不可用时刷新列表让用户重新选，不静默去掉 Skill 后重发。
+| 操作 | `skill` 参数 | 选项类型 |
+|---|---|---|
+| 大纲／编剧 | `stage: outline` 或 `script`；`source_mode` 可为 `novel`、`idea`、`poem`、`news`、`sequel`、`script`，默认 `novel`；编剧可传正整数 `episode`，仅 `1` 启用首集规则 | 大纲可选题材；编剧可选题材、时代、画风、摄影；成品剧本拆分／整理不接受风格选项 |
+| 实体／衍生 | `stage: entities` 或 `derivatives` | 实体可选题材、画风、时代；衍生无选项 |
+| 直接分镜初稿 | `stage: storyboard, phase: draft` | 无选项、不注入内置手册 |
+| 定切点摄影／组内摄影切镜 | `stage: storyboard`，分别使用 `phase: photography` 或 `direct_photography` | 可选一个摄影包 |
+| 资产图提示词 | `stage: asset_prompt`；`asset_kind` 为 `character`、`scene` 或 `prop` | 可选画风、时代、题材；仅场景可选摄影 |
+| 定稿视频提示词精修 | `stage: video_prompt, phase: locked_refinement` | 可选视频协议；省略时用通用协议 |
+
+`option_ids` 每类最多一个、最多四个，使用目录返回的稳定 ID；可省略。`profile` 可省略，若仍发送只接受 `wails-v1`，不再切换旧逻辑。`stream` 与普通 Chat 一致；建议每次逻辑调用发送稳定的 `Idempotency-Key`，超时后不要换键重发。非法组合返回参数错误；手册不可用时刷新目录，不要静默改用无 Skill 请求。
+
+**最终出图、出视频只传编排后的提示词，不带 `skill`。** 旧的 `/generations`、Responses、Messages、Gemini、图片和视频端点不再接受 `skill`；它们的普通模型调用不受影响。桌面仍须在实际文字调用点接入，并保留原本的断点、结构校验和回填逻辑。
+
+Wails 新版源码在「文本 API」条目提供远程 Skill 开关，默认关闭。仅适用于官方 HTTPS Chat 地址 `https://api.yuchuangworks.com/v1`（或同源 Chat 完整地址）、该平台签发的 API Key，及明确接入的调用点。遇到自定义目录／本地手册覆盖等不兼容条件时，仍沿用桌面原来的路径；远程请求失败不自动换路径重发。升级桌面前请确认服务器已部署本节契约，不要在旧服务器开启开关。
+
+当前桌面接线范围：大纲、编剧主请求与成品剧本整理／拆分；基础实体只替换设计手册（题材、时代、媒介留在原用户消息）、衍生分析；限定为不依赖活跃续跑检查点的单组摄影；经源文件指纹核对的吉卜力／电影写实基础资产（场景摄影限诺兰／小津）；定稿视频的可编辑字段精修。补写和专项复核、直接分镜初稿、其他资产包、带检查点或多组的摄影等仍按原桌面逻辑处理。工作台用于预览服务器的解析结果，不代表桌面所有实际分支都已切换为远程。
+
+### 运营：查看手册与无费用复测
+
+运营会话可访问 `GET /api/v1/admin/skill-library` 查看索引，再传 `?path=<目录返回的路径>` 查看完整正文和生效修订。`POST /api/v1/admin/skill-rehearsal` 用同一套 `skill` 参数（字段直接放在 JSON 根对象）做无费用装配复测，返回手册路径、修订、使用片段 `part` 和字节数；不返回拼接提示词、不调用模型、不创建任务、不扣积分。
+
+运营场景选项使用 `GET /api/v1/admin/skill-options?stage=…`（可带 `phase`、`asset_kind`、`source_mode`），与用户目录共用选择规则，但使用运营 Token 和运营样图地址。工作台的上传、卡片编辑、手册保存和删除接口已下线；已有正文与历史不删除。真实调用记录仍由 `GET /api/v1/admin/skill-runs` 查看。

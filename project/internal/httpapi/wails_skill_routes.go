@@ -11,8 +11,8 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-type wailsSkillCatalog interface {
-	WailsOptions(context.Context, string) ([]skills.WailsOption, error)
+type wailsSkillOptionReader interface {
+	WailsRemoteOptions(context.Context, string, string, string, string) ([]skills.WailsOption, error)
 }
 
 type wailsSkillPreviews interface {
@@ -20,29 +20,81 @@ type wailsSkillPreviews interface {
 	Get(string) (skills.WailsPreview, bool)
 }
 
-func registerWailsSkillRoutes(group *gin.RouterGroup, catalog wailsSkillCatalog, previews wailsSkillPreviews) {
-	group.GET("/skills/stages", func(c *gin.Context) {
-		c.JSON(http.StatusOK, gin.H{"items": skills.WailsStages()})
+func registerWailsSkillRoutes(group *gin.RouterGroup, catalog wailsSkillOptionReader, previews wailsSkillPreviews) {
+	uploads, _ := catalog.(uploadedPreviewReader)
+	group.GET("/skills", func(c *gin.Context) {
+		c.Header("Cache-Control", "no-store")
+		if !validSkillQuery(c, true) {
+			return
+		}
+		stage, phase, assetKind := c.Query("stage"), c.Query("phase"), c.Query("asset_kind")
+		if id := c.Query("preview"); id != "" {
+			if stage != "" || phase != "" || assetKind != "" || c.Query("source_mode") != "" {
+				authError(c, 422, "INVALID_INPUT", "样图查询不能与阶段参数混用")
+				return
+			}
+			serveSkillPreview(c, id, previews, uploads)
+			return
+		}
+		if stage == "" {
+			if phase != "" || assetKind != "" || c.Query("source_mode") != "" {
+				authError(c, 422, "INVALID_INPUT", "请选择有效的 Skill 阶段")
+				return
+			}
+			c.JSON(http.StatusOK, gin.H{"items": skills.WailsRemoteStages(), "scenes": []gin.H{
+				{"profile": skills.WailsRemoteProfile, "stage": "storyboard", "phase": "draft", "label": "直接分镜初稿", "option_kinds": []string{}},
+				{"profile": skills.WailsRemoteProfile, "stage": "storyboard", "phase": "direct_photography", "label": "组内摄影切镜", "option_kinds": []string{"cinema"}},
+				{"stage": "storyboard", "phase": skills.WailsPhotographyPhase, "label": "定稿摄影", "option_kinds": []string{"cinema"}},
+				{"stage": "video_prompt", "phase": skills.WailsLockedVideoPhase, "label": "定稿视频提示词精修", "option_kinds": []string{"video_profile"}},
+				{"stage": "asset_prompt", "asset_kind": "scene", "label": "场景设定图", "option_kinds": []string{"art", "era", "cinema"}},
+				{"stage": "asset_prompt", "asset_kind": "character", "label": "角色设定图", "option_kinds": []string{"art", "era"}},
+				{"stage": "asset_prompt", "asset_kind": "prop", "label": "道具设定图", "option_kinds": []string{"art", "era"}},
+			}})
+			return
+		}
+		serveSkillOptions(c, catalog, previews, group.BasePath()+"/skills?preview=")
 	})
-	group.GET("/skills/options", func(c *gin.Context) {
-		items, err := catalog.WailsOptions(c.Request.Context(), c.Query("stage"))
-		if errors.Is(err, skills.ErrInvalidManual) {
-			authError(c, 422, "INVALID_INPUT", "请选择有效的 Skill 阶段")
-			return
-		}
-		if err != nil {
-			authError(c, 500, "INTERNAL_ERROR", "Skill 目录暂不可用")
-			return
-		}
-		for i := range items {
-			if previews.Has(items[i].ID) || items[i].HasUploadedPreview() {
-				items[i].PreviewURL = group.BasePath() + "/skills/previews/" + items[i].ID
+}
+
+func validSkillQuery(c *gin.Context, allowPreview bool) bool {
+	for key, values := range c.Request.URL.Query() {
+		if len(values) == 1 && values[0] != "" {
+			switch key {
+			case "stage", "phase", "asset_kind", "source_mode":
+				continue
+			case "preview":
+				if allowPreview {
+					continue
+				}
 			}
 		}
-		c.JSON(http.StatusOK, gin.H{"items": items})
-	})
-	uploads, _ := catalog.(uploadedPreviewReader)
-	group.GET("/skills/previews/:id", skillPreviewHandler(previews, uploads))
+		authError(c, 422, "INVALID_INPUT", "Skill 目录查询参数无效")
+		return false
+	}
+	return true
+}
+
+func serveSkillOptions(c *gin.Context, catalog wailsSkillOptionReader, previews wailsSkillPreviews, previewPrefix string) {
+	stage := c.Query("stage")
+	if stage == "" {
+		authError(c, 422, "INVALID_INPUT", "请选择有效的 Skill 阶段")
+		return
+	}
+	items, err := catalog.WailsRemoteOptions(c.Request.Context(), stage, c.Query("phase"), c.Query("source_mode"), c.Query("asset_kind"))
+	if errors.Is(err, skills.ErrInvalidManual) {
+		authError(c, 422, "INVALID_INPUT", "请选择有效的 Skill 阶段")
+		return
+	}
+	if err != nil {
+		authError(c, 500, "INTERNAL_ERROR", "Skill 目录暂不可用")
+		return
+	}
+	for i := range items {
+		if previews.Has(items[i].ID) || items[i].HasUploadedPreview() {
+			items[i].PreviewURL = previewPrefix + items[i].ID
+		}
+	}
+	c.JSON(http.StatusOK, gin.H{"items": items})
 }
 
 type uploadedPreviewReader interface {
@@ -51,39 +103,119 @@ type uploadedPreviewReader interface {
 
 func skillPreviewHandler(previews wailsSkillPreviews, uploads uploadedPreviewReader) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		asset, ok := previews.Get(c.Param("id"))
-		if !ok && uploads != nil {
-			var err error
-			asset, err = uploads.UploadedSkillPreview(c.Request.Context(), c.Param("id"))
-			if err != nil && !errors.Is(err, skills.ErrManualMissing) {
-				skillWorkbenchError(c, err)
-				return
-			}
-			ok = err == nil
-		}
-		if !ok {
-			authError(c, 404, "NOT_FOUND", "样图不存在")
+		serveSkillPreview(c, c.Param("id"), previews, uploads)
+	}
+}
+
+func serveSkillPreview(c *gin.Context, id string, previews wailsSkillPreviews, uploads uploadedPreviewReader) {
+	asset, ok := previews.Get(id)
+	if !ok && uploads != nil {
+		var err error
+		asset, err = uploads.UploadedSkillPreview(c.Request.Context(), id)
+		if err != nil && !errors.Is(err, skills.ErrManualMissing) {
+			skillWorkbenchError(c, err)
 			return
 		}
-		c.Header("X-Content-Type-Options", "nosniff")
-		c.Data(200, asset.MIME, asset.Data)
+		ok = err == nil
 	}
+	if !ok {
+		authError(c, 404, "NOT_FOUND", "样图不存在")
+		return
+	}
+	c.Header("X-Content-Type-Options", "nosniff")
+	c.Data(200, asset.MIME, asset.Data)
 }
 
 type workbenchCatalogReader interface {
 	WorkbenchCatalog(context.Context) ([]skills.WorkbenchCategory, error)
 }
 
-type workbenchActions interface {
-	uploadedPreviewReader
+type workbenchLibraryReader interface {
+	Library(context.Context) (skills.ManualLibrary, error)
+	Document(context.Context, string) (skills.ManualDocument, error)
+}
+
+type workbenchSkillResolver interface {
+	AssembleTextSystem(context.Context, skills.StageRequest) (string, error)
+}
+
+type workbenchManualReader interface {
 	WorkbenchManuals(context.Context, string) ([]skills.WorkbenchManual, error)
-	CreateWorkbenchUpload(context.Context, string, skills.WorkbenchUpload) (string, error)
-	DeleteWorkbenchUpload(context.Context, string, string) error
-	EditWorkbenchSkill(context.Context, string, string, skills.WorkbenchEdit) error
-	SaveWorkbenchManual(context.Context, string, string, skills.WorkbenchManualEdit) error
 }
 
 func registerSkillWorkbenchCatalog(admin *gin.RouterGroup, reader workbenchCatalogReader, previews wailsSkillPreviews) {
+	const previewsPath = "/skill-catalog/previews/"
+	if options, ok := reader.(wailsSkillOptionReader); ok {
+		admin.GET("/skill-options", func(c *gin.Context) {
+			c.Header("Cache-Control", "no-store")
+			if validSkillQuery(c, false) {
+				serveSkillOptions(c, options, previews, admin.BasePath()+previewsPath)
+			}
+		})
+	}
+	if resolver, ok := reader.(workbenchSkillResolver); ok {
+		admin.POST("/skill-rehearsal", func(c *gin.Context) {
+			var input struct {
+				Stage      string   `json:"stage"`
+				Phase      string   `json:"phase"`
+				Profile    string   `json:"profile"`
+				Episode    int      `json:"episode"`
+				AssetKind  string   `json:"asset_kind"`
+				SourceMode string   `json:"source_mode"`
+				OptionIDs  []string `json:"option_ids"`
+				StoryText  string   `json:"story_text"`
+			}
+			decoder := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, 64<<10))
+			decoder.DisallowUnknownFields()
+			if err := decoder.Decode(&input); err != nil || decoder.Decode(new(any)) != io.EOF {
+				skillWorkbenchError(c, skills.ErrInvalidManual)
+				return
+			}
+			if input.Profile == "" {
+				input.Profile = skills.WailsRemoteProfile
+			}
+			if input.Profile != skills.WailsRemoteProfile || !skills.ValidSkillInvocation(input.Profile, input.Stage, input.Phase, input.SourceMode, input.Episode) {
+				skillWorkbenchError(c, skills.ErrInvalidManual)
+				return
+			}
+			trace := skills.SkillTrace{Manuals: []skills.SkillManualRef{}}
+			prompt, err := resolver.AssembleTextSystem(c.Request.Context(), skills.StageRequest{
+				Stage: input.Stage, Phase: input.Phase, Profile: input.Profile, Episode: input.Episode, AssetKind: input.AssetKind, SourceMode: input.SourceMode,
+				OptionIDs: input.OptionIDs, StoryText: input.StoryText, Trace: &trace,
+			})
+			if errors.Is(err, skills.ErrWailsOptionUnavailable) {
+				authError(c, 422, "SKILL_OPTION_UNAVAILABLE", "所选手册未配置或已不可用")
+				return
+			}
+			if err != nil {
+				skillWorkbenchError(c, err)
+				return
+			}
+			c.Header("Cache-Control", "no-store")
+			c.JSON(http.StatusOK, gin.H{"stage": input.Stage, "phase": input.Phase, "manuals": trace.Manuals, "recognition": trace.Recognition, "assembled_bytes": len(prompt)})
+		})
+	}
+	if library, ok := reader.(workbenchLibraryReader); ok {
+		admin.GET("/skill-library", func(c *gin.Context) {
+			if key, detail := c.GetQuery("path"); detail {
+				document, err := library.Document(c.Request.Context(), key)
+				if err != nil {
+					skillWorkbenchError(c, err)
+					return
+				}
+				c.Header("Cache-Control", "no-store")
+				c.JSON(http.StatusOK, document)
+				return
+			}
+			result, err := library.Library(c.Request.Context())
+			if err != nil {
+				skillWorkbenchError(c, err)
+				return
+			}
+			c.Header("Cache-Control", "no-store")
+			c.JSON(http.StatusOK, result)
+		})
+	}
 	admin.GET("/skill-catalog", func(c *gin.Context) {
 		categories, err := reader.WorkbenchCatalog(c.Request.Context())
 		if err != nil {
@@ -93,106 +225,29 @@ func registerSkillWorkbenchCatalog(admin *gin.RouterGroup, reader workbenchCatal
 		for i := range categories {
 			for j := range categories[i].Items {
 				item := &categories[i].Items[j]
+				item.Editable = false
 				if previews.Has(item.ID) || item.HasUploadedPreview() {
-					item.PreviewURL = admin.BasePath() + "/skill-catalog/previews/" + item.ID
+					item.PreviewURL = admin.BasePath() + previewsPath + item.ID
 				}
 			}
 		}
 		c.JSON(http.StatusOK, gin.H{"categories": categories})
 	})
-	actions, _ := reader.(workbenchActions)
-	admin.GET("/skill-catalog/previews/:id", skillPreviewHandler(previews, actions))
-	if actions == nil {
-		return
-	}
-	admin.GET("/skill-catalog/:id", func(c *gin.Context) {
-		items, err := actions.WorkbenchManuals(c.Request.Context(), c.Param("id"))
-		if err != nil {
-			skillWorkbenchError(c, err)
-			return
-		}
-		c.JSON(http.StatusOK, gin.H{"items": items})
-	})
-	admin.PUT("/skill-catalog/:id/manual", func(c *gin.Context) {
-		var input skills.WorkbenchManualEdit
-		d := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, 6*skills.MaxManualBytes+4096))
-		d.DisallowUnknownFields()
-		if d.Decode(&input) != nil || d.Decode(new(any)) != io.EOF {
-			skillWorkbenchError(c, skills.ErrInvalidManual)
-			return
-		}
-		if err := actions.SaveWorkbenchManual(c.Request.Context(), OperatorID(c), c.Param("id"), input); err != nil {
-			skillWorkbenchError(c, err)
-			return
-		}
-		c.Status(http.StatusNoContent)
-	})
-	admin.POST("/skill-catalog", func(c *gin.Context) {
-		input, ok := readWorkbenchUpload(c)
-		if !ok {
-			return
-		}
-		id, err := actions.CreateWorkbenchUpload(c.Request.Context(), OperatorID(c), input)
-		if err != nil {
-			skillWorkbenchError(c, err)
-			return
-		}
-		c.JSON(http.StatusCreated, gin.H{"id": id})
-	})
-	admin.PATCH("/skill-catalog/:id", func(c *gin.Context) {
-		var input skills.WorkbenchEdit
-		d := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, 8192))
-		d.DisallowUnknownFields()
-		if d.Decode(&input) != nil || d.Decode(new(any)) != io.EOF || len(input.Stages) == 0 {
-			skillWorkbenchError(c, skills.ErrInvalidManual)
-			return
-		}
-		if err := actions.EditWorkbenchSkill(c.Request.Context(), OperatorID(c), c.Param("id"), input); err != nil {
-			skillWorkbenchError(c, err)
-			return
-		}
-		c.Status(http.StatusNoContent)
-	})
-	admin.DELETE("/skill-catalog/:id", func(c *gin.Context) {
-		if err := actions.DeleteWorkbenchUpload(c.Request.Context(), OperatorID(c), c.Param("id")); err != nil {
-			skillWorkbenchError(c, err)
-			return
-		}
-		c.Status(http.StatusNoContent)
-	})
-}
-
-func readWorkbenchUpload(c *gin.Context) (skills.WorkbenchUpload, bool) {
-	const maxWire = 13 << 20
-	var raw struct {
-		Kind       string          `json:"kind"`
-		Label      string          `json:"label"`
-		Suggestion string          `json:"suggestion"`
-		Markdown   string          `json:"markdown"`
-		Preview    []byte          `json:"preview_base64"`
-		Stages     json.RawMessage `json:"stages"`
-	}
-	d := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, maxWire))
-	d.DisallowUnknownFields()
-	err := d.Decode(&raw)
-	if err == nil {
-		err = d.Decode(new(any))
-		if err == io.EOF {
-			var stages []string
-			if raw.Stages != nil && (json.Unmarshal(raw.Stages, &stages) != nil || len(stages) == 0) {
-				skillWorkbenchError(c, skills.ErrInvalidManual)
-				return skills.WorkbenchUpload{}, false
+	uploads, _ := reader.(uploadedPreviewReader)
+	admin.GET(previewsPath+":id", skillPreviewHandler(previews, uploads))
+	if manuals, ok := reader.(workbenchManualReader); ok {
+		admin.GET("/skill-catalog/:id", func(c *gin.Context) {
+			items, err := manuals.WorkbenchManuals(c.Request.Context(), c.Param("id"))
+			if err != nil {
+				skillWorkbenchError(c, err)
+				return
 			}
-			return skills.WorkbenchUpload{Kind: raw.Kind, Label: raw.Label, Suggestion: raw.Suggestion, Markdown: raw.Markdown, Preview: raw.Preview, Stages: stages}, true
-		}
+			for i := range items {
+				items[i].Editable = false
+			}
+			c.JSON(http.StatusOK, gin.H{"items": items})
+		})
 	}
-	var tooLarge *http.MaxBytesError
-	if errors.As(err, &tooLarge) {
-		authError(c, 413, "PAYLOAD_TOO_LARGE", "上传内容超过大小限制")
-	} else {
-		skillWorkbenchError(c, skills.ErrInvalidManual)
-	}
-	return skills.WorkbenchUpload{}, false
 }
 
 func skillWorkbenchError(c *gin.Context, err error) {
@@ -200,15 +255,7 @@ func skillWorkbenchError(c *gin.Context, err error) {
 	case errors.Is(err, skills.ErrManualMissing):
 		authError(c, 404, "NOT_FOUND", "Skill 或样图不存在")
 	case errors.Is(err, skills.ErrInvalidManual):
-		authError(c, 422, "INVALID_INPUT", "检查分类、适用功能、名称、使用场景、Markdown 和 PNG/JPEG 样图")
-	case errors.Is(err, skills.ErrBuiltinSkill):
-		authError(c, 409, "BUILTIN_SKILL", "内置 Skill 不可删除")
-	case errors.Is(err, skills.ErrSkillNameExists):
-		authError(c, 409, "SKILL_NAME_EXISTS", "同分类已有同名 Skill")
-	case errors.Is(err, skills.ErrSkillNotEditable):
-		authError(c, 409, "SKILL_NOT_EDITABLE", "固定流程规则不可编辑")
-	case errors.Is(err, skills.ErrRevisionConflict):
-		authError(c, 409, "CONFLICT", "手册已被修改或移除，请读取最新版本后再保存")
+		authError(c, 422, "INVALID_INPUT", "Skill 请求参数无效")
 	default:
 		authError(c, 500, "INTERNAL_ERROR", "Skill 工作台暂不可用")
 	}

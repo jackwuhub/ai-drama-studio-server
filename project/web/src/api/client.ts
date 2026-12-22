@@ -370,6 +370,21 @@ export class ApiClient implements PaymentApi {
     return query
   }
   skillCatalog() { return this.request<SkillCatalog>('/admin/skill-catalog') }
+  skillLibrary(signal?: AbortSignal) {
+    return this.request<{ items: { path: string; title: string; format: string }[] }>('/admin/skill-library', 'GET', undefined, true, undefined, signal, 'no-store')
+  }
+  skillLibraryDocument(path: string, signal?: AbortSignal) {
+    const query = new URLSearchParams({ path })
+    return this.request<{ path: string; title: string; format: string; body: string; source: string; revision: number }>(`/admin/skill-library?${query}`, 'GET', undefined, true, undefined, signal, 'no-store')
+  }
+  skillSceneOptions(scope: { stage: string; phase?: string; asset_kind?: string; source_mode?: string }, signal?: AbortSignal) {
+    const query = new URLSearchParams()
+    for (const [key, value] of Object.entries(scope)) if (value) query.set(key, value)
+    return this.request<{ items: { id: string; kind: string; label: string; preview_url?: string }[] }>(`/admin/skill-options?${query}`, 'GET', undefined, true, undefined, signal, 'no-store')
+  }
+  skillRehearsal(input: { stage: string; phase?: string; asset_kind?: string; source_mode?: string; episode?: number; option_ids?: string[]; story_text?: string }, signal?: AbortSignal) {
+    return this.request<{ manuals: { path: string; source: string; revision: number; part?: string }[]; assembled_bytes: number }>('/admin/skill-rehearsal', 'POST', input, true, undefined, signal)
+  }
   private skillCatalogItemPath(id: string) {
     if (!id || id === '.' || id === '..' || /[^a-z0-9._-]/i.test(id)) throw new ApiError('Skill 编号无效', 0)
     return `/admin/skill-catalog/${id}`
