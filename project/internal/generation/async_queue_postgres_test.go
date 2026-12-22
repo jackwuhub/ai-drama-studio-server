@@ -205,6 +205,23 @@ func TestAsyncQueueStorePostgres(t *testing.T) {
 	if _, err := store.ReadResult(ctx, user, "", replacement.ID); err != nil {
 		t.Fatalf("session owner lost history: %v", err)
 	}
+	// Replace the disposable result fixture with an already-aged row. The
+	// normal writer and retention trigger never backdate live deliveries.
+	exec(`DELETE FROM public.async_text_results WHERE job_id=$1`, replacement.ID)
+	exec(`INSERT INTO public.async_text_results(job_id,body_envelope,delivered_at,expires_at)
+		VALUES($1,decode('aa','hex'),statement_timestamp()-interval '2 minutes',statement_timestamp()-interval '1 minute')`, replacement.ID)
+	if _, err := store.ReadResult(ctx, user, "", replacement.ID); !errors.Is(err, ErrAsyncResultExpired) {
+		t.Fatalf("expired bytes readable before cleanup: %v", err)
+	}
+	if n, err := store.ExpireResults(ctx, 1); err != nil || n != 1 {
+		t.Fatalf("retention did not purge expired body: %d %v", n, err)
+	}
+	if n, err := store.ExpireResults(ctx, 1); err != nil || n != 0 {
+		t.Fatalf("retention is not idempotent: %d %v", n, err)
+	}
+	if statuses, err := store.BatchStatus(ctx, user, "", []string{replacement.ID}); err != nil || len(statuses) != 1 || statuses[0].Status != "succeeded" || statuses[0].DeliveredAt == nil || statuses[0].ResultState != "expired" {
+		t.Fatalf("purging bytes must retain delivery and settlement history: %+v %v", statuses, err)
+	}
 
 	// Two processes competing for a single real capacity slot cannot overfill.
 	start := make(chan struct{})
