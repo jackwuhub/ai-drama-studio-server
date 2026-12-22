@@ -164,6 +164,11 @@ func TestAsyncTextServicePostgres(t *testing.T) {
 	}}
 	request := SubmitRequest{UserID: user, KeyID: key, ModelID: callName, Capability: "text", TextProtocol: TextOpenAI,
 		IdempotencyKey: "async-one", Body: []byte(`{"stream":false,"messages":[{"role":"user","content":"` + prompt + `"}]}`)}
+	invalid := request
+	invalid.Body = []byte(`{"stream":false,"messages":[{"role":"user","content":"fixture"}],"max_tokens":"bad"}`)
+	if _, err := service.AdmitAsyncText(ctx, invalid); !errors.Is(err, ErrStoreInput) {
+		t.Fatalf("invalid model parameters must fail before taking capacity: %v", err)
+	}
 	first, err := service.AdmitAsyncText(ctx, request)
 	if err != nil || first.TaskID == "" || first.Replayed || calls != 0 {
 		t.Fatalf("first enqueue: %+v calls=%d err=%v", first, calls, err)

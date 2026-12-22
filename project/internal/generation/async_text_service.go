@@ -128,7 +128,11 @@ func (s *Service) AdmitAsyncText(ctx context.Context, req SubmitRequest) (AsyncT
 		if err != nil {
 			return err
 		}
-		if _, err := contract.textWire(TextOpenAI); err != nil {
+		wire, err := contract.textWire(TextOpenAI)
+		if err != nil {
+			return err
+		}
+		if err := validateAsyncTextIntake(body, contract, wire, a.UpstreamModel); err != nil {
 			return err
 		}
 		terms.ConfigToken, terms.PriceID, terms.Scope, terms.UpstreamModel = a.ID, a.Price.ID, a.CredentialScope, a.UpstreamModel
@@ -155,6 +159,32 @@ func (s *Service) AdmitAsyncText(ctx context.Context, req SubmitRequest) (AsyncT
 	snapshot, _ := json.Marshal(terms)
 	receipt, err = store.Enqueue(ctx, AsyncQueueIntake{ID: id, UserID: req.UserID, KeyID: req.KeyID, OfferingID: target.OfferingID, ItemKey: req.IdempotencyKey, Fingerprint: fingerprint, Protocol: string(TextOpenAI), QuotaScope: quota, AcceptanceSnapshot: snapshot, PayloadEnvelope: sealed, MaxWait: 30 * time.Minute, IdempotencyTTL: 7 * 24 * time.Hour})
 	return AsyncTextAdmission{TaskID: receipt.ID, Replayed: receipt.Replayed}, err
+}
+
+// Run the same local Chat parameter and wire checks before acknowledging an
+// item. Dispatch still revalidates against the frozen terms and admission rules.
+// Copy the request fields so defaults, clamping and adapter changes never alter
+// the persisted inbound request or its idempotency fingerprint.
+func validateAsyncTextIntake(body map[string]json.RawMessage, contract dispatchContract, wire, upstreamModel string) error {
+	fields := make(map[string]json.RawMessage, len(body)+1)
+	for key, value := range body {
+		fields[key] = value
+	}
+	if err := validateTextTemperature(TextOpenAI, fields, contract.PlatformTextTemperature); err != nil {
+		return err
+	}
+	if err := applyPublishedTextDefault(TextOpenAI, fields, contract.DefaultOutputTokens); err != nil {
+		return err
+	}
+	if _, err := constrainChatOutput(fields, contract.MaxOutputTokens, true); err != nil {
+		return err
+	}
+	fields["model"], _ = json.Marshal(upstreamModel)
+	w, _, err := prepareTextProtocol(TextOpenAI, wire, fields)
+	if err == nil && w.streaming {
+		return ErrStoreInput
+	}
+	return err
 }
 
 func (s *Service) AsyncTextTaskStatuses(ctx context.Context, owner, key string, ids []string) ([]AsyncTextTaskStatus, error) {
