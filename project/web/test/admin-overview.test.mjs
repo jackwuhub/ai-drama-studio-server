@@ -8,17 +8,19 @@ import { ApiClient } from '../src/api/client.ts'
 import { createMockApi } from './fixtures/mock.ts'
 import { chartColors } from '../src/components/chart-colors.ts'
 import { activityChart, aiPressureChart, businessQueueChart, dollarsChart, pointsChart, rankChart, rankSwatch } from '../src/modules/admin-overview/charts.ts'
-import { availableHistory, count, decimal, generationSuccessRate, gib, lastCoveredDay, percent, pressureLatency, pressureTimeoutRate, taskSuccessRate, totalCalls, workerExecutionCounts } from '../src/modules/admin-overview/presentation.ts'
+import { availableHistory, count, decimal, generationSuccessRate, gib, lastCoveredDay, percent, platformQueueWait, pressureLatency, pressureTimeoutRate, taskSuccessRate, totalCalls, workerExecutionCounts } from '../src/modules/admin-overview/presentation.ts'
 
-test('platform queue shows the server count and drilldown without waiting age', () => {
+test('platform queue shows the server count, oldest wait and drilldown', () => {
   const queue = businessQueueChart({ platform_queued: 11, queued: 90, flow_running: 2 })
   assert.equal(queue.yAxis.data[0], '平台排队')
   assert.equal(queue.series[0].data[0].value, 11)
   assert.equal(businessQueueChart({ platform_queued: 0 }).series[0].data[0].value, 0)
   assert.doesNotMatch(businessQueueChart({ queued: 90, flow_running: 2 }).yAxis.data.join(' '), /平台排队/)
+  assert.equal(platformQueueWait('2026-12-23T01:00:00Z', '2026-12-23T01:01:11Z'), '1 分 11 秒')
+  assert.equal(platformQueueWait('2026-12-23T01:01:00Z', '2026-12-23T01:00:00Z'), '—')
   const view = readFileSync(new URL('../src/modules/admin-overview/index.vue', import.meta.url), 'utf8')
   assert.match(view, /openQueueTasks\(\{ status: 'platform_queued' \}\)/)
-  assert.doesNotMatch(view, /最老等待|oldest_platform_queued_at/)
+  assert.match(view, /最老等待.*oldest_platform_queued_at/)
 })
 
 test('disabled dispatch is unavailable, while an idle worker reports zero', () => {

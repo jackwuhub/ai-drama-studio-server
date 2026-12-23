@@ -270,10 +270,12 @@ func readContract(d dispatchRecord) (dispatchContract, models.AICostUSDPricing, 
 		contract.PlatformVideoPrompt == "disabled" && contract.PlatformVideoPromptDefault != "") {
 		return contract, models.AICostUSDPricing{}, ErrAdmission
 	}
-	if contract.PlatformImageModes != nil && !slices.Contains(contract.PlatformImageModes, d.Capability) {
+	if modes := contract.PlatformImageModes; modes != nil &&
+		((d.Capability != "image_generation" && d.Capability != "image_edit") || !slices.Contains(modes, d.Capability) ||
+			(slices.Contains(modes, "image_edit") != (contract.PlatformImageUpload != nil))) {
 		return contract, models.AICostUSDPricing{}, ErrAdmission
 	}
-	if slot := contract.PlatformImageUpload; slot != nil && (!slot.Valid() || slot.Name != "image" || !slot.Required ||
+	if slot := contract.PlatformImageUpload; slot != nil && (!slot.Valid() || slot.Name != "image" || !slot.Required || slot.MaxCount != 1 ||
 		(contract.PlatformImageModes == nil && (d.Capability != "image_edit" || slot.MaxBytes > models.MaxImageEditBytes))) {
 		return contract, models.AICostUSDPricing{}, ErrAdmission
 	}
@@ -887,7 +889,14 @@ func (s *Service) submitWithHandoff(ctx context.Context, tx pgx.Tx, req SubmitRe
 		if req.TextProtocol != "" {
 			stream = textWire.stream(clients.Text, stream)
 		}
-		relay := textRelay{ctx: ctx, emit: emit, bytesWritten: req.TextStreamBytesWritten, onForwarded: onForwarded}
+		relayContext := ctx
+		if handoff != nil {
+			// A signal stops new claims, not result delivery for a task that
+			// already crossed the durable handoff. Its sink is storage, not a
+			// live HTTP connection; keep it alive for the upstream work budget.
+			relayContext = work
+		}
+		relay := textRelay{ctx: relayContext, emit: emit, bytesWritten: req.TextStreamBytesWritten, onForwarded: onForwarded}
 		text, err = stream(work, payload, relay.forward)
 		textResponseSeen = relay.responseSeen
 		if errors.Is(err, ErrTextProtocolOutput) && text.Complete {

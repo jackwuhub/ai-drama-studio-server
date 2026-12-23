@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -26,9 +27,17 @@ type AsyncTextOptions struct {
 	Accepting, Dispatching bool
 	Resolve                func(context.Context, string) (models.AcceptedModel, error)
 	// Quota maps a trusted credential scope and upstream model to the real shared scope.
-	Quota    func(string, string) (string, time.Duration)
-	Envelope cipher.AEAD
-	Capacity AsyncQueueCapacity
+	Quota            func(string, string) (string, time.Duration)
+	Envelope         cipher.AEAD
+	Capacity         AsyncQueueCapacity
+	DispatchInterval time.Duration
+	DispatchWorkers  int
+}
+
+// ValidAsyncDispatchTuning bounds process-local scheduling. The persistent
+// upstream limiter still controls the shared rate across all processes.
+func ValidAsyncDispatchTuning(interval time.Duration, workers int) bool {
+	return interval >= 5*time.Millisecond && interval <= time.Second && workers >= 1 && workers <= 64
 }
 
 func NewAsyncTextEnvelope(key []byte) (cipher.AEAD, error) {
@@ -127,7 +136,11 @@ func (s *Service) AdmitAsyncText(ctx context.Context, req SubmitRequest) (AsyncT
 		if err != nil {
 			return err
 		}
-		if _, err := contract.textWire(TextOpenAI); err != nil {
+		wire, err := contract.textWire(TextOpenAI)
+		if err != nil {
+			return err
+		}
+		if err := validateAsyncTextIntake(body, contract, wire, a.UpstreamModel); err != nil {
 			return err
 		}
 		terms.ConfigToken, terms.PriceID, terms.Scope, terms.UpstreamModel = a.ID, a.Price.ID, a.CredentialScope, a.UpstreamModel
@@ -156,6 +169,32 @@ func (s *Service) AdmitAsyncText(ctx context.Context, req SubmitRequest) (AsyncT
 	return AsyncTextAdmission{TaskID: receipt.ID, Replayed: receipt.Replayed}, err
 }
 
+// Run the same local Chat parameter and wire checks before acknowledging an
+// item. Dispatch still revalidates against the frozen terms and admission rules.
+// Copy the request fields so defaults, clamping and adapter changes never alter
+// the persisted inbound request or its idempotency fingerprint.
+func validateAsyncTextIntake(body map[string]json.RawMessage, contract dispatchContract, wire, upstreamModel string) error {
+	fields := make(map[string]json.RawMessage, len(body)+1)
+	for key, value := range body {
+		fields[key] = value
+	}
+	if err := validateTextTemperature(TextOpenAI, fields, contract.PlatformTextTemperature); err != nil {
+		return err
+	}
+	if err := applyPublishedTextDefault(TextOpenAI, fields, contract.DefaultOutputTokens); err != nil {
+		return err
+	}
+	if _, err := constrainChatOutput(fields, contract.MaxOutputTokens, true); err != nil {
+		return err
+	}
+	fields["model"], _ = json.Marshal(upstreamModel)
+	w, _, err := prepareTextProtocol(TextOpenAI, wire, fields)
+	if err == nil && w.streaming {
+		return ErrStoreInput
+	}
+	return err
+}
+
 func (s *Service) AsyncTextTaskStatuses(ctx context.Context, owner, key string, ids []string) ([]AsyncTextTaskStatus, error) {
 	store, _, err := s.asyncQueue()
 	if err != nil {
@@ -164,7 +203,9 @@ func (s *Service) AsyncTextTaskStatuses(ctx context.Context, owner, key string, 
 	rows, err := store.BatchStatus(ctx, owner, key, ids)
 	out := make([]AsyncTextTaskStatus, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, AsyncTextTaskStatus{TaskID: r.ID, Status: r.Status, QueuedAt: r.QueuedAt, FailureCode: r.FailureCode, Delivered: r.DeliveredAt != nil, ResultState: r.ResultState})
+		out = append(out, AsyncTextTaskStatus{TaskID: r.ID, Status: r.Status, QueuedAt: r.QueuedAt,
+			FailureCode: r.FailureCode, Delivered: r.DeliveredAt != nil, ResultState: r.ResultState,
+			QueueExpiresAt: r.QueueExpiresAt, FailedAt: r.FailedAt, DeliveredAt: r.DeliveredAt, ResultExpiresAt: r.ResultExpiry})
 	}
 	return out, err
 }
@@ -241,23 +282,17 @@ func (s *Service) RunAsyncTextDispatch(ctx context.Context, monitors ...*workerm
 	defer func() { active.Wait(); monitor.Stop() }()
 	// Workers never redrive a handed-off task. The separate reconciliation
 	// lanes retain sole ownership of possibly sent calls.
-	workers := make(chan struct{}, 8)
-	ticker := time.NewTicker(100 * time.Millisecond)
+	interval, concurrency := opts.DispatchInterval, opts.DispatchWorkers
+	if !ValidAsyncDispatchTuning(interval, concurrency) {
+		interval, concurrency = 100*time.Millisecond, 8
+	}
+	workers := make(chan struct{}, concurrency)
+	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
-	maintenance := time.NewTicker(15 * time.Second)
-	defer maintenance.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-maintenance.C:
-			work, stop := context.WithTimeout(ctx, 3*time.Second)
-			_, expireErr := store.Expire(work, 200)
-			_, resultErr := store.ExpireResults(work, 200)
-			stop()
-			if ctx.Err() == nil && (expireErr != nil || resultErr != nil) {
-				monitor.RecordError(workermetrics.ErrorWorkerTaskFailed, time.Now())
-			}
 		case <-ticker.C:
 			monitor.Heartbeat(time.Now())
 			select {
@@ -273,6 +308,41 @@ func (s *Service) RunAsyncTextDispatch(ctx context.Context, monitors ...*workerm
 			}()
 		}
 	}
+}
+
+// RunAsyncTextRetention never sends work or touches billing. It remains active
+// on read-only instances so pausing dispatch cannot extend payload retention.
+func (s *Service) RunAsyncTextRetention(ctx context.Context) {
+	store, _, err := s.asyncQueue()
+	if err != nil {
+		return
+	}
+	ticker := time.NewTicker(15 * time.Second)
+	defer ticker.Stop()
+	for ctx.Err() == nil {
+		work, cancel := context.WithTimeout(ctx, 3*time.Second)
+		err := maintainAsyncTextRetention(work, store)
+		cancel()
+		if err != nil && ctx.Err() == nil {
+			slog.WarnContext(ctx, "async text retention sweep failed")
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+type asyncTextRetentionStore interface {
+	Expire(context.Context, int) (int64, error)
+	ExpireResults(context.Context, int) (int64, error)
+}
+
+func maintainAsyncTextRetention(ctx context.Context, store asyncTextRetentionStore) error {
+	_, queueErr := store.Expire(ctx, 200)
+	_, bodyErr := store.ExpireResults(ctx, 200)
+	return errors.Join(queueErr, bodyErr)
 }
 
 func (s *Service) dispatchAsyncText(ctx context.Context, store AsyncQueueStore, opts *AsyncTextOptions, monitors ...*workermetrics.Reconciliation) {

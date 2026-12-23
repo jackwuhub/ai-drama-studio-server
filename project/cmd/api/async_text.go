@@ -5,6 +5,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
+	"strconv"
 	"strings"
 	"time"
 
@@ -27,11 +29,18 @@ func loadAsyncText(ctx context.Context, pool *pgxpool.Pool, catalog models.Publi
 	if (accept || dispatch) && (quotaConfig == "" || getenv("APP_TEXT_SHARED_QUOTA_READY") != "1") {
 		return nil, false, errors.New("async text requires verified rollout of shared quotas")
 	}
+	interval, workers, err := asyncDispatchTuning(getenv)
+	if err != nil {
+		return nil, false, err
+	}
 	var ready bool
-	if err := pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM public.schema_migrations WHERE version=102) AND to_regclass('public.async_text_queue') IS NOT NULL AND to_regclass('public.text_dispatch_quota') IS NOT NULL`).Scan(&ready); err != nil || !ready {
+	if pool == nil {
 		return nil, false, errors.New("async text storage unavailable")
 	}
-	opts := &generation.AsyncTextOptions{Accepting: accept, Dispatching: dispatch, Resolve: catalog.ResolveAcceptedModel, Capacity: generation.AsyncQueueCapacity{Global: 10000, PerUser: 512}}
+	if err := pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM public.schema_migrations WHERE version=102) AND to_regclass('public.async_text_queue') IS NOT NULL AND to_regclass('public.async_text_results') IS NOT NULL AND to_regclass('public.text_dispatch_quota') IS NOT NULL`).Scan(&ready); err != nil || !ready {
+		return nil, false, errors.New("async text storage unavailable")
+	}
+	opts := &generation.AsyncTextOptions{Accepting: accept, Dispatching: dispatch, Resolve: catalog.ResolveAcceptedModel, Capacity: generation.AsyncQueueCapacity{Global: 10000, PerUser: 512}, DispatchInterval: interval, DispatchWorkers: workers}
 	if accept || read || dispatch {
 		secret, err := base64.StdEncoding.DecodeString(getenv("APP_ASYNC_TEXT_KEY"))
 		if err != nil {
@@ -53,21 +62,71 @@ func loadAsyncText(ctx context.Context, pool *pgxpool.Pool, catalog models.Publi
 	return opts, read, nil
 }
 
+func asyncDispatchTuning(getenv func(string) string) (time.Duration, int, error) {
+	interval, workers := 100*time.Millisecond, 8
+	invalid := errors.New("invalid async text dispatch tuning")
+	if raw := getenv("APP_ASYNC_TEXT_DISPATCH_INTERVAL"); raw != "" {
+		value, err := time.ParseDuration(raw)
+		if err != nil {
+			return 0, 0, invalid
+		}
+		interval = value
+	}
+	if raw := getenv("APP_ASYNC_TEXT_DISPATCH_WORKERS"); raw != "" {
+		value, err := strconv.Atoi(raw)
+		if err != nil {
+			return 0, 0, invalid
+		}
+		workers = value
+	}
+	if !generation.ValidAsyncDispatchTuning(interval, workers) {
+		return 0, 0, invalid
+	}
+	return interval, workers, nil
+}
+
 // A rule covers the entire upstream credential scope, not one model name.
 // Scope keys sharing the same real provider limit must name the same bucket.
+const maxSharedTextRequestsPerMinute = 12_000 // 200 requests/second, paced at 5 ms.
+
 func parseSharedTextQuota(raw string) (func(string, string) (string, time.Duration), error) {
 	type bucket struct {
 		Scope     string `json:"scope"`
 		PerMinute int    `json:"per_minute"`
 	}
-	var byCredential map[string]bucket
+	byCredential := map[string]bucket{}
 	invalid := errors.New("invalid shared text quota configuration")
-	if len(raw) > 16<<10 || json.Unmarshal([]byte(raw), &byCredential) != nil || len(byCredential) == 0 {
+	if len(raw) > 16<<10 {
+		return nil, invalid
+	}
+	dec := json.NewDecoder(strings.NewReader(raw))
+	if token, err := dec.Token(); err != nil || token != json.Delim('{') {
+		return nil, invalid
+	}
+	for dec.More() {
+		token, err := dec.Token()
+		credential, ok := token.(string)
+		_, duplicate := byCredential[credential]
+		if err != nil || !ok || duplicate || credential == "" || credential != strings.TrimSpace(credential) || strings.ContainsAny(credential, "\r\n\x00") {
+			return nil, invalid
+		}
+		var rawBucket json.RawMessage
+		if dec.Decode(&rawBucket) != nil {
+			return nil, invalid
+		}
+		fields, err := generation.DecodeRawMediaObject(rawBucket)
+		var b bucket
+		if err != nil || len(fields) != 2 || json.Unmarshal(fields["scope"], &b.Scope) != nil || json.Unmarshal(fields["per_minute"], &b.PerMinute) != nil {
+			return nil, invalid
+		}
+		byCredential[credential] = b
+	}
+	if token, err := dec.Token(); err != nil || token != json.Delim('}') || dec.Decode(new(any)) != io.EOF || len(byCredential) == 0 {
 		return nil, invalid
 	}
 	limits := map[string]int{}
 	for credential, b := range byCredential {
-		if credential == "" || b.Scope == "" || len(b.Scope) > 128 || b.PerMinute < 1 || b.PerMinute > 10000 {
+		if credential == "" || b.Scope == "" || len(b.Scope) > 128 || b.PerMinute < 1 || b.PerMinute > maxSharedTextRequestsPerMinute {
 			return nil, invalid
 		}
 		for _, r := range b.Scope {

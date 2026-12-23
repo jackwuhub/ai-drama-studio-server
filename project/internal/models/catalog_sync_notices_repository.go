@@ -16,6 +16,8 @@ func aicostCatalogExplicitlyPartial(raw json.RawMessage) bool {
 	var envelope struct {
 		HasMore    bool            `json:"has_more"`
 		NextCursor json.RawMessage `json:"next_cursor"`
+		Total      json.RawMessage `json:"total"`
+		TotalCount json.RawMessage `json:"total_count"`
 		Data       struct {
 			HasMore    bool              `json:"has_more"`
 			NextCursor json.RawMessage   `json:"next_cursor"`
@@ -31,7 +33,7 @@ func aicostCatalogExplicitlyPartial(raw json.RawMessage) bool {
 	if envelope.HasMore || envelope.Data.HasMore || hasCursor(envelope.NextCursor) || hasCursor(envelope.Data.NextCursor) {
 		return true
 	}
-	for _, rawCount := range []json.RawMessage{envelope.Data.Total, envelope.Data.TotalCount} {
+	for _, rawCount := range []json.RawMessage{envelope.Total, envelope.TotalCount, envelope.Data.Total, envelope.Data.TotalCount} {
 		var count int64
 		if len(rawCount) > 0 && string(rawCount) != `null` && (json.Unmarshal(rawCount, &count) != nil || count != int64(len(envelope.Data.Models))) {
 			return true

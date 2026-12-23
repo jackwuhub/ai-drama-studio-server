@@ -7,6 +7,7 @@ import type { WorkspaceState } from '../../workspace/use-workspace'
 import { formatBusinessNumber, formatBusinessPercent } from '../../shared/business-number'
 import { modelModeLabels as modeLabels, modeSummary, protocolLabels } from '../../shared/model-catalog'
 import { compareChannelPrices, displayPriceRate, listingPriceSummary, modelTestBlocker, priceFieldLabels, publicationBlocker, textListingPrice } from './pricing'
+import { effectivePriceNoticeRows } from './price-notice'
 import ModelListingPrice from './ModelListingPrice.vue'
 import ModelOperationsModal from './ModelOperationsModal.vue'
 import AddChannelModelModal from './AddChannelModelModal.vue'
@@ -393,7 +394,9 @@ const closedChanges = reactive(new Set<string>())
 // Ignore legacy removal rows from an older API during rolling upgrades.
 const pendingChanges = computed(() => (props.state.upstreamChanges?.changes ?? []).filter(change => change.kind !== 'removed' && change.id && !closedChanges.has(change.id)))
 const pendingSyncNotices = computed(() => (props.state.upstreamChanges?.sync_notices ?? []).filter(notice => !closedChanges.has(notice.id)))
-const unreadCatalogNoticeCount = computed(() => pendingChanges.value.length + pendingSyncNotices.value.length)
+const pendingPriceNotices = computed(() => (props.state.upstreamChanges?.price_notices ?? []).filter(notice => !closedChanges.has(notice.id)))
+const unreadCatalogNoticeCount = computed(() => pendingChanges.value.length + pendingSyncNotices.value.length + pendingPriceNotices.value.length)
+const priceNoticeUnits: Record<PricingUnit, string> = { request: '积分／次', image: '积分／张', second: '积分／秒', token: '积分／百万 Token', tiered: '按实际用量结算' }
 const syncNoticeCopy = {
   sync_failed: { label: '目录同步失败', detail: '已保留上次有效目录；模型配置、售价和上下架状态不变。', color: 'volcano' },
   coverage_unverified: { label: '目录范围待核对', detail: '上游未能证明本次目录完整，已保留上次有效目录；未判定任何型号下架。', color: 'orange' },
@@ -443,6 +446,33 @@ async function acknowledgeChange(id: string) {
     <a-alert v-for="warning in state.modelCatalogWarnings" :key="warning" type="warning" show-icon :message="warning" />
     <a-modal v-if="updatesOpen" open centered title="更新提醒" width="min(760px, calc(100vw - 24px))" :footer="null" @cancel="updatesOpen = false">
       <a-alert v-if="changeError" type="error" show-icon :message="changeError" />
+      <ul v-if="pendingPriceNotices.length" class="catalog-changes catalog-sync-notices" aria-label="平台售价变更提醒">
+        <li v-for="notice in pendingPriceNotices" :key="notice.id" class="catalog-change">
+          <div class="change-actions">
+            <a-button size="small" type="text" :aria-label="`标为已读：${notice.model_id} 的平台售价变更`"
+              :loading="acknowledging.has(notice.id)" @click="acknowledgeChange(notice.id)">标为已读</a-button>
+          </div>
+          <div class="catalog-sync-body">
+            <div class="catalog-sync-summary">
+              <a-tag color="green">平台售价已生效</a-tag>
+              <strong>{{ notice.display_name || notice.model_id }}</strong>
+              <span v-if="notice.display_name && notice.display_name !== notice.model_id" class="muted">{{ notice.model_id }}</span>
+              <time :datetime="notice.effective_at" class="muted">{{ state.formatTime(notice.effective_at) }}</time>
+            </div>
+            <div class="price-comparison" data-local-table-scroll>
+              <table>
+                <thead><tr><th>比较项</th><th>变更前</th><th>变更后</th></tr></thead>
+                <tbody>
+                  <tr><td>计费方式</td><td>{{ notice.before_actual_only ? '按实际账单结算' : priceNoticeUnits[notice.before.unit] }}</td><td>{{ notice.after_actual_only ? '按实际账单结算' : priceNoticeUnits[notice.after.unit] }}</td></tr>
+                  <tr v-for="rate in effectivePriceNoticeRows(notice.before, notice.after, notice.before_actual_only, notice.after_actual_only)" :key="rate.field" data-workspace-data-row>
+                    <td>{{ rate.label }}</td><td>{{ rate.before ?? '—' }}</td><td>{{ rate.after ?? '—' }}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </li>
+      </ul>
       <ul v-if="pendingSyncNotices.length" class="catalog-changes catalog-sync-notices" aria-label="目录同步提醒">
         <li v-for="notice in pendingSyncNotices" :key="notice.id" class="catalog-change">
           <div class="change-actions">
@@ -507,7 +537,7 @@ async function acknowledgeChange(id: string) {
           </details>
         </li>
       </ul>
-      <a-empty v-else-if="!pendingSyncNotices.length || pendingChanges.length" :description="pendingChanges.length ? '没有匹配的模型变更' : state.upstreamChanges == null && !state.modelImportsDisabled ? '暂未读取到更新提醒' : '暂无更新提醒'" />
+      <a-empty v-else-if="(!pendingSyncNotices.length && !pendingPriceNotices.length) || pendingChanges.length" :description="pendingChanges.length ? '没有匹配的模型变更' : state.upstreamChanges == null && !state.modelImportsDisabled ? '暂未读取到更新提醒' : '暂无更新提醒'" />
     </a-modal>
     <a-card title="模型列表" class="model-card">
       <template #extra>

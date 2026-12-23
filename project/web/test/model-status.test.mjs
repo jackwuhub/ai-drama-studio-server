@@ -7,6 +7,7 @@ import { compileScript, parse } from 'vue/compiler-sfc'
 import { channelRate, compareChannelPrices, listingPriceSummary, lowestPricedChannel, modelTestBlocker, priceEditBlocker, pricedChannels, publicationBlocker, savedMarkupComparison, validMarkup } from '../src/modules/model-diagnostics/pricing.ts'
 import { modeSummary, publicModelParameters } from '../src/shared/model-catalog.ts'
 import { filterPickerModels, pickerModelType, pickerRequestInterface, unlistedModels } from '../src/modules/model-diagnostics/model-picker.ts'
+import { effectivePriceNoticeRows } from '../src/modules/model-diagnostics/price-notice.ts'
 
 const publicPage = readFileSync(new URL('../src/modules/public-models/index.vue', import.meta.url), 'utf8')
 const publicCard = readFileSync(new URL('../src/modules/public-models/PublicModelCard.vue', import.meta.url), 'utf8')
@@ -200,7 +201,7 @@ test('model lists keep pricing inside the unified editor instead of the action c
 
 test('listing price shows three text values or one inline media rate', () => {
   const listing = readFileSync(new URL('../src/modules/model-diagnostics/ModelListingPrice.vue', import.meta.url), 'utf8')
-  assert.match(listing, /加价[\s\S]*上游价[\s\S]*下游价/)
+  assert.match(listing, /加价[\s\S]*上游参考价（元）[\s\S]*下游价/)
   assert.match(listing, /formatBusinessNumber\(price\.rates\[0\]\?\.points\)[\s\S]*price\.unitLabel/)
   assert.doesNotMatch(listing, /<details\b|未缓存|缓存读取/)
 })
@@ -233,8 +234,9 @@ test('listing reads saved platform rules without a quote or a markup preview', (
   const price = listingPriceSummary(offering)
   assert.deepEqual(price, { unitLabel: '积分 / 次', note: '', rates: [{ label: '参考价', points: '0.4' }] })
   const tiered = { ...offering, pricing_rule: { unit: 'tiered' } }
-  assert.deepEqual(listingPriceSummary(tiered), { unitLabel: '', note: '按实际用量结算；暂无法提供价格预估', rates: [] })
+  assert.deepEqual(listingPriceSummary(tiered), { unitLabel: '', note: '按实际用量结算', rates: [] })
   assert.equal(listingPriceSummary({ ...offering, pricing_rule: undefined }).note, '暂无平台售价')
+  assert.deepEqual(listingPriceSummary({ ...offering, pricing_actual_only: true }), { unitLabel: '', note: '按实际账单结算', rates: [] })
 })
 
 async function loadModelSetup(state) {
@@ -245,6 +247,32 @@ async function loadModelSetup(state) {
   state.clearMessages ??= function () { this.alert = '' }
   return loadSetup('index.vue', modelPage, { state })
 }
+
+test('confirmed price notices share the bell count and acknowledgement without rounding prices', async () => {
+  const before = { unit: 'request', per_request: '100000.000001' }
+  const after = { unit: 'token', per_1000_uncached_input: '0.000001', per_1000_output: '0.200001' }
+  const notice = { id: 'version-2', model_id: 'fixture', display_name: 'Fixture', effective_at: '2026-01-01T00:00:00Z', before, after }
+  const calls = []
+  const page = await loadModelSetup(reactive({ upstreamOfferings: [], upstreamChanges: { changes: [], price_notices: [notice] },
+    api: { acknowledgeModelChange: async id => calls.push(id) } }))
+  assert.equal(page.unreadCatalogNoticeCount, 1)
+  assert.equal(page.pendingPriceNotices[0].id, notice.id)
+  assert.deepEqual(effectivePriceNoticeRows(before, after).map(({ before, after }) => [before, after]), [
+    ['100000.000001', undefined], [undefined, '0.001'], [undefined, '200.001'],
+  ])
+  assert.match(modelPage, /平台售价已生效[\s\S]*notice\.effective_at[\s\S]*priceNoticeUnits\[notice\.before\.unit\][\s\S]*priceNoticeUnits\[notice\.after\.unit\]/)
+  await page.acknowledgeChange(notice.id)
+  assert.deepEqual(calls, [notice.id])
+  assert.equal(page.unreadCatalogNoticeCount, 0)
+})
+
+test('actual bill price notices show the mode and hide stale rates on the actual side', () => {
+  const saved = { unit: 'request', per_request: '3.480000' }
+  assert.deepEqual(effectivePriceNoticeRows(saved, saved, false, true).map(({ before, after }) => [before, after]), [['3.480000', undefined]])
+  assert.deepEqual(effectivePriceNoticeRows(saved, saved, true, false).map(({ before, after }) => [before, after]), [[undefined, '3.480000']])
+  assert.deepEqual(effectivePriceNoticeRows(saved, saved, true, true), [])
+  assert.match(modelPage, /notice\.before_actual_only \? '按实际账单结算'[\s\S]*notice\.after_actual_only \? '按实际账单结算'/)
+})
 
 test('catalog price changes format read-only values without losing access to the exact comparison', async () => {
   const page = await loadModelSetup({ upstreamOfferings: [] })

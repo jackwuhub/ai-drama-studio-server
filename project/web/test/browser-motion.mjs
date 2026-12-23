@@ -451,10 +451,13 @@ async function checkWorkspace(browser, origin, domain, viewport, reduced) {
       assert.equal(await flow.locator('svg:visible .node-count').count(), 5)
       assert.equal(await flow.locator('[data-edge="worker-settled"], .node-count-rise').count(), 0)
       const litEdges = flow.locator('svg:visible .branch-light')
-      assert.deepEqual(await litEdges.evaluateAll(paths => paths.map(path => path.parentElement.dataset.edge).sort()),
-        ['review-result', 'run-result', 'settling-settled', 'submit-direct'])
-      assert.deepEqual(await litEdges.evaluateAll(paths => paths.map(path => getComputedStyle(path).display)),
-        Array(4).fill(reduced ? 'none' : 'inline'))
+      const assertFlowLights = async () => {
+        assert.deepEqual(await litEdges.evaluateAll(paths => paths.map(path => path.parentElement.dataset.edge).sort()),
+          ['review-result', 'run-result', 'settling-settled', 'submit-direct'])
+        assert.deepEqual(await litEdges.evaluateAll(paths => paths.map(path => getComputedStyle(path).display)),
+          Array(4).fill(reduced ? 'none' : 'inline'))
+      }
+      await assertFlowLights()
       flowRunning = 47
       await runningCount.getByText('47', { exact: true }).waitFor()
       const riseAnimation = await runningCount.evaluate(node => getComputedStyle(node).animationName)
@@ -483,10 +486,16 @@ async function checkWorkspace(browser, origin, domain, viewport, reduced) {
         const handoff = svg.querySelector('[data-edge="async-handoff"] .branch-line')
         const data = svg.getBoundingClientRect()
         const routes = [...svg.querySelectorAll('[data-edge] .branch-line')].map(path => {
-          const length = path.getTotalLength()
-          const steps = Math.ceil(length / 3)
-          const points = Array.from({ length: steps + 1 }, (_, i) => path.getPointAtLength(length * i / steps))
-          return { id: path.parentElement.dataset.edge, segments: points.slice(1).map((end, i) => [points[i], end]) }
+          const segments = path.getAttribute('d').match(/M[^M]+/g).flatMap(part => {
+            // A deliberate move-to gap must not be measured as a drawn segment.
+            const stroke = document.createElementNS('http://www.w3.org/2000/svg', 'path')
+            stroke.setAttribute('d', part)
+            const length = stroke.getTotalLength()
+            const steps = Math.ceil(length / 3)
+            const points = Array.from({ length: steps + 1 }, (_, i) => stroke.getPointAtLength(length * i / steps))
+            return points.slice(1).map((end, i) => [points[i], end])
+          })
+          return { id: path.parentElement.dataset.edge, segments }
         })
         const orient = (a, b, c) => (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
         const crosses = ([a, b], [c, d]) => orient(a, b, c) * orient(a, b, d) < 0 && orient(c, d, a) * orient(c, d, b) < 0
@@ -528,18 +537,18 @@ async function checkWorkspace(browser, origin, domain, viewport, reduced) {
         const queueLayout = await page.locator('.queue-block').evaluate(card => {
           const bounds = card.getBoundingClientRect()
           const pressure = card.nextElementSibling.getBoundingClientRect()
-           const footer = card.querySelector('.queue-exceptions, .queue-workers').getBoundingClientRect()
-           return { paired: Math.abs(bounds.top - pressure.top) < 1, bottomDelta: Math.abs(bounds.bottom - pressure.bottom), bottomGap: bounds.bottom - footer.bottom }
+          const footer = (card.querySelector('.queue-exceptions') ?? card.querySelector('.queue-workers')).getBoundingClientRect()
+          return { paired: Math.abs(bounds.top - pressure.top) < 1, bottomDelta: Math.abs(bounds.bottom - pressure.bottom), bottomGap: bounds.bottom - footer.bottom }
         })
         if (queueLayout.paired) assert.ok(queueLayout.bottomDelta < 1, `${width}: live cards must share the same bottom edge`)
         assert.ok(queueLayout.bottomGap <= 17, `${width}: the queue chart should consume spare card height`)
-        assert.ok(layout.height <= 420, `${width}: ${JSON.stringify(layout)}`)
+        assert.ok(layout.height <= (layout.layout === 'flow-compact' ? 500 : 420), `${width}: ${JSON.stringify(layout)}`)
         assert.ok(layout.overflow <= 1 && !layout.overlaps.length && !layout.clipped && !layout.outside && layout.viewportOverflow <= 1, `${width}: ${JSON.stringify(layout)}`)
         assert.equal(layout.nodeCount, 10)
-        assert.equal(layout.edgeCount, 13)
+        assert.equal(layout.edgeCount, 14)
         if (layout.layout === 'flow-compact') assert.deepEqual(layout.crossings, [], `${width}: compact routes must not cross`)
-        assert.equal(layout.captionCount, 9)
-        assert.deepEqual(layout.uncaptionedEdges, ['result-delivery', 'submit-failed', 'run-failed', 'review-failed'])
+        assert.equal(layout.captionCount, 7)
+        assert.deepEqual(layout.uncaptionedEdges, ['start-queue', 'queue-submit', 'queue-failed', 'result-delivery', 'submit-failed', 'run-failed', 'review-failed'])
         if (width === 480) assert.ok(layout.diagramWidth >= 345, 'single-column layout uses the extra width')
         if (layout.columns === 2) assert.ok(layout.diagramWidth > 300 && layout.diagramWidth <= 329, 'paired cards use more of the available width')
         assert.equal(layout.lineHeight, '1px')

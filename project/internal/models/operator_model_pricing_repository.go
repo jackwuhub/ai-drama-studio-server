@@ -64,6 +64,9 @@ func CurrentOperatorPricePreview(c CurrentConfiguration) *OperatorPricePreview {
 	if strictJSON(c.UpstreamReference, &source) != nil || source.LedgerOnly || VideoUpscaleResolution(source.ModelID) != "" {
 		return nil
 	}
+	if source.CatalogActualOnly != nil {
+		return nil // Do not resurrect the old estimate from execution evidence.
+	}
 	billing := *source.AICostBilling
 	preview := &OperatorPricePreview{PointsPerYuan: AICostPointsPerYuan}
 	if c.BillingUnit == string(pricing.Tiered) {
@@ -157,6 +160,13 @@ func repriceCurrentAICost(c CurrentConfiguration, source PriceSource, billing AI
 		return CurrentConfiguration{}, err
 	}
 	source.AICostBilling = &billing
+	if source.CatalogActualOnly != nil {
+		if !source.UsesActualCatalogBilling() {
+			return CurrentConfiguration{}, ErrPriceDraftConflict
+		}
+		c.UpstreamReference, err = json.Marshal(source)
+		return c, err
+	}
 	price, err := currentAICostReferencePricing(source, rule.Unit)
 	if err != nil {
 		// Deliberately unpriced media is display-only. It can still record

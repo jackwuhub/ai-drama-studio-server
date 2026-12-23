@@ -132,6 +132,8 @@ func main() {
 	worker := &workermetrics.Reconciliation{}
 	workerControl := generation.NewReconciliationController(generationService, logger, worker)
 	disableModelImports := os.Getenv("APP_DISABLE_MODEL_IMPORTS") == "1"
+	repriceOperator := os.Getenv("APP_AICOST_REPRICE_OPERATOR_ID")
+	actualCatalogReady := os.Getenv("APP_AICOST_ACTUAL_CATALOG_READY") == "1"
 	generationService.DisableModelImports = disableModelImports
 	asyncCheck, asyncCancel := context.WithTimeout(context.Background(), cfg.DatabaseTimeout)
 	asyncOptions, asyncRead, err := loadAsyncText(asyncCheck, pool, models.NewPublicStore(pool), os.Getenv)
@@ -156,6 +158,8 @@ func main() {
 			AdminViews: adminview.New(pool), Skills: skills.NewPostgresService(pool), Manuals: &manualStore,
 			SkillPreviews:       skillPreviews,
 			Catalog:             catalogStore,
+			AutoRepriceCatalog:  repriceOperator != "",
+			ActualCatalogReady:  actualCatalogReady,
 			DisableModelImports: disableModelImports,
 			ModelTemplates:      modeltemplate.New(pool),
 			TemporaryAssets:     temporaryAssets,
@@ -173,8 +177,17 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	var dispatchDone <-chan struct{}
+	if asyncOptions != nil && (asyncRead || asyncOptions.Dispatching) {
+		go generationService.RunAsyncTextRetention(ctx)
+	}
 	if asyncOptions != nil && asyncOptions.Dispatching {
-		go generationService.RunAsyncTextDispatch(ctx, worker.Lane(workermetrics.LaneDispatch))
+		done := make(chan struct{})
+		dispatchDone = done
+		go func() {
+			defer close(done)
+			generationService.RunAsyncTextDispatch(ctx, worker.Lane(workermetrics.LaneDispatch))
+		}()
 	}
 	if paymentService != nil {
 		go paymentService.RunReconciliation(ctx, logger)
@@ -193,7 +206,7 @@ func main() {
 		go temporaryAssets.Run(ctx, logger, tempassets.JobStates(pool))
 	}
 	if !disableModelImports {
-		go httpapi.RunPrimaryCatalogSync(ctx, logger, generationService.Media, catalogStore)
+		go httpapi.RunAICostCatalogSync(ctx, logger, generationService.Media, catalogExits, catalogStore, repriceOperator, actualCatalogReady)
 	}
 	serverErr := make(chan error, 1)
 	go func() {
@@ -210,18 +223,39 @@ func main() {
 	case <-ctx.Done():
 		stop()
 		grace := 10 * time.Second
-		if os.Getenv("APP_DEV_DRAIN_GENERATIONS") == "1" {
-			// A development reload must let in-flight upstream calls finish
-			// and persist their dispatch outcome before replacing this process.
+		if dispatchDone != nil || os.Getenv("APP_DEV_DRAIN_GENERATIONS") == "1" {
+			// Detached upstream work can outlive the HTTP server. Keep the pool
+			// open while admitted workers finish and record their outcome.
 			grace = 200 * time.Second
 		}
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), grace)
 		defer cancel()
-		if err := server.Shutdown(shutdownCtx); err != nil {
-			logger.Error("api shutdown failed", "error", err)
+		httpErr := server.Shutdown(shutdownCtx)
+		if httpErr != nil {
+			logger.Error("api shutdown failed", "error", httpErr)
+		}
+		dispatchErr := drainAsyncDispatch(shutdownCtx, dispatchDone)
+		if dispatchErr != nil {
+			// The durable handoff remains non-replayable if the process has
+			// exhausted the grace period; the next process only reconciles it.
+			logger.Error("async text dispatch drain timed out", "error", dispatchErr)
+		}
+		if httpErr != nil || dispatchErr != nil {
 			os.Exit(1)
 		}
 		logger.Info("api stopped")
+	}
+}
+
+func drainAsyncDispatch(ctx context.Context, done <-chan struct{}) error {
+	if done == nil {
+		return nil
+	}
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }
 

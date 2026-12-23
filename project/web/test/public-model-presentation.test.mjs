@@ -2,8 +2,8 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import ts from 'typescript'
-import { listingPriceSummary, textListingPrice } from '../src/modules/model-diagnostics/pricing.ts'
-import { formatBusinessNumber, formatPriceEstimate } from '../src/shared/business-number.ts'
+import { listingPriceSummary } from '../src/modules/model-diagnostics/pricing.ts'
+import { formatBusinessNumber } from '../src/shared/business-number.ts'
 
 const shared = new URL('../src/shared/model-catalog.ts', import.meta.url)
 const number = new URL('../src/shared/business-number.ts', import.meta.url)
@@ -12,36 +12,6 @@ const js = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind
   .replace(/from ['"]\.\.\/\.\.\/shared\/model-catalog\.ts['"]/, `from ${JSON.stringify(shared.href)}`)
   .replace(/from ['"]\.\.\/\.\.\/shared\/business-number\.ts['"]/, `from ${JSON.stringify(number.href)}`)
 const { publicConnectivity, publicModes, publicProtocols, publicPriceView } = await import(`data:text/javascript,${encodeURIComponent(js)}`)
-
-test('operator text price shows the lowest rate without float residue or cache dimensions', () => {
-  const row = { status: 'published', pricing_rule: { unit: 'token', per_1000_uncached_input: '0.002', per_1000_output: '0.004', per_1000_cache_read: '0.00001' },
-    aicost_billing: { markup_percent: '25' } }
-  assert.deepEqual(textListingPrice(row), { downstream: 2, upstream: 1.6, markup: '25' })
-  assert.deepEqual(textListingPrice({ ...row, aicost_billing: { channel_markups: { first: '25' } } }), { downstream: 2, upstream: undefined, markup: undefined })
-  const sample = { points: '1.25', input_tokens_per_request: 8000, output_tokens_per_request: 2000, requests: 100 }
-  assert.deepEqual(textListingPrice({ ...row, published_tiered_estimate: sample }), { downstream: 1.25, upstream: 1, markup: '25' })
-  assert.deepEqual(textListingPrice({ ...row, aicost_billing: undefined, price_multiplier: '1.25' }), { downstream: 2, upstream: 1.6, markup: '25' })
-  assert.deepEqual(textListingPrice({ ...row, aicost_billing: undefined, price_multiplier: '1' }), { downstream: 2, upstream: 2, markup: '0' })
-  assert.deepEqual(textListingPrice({ ...row, group: 'other', execution_group: 'locked', published_tiered_estimate: sample,
-    aicost_billing: { channel_markups: { locked: '25', other: '70' } } }), { downstream: 1.25, upstream: 1, markup: '25' })
-  const example = textListingPrice({ ...row, pricing_rule: { ...row.pricing_rule, per_1000_uncached_input: '0.000416', per_1000_output: '0.00208' }, aicost_billing: { markup_percent: '30' } })
-  assert.equal(formatPriceEstimate(example.upstream), '0.32')
-  assert.equal(formatBusinessNumber(example.downstream), '0.416')
-  const component = readFileSync(new URL('../src/modules/model-diagnostics/ModelListingPrice.vue', import.meta.url), 'utf8')
-  assert.match(component, /text-align: start/)
-  assert.doesNotMatch(component, /未缓存|缓存读取|最低参考价|text-align: end/)
-})
-
-test('operator tiered list uses the published reference rather than the editor preview', () => {
-  const sample = { points: '1.4976', input_tokens_per_request: 8000, output_tokens_per_request: 2000, requests: 100 }
-  const { billing, ...expected } = publicPriceView({ unit: 'tiered', rule: '', tiered_estimate: sample })
-  const row = { status: 'published', pricing_rule: { unit: 'tiered' }, price_preview: { tiered_sample: { ...sample, points: '9' } } }
-  assert.deepEqual(listingPriceSummary({ ...row, published_tiered_estimate: sample }), expected)
-  for (const candidate of [row, { ...row, status: 'draft', published_tiered_estimate: sample }]) {
-    assert.deepEqual(listingPriceSummary(candidate).rates, [])
-    assert.match(listingPriceSummary(candidate).note, /暂无法提供价格预估/)
-  }
-})
 
 test('operator and public lists display the same saved platform tariff', () => {
   for (const [pricing_rule, rule] of [
@@ -90,9 +60,13 @@ test('tiered model displays only the adjusted sample and its fixed assumptions',
   const price = { unit: 'tiered', rule: '渠道价 0.288 USD', tiered_estimate: sample }
   const view = publicPriceView(price)
   assert.equal(view.billing, '动态计费')
-  assert.deepEqual(view.rates, [{ label: '最低参考价', points: '0.3168 积分 / 100 万 Token' }])
+  assert.deepEqual(view.rates, [{ label: '计费示例', points: '0.3168 积分 / 百万 Token' }])
   assert.match(view.note, /短上下文、默认服务档、无缓存：10 次，每次 8万 输入 \+ 2万 输出。仅为示例，实际按用量结算/)
   assert.doesNotMatch(JSON.stringify(view), /渠道|0\.288|USD/)
+  const list = publicPriceView(price, true)
+  const operatorList = listingPriceSummary({ pricing_rule: { unit: 'tiered' } })
+  assert.equal(list.note, operatorList.note)
+  assert.deepEqual(list.rates, operatorList.rates)
   for (const invalid of [{ points: '0' }, { points: '1e-3' }, { requests: 11 }, { output_tokens_per_request: 40000 }]) {
     assert.deepEqual(publicPriceView({ ...price, tiered_estimate: { ...sample, ...invalid } }).rates, [])
   }

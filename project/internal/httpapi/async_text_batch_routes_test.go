@@ -57,14 +57,40 @@ func (s asyncTestService) AsyncTextTaskResult(_ context.Context, user, key, id s
 }
 
 func asyncTestRouter(enabled bool, svc asyncTestService) *gin.Engine {
+	return asyncTestRouterFlags(enabled, enabled, svc)
+}
+
+func asyncTestRouterFlags(accept, read bool, svc asyncTestService) *gin.Engine {
 	r := gin.New()
-	RegisterAsyncTextBatchRoutes(r, enabled, svc, protocolAuthFunc(func(_ context.Context, key string) (apikey.Key, error) {
+	RegisterAsyncTextBatchRoutes(r, accept, read, svc, protocolAuthFunc(func(_ context.Context, key string) (apikey.Key, error) {
 		if key != gatewayTestKey {
 			return apikey.Key{}, apikey.ErrInactive
 		}
 		return apikey.Key{ID: "key", UserID: "owner"}, nil
 	}))
 	return r
+}
+
+func TestAsyncTextStopIntakeKeepsExistingResultsReadable(t *testing.T) {
+	id := "11111111-1111-4111-8111-000000000001"
+	r := asyncTestRouterFlags(false, true, asyncTestService{
+		admit: func(generation.SubmitRequest) (generation.AsyncTextAdmission, error) {
+			t.Fatal("read-only deployment reached intake")
+			return generation.AsyncTextAdmission{}, nil
+		},
+		statuses: func(user, key string, ids []string) ([]generation.AsyncTextTaskStatus, error) {
+			if user != "owner" || key != "key" || len(ids) != 1 || ids[0] != id {
+				t.Fatal("incorrect read scope")
+			}
+			return []generation.AsyncTextTaskStatus{{TaskID: id, Delivered: true}}, nil
+		},
+	})
+	if w := asyncTestPost(r, asyncBatchPath, `{"items":[]}`); w.Code != http.StatusNotFound {
+		t.Fatalf("intake status: %d", w.Code)
+	}
+	if w := asyncTestPost(r, asyncBatchPath+"/status", `{"task_ids":["`+id+`"]}`); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), id) {
+		t.Fatalf("status read: %d %s", w.Code, w.Body)
+	}
 }
 
 func asyncTestPost(r *gin.Engine, path, body string) *httptest.ResponseRecorder {

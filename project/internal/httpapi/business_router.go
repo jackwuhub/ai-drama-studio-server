@@ -44,6 +44,8 @@ type BusinessServices struct {
 	SkillPreviews       skills.WailsPreviews
 	Catalog             models.CatalogStore
 	DisableModelImports bool
+	AutoRepriceCatalog  bool
+	ActualCatalogReady  bool
 	PublicModels        models.PublicStore
 	ModelMetrics        *PublicModelMetrics
 	Upstream            *aicost.Client
@@ -107,7 +109,7 @@ func NewBusinessRouter(logger *slog.Logger, ping func(context.Context) error, au
 	RegisterAPIKeyRoutesToRouter(router, authentication, services.Keys, services.PublicModels)
 	RegisterKeyModelRoutes(router, services.Keys, services.PublicModels)
 	if services.AsyncText != nil {
-		RegisterAsyncTextBatchRoutes(router, services.AsyncTextRead || services.AsyncTextAccept, services.AsyncText, services.Keys)
+		RegisterAsyncTextBatchRoutes(router, services.AsyncTextAccept, services.AsyncTextRead || services.AsyncTextAccept, services.AsyncText, services.Keys)
 		RegisterAsyncTextOwnerRoutes(router, services.AsyncTextRead || services.AsyncTextAccept, services.AsyncText, authentication)
 	}
 	keyGroup := registerKeyGenerationRoutes(router, services.Generation, services.Keys, services.PublicModels, services.Jobs)
@@ -143,7 +145,7 @@ func NewBusinessRouter(logger *slog.Logger, ping func(context.Context) error, au
 	}
 	_, rawMediaAvailable := services.Generation.(RawMediaService)
 	registerCatalogRoutes(router, authentication, services.Upstream, services.Catalog, services.UpstreamExits,
-		services.TemporaryAssets != nil && services.Keys != nil && rawMediaAvailable, services.DisableModelImports, services.ModelTemplates)
+		services.TemporaryAssets != nil && services.Keys != nil && rawMediaAvailable, services.DisableModelImports, services.ModelTemplates, logger, services.AutoRepriceCatalog, services.ActualCatalogReady)
 	registerModelReviewRoutes(router, authentication, services.PublicModels.ReviewPreflight(), services.DisableModelImports)
 	if authentication != nil && services.PublicModels.ReviewPreflight().Available() {
 		group := router.Group("/api/v1/admin/model-reviews")

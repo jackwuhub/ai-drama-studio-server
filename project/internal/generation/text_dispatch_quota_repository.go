@@ -63,11 +63,17 @@ func TryTextQuotaTx(ctx context.Context, tx pgx.Tx, scope string, spacing time.D
 			updated_at=e.t FROM eligible e WHERE quota_scope=$1 AND e.lane_ready AND e.ready_at<=e.t RETURNING 1
 		) SELECT CASE WHEN EXISTS(SELECT 1 FROM admitted) THEN 0
 			ELSE GREATEST(1000,CEIL(EXTRACT(epoch FROM (ready_at-t))*1000000)::bigint,CASE WHEN lane_ready THEN 0 ELSE $3 END)
-			END FROM eligible`, scope, lane == TextQuotaRealtime, spacing.Microseconds()).Scan(&delay)
+			END FROM eligible`, scope, lane == TextQuotaRealtime, quotaSpacingMicros(spacing)).Scan(&delay)
 	if err != nil {
 		return 0, err
 	}
 	return time.Duration(delay) * time.Microsecond, nil
+}
+
+// PostgreSQL intervals use microsecond precision. Round up so a configured
+// requests-per-minute limit never becomes faster when crossing that boundary.
+func quotaSpacingMicros(spacing time.Duration) int64 {
+	return (spacing + time.Microsecond - 1).Microseconds()
 }
 
 func validTextQuotaLane(lane TextQuotaLane) bool {

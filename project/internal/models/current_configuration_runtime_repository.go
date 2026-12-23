@@ -23,10 +23,14 @@ const currentConfigurationPriceJoin = ` LEFT JOIN public.price_versions cp
 	AND EXISTS (SELECT 1 FROM public.schema_migrations WHERE version=76) `
 
 const (
-	currentUnitSQL      = `COALESCE(cp.billing_unit,c.billing_unit)`
-	currentRuleSQL      = `COALESCE(cp.pricing_rule,c.pricing_rule)`
-	currentReferenceSQL = `COALESCE(cp.upstream_reference,c.upstream_reference)`
-	currentScopeSQL     = `(CASE WHEN cp.id IS NULL THEN c.verified_channel_scope ELSE cp.verified_channel_scope END)`
+	actualCatalogPublicRule = "按实际账单结算；暂无法提供价格预估"
+	currentUnitSQL          = `COALESCE(cp.billing_unit,c.billing_unit)`
+	currentRuleSQL          = `COALESCE(cp.pricing_rule,c.pricing_rule)`
+	currentReferenceSQL     = `COALESCE(cp.upstream_reference,c.upstream_reference)`
+	currentScopeSQL         = `(CASE WHEN cp.id IS NULL THEN c.verified_channel_scope ELSE cp.verified_channel_scope END)`
+	// This only controls presentation. Admission separately validates the
+	// frozen source, receipt identity, and supported execution contract.
+	currentActualDisplaySQL = `(o.capability='text' AND ` + currentUnitSQL + `='request' AND jsonb_typeof(` + currentReferenceSQL + `->'catalog_actual_only')='object')`
 )
 
 const currentConfigurationPriceEligible = ` (NOT EXISTS (SELECT 1 FROM public.schema_migrations WHERE version=76)
@@ -50,10 +54,18 @@ func currentConfigurationPublicQuery(includePrice bool) string {
 	if includePrice {
 		description = `COALESCE(NULLIF(o.public_description,''),left(` + currentReferenceSQL + `->'upstream_spec'->>'description',1000),'')`
 	}
-	columns := `SELECT o.id::text,public.offering_legacy_model_key(o.id),o.display_name,` + description + `,o.capability,
-		c.public_parameters,` + currentUnitSQL + `,c.public_price_rule,COALESCE(c.max_points::text,'')`
+	unit, publicRule, maxPoints := currentUnitSQL, `c.public_price_rule`, `COALESCE(c.max_points::text,'')`
 	if includePrice {
-		columns += `, ` + currentRuleSQL + `,o.published_at,c.execution_constraints,
+		// Use the existing unquoted public price shape, not a synthetic zero or
+		// stale numeric request rule. The stored execution unit stays request.
+		unit = `CASE WHEN ` + currentActualDisplaySQL + ` THEN 'tiered' ELSE ` + currentUnitSQL + ` END`
+		publicRule = `CASE WHEN ` + currentActualDisplaySQL + ` THEN '` + actualCatalogPublicRule + `' ELSE c.public_price_rule END`
+		maxPoints = `CASE WHEN ` + currentActualDisplaySQL + ` THEN '' ELSE ` + maxPoints + ` END`
+	}
+	columns := `SELECT o.id::text,public.offering_legacy_model_key(o.id),o.display_name,` + description + `,o.capability,
+		c.public_parameters,` + unit + `,` + publicRule + `,` + maxPoints
+	if includePrice {
+		columns += `, CASE WHEN ` + currentActualDisplaySQL + ` THEN NULL ELSE ` + currentRuleSQL + ` END,o.published_at,c.execution_constraints,
 			COALESCE(` + currentReferenceSQL + `->>'provider'='aicost' AND public.offering_legacy_model_key(o.id)<>o.upstream_model_id
 				AND public.offering_legacy_model_key(o.id)<>o.id::text AND public.offering_legacy_model_key(o.id) !~ '^mdl-[0-9a-f]{32}$' AND s.source_scope NOT LIKE 'channel:%',false),
 			COALESCE(` + currentReferenceSQL + `->'upstream_spec'->>'icon',''),COALESCE(o.upstream_model_id,''),

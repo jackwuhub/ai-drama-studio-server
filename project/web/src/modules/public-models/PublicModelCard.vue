@@ -31,7 +31,7 @@ const connectivity = computed(() => publicConnectivity(props.model))
     <div class="model-tags"><span v-for="mode in modes" :key="mode" class="capability-tag">{{ mode }}</span><span v-if="protocols.some(item => item.streaming)" class="capability-tag secondary">SSE</span><span v-if="protocols.some(item => item.async)" class="capability-tag secondary">异步</span></div>
     <p class="model-description" data-workspace-reveal="content">{{ description }}</p>
     <p class="model-protocols"><ApiOutlined aria-hidden="true" /> <span>{{ protocols.map(item => item.label).join(' · ') || '暂无公开协议说明' }}</span></p>
-    <ModelPrice :price="model.price" data-workspace-reveal="content" />
+    <ModelPrice :price="model.price" listing data-workspace-reveal="content" />
     <footer class="model-footer" data-workspace-reveal="content">
       <div class="connectivity">
         <span class="muted">连通率<span v-if="connectivity?.window"> · {{ connectivity.window }}</span></span>

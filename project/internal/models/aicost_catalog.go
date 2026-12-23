@@ -370,8 +370,14 @@ func ImportAICostSnapshot(payload []byte, sourceScope string, fetchedAt time.Tim
 	if len(payload) == 0 || len(payload) > MaxCatalogBytes || !validIdentifier(sourceScope, 120) || fetchedAt.IsZero() {
 		return Snapshot{}, errors.New("invalid catalog metadata or size")
 	}
-	if bytes.TrimSpace(payload)[0] != '{' {
+	trimmed := bytes.TrimSpace(payload)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
 		return Snapshot{}, errors.New("catalog root must be an object")
+	}
+	// JSONB would erase duplicate keys, hiding conflicting tariff evidence
+	// from later price decisions that reparse the accepted receipt.
+	if hasDuplicateJSONKeys(payload) {
+		return Snapshot{}, errors.New("invalid or ambiguous catalog JSON")
 	}
 	var envelope struct {
 		Success *bool              `json:"success"`

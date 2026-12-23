@@ -14,6 +14,7 @@ import (
 type CatalogRepriceSnapshot struct {
 	Snapshot  Snapshot
 	Complete  bool
+	QuoteOnly bool   // Coverage warning; may support positive quotes, never withdrawal.
 	ReceiptID string // retained snapshot receipt, required for publication
 	// QuotaPerUnit is optional for the binding scope (which has frozen
 	// evidence). A second scope needs its own proven token denominator.
@@ -49,7 +50,10 @@ type CatalogRepriceDecision struct {
 	ConfigurationRevision int64
 	Previous, Proposed    pricing.Rule
 	Reference             CatalogRepriceReference
-	price                 AICostUSDPricing
+	// Withdrawal identifies the exact accepted binding observation. It is not
+	// a replacement execution receipt or evidence of a verified net charge.
+	Withdrawal *CatalogRepriceReference
+	price      AICostUSDPricing
 }
 
 // PlanAICostCatalogReprice chooses the lowest comparable offer in the complete
@@ -58,6 +62,12 @@ type CatalogRepriceDecision struct {
 // the binding scope and every quote source participating in lowest-price
 // comparison. A failed or missing source cannot be replaced by an old quote.
 func PlanAICostCatalogReprice(current CurrentConfiguration, expectedScopes []string, snapshots []CatalogRepriceSnapshot) CatalogRepriceDecision {
+	return planAICostCatalogReprice(current, expectedScopes, snapshots, false)
+}
+
+// Observed quotes do not establish catalog completeness or model removal.
+// An explicit no-quote observation is advisory, never a price to publish.
+func planAICostCatalogReprice(current CurrentConfiguration, expectedScopes []string, snapshots []CatalogRepriceSnapshot, observed bool) CatalogRepriceDecision {
 	d := CatalogRepriceDecision{OfferingID: current.OfferingID, ConfigurationRevision: current.Revision}
 	d.Status, d.Reason = CatalogRepriceSkip, "non_catalog_price"
 	var source PriceSource
@@ -88,7 +98,7 @@ func PlanAICostCatalogReprice(current CurrentConfiguration, expectedScopes []str
 	}
 	for _, input := range snapshots {
 		s := input.Snapshot
-		if !scopes[s.SourceScope] || !input.Complete || len(s.Models) == 0 || s.CatalogVersion == "" || s.CatalogVersion == manualCatalogVersion || s.FetchedAt.IsZero() {
+		if !scopes[s.SourceScope] || (!observed && !input.Complete) || len(s.Models) == 0 || s.CatalogVersion == "" || s.CatalogVersion == manualCatalogVersion || s.FetchedAt.IsZero() {
 			return d
 		}
 		delete(scopes, s.SourceScope)
@@ -96,6 +106,8 @@ func PlanAICostCatalogReprice(current CurrentConfiguration, expectedScopes []str
 	var best AICostUSDPricing
 	var reference CatalogRepriceReference
 	var unit pricing.Unit
+	var withdrawal *CatalogRepriceReference
+	var inconclusiveComparison bool
 	for _, input := range snapshots {
 		s := input.Snapshot
 		raw, exists := s.Models[source.ModelID]
@@ -108,10 +120,22 @@ func PlanAICostCatalogReprice(current CurrentConfiguration, expectedScopes []str
 		}
 		spec, err := decodeAICostPricingSpec(raw)
 		if err != nil || spec.ID != source.ModelID {
+			if observed && s.SourceScope != current.VerifiedChannelScope {
+				inconclusiveComparison = true
+				continue
+			}
 			d.Reason = "invalid_catalog_price"
 			return d
 		}
 		candidateUnit := spec.billingUnit()
+		if observed && candidateUnit != d.Previous.Unit {
+			if s.SourceScope == current.VerifiedChannelScope {
+				d.Reason = "binding_catalog_unit_unverified"
+				return d
+			}
+			inconclusiveComparison = true
+			continue
+		}
 		if candidateUnit != pricing.Request && candidateUnit != pricing.Second && candidateUnit != pricing.Token {
 			d.Reason = "unsupported_catalog_price"
 			return d
@@ -121,6 +145,10 @@ func PlanAICostCatalogReprice(current CurrentConfiguration, expectedScopes []str
 			return d
 		}
 		unit = candidateUnit
+		if observed && s.SourceScope == current.VerifiedChannelScope && spec.explicitlyWithdrawsCatalogTariff(source.Group) {
+			withdrawal = &CatalogRepriceReference{Scope: s.SourceScope, Group: source.Group,
+				CatalogVersion: s.CatalogVersion, FetchedAt: s.FetchedAt, Unit: candidateUnit}
+		}
 		comparable := false
 		for group := range spec.enabledGroups {
 			if group == "auto" {
@@ -131,7 +159,10 @@ func PlanAICostCatalogReprice(current CurrentConfiguration, expectedScopes []str
 				quota = source.AICostBilling.QuotaPerUSD
 			}
 			price, err := spec.usdPricing(group, quota)
-			if err != nil {
+			if rate := price.comparisonRate(); err != nil || rate == nil || rate.Sign() <= 0 {
+				if observed {
+					continue
+				}
 				d.Reason = "invalid_catalog_price"
 				return d
 			}
@@ -145,10 +176,24 @@ func PlanAICostCatalogReprice(current CurrentConfiguration, expectedScopes []str
 			best = price
 			reference = CatalogRepriceReference{Scope: s.SourceScope, Group: group, CatalogVersion: s.CatalogVersion, FetchedAt: s.FetchedAt, Unit: price.Unit()}
 		}
-		if !comparable {
+		if !comparable && !observed {
 			d.Reason = "missing_catalog_price"
 			return d
 		}
+		if observed && !comparable && !spec.explicitlyWithdrawsCatalogTariff(source.Group) {
+			inconclusiveComparison = true
+		}
+	}
+	if best.Unit() == "" {
+		d.Reason = "no_verified_comparable_quote"
+		if withdrawal != nil && !inconclusiveComparison {
+			d.Reason = "binding_catalog_tariff_explicitly_unavailable"
+			d.Withdrawal = withdrawal
+			if !source.supportsVerifiedActualCatalogBilling() {
+				d.Reason = "binding_catalog_tariff_unavailable_actual_billing_unsupported"
+			}
+		}
+		return d
 	}
 	proposed, err := best.pricingRuleForEstimate(AICostPointsPerYuan, aicostMarkupFactor(markup), true)
 	if err != nil {
@@ -165,6 +210,34 @@ func PlanAICostCatalogReprice(current CurrentConfiguration, expectedScopes []str
 		d.Status, d.Reason = CatalogRepriceUnchanged, ""
 	}
 	return d
+}
+
+// Only a narrowly recognized null tariff is evidence that the returned route
+// does not offer a numeric estimate. An omitted quote, group, or model is not
+// the same signal. Reject any other tariff dimensions, including numeric zero.
+func (spec aicostPricingSpec) explicitlyWithdrawsCatalogTariff(group string) bool {
+	switch spec.billingUnit() {
+	case pricing.Request, pricing.Second:
+	default:
+		return false
+	}
+	if group == "auto" || !spec.enabledGroups[group] {
+		return false
+	}
+	if string(spec.fields["model_price"]) != "null" {
+		return false
+	}
+	for _, field := range []string{"model_ratio", "completion_ratio", "cache_ratio", "create_cache_ratio"} {
+		if value := string(spec.fields[field]); value != "" && value != "null" {
+			return false
+		}
+	}
+	for _, raw := range spec.GroupModelPrices {
+		if string(raw) != "null" {
+			return false
+		}
+	}
+	return true
 }
 
 // AICostCatalogPriceBasis is embedded in the immutable platform price version,

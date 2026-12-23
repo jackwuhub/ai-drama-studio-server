@@ -18,7 +18,7 @@ const server = new PGLiteSocketServer({ db, path: join(socketDir, '.s.PGSQL.5432
 try {
   for (const file of files) {
     const version = Number(file.split('_')[0])
-    if (version > 101) break
+    if (version > 104) break
     const sql = await readFile(new URL(file, migrations), 'utf8')
     await db.exec(`BEGIN;\n${sql}\nINSERT INTO schema_migrations(version,name,checksum)
       VALUES (${version},'fixture-${version}',repeat('0',64)) ON CONFLICT(version) DO NOTHING;\nCOMMIT;`)
@@ -28,7 +28,7 @@ try {
     CREATE TABLE catalog_sync_test_marker(id integer);
     INSERT INTO catalog_sync_test_marker VALUES (1);`)
   await server.start()
-  const child = spawn(process.env.GO_BINARY || 'go', ['test', './internal/models', '-run', '^TestCatalogSyncNoticesPG$', '-count=1', '-v'], {
+  const child = spawn(process.env.GO_BINARY || 'go', ['test', './internal/models', '-run', '^TestCatalog(Sync|Price)NoticesPG$', '-count=1', '-v'], {
     cwd: new URL('../', import.meta.url), stdio: 'inherit', env: { ...process.env, CATALOG_SYNC_TEST_SOCKET_DIR: socketDir },
   })
   const code = await new Promise((resolve, reject) => { child.once('error', reject); child.once('close', resolve) })

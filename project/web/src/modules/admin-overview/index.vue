@@ -1,14 +1,14 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import { ApiError } from '../../api'
-import type { AdminOverviewAiPressure, AdminOverviewHistory, AdminOverviewLive } from '../../api/types'
+import type { AdminOverviewAiPressure, AdminOverviewHistory, AdminOverviewLive, AdminOverviewWorkerLaneKind } from '../../api/types'
 import EChart from '../../components/EChart.vue'
 import ModelIcon from '../../components/ModelIcon.vue'
 import GenerationFlow from '../admin-generations/GenerationFlow.vue'
 import type { WorkspaceState } from '../../workspace/use-workspace'
 import { formatBusinessTime as time } from '../../shared/business-time.ts'
 import { activityChart, aiPressureChart, businessQueueChart, capabilityCount, capabilityKeys, capabilityName, dollarsChart, pointsChart, rankChart, rankSwatch } from './charts'
-import { availableHistory, businessQueueStages, count, decimal, gib, lastCoveredDay, percent, percentValue, pressureLatency, pressureTimeoutRate, ratioPercent, totalCalls, validCount, workerExecutionCounts } from './presentation'
+import { availableHistory, businessQueueStages, count, decimal, gib, lastCoveredDay, percent, percentValue, platformQueueWait, pressureLatency, pressureTimeoutRate, ratioPercent, totalCalls, validCount, workerExecutionCounts } from './presentation'
 
 const props = defineProps<{ state: WorkspaceState }>()
 const options = [1, 7, 30] as const
@@ -291,6 +291,7 @@ onBeforeUnmount(() => {
         <button v-if="validCount(queue?.platform_queued)" class="platform-queue-drilldown" type="button"
           @click="state.openQueueTasks({ status: 'platform_queued' })">
           <span>平台排队 <strong>{{ count(queue?.platform_queued) }}</strong></span>
+          <span class="muted">最老等待 {{ platformQueueWait(queue?.oldest_platform_queued_at, queue?.platform_queue_sampled_at) }}</span>
           <span class="platform-queue-link">查看排队任务 →</span>
         </button>
         <div class="live-chart-slot queue-chart-slot" data-workspace-reveal="content">

@@ -503,6 +503,16 @@ export interface UpstreamCatalogChanges {
     kind: 'sync_failed' | 'coverage_unverified' | 'sync_recovered'
     observed_at: string
   }[]
+  price_notices?: {
+    id: string
+    model_id: string
+    display_name: string
+    effective_at: string
+    before: PricingRule
+    after: PricingRule
+    before_actual_only?: boolean
+    after_actual_only?: boolean
+  }[]
   changes: {
     id?: string
     snapshot_id?: string
@@ -531,13 +541,13 @@ export interface UpstreamModelStatistics {
   models: { model_name: string; success_rate: number | null; success_rate_available: boolean }[]
 }
 export interface UpstreamOffering {
-  published_tiered_estimate?: TieredPriceEstimate
   published_capability?: { modes: string[]; parameters: Record<string, unknown>; max_output_tokens?: number; parameter_pairs?: { fields: string[]; pairs: (string | number)[][] }[] }
   public_description?: string
   upstream_description?: string
   configuration_version?: number
   current_configuration_revision?: number
   price_preview?: import('./model-templates').OperatorPricePreview
+  pricing_actual_only?: boolean
   previously_published?: boolean
   offering_id: string
   credential_scope?: string

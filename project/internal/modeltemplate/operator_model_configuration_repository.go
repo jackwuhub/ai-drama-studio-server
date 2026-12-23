@@ -39,6 +39,7 @@ type OperatorModelConfigurationView struct {
 	BillingUnit           string                       `json:"billing_unit,omitempty"`
 	PricingRule           *pricing.Rule                `json:"pricing_rule,omitempty"`
 	PricePreview          *models.OperatorPricePreview `json:"price_preview,omitempty"`
+	PricingActualOnly     bool                         `json:"pricing_actual_only,omitempty"`
 	LegacyPriceConversion bool                         `json:"legacy_price_conversion,omitempty"`
 	MarkupPercent         string                       `json:"markup_percent,omitempty"`
 	SupportsMarkupEdit    bool                         `json:"supports_markup_edit"`
@@ -104,6 +105,11 @@ func operatorModelView(id operatorModelIdentity, c models.CurrentConfiguration, 
 			return OperatorModelConfigurationView{}, ErrStorage
 		}
 		v.MarkupPercent, v.SupportsMarkupEdit = models.CurrentPriceMarkup(c)
+		var source models.PriceSource
+		if json.Unmarshal(c.UpstreamReference, &source) == nil && source.UsesActualCatalogBilling() {
+			v.PricingActualOnly = true
+			v.PricingRule = nil
+		}
 		if c.Revision == 0 && legacyPriceID == "" {
 			v.SupportsMarkupEdit = false // Review-only published fallback cannot be edited.
 		}

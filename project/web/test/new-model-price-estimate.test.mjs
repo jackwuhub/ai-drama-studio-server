@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { currentModelPriceEstimate, displayPriceRate, listingPriceSummary, newModelPriceEstimate } from '../src/modules/model-diagnostics/pricing.ts'
+import { currentModelPriceEstimate, displayPriceRate, listingPriceSummary, newModelPriceEstimate, textListingPrice } from '../src/modules/model-diagnostics/pricing.ts'
 
 test('catalog preview uses one comparable group and updates with markup before saving', () => {
   const selection = { price: { catalog_price: {} }, catalogModel: { billing_unit: 'token', upstream_spec: {}, channel_prices: [
@@ -39,7 +39,16 @@ test('editing shows the saved-markup preview immediately and updates without fet
 test('table leaves tiered prices to usage settlement rather than treating the editing sample as a tariff', () => {
   const model = { current_configuration_revision: 1, pricing_rule: { unit: 'tiered' }, aicost_billing: { markup_percent: '25' },
     price_preview: { points_per_yuan: '1', tiered_sample: { points: '4' } } }
-  assert.deepEqual(listingPriceSummary(model), { unitLabel: '', rates: [], note: '按实际用量结算；暂无法提供价格预估' })
+  assert.deepEqual(listingPriceSummary(model), { unitLabel: '', rates: [], note: '按实际用量结算' })
+})
+
+test('actual bill mode suppresses the pinned numeric tariff even when markup is editable', () => {
+  const pricing_rule = { unit: 'request', per_request: '3.48' }
+  const offering = { pricing_rule, aicost_billing: { markup_percent: '20', points_per_usd: '1' } }
+  const config = { supports_markup_edit: true, markup_percent: '20', pricing_rule }
+  assert.equal(currentModelPriceEstimate(config, '20', offering).length, 1)
+  assert.deepEqual(currentModelPriceEstimate({ ...config, pricing_actual_only: true }, '20', offering), [])
+  assert.deepEqual(currentModelPriceEstimate(config, '20', { ...offering, pricing_actual_only: true }), [])
 })
 
 test('listing displays the saved token tariff per million, independent of preview and legacy markup', () => {
@@ -60,6 +69,16 @@ test('display conversion preserves exact decimal rates and leaves non-token unit
   assert.equal(displayPriceRate('per_1000_output', undefined), undefined)
   assert.equal(displayPriceRate('per_image', '0.000016'), '0.000016')
   assert.equal(displayPriceRate('tiered_sample', 1.5), 1.5)
+})
+
+test('compact token price pairs saved input or output with a verifiable conversion only', () => {
+  const offering = { pricing_rule: { unit: 'token', per_1000_uncached_input: '0.018', per_1000_output: '0.009', per_1000_cache_read: '0' },
+    aicost_billing: { markup_percent: '25', points_per_usd: '7.2' }, price_preview: { tiered_sample: { points: '5' } } }
+  assert.deepEqual(textListingPrice(offering), { downstream: '9', upstream: 1, markup: '25' })
+  assert.deepEqual(textListingPrice({ ...offering, aicost_billing: { markup_percent: '25' } }), { downstream: '9', upstream: undefined, markup: '25' })
+  assert.equal(textListingPrice({ ...offering, pricing_actual_only: true }), undefined)
+  assert.equal(textListingPrice({ ...offering, ledger_only: true }), undefined)
+  assert.equal(textListingPrice({ ...offering, pricing_rule: { unit: 'tiered' } }), undefined)
 })
 
 test('legacy factors explain saved prices but never multiply new AICost estimates', () => {

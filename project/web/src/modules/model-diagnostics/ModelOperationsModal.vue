@@ -155,7 +155,8 @@ const popupContainer = (trigger?: HTMLElement) => trigger?.closest<HTMLElement>(
               <div class="model-copy">
                 <p v-if="newModel" class="muted">{{ newModel.existingOffering ? '重新配置接口不会改变已保存的售价或加价。' : '使用可核实的目录参考价。缺少有效报价时仍可保存未上架配置。' }}</p>
                 <p v-else-if="!current" class="muted">等待读取当前报价。</p>
-                 <p v-if="current?.legacy_price_conversion" class="muted">此版本仍用旧换算。保存时按 1 元 = 1 积分重算，不改历史任务。</p>
+                <p v-if="current?.pricing_actual_only" class="muted">按实际账单结算，暂无法提供价格预估。</p>
+                <p v-if="current?.legacy_price_conversion" class="muted">此版本仍用旧换算。保存时按 1 元 = 1 积分重算，不改历史任务。</p>
                 <label v-if="supportsMarkup" for="model-price-markup">加价百分比</label>
                 <a-input v-if="supportsMarkup" id="model-price-markup" v-model:value="markupInput" inputmode="decimal" suffix="%" :disabled="draftBusy"
                   :status="markupValid ? undefined : 'error'" aria-describedby="model-price-markup-help" />

@@ -33,6 +33,23 @@ func TestAICostCatalogExplicitlyPartial(t *testing.T) {
 	}
 }
 
+func TestAICostCatalogRejectsConflictingEnvelopeCount(t *testing.T) {
+	for _, tc := range []struct {
+		extra   string
+		partial bool
+	}{
+		{`,"total_count":2`, true},
+		{`,"total":0`, true},
+		{`,"total":1,"total_count":2`, true},
+		{`,"total":1`, false},
+	} {
+		payload := json.RawMessage(`{"success":true,"data":{"catalog_version":"v1","models":[{"model_name":"alpha"}],"total":1}` + tc.extra + `}`)
+		if got := aicostCatalogExplicitlyPartial(payload); got != tc.partial {
+			t.Fatalf("root metadata %s: partial=%t, want %t", tc.extra, got, tc.partial)
+		}
+	}
+}
+
 func TestCatalogSyncNoticeEpisodeAndRecovery(t *testing.T) {
 	const accepted = catalogSyncAccepted
 	const failed = catalogSyncFailed

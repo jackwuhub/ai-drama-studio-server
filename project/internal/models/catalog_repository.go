@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"ai-drama-studio-server/internal/pricing"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -252,6 +253,10 @@ func (r pgCatalogRepository) catalogChanges(ctx context.Context) (CatalogChanges
 		if err != nil {
 			return err
 		}
+		out.PriceNotices, err = readPendingCatalogPriceNotices(ctx, tx)
+		if err != nil {
+			return err
+		}
 		pair, err := latestDistinctSnapshots(ctx, tx)
 		if err != nil || pair.currentID == nil {
 			return err
@@ -361,7 +366,10 @@ func (r pgCatalogRepository) acknowledgeCatalogChange(ctx context.Context, opera
 	)
 	SELECT EXISTS(SELECT 1 FROM public.aicost_catalog_changes WHERE id=$1)`, id, operatorID).Scan(&exists)
 	if err == nil && !exists {
-		return r.acknowledgeCatalogSyncNotice(ctx, operatorID, id)
+		err = r.acknowledgeCatalogSyncNotice(ctx, operatorID, id)
+		if errors.Is(err, ErrCatalogNotFound) {
+			return r.acknowledgeCatalogPriceNotice(ctx, operatorID, id)
+		}
 	}
 	return err
 }
@@ -720,7 +728,10 @@ func (r pgCatalogRepository) listOfferings(ctx context.Context, now time.Time) (
 		item.PriceReady = prepareErr == nil
 		item.CredentialScope = candidate.Scope
 		var source PriceSource
-		item.ManualSource = json.Unmarshal(candidate.SourceJSON, &source) == nil && source.CatalogVersion == manualCatalogVersion
+		if json.Unmarshal(candidate.SourceJSON, &source) == nil {
+			item.ManualSource = source.CatalogVersion == manualCatalogVersion
+			item.PricingActualOnly = item.CurrentConfigurationRevision > 0 && source.UsesActualCatalogBilling()
+		}
 		item.CanPublish = item.PriceReady && (item.Status == "draft" || item.Status == "unpublished")
 		if item.CanPublish && !publicationOnly(prepared.Activation.Constraints) {
 			config.applyIfCompatible(&prepared)
@@ -757,9 +768,15 @@ func (r pgCatalogRepository) listOfferings(ctx context.Context, now time.Time) (
 			if item.Available {
 				public.API = apiCapabilities(item.Capability, constraints)
 				projectPublicCapabilities(&public, constraints, len(public.Modes) == 1 && public.Modes[0] == videoUpscaleMode)
+				if item.PricingActualOnly {
+					public.Price = PublicPrice{Unit: string(pricing.Tiered), Rule: "按实际账单结算"}
+				}
 				item.API = public.API
 				item.PublishedCapability = &public
 			}
+		}
+		if item.PricingActualOnly {
+			item.Rule = nil // Keep the frozen fallback rule internal, not a display quote.
 		}
 		items = append(items, item)
 	}
@@ -770,31 +787,7 @@ func (r pgCatalogRepository) listOfferings(ctx context.Context, now time.Time) (
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
-	for _, item := range items {
-		if item.Status == "published" && item.Capability == "text" {
-			published, err := NewPublicStore(r.pool).ListPublic(ctx, "", nil, now)
-			if err != nil && !errors.Is(err, ErrReviewUnavailable) {
-				return nil, err
-			}
-			attachPublishedTieredEstimates(items, published)
-			break
-		}
-	}
 	return items, nil
-}
-
-func attachPublishedTieredEstimates(items []OperatorOffering, published []PublicModel) {
-	byOffering := make(map[string]*PublicTieredPriceEstimate)
-	for _, model := range published {
-		if model.Capability == "text" && model.Price.Unit == "tiered" && model.Price.TieredEstimate != nil {
-			byOffering[model.OfferingID] = model.Price.TieredEstimate
-		}
-	}
-	for i := range items {
-		if items[i].Status == "published" && items[i].Capability == "text" {
-			items[i].PublishedTieredEstimate = byOffering[items[i].OfferingID]
-		}
-	}
 }
 
 func operatorOfferingActivationJoin(query string) string {

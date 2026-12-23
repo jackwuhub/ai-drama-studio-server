@@ -1,41 +1,41 @@
 import type { PricingRule, PricingUnit, UpstreamCatalogModel, UpstreamChannelPrice, UpstreamOffering } from '../../api/types'
 import type { NewOperatorModelSelection, OperatorModelConfiguration } from '../../api/model-templates'
 import { buildTieredPreview, tieredPriceGroups } from './tiered-preview.ts'
-import { publicPriceView } from '../public-models/presentation.ts'
 
-// Show the lowest available saved rate, not a workload average or a cache rate.
+// Summarize only a fixed, saved token tariff, using the same dimension on both sides.
 export function textListingPrice(offering: UpstreamOffering) {
   const rule = offering.pricing_rule
-  const tiered = offering.published_tiered_estimate
-  const saved = rule?.unit === 'token' && !tiered
-    ? [rule.per_1000_uncached_input, rule.per_1000_output].map(raw => nonnegativeRate(displayPriceRate('per_1000_output', raw)))
-    : (offering.status === 'published' && tiered && publicPriceView({ unit: 'tiered', rule: '', tiered_estimate: tiered }).rates.length
-      ? [nonnegativeRate(tiered.points)] : [])
-  const available = saved.filter((value): value is number => value !== undefined)
-  const downstream = available.length ? Math.min(...available) : undefined
-  const { markup, factor } = savedTextListingMarkup(offering, Boolean(tiered))
-  return { downstream, upstream: downstream !== undefined && factor !== undefined ? downstream / factor : undefined, markup }
+  if (offering.pricing_actual_only || offering.ledger_only || rule?.unit !== 'token') return
+  const candidates = (['per_1000_uncached_input', 'per_1000_output'] as const).flatMap(field => {
+    const displayed = displayPriceRate(field, rule[field])
+    const amount = nonnegativeRate(displayed)
+    return displayed !== undefined && amount !== undefined ? [{ displayed, amount }] : []
+  }).sort((a, b) => a.amount - b.amount)
+  const lowest = candidates[0]
+  if (!lowest) return
+  const { markup, factor } = savedTextListingMarkup(offering)
+  const pointsPerYuan = nonnegativeRate(offering.aicost_billing?.points_per_usd)
+  const estimate = factor !== undefined && pointsPerYuan ? lowest.amount / factor / pointsPerYuan : undefined
+  return { downstream: lowest.displayed, upstream: estimate !== undefined && Number.isFinite(estimate) ? estimate : undefined, markup }
 }
 
-function savedTextListingMarkup(offering: UpstreamOffering, tiered: boolean) {
+function savedTextListingMarkup(offering: UpstreamOffering) {
   const billing = offering.aicost_billing
   const groups = billing?.channel_markups ?? {}
   const uniform = billing?.markup_percent
   if (uniform && validMarkup(uniform) && !Object.keys(groups).length) return { markup: uniform, factor: markupFactor(uniform) }
   if (uniform) return {}
 
-  // A legacy tiered reference with per-group markup uses its locked execution
-  // group. A token tariff uses the group saved with the price version instead.
-  const group = tiered ? offering.execution_group : offering.group
+  const group = offering.group
   if (group && Object.hasOwn(groups, group)) {
     const markup = groups[group]!
     return validMarkup(markup) ? { markup, factor: markupFactor(markup) } : {}
   }
-  if (!group && Object.keys(groups).length) return {}
+  if (Object.keys(groups).length) return {}
 
   // Older price versions store a factor (1.25), not a percent (25).
   const factor = nonnegativeRate(offering.price_multiplier)
-  if (factor === undefined || factor <= 0) return {}
+  if (factor === undefined || factor < 1) return {}
   const markup = ((factor - 1) * 100).toFixed(8).replace(/\.?0+$/, '')
   return { markup, factor }
 }
@@ -119,9 +119,9 @@ export function newModelPriceEstimate(selection: NewOperatorModelSelection, mark
   return channel ? priceFields[unit].flatMap(field => makeRow(field, channelRate(channel, field))) : []
 }
 
-export function currentModelPriceEstimate(configuration: Pick<OperatorModelConfiguration, 'supports_markup_edit' | 'price_preview' | 'markup_percent' | 'pricing_rule'>, markup: string, offering?: UpstreamOffering) {
+export function currentModelPriceEstimate(configuration: Pick<OperatorModelConfiguration, 'supports_markup_edit' | 'price_preview' | 'markup_percent' | 'pricing_rule' | 'pricing_actual_only'>, markup: string, offering?: UpstreamOffering) {
   const factor = markupFactor(markup)
-  if (factor === undefined || !configuration.supports_markup_edit) return []
+  if (factor === undefined || !configuration.supports_markup_edit || configuration.pricing_actual_only || offering?.pricing_actual_only) return []
   const preview = configuration.price_preview
   if (preview && nonnegativeRate(preview.points_per_yuan) === 1) {
     const makeRow = (field: PriceField | 'tiered_sample', raw?: string) => {
@@ -147,7 +147,7 @@ function isVideoUpscale(offering: UpstreamOffering) {
 
 export function savedMarkupComparison(offering: UpstreamOffering, markup: string) {
   const rule = offering.pricing_rule
-  const actualLedgerOnly = !!(offering.ledger_only || rule?.unit === 'tiered' || isVideoUpscale(offering))
+  const actualLedgerOnly = !!(offering.pricing_actual_only || offering.ledger_only || rule?.unit === 'tiered' || isVideoUpscale(offering))
   if (actualLedgerOnly || !rule) return { actualLedgerOnly, rates: [] }
 
   const billing = offering.aicost_billing
@@ -198,15 +198,11 @@ export function listingPriceSummary(offering: UpstreamOffering) {
   // recalculate them from draft markup, catalog groups, or an editor preview.
   const rule = offering.pricing_rule
   const rates: { label: string; points: string }[] = []
-  if (rule?.unit === 'tiered' || offering.status === 'published' && offering.published_tiered_estimate) {
-    const { unitLabel, rates, note } = publicPriceView({ unit: 'tiered', rule: '',
-      tiered_estimate: offering.status === 'published' ? offering.published_tiered_estimate : undefined })
-    return { unitLabel, rates, note }
-  }
+  if (offering.pricing_actual_only) return { rates, unitLabel: '', note: '按实际账单结算' }
   if (!rule || !Object.hasOwn(priceFields, rule.unit)) return { rates, unitLabel: '', note: '暂无平台售价' }
   const { unit } = rule
   const unitLabel = { request: '积分 / 次', image: '积分 / 张', second: '积分 / 秒', token: '积分 / 百万 Token', tiered: '' }[unit]
-  if (isVideoUpscale(offering)) {
+  if (unit === 'tiered' || isVideoUpscale(offering)) {
     return { rates, unitLabel: '', note: '按实际用量结算' }
   }
   for (const field of priceFields[unit]) {
@@ -264,7 +260,7 @@ export function priceEditBlocker(
 
 export function publicationBlocker(offering?: UpstreamOffering) {
   if (offering?.status === 'retired') return '已退役模型无法上架。'
-  if (!offering?.pricing_rule) return '请先保存平台售价。'
+  if (!offering?.pricing_rule && !offering?.pricing_actual_only) return '请先保存平台售价。'
   if ((!offering.current_configuration_revision && !offering.price_version_id) || offering.price_ready !== true) return '平台售价未就绪，请核对并重新保存平台售价。'
   return offering.can_publish === true ? '' : offering.publication_issue || '服务端尚未确认可上架，请刷新后核对。'
 }

@@ -88,11 +88,17 @@ const queueFailures: Readonly<Record<string, string>> = {
   QUEUE_ROUTE_CHANGED: '排队期间模型、价格或线路已变更，未发送给上游，未扣费',
   QUEUE_PAYLOAD_UNREADABLE: '无法读取排队请求，未发送给上游，未扣费',
   QUEUE_ADMISSION_CHANGED: '排队期间不再满足派发条件，未发送给上游，未扣费',
+  QUEUE_INSUFFICIENT_QUOTA: '派发时账户余额或 API Key 额度不足，未发送给上游，未扣费',
 }
 
 export function queueFailureReason(task: { status?: string; status_reason?: string }) {
   const code = task.status_reason
   return task.status === 'failed' && code && Object.hasOwn(queueFailures, code) ? queueFailures[code] : ''
+}
+
+export function asyncSubmissionTimeoutNote(task: GenerationQueueMeta & { status?: string; status_reason?: string }) {
+  if (!task.async_text || task.status !== 'expired' || task.status_reason?.toLowerCase() !== 'submit_timeout_unconfirmed') return ''
+  return '已结束自动核对，仍无法确认上游是否受理。平台不会自动重发。'
 }
 
 export function upstreamQueueNote(task: { status: string; delivery_status?: TaskDeliveryStatus; progress?: { stage?: string } }) {

@@ -25,6 +25,28 @@ func repriceSnapshot(scope, raw string) CatalogRepriceSnapshot {
 	}}
 }
 
+func TestCurrentCatalogPriceRoundRejectsStaleFutureAndMixedReceipts(t *testing.T) {
+	now := time.Unix(10000, 0)
+	for _, tt := range []struct {
+		name       string
+		start, end time.Time
+		ok         bool
+	}{
+		{"same refresh", now.Add(-time.Minute), now.Add(-20 * time.Second), true},
+		{"no timestamp", time.Time{}, now, false},
+		{"different refreshes", now.Add(-2 * time.Minute), now, false},
+		{"stale", now.Add(-31 * time.Minute), now.Add(-31 * time.Minute), false},
+		{"future", now, now.Add(time.Second), false},
+		{"inverted", now, now.Add(-time.Second), false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := currentCatalogPriceRound(now, tt.start, tt.end); got != tt.ok {
+				t.Errorf("currentCatalogPriceRound=%t, want %t", got, tt.ok)
+			}
+		})
+	}
+}
+
 func TestPlanAICostCatalogRepriceLowestDoesNotWriteExecutionBinding(t *testing.T) {
 	current := repriceFixture(pricing.Rule{Unit: pricing.Request, PerRequest: "3.8"})
 	primary := repriceSnapshot(AICostPrimaryScope, `{"model_name":"model","model_type":"video","quota_type":1,"video_billing_unit":"request","enable_groups":["execution"],"group_model_prices":{"execution":3.8}}`)
@@ -59,6 +81,93 @@ func TestPlanAICostCatalogRepriceUnitChangeRemainsAdvisory(t *testing.T) {
 	}
 	if d.Reference.Group != "" || d.Proposed.Unit != "" {
 		t.Fatalf("hold must not expose a candidate from an incomplete comparison: %+v", d)
+	}
+}
+
+func TestObservedCatalogRepriceDistinguishesExplicitNullTariff(t *testing.T) {
+	current := repriceFixture(pricing.Rule{Unit: pricing.Request, PerRequest: "4.18"})
+	const base = `{"model_name":"model","model_type":"video","quota_type":1,"video_billing_unit":"request","enable_groups":["execution"]`
+	for _, tc := range []struct{ fields, reason string }{
+		{`,"model_price":null`, "binding_catalog_tariff_explicitly_unavailable"},
+		{"", "no_verified_comparable_quote"},
+		{`,"model_price":0`, "no_verified_comparable_quote"},
+		{`,"model_price":"bad"`, "no_verified_comparable_quote"},
+		{`,"model_price":null,"group_model_prices":{"execution":0}`, "no_verified_comparable_quote"},
+		{`,"model_price":null,"completion_ratio":1`, "no_verified_comparable_quote"},
+	} {
+		bound := repriceSnapshot(AICostPrimaryScope, base+tc.fields+`}`)
+		d := planAICostCatalogReprice(current, []string{AICostPrimaryScope}, []CatalogRepriceSnapshot{bound}, true)
+		if d.Status != CatalogRepriceHold || d.Reason != tc.reason || d.Proposed.Unit != "" {
+			t.Errorf("fields %s: %+v; want hold with %q", tc.fields, d, tc.reason)
+		}
+	}
+	bound := repriceSnapshot(AICostPrimaryScope, base+`,"model_price":null}`)
+	d := planAICostCatalogReprice(current, []string{AICostPrimaryScope}, []CatalogRepriceSnapshot{bound}, true)
+	if d.Withdrawal == nil || d.Withdrawal.Scope != AICostPrimaryScope || d.Withdrawal.Group != "execution" || d.Withdrawal.FetchedAt != bound.Snapshot.FetchedAt || d.Withdrawal.Unit != pricing.Request {
+		t.Fatalf("wrong accepted withdrawal evidence: %+v", d.Withdrawal)
+	}
+	responseBilling := current
+	responseBilling.UpstreamReference = append([]byte(`{"billing_mode":"response_usage",`), current.UpstreamReference[1:]...)
+	d = planAICostCatalogReprice(responseBilling, []string{AICostPrimaryScope}, []CatalogRepriceSnapshot{bound}, true)
+	if d.Status != CatalogRepriceHold || d.Withdrawal == nil || d.Reason != "binding_catalog_tariff_unavailable_actual_billing_unsupported" {
+		t.Fatalf("response billing must not be reinterpreted as provider ledger: %+v", d)
+	}
+	other := repriceSnapshot("channel:other", base+`,"group_model_prices":{"execution":2.9}}`)
+	d = planAICostCatalogReprice(current, []string{AICostPrimaryScope, "channel:other"}, []CatalogRepriceSnapshot{bound, other}, true)
+	if d.Status != CatalogRepriceProposed || d.Reference.Scope != "channel:other" {
+		t.Fatalf("a positive comparable quote takes precedence over a null tariff: %+v", d)
+	}
+	other = repriceSnapshot("channel:other", base+`,"group_model_prices":{"execution":"corrupt"}}`)
+	d = planAICostCatalogReprice(current, []string{AICostPrimaryScope, "channel:other"}, []CatalogRepriceSnapshot{bound, other}, true)
+	if d.Status != CatalogRepriceHold || d.Reason != "no_verified_comparable_quote" {
+		t.Fatalf("inconclusive comparison cannot authorize withdrawal: %+v", d)
+	}
+}
+
+func TestActualCatalogBasisPreservesPinnedExecutionAndMarkup(t *testing.T) {
+	current := repriceFixture(pricing.Rule{Unit: pricing.Request, PerRequest: "4.18"})
+	current.EndpointType = "chat"
+	quote := repriceSnapshot(AICostPrimaryScope, `{"model_name":"model","model_type":"language","quota_type":1,"enable_groups":["execution"],"model_price":null}`)
+	scopes := []string{AICostPrimaryScope}
+	d := planAICostCatalogReprice(current, scopes, []CatalogRepriceSnapshot{quote}, true)
+	const receipt = "00000000-0000-4000-8000-000000000002"
+	next, err := buildActualCatalogBilling(current, d, receipt)
+	if err != nil || !sameCatalogExecutionSource(current.UpstreamReference, next.UpstreamReference) || !equalCatalogJSON(current.PricingRule, next.PricingRule) {
+		t.Fatalf("withdrawal changed the pinned execution rule: %+v %v", next, err)
+	}
+	updated, err := UpdateCurrentPriceMarkup(next, "20")
+	var source PriceSource
+	if err != nil || strictJSON(updated.UpstreamReference, &source) != nil || !source.UsesActualCatalogBilling() || source.AICostBilling.MarkupPercent != "20" || CurrentOperatorPricePreview(updated) != nil {
+		t.Fatalf("editing markup restored a stale quote or lost withdrawal evidence: %+v %v", source, err)
+	}
+	quote = repriceSnapshot(AICostPrimaryScope, `{"model_name":"model","model_type":"language","quota_type":1,"enable_groups":["execution"],"group_model_prices":{"execution":2.9}}`)
+	d = planAICostCatalogReprice(updated, scopes, []CatalogRepriceSnapshot{quote}, true)
+	restored, err := buildCurrentCatalogReprice(updated, d, receipt)
+	if err != nil || strictJSON(restored.UpstreamReference, &source) != nil || source.UsesActualCatalogBilling() || CurrentOperatorPricePreview(restored) == nil {
+		t.Fatalf("valid quote did not restore the estimate: %+v %v", restored, err)
+	}
+}
+
+func TestObservedCatalogRepriceUsesOnlyPositiveComparableQuotes(t *testing.T) {
+	current := repriceFixture(pricing.Rule{Unit: pricing.Request, PerRequest: "4.18"})
+	bound := repriceSnapshot(AICostPrimaryScope, `{"model_name":"model","model_type":"video","quota_type":1,"video_billing_unit":"request","enable_groups":["auto","free","execution"],"group_model_prices":{"auto":1,"free":0,"execution":3.8}}`)
+	other := repriceSnapshot("channel:other", `{"model_name":"model","model_type":"video","quota_type":1,"video_billing_unit":"request","enable_groups":["discount","invalid"],"group_model_prices":{"discount":2.9,"invalid":"invalid"}}`)
+	bound.Complete, other.Complete = false, false
+	scopes := []string{AICostPrimaryScope, "channel:other"}
+	d := planAICostCatalogReprice(current, scopes, []CatalogRepriceSnapshot{bound, other}, true)
+	if d.Status != CatalogRepriceProposed || d.Proposed.PerRequest != "3.190000" || d.Reference.Group != "discount" {
+		t.Fatalf("incorrect observed minimum: %+v", d)
+	}
+	current.PricingRule = []byte(`{"unit":"request","per_request":"3.190000"}`)
+	if d := planAICostCatalogReprice(current, scopes[:1], []CatalogRepriceSnapshot{bound}, true); d.Proposed.PerRequest != "4.180000" {
+		t.Fatalf("did not follow an observed increase: %+v", d)
+	}
+	if d := planAICostCatalogReprice(current, scopes[1:], []CatalogRepriceSnapshot{other}, true); d.Status != CatalogRepriceHold {
+		t.Fatalf("published without an accepted binding scope: %+v", d)
+	}
+	other = repriceSnapshot("channel:other", `{"model_name":"model","model_type":"video","quota_type":1,"model_price":"bad","group_model_prices":[]}`)
+	if d := planAICostCatalogReprice(current, scopes, []CatalogRepriceSnapshot{bound, other}, true); d.Status != CatalogRepriceProposed || d.Reference.Scope != AICostPrimaryScope {
+		t.Fatalf("secondary malformed price blocked valid binding quote: %+v", d)
 	}
 }
 
@@ -139,13 +248,38 @@ func TestCatalogRepricePreservesExecutionAndMarkupUsesNewBasis(t *testing.T) {
 
 func TestCatalogRepriceExecutionComparison(t *testing.T) {
 	current := CurrentConfiguration{EndpointType: "video_generation", VerifiedChannelScope: "primary-token", PublicParameters: []byte(`{"images":true}`), Specification: []byte(`{}`), ExecutionConstraints: []byte(`{"platform_media_config_version":1,"aicost_billing":{"group":"a"}}`)}
+	current.UpstreamReference = []byte(`{"group":"a","snapshot_id":"original","billing_mode":"provider_ledger"}`)
 	next := current
+	next.UpstreamReference = []byte(`{"group":"a","snapshot_id":"original","billing_mode":"provider_ledger","catalog_price_basis":{"group":"lower"}}`)
 	next.ExecutionConstraints = []byte(`{"platform_media_config_version":2,"aicost_billing":{"group":"a"}}`)
 	if !sameCatalogRepriceExecution(current, next) {
 		t.Fatal("metadata-only revision must match")
 	}
+	unsafe := next
+	unsafe.UpstreamReference = []byte(`{"group":"a","snapshot_id":"new","billing_mode":"provider_ledger"}`)
+	if sameCatalogRepriceExecution(current, unsafe) {
+		t.Fatal("changing the pinned evidence must fail even with identical routing")
+	}
 	next.ExecutionConstraints = []byte(`{"platform_media_config_version":2,"aicost_billing":{"group":"b"}}`)
 	if sameCatalogRepriceExecution(current, next) {
 		t.Fatal("execution routing changes must not pass")
+	}
+}
+
+func TestCatalogRepriceCannotEnableImageModes(t *testing.T) {
+	current := CurrentConfiguration{
+		EndpointType: "image_generation", VerifiedChannelScope: "primary-token",
+		Specification: []byte(`{}`), PublicParameters: []byte(`{}`),
+		UpstreamReference:    []byte(`{"group":"a"}`),
+		ExecutionConstraints: []byte(`{"platform_media_config_version":1}`),
+	}
+	next := current
+	next.ExecutionConstraints = []byte(`{"platform_media_config_version":2,"platform_image_modes":["image_generation","image_edit"]}`)
+	if sameCatalogRepriceExecution(current, next) {
+		t.Fatal("price sync may not activate a new route on a legacy image configuration")
+	}
+	current.ExecutionConstraints = []byte(`{"platform_media_config_version":1,"platform_image_modes":["image_generation","image_edit"]}`)
+	if !sameCatalogRepriceExecution(current, next) {
+		t.Fatal("price sync may still reprice with identical, explicitly saved modes")
 	}
 }
