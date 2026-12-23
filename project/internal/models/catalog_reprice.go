@@ -14,6 +14,7 @@ import (
 type CatalogRepriceSnapshot struct {
 	Snapshot  Snapshot
 	Complete  bool
+	QuoteOnly bool   // Coverage warning; may support positive quotes, never withdrawal.
 	ReceiptID string // retained snapshot receipt, required for publication
 	// QuotaPerUnit is optional for the binding scope (which has frozen
 	// evidence). A second scope needs its own proven token denominator.

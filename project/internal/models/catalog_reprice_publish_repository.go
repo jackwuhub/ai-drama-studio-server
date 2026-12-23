@@ -16,6 +16,45 @@ type CatalogRepriceApplied struct {
 	EffectiveAt                            time.Time
 }
 
+const quoteOnlyCoverageCode = "coverage_unverified_quote_only"
+
+// SaveCoverageQuoteReceipt records positive pricing evidence without making it
+// a usable discovery snapshot or a valid execution source. It may only record
+// the exact observation already classified coverage_unverified by SaveSnapshot.
+func (s CatalogStore) SaveCoverageQuoteReceipt(ctx context.Context, snapshot Snapshot) (string, error) {
+	r, ok := s.repository.(pgCatalogRepository)
+	if !ok || r.pool == nil {
+		return "", ErrCatalogStorage
+	}
+	verified, err := ImportAICostSnapshot(snapshot.Payload, snapshot.SourceScope, snapshot.FetchedAt)
+	if err != nil || verified.CatalogVersion == manualCatalogVersion || verified.SHA256 != snapshot.SHA256 || aicostCatalogExplicitlyPartial(verified.Payload) {
+		return "", ErrCatalogCoverageUnverified
+	}
+	id, err := catalogUUID()
+	if err != nil {
+		return "", ErrCatalogStorage
+	}
+	err = pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+		if err := lockCatalogScope(ctx, tx, verified.SourceScope); err != nil {
+			return err
+		}
+		state, err := readCatalogSyncObservation(ctx, tx, verified.SourceScope)
+		if err != nil {
+			return err
+		}
+		if state.outcome != catalogSyncCoverageUnverified || !state.observedAt.Equal(verified.FetchedAt.Truncate(time.Microsecond)) {
+			return ErrCatalogSnapshotStale
+		}
+		return tx.QueryRow(ctx, `INSERT INTO public.upstream_catalog_snapshots(id,catalog_version,source_scope,payload,payload_sha256,fetch_status,error_code,fetched_at)
+		 VALUES($1,$2,$3,$4::jsonb,$5,'failed',$6,$7) RETURNING id::text`, id, verified.CatalogVersion, verified.SourceScope,
+			[]byte(verified.Payload), verified.SHA256, quoteOnlyCoverageCode, verified.FetchedAt).Scan(&id)
+	})
+	if err != nil {
+		return "", err
+	}
+	return id, nil
+}
+
 // PublishAICostCatalogReprice applies a same-unit, complete-round candidate
 // to one offering. This is an internal writer, not an HTTP action; callers
 // must attest completeness and provide the authorized audit actor. The current
@@ -122,7 +161,7 @@ func (s CatalogStore) publishAICostCatalogReprice(ctx context.Context, operatorI
 		}
 		// Media admission currently requires a quote and validates request
 		// parameters against it. Never withdraw its quote in this path.
-		withdraw := observed && allowWithdrawal && current.EndpointType == "chat" && decision.Previous.Unit == "request" &&
+		withdraw := observed && allowWithdrawal && !slices.ContainsFunc(trusted, func(v CatalogRepriceSnapshot) bool { return v.QuoteOnly }) && current.EndpointType == "chat" && decision.Previous.Unit == "request" &&
 			decision.Reason == "binding_catalog_tariff_explicitly_unavailable" && source.CatalogActualOnly == nil
 		restore := observed && source.UsesActualCatalogBilling() && decision.Status == CatalogRepriceUnchanged
 		if !withdraw && !restore && (decision.Status != CatalogRepriceProposed || decision.Proposed.Unit != decision.Previous.Unit) {
@@ -222,6 +261,33 @@ func verifyCatalogRepriceReceipts(ctx context.Context, tx pgx.Tx, expectedScopes
 			return nil, nil
 		}
 		input := values[i]
+		if input.QuoteOnly {
+			if !observed {
+				return nil, nil
+			}
+			var payload []byte
+			var at time.Time
+			err := tx.QueryRow(ctx, `SELECT s.payload,s.fetched_at FROM public.upstream_catalog_snapshots s
+			 JOIN public.aicost_catalog_sync_state state ON state.source_scope=s.source_scope AND state.observed_at=s.fetched_at
+			 WHERE s.id=$1 AND s.source_scope=$2 AND s.fetch_status='failed' AND s.error_code=$3 AND state.outcome='coverage_unverified'`,
+				input.ReceiptID, scope, quoteOnlyCoverageCode).Scan(&payload, &at)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil, nil
+			}
+			if err != nil {
+				return nil, err
+			}
+			if !input.Snapshot.FetchedAt.Truncate(time.Microsecond).Equal(at) || aicostCatalogExplicitlyPartial(payload) {
+				return nil, nil
+			}
+			stored, err := ImportAICostSnapshot(payload, scope, at)
+			if err != nil || stored.CatalogVersion != input.Snapshot.CatalogVersion {
+				return nil, nil
+			}
+			input.Snapshot = stored
+			out = append(out, input)
+			continue
+		}
 		var newestID string
 		var payload []byte
 		var observedAt time.Time

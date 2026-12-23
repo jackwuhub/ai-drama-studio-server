@@ -41,7 +41,7 @@ func RunAICostCatalogSync(ctx context.Context, logger *slog.Logger, primary *aic
 	defer ticker.Stop()
 	for ctx.Err() == nil {
 		work, cancel := context.WithTimeout(ctx, catalogSyncTimeout)
-		observed := refreshObservedCatalogs(work, logger, store, clients)
+		observed := refreshObservedCatalogs(work, logger, store, clients, operator != "")
 		cancel()
 		if operator != "" && len(observed) > 0 && ctx.Err() == nil {
 			work, cancel := context.WithTimeout(ctx, time.Minute)
@@ -75,7 +75,7 @@ func aicostCatalogClients(primary *aicost.Client, exits map[string]CatalogExit) 
 	return clients
 }
 
-func refreshObservedCatalogs(ctx context.Context, logger *slog.Logger, store models.CatalogStore, clients map[string]upstream.Catalog) []models.CatalogRepriceSnapshot {
+func refreshObservedCatalogs(ctx context.Context, logger *slog.Logger, store models.CatalogStore, clients map[string]upstream.Catalog, quoteEvidence bool) []models.CatalogRepriceSnapshot {
 	results := make(chan models.CatalogRepriceSnapshot, len(clients))
 	workers := make(chan struct{}, 8)
 	var group sync.WaitGroup
@@ -91,6 +91,12 @@ func refreshObservedCatalogs(ctx context.Context, logger *slog.Logger, store mod
 				return
 			}
 			id, snapshot, err := refreshAICostCatalog(ctx, client, store, scope)
+			if quoteEvidence && errors.Is(err, models.ErrCatalogCoverageUnverified) {
+				if receipt, receiptErr := store.SaveCoverageQuoteReceipt(ctx, snapshot); receiptErr == nil {
+					results <- models.CatalogRepriceSnapshot{Snapshot: snapshot, ReceiptID: receipt, QuoteOnly: true}
+					return
+				}
+			}
 			if err != nil {
 				if ctx.Err() == nil && !errors.Is(err, models.ErrCatalogSnapshotStale) {
 					logger.Warn("AICost catalog refresh failed", "scope", scope, "error", err)

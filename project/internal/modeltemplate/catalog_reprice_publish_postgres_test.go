@@ -2,6 +2,7 @@ package modeltemplate
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -315,5 +316,35 @@ func TestPublishAICostCatalogRepricePostgres(t *testing.T) {
 	restored := saveText("text-restored", "3.8", withdrawnAt.Add(3*time.Second))
 	if p, err := store.PublishObservedAICostCatalogReprice(ctx, operator, textOffering, []models.CatalogRepriceSnapshot{restored}); err != nil || p == nil || readText().PriceSource.UsesActualCatalogBilling() {
 		t.Fatalf("restoring same amount was not published: %+v %v", p, err)
+	}
+	quoteOnlyAt := withdrawnAt.Add(4 * time.Second)
+	partialPayload := fmt.Sprintf(`{"success":true,"data":{"catalog_version":"changed-membership","models":[{"model_name":%q,"model_type":"video","quota_type":1,"video_billing_unit":"request","enable_groups":["execution"],"group_model_prices":{"execution":2.9}}]}}`, modelID)
+	partial, err := models.ImportAICostSnapshot([]byte(partialPayload), bound, quoteOnlyAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.SaveSnapshot(ctx, partial); !errors.Is(err, models.ErrCatalogCoverageUnverified) {
+		t.Fatalf("discovery unexpectedly accepted membership loss: %v", err)
+	}
+	quoteReceipt, err := store.SaveCoverageQuoteReceipt(ctx, partial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p, err := store.PublishObservedAICostCatalogPricing(ctx, operator, id, []models.CatalogRepriceSnapshot{{Snapshot: partial, ReceiptID: quoteReceipt, QuoteOnly: true}}, true); err != nil || p == nil || activation().Price.Rule.PerRequest != "3.480000" {
+		t.Fatalf("fresh positive quote could not update independent price: %+v %v", p, err)
+	}
+	var latest string
+	if err := pool.QueryRow(ctx, `SELECT id::text FROM public.upstream_catalog_snapshots WHERE source_scope=$1 AND fetch_status='succeeded' ORDER BY fetched_at DESC LIMIT 1`, bound).Scan(&latest); err != nil || latest != restored.ReceiptID {
+		t.Fatalf("quote-only receipt became discoverable: %v, %v", latest, err)
+	}
+	partialCurrent := activation().Price.ID
+	if err := store.RecordCatalogSyncFailure(ctx, bound, quoteOnlyAt.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.SaveCoverageQuoteReceipt(ctx, partial); !errors.Is(err, models.ErrCatalogSnapshotStale) {
+		t.Fatalf("superseded observation could mint new quote evidence: %v", err)
+	}
+	if p, err := store.PublishObservedAICostCatalogPricing(ctx, operator, id, []models.CatalogRepriceSnapshot{{Snapshot: partial, ReceiptID: quoteReceipt, QuoteOnly: true}}, true); err != nil || p != nil || activation().Price.ID != partialCurrent {
+		t.Fatalf("superseded quote-only receipt could publish: %+v %v", p, err)
 	}
 }

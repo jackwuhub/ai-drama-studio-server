@@ -384,19 +384,32 @@ func registerCatalogRoutes(router *gin.Engine, authentication *auth.Service, pri
 		work, cancel := context.WithTimeout(c.Request.Context(), catalogSyncTimeout)
 		defer cancel()
 		id, snapshot, err := refreshAICostCatalog(work, exit.Client, store, exit.Scope)
-		if err != nil {
+		quoteOnly := autoReprice && errors.Is(err, models.ErrCatalogCoverageUnverified)
+		if err != nil && !quoteOnly {
 			catalogError(c, err)
 			return
 		}
 		if autoReprice {
+			if quoteOnly {
+				receipt, receiptErr := store.SaveCoverageQuoteReceipt(work, snapshot)
+				if receiptErr != nil {
+					catalogError(c, err)
+					return
+				}
+				id = receipt
+			}
 			clients := aicostCatalogClients(primary, exits)
 			delete(clients, exit.Scope) // Keep the exact receipt returned to the caller.
-			observed := refreshObservedCatalogs(work, logger, store, clients)
+			observed := refreshObservedCatalogs(work, logger, store, clients, true)
 			cancel()
-			observed = append(observed, models.CatalogRepriceSnapshot{Snapshot: snapshot, ReceiptID: id})
+			observed = append(observed, models.CatalogRepriceSnapshot{Snapshot: snapshot, ReceiptID: id, QuoteOnly: quoteOnly})
 			publish, stop := context.WithTimeout(c.Request.Context(), time.Minute)
 			defer stop()
 			applyObservedCatalogPrices(publish, logger, store, OperatorID(c), observed, actualBillingReady && len(observed) == len(clients)+1)
+		}
+		if quoteOnly {
+			catalogError(c, err) // Discovery still rejects this snapshot.
+			return
 		}
 		// This flag refers to publishing new offerings, not updating saved prices.
 		c.JSON(http.StatusCreated, gin.H{"snapshot_id": id, "catalog_version": snapshot.CatalogVersion, "model_count": len(snapshot.Models), "association_summary": snapshot.RequestAssociations.Summary, "association_parser_version": models.RequestAssociationVersion, "published_automatically": false})
