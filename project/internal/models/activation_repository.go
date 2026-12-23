@@ -426,7 +426,9 @@ func activationConfigurationForOperator(capability, scope string, source PriceSo
 	}
 	decoded, err := DecodeAICostDispatchPricing(source.Specification, group, b.QuotaPerUSD, source.LedgerOnly)
 	var spec aicostModelSpec
-	if err != nil || decoded.Unit() != rule.Unit || json.Unmarshal(source.Specification, &spec) != nil || (!source.LedgerOnly && !spec.allowsDraft(capability, group, rule.Unit)) {
+	if err != nil || decoded.Unit() != rule.Unit || json.Unmarshal(source.Specification, &spec) != nil || operatorAdapter != "" && spec.ID != source.ModelID ||
+		!source.LedgerOnly && operatorAdapter == "" && !spec.allowsDraft(capability, group, rule.Unit) ||
+		spec.BillingSource == "operator-unpriced-media" && !spec.allowsDraft(capability, group, rule.Unit) {
 		return invalid()
 	}
 	contract := map[string]any{"aicost_billing": map[string]any{"group": group, "quota_per_usd": b.QuotaPerUSD}}

@@ -187,12 +187,35 @@ func TestOperatorModelConfigurationPG(t *testing.T) {
 		t.Fatalf("quote did not use saved current price: %+v %v", quote, err)
 	}
 	newMarkup := "50"
+	dualImage := imageTemplate(created.View.OfferingID)
+	dualImage.Capabilities[0].Inputs = []MediaInput{{Name: "images", Label: "参考图片", MaxCount: 1, MaxBytes: 8 << 20, MIMETypes: []string{"image/png"}}}
 	if saved, err := service.UpdateOperatorModel(ctx, operator, created.PublicModelID, UpdateOperatorModelInput{
-		ExpectedRevision: 2, ExpectedConfigToken: updated.ConfigToken, ExpectedStatus: "published", Template: draft.Template, MarkupPercent: &newMarkup,
+		ExpectedRevision: 2, ExpectedConfigToken: updated.ConfigToken, ExpectedStatus: "published", Template: dualImage, MarkupPercent: &newMarkup,
 	}); err != nil || saved.Status != "published" || saved.Revision != 3 {
 		t.Fatalf("live save failed: %+v %v", saved, err)
 	}
 	verifyListing("published", false, 3)
+	public, err = storePublic.FindPublic(ctx, "", nil, time.Now(), created.PublicModelID)
+	if err != nil || len(public.API) != 2 || public.API[0].Endpoint != "/v1/images/generations" || public.API[1].Endpoint != "/v1/images/edits" {
+		t.Fatalf("optional reference image did not publish both routes: %+v %v", public, err)
+	}
+	for _, mode := range []string{"image_generation", "image_edit", "video_generation"} {
+		err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `INSERT INTO generation_jobs
+				(id,user_id,offering_id,price_version_id,model_billing_snapshot,capability,status,idempotency_key,request_fingerprint,validated_parameters,quoted_points)
+				SELECT gen_random_uuid(),$1,c.offering_id,c.price_version_id,jsonb_build_object('config_token',c.config_token,'max_points',c.max_points),
+					$3::text,'submitting','dual-image-' || $3::text,repeat('a',64),'{}',0
+				FROM model_current_configurations c WHERE c.offering_id=$2`, buyer, created.View.OfferingID, mode)
+			return err
+		})
+		if mode == "video_generation" {
+			if err == nil || !strings.Contains(err.Error(), "job model snapshot requires matching current configuration") {
+				t.Fatalf("unconfigured mode escaped admission: %v", err)
+			}
+		} else if err != nil {
+			t.Fatalf("configured mode %s was rejected by database admission: %v", mode, err)
+		}
+	}
 	if newerQuote, err := makeQuote(); err != nil || newerQuote.QuotedPoints != "1.500000" {
 		t.Fatalf("new quote not using live price: %+v %v", newerQuote, err)
 	}
@@ -200,10 +223,35 @@ func TestOperatorModelConfigurationPG(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT quoted_points::text FROM quotes WHERE id=$1`, quote.ID).Scan(&previousPoints); err != nil || previousPoints != "1.250000" {
 		t.Fatalf("previous quote was changed: %q %v", previousPoints, err)
 	}
+	for i, change := range []struct {
+		template           Template
+		endpoint, protocol string
+	}{
+		{imageTemplate(created.View.OfferingID), "/v1/images/generations", "openai_images"},
+		{dualImage, "/v1/images/edits", "openai_image_edit"},
+	} {
+		if change.protocol == "openai_image_edit" {
+			change.template.Capabilities[0].Inputs[0].Required = true
+		}
+		current, err := service.ReadOperatorModel(ctx, created.View.OfferingID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		saved, err := service.UpdateOperatorModel(ctx, operator, created.PublicModelID, UpdateOperatorModelInput{
+			ExpectedRevision: current.Revision, ExpectedConfigToken: current.ConfigToken, ExpectedStatus: "published", Template: change.template,
+		})
+		if err != nil || saved.Status != "published" || saved.Revision != int64(4+i) || saved.RequestProtocol != change.protocol {
+			t.Fatalf("live interface switch: %+v %v", saved, err)
+		}
+		model, err := storePublic.FindPublic(ctx, "", nil, time.Now(), created.PublicModelID)
+		if err != nil || len(model.API) != 1 || model.API[0].Endpoint != change.endpoint || model.OfferingID != created.View.OfferingID {
+			t.Fatalf("published interface did not switch on save: %+v %v", model, err)
+		}
+	}
 	if err = store.SetOperatorOfferingEnabled(ctx, operator, created.View.OfferingID, false); err != nil {
 		t.Fatal(err)
 	}
-	verifyListing("unpublished", true, 3)
+	verifyListing("unpublished", true, 5)
 	var priceVersions, legacyTemplates int
 	if err = pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM price_versions WHERE offering_id=$1),
 		(SELECT count(*) FROM model_capability_template_versions WHERE offering_id=$1)`, created.View.OfferingID).Scan(&priceVersions, &legacyTemplates); err != nil || priceVersions != 3 || legacyTemplates != 0 {
@@ -220,11 +268,11 @@ func TestOperatorModelConfigurationPG(t *testing.T) {
 		t.Fatal(err)
 	}
 	catalogInput := CreateOperatorModelInput{CatalogPrice: &models.PriceDraftInput{SnapshotID: snapshotID, ModelID: "catalog-image", Capability: "image_generation", MarkupPercent: &markup}, Template: imageTemplate("")}
-	// The catalog quote does not define this field. The operator may save it
-	// for diagnostics without adding an unpriced input to the public quote.
+	// The catalog quote does not define this field. The independent editor
+	// may configure a supported size without changing a fixed request price.
 	catalogInput.Template.Capabilities[0].Parameters = append(catalogInput.Template.Capabilities[0].Parameters, Field{Name: "size", Type: "enum", Label: "尺寸", Options: []string{"512x512", "1024x1024"}})
 	if saved, err := service.CreateOperatorModel(ctx, store, operator, catalogScope, catalogInput); err != nil || saved.View.PricingRule.PerRequest != "1.250000" ||
-		len(saved.View.Template.Capabilities[0].Parameters) != 2 || strings.Contains(string(saved.Configuration.PublicParameters), `"size"`) {
+		len(saved.View.Template.Capabilities[0].Parameters) != 2 || !strings.Contains(string(saved.Configuration.PublicParameters), `"size"`) {
 		t.Fatalf("catalog first save = %+v, %v", saved.View, err)
 	}
 	// Simulate an existing historical revision under a model that now has a
@@ -236,7 +284,7 @@ func TestOperatorModelConfigurationPG(t *testing.T) {
 		t.Fatal(err)
 	}
 	compatibility, err := service.Read(ctx, created.PublicModelID)
-	if err != nil || compatibility.Version != 3 || compatibility.Template.Capabilities[0].Label != updated.Template.Capabilities[0].Label {
+	if err != nil || compatibility.Version != 5 || compatibility.Template.Capabilities[0].Label != updated.Template.Capabilities[0].Label {
 		t.Fatalf("compatibility read returned historical template: %+v, %v", compatibility, err)
 	}
 	if _, err := service.SaveWithStatus(ctx, operator, compatibility.Version, "draft", compatibility.Template); !errors.Is(err, ErrConflict) {
@@ -277,6 +325,54 @@ func TestOperatorModelConfigurationPG(t *testing.T) {
 	stale.ExpectedConfigToken = ""
 	if _, err := service.UpdateOperatorModel(ctx, operator, replacement.View.OfferingID, stale); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("UUID writes without a configuration token must not bypass the stale-edit guard: %v", err)
+	}
+	// The catalog calls this text; the operator explicitly chooses a video
+	// interface. Its request price is evidence, not a route recommendation.
+	interfaceSnapshot, err := models.ImportAICostSnapshot([]byte(`{"success":true,"data":{"catalog_version":"interfaces-fixture","models":[
+		{"model_name":"declared-text","model_type":"language","enable_groups":["g"],"quota_type":1,"model_price":2,"group_ratios":{"g":1}},
+		{"model_name":"no-price","model_type":"language","enable_groups":[]}]}}`), scope, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	interfaceSnapshotID, err := store.SaveSnapshot(ctx, interfaceSnapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	videoTemplate := Template{SchemaVersion: 1, Capabilities: []Capability{{ID: "video_generation", Label: "视频", Adapter: "aicost_video", Parameters: []Field{{Name: "prompt", Type: "text", Label: "提示词"}}}}}
+	first, err := service.CreateOperatorModel(ctx, store, operator, scope, CreateOperatorModelInput{ModelID: "declared-text", RequestProtocol: "openai_videos", SnapshotID: interfaceSnapshotID, Template: videoTemplate})
+	if err != nil || first.View.ModelType != "video" || first.View.RequestProtocol != "openai_videos" || first.View.PricingRule == nil || first.View.Status != "unpublished" || !first.Configuration.HasPublicationContract() {
+		t.Fatalf("operator video choice did not beat the text suggestion: %+v, %v", first.View, err)
+	}
+	noPrice, err := service.CreateOperatorModel(ctx, store, operator, scope, CreateOperatorModelInput{ModelID: "no-price", RequestProtocol: "openai_videos", SnapshotID: interfaceSnapshotID, Template: videoTemplate})
+	if err != nil || noPrice.View.PricingRule != nil || noPrice.View.RequestProtocol != "openai_videos" || noPrice.Configuration.HasPublicationContract() {
+		t.Fatalf("unpriced draft guessed a price or failed to save: %+v, %v", noPrice.View, err)
+	}
+	if err := store.SetOperatorOfferingEnabled(ctx, operator, noPrice.View.OfferingID, true); !errors.Is(err, models.ErrActivationConfiguration) {
+		t.Fatalf("unpriced draft accepted publication: %v", err)
+	}
+	if err := store.SetOperatorOfferingEnabled(ctx, operator, first.View.OfferingID, true); err != nil {
+		t.Fatal(err)
+	}
+	change := CreateOperatorModelInput{ModelID: "declared-text", RequestProtocol: "openai_images", SnapshotID: interfaceSnapshotID,
+		ExpectedRevision: &first.View.Revision, ExpectedToken: first.View.ConfigToken, Template: imageTemplate(""), RemovedProtocols: []string{"openai_videos"}}
+	if _, err := service.CreateOperatorModel(ctx, store, operator, scope, change); !errors.Is(err, models.ErrCurrentConfigurationConflict) {
+		t.Fatalf("published interface re-add bypassed the lock: %v", err)
+	}
+	if err := store.SetOperatorOfferingEnabled(ctx, operator, first.View.OfferingID, false); err != nil {
+		t.Fatal(err)
+	}
+	ordinary := UpdateOperatorModelInput{ExpectedRevision: first.View.Revision, ExpectedConfigToken: first.View.ConfigToken,
+		ExpectedStatus: "unpublished", Template: imageTemplate(first.View.OfferingID)}
+	if _, err := service.UpdateOperatorModel(ctx, operator, first.View.OfferingID, ordinary); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("ordinary save changed interface without re-add: %v", err)
+	}
+	readded, err := service.CreateOperatorModel(ctx, store, operator, scope, change)
+	if err != nil || readded.View.OfferingID != first.View.OfferingID || readded.View.Status != "unpublished" || readded.View.ModelType != "image" || readded.View.RequestProtocol != "openai_images" ||
+		readded.View.ConfigToken == first.View.ConfigToken || string(readded.Configuration.UpstreamReference) != string(first.Configuration.UpstreamReference) {
+		t.Fatalf("re-add did not preserve identity and price or reset quote binding: %+v, %v", readded.View, err)
+	}
+	if _, err := service.CreateOperatorModel(ctx, store, operator, scope, change); !errors.Is(err, models.ErrCurrentConfigurationConflict) {
+		t.Fatalf("stale re-add token accepted: %v", err)
 	}
 
 	// Seed a historical price-only draft using existing receipt/pin guards.

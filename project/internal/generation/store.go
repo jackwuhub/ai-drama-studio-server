@@ -44,6 +44,7 @@ type PostpayRequest struct {
 	rawMedia                                       bool
 	videoUpscale                                   string
 	legacyRequestFingerprint                       string // compare only for same-offering replay; never write
+	asyncJobID                                     string // trusted queue identity, never from public JSON
 }
 
 type PostpayJob struct {
@@ -288,7 +289,7 @@ func postpayWalletHold(unit pricing.Unit, ledgerPriced, upscale bool, required w
 func (job *PostpayJob) useActivation(req PostpayRequest, a models.Activation, offeringID string) error {
 	// Direct contracts always settle against the ledger. Only the exact
 	// source-video upscale contract can bypass the media quote.
-	if a.ID == "" || a.Price.ID == "" || a.Price.OfferingID != offeringID || a.Capability != req.Capability || a.Endpoint != req.Endpoint ||
+	if a.ID == "" || a.Price.ID == "" || a.Price.OfferingID != offeringID || !a.SupportsDispatchRoute(req.Capability, req.Endpoint) ||
 		a.CredentialScope == "" || a.UpstreamModel == "" || len(a.Catalog) == 0 || len(a.Constraints) == 0 ||
 		(req.CredentialScope != "" && req.CredentialScope != a.CredentialScope) || a.PriceSource.PriceMultiplier == "" ||
 		!models.SupportsDispatchBilling(req.Capability, a.Price.Rule.Unit, true) {

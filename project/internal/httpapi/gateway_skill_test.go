@@ -10,7 +10,6 @@ import (
 
 	"ai-drama-studio-server/internal/apikey"
 	"ai-drama-studio-server/internal/generation"
-	"ai-drama-studio-server/internal/models"
 	"github.com/gin-gonic/gin"
 )
 
@@ -18,19 +17,26 @@ func TestGatewaySkillTextDoesNotReachProtocolBodyOrResponse(t *testing.T) {
 	var calls int
 	r := protocolTestRouter(t, func(_ context.Context, req generation.SubmitRequest, emit func([]byte) error) (generation.SubmitResult, error) {
 		calls++
-		if req.Skill == nil || req.Skill.Stage != "script" || len(req.Skill.OptionIDs) != 1 || strings.Contains(string(req.Body), `"skill"`) {
+		if req.Skill == nil || req.Skill.Stage != "script" || req.Skill.Profile != "wails-v1" || len(req.Skill.OptionIDs) != 1 || strings.Contains(string(req.Body), `"skill"`) {
 			t.Fatal("platform extension was not isolated from protocol body")
 		}
-		if err := emit([]byte(`{"instructions":"PRIVATE_STAGE_TEXT","system":"PRIVATE_STAGE_TEXT","output":[]}`)); err != nil {
+		if err := emit([]byte(`{"choices":[{"index":0,"message":{"role":"assistant","content":"result"},"finish_reason":"stop"}]}`)); err != nil {
 			t.Fatal(err)
 		}
 		return generation.SubmitResult{TextProtocolComplete: true}, nil
 	})
-	const good = `{"model":"public-model","input":"story","skill":{"stage":"script","option_ids":["story.wuxia"]}}`
+	const good = `{"model":"public-model","messages":[{"role":"user","content":"story"}],"skill":{"stage":"script","option_ids":["story.wuxia"]}}`
 	w := httptest.NewRecorder()
-	r.ServeHTTP(w, protocolTestRequest("/v1/responses", good))
-	if w.Code != 200 || strings.Contains(w.Body.String(), "PRIVATE_STAGE_TEXT") || !strings.Contains(w.Body.String(), `"output"`) {
+	r.ServeHTTP(w, protocolTestRequest("/v1/chat/completions", good))
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"choices"`) {
 		t.Fatalf("bad response: %d %s", w.Code, w.Body)
+	}
+	for _, path := range []string{"/v1/responses", "/v1/messages"} {
+		w = httptest.NewRecorder()
+		r.ServeHTTP(w, protocolTestRequest(path, good))
+		if w.Code < 400 || w.Code >= 500 {
+			t.Fatalf("old Skill endpoint accepted request: %s %d", path, w.Code)
+		}
 	}
 	for _, skill := range []string{`"skill":null`, `"Skill":{"stage":"script"}`, `"skill":{"stage":"script","stage":"outline"}`, `"skill":{"stage":"script","option_ids":[null]}`, `"skill":{"stage":"script","manual":"private"}`} {
 		w = httptest.NewRecorder()
@@ -44,7 +50,7 @@ func TestGatewaySkillTextDoesNotReachProtocolBodyOrResponse(t *testing.T) {
 	}
 }
 
-func TestGatewaySkillOnMediaJSONAndMultipart(t *testing.T) {
+func TestGatewayRejectsSkillOnMediaJSONAndMultipart(t *testing.T) {
 	r := gin.New()
 	fake := &rawMediaRoutesFake{}
 	actor := func(c *gin.Context) { c.Set(generationKeyContext, apikey.Key{UserID: "owner-user", ID: "owner-key"}) }
@@ -59,7 +65,7 @@ func TestGatewaySkillOnMediaJSONAndMultipart(t *testing.T) {
 		req := httptest.NewRequest("POST", tc.path, strings.NewReader(tc.body))
 		req.Header.Set("Content-Type", "application/json")
 		r.ServeHTTP(w, req)
-		assertGatewayMediaSkill(t, fake, w, tc.stage)
+		assertGatewayMediaSkillRetired(t, fake, w)
 	}
 	for _, tc := range []struct{ path, model, stage string }{
 		{"/v1/images/edits", "image", "asset_prompt"}, {"/v1/videos", "video", "video_prompt"},
@@ -81,43 +87,13 @@ func TestGatewaySkillOnMediaJSONAndMultipart(t *testing.T) {
 		req.Header.Set("Content-Type", m.FormDataContentType())
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, req)
-		assertGatewayMediaSkill(t, fake, w, tc.stage)
+		assertGatewayMediaSkillRetired(t, fake, w)
 	}
 }
 
-func TestGatewaySkillOnGeminiText(t *testing.T) {
-	r := gin.New()
-	actor := func(c *gin.Context) { c.Set(generationKeyContext, apikey.Key{UserID: "owner-user", ID: "owner-key"}) }
-	var calls int
-	submit := geminiSubmitFunc(func(_ context.Context, req generation.SubmitRequest, emit func([]byte) error) (generation.SubmitResult, error) {
-		calls++
-		if req.Skill == nil || req.Skill.Stage != "outline" || strings.Contains(string(req.Body), `"skill"`) {
-			t.Fatal("Gemini skill not isolated")
-		}
-		if err := emit([]byte(`{"systemInstruction":{"parts":[{"text":"PRIVATE_STAGE_TEXT"}]},"candidates":[{"finishReason":"STOP"}]}`)); err != nil {
-			return generation.SubmitResult{}, err
-		}
-		return generation.SubmitResult{TextProtocolComplete: true}, nil
-	})
-	registerGeminiGateway(r.Group("/v1beta", actor), submit, nil, func(_ context.Context, _, _, _ string) (models.PublicModel, error) {
-		return models.PublicModel{Capability: "text", API: []models.APICapability{{Protocol: "gemini_generate_content"}}}, nil
-	})
-	w := httptest.NewRecorder()
-	req := httptest.NewRequest("POST", "/v1beta/models/model:generateContent", strings.NewReader(`{"contents":[{"parts":[{"text":"hi"}]}],"skill":{"stage":"outline"}}`))
-	req.Header.Set("Content-Type", "application/json")
-	r.ServeHTTP(w, req)
-	if calls != 1 || w.Code != 200 || strings.Contains(w.Body.String(), "PRIVATE_STAGE_TEXT") || !strings.Contains(w.Body.String(), `"candidates"`) {
-		t.Fatalf("bad response: %d %s", w.Code, w.Body)
-	}
-}
-
-func assertGatewayMediaSkill(t *testing.T, fake *rawMediaRoutesFake, w *httptest.ResponseRecorder, stage string) {
+func assertGatewayMediaSkillRetired(t *testing.T, fake *rawMediaRoutesFake, w *httptest.ResponseRecorder) {
 	t.Helper()
-	if w.Code != 202 || len(fake.submission) == 0 {
-		t.Fatalf("media request not accepted: %d %s", w.Code, w.Body)
-	}
-	got := fake.submission[len(fake.submission)-1]
-	if got.Skill == nil || got.Skill.Stage != stage || strings.Contains(string(got.Body), `"skill"`) {
-		t.Fatalf("skill not separated: %s", got.Body)
+	if w.Code != 422 || len(fake.submission) != 0 || !strings.Contains(w.Body.String(), "/v1/chat/completions") {
+		t.Fatalf("old media Skill request not rejected: %d %s", w.Code, w.Body)
 	}
 }

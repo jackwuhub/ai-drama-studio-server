@@ -105,15 +105,28 @@ func registerCatalogRoutes(router *gin.Engine, authentication *auth.Service, pri
 				return
 			}
 			var input struct {
-				CatalogPrice      *models.PriceDraftInput   `json:"catalog_price"`
-				OperatorDeclared  *models.ManualAICostModel `json:"operator_declared"`
-				Template          modeltemplate.Template    `json:"template"`
-				PublicDescription *string                   `json:"public_description"`
+				ModelID           string                 `json:"model_id"`
+				RequestProtocol   string                 `json:"request_protocol"`
+				SnapshotID        string                 `json:"snapshot_id,omitempty"`
+				MarkupPercent     *string                `json:"markup_percent,omitempty"`
+				ExpectedRevision  *int64                 `json:"expected_revision,omitempty"`
+				ExpectedToken     string                 `json:"expected_config_token,omitempty"`
+				RemovedProtocols  []string               `json:"removed_request_protocols,omitempty"`
+				Template          modeltemplate.Template `json:"template"`
+				PublicDescription *string                `json:"public_description,omitempty"`
 			}
 			if !decodeTemplate(c, &input) {
 				return
 			}
-			created, err := templates.CreateOperatorModel(c.Request.Context(), store, OperatorID(c), exit.Scope, modeltemplate.CreateOperatorModelInput(input))
+			if models.OperatorRequestCapability(input.RequestProtocol) == "" {
+				authError(c, http.StatusUnprocessableEntity, "INVALID_INPUT", "请选择有效的请求接口。")
+				return
+			}
+			created, err := templates.CreateOperatorModel(c.Request.Context(), store, OperatorID(c), exit.Scope, modeltemplate.CreateOperatorModelInput{
+				ModelID: input.ModelID, RequestProtocol: input.RequestProtocol, SnapshotID: input.SnapshotID, MarkupPercent: input.MarkupPercent,
+				ExpectedRevision: input.ExpectedRevision, ExpectedToken: input.ExpectedToken, RemovedProtocols: input.RemovedProtocols,
+				Template: input.Template, PublicDescription: input.PublicDescription,
+			})
 			if err != nil {
 				operatorConfigurationError(c, err)
 				return
@@ -406,6 +419,8 @@ func catalogError(c *gin.Context, err error) {
 		authError(c, 404, "NOT_FOUND", "目录快照、型号或定价草稿不存在")
 	case errors.Is(err, models.ErrCatalogSnapshotStale):
 		authError(c, 409, "CATALOG_SNAPSHOT_STALE", "已有更新的目录，请刷新后查看")
+	case errors.Is(err, models.ErrCatalogCoverageUnverified):
+		authError(c, 409, "CATALOG_COVERAGE_UNVERIFIED", "上游目录覆盖范围无法确认，已保留上次有效目录。")
 	case errors.Is(err, errUpstreamModelInvisible):
 		authError(c, 409, "UPSTREAM_MODEL_NOT_VISIBLE", "该上游凭据的模型列表中没有此型号")
 	case errors.Is(err, aicost.ErrCredential):

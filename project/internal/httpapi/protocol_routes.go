@@ -139,6 +139,7 @@ func serveTextProtocol(service protocolTextSubmitter, keys protocolKeyAuthentica
 				writeProtocolError(c, protocol, http.StatusBadGateway, "invalid_upstream_response", "The upstream response could not be delivered in this protocol.")
 			}
 		case err != nil:
+			setTextQuotaRetry(c, err)
 			var invalid *generation.TextParameterError
 			if protocol == generation.TextOpenAI && errors.As(err, &invalid) {
 				slog.InfoContext(c.Request.Context(), "chat request rejected", "model", publicModel, "code", "invalid_request", "param", invalid.Param, "reason", invalid.Message)
@@ -153,6 +154,17 @@ func serveTextProtocol(service protocolTextSubmitter, keys protocolKeyAuthentica
 		default:
 			writeProtocolError(c, protocol, http.StatusBadGateway, "reconciliation_required", "The generation could not be confirmed. Check its status before retrying.")
 		}
+	}
+}
+
+func setTextQuotaRetry(c *gin.Context, err error) {
+	var quota *generation.TextQuotaError
+	if errors.As(err, &quota) && !c.Writer.Written() {
+		delay := quota.RetryAfter / time.Second
+		if quota.RetryAfter%time.Second > 0 {
+			delay++
+		}
+		c.Header("Retry-After", strconv.FormatInt(int64(max(delay, 1)), 10))
 	}
 }
 
@@ -218,7 +230,11 @@ func parseTextProtocolInput(raw []byte, protocol generation.TextProtocol) (proto
 	if err != nil {
 		return input, err
 	}
-	input.skill, err = takeGatewaySkill(body)
+	if protocol == generation.TextOpenAI {
+		input.skill, err = takeGatewaySkill(body)
+	} else {
+		err = rejectSkillOutsideChat(body)
+	}
 	if err != nil {
 		return input, err
 	}
@@ -296,6 +312,8 @@ func parseTextProtocolInput(raw []byte, protocol generation.TextProtocol) (proto
 func protocolGenerationError(err error) (int, string, string) {
 	status, code, _ := generationErrorDetails(err)
 	switch {
+	case errors.Is(err, generation.ErrTextQuota):
+		return http.StatusTooManyRequests, "rate_limit_exceeded", "The platform's text dispatch limit is temporarily reached. Retry after the indicated delay."
 	case errors.Is(err, generation.ErrProtocolStreaming):
 		return http.StatusBadRequest, "streaming_unavailable", "Streaming Messages requires a model with native Anthropic transport. Set stream to false for this model."
 	case errors.Is(err, generation.ErrAdmission), errors.Is(err, apikey.ErrModel), errors.Is(err, models.ErrPublicModelNotFound):
@@ -345,7 +363,11 @@ func writeProtocolError(c *gin.Context, protocol generation.TextProtocol, status
 		if status >= 500 {
 			kind = "server_error"
 		} else if status == http.StatusTooManyRequests {
-			kind = "insufficient_quota"
+			if code == "rate_limit_exceeded" {
+				kind = "rate_limit_error"
+			} else {
+				kind = "insufficient_quota"
+			}
 		}
 		var param any
 		if len(field) != 0 && field[0] != "" {

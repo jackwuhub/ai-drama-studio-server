@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptrace"
 	"sync/atomic"
+	"time"
 )
 
 // ErrNotSent accompanies ErrTransport only when none of the attempts could
@@ -14,6 +15,10 @@ var ErrNotSent = errors.New("textstream upstream request not sent")
 
 // transportFailure exposes only fixed error codes, never the URL or raw error.
 func transportFailure(err error) error {
+	var gateError *requestGateError
+	if errors.As(err, &gateError) {
+		return errors.Join(ErrTransport, ErrNotSent, gateError)
+	}
 	if errors.Is(err, ErrNotSent) {
 		return errors.Join(ErrTransport, ErrNotSent)
 	}
@@ -44,18 +49,36 @@ func (c *Client) doText(req *http.Request, stream bool) (*http.Response, string,
 }
 
 func (c *Client) doTextAttempt(req *http.Request) (*http.Response, bool, error) {
-	if req.Context().Err() != nil {
+	ctx := req.Context()
+	closeBody := func() {
 		if req.Body != nil {
 			_ = req.Body.Close()
 		}
+	}
+	if ctx.Err() != nil {
+		closeBody()
 		return nil, false, ErrNotSent
+	}
+	gate, _ := ctx.Value(requestGateKey{}).(RequestGate)
+	if gate.BeforeAttempt != nil {
+		if err := gate.BeforeAttempt(ctx); err != nil {
+			closeBody()
+			return nil, false, &requestGateError{cause: err}
+		}
+		if ctx.Err() != nil {
+			closeBody()
+			return nil, false, ErrNotSent
+		}
 	}
 	var gotConn, startedAcquiring atomic.Bool
 	trace := &httptrace.ClientTrace{
 		GetConn: func(string) { startedAcquiring.Store(true) },
 		GotConn: func(httptrace.GotConnInfo) { gotConn.Store(true) },
 	}
-	resp, err := c.http.Do(req.WithContext(httptrace.WithClientTrace(req.Context(), trace)))
+	resp, err := c.http.Do(req.WithContext(httptrace.WithClientTrace(ctx, trace)))
+	if resp != nil && resp.StatusCode == http.StatusTooManyRequests && gate.Observe429 != nil {
+		gate.Observe429(ctx, retryAfterDuration(resp.Header.Get("Retry-After"), time.Now()))
+	}
 	var op *net.OpError
 	if resp == nil && errors.As(err, &op) && op.Op == "dial" && startedAcquiring.Load() && !gotConn.Load() {
 		return nil, true, ErrNotSent

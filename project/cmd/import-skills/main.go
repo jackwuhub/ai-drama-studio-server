@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -11,6 +12,8 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -23,6 +26,8 @@ import (
 const maxManualBytes = skills.MaxManualBytes
 
 type importFunc func(context.Context, fs.FS, string) (int64, error)
+
+var sourceRevisionPattern = regexp.MustCompile(`^[0-9a-f]{7,64}$`)
 
 func main() {
 	if err := run(os.Args[1:], os.Stdout); err != nil {
@@ -40,8 +45,12 @@ func run(args []string, output io.Writer) error {
 	firstParty := flags.Bool("core-library-only", false, "skip the h3 and modelscope reference mirrors")
 	replace := flags.Bool("replace-builtin", false, "replace the Wails builtin library atomically")
 	backupPath := flags.String("backup", "", "new absolute path for the private builtin backup")
+	sourceRevision := flags.String("source-revision", "", "Wails source Git commit for the import receipt")
 	if err := flags.Parse(args); err != nil || flags.NArg() != 0 {
-		return errors.New("usage: import-skills --root ABSOLUTE_PATH [--core-library-only] [--database-url POSTGRES_URL] [--dry-run] [--replace-builtin --backup ABSOLUTE_NEW_FILE]")
+		return errors.New("usage: import-skills --root ABSOLUTE_PATH [--core-library-only] [--source-revision GIT_COMMIT] [--database-url POSTGRES_URL] [--dry-run] [--replace-builtin --backup ABSOLUTE_NEW_FILE]")
+	}
+	if *sourceRevision != "" && !sourceRevisionPattern.MatchString(*sourceRevision) {
+		return errors.New("--source-revision must be a hexadecimal Git commit")
 	}
 	if (*replace && (!*firstParty || !filepath.IsAbs(*backupPath) || *dryRun)) || (!*replace && *backupPath != "") {
 		return errors.New("--replace-builtin requires --core-library-only and a new absolute --backup path, without --dry-run")
@@ -59,16 +68,19 @@ func run(args []string, output io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if *dryRun {
-		fmt.Fprintf(output, "已验证 %d 个内置手册（dry-run，未连接数据库）\n", len(keys))
-		return nil
-	}
 	var manuals map[string]string
-	if *replace {
+	if *replace || *sourceRevision != "" {
 		manuals, err = replacementSource(root, keys)
 		if err != nil {
 			return err
 		}
+	}
+	if *dryRun {
+		fmt.Fprintf(output, "已验证 %d 个内置手册（dry-run，未连接数据库）\n", len(keys))
+		if *sourceRevision != "" {
+			printSourceReceipt(output, *sourceRevision, manuals)
+		}
+		return nil
 	}
 	cfg, err := config.Load(func(key string) string {
 		if key == "DATABASE_URL" {
@@ -97,10 +109,32 @@ func run(args []string, output io.Writer) error {
 		}
 		fmt.Fprintf(output, "已替换为 %d 个内置手册：新增 %d、更新 %d、未变 %d、退役 %d；保留运营覆盖 %d 个（与新版同路径 %d 个）\n",
 			len(manuals), result.Added, result.Updated, int64(len(manuals))-result.Added-result.Updated, result.Retired, result.Overrides, result.Shadowed)
+		if *sourceRevision != "" {
+			printSourceReceipt(output, *sourceRevision, manuals)
+		}
 		return nil
 	}
 	store := skills.NewManualStore(pool)
-	return importAll(context.Background(), root, keys, store.ImportBuiltin, output)
+	if err := importAll(context.Background(), root, keys, store.ImportBuiltin, output); err != nil {
+		return err
+	}
+	if *sourceRevision != "" {
+		printSourceReceipt(output, *sourceRevision, manuals)
+	}
+	return nil
+}
+
+func printSourceReceipt(output io.Writer, revision string, manuals map[string]string) {
+	paths := make([]string, 0, len(manuals))
+	for path := range manuals {
+		paths = append(paths, path)
+	}
+	slices.Sort(paths)
+	hash := sha256.New()
+	for _, path := range paths {
+		fmt.Fprintf(hash, "%s\x00%x\n", path, sha256.Sum256([]byte(manuals[path])))
+	}
+	fmt.Fprintf(output, "Wails 来源 %s · 手册集 SHA-256 %x\n", revision, hash.Sum(nil))
 }
 
 func replacementSource(root fs.FS, keys []string) (map[string]string, error) {

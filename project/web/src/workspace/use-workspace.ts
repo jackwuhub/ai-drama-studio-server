@@ -2,11 +2,11 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { openDetailTab, readDetailTab } from './detail-tab.ts'
 import type { UnwrapNestedRefs } from 'vue'
 import { ACCOUNT_REQUIREMENTS, ApiClient, ApiError, validAccount, validExistingAccount, validPassword, validPoints, formatPoints } from '../api'
-import { AICOST_PRIMARY_SCOPE, SKILL_CUSTOM_KINDS, SKILL_RUN_PAGE_SIZE } from '../api/types'
+import { AICOST_PRIMARY_SCOPE, SKILL_CUSTOM_KINDS, SKILL_RUN_PAGE_SIZE, type SkillRunPage } from '../api/types'
 import { formatBusinessTime as formatTime, parseBusinessWallTime, toBusinessWallTime as businessWallTime } from '../shared/business-time.ts'
 import { SensitiveAttempt } from '../shared/sensitive-attempt'
 import { canonicalPoints } from '../shared/points.ts'
-import type { Domain, Profile, InviteCode, Referral, AdminReferral, AdminReferralFilters, Wallet, Consumption, ConsumptionPage, OperatorCode, KeySummary, Model, PublicModel, ModelUsage, AdminUser, AdminRecharge, AdminRedemption, RechargeFilters, SkillCatalog, SkillRunPage, Generation, AdminGeneration, AdminGenerationFilters, PriceDraftInput, PriceDraftResult, UpstreamCatalog, UpstreamModelSnapshot, UpstreamModelStatistics, UpstreamOffering, UpstreamSyncExit } from '../api'
+import type { Domain, Profile, InviteCode, Referral, AdminReferral, AdminReferralFilters, Wallet, Consumption, ConsumptionPage, OperatorCode, KeySummary, Model, PublicModel, ModelUsage, AdminUser, AdminRecharge, AdminRedemption, RechargeFilters, SkillCatalog, Generation, AdminGeneration, AdminGenerationFilters, PriceDraftInput, PriceDraftResult, UpstreamCatalog, UpstreamModelSnapshot, UpstreamModelStatistics, UpstreamOffering, UpstreamSyncExit } from '../api'
 import type { AdminUserDetail, CreatedInviteCode, CreatedKey, GenerationSummary, SkillCatalogUpdate, SkillCatalogUpload, SkillManualUpdate } from '../api/types'
 import type { PaymentApi, PaymentPackage } from '../api/payment-types.ts'
 
@@ -97,14 +97,14 @@ const userRechargeCursor = ref('')
 const userRechargeError = ref('')
  const rechargeFilters = ref<Pick<RechargeFilters, 'username' | 'from' | 'to' | 'source'>>({ username: '', from: '', to: '', source: '' })
 const rechargeSubmittedFilters = ref<RechargeFilters>({})
-const skillTab = ref<'catalog' | 'runs'>('catalog')
+const skillTab = ref<'catalog' | 'runs'>('runs')
 const skillCatalog = ref<SkillCatalog | null>(null)
 const skillCatalogError = ref('')
 const skillRunPage = ref<SkillRunPage | null>(null)
 const skillRunOffset = ref(0)
 const skillRunStage = ref('')
 function resetSkillWorkbench() {
-  skillTab.value = 'catalog'
+  skillTab.value = 'runs'
   skillCatalog.value = null
   skillCatalogError.value = ''
   skillRunPage.value = null
@@ -150,7 +150,7 @@ function closeKey() {
 }
 const generations = ref<Generation[]>([])
 const generationCursor = ref('')
- const generationType = ref<'image' | 'video' | ''>('')
+ const generationType = ref<'text' | 'image' | 'video' | ''>('')
  const generationStatus = ref('')
  const generationUnfinished = computed(() => generationStatus.value === 'unfinished')
  const generationLastChecked = ref('')
@@ -739,11 +739,17 @@ async function clearConsumptionFocus() {
 async function loadGenerationPage(status = generationStatus.value, type = generationType.value, downloadable = generationDownloadable.value, append = false) {
   stopGenerationPoll()
   const owner = profile.value?.id
-  const page = await api.generations(type || 'media', append ? generationCursor.value : '', status, downloadable, undefined, undefined, { includeSummary: true })
+  const cursor = append ? generationCursor.value : ''
+  const taskType = type || (generationSummary.value?.platform_queued !== undefined ? 'media_or_async_text' : 'media')
+  let page = await api.generations(taskType, cursor, status, downloadable, undefined, undefined, { includeSummary: true })
+  const upgraded = taskType === 'media' && page.summary?.platform_queued !== undefined
+  if (upgraded && profile.value?.id === owner && currentTab.value === '生成任务') {
+    page = await api.generations('media_or_async_text', '', status, downloadable, undefined, undefined, { includeSummary: true })
+  }
   if (profile.value?.id !== owner || currentTab.value !== '生成任务') return
   generationStatus.value = status; generationType.value = type; generationDownloadable.value = downloadable
   generationSummary.value = page.summary ?? null
-  generations.value = append ? [...generations.value, ...page.items] : page.items
+  generations.value = append && !upgraded ? [...generations.value, ...page.items] : page.items
   generationCursor.value = page.next_cursor || ''
   generationCounts.value = page.status_counts ?? null
   generationLastChecked.value = new Date().toISOString()
@@ -765,9 +771,15 @@ async function readGenerationProgress(signal: AbortSignal, owner: string) {
   const stillCurrent = () => !signal.aborted && profile.value?.id === owner && currentTab.value === '生成任务' &&
     generationStatus.value === status && generationType.value === type && generationDownloadable.value === available
   // Preserve the current viewing depth and recompute the cursor for that slice.
-  const page = await api.generations(type || 'media', '', status, available, Math.min(100, Math.max(20, generations.value.length)), signal, { includeSummary: true })
+  const taskType = type || (generationSummary.value?.platform_queued !== undefined ? 'media_or_async_text' : 'media')
+  const limit = Math.min(100, Math.max(20, generations.value.length))
+  let page = await api.generations(taskType, '', status, available, limit, signal, { includeSummary: true })
+  const upgraded = taskType === 'media' && page.summary?.platform_queued !== undefined
+  if (upgraded && stillCurrent()) {
+    page = await api.generations('media_or_async_text', '', status, available, limit, signal, { includeSummary: true })
+  }
   if (!stillCurrent()) return
-  if (generations.value.length <= 100) {
+  if (upgraded || generations.value.length <= 100) {
     generations.value = page.items
     generationCursor.value = page.next_cursor || ''
   } else {
@@ -804,7 +816,10 @@ async function refreshGenerationProgress(task: Generation) {
     const timeout = window.setTimeout(() => request.abort(), 30_000)
     try {
       let failure: unknown
-      try { await api.refreshGeneration(task.id, request.signal) } catch (err) { failure = err }
+      // Asynchronous tasks (including handed-off ones) are refreshed only from platform reads.
+      if (task.status !== 'platform_queued' && !task.async_text) {
+        try { await api.refreshGeneration(task.id, request.signal) } catch (err) { failure = err }
+      }
       if (!request.signal.aborted) await readGenerationProgress(request.signal, owner)
       if (failure && !request.signal.aborted) throw failure
     } finally { window.clearTimeout(timeout); if (generationPoll === request) generationPoll = undefined }
@@ -1095,12 +1110,17 @@ async function chooseSkillTab(tab: unknown) {
 async function loadSkillRuns(stage: string, offset = 0) {
   const operator = profile.value
   if (!admin || currentTab.value !== 'Skill 工作台' || !operator) return
+  const isCurrent = () => currentTab.value === 'Skill 工作台' && skillTab.value === 'runs' && profile.value === operator
   await run(async () => {
-    const page = await api.skillRuns(offset, stage)
-    if (currentTab.value !== 'Skill 工作台' || profile.value !== operator) return
-    skillRunPage.value = page
-    skillRunStage.value = stage
-    skillRunOffset.value = offset
+    const loadPage = async () => {
+      const page = await api.skillRuns(offset, stage)
+      if (!isCurrent()) return
+      skillRunPage.value = page
+      skillRunStage.value = stage
+      skillRunOffset.value = offset
+    }
+    const [page] = await Promise.allSettled([loadPage(), !skillCatalog.value && refreshSkillCatalog(isCurrent)])
+    if (page.status === 'rejected' && isCurrent()) throw page.reason
   })
 }
 async function turnSkillRunPage(direction: -1 | 1) {

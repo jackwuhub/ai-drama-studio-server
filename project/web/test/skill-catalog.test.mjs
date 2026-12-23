@@ -6,6 +6,7 @@ import { createRenderer, h, nextTick } from 'vue'
 import { compileScript, parse } from 'vue/compiler-sfc'
 import { ApiClient, ApiError } from '../src/api/client.ts'
 import { renderManualMarkdown } from '../src/modules/skills/manual-markdown.ts'
+import { recordedSkillOptions, skillOptionIndex } from '../src/modules/skills/run-options.ts'
 import { loadWorkspace } from './fixtures/load-workspace.mjs'
 import { createMockApi } from './fixtures/mock.ts'
 
@@ -245,15 +246,54 @@ test('mock manual writes are versioned, scoped to configured manuals and leave c
   assert.match((await api.skillCatalogDetail(custom)).items[0].markdown, /!$/)
 })
 
-test('manual modal renders Markdown and tabs display total entries', () => {
+test('workbench presents project configuration and uses read-only scene rehearsal', () => {
   const { descriptor } = parse(read('../src/modules/skills/SkillCatalogView.vue'))
   const compiled = compileScript(descriptor, { id: 'skill-manual-test', inlineTemplate: true }).content
-  assert.match(compiled, /innerHTML: manual\.html/)
-  assert.match(compiled, /renderManualMarkdown\(manual\.markdown\)/)
-  assert.match(compiled, /category\.items\.length/)
-  assert.match(compiled, /手册尚未配置/)
-  assert.match(compiled, /openEdit\(item, category\.id\)/)
-  assert.match(compiled, /submit: __props\.state\.updateSkillCatalogItem/)
+  assert.match(compiled, /项目配置/)
+  assert.match(compiled, /skillSceneOptions\(/)
+  assert.match(compiled, /skillRehearsal\(/)
+  assert.doesNotMatch(compiled, /updateSkillManual|上传自定义 Skill|removeSkillCatalogItem/)
+})
+
+test('Skill preview uses flat sections with the shared one-time entrance and no inner scrolling', () => {
+  const { descriptor } = parse(read('../src/modules/skills/SkillCatalogView.vue'))
+  const template = descriptor.template.content
+  assert.match(template, /aria-labelledby="skill-project-heading" data-workspace-reveal="collection-block" :data-workspace-surface-pending=/)
+  assert.match(template, /aria-labelledby="skill-scene-heading" data-workspace-reveal="collection-block"/)
+  assert.doesNotMatch(template, /<a-card\b/)
+  assert.match(template, /class="choice-group" data-workspace-reveal="content"/)
+  const choiceGrid = descriptor.styles[0].content.match(/\.choice-grid\s*\{([^}]+)\}/)[1]
+  assert.doesNotMatch(choiceGrid, /max-height|overflow/)
+  assert.match(descriptor.styles[0].content, /\.preview-fields\s*\{[^}]*minmax\(min\(100%, 220px\), 280px\)/)
+})
+
+test('recorded Skills are visible by name with available catalog artwork and historical ID fallback', () => {
+  const workbench = read('../src/modules/skills/index.vue')
+  assert.match(workbench, /key="runs" tab="调用记录"[\s\S]*key="catalog" tab="配置与预览"/)
+  const view = read('../src/modules/skills/SkillRunsView.vue')
+  assert.match(view, /title="调用的 Skill"[\s\S]*v-for="option in skillOptions\(record\)"[\s\S]*<SkillRunThumbnail :preview="option.preview"[\s\S]*option.label[\s\S]*<details v-if="record.manuals\?\.length"/)
+  const thumbnail = read('../src/modules/skills/SkillRunThumbnail.vue')
+  assert.match(thumbnail, /<img v-if="url"[^>]*@error="url = ''">\s*<AppstoreOutlined v-else/)
+  assert.match(thumbnail, /if \(!preview\) return/)
+  assert.match(thumbnail, /skillCatalogPreview\(preview, request.signal\)/)
+  assert.match(thumbnail, /URL\.revokeObjectURL\(objectUrl\)/)
+  const catalog = skillOptionIndex({ categories: [{ items: [
+    { id: 'art.mock_landscape', label: '风景插画', preview_url: preview },
+    { id: 'story.drama', label: '剧情' },
+  ] }] })
+  const run = { option_ids: ['art.mock_landscape', 'story.drama', 'art.deleted', 'art.mock_landscape'] }
+  assert.deepEqual(recordedSkillOptions(run, catalog), [
+    { id: 'art.mock_landscape', label: '风景插画', preview },
+    { id: 'story.drama', label: '剧情', preview: undefined },
+    { id: 'art.deleted', label: 'art.deleted', preview: undefined },
+  ])
+  assert.deepEqual(recordedSkillOptions({ option_ids: [] }, skillOptionIndex(null)), [])
+})
+
+test('Skill call records show one server-side pager with page boundaries', () => {
+  const { descriptor } = parse(read('../src/modules/skills/SkillRunsView.vue'))
+  assert.match(descriptor.template.content, /:data-source="state\.skillRunPage\?\.items \?\? \[\]"[\s\S]*:pagination="false"/)
+  assert.match(descriptor.template.content, /aria-label="调用记录分页"[\s\S]*:disabled="state.busy \|\| !state.skillRunOffset"[^>]*>上一页[\s\S]*:disabled="state.busy \|\| !state.skillRunPage.has_more"[^>]*>下一页/)
 })
 
 test('manual formatting keeps tables and lists without executing or fetching embedded content', () => {
@@ -265,7 +305,7 @@ test('manual formatting keeps tables and lists without executing or fetching emb
   assert.doesNotMatch(html, /<(script|img|a)\b|\s(?:src|href)=/i)
 })
 
-test('workspace defaults to catalog, retries list errors, and refreshes the active tab without resetting record pagination', async () => {
+test('workspace fetches one page at a time and preserves pagination across refresh and tabs', async () => {
   const mockUrl = new URL('./fixtures/mock.ts', import.meta.url).href
   const useWorkspace = await loadWorkspace(`
     import { createMockApi } from '${mockUrl}';
@@ -292,35 +332,47 @@ test('workspace defaults to catalog, retries list errors, and refreshes the acti
     const calls = []
     workspace.profile.value = { id: 'ops' }
     workspace.api.setToken('operator')
-    const catalog = workspace.api.skillCatalog
-    workspace.api.skillCatalog = async () => {
-      calls.push('catalog')
-      if (calls.length === 1) throw Error('catalog unavailable')
+     const catalog = workspace.api.skillCatalog
+     let catalogCalls = 0
+     workspace.api.skillCatalog = async () => {
+       calls.push('catalog')
+       if (++catalogCalls === 1) throw Error('catalog unavailable')
       return catalog()
     }
     const runs = workspace.api.skillRuns
     workspace.api.skillRuns = async (offset, stage) => { calls.push(['runs', offset, stage]); return runs(offset, stage) }
     await workspace.chooseTab('Skill 工作台')
-    assert.equal(workspace.skillTab.value, 'catalog')
-    assert.equal(workspace.skillCatalogError.value, 'catalog unavailable')
-    await workspace.loadTab()
-    assert.deepEqual(workspace.skillCatalog.value.categories.map(category => category.id), roots)
-    assert.equal(workspace.skillCatalogError.value, '')
-    assert.equal(workspace.skillRunPage.value, null)
-    await workspace.chooseSkillTab('runs')
-    assert.ok(workspace.skillRunPage.value.has_more)
+     assert.equal(workspace.skillTab.value, 'runs')
+     assert.equal(workspace.skillCatalogError.value, 'catalog unavailable')
+     assert.equal(workspace.skillRunPage.value.items.length, 20)
+     assert.equal(workspace.skillRunPage.value.has_more, true)
+     assert.equal(workspace.alert.value, '')
+     await workspace.loadTab()
+     assert.deepEqual(workspace.skillCatalog.value.categories.map(category => category.id), roots)
+     assert.equal(workspace.skillCatalogError.value, '')
+    await workspace.turnSkillRunPage(-1)
     await workspace.turnSkillRunPage(1)
-    await workspace.loadTab()
     assert.equal(workspace.skillRunOffset.value, 20)
+    assert.equal(workspace.skillRunPage.value.items.length, 4)
+    assert.equal(workspace.skillRunPage.value.items.at(-1).job_id, 'job-skill-demo-24')
+    await workspace.turnSkillRunPage(1)
     await workspace.chooseSkillTab('catalog')
     await workspace.chooseSkillTab('runs')
+    await workspace.loadTab()
     assert.equal(workspace.skillRunOffset.value, 20)
-    assert.deepEqual(calls, ['catalog', 'catalog', ['runs', 0, ''], ['runs', 20, ''], ['runs', 20, '']])
+    await workspace.loadSkillRuns('outline')
+    const outlineItems = workspace.skillRunPage.value.items
+    assert.ok(outlineItems.every(item => item.stage === 'outline'))
+    assert.ok(outlineItems.length > 0)
+    assert.equal(workspace.skillRunOffset.value, 0)
+    assert.deepEqual(calls, [['runs', 0, ''], 'catalog', ['runs', 0, ''], 'catalog', ['runs', 20, ''], ['runs', 20, ''], ['runs', 0, 'outline']])
     await workspace.chooseTab('概览')
     await workspace.chooseTab('Skill 工作台')
-    assert.equal(workspace.skillTab.value, 'catalog')
-    assert.equal(workspace.skillRunPage.value, null)
-    assert.equal(calls.at(-1), 'catalog')
+     assert.equal(workspace.skillTab.value, 'runs')
+     assert.equal(workspace.skillRunPage.value.items.length, 20)
+     assert.equal(workspace.skillRunStage.value, '')
+     assert.deepEqual(calls.slice(-2), [['runs', 0, ''], 'catalog'])
+     await workspace.chooseSkillTab('catalog')
     const builtInId = workspace.skillCatalog.value.categories[0].items[0].id
     await workspace.removeSkillCatalogItem(builtInId)
     assert.ok(!workspace.alert.value)
@@ -362,6 +414,9 @@ async function loadSkillComponent(name) {
     '../../shared/business-number.ts': tsUrl('shared/business-number'),
     './SkillCatalogCard.vue': toModule(`import { h } from '${import.meta.resolve('vue')}'; export default { render() { return h('skill-card') } }`),
     './SkillCatalogEditModal.vue': toModule('export default {}'), './SkillCatalogUploadModal.vue': toModule('export default {}'),
+    './SkillLibraryModal.vue': toModule('export default {}'), './SkillRehearsalModal.vue': toModule('export default {}'),
+    './SkillOptionTile.vue': toModule('export default { render() { return null } }'),
+    './wails-video-profile.ts': tsUrl('modules/skills/wails-video-profile'),
   }
   const { default: component } = await import(toModule(transpile(compiled).replace(/from ['"]([^'"]+)['"]/g, (_, name) => `from ${JSON.stringify(modules[name])}`)))
   return component
@@ -384,81 +439,69 @@ function skillRenderer() {
 }
 const find = (el, match) => match(el) ? el : el.children.map(child => find(child, match)).find(Boolean)
 
-test('manual editor validates draft bytes, retains drafts after conflict and safely previews the saved refresh without closing', async () => {
-  const component = await loadSkillComponent('SkillCatalogView')
-  const api = signedInMock()
-  const { categories } = await api.skillCatalog()
-  const id = 'art.mock_landscape'
-  const manual = { available: true, editable: true, shared: true, manual_key: 'opaque/path.md', version: 'first', markdown: '# 旧版', name: '场景手册' }
-  const manuals = [manual, { available: false, name: '未配置手册' }, { available: true, name: '旧服务端只读手册', markdown: '# 只读' }]
-  const reads = [], writes = []
-  const app = skillRenderer().createApp(component, { state: {
-    skillCatalog: { categories },
-    viewSkillManuals: async (...args) => { reads.push(args); return structuredClone(manuals) },
-    updateSkillManual: async (itemId, input, signal) => {
-      writes.push([itemId, input, signal])
-      if (writes.length === 1) {
-        Object.assign(manual, { version: 'second', markdown: '# 他人的更新' })
-        throw new ApiError('stale', 409, 'CONFLICT')
-      }
-      Object.assign(manual, { version: 'third', markdown: input.markdown })
+test('all manuals opens full Markdown and non-Markdown source documents', async () => {
+  const component = await loadSkillComponent('SkillLibraryModal')
+  const paths = ['library/cinema/_taxonomy', 'library/story/wuxia/world.json']
+  const opened = []
+  const app = skillRenderer().createApp(component, { api: {
+    skillLibrary: async () => ({ items: paths.map(path => ({ path, title: path.split('/').at(-1) })) }),
+    skillLibraryDocument: async path => {
+      opened.push(path)
+      return { path, title: path, format: path.endsWith('.json') ? 'text' : 'markdown', body: path.endsWith('.json') ? '{"label":"武侠"}' : '# 摄影总纲\n\n完整正文', source: 'builtin', revision: 2 }
     },
   } })
-  for (const tag of ['button', 'tabs', 'tab-pane', 'modal', 'skeleton', 'alert', 'tag', 'textarea', 'empty']) {
+  for (const tag of ['modal', 'select', 'skeleton', 'alert', 'button']) {
+    app.component(`a-${tag}`, { setup: (_, { slots }) => () => h(`ant-${tag}`, slots.default?.()) })
+  }
+  const root = node('root')
+  app.mount(root)
+  const select = () => find(root, el => el.tag === 'ant-select')
+  try {
+    await Promise.resolve()
+    await nextTick()
+    assert.deepEqual(select().props.options.map(item => item.value), paths)
+    select().props.onSelect(paths[0])
+    await Promise.resolve()
+    await nextTick()
+    assert.ok(find(root, el => typeof el.props.innerHTML === 'string' && el.props.innerHTML.includes('完整正文')))
+    select().props.onSelect(paths[1])
+    await Promise.resolve()
+    await nextTick()
+    assert.equal(find(root, el => el.tag === 'pre').text, '{"label":"武侠"}')
+    assert.deepEqual(opened, paths)
+  } finally { app.unmount() }
+})
+
+test('scene preview holds project choices independently and only passes applicable options', async () => {
+  const component = await loadSkillComponent('SkillCatalogView')
+  const requests = []
+  const art = { id: 'art.photoreal-filmic', kind: 'art', label: '电影写实' }
+  const cinema = { id: 'cinema.nolan-imax', kind: 'cinema', label: '诺兰摄影' }
+  const app = skillRenderer().createApp(component, { state: {
+    skillCatalog: { categories: [{ id: 'art', items: [art] }, { id: 'cinema', items: [cinema] }] },
+    api: {
+      skillSceneOptions: async scope => ({ items: scope.asset_kind === 'scene' ? [art, cinema] : scope.asset_kind === 'character' ? [art] : [] }),
+      skillRehearsal: async input => { requests.push(input); return { manuals: [], assembled_bytes: 0 } },
+    },
+  } })
+  for (const tag of ['card', 'button', 'form', 'form-item', 'select', 'input', 'input-number', 'skeleton', 'alert', 'tag', 'space']) {
     app.component(`a-${tag}`, { setup: (_, { slots }) => () => h(`ant-${tag}`, slots.default?.()) })
   }
   const root = node('root')
   app.mount(root)
   const text = el => [el.text, ...el.children.map(text)].join(' ')
-  const tag = name => find(root, el => el.tag === name)
   const byText = (name, label) => find(root, el => el.tag === name && text(el).trim() === label)
-  const byMessage = regex => find(root, el => el.tag === 'ant-alert' && regex.test(el.props.message))
-  const preview = regex => find(root, el => el.tag === 'div' && regex.test(el.props.innerHTML))
+  const choose = value => find(root, el => el.props.id === 'skill-preview-scene').props['onUpdate:value'](value)
   try {
-    await tag('skill-card').props.onManual()
-    await nextTick()
-    const dialog = tag('ant-modal')
-    assert.match(dialog.props.title, /手册/)
-    assert.equal(reads[0][0], id)
-    assert.ok(preview(/<h1>旧版<\/h1>/))
-    const editor = byText('ant-button', '编辑 Markdown')
-    editor.props.onClick()
-    await nextTick()
-    assert.equal(byText('ant-button', '编辑 Markdown'), undefined)
-    assert.ok(byMessage(/所有引用/))
-    assert.equal(tag('ant-textarea').props.value, manual.markdown)
-    const save = () => byText('ant-button', '保存手册').props.onClick()
-    const draft = value => tag('ant-textarea').props['onUpdate:value'](value)
-    for (const [value, message] of [['\n ', /不能为空/], ['a\u0000', /空字符/], ['中'.repeat(87_382), /256 KiB/]]) {
-      draft(value)
-      await save()
+    for (const selected of ['scene', 'character', 'scene']) {
+      choose(selected)
       await nextTick()
-      assert.ok(byMessage(message))
+      await Promise.resolve()
+      await nextTick()
+      await byText('ant-button', '预览手册引用').props.onClick()
     }
-    assert.deepEqual(writes, [])
-    const markdown = '# 草稿\n\n<script>bad()</script>\n\n![远程](https://example.com/p.png)'
-    draft(markdown)
-    await save()
-    await nextTick()
-    assert.ok(byMessage(/草稿未保存/))
-    assert.equal(byText('ant-button', '保存手册').props.disabled, true)
-    assert.equal(tag('ant-textarea').props.value, markdown)
-    await byText('ant-button', '读取最新版本').props.onClick()
-    await nextTick()
-    assert.ok(preview(/<h1>他人的更新<\/h1>/))
-    assert.equal(tag('ant-textarea').props.value, markdown)
-    await save()
-    await nextTick()
-    assert.equal(tag('ant-modal'), dialog)
-    assert.equal(tag('ant-textarea'), undefined)
-    assert.ok(byMessage(/手册已保存/))
-    const saved = preview(/<h1>草稿<\/h1>/)
-    assert.ok(saved)
-    assert.doesNotMatch(saved.props.innerHTML, /<(script|img|a)\b|\s(?:src|href)=/i)
-    assert.equal(reads.length, 3)
-    assert.deepEqual(writes.map(([itemId, { manual_key, version, markdown }]) => [itemId, manual_key, version, markdown]), [
-      [id, manual.manual_key, 'first', markdown], [id, manual.manual_key, 'second', markdown],
-    ])
+    assert.deepEqual(requests.map(input => input.option_ids), [[art.id, cinema.id], [art.id], [art.id, cinema.id]])
+    assert.doesNotMatch(text(root), /上传自定义|编辑 Markdown|保存手册/)
   } finally { app.unmount() }
 })
 

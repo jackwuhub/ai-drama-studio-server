@@ -35,7 +35,7 @@ const (
 
 var (
 	errRawVideoPartTooLarge = errors.New("video multipart part too large")
-	errRawImageFileTooLarge = errors.New("image edit file exceeds 764 KiB")
+	errRawImageFileTooLarge = errors.New("image edit file exceeds the platform request budget")
 )
 
 type RawMediaService interface {
@@ -168,7 +168,7 @@ func rawMediaSubmitForModel(service RawMediaService, protocol generation.RawMedi
 		if err != nil {
 			var limit *http.MaxBytesError
 			if errors.Is(err, errRawImageFileTooLarge) {
-				writeImageSizeMessage(c, "", "图片编辑单文件不能超过 764 KiB")
+				writeImageSizeError(c, "")
 				return
 			}
 			if protocol != generation.RawVideo && (errors.As(err, &limit) || errors.Is(err, aicost.ErrImageRequestTooLarge)) {
@@ -195,14 +195,13 @@ func rawMediaSubmitForModel(service RawMediaService, protocol generation.RawMedi
 			generationError(c, err)
 			return
 		}
-		skill, err := takeGatewaySkill(fields)
-		if err != nil {
-			generationError(c, generation.ErrStoreInput)
+		if err := rejectSkillOutsideChat(fields); err != nil {
+			authError(c, http.StatusUnprocessableEntity, "INVALID_INPUT", err.Error())
 			return
 		}
 		// For the OpenAI-shaped protocols, the raw submitter expects the ID in
 		// the body. Video multipart already resolved it before checking limits.
-		rewrite := skill != nil
+		rewrite := false
 		if protocol != generation.RawGeminiImage && !videoMultipart {
 			var name string
 			if json.Unmarshal(fields["model"], &name) == nil && validRawMediaModelName(name) {
@@ -227,7 +226,7 @@ func rawMediaSubmitForModel(service RawMediaService, protocol generation.RawMedi
 			modelID = model.LegacyID
 		}
 		res, err := service.SubmitRawMedia(c.Request.Context(), generation.RawMediaRequest{UserID: userID,
-			KeyID: keyID, IdempotencyKey: idem, ModelID: modelID, AcceptedModel: model, Protocol: protocol, Body: payload, VideoFiles: videoFiles, VideoMultipart: videoMultipart, Skill: skill})
+			KeyID: keyID, IdempotencyKey: idem, ModelID: modelID, AcceptedModel: model, Protocol: protocol, Body: payload, VideoFiles: videoFiles, VideoMultipart: videoMultipart})
 		writeRawMedia(c, service, userID, keyID, protocol, res, err, responseFormat)
 	}
 }
@@ -428,7 +427,10 @@ func readRawImageEdit(input io.Reader, boundary string) (_ []byte, resultErr err
 		}
 		limit := int64(64 << 10)
 		if field == "image" {
-			limit = models.MaxImageEditBytes
+			// Bound decoded multipart bytes so the internal base64 payload fits
+			// the total request budget. The saved slot's own limit is checked by
+			// the generation service after resolving the offering.
+			limit = (requestlimit.GenerationBytes - (2 << 20)) / 4 * 3
 		}
 		data, err := io.ReadAll(io.LimitReader(p, limit+1))
 		if err != nil {

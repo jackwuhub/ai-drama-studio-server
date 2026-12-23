@@ -37,6 +37,7 @@ var (
 
 type Service struct {
 	TemporaryAssets *tempassets.Store
+	AsyncText       *AsyncTextOptions
 	DB              interface {
 		Begin(context.Context) (pgx.Tx, error)
 	}
@@ -117,6 +118,9 @@ func (s *Service) upstreamClients(scope string) (UpstreamClients, bool) {
 
 type SkillContext struct {
 	Stage       string   `json:"stage"`
+	Phase       string   `json:"phase,omitempty"`
+	Profile     string   `json:"profile,omitempty"`
+	Episode     int      `json:"episode,omitempty"`
 	SourceMode  string   `json:"source_mode,omitempty"`
 	StoryStyle  string   `json:"story_style,omitempty"`
 	CinemaStyle string   `json:"cinema_style,omitempty"`
@@ -185,6 +189,7 @@ type dispatchContract struct {
 	PlatformTextImages         map[string]models.TextImageInput      `json:"platform_text_images"`
 	PlatformTextTemperature    map[string]models.TextTemperatureRule `json:"platform_text_temperature"`
 	ImageWireProtocol          string                                `json:"image_wire_protocol"`
+	PlatformImageModes         []string                              `json:"platform_image_modes"`
 	RawVideoSources            map[string]int                        `json:"raw_video_sources"`
 	PlatformVideoUploads       map[string]models.VideoUploadInput    `json:"platform_video_uploads"`
 	PlatformVideoPrompt        string                                `json:"platform_video_prompt"`
@@ -265,7 +270,11 @@ func readContract(d dispatchRecord) (dispatchContract, models.AICostUSDPricing, 
 		contract.PlatformVideoPrompt == "disabled" && contract.PlatformVideoPromptDefault != "") {
 		return contract, models.AICostUSDPricing{}, ErrAdmission
 	}
-	if slot := contract.PlatformImageUpload; slot != nil && (d.Capability != "image_edit" || !slot.Valid() || slot.Name != "image" || !slot.Required || slot.MaxBytes > models.MaxImageEditBytes) {
+	if contract.PlatformImageModes != nil && !slices.Contains(contract.PlatformImageModes, d.Capability) {
+		return contract, models.AICostUSDPricing{}, ErrAdmission
+	}
+	if slot := contract.PlatformImageUpload; slot != nil && (!slot.Valid() || slot.Name != "image" || !slot.Required ||
+		(contract.PlatformImageModes == nil && (d.Capability != "image_edit" || slot.MaxBytes > models.MaxImageEditBytes))) {
 		return contract, models.AICostUSDPricing{}, ErrAdmission
 	}
 	if contract.Billing.LedgerOnly && (!d.LedgerPriced || d.Capability != "text") {
@@ -314,7 +323,11 @@ func prepareGeneration(req SubmitRequest) (map[string]json.RawMessage, PostpayRe
 	if req.Skill != nil && !skillStageMatchesCapability(req.Capability, req.Skill.Stage) {
 		return nil, PostpayRequest{}, ErrStoreInput
 	}
-	if req.Skill != nil && req.Capability != "text" && (req.Skill.SourceMode != "" || req.Skill.StoryStyle != "" || req.Skill.CinemaStyle != "") {
+	if req.Skill != nil && (req.Skill.Profile != "" || req.Skill.Episode != 0) &&
+		(!skills.ValidSkillInvocation(req.Skill.Profile, req.Skill.Stage, req.Skill.Phase, req.Skill.SourceMode, req.Skill.Episode) || req.Capability != "text") {
+		return nil, PostpayRequest{}, ErrStoreInput
+	}
+	if req.Skill != nil && req.Capability != "text" && (req.Skill.Phase != "" || req.Skill.SourceMode != "" || req.Skill.StoryStyle != "" || req.Skill.CinemaStyle != "") {
 		return nil, PostpayRequest{}, ErrStoreInput // media uses option IDs, not legacy text overrides
 	}
 	if req.ValidationSkillID != "" && (!storeUUID.MatchString(req.ValidationSkillID) || req.KeyID != "" || req.Skill != nil) {
@@ -516,6 +529,9 @@ func applySkill(ctx context.Context, manuals stageAssembler, body map[string]jso
 	if err != nil {
 		return err
 	}
+	if prompt == "" {
+		return nil
+	}
 	system, _ := json.Marshal(map[string]string{"role": "system", "content": prompt})
 	body["messages"], _ = json.Marshal(append([]json.RawMessage{system}, messages...))
 	return nil
@@ -523,7 +539,7 @@ func applySkill(ctx context.Context, manuals stageAssembler, body map[string]jso
 
 func assembleTextSkill(ctx context.Context, manuals stageAssembler, skill SkillContext, story string, trace *skills.SkillTrace) (string, error) {
 	prompt, err := manuals.AssembleTextSystem(ctx, skills.StageRequest{
-		Stage: skill.Stage, SourceMode: skill.SourceMode, StoryStyle: skill.StoryStyle,
+		Stage: skill.Stage, Phase: skill.Phase, Profile: skill.Profile, Episode: skill.Episode, SourceMode: skill.SourceMode, StoryStyle: skill.StoryStyle,
 		CinemaStyle: skill.CinemaStyle, StoryText: story,
 		OptionIDs: skill.OptionIDs, AssetKind: skill.AssetKind, Trace: trace,
 	})
@@ -532,6 +548,9 @@ func assembleTextSkill(ctx context.Context, manuals stageAssembler, skill SkillC
 	}
 	if errors.Is(err, skills.ErrWailsOptionUnavailable) {
 		return "", err
+	}
+	if err == nil && prompt == "" && skill.Profile == skills.WailsRemoteProfile && skill.Stage == "storyboard" && skill.Phase == "draft" {
+		return "", nil
 	}
 	if err != nil || strings.TrimSpace(prompt) == "" {
 		return "", ErrServiceUnavailable
@@ -544,6 +563,16 @@ func (s *Service) Submit(ctx context.Context, req SubmitRequest, emit func([]byt
 }
 
 func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit func([]byte) error) (SubmitResult, error) {
+	return s.submitWithHandoff(ctx, tx, req, emit, nil)
+}
+
+type asyncAdmissionHandoff struct {
+	jobID  string
+	check  func(context.Context, pgx.Tx, PostpayJob) error
+	result func(context.Context) error
+}
+
+func (s *Service) submitWithHandoff(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit func([]byte) error, handoff *asyncAdmissionHandoff) (SubmitResult, error) {
 	if s == nil || s.DB == nil || (req.Capability == "text" && emit == nil) {
 		return SubmitResult{}, ErrServiceUnavailable
 	}
@@ -567,12 +596,21 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 		}
 		defer tx.Rollback(context.WithoutCancel(ctx))
 	}
+	if handoff != nil {
+		if req.Capability != "text" || req.TextProtocol != TextOpenAI || handoff.check == nil || !storeUUID.MatchString(handoff.jobID) {
+			return SubmitResult{}, ErrStoreInput
+		}
+		admission.asyncJobID = handoff.jobID
+	}
 	job, err := (Store{}).AdmitPostpayTx(ctx, tx, admission)
 	if err != nil {
 		return SubmitResult{}, err
 	}
 	r := repository{tx: tx}
 	if job.Replayed {
+		if handoff != nil {
+			return SubmitResult{}, ErrStoreConflict
+		}
 		d, err := r.readDispatch(ctx, req.UserID, req.KeyID, job.JobID, false)
 		if err != nil {
 			return SubmitResult{}, err
@@ -617,8 +655,13 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 			return SubmitResult{}, err
 		}
 	}
-	if err := validatePublishedImageUpload(reference, extension, contract.PlatformImageUpload); err != nil {
-		return SubmitResult{}, err
+	if req.Capability == "image_edit" {
+		if req.rawMedia == RawImageEdit && contract.PlatformImageModes == nil && len(reference) > models.MaxImageEditBytes {
+			return SubmitResult{}, aicost.ErrImageRequestTooLarge
+		}
+		if err := validatePublishedImageUpload(reference, extension, contract.PlatformImageUpload); err != nil {
+			return SubmitResult{}, err
+		}
 	}
 	if req.rawMedia != "" {
 		if err := bindRawMediaContract(ctx, req, body, job.rawParameters, contract); err != nil {
@@ -778,6 +821,14 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 			return SubmitResult{}, err
 		}
 	}
+	if handoff != nil {
+		if textWire.streaming {
+			return SubmitResult{}, ErrStoreInput
+		}
+		if err := handoff.check(ctx, tx, job); err != nil {
+			return SubmitResult{}, err
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		// The commit result may be unknown. Retain inputs until the normal
 		// lifecycle check can determine whether the durable task exists.
@@ -795,6 +846,9 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 	// Keep collecting upstream evidence when the browser or desktop disconnects.
 	work, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Minute)
 	defer cancel()
+	if d.Capability == "text" {
+		work = s.asyncTextGate(work, d.Scope, d.Model, handoff != nil)
+	}
 	if responseBilling {
 		work = upstream.WithResponseBilling(work)
 	}
@@ -860,6 +914,13 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 			}
 			slog.WarnContext(work, "text dispatch failed", "job_id", d.JobID, "cause", kind, "wire", upstreamWire, "protocol", req.TextProtocol, "diagnostic", text.Diagnostic, "frames", text.Frames, "has_upstream_request_id", d.RequestID != "")
 		}
+		if handoff != nil && handoff.result != nil && text.Complete && err == nil && textOutputErr == nil && !relay.deliveryFailed {
+			persist, stop := context.WithTimeout(context.WithoutCancel(work), 5*time.Second)
+			if saveErr := handoff.result(persist); saveErr != nil {
+				slog.WarnContext(work, "async result not persisted", "job_id", d.JobID)
+			}
+			stop()
+		}
 	case "image_generation", "image_edit":
 		if nativeGemini != nil {
 			img, err = nativeGemini.CreateGeminiImageNative(work, job.UpstreamModel, geminiPayload, len(reference) > 0)
@@ -900,6 +961,9 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 		}
 		d.Status = "failed"
 		if d.Capability != "text" {
+			return d.result(false), err
+		}
+		if errors.Is(err, ErrTextQuota) {
 			return d.result(false), err
 		}
 		return d.result(false), ErrServiceUnavailable

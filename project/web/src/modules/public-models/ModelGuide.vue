@@ -11,11 +11,14 @@ const activeRoute = ref('')
 const routes = computed(() => guideModel(props.model, text =>
   supplierCopy.test(text) || /https?:\/\/|\bbearer\b|ads_sk_|\bsk-/i.test(text) ? '' : text.slice(0, 80)).routes.map(route => ({
     ...route,
-    title: route.label.replace('（推荐）', '') + (route.endpoint.includes(':streamGenerateContent') ? '（流式）' : ''),
+    key: `${route.protocol}:${route.endpoint}:${route.files?.length || route.inlineImage ? 'upload' : 'no-upload'}`,
+    title: route.label.replace('（推荐）', '') + (route.files?.some(file => file.field === 'image') || route.inlineImage ? '（图生图）'
+      : route.protocol === 'openai_images' || route.protocol === 'gemini_generate_content' && props.model.capability.startsWith('image_') ? '（文生图）'
+        : route.endpoint.includes(':streamGenerateContent') ? '（流式）' : ''),
     baseURL: guideBaseURL(route.protocol, PUBLIC_GATEWAY),
     connection: guideConnection(route, props.publicId ?? '', PUBLIC_GATEWAY),
   })))
-const selected = computed(() => routes.value.find(route => route.endpoint === activeRoute.value) ?? routes.value[0])
+const selected = computed(() => routes.value.find(route => route.key === activeRoute.value) ?? routes.value[0])
 const numericFields = new Set(['n', 'seconds', 'fps'])
 const pairLabel = (field: string, value: string) => numericFields.has(field) ? formatBusinessNumber(value) : value
 async function copy(field: string, value: string) {
@@ -31,9 +34,9 @@ async function copy(field: string, value: string) {
     <h3>API 使用文档</h3>
     <template v-if="selected">
       <p>先选择接入协议，再把下面的配置填到第三方 AI 平台或 SDK。</p>
-      <a-radio-group v-if="routes.length > 1" :value="selected.endpoint" aria-label="调用接口"
+      <a-radio-group v-if="routes.length > 1" :value="selected.key" aria-label="调用接口"
         @update:value="activeRoute = $event; copyStatus = undefined">
-        <a-radio-button v-for="route in routes" :key="route.endpoint" :value="route.endpoint">{{ route.title }}</a-radio-button>
+        <a-radio-button v-for="route in routes" :key="route.key" :value="route.key">{{ route.title }}</a-radio-button>
       </a-radio-group>
       <div v-else><strong>{{ selected.title }}</strong></div>
       <div class="connection-settings">

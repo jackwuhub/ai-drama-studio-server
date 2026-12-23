@@ -366,6 +366,8 @@ button, input, textarea, select { font: inherit; }
 .pro-page-sections { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--pro-section-gap); }
 .workspace-page-stage { position: relative; min-height: 13rem; }
 .workspace-page-skeleton { position: absolute; inset: 0 0 auto; pointer-events: none; }
+[data-workspace-data-waiting]:not(:focus-within) { opacity: 0; }
+@media print { [data-workspace-data-waiting] { opacity: 1; } }
 @media screen and (prefers-reduced-motion: no-preference) {
   .workspace-skeleton-enter-active, .workspace-skeleton-leave-active { transition: opacity 140ms ease-out; }
   .workspace-skeleton-enter-from, .workspace-skeleton-leave-to { opacity: 0; }

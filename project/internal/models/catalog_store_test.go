@@ -160,8 +160,7 @@ func TestOperatorCatalogChanges(t *testing.T) {
 	repo.snapshotPair.currentPayload = []byte(`{"data":{"models":[{"model_name":"m","quota_type":1,"model_price":0.12345678901234567892,"enable_groups":["new"],"model_ratio":2,"unknown":{"a":1.0,"b":2},"new_spec":true},{"model_name":"a"}]}}`)
 	assertJSON(`{"current_snapshot_id":"` + current + `","previous_snapshot_id":"` + previous + `","changes":[` +
 		`{"kind":"added","model_id":"a","fields":[{"field":"model_name","before":null,"after":"a"}]},` +
-		`{"kind":"changed","model_id":"m","fields":[{"field":"enable_groups","before":["old"],"after":["new"]},{"field":"model_price","before":0.12345678901234567891,"after":0.12345678901234567892},{"field":"model_ratio","before":1,"after":2},{"field":"new_spec","before":null,"after":true},{"field":"quota_type","before":0,"after":1}]},` +
-		`{"kind":"removed","model_id":"z","fields":[{"field":"model_name","before":"z","after":null}]}]}`)
+		`{"kind":"changed","model_id":"m","fields":[{"field":"enable_groups","before":["old"],"after":["new"]},{"field":"model_price","before":0.12345678901234567891,"after":0.12345678901234567892},{"field":"model_ratio","before":1,"after":2},{"field":"new_spec","before":null,"after":true},{"field":"quota_type","before":0,"after":1}]}]}`)
 }
 
 func TestCatalogAdditionPreservesOriginalAndCurrentRates(t *testing.T) {

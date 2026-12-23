@@ -54,9 +54,10 @@ function capabilityModes(capability: ModelCapability) {
   const inputs = capability.inputs ?? []
   const text = capability.parameters.some(field => field.name === 'prompt') && !inputs.some(input => input.required)
   const labels: string[] = []
-  if (capability.id === 'image_generation') {
-    if (text) labels.push('文生图')
-    if (inputs.some(input => input.name === 'images')) labels.push('图生图')
+  if (capability.id === 'image_generation' || capability.id === 'image_edit') {
+    const images = inputs.find(input => input.name === 'images')
+    if (!images || !images.required && capability.id === 'image_generation') labels.push('文生图')
+    if (images) labels.push('图生图')
   } else if (capability.id === 'video_generation') {
     if (text) labels.push('文生视频')
     if (inputs.some(input => imageInputs.includes(input.name))) labels.push('图生视频')
@@ -115,7 +116,7 @@ function setMediaTransport(value: ModelCapability['media_input_transport']) {
 }
 function setAdapter(adapter: ModelCapability['adapter']) {
   const c = current.value
-  if (busy.value || !c || !adapterValues(c.id).includes(adapter)) return
+  if (busy.value || (props.saveConfiguration && !props.createConfiguration) || !c || !adapterValues(c.id).includes(adapter)) return
   c.adapter = adapter
   if (!supportsMediaTransport(c)) delete c.media_input_transport
 }
@@ -152,7 +153,7 @@ const routes = computed<{ path: string; condition?: string }[]>(() => {
     case 'openai_image': {
       const images = c.inputs.find(input => input.name === 'images')
       const edits = '/v1/images/edits', generations = '/v1/images/generations'
-      if (c.id === 'image_edit' || images?.required) return [{ path: edits }]
+      if (images && (c.id === 'image_edit' || images.required)) return [{ path: edits }]
       if (!images) return [{ path: generations }]
       return [{ path: generations, condition: '未上传参考图片' }, { path: edits, condition: '上传参考图片' }]
     }
@@ -193,18 +194,23 @@ function selectInitial(addMediaPreset = true) {
   selected.value = (preset && enabledCapability(preset.id) ? preset.id : template.value.capabilities[0]?.id) ?? ''
 }
 function seedNewProtocol() {
-  const id = ({ openai_chat: 'text_chat', openai_responses: 'text_responses', anthropic_messages: 'text_claude',
+  let id = ({ openai_chat: 'text_chat', openai_responses: 'text_responses', anthropic_messages: 'text_claude',
     gemini_generate_content: 'text_gemini', openai_images: 'image_generation', openai_image_edit: 'image_generation', openai_videos: 'video_generation' } as Record<string, ModelCapability['id']>)[props.initialProtocol ?? '']
+  if (id === 'video_generation' && allowedIds.value.includes('video_upscale')) id = 'video_upscale'
   const preset = allowedPresets.value.find(choice => choice.id === id)
   if (!preset) return
+  const existing = enabledCapability(id)
   const suggestion = eligibleDefaults.value.find(c => c.id === id && c.adapter === preset.adapter)
-  const capability = editableCapability(copy(suggestion ?? preset))
+  const capability = editableCapability(copy(existing ?? suggestion ?? preset))
+  if (id === 'image_generation') capability.adapter = 'openai_image'
   if (props.initialProtocol === 'openai_image_edit') {
     const images = capability.inputs.find(input => input.name === 'images')
     if (images) images.required = true
     else capability.inputs.unshift({ name: 'images', label: '参考图片', required: true, max_count: 1, max_bytes: 8 * 1024 * 1024, mime_types: ['image/jpeg', 'image/png', 'image/webp'] })
   }
-  template.value.capabilities = [capability]
+  if (existing) template.value.capabilities = template.value.capabilities.map(c => c === existing ? capability : c)
+  else template.value.capabilities.unshift(capability)
+  selected.value = id
 }
 async function loadSuggestion() {
   if (!snapshotId || suggestionLoading.value) return
@@ -225,14 +231,14 @@ onMounted(() => {
       if (initial) {
         template.value = editableTemplate(copy(initial.template))
         savedStatus.value = initial.status
-        savedModelType.value = initial.model_type
+        savedModelType.value = props.createConfiguration ? props.modelType : initial.model_type
       } else {
         savedModelType.value = props.modelType
       }
       const canSeed = !initial
       if (snapshotId && canSeed) {
         await loadSuggestion()
-        if (!template.value.capabilities.length && eligibleDefaults.value.length) {
+        if (!props.initialProtocol && !template.value.capabilities.length && eligibleDefaults.value.length) {
           template.value = editableTemplate({ ...template.value, capabilities: copy(eligibleDefaults.value) })
         }
       } else if (snapshotId) {
@@ -248,7 +254,7 @@ onMounted(() => {
         if (preset.id !== 'video_upscale') capability.inputs = []
         template.value.capabilities.push(capability)
       }
-      selectInitial(canSeed)
+      if (!selected.value) selectInitial(canSeed)
       loaded.value = true
       return
     }
@@ -275,6 +281,7 @@ function selectProtocol(id: string) {
   if (busy.value || !loaded.value || modelType.value !== 'text') return
   const preset = editorPresets.value.find(p => p.id === id)
   if (!preset) return
+  if (props.saveConfiguration && !props.createConfiguration && !enabledCapability(id)) return
   if (!enabledCapability(id)) {
     const previous = detachedCapabilities.get(id)
     const catalog = props.createConfiguration ? eligibleDefaults.value.find(c => c.id === id) : undefined
@@ -284,7 +291,7 @@ function selectProtocol(id: string) {
 }
 function removeCapability(id: string) {
   const c = enabledCapability(id)
-  if (busy.value || !loaded.value || !c || id === mediaPreset.value?.id) return
+  if (busy.value || !loaded.value || (props.saveConfiguration && !props.createConfiguration) || !c || id === mediaPreset.value?.id) return
   detachedCapabilities.set(id, copy(c))
   template.value.capabilities = template.value.capabilities.filter(c => c.id !== id)
   if (selected.value === id) selected.value = mediaPreset.value?.id ?? template.value.capabilities[0]?.id ?? ''
@@ -534,7 +541,7 @@ async function save() {
       savedStatus.value = saved.status
       savedModelType.value = saved.model_type
       unsaved.value = false
-      success.value = '配置已保存。'
+      success.value = saved.status === 'published' && modelType.value === 'image' ? '配置已保存，模型保持上架。新请求使用本次保存的图片接口。' : '配置已保存。'
       emit('saved', saved.status === 'published' ? 'published' : 'draft', saved.public_description)
       return
     }
@@ -551,7 +558,7 @@ async function save() {
   if (created) emit('created', created)
 }
 const validTemplate = computed(() => loaded.value && !busy.value && !invalidCapabilities.value.length)
-const canSave = computed(() => (props.saveConfiguration || props.createConfiguration ? loaded.value && !busy.value : validTemplate.value) && !props.saveBlocked && !creationCommitted.value)
+const canSave = computed(() => (props.createConfiguration ? loaded.value && !busy.value && !incompatibleCapabilities.value.length : props.saveConfiguration ? loaded.value && !busy.value : validTemplate.value) && !props.saveBlocked && !creationCommitted.value)
 const canTest = computed(() => validTemplate.value && !props.createConfiguration && template.value.capabilities.length > 0)
 function currentTestTemplate() { return canTest.value ? copy(template.value) : undefined }
 defineExpose({ save, canSave, canTest, currentTestTemplate, error, success })
@@ -560,8 +567,10 @@ defineExpose({ save, canSave, canTest, currentTestTemplate, error, success })
 <template>
   <a-config-provider component-size="small">
   <div class="capability-workspace">
-    <a-alert v-if="liveEditing" class="live-save-notice" type="warning" show-icon
-      message="此模型已上架。可直接保存配置，无需先测试或下架。" />
+    <a-alert v-if="liveEditing && modelType === 'image'" class="live-save-notice" type="info" show-icon
+      message="此模型已上架。保存后自动按参考图片设置启用文生图或图生图接口，无需下架。" />
+    <a-alert v-else-if="liveEditing" class="live-save-notice" type="warning" show-icon
+      message="此模型已上架。可直接保存不改变请求接口的配置；更换接口请先下架，再从添加模型重新配置。" />
     <div ref="editorScroll" class="editor-scroll" aria-label="模型配置内容" role="region" tabindex="0">
     <header class="model-context">
       <a-tag color="blue">{{ modelTypeLabels[modelType] }}</a-tag>
@@ -575,10 +584,10 @@ defineExpose({ save, canSave, canTest, currentTestTemplate, error, success })
       <div v-if="modelType === 'text'" class="protocol-list" aria-label="文本协议">
         <strong>文本协议</strong>
         <a-button v-for="preset in editorPresets" :key="preset.id" size="small" :type="selected === preset.id ? 'primary' : 'default'"
-          :aria-pressed="selected === preset.id" :disabled="busy" @click="selectProtocol(preset.id)">
+          :aria-pressed="selected === preset.id" :disabled="busy || (!!saveConfiguration && !createConfiguration && !enabledCapability(preset.id))" @click="selectProtocol(preset.id)">
           {{ adapterLabels[preset.adapter] }} <template v-if="!enabledCapability(preset.id)">＋</template>
         </a-button>
-        <a-button v-if="current && allowedIds.includes(current.id)" danger type="link" size="small" :disabled="busy" @click="removeCapability(current.id)">移除此协议</a-button>
+        <a-button v-if="current && allowedIds.includes(current.id) && (!saveConfiguration || createConfiguration)" danger type="link" size="small" :disabled="busy" @click="removeCapability(current.id)">移除此协议</a-button>
       </div>
       <details v-if="incompatibleCapabilities.some(item => !editorPresets.some(preset => preset.id === item.id))" class="advanced-warning">
         <summary>有 {{ formatBusinessNumber(incompatibleCapabilities.length) }} 项历史配置需要核对</summary>
@@ -613,7 +622,12 @@ defineExpose({ save, canSave, canTest, currentTestTemplate, error, success })
             <template v-for="input in [activeInput(name)]" :key="name">
               <a-switch :checked="!!input" :aria-label="`启用${inputLabels[name]}`" :disabled="busy || lockedField(name)" @change="(checked: boolean) => commonToggle(name, checked)" />
               <div v-if="input" class="common-controls">
-                <span class="muted">{{ input.required ? '必填' : '选填' }} · 最多</span>
+                 <a-select v-if="current.id === 'image_generation' && name === 'images'"
+                   :value="input.required ? 'required' : 'optional'" aria-label="参考图片必填设置" :disabled="busy"
+                   :options="[{ value: 'optional', label: '选填' }, { value: 'required', label: '必填' }]"
+                   @change="(value: string) => input.required = value === 'required'" />
+                 <span v-else class="muted">{{ input.required ? '必填' : '选填' }} ·</span>
+                 <span class="muted">最多</span>
                 <a-input-number :value="input.max_count" :aria-label="`${inputLabels[name]}最多数量`" :min="1" :max="fileCountLimit(name)" :precision="0" :disabled="busy" @change="(value: number | string | null) => setCommonFileCount(name, value)" />
                 <span class="muted">{{ name === 'images' ? '张' : '段' }}</span>
               </div>
@@ -650,7 +664,7 @@ defineExpose({ save, canSave, canTest, currentTestTemplate, error, success })
             <a-form layout="vertical" :disabled="busy">
               <div class="settings-grid">
                 <a-form-item label="配置名称"><a-input v-model:value="current.label" /></a-form-item>
-                <a-form-item label="请求适配器"><a-select :value="current.adapter" :options="adapterOptions" @change="setAdapter" /></a-form-item>
+                <a-form-item label="请求适配器"><a-select :value="current.adapter" :options="adapterOptions" :disabled="!!saveConfiguration && !createConfiguration" @change="setAdapter" /></a-form-item>
                 <a-form-item v-if="supportsMediaTransport(current)" label="发送给上游的素材方式">
                   <a-select :value="current.media_input_transport ?? 'multipart'" :options="mediaTransportOptions" @change="setMediaTransport" />
                 </a-form-item>

@@ -17,14 +17,15 @@ import (
 )
 
 var (
-	ErrCatalogInput         = errors.New("invalid catalog store input")
-	ErrCatalogForbidden     = errors.New("operator authorization required")
-	ErrCatalogNotFound      = errors.New("catalog resource not found")
-	ErrCatalogSnapshotStale = errors.New("newer catalog snapshot already stored")
-	ErrPriceDraftConflict   = errors.New("price draft is not editable or version changed")
-	ErrPriceGroupConflict   = errors.New("price draft group differs from the fixed upstream model group")
-	ErrPriceBillingConflict = errors.New("price draft changes established billing conversion inputs")
-	ErrCatalogStorage       = errors.New("catalog storage failed")
+	ErrCatalogInput              = errors.New("invalid catalog store input")
+	ErrCatalogForbidden          = errors.New("operator authorization required")
+	ErrCatalogNotFound           = errors.New("catalog resource not found")
+	ErrCatalogSnapshotStale      = errors.New("newer catalog snapshot already stored")
+	ErrCatalogCoverageUnverified = errors.New("upstream catalog coverage could not be verified")
+	ErrPriceDraftConflict        = errors.New("price draft is not editable or version changed")
+	ErrPriceGroupConflict        = errors.New("price draft group differs from the fixed upstream model group")
+	ErrPriceBillingConflict      = errors.New("price draft changes established billing conversion inputs")
+	ErrCatalogStorage            = errors.New("catalog storage failed")
 )
 
 // CatalogStore manages AICost snapshots and offerings on internal operator paths.
@@ -99,13 +100,29 @@ func (s CatalogStore) SaveSnapshot(ctx context.Context, snapshot Snapshot) (stri
 		return "", ErrCatalogStorage
 	}
 	storedID, err := s.catalogRepository().insertSnapshot(ctx, id, verified)
-	if errors.Is(err, ErrCatalogSnapshotStale) {
+	if errors.Is(err, ErrCatalogSnapshotStale) || errors.Is(err, ErrCatalogCoverageUnverified) {
 		return "", err
 	}
 	if err != nil {
 		return "", ErrCatalogStorage
 	}
 	return storedID, nil
+}
+
+// RecordCatalogSyncFailure records a scope-only incident without persisting
+// raw errors, payloads or credentials. Fetch failures never replace a snapshot.
+func (s CatalogStore) RecordCatalogSyncFailure(ctx context.Context, scope string, observedAt time.Time) error {
+	if !s.hasCatalogRepository() || !validIdentifier(scope, 120) || observedAt.IsZero() {
+		return ErrCatalogInput
+	}
+	if store, ok := s.catalogRepository().(interface {
+		recordCatalogSyncFailure(context.Context, string, time.Time) error
+	}); ok {
+		if err := store.recordCatalogSyncFailure(ctx, scope, observedAt.UTC()); err != nil {
+			return ErrCatalogStorage
+		}
+	}
+	return nil
 }
 
 // ListOperatorSummaries requires a caller-authenticated operator ID, then
@@ -246,17 +263,18 @@ type PriceDraftInput struct {
 }
 
 type PriceSource struct {
-	MediaInputTransport string          `json:"media_input_transport,omitempty"`
-	Provider            string          `json:"provider"`
-	SnapshotID          string          `json:"snapshot_id"`
-	CatalogVersion      string          `json:"catalog_version"`
-	ModelID             string          `json:"model_id"`
-	Group               string          `json:"group"`
-	Specification       json.RawMessage `json:"upstream_spec"`
-	AICostBilling       *AICostBilling  `json:"aicost_billing,omitempty"`
-	PriceMultiplier     string          `json:"price_multiplier,omitempty"`
-	LedgerOnly          bool            `json:"ledger_only,omitempty"`
-	TextWireProtocol    string          `json:"text_wire_protocol,omitempty"`
+	MediaInputTransport string                   `json:"media_input_transport,omitempty"`
+	Provider            string                   `json:"provider"`
+	SnapshotID          string                   `json:"snapshot_id"`
+	CatalogVersion      string                   `json:"catalog_version"`
+	ModelID             string                   `json:"model_id"`
+	Group               string                   `json:"group"`
+	Specification       json.RawMessage          `json:"upstream_spec"`
+	AICostBilling       *AICostBilling           `json:"aicost_billing,omitempty"`
+	PriceMultiplier     string                   `json:"price_multiplier,omitempty"`
+	CatalogPriceBasis   *AICostCatalogPriceBasis `json:"catalog_price_basis,omitempty"` // Reference evidence only; not a dispatch or settlement binding.
+	LedgerOnly          bool                     `json:"ledger_only,omitempty"`
+	TextWireProtocol    string                   `json:"text_wire_protocol,omitempty"`
 	// BillingMode selects settlement for non-AiCost fixed/usage prices. Blank
 	// preserves the historical AiCost behavior.
 	BillingMode         string `json:"billing_mode,omitempty"`
@@ -624,6 +642,7 @@ func (s CatalogStore) OperatorPriceDraft(ctx context.Context, operatorID, public
 
 type OperatorOffering struct {
 	PricePreview                 *OperatorPricePreview `json:"price_preview,omitempty"`
+	PublishedTieredEstimate       *PublicTieredPriceEstimate `json:"published_tiered_estimate,omitempty"`
 	CurrentConfigurationRevision int64                 `json:"current_configuration_revision,omitempty"`
 	PublishedCapability          *PublicModel          `json:"published_capability,omitempty"`
 	ConfigurationVersion         int64                 `json:"configuration_version"`

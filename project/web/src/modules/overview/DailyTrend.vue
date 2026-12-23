@@ -58,7 +58,7 @@ const dayTicks = computed(() => [...new Set([0, Math.floor(props.days.length / 2
     <button v-if="days.length" class="data-toggle" type="button" :aria-expanded="showData" @click="showData = !showData">{{ showData ? '收起明细' : '查看每日明细' }}</button>
     <table v-if="showData && days.length" class="trend-table" data-local-table-scroll :aria-label="isTask ? '每日生成明细' : '每日积分明细'">
       <thead><tr><th scope="col">日期</th><template v-if="isTask"><th v-for="series in taskSeries" :key="series.key" scope="col">{{ series.label }}</th></template><template v-else><th scope="col">净消耗</th><th scope="col">实扣</th><th scope="col">已退</th></template></tr></thead>
-      <tbody><tr v-for="day in days" :key="day.date"><th scope="row">{{ day.date }}</th><template v-if="isTask"><td v-for="series in taskSeries" :key="series.key">{{ formatBusinessNumber(day[series.key]) }}</td></template><template v-else><td>{{ formatBusinessNumber(day.net_points) }}</td><td>{{ formatBusinessNumber(day.charged_points) }}</td><td>{{ formatBusinessNumber(day.refunded_points) }}</td></template></tr></tbody>
+      <tbody><tr v-for="day in days" :key="day.date" data-workspace-data-row><th scope="row">{{ day.date }}</th><template v-if="isTask"><td v-for="series in taskSeries" :key="series.key">{{ formatBusinessNumber(day[series.key]) }}</td></template><template v-else><td>{{ formatBusinessNumber(day.net_points) }}</td><td>{{ formatBusinessNumber(day.charged_points) }}</td><td>{{ formatBusinessNumber(day.refunded_points) }}</td></template></tr></tbody>
     </table>
   </a-card>
 </template>

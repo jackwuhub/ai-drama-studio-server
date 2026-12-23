@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"ai-drama-studio-server/internal/apikey"
@@ -256,13 +257,22 @@ func (r repository) consumeQuote(ctx context.Context, req ReserveRequest, retire
 	return err
 }
 
+func offeringDispatchCapability(capability string) string {
+	if capability == "image_generation" || capability == "image_edit" {
+		return `(capability=$2 OR (capability IN ('image_generation','image_edit') AND EXISTS (
+			SELECT 1 FROM public.model_current_configurations c WHERE c.offering_id=model_offerings.id
+			AND (c.execution_constraints->'platform_image_modes') ? $2)))`
+	}
+	return `capability=$2`
+}
+
 func (r repository) postpayOffering(ctx context.Context, modelID, capability string) (string, error) {
 	var offeringID string
 	predicate := `id=public.offering_id_for_legacy_model_key($1)`
 	if storeUUID.MatchString(modelID) {
 		predicate = `id=($1::text)::uuid`
 	}
-	err := r.tx.QueryRow(ctx, `SELECT id::text FROM public.model_offerings WHERE `+predicate+` AND capability=$2 AND status='published' FOR SHARE`, modelID, capability).Scan(&offeringID)
+	err := r.tx.QueryRow(ctx, `SELECT id::text FROM public.model_offerings WHERE `+predicate+` AND `+offeringDispatchCapability(capability)+` AND status='published' FOR SHARE`, modelID, capability).Scan(&offeringID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", ErrAdmission
 	}
@@ -272,7 +282,7 @@ func (r repository) postpayOffering(ctx context.Context, modelID, capability str
 func (r repository) lockAcceptedOffering(ctx context.Context, model models.AcceptedModel, capability string) error {
 	var present int
 	err := r.tx.QueryRow(ctx, `SELECT 1 FROM public.model_offerings
-		WHERE id=($1::text)::uuid AND capability=$2 AND status='published' FOR SHARE`, model.OfferingID, capability).Scan(&present)
+		WHERE id=($1::text)::uuid AND `+offeringDispatchCapability(capability)+` AND status='published' FOR SHARE`, model.OfferingID, capability).Scan(&present)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrAdmission
 	}
@@ -392,7 +402,7 @@ func (r repository) insertPostpayIntent(ctx context.Context, req PostpayRequest,
 		if priceID == job.activationID {
 			priceID = ""
 		}
-		if err := r.tx.QueryRow(ctx, `INSERT INTO public.generation_jobs
+		query := `INSERT INTO public.generation_jobs
 			(id,user_id,api_key_id,quote_id,offering_id,price_version_id,model_billing_snapshot,capability,status,idempotency_key,request_fingerprint,validated_parameters,quoted_points,reserved_points)
 			SELECT gen_random_uuid(),$1,NULLIF($2,'')::uuid,NULLIF($3,'')::uuid,c.offering_id,NULLIF($12,'')::uuid,
 			       jsonb_build_object('config_token',c.config_token,'max_points',c.max_points) ||
@@ -401,14 +411,22 @@ func (r repository) insertPostpayIntent(ctx context.Context, req PostpayRequest,
 			       ELSE jsonb_build_object('billing_unit',c.billing_unit,'pricing_rule',c.pricing_rule,
 			                               'upstream_reference',c.upstream_reference) END,
 			       $6,'submitting',$7,$8,$9,$10::text::numeric,$11::text::numeric
-			FROM public.model_current_configurations c WHERE c.offering_id=$4 AND c.config_token=$5 RETURNING id::text`,
-			req.UserID, req.KeyID, req.QuoteID, job.Price.OfferingID, job.activationID, req.Capability, req.IdempotencyKey, req.RequestFingerprint, req.RequestParameters, quoted, hold.String(), priceID).Scan(&job.JobID); err != nil {
+			FROM public.model_current_configurations c WHERE c.offering_id=$4 AND c.config_token=$5 RETURNING id::text`
+		args := []any{req.UserID, req.KeyID, req.QuoteID, job.Price.OfferingID, job.activationID, req.Capability, req.IdempotencyKey, req.RequestFingerprint, req.RequestParameters, quoted, hold.String(), priceID}
+		if req.asyncJobID != "" {
+			query = strings.Replace(query, "gen_random_uuid()", "$13::uuid", 1)
+			args = append(args, req.asyncJobID)
+		}
+		if err := r.tx.QueryRow(ctx, query, args...).Scan(&job.JobID); err != nil {
 			return err
 		}
 		return r.tx.QueryRow(ctx, `INSERT INTO public.upstream_calls
 			(id,job_id,sequence_no,credential_scope,upstream_model_id,status,request_fingerprint,dispatch_constraints,dispatch_pricing)
 			VALUES (gen_random_uuid(),$1,1,$2,$3,'submitting',$4,$5,$6) RETURNING id::text`,
 			job.JobID, job.CredentialScope, job.UpstreamModel, req.RequestFingerprint, job.constraints, job.catalogModel).Scan(&job.CallID)
+	}
+	if req.asyncJobID != "" {
+		return ErrAdmission // No async handoff into legacy snapshot-less jobs.
 	}
 	if err := r.tx.QueryRow(ctx, `INSERT INTO public.generation_jobs
 		(id,user_id,api_key_id,quote_id,offering_id,price_version_id,capability,status,idempotency_key,request_fingerprint,validated_parameters,quoted_points,reserved_points)

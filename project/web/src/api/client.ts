@@ -4,7 +4,7 @@ import { businessFilterISO } from '../shared/business-time.ts'
 import type { PaymentApi, PaymentOrder, PaymentOrderFilters, PaymentPackage, PaymentPackageInput, PaymentRefund } from './payment-types.ts'
 import type {
   ActivationCode, AdminGeneration, AdminGenerationClose, AdminGenerationFilters, AdminMediaDetail, AdminOverview, AdminOverviewAiPressure, AdminOverviewHistory, AdminOverviewLive, AdminOverviewTask, AdminOverviewTaskFilter, AdminRecharge, AdminRedemption,
-  AdminReferral, AdminReferralFilters, AdminUser, AdminUserDetail, AdminUserKeys, BoundActivation, ConsumptionPage,
+  AdminReferral, AdminReferralFilters, AdminUser, AdminUserDetail, AdminUserKeys, AsyncTextResult, BoundActivation, ConsumptionPage,
   CreatedInviteCode, CreatedKey, Domain, Generation, GenerationListOptions, GenerationPage, GenerationRefund, GenerationSubmission, InviteCode, KeyJob, KeyModels, KeySummary, LoginResult,
   MediaGenerationInput, Membership, Model, ModelReviewGap, ModelUsage, OperatorCode, Page, PendingModelSnapshot, TextGenerationInput,
   Profile, PublicModel, RechargeFilters, RechargeResult, Redemption, ReverseResult,
@@ -370,6 +370,21 @@ export class ApiClient implements PaymentApi {
     return query
   }
   skillCatalog() { return this.request<SkillCatalog>('/admin/skill-catalog') }
+  skillLibrary(signal?: AbortSignal) {
+    return this.request<{ items: { path: string; title: string; format: string }[] }>('/admin/skill-library', 'GET', undefined, true, undefined, signal, 'no-store')
+  }
+  skillLibraryDocument(path: string, signal?: AbortSignal) {
+    const query = new URLSearchParams({ path })
+    return this.request<{ path: string; title: string; format: string; body: string; source: string; revision: number }>(`/admin/skill-library?${query}`, 'GET', undefined, true, undefined, signal, 'no-store')
+  }
+  skillSceneOptions(scope: { stage: string; phase?: string; asset_kind?: string; source_mode?: string }, signal?: AbortSignal) {
+    const query = new URLSearchParams()
+    for (const [key, value] of Object.entries(scope)) if (value) query.set(key, value)
+    return this.request<{ items: { id: string; kind: string; label: string; preview_url?: string }[] }>(`/admin/skill-options?${query}`, 'GET', undefined, true, undefined, signal, 'no-store')
+  }
+  skillRehearsal(input: { stage: string; phase?: string; asset_kind?: string; source_mode?: string; episode?: number; option_ids?: string[]; story_text?: string }, signal?: AbortSignal) {
+    return this.request<{ manuals: { path: string; source: string; revision: number; part?: string }[]; assembled_bytes: number }>('/admin/skill-rehearsal', 'POST', input, true, undefined, signal)
+  }
   private skillCatalogItemPath(id: string) {
     if (!id || id === '.' || id === '..' || /[^a-z0-9._-]/i.test(id)) throw new ApiError('Skill 编号无效', 0)
     return `/admin/skill-catalog/${id}`
@@ -451,7 +466,7 @@ export class ApiClient implements PaymentApi {
   usageAlerts(signal?: AbortSignal) {
     return this.request<UsageAlerts>('/me/usage-dashboard/alerts', 'GET', undefined, true, undefined, signal)
   }
-  generations(type: Generation['type'] | 'media' | '' = '', cursor = '', status = '', downloadable = false, limit = 20, signal?: AbortSignal, { includeSummary, apiKeyId }: GenerationListOptions = {}) {
+  generations(type: Generation['type'] | 'media' | 'media_or_async_text' | '' = '', cursor = '', status = '', downloadable = false, limit = 20, signal?: AbortSignal, { includeSummary, apiKeyId }: GenerationListOptions = {}) {
     const q = new URLSearchParams({ limit: String(limit) })
     if (type) q.set('type', type)
     if (status) q.set('status', status)
@@ -462,6 +477,7 @@ export class ApiClient implements PaymentApi {
     return this.request<GenerationPage<Generation>>(`/generations?${q}`, 'GET', undefined, true, undefined, signal)
   }
   generation(id: string, signal?: AbortSignal) { return this.request<Generation>(`/generations/${encodeURIComponent(id)}`, 'GET', undefined, true, undefined, signal) }
+  asyncGenerationText(id: string, signal?: AbortSignal) { return this.request<AsyncTextResult>(`/text/batches/tasks/${encodeURIComponent(id)}/result`, 'GET', undefined, true, undefined, signal, 'no-store') }
   submitMediaGeneration(input: MediaGenerationInput, key: string) {
     return this.request<GenerationSubmission>('/generations', 'POST', input, true, key)
   }

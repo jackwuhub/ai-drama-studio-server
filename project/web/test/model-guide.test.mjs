@@ -73,6 +73,15 @@ test('media requests match valid paired settings and upload required local files
 const show = (capability, api, parameters = {}) => guideModel({ capability, api, parameters }, value => value)
 const route = (protocol, endpoint, details = {}) => ({ protocol, endpoint, mode: 'native', streaming: false, async: false, ...details })
 
+test('one configured image offering documents both routes with the saved upload limit', () => {
+  const upload = { name: 'image', required: true, max_count: 1, max_bytes: 8 << 20, mime_types: ['image/webp'] }
+  const { routes } = show('image_generation', [route('openai_images', '/v1/images/generations'),
+    route('openai_images', '/v1/images/edits', { media_inputs: { image: 1 }, image_upload: upload })])
+  assert.equal(routes.length, 2)
+  assert.deepEqual(routes[0].files, [])
+  assert.deepEqual(routes[1].files, [{ field: 'image', filename: 'input.webp', required: true }])
+})
+
 test('text instructions respect the published protocols and streaming flags', () => {
   const result = show('text', [
     route('anthropic_messages', '/v1/messages'),

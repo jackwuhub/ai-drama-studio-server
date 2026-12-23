@@ -55,7 +55,7 @@ const connectivity = computed(() => publicConnectivity(props.model))
 .capability-tag.secondary { background:var(--pro-subtle); color:var(--pro-muted); }
 .model-description { margin:0; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; color:var(--pro-muted); }
 .model-protocols { display:flex; align-items:baseline; gap:6px; margin:0; color:var(--pro-muted); font-size:12px; }
-.catalog-card :deep(.price-panel) { margin-top:auto; }
+.catalog-card :deep(.price-panel) { flex:1 0 auto; }
 .model-footer { display:flex; gap:8px 12px; flex-wrap:wrap; align-items:center; justify-content:space-between; border-top:1px solid var(--pro-line); padding-top:10px; }
 .connectivity { display:grid; gap:3px; font-size:12px; }
 .connectivity-value { display:flex; gap:7px; align-items:center; font-variant-numeric:tabular-nums; }

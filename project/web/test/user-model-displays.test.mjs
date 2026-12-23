@@ -49,3 +49,8 @@ test('public model cards and detail show the platform reference sale price from 
   assert.match(catalog, /<ModelPrice :price="selectedModel\.price" \/>/)
   assert.match(readModule('public-models/ModelPrice'), /<strong>平台参考售价<\/strong>/)
 })
+
+test('public model card pricing fills spare height rather than leaving a gap above it', () => {
+  const card = readModule('public-models/PublicModelCard')
+  assert.match(card, /\.catalog-card :deep\(\.price-panel\)\s*\{\s*flex:\s*1 0 auto;\s*\}/)
+})

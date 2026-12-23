@@ -1,0 +1,41 @@
+package main
+
+import (
+	"testing"
+	"time"
+
+	"ai-drama-studio-server/internal/models"
+)
+
+func TestAsyncTextIsOffWithoutConfig(t *testing.T) {
+	opts, read, err := loadAsyncText(t.Context(), nil, models.PublicStore{}, func(string) string { return "" })
+	if err != nil || read || opts != nil {
+		t.Fatalf("default startup must not require new schema: %v %v %v", opts, read, err)
+	}
+	if _, _, err := loadAsyncText(t.Context(), nil, models.PublicStore{}, func(name string) string {
+		if name == "APP_ASYNC_TEXT_ACCEPT" {
+			return "1"
+		}
+		return ""
+	}); err == nil {
+		t.Fatal("acceptance cannot start while dispatch is off")
+	}
+}
+
+func TestSharedTextQuotaBindsCredentialsWithoutPerModelBuckets(t *testing.T) {
+	lookup, err := parseSharedTextQuota(`{"primary-token":{"scope":"codex","per_minute":180},"channel:aux":{"scope":"codex","per_minute":180}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope, spacing := lookup("primary-token", "model-one")
+	other, otherSpacing := lookup("channel:aux", "model-two")
+	if scope != "codex" || scope != other || spacing != otherSpacing || spacing != 333333334*time.Nanosecond {
+		t.Fatalf("%s %s %v %v", scope, other, spacing, otherSpacing)
+	}
+	if scope, _ := lookup("unconfigured", "model-one"); scope != "" {
+		t.Fatal("unconfigured scope borrowed quota")
+	}
+	if _, err := parseSharedTextQuota(`{"a":{"scope":"same","per_minute":180},"b":{"scope":"same","per_minute":200}}`); err == nil {
+		t.Fatal("conflicting limits")
+	}
+}

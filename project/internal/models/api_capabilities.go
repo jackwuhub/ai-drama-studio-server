@@ -38,6 +38,7 @@ func apiCapabilities(capability string, frozen []byte) []APICapability {
 		TextWires      []string                    `json:"text_wire_protocols"`
 		TextVersion    int64                       `json:"platform_text_config_version"`
 		ImageWire      string                      `json:"image_wire_protocol"`
+		ImageModes     []string                    `json:"platform_image_modes"`
 		ImageUpload    *VideoUploadInput           `json:"platform_image_upload"`
 		VideoReference bool                        `json:"video_reference_image"`
 		VideoSources   map[string]uint             `json:"raw_video_sources"`
@@ -106,6 +107,30 @@ func apiCapabilities(capability string, frozen []byte) []APICapability {
 		}
 		return []APICapability{chat, messages}
 	case "image_generation", "image_edit":
+		if contract.ImageModes != nil {
+			var routes []APICapability
+			for _, mode := range contract.ImageModes {
+				route := APICapability{Protocol: "openai_images", Endpoint: "/v1/images/generations", Mode: "adapted", Async: true}
+				switch mode {
+				case "image_generation":
+				case "image_edit":
+					slot := contract.ImageUpload
+					if slot == nil || !slot.Valid() || slot.Name != "image" || !slot.Required {
+						return nil
+					}
+					route.Endpoint, route.MediaInputs, route.ImageUpload = "/v1/images/edits", map[string]uint{"image": 1}, slot
+				default:
+					return nil
+				}
+				if contract.ImageWire == "gemini_generate_content" {
+					route.Protocol, route.Endpoint, route.Async = contract.ImageWire, "/v1beta/models/{id}:generateContent", false
+				} else if contract.ImageWire != "" {
+					return nil
+				}
+				routes = append(routes, route)
+			}
+			return routes
+		}
 		endpoint := "/v1/images/generations"
 		var inputs map[string]uint
 		if capability == "image_edit" {

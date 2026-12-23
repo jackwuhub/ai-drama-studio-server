@@ -59,7 +59,7 @@ const pageTargets = {
     '账户设置': [shell('.ant-card'), block('.ant-card-body'), shell('.profile-card'), block('.profile-card .ant-card-head'), block('.profile-card .ant-card-body')],
   },
   admin: {
-    '运营总览': [shell('.queue-block'), block('.queue-block .section-heading'), block('.queue-chart-slot'), shell('.pressure-card'), block('.pressure-active'), shell('.worker-status'), block('.worker-metadata')],
+    '运营总览': [shell('.queue-block'), block('.queue-block .section-heading'), block('.queue-chart-slot'), shell('.pressure-card'), block('.pressure-active')],
     '积分套餐': tableCard(),
     '充值管理': tableCard(),
     '用户管理': tableCard(),
@@ -528,8 +528,8 @@ async function checkWorkspace(browser, origin, domain, viewport, reduced) {
         const queueLayout = await page.locator('.queue-block').evaluate(card => {
           const bounds = card.getBoundingClientRect()
           const pressure = card.nextElementSibling.getBoundingClientRect()
-          const timeouts = card.querySelector('.queue-timeouts').getBoundingClientRect()
-          return { paired: Math.abs(bounds.top - pressure.top) < 1, bottomDelta: Math.abs(bounds.bottom - pressure.bottom), bottomGap: bounds.bottom - timeouts.bottom }
+           const footer = card.querySelector('.queue-exceptions, .queue-workers').getBoundingClientRect()
+           return { paired: Math.abs(bounds.top - pressure.top) < 1, bottomDelta: Math.abs(bounds.bottom - pressure.bottom), bottomGap: bounds.bottom - footer.bottom }
         })
         if (queueLayout.paired) assert.ok(queueLayout.bottomDelta < 1, `${width}: live cards must share the same bottom edge`)
         assert.ok(queueLayout.bottomGap <= 17, `${width}: the queue chart should consume spare card height`)
@@ -551,7 +551,7 @@ async function checkWorkspace(browser, origin, domain, viewport, reduced) {
         console.log(`ok task flow ${width}px: ${Math.round(layout.height)}px high`)
       }
       assert.equal(await flow.getByRole('button', { name: '填充模拟数据' }).count(), 0)
-      assert.ok(await page.locator('.worker-status').evaluate(el => el.getBoundingClientRect().top >= el.previousElementSibling.getBoundingClientRect().bottom + 10))
+      assert.equal(await page.locator('.worker-status').count(), 0)
       await page.setViewportSize({ width: 1440, height: 900 })
       await sider.getByRole('menuitem', { name: '任务执行查看' }).click()
       await page.getByText('生成任务运营列表', { exact: true }).waitFor()

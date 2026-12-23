@@ -6,7 +6,7 @@ import { createRenderer, nextTick, reactive } from 'vue'
 import { compileScript, parse } from 'vue/compiler-sfc'
 import { channelRate, compareChannelPrices, listingPriceSummary, lowestPricedChannel, modelTestBlocker, priceEditBlocker, pricedChannels, publicationBlocker, savedMarkupComparison, validMarkup } from '../src/modules/model-diagnostics/pricing.ts'
 import { modeSummary, publicModelParameters } from '../src/shared/model-catalog.ts'
-import { filterPickerModels, pickerCatalogCapabilityMatches, pickerModelType, unlistedModels } from '../src/modules/model-diagnostics/model-picker.ts'
+import { filterPickerModels, pickerModelType, pickerRequestInterface, unlistedModels } from '../src/modules/model-diagnostics/model-picker.ts'
 
 const publicPage = readFileSync(new URL('../src/modules/public-models/index.vue', import.meta.url), 'utf8')
 const publicCard = readFileSync(new URL('../src/modules/public-models/PublicModelCard.vue', import.meta.url), 'utf8')
@@ -28,7 +28,7 @@ test('capability drawer shows effective public capabilities, parameters and endp
   assert.doesNotMatch(modelPage, /平台可配置|当前公开接口/)
 })
 
-test('channel picker includes only models without saved configuration for the selected channel', () => {
+test('channel picker includes unpublished records for reconfiguration but excludes published records', () => {
   const scope = 'channel:a'
   const candidates = ['pending', 'published', 'retired', 'other-channel'].map(model_id => ({model_id, type: 'other', upstream_spec: {}}))
   const offerings = [
@@ -40,7 +40,7 @@ test('channel picker includes only models without saved configuration for the se
     { model_id: 'other-channel', status: 'published', credential_scope: 'channel:b' },
   ]
   const rows = unlistedModels(candidates, offerings, scope)
-  assert.deepEqual(rows.map(row => row.model_id), ['pending', 'retired', 'other-channel', 'draft', 'withdrawn'])
+  assert.deepEqual(rows.map(row => row.model_id), ['pending', 'retired', 'other-channel', 'draft', 'withdrawn', 'configured'])
   assert.equal(rows.find(row => row.model_id === 'retired').offering, undefined, 're-add as a fresh model')
   assert.equal(rows.find(row => row.model_id === 'withdrawn').offering.status, 'unpublished')
   assert.deepEqual(unlistedModels(candidates, null, scope), [])
@@ -51,20 +51,19 @@ test('picker categories distinguish unknown catalog rows from already configured
     { model_id: 'photo', type: 'image', upstream_spec: {} },
     { model_id: 'pending', type: 'other', upstream_spec: {} },
     { model_id: 'chat', type: 'text', upstream_spec: {} },
-  ], [{ model_id: 'old-video', display_name: 'Clip Maker', capability: 'video_generation', status: 'unpublished', credential_scope: 'channel:a' }], 'channel:a')
-  assert.deepEqual(rows.map(pickerModelType), ['image', 'other', 'text', 'video'])
-  assert.deepEqual(filterPickerModels(rows, 'other', '').map(row => row.model_id), ['pending'])
+  ], [{ model_id: 'old-video', display_name: 'Clip Maker', capability: 'text', request_protocol: 'openai_videos', status: 'unpublished', credential_scope: 'channel:a' },
+    { model_id: 'old-picture', capability: 'image_edit', api: [{ protocol: 'gemini_generate_content' }], status: 'draft', credential_scope: 'channel:a' }], 'channel:a')
+  assert.deepEqual(rows.map(pickerModelType), ['other', 'other', 'other', 'video', 'image'])
+  assert.deepEqual(filterPickerModels(rows, 'other', '').map(row => row.model_id), ['photo', 'pending', 'chat'])
   assert.deepEqual(filterPickerModels(rows, 'video', ' clip ').map(row => row.model_id), ['old-video'])
   assert.deepEqual(filterPickerModels(rows, 'image', 'clip'), [])
 })
 
-test('known AICost media mislabels do not enter text or inherit text pricing', () => {
-  const legacy = id => ({ model_id: id, catalog: { type: 'text', capability: 'text' } })
-  const rows = [legacy('gemini-nano-banana-3-8K'), legacy('gpt-image-2.6-flare-max'), legacy('seedream-5.5'), { model_id: 'KL-magi-2-1080p-2' }, legacy('gemini-3.1-flash-lite'), { model_id: 'gpt-image-unverified' }]
-  assert.deepEqual(rows.map(pickerModelType), ['image', 'image', 'image', 'video', 'text', 'other'])
-  assert.equal(pickerCatalogCapabilityMatches(rows[0]), false)
-  assert.equal(pickerCatalogCapabilityMatches(rows[4]), true)
-  assert.equal(pickerCatalogCapabilityMatches({ ...rows[0], catalog: { type: 'image', capability: 'image_generation' } }), true)
+test('picker maps stable protocol identifiers, not paths, names or upstream category guesses', () => {
+  assert.deepEqual(['openai_chat', 'openai_responses', 'anthropic_messages', 'gemini_generate_content', 'openai_images', 'openai_image_edit', 'openai_videos']
+    .map(value => pickerRequestInterface(value)?.type), ['text', 'text', 'text', 'text', 'image', 'image', 'video'])
+  for (const invalid of ['', undefined, '/v1/videos', 'constructor', 'unknown']) assert.equal(pickerRequestInterface(invalid), undefined)
+  assert.equal(pickerModelType({ model_id: 'KL-magi-2-1080p-2', catalog: { type: 'text' } }), 'other')
 })
 
 test('empty public catalog still allows creating a Key for all models', () => {
@@ -94,7 +93,7 @@ test('model configuration shows upstream information and supports pricing and av
   assert.match(modelPage, /grid-template-columns: minmax\(0, 1fr\) 7ch; align-items: center/)
   assert.match(modelPage, /\.model-connectivity > span \{ text-align: start; white-space: nowrap;/)
   assert.match(modelPage, /:show-info="false"/)
-  assert.match(modelPage, /listingPriceSummary\(item,/)
+  assert.match(modelPage, /listingPriceSummary\(item\)/)
   assert.doesNotMatch(modelPage, /title="分组价格"|个有报价的渠道/)
   assert.match(modelPage, /<a-modal v-if="updatesOpen"[^>]*title="更新提醒"/)
   assert.doesNotMatch(modelPage, /<a-card[^>]*变更提醒/)
@@ -106,9 +105,10 @@ test('model configuration shows upstream information and supports pricing and av
   assert.match(modelPage, /@configure="openOperations\(record\)"/)
   assert.match(modelPage, /<ModelOperationsModal v-if="operationsEditor"/)
   assert.match(modelPage, /<a-progress/)
-  assert.match(modelPage, /<a-card title="模型列表" class="model-card">\s*<template #extra>\s*<div class="model-header-actions">[\s\S]*?@click="updatesOpen = true"[\s\S]*?v-if="pendingChanges.length" class="update-count"[\s\S]*?@click="addingChannelModel = true">添加模型/)
+  assert.match(modelPage, /<a-card title="模型列表" class="model-card">\s*<template #extra>\s*<div class="model-header-actions">[\s\S]*?@click="updatesOpen = true"[\s\S]*?v-if="unreadCatalogNoticeCount" class="update-count"[\s\S]*?@click="addingChannelModel = true">添加模型/)
   assert.doesNotMatch(modelPage, /<a-badge :count="pendingChanges.length"/)
   assert.match(modelPage, /@click="acknowledgeChange\(change\.id\)">标为已读/)
+  assert.match(modelPage, /@click="acknowledgeChange\(notice\.id\)">标为已读/)
   assert.match(modelPage, /compareChannelPrices\(change\.before_pricing, change\.after_pricing\)/)
   assert.doesNotMatch(modelPage, /同步目录|目录快照|JSON 对象/)
   assert.doesNotMatch(modelPage, /submitModelReview|DraftProbe|实测|审核通过|拒绝审核|test_passed|test_total/)
@@ -198,12 +198,11 @@ test('model lists keep pricing inside the unified editor instead of the action c
   assert.match(operationsModal, /expected_revision: configuration\.revision, expected_status: configuration\.status/)
 })
 
-test('listing price shows the lowest rate pair and collapses remaining dimensions', () => {
+test('listing price shows three text values or one inline media rate', () => {
   const listing = readFileSync(new URL('../src/modules/model-diagnostics/ModelListingPrice.vue', import.meta.url), 'utf8')
-  assert.match(listing, /rate\.upstream < best\.upstream/)
-  assert.match(listing, /加价 \{\{ formatBusinessPercent\(price\.markup\) \}\}[\s\S]*最低原价参考[\s\S]*对应加价后[\s\S]*<details v-if="remaining\.length"[^>]*>[\s\S]*v-for="rate in remaining"/)
-  assert.match(listing, /!price\.rates\.length[^>]*>暂无可核实预估/)
-  assert.doesNotMatch(listing, /<details\b[^>]*\sopen\b/)
+  assert.match(listing, /加价[\s\S]*上游价[\s\S]*下游价/)
+  assert.match(listing, /formatBusinessNumber\(price\.rates\[0\]\?\.points\)[\s\S]*price\.unitLabel/)
+  assert.doesNotMatch(listing, /<details\b|未缓存|缓存读取/)
 })
 
 test('user model detail is read-only and never requests quotes or submits jobs', () => {
@@ -229,17 +228,13 @@ const image = {
 const draft = { public_model_id: 'demo-image', status: 'draft', pricing_rule: { unit: 'request', per_request: '0.4' } }
 const testedPrice = { price_version_id: 'price-v1', price_ready: true, connectivity_status: 'passed', can_publish: true }
 
-test('listing uses the lowest comparable price and shows only markup when unknown', () => {
+test('listing reads saved platform rules without a quote or a markup preview', () => {
   const offering = { ...draft, group: 'g', aicost_billing: { markup_percent: '25', points_per_usd: '1' } }
-  const price = listingPriceSummary(offering, { ...image, channel_prices: [{ group: 'costly', usd_rates: { per_request: '0.9' } }, ...image.channel_prices] })
-  assert.deepEqual(price, { markup: '25', rates: [{ label: '/次', upstream: 0.4, marked: 0.5 }] })
+  const price = listingPriceSummary(offering)
+  assert.deepEqual(price, { unitLabel: '积分 / 次', note: '', rates: [{ label: '参考价', points: '0.4' }] })
   const tiered = { ...offering, pricing_rule: { unit: 'tiered' } }
-  assert.deepEqual(listingPriceSummary(tiered), { markup: '25', rates: [] })
-  const dynamic = { ...image, billing_unit: 'tiered', upstream_spec: { billing_expr: '(len <= 100000 ? tier("standard", p*1+c*2+cr*0+cc*0) : tier("long", p*3+c*4+cr*0+cc*0))', enable_groups: ['a','b'], group_ratios: { a: 3, b: 1, disabled: 0.01 } } }
-  const [lowest] = listingPriceSummary(tiered, dynamic).rates
-  assert.equal(lowest.reference, true)
-  assert.ok(Math.abs(lowest.upstream - 1.2) < 1e-12)
-  assert.ok(Math.abs(lowest.marked - 1.5) < 1e-12)
+  assert.deepEqual(listingPriceSummary(tiered), { unitLabel: '', note: '按实际用量结算；暂无法提供价格预估', rates: [] })
+  assert.equal(listingPriceSummary({ ...offering, pricing_rule: undefined }).note, '暂无平台售价')
 })
 
 async function loadModelSetup(state) {
@@ -277,7 +272,7 @@ async function loadSetup(filename, source, props, listeners = {}) {
   return mounted
 }
 
-test('picker hands off temporary catalog and manual selections without creating records', async () => {
+test('picker requires an explicit interface, previews across catalog categories, and never writes or emits price data', async () => {
   const channel = { id: 'aicost', adapter: 'aicost', name: 'Primary', credential_scope: 'primary-token' }
   const catalogItem = { ...image, model_id: 'catalog-model', upstream_spec: { icon: 'openai', description: 'Upstream text' } }
   const legacy = { ...draft, model_id: 'legacy-model', credential_scope: channel.credential_scope, current_configuration_revision: 0, configuration_version: 10 }
@@ -291,7 +286,7 @@ test('picker hands off temporary catalog and manual selections without creating 
     api: {
       upstreamChannels: async () => ({ items: [channel] }),
       upstreamModels: async () => ({ items: [{ id: 'snapshot-a', source_scope: channel.credential_scope }] }),
-      upstreamModelCatalog: async () => ({ image: [catalogItem], default_markup_percent: '23' }),
+      upstreamModelCatalog: async () => ({ text: [catalogItem], default_markup_percent: '23' }),
       upstreamModelVisibility: async () => ({ model_ids: ['catalog-model', 'manual-model', 'legacy-model', 'saved-model'] }),
       addChannelModel: forbiddenWrite, addOperatorDeclaredModel: forbiddenWrite, createModelConfiguration: forbiddenWrite,
     },
@@ -301,33 +296,48 @@ test('picker hands off temporary catalog and manual selections without creating 
   const picker = await loadSetup('AddChannelModelModal.vue', modelPicker, { state }, { onConfigure: value => selections.push(value) })
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(picker.error, '')
-  assert.deepEqual(picker.rows.map(row => row.model_id), ['catalog-model', 'manual-model', 'legacy-model'])
+  assert.deepEqual(picker.rows.map(row => row.model_id), ['catalog-model', 'manual-model', 'legacy-model', 'saved-model'])
+  picker.category = 'other'
   picker.selected = 'catalog-model'
+  assert.equal(picker.previewType, 'other')
+  assert.equal(picker.ready, false)
+  picker.continueConfiguration()
+  assert.equal(selections.length, 0, 'catalog recommendation never authorizes continuing')
+  picker.protocol = 'openai_images'
+  assert.equal(picker.previewType, 'image')
+  picker.protocol = undefined
+  assert.equal(picker.previewType, 'other')
+  assert.equal(picker.ready, false)
+  picker.protocol = 'openai_videos'
+  assert.equal(picker.previewType, 'video')
+  assert.ok(picker.matches.some(row => row.model_id === 'catalog-model'), 'unsaved previews do not change category filters')
   picker.continueConfiguration()
   const [catalogSelection] = selections
   assert.equal(catalogSelection.channel.id, channel.id)
-  assert.equal(catalogSelection.modelType, 'image')
+  assert.equal(catalogSelection.modelType, 'video')
+  assert.equal(catalogSelection.requestProtocol, 'openai_videos')
   assert.equal(catalogSelection.upstreamDescription, 'Upstream text')
-  assert.deepEqual(catalogSelection.price, { catalog_price: { snapshot_id: 'snapshot-a', model_id: 'catalog-model',
-    expected_version: 0, capability: catalogItem.capability, markup_percent: '23', ledger_only: undefined } })
+  assert.equal(catalogSelection.snapshotId, 'snapshot-a')
+  assert.equal('price' in catalogSelection, false)
+  assert.equal(catalogSelection.existingOffering, undefined)
   page.configureAddedModel(catalogSelection)
-  assert.equal(page.operationsEditor.initialTab, 'price')
   assert.equal(page.operationsOffering, undefined, 'same upstream ID on another channel must not bind to that offering')
   assert.equal(page.listingTab, 'published')
   page.operationsEditor = null
 
   picker.selected = 'manual-model'
   picker.protocol = 'openai_videos'
-  picker.billingGroup = ' custom '
-  picker.upstreamRate = '0.8'
-  picker.billingUnit = 'second'
   picker.continueConfiguration()
   assert.equal(selections[1].modelType, 'video')
-  assert.deepEqual(selections[1].price, { operator_declared: { model_id: 'manual-model', protocol: 'openai_videos',
-    billing_group: 'custom', markup_percent: '23', upstream_usd: '0.8', billing_unit: 'second' } })
+  assert.equal(selections[1].requestProtocol, 'openai_videos')
+  assert.equal('price' in selections[1], false)
   picker.selected = 'legacy-model'
+  assert.equal(picker.ready, false, 'same-channel existing rows require an explicit selection too')
+  picker.protocol = 'openai_responses'
   picker.continueConfiguration()
-  assert.equal(selections[2], state.upstreamOfferings[0], 'explicit legacy adoption opens the same saved offering')
+  assert.equal(selections[2].existingOffering, state.upstreamOfferings[0], 'reconfiguration continues with the same offering')
+  assert.equal(selections[2].modelType, 'text')
+  assert.doesNotMatch(modelPicker, /渠道计费分组|加价百分比|已知上游单价|使用运营填写的请求配置/)
   assert.equal(state.upstreamOfferings.length, 3)
   assert.equal(refreshes, 0)
   page.configureAddedModel(catalogSelection)
@@ -391,18 +401,15 @@ test('unified editor submits capability, markup and copy in one PUT and advances
   assert.deepEqual(calls[3], ['PUT', config.offering_id, { expected_revision: 1, expected_status: 'draft', template }])
 })
 
-test('new model price inputs are submitted atomically without modifying the transient picker selection', async () => {
+test('the picker hands off only the selected request protocol; markup belongs to the configuration editor', async () => {
   const calls = []
   const template = { schema_version: 1, model_id: '', capabilities: [] }
-  for (const price of [
-    { catalog_price: { snapshot_id: 'snapshot', model_id: 'upstream-id', expected_version: 0, markup_percent: '5' } },
-    { operator_declared: { model_id: 'upstream-id', protocol: 'openai_chat', billing_group: 'g', markup_percent: '5' } },
-  ]) {
-    const newModel = { modelId: 'upstream-id', modelType: 'text', channel: { id: 'custom', name: '自定义渠道' }, price }
+  for (const requestProtocol of ['openai_chat', 'openai_responses']) {
+    const newModel = { modelId: 'upstream-id', modelType: 'text', snapshotId: 'snapshot', channel: { id: 'custom', name: '自定义渠道' }, requestProtocol }
     const api = { createModelConfiguration: async (...args) => { calls.push(args); return { public_model_id: 'mdl-new' } } }
     const modal = await loadSetup('ModelOperationsModal.vue', operationsModal, { state: { api }, modelId: newModel.modelId, modelType: 'text', blocker: '', newModel })
     assert.equal(modal.channelName, '自定义渠道')
-    assert.equal(modal.markupInput, '5')
+    assert.equal(modal.markupInput, '')
     assert.equal(modal.testBlocker, '请先检查当前配置并启用至少一项能力。')
     modal.editor = { canTest: true, currentTestTemplate: () => template }
     assert.equal(modal.testBlocker, '')
@@ -412,9 +419,8 @@ test('new model price inputs are submitted atomically without modifying the tran
     modal.publicDescriptionInput = ' 用户侧描述 '
     assert.deepEqual(calls, [])
     assert.deepEqual(await modal.createConfiguration(template), { public_model_id: 'mdl-new' })
-    const key = Object.keys(price)[0]
-    assert.deepEqual(calls.pop(), [{ [key]: { ...price[key], markup_percent: '15' }, template, public_description: '用户侧描述' }, 'custom'])
-    assert.equal(price[key].markup_percent, '5')
+    assert.deepEqual(calls.pop(), [{ model_id: 'upstream-id', request_protocol: requestProtocol, snapshot_id: 'snapshot', markup_percent: '15', template, public_description: '用户侧描述' }, 'custom'])
+    assert.equal(Object.hasOwn(newModel, 'price'), false)
   }
 })
 

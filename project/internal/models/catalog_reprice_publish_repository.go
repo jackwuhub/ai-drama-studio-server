@@ -1,0 +1,233 @@
+package models
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"slices"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+type CatalogRepriceApplied struct {
+	CatalogRepriceDecision
+	PreviousPriceVersionID, PriceVersionID string
+	EffectiveAt                            time.Time
+}
+
+// PublishAICostCatalogReprice applies a same-unit, complete-round candidate
+// to one offering. This is an internal writer, not an HTTP action; callers
+// must attest completeness and provide the authorized audit actor. The current
+// distributor response alone cannot attest a complete multi-scope round.
+// Missing migration 103, invalid/latest receipt evidence, unsafe projection
+// changes and cross-unit candidates never write a price or an audit event.
+func (s CatalogStore) PublishAICostCatalogReprice(ctx context.Context, operatorID, offeringID string, expectedScopes []string, snapshots []CatalogRepriceSnapshot) (*CatalogRepriceApplied, error) {
+	r, ok := s.repository.(pgCatalogRepository)
+	if !ok || r.pool == nil {
+		return nil, ErrCatalogStorage
+	}
+	if !validCatalogUUID(operatorID) || !validCatalogUUID(offeringID) {
+		return nil, ErrCatalogInput
+	}
+	var versionAvailable bool
+	if err := r.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM public.schema_migrations WHERE version=103) AND to_regclass('public.aicost_catalog_price_changes') IS NOT NULL`).Scan(&versionAvailable); err != nil || !versionAvailable {
+		return nil, err
+	}
+	var result *CatalogRepriceApplied
+	err := pgx.BeginTxFunc(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		trusted, err := verifyCatalogRepriceReceipts(ctx, tx, expectedScopes, snapshots)
+		if err != nil || trusted == nil {
+			return err
+		}
+		var key, operator string
+		if err := tx.QueryRow(ctx, `SELECT public.offering_legacy_model_key(id) FROM public.model_offerings WHERE id=$1`, offeringID).Scan(&key); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `SELECT public.lock_model_execution_configuration($1)`, key); err != nil {
+			return err
+		}
+		if err := tx.QueryRow(ctx, `SELECT id::text FROM public.operators WHERE id=$1 AND status='active' FOR SHARE`, operatorID).Scan(&operator); err != nil {
+			return err
+		}
+		var status string
+		if err := tx.QueryRow(ctx, `SELECT status FROM public.model_offerings WHERE id=$1 FOR UPDATE`, offeringID).Scan(&status); err != nil {
+			return err
+		}
+		if status != "published" && status != "unpublished" && status != "draft" {
+			return nil
+		}
+		current, err := ReadCurrentConfiguration(ctx, tx, offeringID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		// Only project atop already verified executable configurations. Repricing
+		// is neither a repair mechanism nor a way to add execution capability.
+		if !current.HasPublicationContract() {
+			return nil
+		}
+		previousID, _, err := readCatalogRepriceVersion(ctx, tx, offeringID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		decision := PlanAICostCatalogReprice(current, expectedScopes, trusted)
+		if decision.Status != CatalogRepriceProposed || decision.Proposed.Unit != decision.Previous.Unit {
+			return nil
+		}
+		var receiptID string
+		for _, input := range trusted {
+			if input.Snapshot.SourceScope == decision.Reference.Scope {
+				receiptID = input.ReceiptID
+				break
+			}
+		}
+		next, err := buildCurrentCatalogReprice(current, decision, receiptID)
+		if err != nil {
+			return err
+		}
+		selected, err := PrepareEditableConfiguration(ctx, tx, current, next, true)
+		if errors.Is(err, ErrActivationConfiguration) || errors.Is(err, ErrOfferingUnavailable) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if !selected.HasPublicationContract() || !sameCatalogRepriceExecution(current, selected) {
+			return nil
+		}
+		if _, err := WriteCurrentConfiguration(ctx, tx, operator, current.Revision, selected); err != nil {
+			return err
+		}
+		newID, at, err := readCatalogRepriceVersion(ctx, tx, offeringID)
+		if err != nil || newID == previousID {
+			return errors.Join(err, ErrCatalogStorage)
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO public.aicost_catalog_price_changes (offering_id,price_version_id,previous_price_version_id,effective_at) VALUES ($1,$2,$3,$4)`, offeringID, newID, previousID, at); err != nil {
+			return err
+		}
+		result = &CatalogRepriceApplied{CatalogRepriceDecision: decision, PreviousPriceVersionID: previousID, PriceVersionID: newID, EffectiveAt: at}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+func readCatalogRepriceVersion(ctx context.Context, tx pgx.Tx, offeringID string) (string, time.Time, error) {
+	var id string
+	var at time.Time
+	err := tx.QueryRow(ctx, `SELECT p.id::text,p.effective_at FROM public.model_current_configurations c JOIN public.price_versions p ON p.offering_id=c.offering_id AND p.id=c.price_version_id WHERE c.offering_id=$1 AND p.currency_or_unit='points' AND p.retired_at IS NULL`, offeringID).Scan(&id, &at)
+	return id, at, err
+}
+
+func verifyCatalogRepriceReceipts(ctx context.Context, tx pgx.Tx, expectedScopes []string, values []CatalogRepriceSnapshot) ([]CatalogRepriceSnapshot, error) {
+	if len(expectedScopes) == 0 || len(values) != len(expectedScopes) {
+		return nil, nil
+	}
+	scopes := slices.Clone(expectedScopes)
+	slices.Sort(scopes)
+	for i, scope := range scopes {
+		if !validIdentifier(scope, 120) || i > 0 && scope == scopes[i-1] {
+			return nil, nil
+		}
+		if err := lockCatalogScope(ctx, tx, scope); err != nil {
+			return nil, err
+		}
+	}
+	out := make([]CatalogRepriceSnapshot, 0, len(scopes))
+	for _, scope := range scopes {
+		i := slices.IndexFunc(values, func(x CatalogRepriceSnapshot) bool { return x.Snapshot.SourceScope == scope })
+		if i < 0 || !values[i].Complete || !validCatalogUUID(values[i].ReceiptID) {
+			return nil, nil
+		}
+		input := values[i]
+		var newestID string
+		var payload []byte
+		var observedAt time.Time
+		var accepted bool
+		err := tx.QueryRow(ctx, `SELECT s.id::text,s.payload,GREATEST(s.fetched_at,o.observed_at),
+			COALESCE(state.outcome='accepted' AND state.observed_at=GREATEST(s.fetched_at,o.observed_at),false)
+			FROM public.upstream_catalog_snapshots s
+			LEFT JOIN public.aicost_catalog_observations o ON o.source_scope=s.source_scope
+			LEFT JOIN public.aicost_catalog_sync_state state ON state.source_scope=s.source_scope
+			WHERE s.source_scope=$1 AND s.fetch_status='succeeded' AND s.catalog_version<>$2
+			ORDER BY s.fetched_at DESC,s.id DESC LIMIT 1`, scope, manualCatalogVersion).Scan(&newestID, &payload, &observedAt, &accepted)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		if !accepted || newestID != input.ReceiptID || !input.Snapshot.FetchedAt.Truncate(time.Microsecond).Equal(observedAt) || aicostCatalogExplicitlyPartial(payload) {
+			return nil, nil
+		}
+		// Reparse the retained trusted payload, never trust caller-supplied rates.
+		stored, err := ImportAICostSnapshot(payload, scope, observedAt)
+		if err != nil || stored.CatalogVersion != input.Snapshot.CatalogVersion {
+			return nil, nil
+		}
+		input.Snapshot = stored
+		out = append(out, input)
+	}
+	return out, nil
+}
+
+func buildCurrentCatalogReprice(current CurrentConfiguration, decision CatalogRepriceDecision, receiptID string) (CurrentConfiguration, error) {
+	var source PriceSource
+	if decision.Status != CatalogRepriceProposed || decision.OfferingID != current.OfferingID || decision.ConfigurationRevision != current.Revision ||
+		decision.Proposed.Unit != decision.Previous.Unit || strictJSON(current.UpstreamReference, &source) != nil {
+		return CurrentConfiguration{}, ErrCatalogInput
+	}
+	// Marshal only the independent basis into the original map: preserve every
+	// execution field byte-equivalently as a JSON value, including explicit
+	// defaults which struct omitempty might otherwise erase.
+	var raw map[string]json.RawMessage
+	if json.Unmarshal(current.UpstreamReference, &raw) != nil || raw == nil {
+		return CurrentConfiguration{}, ErrCatalogInput
+	}
+	source.CatalogPriceBasis = catalogPriceBasis(decision, receiptID, source.ModelID)
+	if _, err := source.CatalogPriceBasis.pricing(source.ModelID, decision.Proposed.Unit); err != nil {
+		return CurrentConfiguration{}, err
+	}
+	next := current
+	var err error
+	raw["catalog_price_basis"], err = json.Marshal(source.CatalogPriceBasis)
+	if err != nil {
+		return CurrentConfiguration{}, err
+	}
+	next.UpstreamReference, err = json.Marshal(raw)
+	if err != nil {
+		return CurrentConfiguration{}, err
+	}
+	next.PricingRule, err = json.Marshal(decision.Proposed)
+	return next, err
+}
+
+func sameCatalogRepriceExecution(current, next CurrentConfiguration) bool {
+	if current.EndpointType != next.EndpointType || current.VerifiedChannelScope != next.VerifiedChannelScope ||
+		!equalCatalogJSON(current.Specification, next.Specification) || !equalCatalogJSON(current.PublicParameters, next.PublicParameters) {
+		return false
+	}
+	var old, candidate map[string]json.RawMessage
+	if json.Unmarshal(current.ExecutionConstraints, &old) != nil || json.Unmarshal(next.ExecutionConstraints, &candidate) != nil {
+		return false
+	}
+	// These revisions identify the same operator template, not new choices.
+	for _, key := range []string{"platform_media_config_version", "platform_text_config_version"} {
+		if (old[key] == nil) != (candidate[key] == nil) {
+			return false
+		}
+		delete(old, key)
+		delete(candidate, key)
+	}
+	a, _ := json.Marshal(old)
+	b, _ := json.Marshal(candidate)
+	return equalCatalogJSON(a, b)
+}

@@ -19,6 +19,16 @@ func projectPublicCapabilities(item *PublicModel, frozen []byte, upscale bool) {
 	var videoConfig struct {
 		Prompt string `json:"platform_video_prompt"`
 	}
+	if modes := configuredImageModes(frozen); (item.Capability == "image_generation" || item.Capability == "image_edit") && modes != nil {
+		item.Modes = []string{}
+		for _, route := range item.API {
+			if route.MediaInputs["image"] > 0 {
+				item.Modes = append(item.Modes, "image_to_image")
+			} else {
+				item.Modes = append(item.Modes, "text_to_image")
+			}
+		}
+	}
 	if item.Capability == "video_generation" && !upscale && quoteErr == nil && json.Unmarshal(frozen, &videoConfig) == nil && videoConfig.Prompt == "" {
 		if count, ok := q.AllowedParameters["count"]; ok && len(count.Values) == 0 &&
 			(count.Maximum < videoduration.MinimumSeconds || count.Minimum > videoduration.MaximumSeconds) {

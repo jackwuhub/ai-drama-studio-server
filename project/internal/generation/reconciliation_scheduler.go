@@ -94,8 +94,12 @@ func runReconciliationScheduler(ctx context.Context, ticks <-chan time.Time, cfg
 		}
 		items, err := cfg.scan(ctx, cursor)
 		if err != nil {
+			if ctx.Err() == nil {
+				cfg.monitor.RecordError(workermetrics.ErrorScanFailed, time.Now())
+			}
 			return
 		} // Retry the same cursor after transient failure.
+		cfg.monitor.ScanRecovered(workermetrics.ErrorScanFailed, time.Now())
 		if len(items) == 0 {
 			cursor = ""
 			return

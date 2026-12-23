@@ -1,5 +1,5 @@
 import type { PublicModel } from '../../api/types'
-import { billingUnitLabels, modelModeLabels, protocolLabels } from '../../shared/model-catalog'
+import { billingUnitLabels, modelModeLabels, protocolLabels } from '../../shared/model-catalog.ts'
 import { formatBusinessNumber, formatBusinessPercent } from '../../shared/business-number.ts'
 
 export const supplierCopy = /a[\s_.-]*i[\s_.-]*c[\s_.-]*o[\s_.-]*s[\s_.-]*t|上游|供应商|渠道(?:价|倍率|账单|计费)|实际账单|\bupstream\b|\b(?:supplier|provider|channel)\s+(?:billing|invoic\w*|costs?|rates?|prices?)\b|\b(?:billing_expr|group_ratios|group_model_prices|quota_per_usd|points_per_usd)\b/i

@@ -38,6 +38,7 @@ const videoFields: Record<string, GuideField> = {
 }
 
 type GuideModel = Pick<PublicModel, 'capability' | 'max_output_tokens' | 'parameter_pairs'> & {
+  modes?: PublicModel['modes'];
   parameters?: PublicModel['parameters']; api?: (Pick<ModelProtocol, 'protocol' | 'endpoint'> & Partial<ModelProtocol>)[]
 }
 
@@ -229,7 +230,10 @@ export function guideModel(model: GuideModel, sanitize: (text: string) => string
     }
     if (route.mode === 'video_upscale') return []
     const duration = parameters.find(parameter => ['count', 'seconds', 'duration'].includes(parameter.key))
-    const format = requestFormat(route.protocol, route.endpoint, model.capability, !!duration)
+    const imageEdit = isImage && (route.endpoint === '/v1/images/edits' || route.protocol === 'gemini_generate_content' &&
+      (mediaSpec.some(([field]) => field === 'image') || !model.modes?.includes('text_to_image') && model.capability === 'image_edit'))
+    const routeCapability = isImage ? (imageEdit ? 'image_edit' : 'image_generation') : model.capability
+    const format = requestFormat(route.protocol, route.endpoint, routeCapability, !!duration)
     if (!format) return []
     const streaming = route.streaming === true
     let fields: GuideField[] = []
@@ -240,9 +244,9 @@ export function guideModel(model: GuideModel, sanitize: (text: string) => string
     if (model.capability === 'text') {
       fields = textFields(route.protocol, streaming, cap)
     } else if (isImage) {
-      const slot = uploadSlot(route.image_upload, 'image', imageMimes, 1, 764 * 1024)
-      fields = imageFields(route.protocol, model.capability === 'image_edit', parameters, slot?.required ? slot : undefined)
-      if (model.capability === 'image_edit') {
+      const slot = uploadSlot(route.image_upload, 'image', imageMimes, 1, 20 * 1024 * 1024)
+      fields = imageFields(route.protocol, imageEdit, parameters, slot?.required ? slot : undefined)
+      if (imageEdit) {
         const mime = slot?.mime_types[0] ?? 'image/png'
         if (route.protocol === 'gemini_generate_content') inlineImage = mime
         else files = [{ field: 'image', filename: `input.${fileExtensions[mime]}`, required: true }]

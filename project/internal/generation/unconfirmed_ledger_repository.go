@@ -9,6 +9,7 @@ import (
 
 	"ai-drama-studio-server/internal/aicosttest"
 	"ai-drama-studio-server/internal/models"
+	"ai-drama-studio-server/internal/workermetrics"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -51,7 +52,16 @@ const saveUnconfirmedLedgerSQL = `UPDATE public.unconfirmed_submission_checks a 
  FROM public.upstream_calls c
  WHERE a.call_id=$1 AND a.call_id=c.id AND c.upstream_request_id=$4`
 
-func (s *Service) checkOutstandingLedger(ctx context.Context, logger *slog.Logger) {
+func (s *Service) checkOutstandingLedger(ctx context.Context, logger *slog.Logger, monitors ...*workermetrics.Reconciliation) {
+	var monitor *workermetrics.Reconciliation
+	if len(monitors) > 0 {
+		monitor = monitors[0]
+	}
+	failed := func(code workermetrics.ErrorCode) {
+		if !errors.Is(ctx.Err(), context.Canceled) {
+			monitor.RecordError(code, time.Now())
+		}
+	}
 	var call unconfirmedLedgerCall
 	err := s.updateDispatch(ctx, func(r repository) error {
 		var installed bool
@@ -65,30 +75,42 @@ func (s *Service) checkOutstandingLedger(ctx context.Context, logger *slog.Logge
 		return err
 	})
 	if err != nil {
+		failed(workermetrics.ErrorScanFailed)
 		logger.Warn("outstanding generation ledger scan failed")
 		return
 	}
+	monitor.ScanRecovered(workermetrics.ErrorScanFailed, time.Now())
 	if call.call == "" {
 		return
 	}
+	monitor.StartTask(time.Now())
+	defer func() { monitor.FinishTask(time.Now()) }()
 	d, err := s.lookup(ctx, call.owner, "", call.job, false)
 	if err != nil || d.CallID != call.call || d.RequestID != call.request {
+		if err != nil {
+			failed(workermetrics.ErrorWorkerTaskFailed)
+		}
 		return
 	}
 	contract, price, err := readContract(d)
 	if err != nil {
+		failed(workermetrics.ErrorWorkerTaskFailed)
 		return
 	}
 	responsePriced := contract.BillingMode == models.BillingResponseUsage
 	usage, err := s.readOriginalLedger(ctx, d)
 	if err != nil {
 		if errors.Is(err, ErrServiceUnavailable) {
+			failed(workermetrics.ErrorUpstreamScopeUnavailable)
 			logger.Warn("outstanding generation ledger unavailable", "job_id", call.job)
 			return
 		}
 		if !responsePriced && errors.Is(err, aicosttest.ErrUsageConflict) {
 			s.recordLedgerConflict(ctx, logger, call)
 			return
+		}
+		if errors.Is(err, aicosttest.ErrStatus) {
+			failed(workermetrics.ErrorLedgerHTTPStatus)
 		}
 		logger.Debug("outstanding generation ledger not confirmed", "job_id", call.job,
 			"rate_limited", errors.Is(err, aicosttest.ErrUsageRateLimited))
@@ -102,6 +124,7 @@ func (s *Service) checkOutstandingLedger(ctx context.Context, logger *slog.Logge
 		return
 	}
 	if _, err := s.recoverLedgerTask(ctx, call, d, usage); err != nil {
+		failed(workermetrics.ErrorWorkerTaskFailed)
 		logger.Warn("generation ledger task recovery deferred", "job_id", call.job)
 	}
 	if d.Status == string(Failed) && isGeneratedMedia(d.Capability) {
@@ -112,6 +135,7 @@ func (s *Service) checkOutstandingLedger(ctx context.Context, logger *slog.Logge
 			return err
 		})
 		if err != nil {
+			failed(workermetrics.ErrorWorkerTaskFailed)
 			logger.Warn("late media bill audit deferred", "job_id", call.job)
 		} else if auditOnly && usage.ConsumeUSD.Cmp(usage.RefundUSD) > 0 {
 			logger.Info("undelivered media has verified upstream cost", "job_id", call.job)
@@ -124,6 +148,7 @@ func (s *Service) checkOutstandingLedger(ctx context.Context, logger *slog.Logge
 	evidence := PostpayEvidence{Source: "upstream_log", UpstreamEventID: call.request, ConsumeRaw: consume, RefundRaw: refund}
 	if isGeneratedMedia(d.Capability) && (d.Status == string(SubmitUnknown) || d.Status == string(Running)) {
 		if err := s.updateDispatch(ctx, func(r repository) error { return r.auditActiveMediaBill(ctx, call, evidence) }); err != nil {
+			failed(workermetrics.ErrorWorkerTaskFailed)
 			logger.Warn("active media bill audit deferred", "job_id", call.job)
 		}
 		return
@@ -135,6 +160,7 @@ func (s *Service) checkOutstandingLedger(ctx context.Context, logger *slog.Logge
 		return r.applyWorkerBill(ctx, call, d, price, evidence)
 	})
 	if err != nil {
+		failed(workermetrics.ErrorWorkerTaskFailed)
 		logger.Warn("generation ledger settlement deferred", "job_id", call.job)
 	}
 }
@@ -173,7 +199,9 @@ func unconfirmedLedgerAmounts(usage aicosttest.UsageSummary) (string, string, bo
 		c.Cmp(usage.ConsumeUSD) == 0 && r.Cmp(usage.RefundUSD) == 0
 }
 
-func (s *Service) runOutstandingLedgerChecks(ctx context.Context, logger *slog.Logger, manual <-chan struct{}) {
+func (s *Service) runOutstandingLedgerChecks(ctx context.Context, logger *slog.Logger, manual <-chan struct{}, monitor *workermetrics.Reconciliation) {
+	defer monitor.Stop()
+	monitor.Heartbeat(time.Now())
 	ticker := time.NewTicker(30 * time.Second)
 	defer ticker.Stop()
 	for {
@@ -183,8 +211,9 @@ func (s *Service) runOutstandingLedgerChecks(ctx context.Context, logger *slog.L
 		case <-ticker.C:
 		case <-manual:
 		}
+		monitor.Heartbeat(time.Now())
 		work, cancel := context.WithTimeout(ctx, 15*time.Second)
-		s.checkOutstandingLedger(work, logger)
+		s.checkOutstandingLedger(work, logger, monitor)
 		cancel()
 	}
 }

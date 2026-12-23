@@ -133,6 +133,14 @@ test('delivery and billing are independent and every failure route ends at the s
   assert.doesNotMatch(list, /仅看待复核|v-model:checked="state\.adminGenerationFilters\.needs_review"/)
 })
 
+test('compact flow aligns processing with submission and separates the result and failure paths', () => {
+  const flow = readFileSync(new URL('../src/modules/admin-generations/GenerationFlow.vue', import.meta.url), 'utf8')
+  assert.match(flow, /id: 'running'[^\n]+compact: \[268, 29\]/)
+  assert.match(flow, /id: 'submit-direct'[^\n]+compact: 'M169 29 H255'/)
+  assert.match(flow, /id: 'run-result'[^\n]+Q300 29 300 37 V152/)
+  assert.match(flow, /id: 'queue-failed'[^\n]+H304 M296 102 H171/)
+})
+
 test('shared delivery and billing vocabulary does not equate billing with result delivery', async () => {
   const { taskDeliveryProgressLabel, settlementStatusOptions, taskSettlementLabel, taskSettlementReason } = await import('../src/modules/generations/status.ts')
   assert.equal(taskDeliveryProgressLabel({ status: 'running', delivery_status: 'pending' }), '处理中')
@@ -144,7 +152,9 @@ test('shared delivery and billing vocabulary does not equate billing with result
   assert.equal(taskSettlementLabel({ settlement_status: 'response_incomplete' }), '结算中')
   assert.equal(taskSettlementLabel({ settlement_status: 'awaiting_bill' }), '结算中')
   assert.equal(taskSettlementReason('awaiting_bill'), '等待上游账单')
-  assert.deepEqual(settlementStatusOptions.map(({ label }) => label), ['全部账务状态', '结算中', '已结算'])
+  assert.equal(taskSettlementLabel({ status: 'failed', settlement_status: 'failed' }), '已结束')
+  assert.match(taskSettlementReason('failed'), /上游费用未核实/)
+  assert.deepEqual(settlementStatusOptions.map(({ label }) => label), ['全部账务状态', '结算中', '已结算', '已结束'])
 })
 
 async function loadFlow() {
@@ -158,6 +168,27 @@ async function loadFlow() {
   const js = ts.transpileModule(linked, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText
   return (await import(`data:text/javascript,${encodeURIComponent(js)}`)).default
 }
+
+test('platform queue diagram shares the queued and attributed recent failure counters', async () => {
+  const component = await loadFlow()
+  const html = await renderToString(h(component, { queue: { platform_queued: 11, flow_failed: 1, flow_failed_from_platform_queued: 1 } }))
+  assert.equal([...html.matchAll(/aria-label="平台排队：11"/g)].length, 2)
+  for (const edge of ['start-direct', 'start-queue', 'queue-submit', 'queue-failed']) {
+    const branches = [...html.matchAll(new RegExp(`<g data-edge="${edge}"[^>]*>.*?</g>`, 'gs'))]
+    assert.equal(branches.length, 2)
+    for (const [group] of branches) assert.equal(group.includes('class="branch-light"'), edge === 'queue-submit' || edge === 'queue-failed')
+  }
+  const viewBoxes = markup => [...markup.matchAll(/<svg class="flow-(?:wide|compact)" viewBox="([^"]+)"/g)].map(match => match[1])
+  assert.equal(viewBoxes(html).length, 2)
+  for (const queue of [undefined, null, { flow_failed: 0 }, { platform_queued: 0 }]) {
+    const initial = await renderToString(h(component, { queue }))
+    assert.deepEqual(viewBoxes(initial), viewBoxes(html))
+    assert.equal([...initial.matchAll(/data-edge="queue-failed"/g)].length, 2)
+    const count = queue?.platform_queued === 0 ? '0' : '—'
+    assert.equal([...initial.matchAll(new RegExp(`aria-label="平台排队：${count}"`, 'g'))].length, 2)
+  }
+  assert.match(html, /d="M182 -59 H401 Q409 -59 409 -51 V27 M409 35 V69"/)
+})
 
 test('both flow layouts show activity and attributed failure lights without a direct-posting line', async () => {
   const component = await loadFlow()
@@ -182,7 +213,7 @@ test('both flow layouts show activity and attributed failure lights without a di
       assert.match(content, /<desc[^>]*>[^<]+<\/desc>/)
       return [id, content]
     }))
-    assert.equal(groups.size, 9)
+     assert.equal(groups.size, 10)
     assert.equal(groups.has('reserved') || groups.has('queued'), false)
     assert.match(layout, /data-edge="async-handoff"[\s\S]*证据异步交给计费/)
     assert.equal(groups.has('awaiting_evidence'), false)

@@ -98,7 +98,7 @@ func TestRawImageInlineOnlyIsDeliveredOnPOST(t *testing.T) {
 	}
 }
 
-func TestRawImageSizeErrorsDistinguishFileAndRequestLimits(t *testing.T) {
+func TestRawImageParserLeavesSlotSizeToSavedConfiguration(t *testing.T) {
 	router := gin.New()
 	service := &rawMediaRoutesFake{}
 	RegisterKeyRawMediaRoutes(router.Group("/v1", func(c *gin.Context) {
@@ -116,11 +116,14 @@ func TestRawImageSizeErrorsDistinguishFileAndRequestLimits(t *testing.T) {
 	if err := w.Close(); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := readRawImageEdit(bytes.NewReader(form.Bytes()), w.Boundary()); err != nil {
+		t.Fatalf("multipart parser still rejects a file above the old 764 KiB limit: %v", err)
+	}
 	for _, tc := range []struct {
 		path, contentType, body, message string
 		length                           int64
 	}{
-		{"/v1/images/edits", w.FormDataContentType(), form.String(), "图片编辑单文件不能超过 764 KiB", int64(form.Len())},
+		{"/v1/images/edits", w.FormDataContentType(), form.String(), aicost.ImageRequestTooLargeMessage, requestlimit.GenerationBytes + 1},
 		{"/v1/images/generations", "application/json", "{}", aicost.ImageRequestTooLargeMessage, requestlimit.GenerationBytes + 1},
 	} {
 		req := httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(tc.body))

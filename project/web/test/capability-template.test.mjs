@@ -224,7 +224,7 @@ test('unified editor only offers presets and input controls for the model type',
       assert.equal(nodes().some(node => node.props['aria-label'] === `启用${foreignParameter}`), false)
       assert.ok(nodes().some(node => node.type === 'summary' && /历史配置/.test(nodeText(node))))
       assert.equal(nodes().some(node => node.props['aria-label'] === '文本协议'), type === 'text')
-      assert.equal(nodes().some(node => node.type === 'a-button' && nodeText(node) === '移除此协议'), type === 'text')
+      assert.equal(nodes().some(node => node.type === 'a-button' && nodeText(node) === '移除此协议'), false)
     } finally { app.unmount() }
   }
 })
@@ -300,7 +300,7 @@ test('new videos default to optional image upload, and other media fields enable
     assert.equal(editor.capsules.some(item => item.name === 'quality'), type === 'image')
       if (type === 'image') editor.addField('images')
       assert.equal(editor.activeInput('images').required, false)
-      assert.deepEqual(editor.capabilityModes(editor.current), [mediaLabel])
+      assert.deepEqual(editor.capabilityModes(editor.current), type === 'image' ? [textLabel, mediaLabel] : [mediaLabel])
       editor.addField('prompt', 0)
       assert.equal(editor.activeField('prompt').required, false)
       assert.deepEqual(editor.capabilityModes(editor.current), [textLabel, mediaLabel])
@@ -312,7 +312,7 @@ test('new videos default to optional image upload, and other media fields enable
       assert.equal(saves[0].expected, 0)
       assert.deepEqual(saves[0].submitted.capabilities.map(c => [c.id, c.parameters, c.inputs.map(i => i.name)]), [[config.id, [], ['images']]])
       editor.removeField('images')
-      assert.deepEqual(editor.capabilityModes(editor.current), [])
+      assert.deepEqual(editor.capabilityModes(editor.current), type === 'image' ? [textLabel] : [])
     } finally { app.unmount() }
   }
 })
@@ -381,7 +381,7 @@ test('published editor warns inline and saves immediately while optional tests r
   const { app, nodes, saves, events } = await mountModal({ current:saved(7, [chat], 'text'), render:true, published:true, resultStatus:'published' })
   const control = (name, value) => nodes().find(node => node.type === name && (node.props.message === value || nodeText(node) === value))
   try {
-    assert.ok(control('a-alert', '此模型已上架。可直接保存配置，无需先测试或下架。'))
+    assert.ok(control('a-alert', '此模型已上架。可直接保存不改变请求接口的配置；更换接口请先下架，再从添加模型重新配置。'))
     assert.equal(control('a-button', '测试当前配置'), undefined)
     assert.equal(saves.length, 0)
     await control('a-button', '保存模板').props.onClick()
@@ -389,6 +389,22 @@ test('published editor warns inline and saves immediately while optional tests r
     assert.deepEqual(saves.map(({ expected, expectedStatus }) => [expected, expectedStatus]), [[7, 'published']])
     assert.deepEqual(events, [['saved', 'published']])
     assert.ok(control('p', '模板已保存，模型保持上架。兼容的配置会用于新请求。'))
+  } finally { app.unmount() }
+})
+
+test('published image editor presents reference-image mode changes as a live save', async () => {
+  const { app, nodes, saves } = await mountModal({ current: saved(7, [{ ...image, inputs: [{ ...imageInput, required: false }] }], 'image'), type: 'image', render: true, published: true, resultStatus: 'published' })
+  const find = (type, label) => nodes().find(node => node.type === type && (node.props['aria-label'] === label || nodeText(node) === label))
+  try {
+    const notice = nodes().find(node => node.type === 'a-alert' && node.props.message?.includes('此模型已上架'))
+    assert.match(notice.props.message, /自动按参考图片设置.*无需下架/)
+    find('a-select', '参考图片必填设置').props.onChange('required')
+    await nextTick()
+    assert.equal(find('a-tag', '文生图'), undefined)
+    assert.ok(find('a-tag', '图生图'))
+    await find('a-button', '保存模板').props.onClick()
+    assert.equal(saves[0].expectedStatus, 'published')
+    assert.equal(saves[0].submitted.capabilities[0].inputs[0].required, true)
   } finally { app.unmount() }
 })
 

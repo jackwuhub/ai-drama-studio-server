@@ -95,3 +95,43 @@ test('task navigation, pagination, filters and polling all request scoped summar
     globalThis.document = originalDocument
   }
 })
+
+test('a compatible API exposes asynchronous text in default tasks and never refreshes upstream on demand', async t => {
+  const requests = []
+  const originalWindow = globalThis.window, originalDocument = globalThis.document
+  globalThis.document = { visibilityState: 'visible', addEventListener() {}, removeEventListener() {} }
+  globalThis.window = { setInterval() {}, clearInterval() {}, setTimeout, clearTimeout }
+  const task = { id: 'queue-task', status: 'platform_queued', async_text: true, type: 'text' }
+  t.mock.method(globalThis, 'fetch', async (path, request) => {
+    const url = new URL(path, 'https://example.invalid')
+    requests.push({ url, request })
+    assert.equal(request.method, 'GET')
+    if (url.pathname.endsWith('/queue-task')) return Response.json(task)
+    assert.equal(url.pathname, '/api/v1/generations')
+    const full = url.searchParams.get('type') === 'media_or_async_text'
+    return Response.json({ items: full ? [task] : [], status_counts: { platform_queued: full ? 1 : 0 },
+      summary: { all: full ? 1 : 0, in_progress: full ? 1 : 0, download_available: 0, unfinished: 0, platform_queued: full ? 1 : 0 } })
+  })
+  let state
+  const renderer = createRenderer({ createComment: () => ({}), insert() {}, remove() {} })
+  const app = renderer.createApp({ setup() { state = useWorkspace('user'); return () => null } })
+  app.mount({})
+  try {
+    await nextTick()
+    state.api.setToken('owner-session')
+    state.profile.value = { id: 'owner' }
+    await state.chooseTab('生成任务')
+    assert.deepEqual(requests.map(({url}) => url.searchParams.get('type')), ['media', 'media_or_async_text'])
+    assert.equal(state.generations.value[0].id, task.id)
+    await state.selectGenerationStatus('platform_queued')
+    assert.equal(requests.at(-1).url.searchParams.get('status'), 'platform_queued')
+    await state.viewGeneration(task.id)
+    await state.refreshGenerationProgress({ ...task, status: 'running' })
+    assert.equal(requests.at(-1).url.pathname, '/api/v1/generations/queue-task')
+    assert.ok(requests.every(({url, request}) => request.method === 'GET' && !url.pathname.endsWith('/refresh')))
+  } finally {
+    app.unmount()
+    globalThis.window = originalWindow
+    globalThis.document = originalDocument
+  }
+})

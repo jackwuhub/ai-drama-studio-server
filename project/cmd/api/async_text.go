@@ -1,0 +1,91 @@
+package main
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"strings"
+	"time"
+
+	"ai-drama-studio-server/internal/generation"
+	"ai-drama-studio-server/internal/models"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+func loadAsyncText(ctx context.Context, pool *pgxpool.Pool, catalog models.PublicStore, getenv func(string) string) (*generation.AsyncTextOptions, bool, error) {
+	accept := getenv("APP_ASYNC_TEXT_ACCEPT") == "1"
+	dispatch := getenv("APP_ASYNC_TEXT_DISPATCH") == "1"
+	read := getenv("APP_ASYNC_TEXT_READ") == "1"
+	quotaConfig := getenv("APP_TEXT_SHARED_QUOTAS")
+	if !accept && !dispatch && !read && quotaConfig == "" {
+		return nil, false, nil
+	}
+	if accept && !dispatch {
+		return nil, false, errors.New("async text intake requires active dispatch")
+	}
+	if (accept || dispatch) && (quotaConfig == "" || getenv("APP_TEXT_SHARED_QUOTA_READY") != "1") {
+		return nil, false, errors.New("async text requires verified rollout of shared quotas")
+	}
+	var ready bool
+	if err := pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM public.schema_migrations WHERE version=102) AND to_regclass('public.async_text_queue') IS NOT NULL AND to_regclass('public.text_dispatch_quota') IS NOT NULL`).Scan(&ready); err != nil || !ready {
+		return nil, false, errors.New("async text storage unavailable")
+	}
+	opts := &generation.AsyncTextOptions{Accepting: accept, Dispatching: dispatch, Resolve: catalog.ResolveAcceptedModel, Capacity: generation.AsyncQueueCapacity{Global: 10000, PerUser: 512}}
+	if accept || read || dispatch {
+		secret, err := base64.StdEncoding.DecodeString(getenv("APP_ASYNC_TEXT_KEY"))
+		if err != nil {
+			return nil, false, errors.New("invalid async text storage key")
+		}
+		opts.Envelope, err = generation.NewAsyncTextEnvelope(secret)
+		clear(secret)
+		if err != nil {
+			return nil, false, errors.New("invalid async text storage key")
+		}
+	}
+	if quotaConfig != "" {
+		quota, err := parseSharedTextQuota(quotaConfig)
+		if err != nil {
+			return nil, false, err
+		}
+		opts.Quota = quota
+	}
+	return opts, read, nil
+}
+
+// A rule covers the entire upstream credential scope, not one model name.
+// Scope keys sharing the same real provider limit must name the same bucket.
+func parseSharedTextQuota(raw string) (func(string, string) (string, time.Duration), error) {
+	type bucket struct {
+		Scope     string `json:"scope"`
+		PerMinute int    `json:"per_minute"`
+	}
+	var byCredential map[string]bucket
+	invalid := errors.New("invalid shared text quota configuration")
+	if len(raw) > 16<<10 || json.Unmarshal([]byte(raw), &byCredential) != nil || len(byCredential) == 0 {
+		return nil, invalid
+	}
+	limits := map[string]int{}
+	for credential, b := range byCredential {
+		if credential == "" || b.Scope == "" || len(b.Scope) > 128 || b.PerMinute < 1 || b.PerMinute > 10000 {
+			return nil, invalid
+		}
+		for _, r := range b.Scope {
+			if !strings.ContainsRune("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:-", r) {
+				return nil, invalid
+			}
+		}
+		if old := limits[b.Scope]; old != 0 && old != b.PerMinute {
+			return nil, invalid
+		}
+		limits[b.Scope] = b.PerMinute
+	}
+	return func(credential, _ string) (string, time.Duration) {
+		b := byCredential[credential]
+		if b.PerMinute == 0 {
+			return "", 0
+		}
+		n := int64(b.PerMinute)
+		return b.Scope, time.Duration((int64(time.Minute) + n - 1) / n)
+	}, nil
+}

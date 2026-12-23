@@ -1,7 +1,7 @@
-import type { TaskDeliveryStatus, TaskSettlementStatus, TaskSettlementWireStatus } from '../../api/types'
+import type { GenerationQueueMeta, GenerationResultMeta, TaskDeliveryStatus, TaskSettlementStatus, TaskSettlementWireStatus } from '../../api/types'
 
 const statuses: Readonly<Record<string, string>> = {
-  reserved: '已预占', submitting: '提交中', queued: '排队中', running: '处理中',
+  reserved: '已预占', submitting: '提交中', queued: '排队中', platform_queued: '平台排队中', running: '处理中',
   succeeded: '已完成', failed: '失败', submit_unknown: '提交待确认',
   settlement_pending: '待结算', expired: '已过期',
 }
@@ -11,7 +11,7 @@ export const generationStatusOptions = [
   ...Object.entries(statuses).map(([value, label]) => ({ value, label })),
 ]
 
-export const inProgressStatuses = ['reserved', 'submitting', 'queued', 'running', 'settlement_pending']
+export const inProgressStatuses = ['reserved', 'submitting', 'queued', 'platform_queued', 'running', 'settlement_pending']
 export function inProgressCount(counts: Record<string, number>) {
   return inProgressStatuses.reduce((sum, status) => sum + (counts[status] ?? 0), 0)
 }
@@ -22,22 +22,24 @@ export function generationStatusLabel(status: string) {
 }
 
 const settlementLabels: Record<TaskSettlementStatus, string> = {
-  not_applicable: '已结算', processing: '结算中', awaiting_evidence: '结算中', awaiting_bill: '结算中', pending: '结算中', settled: '已结算',
+  not_applicable: '已结算', processing: '结算中', awaiting_evidence: '结算中', awaiting_bill: '结算中', pending: '结算中', settled: '已结算', failed: '已结束',
 }
 const legacySettlements: Partial<Record<TaskSettlementWireStatus, TaskSettlementStatus>> = {
   charged: 'settled', not_charged: 'not_applicable', response_incomplete: 'awaiting_evidence',
 }
 export const settlementStatusOptions = [
   { value: '', label: '全部账务状态' },
-  ...(['processing', 'settled'] as const).map(value => ({ value, label: settlementLabels[value] })),
+  ...(['processing', 'settled', 'failed'] as const).map(value => ({ value, label: settlementLabels[value] })),
 ]
 export function taskSettlementReason(status?: TaskSettlementWireStatus) {
+  if (status === 'failed') return '人工结束结算，未扣积分；上游费用未核实'
   if (status === 'awaiting_bill') return '等待上游账单'
   if (status === 'pending') return '金额已确认，尚未入账'
   if (status === 'awaiting_evidence' || status === 'response_incomplete') return '等待核实用量或计费依据'
   return ''
 }
-export function taskSettlementLabel(task: { settlement_status?: TaskSettlementWireStatus; actual_charged_points?: string | null; due_points?: string | null }) {
+export function taskSettlementLabel(task: GenerationQueueMeta & { status?: string; status_reason?: string; settlement_status?: TaskSettlementWireStatus; actual_charged_points?: string | null; due_points?: string | null }) {
+  if (task.status === 'platform_queued' || queueFailureReason(task)) return '未计费'
   const status = task.settlement_status
   if (!status || status === 'unknown') {
     if (task.actual_charged_points != null) return settlementLabels.settled
@@ -55,7 +57,11 @@ export function taskDeliveryLabel(status?: TaskDeliveryStatus) {
   return status && Object.hasOwn(deliveryLabels, status) ? deliveryLabels[status] : '—'
 }
 
-export function taskDeliveryProgressLabel(task: { status: string; delivery_status?: TaskDeliveryStatus; progress?: { stage?: string } }, delivered = task.delivery_status === 'delivered') {
+type DeliveryTask = GenerationQueueMeta & GenerationResultMeta & { status: string; delivery_status?: TaskDeliveryStatus; progress?: { stage?: string } }
+
+export function taskDeliveryProgressLabel(task: DeliveryTask, delivered = task.delivery_status === 'delivered') {
+  if (task.status === 'platform_queued') return generationStatusLabel(task.status)
+  if (task.async_text) delivered = asyncTextDelivered(task)
   if (delivered) return taskDeliveryLabel('delivered')
   if (task.delivery_status === 'closed' || task.delivery_status === 'failed') return taskDeliveryLabel(task.delivery_status)
   if (task.status === 'submit_unknown') return generationStatusLabel(task.status)
@@ -68,7 +74,25 @@ export function taskDeliveryProgressLabel(task: { status: string; delivery_statu
   }
   if (task.status === 'queued') return generationStatusLabel('running')
   if (task.status === 'reserved') return generationStatusLabel('submitting')
+  if (task.async_text && task.status === 'succeeded') return task.result_state === 'pending' ? '等待结果' : '正文不可读取'
   return generationStatusLabel(task.status)
+}
+
+export function asyncTextDelivered(task: GenerationResultMeta & { delivery_status?: TaskDeliveryStatus }) {
+  return task.delivery_status === 'delivered' && (task.result_state === 'available' || task.result_state === 'expired')
+}
+
+const queueFailures: Readonly<Record<string, string>> = {
+  ASYNC_QUEUE_TIMEOUT: '排队等待超时，未发送给上游，未扣费',
+  INVALID_QUEUED_CONFIGURATION: '排队配置无效，未发送给上游，未扣费',
+  QUEUE_ROUTE_CHANGED: '排队期间模型、价格或线路已变更，未发送给上游，未扣费',
+  QUEUE_PAYLOAD_UNREADABLE: '无法读取排队请求，未发送给上游，未扣费',
+  QUEUE_ADMISSION_CHANGED: '排队期间不再满足派发条件，未发送给上游，未扣费',
+}
+
+export function queueFailureReason(task: { status?: string; status_reason?: string }) {
+  const code = task.status_reason
+  return task.status === 'failed' && code && Object.hasOwn(queueFailures, code) ? queueFailures[code] : ''
 }
 
 export function upstreamQueueNote(task: { status: string; delivery_status?: TaskDeliveryStatus; progress?: { stage?: string } }) {

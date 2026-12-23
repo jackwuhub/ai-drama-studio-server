@@ -51,6 +51,9 @@ type BusinessServices struct {
 	Channels            []upstream.Connection
 	Jobs                *jobs.Service
 	Generation          GenerationService
+	AsyncText           AsyncTextBatchService
+	AsyncTextRead       bool
+	AsyncTextAccept     bool
 	DraftProbe          *DraftImageProbe
 	OperatorTests       *operatortest.Service
 	Overview            overviewReader
@@ -103,6 +106,10 @@ func NewBusinessRouter(logger *slog.Logger, ping func(context.Context) error, au
 	RegisterActivationRoutesToRouter(router, authentication, services.Activation)
 	RegisterAPIKeyRoutesToRouter(router, authentication, services.Keys, services.PublicModels)
 	RegisterKeyModelRoutes(router, services.Keys, services.PublicModels)
+	if services.AsyncText != nil {
+		RegisterAsyncTextBatchRoutes(router, services.AsyncTextRead || services.AsyncTextAccept, services.AsyncText, services.Keys)
+		RegisterAsyncTextOwnerRoutes(router, services.AsyncTextRead || services.AsyncTextAccept, services.AsyncText, authentication)
+	}
 	keyGroup := registerKeyGenerationRoutes(router, services.Generation, services.Keys, services.PublicModels, services.Jobs)
 	if services.Keys != nil && services.Generation != nil {
 		RegisterTextProtocolRoutes(router, services.Generation, services.Keys, services.PublicModels)
@@ -133,9 +140,6 @@ func NewBusinessRouter(logger *slog.Logger, ping func(context.Context) error, au
 		} else {
 			registerGeminiGateway(beta, services.Generation, nil, lookup, lookupOffering)
 		}
-	}
-	if keyGroup != nil && services.Manuals != nil && services.Manuals.DB != nil {
-		registerWailsSkillRoutes(keyGroup, services.Manuals, services.SkillPreviews)
 	}
 	_, rawMediaAvailable := services.Generation.(RawMediaService)
 	registerCatalogRoutes(router, authentication, services.Upstream, services.Catalog, services.UpstreamExits,

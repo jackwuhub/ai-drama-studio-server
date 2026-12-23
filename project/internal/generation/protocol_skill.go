@@ -32,6 +32,9 @@ func applyGenerationSkill(ctx context.Context, manuals stageAssembler, body map[
 	if err != nil {
 		return err
 	}
+	if prompt == "" {
+		return nil
+	}
 	switch req.TextProtocol {
 	case TextOpenAI:
 		var messages []json.RawMessage
