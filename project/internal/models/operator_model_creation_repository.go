@@ -431,6 +431,10 @@ func (p PreparedOperatorModelCreation) catalogTermsForExplicitProtocol(snapshot,
 	}
 	source := PriceSource{Provider: "aicost", SnapshotID: snapshot, CatalogVersion: version, ModelID: p.UpstreamModelID(), Group: group,
 		Specification: spec, AICostBilling: &billing, PriceMultiplier: multiplier}
+	var modelSpec aicostModelSpec
+	if json.Unmarshal(spec, &modelSpec) == nil && modelSpec.verifiedImageWire() {
+		defaultNewCatalogResponseBilling(&source, p.price.Capability, rule)
+	}
 	terms.BillingUnit = string(rule.Unit)
 	terms.PricingRule, err = json.Marshal(rule)
 	if err != nil {

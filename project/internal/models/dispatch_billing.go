@@ -1,14 +1,34 @@
 package models
 
 import (
-	"ai-drama-studio-server/internal/pricing"
+	"math/big"
 	"time"
+
+	"ai-drama-studio-server/internal/pricing"
 )
 
 const (
 	BillingProviderLedger = "provider_ledger"
 	BillingResponseUsage  = "response_usage"
 )
+
+// Opt into response billing only while creating a fresh immutable catalog-backed
+// image price. An explicit choice, older price or unverified media is unchanged.
+func defaultNewCatalogResponseBilling(source *PriceSource, capability string, rule pricing.Rule) {
+	if source.Provider != "aicost" || source.BillingMode != "" || source.CatalogVersion == "" ||
+		source.CatalogVersion == manualCatalogVersion || source.LedgerOnly || source.CatalogActualOnly != nil ||
+		source.AICostBilling == nil || source.AICostBilling.QuotaPerUSD == 0 || rule.Unit != pricing.Request ||
+		(capability != "image_generation" && capability != "image_edit") {
+		return
+	}
+	conversion, ok := new(big.Rat).SetString(source.AICostBilling.PointsPerUSD)
+	if !ok || conversion.Cmp(big.NewRat(1, 1)) != 0 {
+		return
+	}
+	if charge, err := pricing.Calculate(rule, pricing.Usage{Requests: 1}); err == nil && charge.Sign() > 0 {
+		source.BillingMode = BillingResponseUsage
+	}
+}
 
 // supportsVerifiedActualCatalogBilling permits only already pinned provider
 // ledger contracts. A missing catalog estimate never enables ledger billing.

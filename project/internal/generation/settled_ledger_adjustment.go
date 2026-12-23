@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"ai-drama-studio-server/internal/aicosttest"
+	"ai-drama-studio-server/internal/models"
 	"ai-drama-studio-server/internal/wallet"
 )
 
@@ -51,8 +52,7 @@ func (s *Service) recheckSettledLedger(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if claim.call != d.CallID || claim.request != d.RequestID || claim.model != d.Model || claim.scope != d.Scope ||
-		d.Status != string(Succeeded) || !d.BillPosted || !d.LedgerPriced {
+	if !matchesSettledLedgerDispatch(claim, d) {
 		return ErrEvidence
 	}
 	contract, _, err := readContract(d)
@@ -70,6 +70,12 @@ func (s *Service) recheckSettledLedger(ctx context.Context) error {
 	return s.updateDispatch(ctx, func(r repository) error {
 		return r.applySettledLedgerBill(ctx, claim, contract.Billing.Group, bill)
 	})
+}
+
+func matchesSettledLedgerDispatch(c settledLedgerClaim, d dispatchRecord) bool {
+	return c.call != "" && c.request != "" && c.model != "" && c.scope != "" &&
+		c.call == d.CallID && c.request == d.RequestID && c.model == d.Model && c.scope == d.Scope &&
+		d.Status == string(Succeeded) && d.BillPosted && (d.LedgerPriced || d.BillingMode == models.BillingResponseUsage)
 }
 
 type settledLedgerBill struct {

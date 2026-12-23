@@ -41,6 +41,7 @@ func (s *Service) runMonitoredReconciliation(ctx context.Context, logger *slog.L
 	defer billingMonitor.Stop()
 	defer deliveryMonitor.Stop()
 	if s.EnableSettledLedgerAdjustments && (s.Ledger != nil || len(s.Exits) != 0) {
+		logger.Info("settled AICost ledger reconciliation enabled")
 		settledCtx, cancelSettled := context.WithCancel(ctx)
 		settledDone := make(chan struct{})
 		go func() {

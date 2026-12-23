@@ -77,6 +77,7 @@ func main() {
 		os.Exit(1)
 	}
 	generationService := &generation.Service{DB: pool, CredentialScope: generation.PrimaryCredentialScope, OperatorProbeQuotaPerUSD: cfg.AICostQuotaPerUSD}
+	generationService.EnableSettledLedgerAdjustments = os.Getenv("APP_AICOST_SETTLED_LEDGER_ADJUSTMENTS") == "1"
 	generationService.TemporaryAssets = temporaryAssets
 	apiPressure := httpapi.NewAPIPressure()
 	if token := os.Getenv("AICOST_TOKEN"); token != "" {

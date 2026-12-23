@@ -412,6 +412,9 @@ func (s CatalogStore) resolveOperatorPriceDraft(ctx context.Context, operatorID,
 		input.Group = input.AICostBilling.Group
 	}
 	if manual == nil && uniform && input.ExpectedVersion > 0 && (input.ReusePriceSource || previous.Source.CatalogVersion == manualCatalogVersion) {
+		if input.BillingMode == "" {
+			input.BillingMode = previous.Source.BillingMode
+		}
 		if !strings.EqualFold(input.SnapshotID, previous.Source.SnapshotID) || input.ModelID != previous.Source.ModelID ||
 			input.Capability != previous.Capability || input.LedgerOnly != previous.Source.LedgerOnly ||
 			input.TextWireProtocol != previous.Source.TextWireProtocol || !json.Valid(previous.Source.Specification) ||
@@ -522,6 +525,9 @@ func (s CatalogStore) resolveOperatorPriceDraft(ctx context.Context, operatorID,
 			CatalogVersion: data.CatalogVersion, ModelID: spec.ID, Group: input.Group, Specification: raw,
 			AICostBilling: input.AICostBilling, PriceMultiplier: multiplier, LedgerOnly: input.LedgerOnly, TextWireProtocol: input.TextWireProtocol,
 			BillingMode: input.BillingMode}
+		if input.ExpectedVersion == 0 && spec.verifiedImageWire() {
+			defaultNewCatalogResponseBilling(&source, input.Capability, input.Rule)
+		}
 		source.MediaInputTransport = input.MediaInputTransport
 		if spec.videoUpscaleWire() {
 			if input.Capability != "video_generation" || input.Rule.Unit != pricing.Second || input.LedgerOnly || source.MediaInputTransport == "multipart" {

@@ -11,6 +11,7 @@ import (
 
 	"ai-drama-studio-server/internal/aicosttest"
 	"ai-drama-studio-server/internal/apikey"
+	"ai-drama-studio-server/internal/models"
 	"ai-drama-studio-server/internal/testdb"
 	"ai-drama-studio-server/internal/wallet"
 	"github.com/jackc/pgx/v5"
@@ -20,6 +21,19 @@ import (
 type ledgerFixtureTransport func(*http.Request) (*http.Response, error)
 
 func (f ledgerFixtureTransport) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+func TestSettledLedgerDispatchAcceptsResponseAndRejectsWrongScope(t *testing.T) {
+	claim := settledLedgerClaim{call: "call", request: "request", model: "model", scope: "scope"}
+	d := dispatchRecord{CallID: "call", RequestID: "request", Model: "model", Scope: "scope", Status: string(Succeeded),
+		BillPosted: true, BillingMode: models.BillingResponseUsage}
+	if !matchesSettledLedgerDispatch(claim, d) {
+		t.Fatal("posted response-priced job was not eligible for review")
+	}
+	d.Scope = "other"
+	if matchesSettledLedgerDispatch(claim, d) {
+		t.Fatal("recheck used a different credential scope")
+	}
+}
 
 func TestSettledLedgerAdjustmentsPostgres(t *testing.T) {
 	url := os.Getenv("SETTLED_LEDGER_TEST_DATABASE_URL")

@@ -112,7 +112,7 @@ func (s Store) SettlePostpayTx(ctx context.Context, tx pgx.Tx, req PostpaySettle
 		if job.status == string(Succeeded) {
 			return PostpaySettlementResult{Status: Succeeded, DuePoints: charge, ChargedPoints: charge, Replayed: true}, nil
 		}
-		if job.requestID != "" && evidence.Source == "upstream_log" {
+		if job.requestID != "" && evidence.Source == "upstream_log" && !responseFallback {
 			// A status refresh may have raced with a transition to pending.
 			// Do not retry a traceable frozen charge without the worker's recheck.
 			return PostpaySettlementResult{Status: SettlementPending, DuePoints: charge, Replayed: true}, nil
