@@ -510,6 +510,8 @@ export interface UpstreamCatalogChanges {
     effective_at: string
     before: PricingRule
     after: PricingRule
+    before_actual_only?: boolean
+    after_actual_only?: boolean
   }[]
   changes: {
     id?: string
@@ -545,6 +547,7 @@ export interface UpstreamOffering {
   configuration_version?: number
   current_configuration_revision?: number
   price_preview?: import('./model-templates').OperatorPricePreview
+  pricing_actual_only?: boolean
   previously_published?: boolean
   offering_id: string
   credential_scope?: string

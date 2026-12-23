@@ -1,6 +1,9 @@
 package models
 
-import "ai-drama-studio-server/internal/pricing"
+import (
+	"ai-drama-studio-server/internal/pricing"
+	"time"
+)
 
 const (
 	BillingProviderLedger = "provider_ledger"
@@ -17,6 +20,25 @@ func (s PriceSource) supportsVerifiedActualCatalogBilling() bool {
 	}
 	_, err := s.AICostBilling.MarkupMultiplier(s.Group, s.PriceMultiplier)
 	return err == nil
+}
+
+// AICostCatalogActualBasis records an accepted explicit withdrawal separately
+// from the original execution terms. It never supplies settlement amounts.
+type AICostCatalogActualBasis struct {
+	ReceiptID      string    `json:"receipt_id"`
+	Scope          string    `json:"scope"`
+	Group          string    `json:"group"`
+	ModelID        string    `json:"model_id"`
+	CatalogVersion string    `json:"catalog_version"`
+	ObservedAt     time.Time `json:"observed_at"`
+}
+
+func (s PriceSource) UsesActualCatalogBilling() bool {
+	b := s.CatalogActualOnly
+	return b != nil && s.CatalogPriceBasis == nil && s.supportsVerifiedActualCatalogBilling() &&
+		validCatalogUUID(b.ReceiptID) && validIdentifier(b.Scope, 120) && validIdentifier(b.ModelID, 200) &&
+		b.Group == s.Group && b.ModelID == s.ModelID && !b.ObservedAt.IsZero() &&
+		validIdentifier(b.CatalogVersion, 256) && b.CatalogVersion != manualCatalogVersion
 }
 
 // SupportsResponseBilling permits only dimensions this gateway can verify.

@@ -28,16 +28,13 @@ type asyncServiceTransport func(*http.Request) (*http.Response, error)
 
 func (f asyncServiceTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-func TestAsyncTextServicePostgres(t *testing.T) {
-	socket := os.Getenv("ASYNC_SERVICE_TEST_SOCKET_DIR")
-	if socket == "" {
-		t.Skip("ASYNC_SERVICE_TEST_SOCKET_DIR not configured")
-	}
+func freshGenerationFixtureDB(t *testing.T, socket string) (context.Context, *pgxpool.Pool) {
+	t.Helper()
 	if !filepath.IsAbs(socket) {
 		t.Fatal("requires an absolute PostgreSQL Unix-socket directory")
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
-	defer cancel()
+	t.Cleanup(cancel)
 	cfg, err := pgxpool.ParseConfig("postgresql://isolated@localhost:59666/postgres?sslmode=disable")
 	if err != nil {
 		t.Fatal(err)
@@ -47,7 +44,7 @@ func TestAsyncTextServicePostgres(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer pool.Close()
+	t.Cleanup(pool.Close)
 	var fresh bool
 	if err := pool.QueryRow(ctx, `SELECT inet_server_addr() IS NULL AND to_regclass('public.users') IS NULL`).Scan(&fresh); err != nil || !fresh {
 		t.Fatalf("requires a fresh socket-only test database: %v", err)
@@ -77,6 +74,15 @@ func TestAsyncTextServicePostgres(t *testing.T) {
 			t.Fatalf("migration %s: %v", base, err)
 		}
 	}
+	return ctx, pool
+}
+
+func TestAsyncTextServicePostgres(t *testing.T) {
+	socket := os.Getenv("ASYNC_SERVICE_TEST_SOCKET_DIR")
+	if socket == "" {
+		t.Skip("ASYNC_SERVICE_TEST_SOCKET_DIR not configured")
+	}
+	ctx, pool := freshGenerationFixtureDB(t, socket)
 	const user = "b770ff00-0000-4000-8000-000000000001"
 	const key = "b770ff00-0000-4000-8000-000000000002"
 	const operator = "b770ff00-0000-4000-8000-000000000003"

@@ -235,6 +235,7 @@ test('listing reads saved platform rules without a quote or a markup preview', (
   const tiered = { ...offering, pricing_rule: { unit: 'tiered' } }
   assert.deepEqual(listingPriceSummary(tiered), { unitLabel: '', note: '按实际用量结算', rates: [] })
   assert.equal(listingPriceSummary({ ...offering, pricing_rule: undefined }).note, '暂无平台售价')
+  assert.deepEqual(listingPriceSummary({ ...offering, pricing_actual_only: true }), { unitLabel: '', note: '按实际账单结算', rates: [] })
 })
 
 async function loadModelSetup(state) {
@@ -262,6 +263,14 @@ test('confirmed price notices share the bell count and acknowledgement without r
   await page.acknowledgeChange(notice.id)
   assert.deepEqual(calls, [notice.id])
   assert.equal(page.unreadCatalogNoticeCount, 0)
+})
+
+test('actual bill price notices show the mode and hide stale rates on the actual side', () => {
+  const saved = { unit: 'request', per_request: '3.480000' }
+  assert.deepEqual(effectivePriceNoticeRows(saved, saved, false, true).map(({ before, after }) => [before, after]), [['3.480000', undefined]])
+  assert.deepEqual(effectivePriceNoticeRows(saved, saved, true, false).map(({ before, after }) => [before, after]), [[undefined, '3.480000']])
+  assert.deepEqual(effectivePriceNoticeRows(saved, saved, true, true), [])
+  assert.match(modelPage, /notice\.before_actual_only \? '按实际账单结算'[\s\S]*notice\.after_actual_only \? '按实际账单结算'/)
 })
 
 test('catalog price changes format read-only values without losing access to the exact comparison', async () => {

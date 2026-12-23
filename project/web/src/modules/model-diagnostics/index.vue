@@ -461,8 +461,8 @@ async function acknowledgeChange(id: string) {
               <table>
                 <thead><tr><th>比较项</th><th>变更前</th><th>变更后</th></tr></thead>
                 <tbody>
-                  <tr><td>计费单位</td><td>{{ priceNoticeUnits[notice.before.unit] }}</td><td>{{ priceNoticeUnits[notice.after.unit] }}</td></tr>
-                  <tr v-for="rate in effectivePriceNoticeRows(notice.before, notice.after)" :key="rate.field">
+                  <tr><td>计费方式</td><td>{{ notice.before_actual_only ? '按实际账单结算' : priceNoticeUnits[notice.before.unit] }}</td><td>{{ notice.after_actual_only ? '按实际账单结算' : priceNoticeUnits[notice.after.unit] }}</td></tr>
+                  <tr v-for="rate in effectivePriceNoticeRows(notice.before, notice.after, notice.before_actual_only, notice.after_actual_only)" :key="rate.field">
                     <td>{{ rate.label }}</td><td>{{ rate.before ?? '—' }}</td><td>{{ rate.after ?? '—' }}</td>
                   </tr>
                 </tbody>

@@ -21,12 +21,12 @@ const (
 
 // RunPrimaryCatalogSync refreshes the primary catalog at startup and every 30 minutes.
 func RunPrimaryCatalogSync(ctx context.Context, logger *slog.Logger, primary *aicost.Client, store models.CatalogStore) {
-	RunAICostCatalogSync(ctx, logger, primary, nil, store, "")
+	RunAICostCatalogSync(ctx, logger, primary, nil, store, "", false)
 }
 
 // RunAICostCatalogSync retains primary-only refresh when automatic publication
 // is not configured. The configured actor is never inferred from an admin list.
-func RunAICostCatalogSync(ctx context.Context, logger *slog.Logger, primary *aicost.Client, exits map[string]CatalogExit, store models.CatalogStore, operator string) {
+func RunAICostCatalogSync(ctx context.Context, logger *slog.Logger, primary *aicost.Client, exits map[string]CatalogExit, store models.CatalogStore, operator string, actualBillingReady bool) {
 	if !store.Available() {
 		return
 	}
@@ -45,7 +45,7 @@ func RunAICostCatalogSync(ctx context.Context, logger *slog.Logger, primary *aic
 		cancel()
 		if operator != "" && len(observed) > 0 && ctx.Err() == nil {
 			work, cancel := context.WithTimeout(ctx, time.Minute)
-			applyObservedCatalogPrices(work, logger, store, operator, observed)
+			applyObservedCatalogPrices(work, logger, store, operator, observed, actualBillingReady && len(observed) == len(clients))
 			cancel()
 		}
 		select {
@@ -109,7 +109,7 @@ func refreshObservedCatalogs(ctx context.Context, logger *slog.Logger, store mod
 	return observed
 }
 
-func applyObservedCatalogPrices(ctx context.Context, logger *slog.Logger, store models.CatalogStore, operator string, observed []models.CatalogRepriceSnapshot) {
+func applyObservedCatalogPrices(ctx context.Context, logger *slog.Logger, store models.CatalogStore, operator string, observed []models.CatalogRepriceSnapshot, allowWithdrawal bool) {
 	scopes := make([]string, 0, len(observed))
 	for _, row := range observed {
 		scopes = append(scopes, row.Snapshot.SourceScope)
@@ -123,7 +123,7 @@ func applyObservedCatalogPrices(ctx context.Context, logger *slog.Logger, store 
 		if ctx.Err() != nil {
 			return
 		}
-		result, err := store.PublishObservedAICostCatalogReprice(ctx, operator, offering, observed)
+		result, err := store.PublishObservedAICostCatalogPricing(ctx, operator, offering, observed, allowWithdrawal)
 		if err != nil {
 			logger.Warn("AICost price update failed", "offering_id", offering)
 			continue

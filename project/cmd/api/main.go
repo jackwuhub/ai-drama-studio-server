@@ -133,6 +133,7 @@ func main() {
 	workerControl := generation.NewReconciliationController(generationService, logger, worker)
 	disableModelImports := os.Getenv("APP_DISABLE_MODEL_IMPORTS") == "1"
 	repriceOperator := os.Getenv("APP_AICOST_REPRICE_OPERATOR_ID")
+	actualCatalogReady := os.Getenv("APP_AICOST_ACTUAL_CATALOG_READY") == "1"
 	generationService.DisableModelImports = disableModelImports
 	asyncCheck, asyncCancel := context.WithTimeout(context.Background(), cfg.DatabaseTimeout)
 	asyncOptions, asyncRead, err := loadAsyncText(asyncCheck, pool, models.NewPublicStore(pool), os.Getenv)
@@ -158,6 +159,7 @@ func main() {
 			SkillPreviews:       skillPreviews,
 			Catalog:             catalogStore,
 			AutoRepriceCatalog:  repriceOperator != "",
+			ActualCatalogReady:  actualCatalogReady,
 			DisableModelImports: disableModelImports,
 			ModelTemplates:      modeltemplate.New(pool),
 			TemporaryAssets:     temporaryAssets,
@@ -204,7 +206,7 @@ func main() {
 		go temporaryAssets.Run(ctx, logger, tempassets.JobStates(pool))
 	}
 	if !disableModelImports {
-		go httpapi.RunAICostCatalogSync(ctx, logger, generationService.Media, catalogExits, catalogStore, repriceOperator)
+		go httpapi.RunAICostCatalogSync(ctx, logger, generationService.Media, catalogExits, catalogStore, repriceOperator, actualCatalogReady)
 	}
 	serverErr := make(chan error, 1)
 	go func() {

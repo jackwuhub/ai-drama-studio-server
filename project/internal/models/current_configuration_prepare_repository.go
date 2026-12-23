@@ -201,6 +201,14 @@ func deriveCurrentConfiguration(c activationCandidate, current, next CurrentConf
 	next.PublicParameters = prepared.params
 	next.PublicPriceRule = prepared.publicRule
 	next.MaxPoints = prepared.Activation.MaxPoints
+	if source.CatalogActualOnly != nil {
+		if !source.UsesActualCatalogBilling() || source.CatalogActualOnly.Scope != c.Scope || c.Capability != "text" ||
+			next.BillingUnit != "request" || next.EndpointType != "chat" || publicationOnly(prepared.Activation.Constraints) {
+			return CurrentConfiguration{}, ErrActivationConfiguration
+		}
+		next.PublicPriceRule = "按实际账单结算"
+		next.MaxPoints = "0.000000"
+	}
 	return next, nil
 }
 

@@ -42,6 +42,15 @@ test('table leaves tiered prices to usage settlement rather than treating the ed
   assert.deepEqual(listingPriceSummary(model), { unitLabel: '', rates: [], note: '按实际用量结算' })
 })
 
+test('actual bill mode suppresses the pinned numeric tariff even when markup is editable', () => {
+  const pricing_rule = { unit: 'request', per_request: '3.48' }
+  const offering = { pricing_rule, aicost_billing: { markup_percent: '20', points_per_usd: '1' } }
+  const config = { supports_markup_edit: true, markup_percent: '20', pricing_rule }
+  assert.equal(currentModelPriceEstimate(config, '20', offering).length, 1)
+  assert.deepEqual(currentModelPriceEstimate({ ...config, pricing_actual_only: true }, '20', offering), [])
+  assert.deepEqual(currentModelPriceEstimate(config, '20', { ...offering, pricing_actual_only: true }), [])
+})
+
 test('listing displays the saved token tariff per million, independent of preview and legacy markup', () => {
   const pricing_rule = { unit: 'token', per_1000_uncached_input: '0.000352', per_1000_output: '0.001760',
     per_1000_cache_read: '0', per_1000_cache_write: 'unknown' }

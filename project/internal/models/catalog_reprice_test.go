@@ -124,6 +124,30 @@ func TestObservedCatalogRepriceDistinguishesExplicitNullTariff(t *testing.T) {
 	}
 }
 
+func TestActualCatalogBasisPreservesPinnedExecutionAndMarkup(t *testing.T) {
+	current := repriceFixture(pricing.Rule{Unit: pricing.Request, PerRequest: "4.18"})
+	current.EndpointType = "chat"
+	quote := repriceSnapshot(AICostPrimaryScope, `{"model_name":"model","model_type":"language","quota_type":1,"enable_groups":["execution"],"model_price":null}`)
+	scopes := []string{AICostPrimaryScope}
+	d := planAICostCatalogReprice(current, scopes, []CatalogRepriceSnapshot{quote}, true)
+	const receipt = "00000000-0000-4000-8000-000000000002"
+	next, err := buildActualCatalogBilling(current, d, receipt)
+	if err != nil || !sameCatalogExecutionSource(current.UpstreamReference, next.UpstreamReference) || !equalCatalogJSON(current.PricingRule, next.PricingRule) {
+		t.Fatalf("withdrawal changed the pinned execution rule: %+v %v", next, err)
+	}
+	updated, err := UpdateCurrentPriceMarkup(next, "20")
+	var source PriceSource
+	if err != nil || strictJSON(updated.UpstreamReference, &source) != nil || !source.UsesActualCatalogBilling() || source.AICostBilling.MarkupPercent != "20" || CurrentOperatorPricePreview(updated) != nil {
+		t.Fatalf("editing markup restored a stale quote or lost withdrawal evidence: %+v %v", source, err)
+	}
+	quote = repriceSnapshot(AICostPrimaryScope, `{"model_name":"model","model_type":"language","quota_type":1,"enable_groups":["execution"],"group_model_prices":{"execution":2.9}}`)
+	d = planAICostCatalogReprice(updated, scopes, []CatalogRepriceSnapshot{quote}, true)
+	restored, err := buildCurrentCatalogReprice(updated, d, receipt)
+	if err != nil || strictJSON(restored.UpstreamReference, &source) != nil || source.UsesActualCatalogBilling() || CurrentOperatorPricePreview(restored) == nil {
+		t.Fatalf("valid quote did not restore the estimate: %+v %v", restored, err)
+	}
+}
+
 func TestObservedCatalogRepriceUsesOnlyPositiveComparableQuotes(t *testing.T) {
 	current := repriceFixture(pricing.Rule{Unit: pricing.Request, PerRequest: "4.18"})
 	bound := repriceSnapshot(AICostPrimaryScope, `{"model_name":"model","model_type":"video","quota_type":1,"video_billing_unit":"request","enable_groups":["auto","free","execution"],"group_model_prices":{"auto":1,"free":0,"execution":3.8}}`)

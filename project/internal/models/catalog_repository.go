@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"ai-drama-studio-server/internal/pricing"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -727,7 +728,10 @@ func (r pgCatalogRepository) listOfferings(ctx context.Context, now time.Time) (
 		item.PriceReady = prepareErr == nil
 		item.CredentialScope = candidate.Scope
 		var source PriceSource
-		item.ManualSource = json.Unmarshal(candidate.SourceJSON, &source) == nil && source.CatalogVersion == manualCatalogVersion
+		if json.Unmarshal(candidate.SourceJSON, &source) == nil {
+			item.ManualSource = source.CatalogVersion == manualCatalogVersion
+			item.PricingActualOnly = item.CurrentConfigurationRevision > 0 && source.UsesActualCatalogBilling()
+		}
 		item.CanPublish = item.PriceReady && (item.Status == "draft" || item.Status == "unpublished")
 		if item.CanPublish && !publicationOnly(prepared.Activation.Constraints) {
 			config.applyIfCompatible(&prepared)
@@ -764,9 +768,15 @@ func (r pgCatalogRepository) listOfferings(ctx context.Context, now time.Time) (
 			if item.Available {
 				public.API = apiCapabilities(item.Capability, constraints)
 				projectPublicCapabilities(&public, constraints, len(public.Modes) == 1 && public.Modes[0] == videoUpscaleMode)
+				if item.PricingActualOnly {
+					public.Price = PublicPrice{Unit: string(pricing.Tiered), Rule: "按实际账单结算"}
+				}
 				item.API = public.API
 				item.PublishedCapability = &public
 			}
+		}
+		if item.PricingActualOnly {
+			item.Rule = nil // Keep the frozen fallback rule internal, not a display quote.
 		}
 		items = append(items, item)
 	}

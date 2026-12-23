@@ -81,9 +81,9 @@ export function newModelPriceEstimate(selection: NewOperatorModelSelection, mark
   return channel ? priceFields[unit].flatMap(field => makeRow(field, channelRate(channel, field))) : []
 }
 
-export function currentModelPriceEstimate(configuration: Pick<OperatorModelConfiguration, 'supports_markup_edit' | 'price_preview' | 'markup_percent' | 'pricing_rule'>, markup: string, offering?: UpstreamOffering) {
+export function currentModelPriceEstimate(configuration: Pick<OperatorModelConfiguration, 'supports_markup_edit' | 'price_preview' | 'markup_percent' | 'pricing_rule' | 'pricing_actual_only'>, markup: string, offering?: UpstreamOffering) {
   const factor = markupFactor(markup)
-  if (factor === undefined || !configuration.supports_markup_edit) return []
+  if (factor === undefined || !configuration.supports_markup_edit || configuration.pricing_actual_only || offering?.pricing_actual_only) return []
   const preview = configuration.price_preview
   if (preview && nonnegativeRate(preview.points_per_yuan) === 1) {
     const makeRow = (field: PriceField | 'tiered_sample', raw?: string) => {
@@ -109,7 +109,7 @@ function isVideoUpscale(offering: UpstreamOffering) {
 
 export function savedMarkupComparison(offering: UpstreamOffering, markup: string) {
   const rule = offering.pricing_rule
-  const actualLedgerOnly = !!(offering.ledger_only || rule?.unit === 'tiered' || isVideoUpscale(offering))
+  const actualLedgerOnly = !!(offering.pricing_actual_only || offering.ledger_only || rule?.unit === 'tiered' || isVideoUpscale(offering))
   if (actualLedgerOnly || !rule) return { actualLedgerOnly, rates: [] }
 
   const billing = offering.aicost_billing
@@ -160,6 +160,7 @@ export function listingPriceSummary(offering: UpstreamOffering) {
   // recalculate them from draft markup, catalog groups, or an editor preview.
   const rule = offering.pricing_rule
   const rates: { label: string; points: string }[] = []
+  if (offering.pricing_actual_only) return { rates, unitLabel: '', note: '按实际账单结算' }
   if (!rule || !Object.hasOwn(priceFields, rule.unit)) return { rates, unitLabel: '', note: '暂无平台售价' }
   const { unit } = rule
   const unitLabel = { request: '积分 / 次', image: '积分 / 张', second: '积分 / 秒', token: '积分 / 百万 Token', tiered: '' }[unit]
@@ -221,7 +222,7 @@ export function priceEditBlocker(
 
 export function publicationBlocker(offering?: UpstreamOffering) {
   if (offering?.status === 'retired') return '已退役模型无法上架。'
-  if (!offering?.pricing_rule) return '请先保存平台售价。'
+  if (!offering?.pricing_rule && !offering?.pricing_actual_only) return '请先保存平台售价。'
   if ((!offering.current_configuration_revision && !offering.price_version_id) || offering.price_ready !== true) return '平台售价未就绪，请核对并重新保存平台售价。'
   return offering.can_publish === true ? '' : offering.publication_issue || '服务端尚未确认可上架，请刷新后核对。'
 }

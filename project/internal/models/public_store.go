@@ -235,6 +235,10 @@ func (s PublicStore) readPublic(ctx context.Context, keyID string, allowedOfferi
 				item.Price.TieredEstimate = publicTieredPriceEstimate(row)
 				if item.Price.TieredEstimate != nil {
 					item.Price.Rule = "按实际用量结算；以下为短上下文参考估算"
+				} else if row.unit == string(pricing.Tiered) && row.rule == actualCatalogPublicRule && len(row.priceVersionRule) == 0 {
+					// Only the current-config read emits this constant and a NULL
+					// fixed rule for actual-only pricing. No supplier data is sent.
+					item.Price.Rule = actualCatalogPublicRule
 				}
 			}
 			item.Icon = modelicon.ForModel(row.icon, row.upstreamModel)

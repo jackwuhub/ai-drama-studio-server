@@ -28,10 +28,10 @@ var errUpstreamModelInvisible = errors.New("upstream model is not visible to the
 
 // RegisterCatalogRoutes exposes catalog discovery and draft pricing to operators.
 func RegisterCatalogRoutes(router *gin.Engine, authentication *auth.Service, primary *aicost.Client, store models.CatalogStore, exits map[string]CatalogExit) {
-	registerCatalogRoutes(router, authentication, primary, store, exits, false, false, nil, nil, false)
+	registerCatalogRoutes(router, authentication, primary, store, exits, false, false, nil, nil, false, false)
 }
 
-func registerCatalogRoutes(router *gin.Engine, authentication *auth.Service, primary *aicost.Client, store models.CatalogStore, exits map[string]CatalogExit, upscaleHostingReady, importsDisabled bool, templates *modeltemplate.Service, logger *slog.Logger, autoReprice bool) {
+func registerCatalogRoutes(router *gin.Engine, authentication *auth.Service, primary *aicost.Client, store models.CatalogStore, exits map[string]CatalogExit, upscaleHostingReady, importsDisabled bool, templates *modeltemplate.Service, logger *slog.Logger, autoReprice, actualBillingReady bool) {
 	if authentication == nil || !store.Available() {
 		return
 	}
@@ -396,7 +396,7 @@ func registerCatalogRoutes(router *gin.Engine, authentication *auth.Service, pri
 			observed = append(observed, models.CatalogRepriceSnapshot{Snapshot: snapshot, ReceiptID: id})
 			publish, stop := context.WithTimeout(c.Request.Context(), time.Minute)
 			defer stop()
-			applyObservedCatalogPrices(publish, logger, store, OperatorID(c), observed)
+			applyObservedCatalogPrices(publish, logger, store, OperatorID(c), observed, actualBillingReady && len(observed) == len(clients)+1)
 		}
 		// This flag refers to publishing new offerings, not updating saved prices.
 		c.JSON(http.StatusCreated, gin.H{"snapshot_id": id, "catalog_version": snapshot.CatalogVersion, "model_count": len(snapshot.Models), "association_summary": snapshot.RequestAssociations.Summary, "association_parser_version": models.RequestAssociationVersion, "published_automatically": false})

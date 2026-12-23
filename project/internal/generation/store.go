@@ -216,6 +216,7 @@ func (s Store) AdmitPostpayTx(ctx context.Context, tx pgx.Tx, req PostpayRequest
 	if job.Price.OfferingID != offeringID {
 		return job, ErrAdmission
 	}
+	actualOnly := job.priceSource.UsesActualCatalogBilling()
 	targetMaximum := activation.MaxPoints
 	if !configured {
 		if err = r.postpayTarget(ctx, req, &job, now, &targetMaximum); err != nil {
@@ -225,7 +226,7 @@ func (s Store) AdmitPostpayTx(ctx context.Context, tx pgx.Tx, req PostpayRequest
 	// A request-priced text call costs one request regardless of transport.
 	// Token/tiered text and source-video upscaling have no trusted amount at
 	// admission. Do not use a model ceiling as the wallet requirement.
-	if req.Capability == "text" && job.Price.Rule.Unit == pricing.Request {
+	if req.Capability == "text" && job.Price.Rule.Unit == pricing.Request && !actualOnly {
 		job.QuotedUsage = pricing.Usage{Requests: 1}
 		points, err := pricing.Calculate(job.Price.Rule, job.QuotedUsage)
 		if err != nil {
@@ -241,7 +242,7 @@ func (s Store) AdmitPostpayTx(ctx context.Context, tx pgx.Tx, req PostpayRequest
 		if maximum == "" {
 			maximum = targetMaximum
 		}
-		if ledgerOnlyDuration {
+		if ledgerOnlyDuration || actualOnly {
 			maximum = ""
 		}
 		if err := r.checkPostpayKey(ctx, req.KeyID, req.UserID, offeringID, maximum); err != nil {
@@ -293,6 +294,11 @@ func (job *PostpayJob) useActivation(req PostpayRequest, a models.Activation, of
 		a.CredentialScope == "" || a.UpstreamModel == "" || len(a.Catalog) == 0 || len(a.Constraints) == 0 ||
 		(req.CredentialScope != "" && req.CredentialScope != a.CredentialScope) || a.PriceSource.PriceMultiplier == "" ||
 		!models.SupportsDispatchBilling(req.Capability, a.Price.Rule.Unit, true) {
+		return ErrAdmission
+	}
+	if a.PriceSource.CatalogActualOnly != nil && (!a.CurrentConfiguration || !a.PriceSource.UsesActualCatalogBilling() ||
+		a.Capability != "text" || a.Price.Rule.Unit != pricing.Request || a.PriceSource.CatalogActualOnly.Scope != a.CredentialScope ||
+		a.MaxPoints != "0.000000") {
 		return ErrAdmission
 	}
 	var kind struct {

@@ -11,12 +11,14 @@ import (
 // CatalogPriceNotice exposes only the effective platform prices, not supplier
 // pricing or billing and dispatch metadata. Its ID is the new price version ID.
 type CatalogPriceNotice struct {
-	ID          string       `json:"id"`
-	ModelID     string       `json:"model_id"`
-	DisplayName string       `json:"display_name"`
-	EffectiveAt time.Time    `json:"effective_at"`
-	Before      pricing.Rule `json:"before"`
-	After       pricing.Rule `json:"after"`
+	ID               string       `json:"id"`
+	ModelID          string       `json:"model_id"`
+	DisplayName      string       `json:"display_name"`
+	EffectiveAt      time.Time    `json:"effective_at"`
+	Before           pricing.Rule `json:"before"`
+	After            pricing.Rule `json:"after"`
+	BeforeActualOnly bool         `json:"before_actual_only,omitempty"`
+	AfterActualOnly  bool         `json:"after_actual_only,omitempty"`
 }
 
 func catalogPriceNoticesAvailable(ctx context.Context, q catalogSnapshotQueryer) (bool, error) {
@@ -30,9 +32,16 @@ const effectiveCatalogPriceNoticeSQL = `FROM public.aicost_catalog_price_changes
 	JOIN public.price_versions before ON before.offering_id=c.offering_id AND before.id=c.previous_price_version_id
 	JOIN public.price_versions after ON after.offering_id=c.offering_id AND after.id=c.price_version_id`
 
+const (
+	catalogNoticeBeforeActual = `COALESCE(jsonb_typeof(before.upstream_reference->'catalog_actual_only')='object',false)`
+	catalogNoticeAfterActual  = `COALESCE(jsonb_typeof(after.upstream_reference->'catalog_actual_only')='object',false)`
+)
+
 const effectiveCatalogPriceNoticePredicate = `c.effective_at<=statement_timestamp() AND after.effective_at=c.effective_at
 	AND before.currency_or_unit='points' AND after.currency_or_unit='points'
-	AND (before.billing_unit,before.pricing_rule) IS DISTINCT FROM (after.billing_unit,after.pricing_rule)`
+	AND (` + catalogNoticeBeforeActual + `<>` + catalogNoticeAfterActual + ` OR
+		(NOT ` + catalogNoticeBeforeActual + ` AND NOT ` + catalogNoticeAfterActual + `
+		AND (before.billing_unit,before.pricing_rule) IS DISTINCT FROM (after.billing_unit,after.pricing_rule)))`
 
 func readPendingCatalogPriceNotices(ctx context.Context, tx pgx.Tx) ([]CatalogPriceNotice, error) {
 	available, err := catalogPriceNoticesAvailable(ctx, tx)
@@ -40,7 +49,9 @@ func readPendingCatalogPriceNotices(ctx context.Context, tx pgx.Tx) ([]CatalogPr
 		return nil, err
 	}
 	rows, err := tx.Query(ctx, `SELECT c.price_version_id::text, o.upstream_model_id, o.display_name, c.effective_at,
-		before.pricing_rule, after.pricing_rule `+effectiveCatalogPriceNoticeSQL+`
+		CASE WHEN `+catalogNoticeBeforeActual+` THEN '{"unit":"tiered"}'::jsonb ELSE before.pricing_rule END,
+		CASE WHEN `+catalogNoticeAfterActual+` THEN '{"unit":"tiered"}'::jsonb ELSE after.pricing_rule END,
+		`+catalogNoticeBeforeActual+`, `+catalogNoticeAfterActual+` `+effectiveCatalogPriceNoticeSQL+`
 		JOIN public.model_offerings o ON o.id=c.offering_id
 		WHERE c.acknowledged_at IS NULL AND `+effectiveCatalogPriceNoticePredicate+`
 		ORDER BY c.effective_at DESC, c.price_version_id LIMIT 100`)
@@ -49,7 +60,8 @@ func readPendingCatalogPriceNotices(ctx context.Context, tx pgx.Tx) ([]CatalogPr
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (CatalogPriceNotice, error) {
 		var notice CatalogPriceNotice
-		err := row.Scan(&notice.ID, &notice.ModelID, &notice.DisplayName, &notice.EffectiveAt, &notice.Before, &notice.After)
+		err := row.Scan(&notice.ID, &notice.ModelID, &notice.DisplayName, &notice.EffectiveAt, &notice.Before, &notice.After,
+			&notice.BeforeActualOnly, &notice.AfterActualOnly)
 		return notice, err
 	})
 }

@@ -10,6 +10,7 @@ import (
 	"ai-drama-studio-server/internal/apikey"
 	"ai-drama-studio-server/internal/models"
 	"ai-drama-studio-server/internal/pricing"
+	"ai-drama-studio-server/internal/wallet"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
@@ -81,6 +82,68 @@ func TestSingleConfigurationAdmissionPinsPriceAndKeepsDispatchEvidence(t *testin
 	job, err := (Store{}).AdmitPostpayTx(t.Context(), tx, req)
 	if err != nil || !job.currentConfig || job.JobID != testJob || job.CallID != testCall || len(tx.steps) != 0 {
 		t.Fatalf("current admission job=%+v err=%v remaining=%d", job, err, len(tx.steps))
+	}
+}
+
+func TestActualCatalogTextAdmissionPreservesBudgetAndSkipsOldHold(t *testing.T) {
+	now := time.Now().UTC()
+	source := models.PriceSource{Provider: "aicost", ModelID: "upstream", Group: "group", BillingMode: models.BillingProviderLedger,
+		PriceMultiplier: "1.2", AICostBilling: &models.AICostBilling{Group: "group", QuotaPerUSD: 500000, PointsPerUSD: "1"},
+		CatalogActualOnly: &models.AICostCatalogActualBasis{ReceiptID: testActivation, Scope: "scope", Group: "group", ModelID: "upstream",
+			CatalogVersion: "withdrawal", ObservedAt: now}}
+	for _, tc := range []struct {
+		name, balance, scope string
+		fits                 bool
+		want                 error
+	}{
+		{"allow-positive", "0.000001", "scope", true, nil},
+		{"deny-no-balance", "0", "scope", true, wallet.ErrInsufficientPoints},
+		{"deny-exhausted-key", "50", "scope", false, apikey.ErrLimit},
+		{"deny-mismatched-scope", "50", "other", true, ErrAdmission},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			copySource := source
+			basis := *copySource.CatalogActualOnly
+			basis.Scope = tc.scope
+			copySource.CatalogActualOnly = &basis
+			raw, err := json.Marshal(copySource)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := PostpayRequest{ReserveRequest: storeRequest(), ModelID: "current-text", Capability: "text", Endpoint: "chat"}
+			req.QuoteID, req.KeyID = "", testKey
+			steps := append(initialStoreSteps(), rowStep("public.schema_migrations", true), rowStep("public.model_offerings", testOffering),
+				admissionTimeStep(req.KeyID, now), activationSchemaStep(true), rowStep("to_regclass('public.model_current_configurations')", true),
+				rowStep("FOR SHARE OF c", testActivation, "text", "chat", "scope", "upstream", "0.000000",
+					[]byte(`{"activation_max_output_tokens":4096,"text_wire_protocol":"openai_chat"}`), []byte(`{"model_name":"upstream"}`), []byte(`{"unit":"request","per_request":"4.56"}`),
+					testOffering, 2, now.Add(-time.Minute), raw, "request", true, testPrice, (*time.Time)(nil)))
+			if tc.scope == "scope" {
+				keyCheck := rowStep("model_billing_snapshot", tc.fits)
+				keyCheck.queryArgs = func(args []any) {
+					if args[3] != "" {
+						t.Fatalf("actual-only text must not use an old Key ceiling: %v", args)
+					}
+				}
+				steps = append(steps, activationSchemaStep(true), lockKeyForAdmissionStep(), keyCheck)
+				if tc.fits {
+					steps = append(steps, walletFundingStep(t, "0", tc.balance))
+				}
+				if tc.want == nil {
+					intent := rowStep("FROM public.model_current_configurations c WHERE c.offering_id=$4 AND c.config_token=$5", testJob)
+					intent.queryArgs = func(args []any) {
+						if args[2] != "" || args[9] != "0" || args[10] != "0.000000" || args[11] != testPrice {
+							t.Fatalf("actual-only intent used a quote, hold, or wrong version: %v", args)
+						}
+					}
+					steps = append(steps, intent, rowStep("request_fingerprint,dispatch_constraints,dispatch_pricing", testCall))
+				}
+			}
+			tx := &storeTx{t: t, steps: steps}
+			job, err := (Store{}).AdmitPostpayTx(t.Context(), tx, req)
+			if !errors.Is(err, tc.want) || len(tx.steps) != 0 || tc.want == nil && (job.JobID != testJob || job.QuotedUsage.Requests != 0) {
+				t.Fatalf("actual-only job=%+v err=%v remaining=%d", job, err, len(tx.steps))
+			}
+		})
 	}
 }
 

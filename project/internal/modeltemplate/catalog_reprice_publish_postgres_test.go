@@ -261,4 +261,59 @@ func TestPublishAICostCatalogRepricePostgres(t *testing.T) {
 	if p, err := store.PublishObservedAICostCatalogReprice(ctx, operator, id, []models.CatalogRepriceSnapshot{{Snapshot: withdrawn, ReceiptID: receipt}}); err != nil || p != nil || activation().Price.ID != raised.PriceVersionID {
 		t.Fatalf("unwired withdrawal must not mutate the active price: %+v %v", p, err)
 	}
+	if p, err := store.PublishObservedAICostCatalogPricing(ctx, operator, id, []models.CatalogRepriceSnapshot{{Snapshot: withdrawn, ReceiptID: receipt}}, true); err != nil || p != nil || activation().Price.ID != raised.PriceVersionID {
+		t.Fatalf("untested media admission must not enter actual-only even when enabled: %+v %v", p, err)
+	}
+
+	const textID = "reprice-fixture-text"
+	saveText := func(version, tariff string, at time.Time) models.CatalogRepriceSnapshot {
+		t.Helper()
+		payload := fmt.Sprintf(`{"success":true,"data":{"catalog_version":%q,"models":[{"model_name":%q,"model_type":"language","quota_type":1,"enable_groups":["execution"],"group_ratios":{"execution":1},"model_price":%s,"supported_endpoint_types":["openai"]},{"model_name":%q,"model_type":"video","quota_type":1,"video_billing_unit":"request","enable_groups":["execution"],"model_price":3.8}]}}`, version, textID, tariff, modelID)
+		snapshot, err := models.ImportAICostSnapshot([]byte(payload), bound, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		receipt, err := store.SaveSnapshot(ctx, snapshot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return models.CatalogRepriceSnapshot{Snapshot: snapshot, ReceiptID: receipt}
+	}
+	textFirst := saveText("text-priced", "3.8", withdrawnAt.Add(time.Second))
+	text, err := service.CreateOperatorModel(ctx, store, operator, bound, CreateOperatorModelInput{
+		ModelID: textID, RequestProtocol: "openai_chat", SnapshotID: textFirst.ReceiptID, MarkupPercent: &markup,
+		Template: Template{SchemaVersion: 1, Capabilities: []Capability{{ID: "text_chat", Label: "文字", Adapter: "openai_chat", Parameters: []Field{{Name: "prompt", Type: "text", Label: "提示词"}}}}},
+	})
+	if err != nil {
+		t.Fatalf("text fixture: %v", err)
+	}
+	textOffering := text.View.OfferingID
+	if err := store.SetOperatorOfferingEnabled(ctx, operator, textOffering, true); err != nil {
+		t.Fatal(err)
+	}
+	readText := func() models.Activation {
+		t.Helper()
+		a, err := models.ReadActivationByOffering(ctx, pool, textOffering, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a
+	}
+	textBefore := readText()
+	textWithdrawn := saveText("text-withdrawn", "null", withdrawnAt.Add(2*time.Second))
+	textRound := []models.CatalogRepriceSnapshot{textWithdrawn}
+	if p, err := store.PublishObservedAICostCatalogReprice(ctx, operator, textOffering, textRound); err != nil || p != nil || readText().Price.ID != textBefore.Price.ID {
+		t.Fatalf("default policy accepted withdrawal: %+v %v", p, err)
+	}
+	if p, err := store.PublishObservedAICostCatalogPricing(ctx, operator, textOffering, textRound, true); err != nil || p == nil {
+		t.Fatalf("withdrawing test text tariff: %+v %v", p, err)
+	}
+	textAfter := readText()
+	if !textAfter.PriceSource.UsesActualCatalogBilling() || textAfter.Price.Rule != textBefore.Price.Rule || textAfter.MaxPoints != "0.000000" || textAfter.CredentialScope != textBefore.CredentialScope || textAfter.PriceSource.Group != textBefore.PriceSource.Group {
+		t.Fatalf("actual-only changed frozen terms or left a stale maximum: %+v", textAfter)
+	}
+	restored := saveText("text-restored", "3.8", withdrawnAt.Add(3*time.Second))
+	if p, err := store.PublishObservedAICostCatalogReprice(ctx, operator, textOffering, []models.CatalogRepriceSnapshot{restored}); err != nil || p == nil || readText().PriceSource.UsesActualCatalogBilling() {
+		t.Fatalf("restoring same amount was not published: %+v %v", p, err)
+	}
 }

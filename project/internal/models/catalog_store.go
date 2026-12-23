@@ -263,18 +263,19 @@ type PriceDraftInput struct {
 }
 
 type PriceSource struct {
-	MediaInputTransport string                   `json:"media_input_transport,omitempty"`
-	Provider            string                   `json:"provider"`
-	SnapshotID          string                   `json:"snapshot_id"`
-	CatalogVersion      string                   `json:"catalog_version"`
-	ModelID             string                   `json:"model_id"`
-	Group               string                   `json:"group"`
-	Specification       json.RawMessage          `json:"upstream_spec"`
-	AICostBilling       *AICostBilling           `json:"aicost_billing,omitempty"`
-	PriceMultiplier     string                   `json:"price_multiplier,omitempty"`
-	CatalogPriceBasis   *AICostCatalogPriceBasis `json:"catalog_price_basis,omitempty"` // Reference evidence only; not a dispatch or settlement binding.
-	LedgerOnly          bool                     `json:"ledger_only,omitempty"`
-	TextWireProtocol    string                   `json:"text_wire_protocol,omitempty"`
+	MediaInputTransport string                    `json:"media_input_transport,omitempty"`
+	Provider            string                    `json:"provider"`
+	SnapshotID          string                    `json:"snapshot_id"`
+	CatalogVersion      string                    `json:"catalog_version"`
+	ModelID             string                    `json:"model_id"`
+	Group               string                    `json:"group"`
+	Specification       json.RawMessage           `json:"upstream_spec"`
+	AICostBilling       *AICostBilling            `json:"aicost_billing,omitempty"`
+	PriceMultiplier     string                    `json:"price_multiplier,omitempty"`
+	CatalogPriceBasis   *AICostCatalogPriceBasis  `json:"catalog_price_basis,omitempty"` // Reference evidence only; not a dispatch or settlement binding.
+	CatalogActualOnly   *AICostCatalogActualBasis `json:"catalog_actual_only,omitempty"`
+	LedgerOnly          bool                      `json:"ledger_only,omitempty"`
+	TextWireProtocol    string                    `json:"text_wire_protocol,omitempty"`
 	// BillingMode selects settlement for non-AiCost fixed/usage prices. Blank
 	// preserves the historical AiCost behavior.
 	BillingMode         string `json:"billing_mode,omitempty"`
@@ -642,6 +643,7 @@ func (s CatalogStore) OperatorPriceDraft(ctx context.Context, operatorID, public
 
 type OperatorOffering struct {
 	PricePreview                 *OperatorPricePreview `json:"price_preview,omitempty"`
+	PricingActualOnly            bool                  `json:"pricing_actual_only,omitempty"`
 	CurrentConfigurationRevision int64                 `json:"current_configuration_revision,omitempty"`
 	PublishedCapability          *PublicModel          `json:"published_capability,omitempty"`
 	ConfigurationVersion         int64                 `json:"configuration_version"`

@@ -45,6 +45,7 @@ type BusinessServices struct {
 	Catalog             models.CatalogStore
 	DisableModelImports bool
 	AutoRepriceCatalog  bool
+	ActualCatalogReady  bool
 	PublicModels        models.PublicStore
 	ModelMetrics        *PublicModelMetrics
 	Upstream            *aicost.Client
@@ -144,7 +145,7 @@ func NewBusinessRouter(logger *slog.Logger, ping func(context.Context) error, au
 	}
 	_, rawMediaAvailable := services.Generation.(RawMediaService)
 	registerCatalogRoutes(router, authentication, services.Upstream, services.Catalog, services.UpstreamExits,
-		services.TemporaryAssets != nil && services.Keys != nil && rawMediaAvailable, services.DisableModelImports, services.ModelTemplates, logger, services.AutoRepriceCatalog)
+		services.TemporaryAssets != nil && services.Keys != nil && rawMediaAvailable, services.DisableModelImports, services.ModelTemplates, logger, services.AutoRepriceCatalog, services.ActualCatalogReady)
 	registerModelReviewRoutes(router, authentication, services.PublicModels.ReviewPreflight(), services.DisableModelImports)
 	if authentication != nil && services.PublicModels.ReviewPreflight().Available() {
 		group := router.Group("/api/v1/admin/model-reviews")

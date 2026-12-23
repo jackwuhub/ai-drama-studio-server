@@ -41,6 +41,7 @@ export interface OperatorModelConfiguration {
   billing_unit?: PricingUnit
   pricing_rule?: PricingRule
   price_preview?: OperatorPricePreview
+  pricing_actual_only?: boolean
   legacy_price_conversion?: boolean
   markup_percent?: string
   supports_markup_edit: boolean

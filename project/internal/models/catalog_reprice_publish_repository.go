@@ -23,17 +23,23 @@ type CatalogRepriceApplied struct {
 // Missing migration 103, invalid/latest receipt evidence, unsafe projection
 // changes and cross-unit candidates never write a price or an audit event.
 func (s CatalogStore) PublishAICostCatalogReprice(ctx context.Context, operatorID, offeringID string, expectedScopes []string, snapshots []CatalogRepriceSnapshot) (*CatalogRepriceApplied, error) {
-	return s.publishAICostCatalogReprice(ctx, operatorID, offeringID, expectedScopes, snapshots, false)
+	return s.publishAICostCatalogReprice(ctx, operatorID, offeringID, expectedScopes, snapshots, false, false)
 }
 
 // PublishObservedAICostCatalogReprice can only apply positive quotes from
 // snapshots actually accepted in this round. It cannot act on missing data.
 func (s CatalogStore) PublishObservedAICostCatalogReprice(ctx context.Context, operatorID, offeringID string, snapshots []CatalogRepriceSnapshot) (*CatalogRepriceApplied, error) {
+	return s.PublishObservedAICostCatalogPricing(ctx, operatorID, offeringID, snapshots, false)
+}
+
+// PublishObservedAICostCatalogPricing allows withdrawal only when the caller
+// has independently verified the rollout of all admission and read consumers.
+func (s CatalogStore) PublishObservedAICostCatalogPricing(ctx context.Context, operatorID, offeringID string, snapshots []CatalogRepriceSnapshot, allowWithdrawal bool) (*CatalogRepriceApplied, error) {
 	scopes := make([]string, 0, len(snapshots))
 	for _, input := range snapshots {
 		scopes = append(scopes, input.Snapshot.SourceScope)
 	}
-	return s.publishAICostCatalogReprice(ctx, operatorID, offeringID, scopes, snapshots, true)
+	return s.publishAICostCatalogReprice(ctx, operatorID, offeringID, scopes, snapshots, true, allowWithdrawal)
 }
 
 // ObservedAICostRepriceOfferings returns only published offerings bound to
@@ -55,7 +61,7 @@ func (s CatalogStore) ObservedAICostRepriceOfferings(ctx context.Context, scopes
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
-func (s CatalogStore) publishAICostCatalogReprice(ctx context.Context, operatorID, offeringID string, expectedScopes []string, snapshots []CatalogRepriceSnapshot, observed bool) (*CatalogRepriceApplied, error) {
+func (s CatalogStore) publishAICostCatalogReprice(ctx context.Context, operatorID, offeringID string, expectedScopes []string, snapshots []CatalogRepriceSnapshot, observed, allowWithdrawal bool) (*CatalogRepriceApplied, error) {
 	r, ok := s.repository.(pgCatalogRepository)
 	if !ok || r.pool == nil {
 		return nil, ErrCatalogStorage
@@ -110,17 +116,36 @@ func (s CatalogStore) publishAICostCatalogReprice(ctx context.Context, operatorI
 			return err
 		}
 		decision := planAICostCatalogReprice(current, expectedScopes, trusted, observed)
-		if decision.Status != CatalogRepriceProposed || decision.Proposed.Unit != decision.Previous.Unit {
+		var source PriceSource
+		if strictJSON(current.UpstreamReference, &source) != nil {
 			return nil
+		}
+		// Media admission currently requires a quote and validates request
+		// parameters against it. Never withdraw its quote in this path.
+		withdraw := observed && allowWithdrawal && current.EndpointType == "chat" && decision.Previous.Unit == "request" &&
+			decision.Reason == "binding_catalog_tariff_explicitly_unavailable" && source.CatalogActualOnly == nil
+		restore := observed && source.UsesActualCatalogBilling() && decision.Status == CatalogRepriceUnchanged
+		if !withdraw && !restore && (decision.Status != CatalogRepriceProposed || decision.Proposed.Unit != decision.Previous.Unit) {
+			return nil
+		}
+		reference := decision.Reference
+		if withdraw {
+			reference = *decision.Withdrawal
 		}
 		var receiptID string
 		for _, input := range trusted {
-			if input.Snapshot.SourceScope == decision.Reference.Scope {
+			if input.Snapshot.SourceScope == reference.Scope {
 				receiptID = input.ReceiptID
 				break
 			}
 		}
-		next, err := buildCurrentCatalogReprice(current, decision, receiptID)
+		var next CurrentConfiguration
+		if withdraw {
+			next, err = buildActualCatalogBilling(current, decision, receiptID)
+		} else {
+			decision.Status = CatalogRepriceProposed
+			next, err = buildCurrentCatalogReprice(current, decision, receiptID)
+		}
 		if err != nil {
 			return err
 		}
@@ -272,6 +297,7 @@ func buildCurrentCatalogReprice(current CurrentConfiguration, decision CatalogRe
 	}
 	next := current
 	var err error
+	delete(raw, "catalog_actual_only")
 	raw["catalog_price_basis"], err = json.Marshal(source.CatalogPriceBasis)
 	if err != nil {
 		return CurrentConfiguration{}, err
@@ -282,6 +308,31 @@ func buildCurrentCatalogReprice(current CurrentConfiguration, decision CatalogRe
 	}
 	next.PricingRule, err = json.Marshal(decision.Proposed)
 	return next, err
+}
+
+func buildActualCatalogBilling(current CurrentConfiguration, d CatalogRepriceDecision, receiptID string) (CurrentConfiguration, error) {
+	var source PriceSource
+	var raw map[string]json.RawMessage
+	w := d.Withdrawal
+	if w == nil || w.Unit != "request" || current.BillingUnit != string(w.Unit) || current.EndpointType != "chat" ||
+		d.OfferingID != current.OfferingID || d.ConfigurationRevision != current.Revision || w.Scope != current.VerifiedChannelScope ||
+		strictJSON(current.UpstreamReference, &source) != nil || json.Unmarshal(current.UpstreamReference, &raw) != nil || raw == nil {
+		return CurrentConfiguration{}, ErrCatalogInput
+	}
+	source.CatalogActualOnly = &AICostCatalogActualBasis{ReceiptID: receiptID, Scope: w.Scope, Group: w.Group,
+		ModelID: source.ModelID, CatalogVersion: w.CatalogVersion, ObservedAt: w.FetchedAt}
+	source.CatalogPriceBasis = nil
+	if !source.UsesActualCatalogBilling() {
+		return CurrentConfiguration{}, ErrCatalogInput
+	}
+	delete(raw, "catalog_price_basis")
+	var err error
+	raw["catalog_actual_only"], err = json.Marshal(source.CatalogActualOnly)
+	if err != nil {
+		return CurrentConfiguration{}, err
+	}
+	current.UpstreamReference, err = json.Marshal(raw)
+	return current, err
 }
 
 func sameCatalogRepriceExecution(current, next CurrentConfiguration) bool {
@@ -318,6 +369,8 @@ func sameCatalogExecutionSource(before, after []byte) bool {
 	}
 	delete(old, "catalog_price_basis")
 	delete(next, "catalog_price_basis")
+	delete(old, "catalog_actual_only")
+	delete(next, "catalog_actual_only")
 	a, _ := json.Marshal(old)
 	b, _ := json.Marshal(next)
 	return len(old) > 0 && equalCatalogJSON(a, b)
