@@ -300,9 +300,9 @@ onBeforeUnmount(() => {
         <dl v-if="queue" class="queue-settlement" aria-label="结算明细" data-workspace-reveal="content">
           <div v-for="{ key, label } in settlementDetails" :key="key"><dt>{{ label }}</dt><dd>{{ count(queue[key]) }}</dd></div>
         </dl>
-        <p class="queue-worker-heading muted">本节点 Worker · 正在执行</p>
-        <dl class="queue-workers" aria-label="本节点 Worker 当前执行数" data-workspace-reveal="content">
-          <div v-for="{ label, value, unavailableLabel } in workerCounts" :key="label"><dt>{{ label }}</dt><dd>{{ unavailableLabel ?? count(value) }}</dd></div>
+        <p v-if="workerCounts.length" class="queue-worker-heading muted">本节点 Worker · 正在执行</p>
+        <dl v-if="workerCounts.length" class="queue-workers" aria-label="本节点 Worker 当前执行数" data-workspace-reveal="content">
+          <div v-for="{ label, value } in workerCounts" :key="label"><dt>{{ label }}</dt><dd>{{ count(value) }}</dd></div>
         </dl>
         <details v-if="visibleQueueExceptions.length" class="queue-exceptions">
           <summary>异常待办</summary>

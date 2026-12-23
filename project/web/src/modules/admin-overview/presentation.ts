@@ -28,13 +28,12 @@ export function workerExecutionCounts(worker: AdminOverviewRuntime['worker']) {
     return lane && (lane.state === 'idle' || lane.state === 'busy') && validCount(lane.active) ? lane.active : undefined
   }
   const query = active('delivery_query'), deadline = active('delivery_deadline')
-  const dispatchConfigured = worker?.lanes?.find(item => item.kind === 'generation_dispatch')?.state
   return [
-    { label: '生成派发', value: active('generation_dispatch'), unavailableLabel: dispatchConfigured === 'not_configured' ? '未启用' : undefined },
+    { label: '生成派发', value: active('generation_dispatch') },
     { label: '交付处理', value: query !== undefined && deadline !== undefined ? query + deadline : undefined },
     { label: '常规结算', value: active('regular_settlement') },
     { label: '异常补查', value: active('ledger_audit') },
-  ]
+  ].filter((item): item is { label: string; value: number } => item.value !== undefined)
 }
 
 export function decimal(value?: string | null) {

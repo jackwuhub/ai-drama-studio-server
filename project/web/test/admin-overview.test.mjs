@@ -23,8 +23,8 @@ test('platform queue shows the server count and drilldown without wait text', ()
 
 test('disabled dispatch is unavailable, while an idle worker reports zero', () => {
   const dispatch = state => workerExecutionCounts({ lanes: [{ kind: 'generation_dispatch', state, active: 0 }] })[0]
-  assert.equal(dispatch('not_configured').unavailableLabel, '未启用')
-  assert.equal(dispatch('idle').unavailableLabel, undefined)
+  assert.equal(dispatch('not_configured'), undefined)
+  assert.equal(dispatch('unavailable'), undefined)
   assert.equal(count(dispatch('idle').value), '0')
 })
 
@@ -496,7 +496,7 @@ test('operator view renders independent live data and clears a replaced date ran
   const queueChart = () => collect(root).find(node => node.type === 'chart-stub' && node.props.label.startsWith('实时业务队列'))
   assert.equal(queueChart().props.label, '实时业务队列：提交中 —，处理中 —，待确认 2，结算中 —')
   assert.match(text(), /等上游账单\s+0\s+等计费凭证\s+8\s+待核算\s+—\s+待入账\s+4/)
-  assert.match(text(), /本节点 Worker · 正在执行\s+生成派发 — 交付处理 — 常规结算 — 异常补查 —/)
+  assert.doesNotMatch(text(), /本节点 Worker · 正在执行/)
   assert.match(text(), /异常待办.*提交待确认超 15 分钟：1.*待入账超 30 分钟：2/)
   assert.doesNotMatch(text(), /等上游账单超 30 分钟：|账单金额不一致：/)
   assert.doesNotMatch(text(), /未结束任务|预占阶段|待复核交付/)
@@ -567,7 +567,8 @@ test('operator view renders independent live data and clears a replaced date ran
   assert.doesNotMatch(text(), /上次读取/)
   assert.equal(queueChart().props.label, '实时业务队列：提交中 0，处理中 9，待确认 0，结算中 77')
   assert.match(text(), /等上游账单\s+70\s+等计费凭证\s+5\s+待核算\s+0\s+待入账\s+2/)
-  assert.match(text(), /生成派发 3 交付处理 3 常规结算 0 异常补查 —/)
+  assert.match(text(), /生成派发 3 交付处理 3 常规结算 0/)
+  assert.doesNotMatch(text(), /异常补查 —/)
   assert.match(text(), /等上游账单超 30 分钟：15/)
   assert.doesNotMatch(text(), /账单金额不一致：/)
   press('查看等上游账单任务 →')
