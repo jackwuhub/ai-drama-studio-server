@@ -84,6 +84,31 @@ func TestPlanAICostCatalogRepriceUnitChangeRemainsAdvisory(t *testing.T) {
 	}
 }
 
+func TestObservedCatalogRepriceDistinguishesExplicitNullTariff(t *testing.T) {
+	current := repriceFixture(pricing.Rule{Unit: pricing.Request, PerRequest: "4.18"})
+	const base = `{"model_name":"model","model_type":"video","quota_type":1,"video_billing_unit":"request","enable_groups":["execution"]`
+	for _, tc := range []struct{ fields, reason string }{
+		{`,"model_price":null`, "binding_catalog_tariff_explicitly_unavailable"},
+		{"", "no_verified_comparable_quote"},
+		{`,"model_price":0`, "no_verified_comparable_quote"},
+		{`,"model_price":"bad"`, "no_verified_comparable_quote"},
+		{`,"model_price":null,"group_model_prices":{"execution":0}`, "no_verified_comparable_quote"},
+		{`,"model_price":null,"completion_ratio":1`, "no_verified_comparable_quote"},
+	} {
+		bound := repriceSnapshot(AICostPrimaryScope, base+tc.fields+`}`)
+		d := planAICostCatalogReprice(current, []string{AICostPrimaryScope}, []CatalogRepriceSnapshot{bound}, true)
+		if d.Status != CatalogRepriceHold || d.Reason != tc.reason || d.Proposed.Unit != "" {
+			t.Errorf("fields %s: %+v; want hold with %q", tc.fields, d, tc.reason)
+		}
+	}
+	bound := repriceSnapshot(AICostPrimaryScope, base+`,"model_price":null}`)
+	other := repriceSnapshot("channel:other", base+`,"group_model_prices":{"execution":2.9}}`)
+	d := planAICostCatalogReprice(current, []string{AICostPrimaryScope, "channel:other"}, []CatalogRepriceSnapshot{bound, other}, true)
+	if d.Status != CatalogRepriceProposed || d.Reference.Scope != "channel:other" {
+		t.Fatalf("a positive comparable quote takes precedence over a null tariff: %+v", d)
+	}
+}
+
 func TestObservedCatalogRepriceUsesOnlyPositiveComparableQuotes(t *testing.T) {
 	current := repriceFixture(pricing.Rule{Unit: pricing.Request, PerRequest: "4.18"})
 	bound := repriceSnapshot(AICostPrimaryScope, `{"model_name":"model","model_type":"video","quota_type":1,"video_billing_unit":"request","enable_groups":["auto","free","execution"],"group_model_prices":{"auto":1,"free":0,"execution":3.8}}`)

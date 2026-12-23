@@ -61,8 +61,8 @@ func PlanAICostCatalogReprice(current CurrentConfiguration, expectedScopes []str
 	return planAICostCatalogReprice(current, expectedScopes, snapshots, false)
 }
 
-// Observed quotes are positive evidence only. They do not establish catalog
-// completeness, model removal, tariff withdrawal, or a new execution unit.
+// Observed quotes do not establish catalog completeness or model removal.
+// An explicit no-quote observation is advisory, never a price to publish.
 func planAICostCatalogReprice(current CurrentConfiguration, expectedScopes []string, snapshots []CatalogRepriceSnapshot, observed bool) CatalogRepriceDecision {
 	d := CatalogRepriceDecision{OfferingID: current.OfferingID, ConfigurationRevision: current.Revision}
 	d.Status, d.Reason = CatalogRepriceSkip, "non_catalog_price"
@@ -102,6 +102,7 @@ func planAICostCatalogReprice(current CurrentConfiguration, expectedScopes []str
 	var best AICostUSDPricing
 	var reference CatalogRepriceReference
 	var unit pricing.Unit
+	var bindingExplicitlyUnpriced bool
 	for _, input := range snapshots {
 		s := input.Snapshot
 		raw, exists := s.Models[source.ModelID]
@@ -134,6 +135,9 @@ func planAICostCatalogReprice(current CurrentConfiguration, expectedScopes []str
 			return d
 		}
 		unit = candidateUnit
+		if observed && s.SourceScope == current.VerifiedChannelScope {
+			bindingExplicitlyUnpriced = spec.explicitlyWithdrawsCatalogTariff(source.Group)
+		}
 		comparable := false
 		for group := range spec.enabledGroups {
 			if group == "auto" {
@@ -168,6 +172,9 @@ func planAICostCatalogReprice(current CurrentConfiguration, expectedScopes []str
 	}
 	if best.Unit() == "" {
 		d.Reason = "no_verified_comparable_quote"
+		if bindingExplicitlyUnpriced {
+			d.Reason = "binding_catalog_tariff_explicitly_unavailable"
+		}
 		return d
 	}
 	proposed, err := best.pricingRuleForEstimate(AICostPointsPerYuan, aicostMarkupFactor(markup), true)
@@ -185,6 +192,34 @@ func planAICostCatalogReprice(current CurrentConfiguration, expectedScopes []str
 		d.Status, d.Reason = CatalogRepriceUnchanged, ""
 	}
 	return d
+}
+
+// Only a narrowly recognized null tariff is evidence that the returned route
+// does not offer a numeric estimate. An omitted quote, group, or model is not
+// the same signal. Reject any other tariff dimensions, including numeric zero.
+func (spec aicostPricingSpec) explicitlyWithdrawsCatalogTariff(group string) bool {
+	switch spec.billingUnit() {
+	case pricing.Request, pricing.Second:
+	default:
+		return false
+	}
+	if group == "auto" || !spec.enabledGroups[group] {
+		return false
+	}
+	if string(spec.fields["model_price"]) != "null" {
+		return false
+	}
+	for _, field := range []string{"model_ratio", "completion_ratio", "cache_ratio", "create_cache_ratio"} {
+		if value := string(spec.fields[field]); value != "" && value != "null" {
+			return false
+		}
+	}
+	for _, raw := range spec.GroupModelPrices {
+		if string(raw) != "null" {
+			return false
+		}
+	}
+	return true
 }
 
 // AICostCatalogPriceBasis is embedded in the immutable platform price version,
