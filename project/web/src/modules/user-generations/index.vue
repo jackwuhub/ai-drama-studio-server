@@ -274,7 +274,11 @@ onScopeDispose(clearPreview)
             <span class="model-label"><ModelIcon :model-id="state.selectedGeneration.model_id || state.selectedGeneration.model" :upstream="state.selectedGeneration.icon" />{{ state.publicText(state.selectedGeneration.model, 120) }}</span>
           </a-descriptions-item>
             <a-descriptions-item label="任务状态">{{ taskDeliveryProgressLabel(state.selectedGeneration) }}<div v-if="upstreamQueueNote(state.selectedGeneration)" class="muted">{{ upstreamQueueNote(state.selectedGeneration) }}</div></a-descriptions-item>
-            <a-descriptions-item label="账务状态">{{ taskSettlementLabel(state.selectedGeneration) }}<div v-if="taskSettlementReason(state.selectedGeneration.settlement_status)" class="muted">{{ taskSettlementReason(state.selectedGeneration.settlement_status) }}</div></a-descriptions-item>
+          <a-descriptions-item label="账务状态">
+            {{ taskSettlementLabel(state.selectedGeneration) }}
+            <div v-if="taskSettlementReason(state.selectedGeneration.settlement_status)" class="muted">{{ taskSettlementReason(state.selectedGeneration.settlement_status) }}</div>
+            <div v-if="state.selectedGeneration.upstream_bill_verified === true" class="muted">账单已复核。</div>
+          </a-descriptions-item>
           <a-descriptions-item label="创建时间">{{ state.formatTime(state.selectedGeneration.created_at) }}</a-descriptions-item>
           <a-descriptions-item label="最后更新">{{ state.formatTime(state.selectedGeneration.updated_at) }}</a-descriptions-item>
           <a-descriptions-item label="任务 ID"><code class="task-id">{{ state.publicText(state.selectedGeneration.id, 120) }}</code></a-descriptions-item>

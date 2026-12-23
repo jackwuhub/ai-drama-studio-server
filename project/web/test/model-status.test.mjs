@@ -4,7 +4,7 @@ import { test } from 'node:test'
 import ts from 'typescript'
 import { createRenderer, nextTick, reactive } from 'vue'
 import { compileScript, parse } from 'vue/compiler-sfc'
-import { channelRate, compareChannelPrices, listingPriceSummary, lowestPricedChannel, modelTestBlocker, priceEditBlocker, pricedChannels, publicationBlocker, savedMarkupComparison, validMarkup } from '../src/modules/model-diagnostics/pricing.ts'
+import { channelRate, compareChannelPrices, lowestPricedChannel, modelTestBlocker, priceEditBlocker, pricedChannels, publicationBlocker, savedMarkupComparison, validMarkup } from '../src/modules/model-diagnostics/pricing.ts'
 import { modeSummary, publicModelParameters } from '../src/shared/model-catalog.ts'
 import { filterPickerModels, pickerModelType, pickerRequestInterface, unlistedModels } from '../src/modules/model-diagnostics/model-picker.ts'
 import { effectivePriceNoticeRows } from '../src/modules/model-diagnostics/price-notice.ts'
@@ -94,7 +94,7 @@ test('model configuration shows upstream information and supports pricing and av
   assert.match(modelPage, /grid-template-columns: minmax\(0, 1fr\) 7ch; align-items: center/)
   assert.match(modelPage, /\.model-connectivity > span \{ text-align: start; white-space: nowrap;/)
   assert.match(modelPage, /:show-info="false"/)
-  assert.match(modelPage, /listingPriceSummary\(item\)/)
+  assert.equal((modelPage.match(/<ModelListingPrice :offering=/g) ?? []).length, 3)
   assert.doesNotMatch(modelPage, /title="分组价格"|个有报价的渠道/)
   assert.match(modelPage, /<a-modal v-if="updatesOpen"[^>]*title="更新提醒"/)
   assert.doesNotMatch(modelPage, /<a-card[^>]*变更提醒/)
@@ -199,11 +199,12 @@ test('model lists keep pricing inside the unified editor instead of the action c
   assert.match(operationsModal, /expected_revision: configuration\.revision, expected_status: configuration\.status/)
 })
 
-test('listing price shows three text values or one inline media rate', () => {
+test('listing price renders one published platform rate without upstream figures', () => {
   const listing = readFileSync(new URL('../src/modules/model-diagnostics/ModelListingPrice.vue', import.meta.url), 'utf8')
-  assert.match(listing, /加价[\s\S]*上游参考价（元）[\s\S]*下游价/)
-  assert.match(listing, /formatBusinessNumber\(price\.rates\[0\]\?\.points\)[\s\S]*price\.unitLabel/)
-  assert.doesNotMatch(listing, /<details\b|未缓存|缓存读取/)
+  assert.match(listing, /operatorPublishedPrice\(props\.offering\)/)
+  assert.match(listing, /price\.rates\[0\]\?\.points[\s\S]*price\.unitLabel/)
+  assert.doesNotMatch(listing, /<details\b|未缓存|缓存读取|上游|加价|起/)
+  assert.match(publicCard, /<ModelPrice :price="model\.price" listing/)
 })
 
 test('user model detail is read-only and never requests quotes or submits jobs', () => {
@@ -228,16 +229,6 @@ const image = {
 }
 const draft = { public_model_id: 'demo-image', status: 'draft', pricing_rule: { unit: 'request', per_request: '0.4' } }
 const testedPrice = { price_version_id: 'price-v1', price_ready: true, connectivity_status: 'passed', can_publish: true }
-
-test('listing reads saved platform rules without a quote or a markup preview', () => {
-  const offering = { ...draft, group: 'g', aicost_billing: { markup_percent: '25', points_per_usd: '1' } }
-  const price = listingPriceSummary(offering)
-  assert.deepEqual(price, { unitLabel: '积分 / 次', note: '', rates: [{ label: '参考价', points: '0.4' }] })
-  const tiered = { ...offering, pricing_rule: { unit: 'tiered' } }
-  assert.deepEqual(listingPriceSummary(tiered), { unitLabel: '', note: '按实际用量结算', rates: [] })
-  assert.equal(listingPriceSummary({ ...offering, pricing_rule: undefined }).note, '暂无平台售价')
-  assert.deepEqual(listingPriceSummary({ ...offering, pricing_actual_only: true }), { unitLabel: '', note: '按实际账单结算', rates: [] })
-})
 
 async function loadModelSetup(state) {
   // Tests can override the live list to exercise pricing-only and historical

@@ -111,7 +111,7 @@ func (s *Service) reconcile(ctx context.Context, userID string, d dispatchRecord
 			usage = pricing.Usage{Requests: 1}
 		case pricing.Token:
 			if o.UsageUnavailable || o.InputTokens == nil || o.OutputTokens == nil || *o.InputTokens < 0 || *o.OutputTokens < 0 {
-				return d, ErrEvidence
+				return s.settleResponseLedgerFallback(ctx, userID, d, o, contract, ledger, billingWorker)
 			}
 		}
 		return s.settleObserved(ctx, userID, d, o, usage, PostpayEvidence{Source: "upstream_response", ResultReference: o.Reference, ResultExpiresAt: o.Expires})
@@ -162,6 +162,31 @@ func (s *Service) reconcile(ctx context.Context, userID string, d dispatchRecord
 		evidence.ConsumeRaw, evidence.RefundRaw = consume, refund
 	}
 	return s.settleObserved(ctx, userID, d, o, o.Usage, evidence)
+}
+
+// Fallback is only for an explicitly response-priced contract with a complete
+// observed result but insufficient usage. It never changes the response price
+// path or infers a charge without a matching original provider bill.
+func (s *Service) settleResponseLedgerFallback(ctx context.Context, userID string, d dispatchRecord, o observedGeneration, contract dispatchContract, ledger UsageLedger, billingWorker bool) (dispatchRecord, error) {
+	if ledger == nil || d.RequestID == "" || d.BillPosted || d.NeedsWorkerBill {
+		return d, ErrEvidence
+	}
+	read := ledger.ReconcileUsage
+	if fast, ok := ledger.(interface {
+		ReconcileBillingUsage(context.Context, string, string) (aicosttest.UsageSummary, error)
+	}); ok && billingWorker {
+		read = fast.ReconcileBillingUsage
+	}
+	actual, err := read(ctx, d.RequestID, d.Model)
+	if err != nil {
+		return d, errors.Join(ErrReconciliation, err)
+	}
+	consume, refund, ok := verifiedLedgerBill(actual, contract.Billing.QuotaPerUSD)
+	if !ok {
+		return d, ErrReconciliation
+	}
+	return s.settleObserved(ctx, userID, d, o, pricing.Usage{}, PostpayEvidence{Source: "upstream_log", ResultReference: o.Reference,
+		ResultExpiresAt: o.Expires, UpstreamEventID: d.RequestID, ConsumeRaw: consume, RefundRaw: refund})
 }
 
 func (s *Service) settleObserved(ctx context.Context, userID string, d dispatchRecord, o observedGeneration, usage pricing.Usage, evidence PostpayEvidence) (dispatchRecord, error) {
@@ -217,13 +242,26 @@ func (s *Service) refreshDispatch(ctx context.Context, userID, keyID string, d d
 	if err != nil {
 		return d, err
 	}
+	if d.LongVideoPoll && len(d.Observation) == 0 {
+		var claimed bool
+		err := s.updateDispatch(ctx, func(r repository) error {
+			var err error
+			claimed, err = r.claimLongVideoPoll(ctx, d)
+			return err
+		})
+		if err != nil || !claimed {
+			return d, err
+		}
+	}
 	clients, ok := s.upstreamClients(d.Scope)
 	if !ok {
+		s.recordLongVideoPoll(ctx, d, false)
 		return d, ErrServiceUnavailable
 	}
 	var o observedGeneration
 	if len(d.Observation) == 0 {
 		if clients.Media == nil || d.TaskID == "" {
+			s.recordLongVideoPoll(ctx, d, false)
 			return d, ErrReconciliation
 		}
 		var state, failureCode string
@@ -244,8 +282,11 @@ func (s *Service) refreshDispatch(ctx context.Context, userID, keyID string, d d
 				}
 			}
 		case "video_generation":
-			video, err := clients.Media.GetVideoStatus(ctx, d.TaskID)
+			poll, cancel := context.WithTimeout(ctx, 10*time.Second)
+			video, err := clients.Media.GetVideoStatus(poll, d.TaskID)
+			cancel()
 			if err != nil || video.TaskID != d.TaskID {
+				s.recordLongVideoPoll(ctx, d, false)
 				return d, ErrReconciliation
 			}
 			state, failureCode = video.Status, video.FailureCode
@@ -253,6 +294,7 @@ func (s *Service) refreshDispatch(ctx context.Context, userID, keyID string, d d
 			if completedUpstream(state) {
 				o, err = videoCompletionObservation(d, contract, p.Unit())
 				if err != nil {
+					s.recordLongVideoPoll(ctx, d, false)
 					return d, err
 				}
 			}
@@ -263,6 +305,7 @@ func (s *Service) refreshDispatch(ctx context.Context, userID, keyID string, d d
 			return s.recordUpstreamFailure(ctx, d, state, failureCode)
 		}
 		if !completedUpstream(state) {
+			s.recordLongVideoPoll(ctx, d, activeVideoUpstream(state))
 			return d, nil
 		}
 		if err := s.saveObservationWithDeadline(ctx, d, o, lane == "deadline"); err != nil {
@@ -286,14 +329,15 @@ func (s *Service) refreshDispatch(ctx context.Context, userID, keyID string, d d
 }
 
 func (s *Service) recordUpstreamFailure(ctx context.Context, d dispatchRecord, status, code string) (dispatchRecord, error) {
+	code = upstreamFailureCode(status, code)
 	var failed bool
 	err := s.updateDispatch(ctx, func(r repository) error {
 		var err error
-		failed, err = r.markDispatchFailed(ctx, d, upstreamFailureCode(status, code))
+		failed, err = r.markDispatchFailed(ctx, d, code)
 		return err
 	})
 	if err == nil && failed {
-		d.Status = "failed"
+		d.Status, d.ErrorCode = "failed", code
 	}
 	return d, err
 }
@@ -312,6 +356,10 @@ func upstreamFailureCode(status, code string) string {
 	default:
 		return "UPSTREAM_FAILED"
 	}
+}
+
+func verifiedProviderFailureCode(code string) bool {
+	return aicost.SafeMediaFailureCode(code) != "" || code == "UPSTREAM_FAILED" || code == "upstream_rejected" || code == "upstream_cancelled"
 }
 
 func completedUpstream(status string) bool {

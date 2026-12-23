@@ -26,11 +26,11 @@ const userOverviewSQL = `WITH calendar AS (
     l.delta_available + l.delta_reserved AS delta
   FROM public.wallet_ledger l
   WHERE l.user_id=$1::uuid AND l.occurred_at >= (($3::date - 1)::timestamp AT TIME ZONE 'UTC') AND l.occurred_at <= $5::timestamptz
-    AND l.entry_type IN ('generation_charge','generation_refund')
+     AND l.entry_type IN ('generation_charge','generation_refund','generation_ledger_adjustment')
 ), points AS (
   SELECT day,
-    COALESCE(sum(-delta) FILTER (WHERE entry_type='generation_charge' AND delta < 0), 0.000000) AS charged,
-    COALESCE(sum(delta) FILTER (WHERE entry_type='generation_refund' AND delta > 0), 0.000000) AS refunded
+     COALESCE(sum(-delta) FILTER (WHERE entry_type IN ('generation_charge','generation_ledger_adjustment') AND delta < 0), 0.000000) AS charged,
+     COALESCE(sum(delta) FILTER (WHERE entry_type IN ('generation_refund','generation_ledger_adjustment') AND delta > 0 AND delta < 'NaN'::numeric), 0.000000) AS refunded
   FROM postings GROUP BY day
 )
 SELECT to_char(calendar.day::timestamp, 'YYYY-MM-DD'), COALESCE(tasks.text_count, 0), COALESCE(tasks.image_count, 0), COALESCE(tasks.video_count, 0),

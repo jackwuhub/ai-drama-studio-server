@@ -338,8 +338,7 @@ func TestPostgresReport(t *testing.T) {
 	}
 	exec(`ALTER TABLE public.async_text_queue_old_schema_fixture RENAME TO async_text_queue`)
 	exec(`UPDATE public.async_text_queue SET failed_at=statement_timestamp()-interval '6 seconds' WHERE status='failed'`)
-	// A verified positive bill is delivery evidence only for synchronous text;
-	// it does not need to have posted locally, and it can supersede a deadline.
+	// A supplier bill is not delivered output, even for synchronous text.
 	exec(`UPDATE public.generation_jobs SET status='submit_unknown' WHERE idempotency_key='chart-22-1';
          INSERT INTO public.upstream_calls (id,job_id,sequence_no,credential_scope,upstream_model_id,status,request_fingerprint,
             upstream_request_id,consume_raw,refund_raw,reconciliation_status)
@@ -354,15 +353,15 @@ func TestPostgresReport(t *testing.T) {
 			t.Fatalf("unexpected submission-review count (want %d): %+v, %v", want, queue, err)
 		}
 	}
-	assertUnknown(1) // Media still needs its result.
+	assertUnknown(2) // Both jobs still need delivery evidence.
 	exec(`UPDATE public.upstream_calls SET refund_raw=consume_raw WHERE upstream_request_id='14'`)
 	assertUnknown(2) // A fully refunded bill does not establish delivery.
 	exec(`UPDATE public.upstream_calls SET refund_raw=0,upstream_task_id='async' WHERE upstream_request_id='14'`)
 	assertUnknown(2) // A text request with an asynchronous task still needs a result.
 	exec(`UPDATE public.upstream_calls SET upstream_task_id=NULL WHERE upstream_request_id='14';
          UPDATE public.generation_jobs SET status='failed',error_code='DELIVERY_DEADLINE_EXCEEDED',completed_at=statement_timestamp() WHERE idempotency_key='14'`)
-	if queue, err := s.ReadQueue(ctx); err != nil || queue.FlowFailed != 0 {
-		t.Fatalf("a billed synchronous text stream should not remain a delivery failure: %+v, %v", queue, err)
+	if queue, err := s.ReadQueue(ctx); err != nil || queue.FlowFailed != 1 {
+		t.Fatalf("a bill must not erase a text delivery failure: %+v, %v", queue, err)
 	}
 
 	var retired bool

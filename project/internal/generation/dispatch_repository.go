@@ -13,11 +13,13 @@ import (
 
 type dispatchRecord struct {
 	JobID, CallID, Capability, Model, Status, RequestID, TaskID, Scope string
+	ErrorCode                                                          string
 	Catalog, Constraints, RequestParameters, Observation               json.RawMessage
 	Inline                                                             []byte // reserved schema field; media results are never persisted
 	Consume, Refund                                                    string
 	Downloadable, LedgerPriced                                         bool
 	BillPosted, NeedsWorkerBill                                        bool
+	LongVideoPoll                                                      bool
 	BillingMode                                                        string
 }
 
@@ -59,7 +61,7 @@ func (r repository) pendingDispatchLane(ctx context.Context, after, lane string)
 	limit := reconciliationBatchSize
 	switch lane {
 	case "delivery":
-		filter = ` AND c.observed_result IS NULL`
+		filter = ` AND c.observed_result IS NULL AND (NOT (` + longVideoDeliverySQL + `) OR ` + longVideoPollEligibleSQL + `)`
 	case "billing":
 		filter = ` AND c.observed_result IS NOT NULL`
 		limit = billingBatchSize
@@ -101,13 +103,13 @@ func (r repository) readDispatch(ctx context.Context, userID, keyID, jobID strin
 		 AND j.result_expires_at > statement_timestamp(),false),
 		`+dispatchLedgerPricedSQL+`,EXISTS (SELECT 1 FROM public.wallet_ledger l
 		 WHERE l.entry_type='generation_charge' AND l.user_id=j.user_id AND l.source_id=j.id),
-		`+needsWorkerBillSQL+`
+		`+needsWorkerBillSQL+`, COALESCE(j.error_code,''), (`+longVideoDeliverySQL+`)
 		FROM public.generation_jobs j JOIN public.upstream_calls c ON c.job_id=j.id AND c.sequence_no=1
 		LEFT JOIN public.price_versions p ON `+dispatchPriceJoinSQL+`
 		WHERE j.id=$1 AND j.user_id=$2 AND ($3::text='' OR j.api_key_id=NULLIF($3,'')::uuid)
 		AND `+dispatchProvenanceSQL+` AND `+dispatchPriceAvailableSQL, jobID, userID, keyID).
 		Scan(&d.CallID, &d.Capability, &d.Model, &d.Status, &d.RequestID, &d.TaskID, &d.Scope,
-			&d.Catalog, &d.Constraints, &d.RequestParameters, &d.Observation, &d.Inline, &d.Consume, &d.Refund, &d.Downloadable, &d.LedgerPriced, &d.BillPosted, &d.NeedsWorkerBill)
+			&d.Catalog, &d.Constraints, &d.RequestParameters, &d.Observation, &d.Inline, &d.Consume, &d.Refund, &d.Downloadable, &d.LedgerPriced, &d.BillPosted, &d.NeedsWorkerBill, &d.ErrorCode, &d.LongVideoPoll)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return d, jobs.ErrNotFound
 	}
@@ -200,20 +202,56 @@ func (r repository) markMismatch(ctx context.Context, callID string) error {
 
 func (r repository) markDispatchFailed(ctx context.Context, d dispatchRecord, code string) (bool, error) {
 	// Match the user, job, and call lock order used by settlement.
-	var userID, heldPoints string
-	if err := r.tx.QueryRow(ctx, `SELECT u.id::text FROM public.users u
-		JOIN public.generation_jobs j ON j.user_id=u.id WHERE j.id=$1 FOR NO KEY UPDATE OF u`, d.JobID).Scan(&userID); err != nil {
+	userID, err := r.lockDispatchOwner(ctx, d.JobID)
+	if err != nil {
 		return false, err
 	}
+	return r.markDispatchFailedWithOwner(ctx, d, userID, code)
+}
+
+func (r repository) lockDispatchOwner(ctx context.Context, jobID string) (string, error) {
+	var userID string
+	err := r.tx.QueryRow(ctx, `SELECT u.id::text FROM public.users u
+		JOIN public.generation_jobs j ON j.user_id=u.id WHERE j.id=$1 FOR NO KEY UPDATE OF u`, jobID).Scan(&userID)
+	return userID, err
+}
+
+// Publish the identity, terminal outcome, and hold disposition in one commit.
+// Lock the wallet owner before writing the acknowledgement, as in settlement.
+func (r repository) recordFailedMediaSubmit(ctx context.Context, d dispatchRecord, code string) error {
+	if (d.Capability != "text" && (!isGeneratedMedia(d.Capability) || d.TaskID == "")) || d.Status != "running" {
+		return ErrEvidence
+	}
+	owner, err := r.lockDispatchOwner(ctx, d.JobID)
+	if err != nil {
+		return err
+	}
+	if err := r.recordDispatch(ctx, d, "accepted", nil); err != nil {
+		return err
+	}
+	if failed, err := r.markDispatchFailedWithOwner(ctx, d, owner, code); err != nil {
+		return err
+	} else if !failed {
+		return ErrTransition
+	}
+	return nil
+}
+
+func (r repository) markDispatchFailedWithOwner(ctx context.Context, d dispatchRecord, userID, code string) (bool, error) {
+	var heldPoints string
 	if err := r.tx.QueryRow(ctx, `SELECT reserved_points::text FROM public.generation_jobs
-		WHERE id=$1 AND reservation_id IS NULL AND status IN ('running','submit_unknown') FOR UPDATE`, d.JobID).Scan(&heldPoints); err != nil {
+		WHERE id=$1 AND user_id=$2 AND reservation_id IS NULL AND status IN ('running','submit_unknown')
+		AND result_reference IS NULL AND completed_at IS NULL FOR UPDATE`, d.JobID, userID).Scan(&heldPoints); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return false, nil // Already terminal or being settled.
 		}
 		return false, err
 	}
 	tag, err := r.tx.Exec(ctx, `UPDATE public.upstream_calls SET status='failed',completed_at=clock_timestamp()
-		WHERE id=$1 AND status IN ('accepted','running','unknown') AND observed_result IS NULL`, d.CallID)
+		WHERE id=$1 AND job_id=$2 AND sequence_no=1 AND status IN ('accepted','running','unknown')
+		AND observed_result IS NULL AND inline_result IS NULL AND completed_at IS NULL
+		AND ($3::text='' OR COALESCE(NULLIF(upstream_task_id,''),
+		 (SELECT NULLIF(upstream_task_id,'') FROM public.generation_jobs WHERE id=$2))=$3)`, d.CallID, d.JobID, d.TaskID)
 	if err != nil || tag.RowsAffected() == 0 {
 		return false, err
 	}
@@ -225,8 +263,6 @@ func (r repository) markDispatchFailed(ctx context.Context, d dispatchRecord, co
 		return false, err
 	}
 	_, err = r.tx.Exec(ctx, `UPDATE public.generation_jobs SET status='failed',error_code=$2,
-		due_points=CASE WHEN EXISTS (SELECT 1 FROM public.wallet_ledger l WHERE l.entry_type='generation_charge'
-		 AND l.user_id=generation_jobs.user_id AND l.source_id=generation_jobs.id) THEN due_points END,
 		reserved_points=0,updated_at=clock_timestamp(),completed_at=clock_timestamp() WHERE id=$1`, d.JobID, code)
 	return err == nil, err
 }

@@ -7,7 +7,7 @@ import { formatBusinessTime as formatTime, parseBusinessWallTime, toBusinessWall
 import { SensitiveAttempt } from '../shared/sensitive-attempt'
 import { canonicalPoints } from '../shared/points.ts'
 import type { Domain, Profile, InviteCode, Referral, AdminReferral, AdminReferralFilters, Wallet, Consumption, ConsumptionPage, OperatorCode, KeySummary, Model, PublicModel, ModelUsage, AdminUser, AdminRecharge, AdminRedemption, RechargeFilters, SkillCatalog, Generation, AdminGeneration, AdminGenerationFilters, PriceDraftInput, PriceDraftResult, UpstreamCatalog, UpstreamModelSnapshot, UpstreamModelStatistics, UpstreamOffering, UpstreamSyncExit } from '../api'
-import type { AdminUserDetail, CreatedInviteCode, CreatedKey, GenerationSummary, SkillCatalogUpdate, SkillCatalogUpload, SkillManualUpdate } from '../api/types'
+import type { AdminUserDetail, CreatedInviteCode, CreatedKey, GenerationDetail, GenerationSummary, SkillCatalogUpdate, SkillCatalogUpload, SkillManualUpdate } from '../api/types'
 import type { PaymentApi, PaymentPackage } from '../api/payment-types.ts'
 
 /** Shared session/workspace state; feature view components only render and dispatch actions. */
@@ -159,7 +159,7 @@ const generationCursor = ref('')
 const generationDownloadable = ref(false)
  const generationCounts = ref<Record<string, number> | null>(null)
  const generationSummary = ref<GenerationSummary | null>(null)
-const selectedGeneration = ref<Generation | null>(null)
+const selectedGeneration = ref<GenerationDetail | null>(null)
 const adminGenerations = ref<AdminGeneration[]>([])
 const adminGenerationCursor = ref('')
 const adminGenerationStatus = ref('')

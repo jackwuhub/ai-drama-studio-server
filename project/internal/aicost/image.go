@@ -164,9 +164,7 @@ func (c *Client) submitImage(ctx context.Context, path, contentType string, payl
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return result, HTTPStatusError(resp.StatusCode)
 	}
-	if result.RequestID == "" && upstream.RequiresLedgerRequestID(ctx) {
-		return result, fmt.Errorf("%w: missing valid request ID", ErrResponse)
-	}
+	missingLedgerID := result.RequestID == "" && upstream.RequiresLedgerRequestID(ctx)
 	if resp.ContentLength > maxImageResponseBytes {
 		return result, fmt.Errorf("%w: declared body exceeds limit", ErrResponse)
 	}
@@ -182,6 +180,11 @@ func (c *Client) submitImage(ctx context.Context, path, contentType string, payl
 	}
 	parsed, err := parseImageResponse(body, true)
 	parsed.RequestID = result.RequestID
+	// A complete, identified failed task is terminal delivery evidence even
+	// without a ledger request ID. It is not evidence of the supplier's bill.
+	if missingLedgerID && (err != nil || !mediaFailureStatus(parsed.Status)) {
+		return result, fmt.Errorf("%w: missing valid request ID", ErrResponse)
+	}
 	if err != nil {
 		return parsed, fmt.Errorf("%w: unrecognized image envelope (%d bytes)", err, len(body))
 	}
@@ -206,20 +209,10 @@ func (c *Client) GetImageResult(ctx context.Context, taskID string) (ImageResult
 			return ImageResult{}, ErrResponse
 		}
 		if len(response.TaskID) != 0 || len(response.Status) != 0 {
-			var code string
-			if hasImageValue(response.Error) {
-				var status string
-				if json.Unmarshal(response.Status, &status) != nil || !mediaFailureStatus(status) {
-					return ImageResult{}, ErrResponse
-				}
-				code = mediaFailureCode(response.Error)
-				response.Error = nil // validated failed task only; not a result or submit receipt
-			}
 			result, err := parseImageTask(response)
 			if err != nil || result.TaskID != taskID {
 				return ImageResult{}, ErrResponse
 			}
-			result.FailureCode = code
 			return result, nil
 		}
 		if hasImageValue(response.Error) {
@@ -305,11 +298,14 @@ type imageEnvelope struct {
 
 func parseImageResponse(body []byte, allowWrapper bool) (ImageResult, error) {
 	var response imageEnvelope
-	if json.Unmarshal(body, &response) != nil || hasImageValue(response.Error) {
+	if json.Unmarshal(body, &response) != nil {
 		return ImageResult{}, ErrResponse
 	}
 	if len(response.TaskID) != 0 || len(response.Status) != 0 {
 		return parseImageTask(response)
+	}
+	if hasImageValue(response.Error) {
+		return ImageResult{}, ErrResponse
 	}
 	if len(response.URL) != 0 || len(response.B64) != 0 {
 		if allowWrapper {
@@ -359,8 +355,7 @@ func parseImageItem(item imageEnvelope) (ImageResult, error) {
 
 func parseImageTask(response imageEnvelope) (ImageResult, error) {
 	var taskID, status string
-	if hasImageValue(response.Error) ||
-		json.Unmarshal(response.TaskID, &taskID) != nil || !validImageID(taskID) || json.Unmarshal(response.Status, &status) != nil {
+	if json.Unmarshal(response.TaskID, &taskID) != nil || !validImageID(taskID) || json.Unmarshal(response.Status, &status) != nil {
 		return ImageResult{}, ErrResponse
 	}
 	progress, err := parseProgress(response.Progress)
@@ -368,6 +363,12 @@ func parseImageTask(response imageEnvelope) (ImageResult, error) {
 		return ImageResult{}, err
 	}
 	result := ImageResult{TaskID: taskID, Status: status, Progress: progress}
+	if hasImageValue(response.Error) {
+		if !mediaFailureStatus(status) {
+			return ImageResult{}, ErrResponse
+		}
+		result.FailureCode = mediaFailureCode(response.Error)
+	}
 	switch strings.ToLower(status) {
 	case "completed", "succeeded", "success":
 		var payload ImageResult
@@ -390,7 +391,7 @@ func parseImageTask(response imageEnvelope) (ImageResult, error) {
 		result.reference, result.image = payload.reference, payload.image
 		return result, nil
 	case "queued", "pending", "processing", "running", "in_progress", "failed", "cancelled", "canceled", "error", "rejected", "content_filter", "not_start", "failure":
-		if hasImageValue(response.Data) {
+		if hasImageValue(response.Data) || mediaFailureStatus(status) && (hasImageValue(response.URL) || hasImageValue(response.B64)) {
 			return ImageResult{}, ErrResponse
 		}
 		return result, nil

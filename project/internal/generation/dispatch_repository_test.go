@@ -36,7 +36,7 @@ func TestDispatchAndSettlementSelectFrozenBilling(t *testing.T) {
 		`COALESCE(` + source + `->>'price_multiplier','') <> ''`,
 	}
 	call := rowStep(`c.dispatch_pricing,CASE WHEN`, testCall, "video_generation", "upstream", "running", "request", "task", "scope",
-		json.RawMessage(`{}`), json.RawMessage(`{}`), json.RawMessage(`{}`), json.RawMessage(nil), []byte(nil), "0", "0", false, true, false, false)
+		json.RawMessage(`{}`), json.RawMessage(`{}`), json.RawMessage(`{}`), json.RawMessage(nil), []byte(nil), "0", "0", false, true, false, false, "", false)
 	tx := &storeTx{t: t, steps: []storeStep{call}}
 	dispatch, err := (repository{tx: billingReadTx{tx, legacyFallback}}).readDispatch(t.Context(), testUser, testKey, testJob, false)
 	if err != nil || dispatch.CallID != testCall || !dispatch.LedgerPriced || len(tx.steps) != 0 {

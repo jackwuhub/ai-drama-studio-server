@@ -2,8 +2,11 @@ package aicosttest
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math/big"
 	"net/http"
 	"net/url"
@@ -27,9 +30,63 @@ type UsageSummary struct {
 	USD, ConsumeUSD, RefundUSD *big.Rat
 	QuotaPerUSD                *big.Int
 	LogCount                   int
+	// Verified ledger row bounds, for rejecting stale or shortened rechecks.
+	MinLogID, MaxLogID int64
+	ledgerRows         []verifiedUsageRow
 	// TaskID is an optional, unambiguous association from the ledger rows.
 	// It is not evidence that the task ran or that a result is available.
 	TaskID string
+}
+
+type verifiedUsageRow struct {
+	id     int64
+	quota  *big.Int
+	refund bool
+}
+
+// LedgerPrefix returns the canonical digest through a verified supplier row,
+// including event ID, kind and exact quota. It contains no credential, task ID
+// or response body. A later read must reproduce the last accepted prefix.
+func (s UsageSummary) LedgerPrefix(endID int64) string {
+	h := sha256.New()
+	for i := len(s.ledgerRows) - 1; i >= 0; i-- {
+		r := s.ledgerRows[i]
+		_, _ = fmt.Fprintf(h, "%d/%t/%s\n", r.id, r.refund, r.quota)
+		if r.id == endID {
+			return hex.EncodeToString(h.Sum(nil))
+		}
+	}
+	return ""
+}
+
+// ContainsLedgerBaseline requires that the complete read still contains a
+// prefix reproducing the previous consume and refund totals. Historic initial
+// settlements stored only those amounts, not supplier event IDs.
+func (s UsageSummary) ContainsLedgerBaseline(consume, refund *big.Rat) bool {
+	if s.QuotaPerUSD == nil || consume == nil || refund == nil {
+		return false
+	}
+	c := new(big.Rat).Mul(consume, new(big.Rat).SetInt(s.QuotaPerUSD))
+	r := new(big.Rat).Mul(refund, new(big.Rat).SetInt(s.QuotaPerUSD))
+	if !c.IsInt() || !r.IsInt() {
+		return false
+	}
+	var cq, rq big.Int
+	for i := len(s.ledgerRows) - 1; i >= 0; i-- {
+		row := s.ledgerRows[i]
+		if row.refund {
+			rq.Add(&rq, row.quota)
+		} else {
+			cq.Add(&cq, row.quota)
+		}
+		if cq.Cmp(c.Num()) == 0 && rq.Cmp(r.Num()) == 0 {
+			return true
+		}
+		if cq.Cmp(c.Num()) > 0 || rq.Cmp(r.Num()) > 0 {
+			return false
+		}
+	}
+	return false
 }
 
 // AssociatedTaskID never allows the original request ID to be used for polling.
@@ -102,6 +159,8 @@ func (c *Client) reconcileUsage(ctx context.Context, requestID, model string, bi
 	var invalidTaskAssociation bool
 	var start, end int64
 	var cursor int64
+	var minLogID, maxLogID int64
+	var ledgerRows []verifiedUsageRow
 	for pageNo := 0; pageNo < maxUsagePages; pageNo++ {
 		query := url.Values{"request_id": {requestID}}
 		if pageNo > 0 {
@@ -165,6 +224,11 @@ func (c *Client) reconcileUsage(ctx context.Context, requestID, model string, bi
 				return UsageSummary{}, ErrUnreconciled
 			}
 			seenLogs[item.ID] = item.Type
+			if maxLogID == 0 {
+				maxLogID = item.ID
+			}
+			minLogID = item.ID
+			ledgerRows = append(ledgerRows, verifiedUsageRow{id: item.ID, quota: quota, refund: item.Type == "refund"})
 			// The optional task_id is documented only for associated async
 			// tasks. A malformed or conflicting association must not direct
 			// polling, but does not invalidate the independent bill amounts.
@@ -195,7 +259,7 @@ func (c *Client) reconcileUsage(ctx context.Context, requestID, model string, bi
 				taskID = ""
 			}
 			return UsageSummary{USD: new(big.Rat).Sub(consume, refund), ConsumeUSD: consume, RefundUSD: refund,
-				QuotaPerUSD: unit, LogCount: len(seenLogs), TaskID: taskID}, nil
+				QuotaPerUSD: unit, LogCount: len(seenLogs), MinLogID: minLogID, MaxLogID: maxLogID, ledgerRows: ledgerRows, TaskID: taskID}, nil
 		}
 		cursor = page.Data.NextBeforeID
 		if cursor <= 0 || seenCursors[cursor] || len(page.Data.Items) == 0 || cursor != previousID {

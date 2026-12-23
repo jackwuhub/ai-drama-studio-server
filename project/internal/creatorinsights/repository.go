@@ -56,20 +56,22 @@ ORDER BY j.created_at DESC,j.id DESC LIMIT $8`
 // to the unfiltered series and are never guessed into a job, key or model.
 const pointDetailsSQL = `SELECT l.id::text,l.occurred_at,COALESCE(legacy.id,j.id)::text,COALESCE(legacy.offering_id,j.offering_id)::text,
   k.alias,COALESCE(legacy.capability,j.capability),COALESCE(legacy.status,j.status),
-  CASE l.entry_type WHEN 'generation_charge' THEN 'charge' ELSE 'refund' END,
+   CASE WHEN l.delta_available+l.delta_reserved<0 THEN 'charge' ELSE 'refund' END,
   (-(l.delta_available+l.delta_reserved))::text
 FROM public.wallet_ledger l
 LEFT JOIN public.audit_events a ON l.entry_type='generation_refund' AND a.id=l.source_id
   AND a.action='generation.refunded' AND a.resource_type='generation_job' AND a.outcome='succeeded'
 LEFT JOIN public.generation_jobs legacy ON l.entry_type='generation_charge' AND legacy.reservation_id=l.source_id AND legacy.user_id=l.user_id
 LEFT JOIN public.generation_jobs j ON legacy.id IS NULL AND j.user_id=l.user_id
-  AND j.id=CASE WHEN l.entry_type='generation_charge' THEN l.source_id ELSE a.resource_id END
+   AND j.id=CASE WHEN l.entry_type='generation_charge' THEN l.source_id
+     WHEN l.entry_type='generation_ledger_adjustment' THEN (to_jsonb(l)->>'settled_ledger_job_id')::uuid ELSE a.resource_id END
   AND (l.entry_type='generation_refund' OR j.reservation_id IS NULL)
 LEFT JOIN public.api_keys k ON k.id=COALESCE(legacy.api_key_id,j.api_key_id) AND k.user_id=l.user_id
 WHERE l.user_id=$1::uuid AND l.occurred_at >= $2::timestamptz AND l.occurred_at < $3::timestamptz
   AND l.occurred_at < statement_timestamp()
   AND ((l.entry_type='generation_charge' AND l.delta_available+l.delta_reserved<0)
-    OR (l.entry_type='generation_refund' AND l.delta_available+l.delta_reserved>0
+     OR (l.entry_type='generation_ledger_adjustment' AND j.id IS NOT NULL AND l.delta_available<>0)
+     OR (l.entry_type='generation_refund' AND l.delta_available+l.delta_reserved>0
       AND l.delta_available+l.delta_reserved<'NaN'::numeric))
    AND ($4::uuid IS NULL OR COALESCE(legacy.offering_id,j.offering_id)=$4)
   AND ($5::uuid IS NULL OR k.id=$5)

@@ -1,4 +1,4 @@
-import type { PublicModel } from '../../api/types'
+import type { PublicModel, UpstreamOffering } from '../../api/types'
 import { billingUnitLabels, modelModeLabels, protocolLabels } from '../../shared/model-catalog.ts'
 import { formatBusinessNumber, formatBusinessPercent } from '../../shared/business-number.ts'
 
@@ -23,11 +23,21 @@ export function publicProtocols(api: PublicModel['api']) {
 }
 
 const noEstimate = '按实际用量结算；暂无法提供价格预估'
+const videoUpscaleRule = '仅支持先用后付；按核对后的源视频实际用量结算，不提供报价或最高扣费预估。'
 const fixedUnits: Readonly<Record<string, string>> = { request: '次', image: '张', second: '秒' }
 const tokenDimensions = ['未缓存输入', '输出', '缓存读取', '缓存写入']
 const decimal = '\\d+(?:\\.\\d{1,6})?'
 const tokenRatePattern = new RegExp(`^(${tokenDimensions.join('|')}) (${decimal})$`)
 const fixedRatePattern = new RegExp(`^(?:约 )?(${decimal}) 积分 / (次|张|秒)(?:；按实际用量结算)?$`)
+
+function scaledRate(rate: string) {
+  const [whole, fraction = ''] = rate.split('.')
+  return BigInt(whole + fraction.padEnd(6, '0'))
+}
+
+export function operatorPublishedPrice(offering?: Pick<UpstreamOffering, 'status' | 'published_display_price'>) {
+  return publicPriceView(offering?.status === 'published' ? offering.published_display_price : undefined, true)
+}
 
 export function publicPriceView(price?: PublicModel['price'], listing = false) {
   const unit = price?.unit ?? ''
@@ -54,15 +64,26 @@ export function publicPriceView(price?: PublicModel['price'], listing = false) {
       for (const part of match[1].split('，')) {
         const rate = tokenRatePattern.exec(part)
         if (!rate || rates.has(rate[1])) return { ...view, note: noEstimate }
-        rates.set(rate[1], formatBusinessNumber(rate[2]))
+        rates.set(rate[1], rate[2])
       }
-      return { ...view, unitLabel: '积分 / 百万 Token', rates: tokenDimensions.flatMap(label => rates.has(label) ? [{ label, points: rates.get(label)! }] : []) }
+      const unitLabel = '积分 / 百万 Token'
+      if (listing) {
+        const [input, output] = tokenDimensions.slice(0, 2).map(label => rates.get(label))
+        // Compare the exact published values before display rounding; cache rates are not candidates.
+        const lowest = input !== undefined && output !== undefined
+          ? (scaledRate(input) <= scaledRate(output) ? input : output) : input ?? output
+        return lowest === undefined ? { ...view, note: noEstimate }
+          : { ...view, unitLabel, rates: [{ label: '参考价', points: formatBusinessNumber(lowest) }] }
+      }
+      return { ...view, unitLabel, rates: tokenDimensions.flatMap(label => rates.has(label) ? [{ label, points: formatBusinessNumber(rates.get(label)!) }] : []) }
     }
   }
   const fixed = fixedRatePattern.exec(rule)
   if (fixed) return fixed[2] === fixedUnits[unit]
     ? { ...view, unitLabel: `积分 / ${fixed[2]}`, rates: [{ label: '参考价', points: formatBusinessNumber(fixed[1]) }] }
     : { ...view, note: noEstimate }
+  if (unit === 'second' && rule === videoUpscaleRule) return { ...view, note: videoUpscaleRule }
+  if (listing || /积分\s*起|起价/.test(rule)) return { ...view, note: noEstimate }
   // Older deployments may return a plain-text public rule. Keep it as copy,
   // never infer rates from it or from the internal preauthorization ceiling.
   return { ...view, note: rule.replace(/(?<![\w.,+-])[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:e[+-]?\d+)?(?=\s*(?:模拟)?积分)/gi,

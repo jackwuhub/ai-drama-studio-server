@@ -6,10 +6,11 @@ import (
 	"ai-drama-studio-server/internal/jobstate"
 	"ai-drama-studio-server/internal/modelicon"
 	"ai-drama-studio-server/internal/models"
+	"ai-drama-studio-server/internal/wallet"
 	"github.com/jackc/pgx/v5"
 )
 
-const billingColumns = `,CASE WHEN job_state.settlement_status='settled' THEN j.charged_points::text END,
+const billingColumns = `,CASE WHEN job_state.settlement_status='settled' THEN ` + wallet.EffectiveGenerationChargeSQL + `::text END,
  j.reserved_points::text,j.due_points::text,j.refunded_points::text`
 
 // A current-config job has no review or activation ID on its upstream call.
@@ -33,7 +34,7 @@ const modelIdentityColumns = `,j.offering_id::text,COALESCE(left(CASE WHEN p.id 
   ELSE ` + jobBillingSnapshotSQL + ` #>> '{upstream_reference,upstream_spec,icon}' END,512),'')`
 
 // Whole-row JSON lookup also works before migration 31 has added the column.
-const generationColumns = `j.id::text,j.capability,o.display_name,j.status,j.charged_points::text,j.created_at,j.updated_at,` + downloadAvailableSQL + billingColumns + modelIdentityColumns + resultColumns + `,to_jsonb(j)->'progress',job_state.delivery_status,job_state.settlement_status`
+const generationColumns = `j.id::text,j.capability,o.display_name,j.status,` + wallet.EffectiveGenerationChargeSQL + `::text,j.created_at,j.updated_at,` + downloadAvailableSQL + billingColumns + modelIdentityColumns + resultColumns + `,to_jsonb(j)->'progress',job_state.delivery_status,job_state.settlement_status`
 const userJobsFromSQL = ` FROM public.generation_jobs j JOIN public.model_offerings o ON o.id=j.offering_id LEFT JOIN public.price_versions p ON p.id=j.price_version_id AND p.offering_id=j.offering_id` + jobstate.Join
 const typeFilterSQL = ` AND ($2='' OR CASE WHEN $2='image' THEN j.capability IN ('image_generation','image_edit') WHEN $2='video' THEN j.capability='video_generation' WHEN $2='media' THEN j.capability IN ('image_generation','image_edit','video_generation') ELSE j.capability='text' END)`
 const userTypeScopeSQL = ` WHERE j.user_id=$1::uuid AND j.capability IN ('text','image_generation','image_edit','video_generation')` + typeFilterSQL
@@ -102,7 +103,7 @@ const userDetailSQL = `SELECT ` + generationColumns + `,
  COALESCE(CASE WHEN jsonb_typeof(t.uncached)='number' THEN t.uncached #>> '{}' END,''),
  COALESCE(CASE WHEN jsonb_typeof(t.output)='number' THEN t.output #>> '{}' END,''),
  COALESCE(CASE WHEN jsonb_typeof(t.cache_read)='number' THEN t.cache_read #>> '{}' END,''),
- COALESCE(CASE WHEN jsonb_typeof(t.cache_write)='number' THEN t.cache_write #>> '{}' END,'')` + mediaDetailColumns + userJobsFromSQL + mediaDetailJoins + `
+  COALESCE(CASE WHEN jsonb_typeof(t.cache_write)='number' THEN t.cache_write #>> '{}' END,'')` + mediaDetailColumns + `,` + wallet.UpstreamBillVerifiedSQL + userJobsFromSQL + mediaDetailJoins + `
  LEFT JOIN public.usage_records u ON j.capability='text' AND u.job_id=j.id AND u.upstream_call_id=d.id AND u.sequence_no=1
    AND u.source IN ('upstream_response','upstream_log') AND d.status='succeeded' AND j.status IN ('succeeded','settlement_pending')
  LEFT JOIN LATERAL (SELECT
@@ -123,7 +124,7 @@ const adminUpstreamDetailSQL = `SELECT j.id::text,j.capability,
       j.capability='text' AND COALESCE(COALESCE(p.upstream_reference,to_jsonb(j)->'model_billing_snapshot'->'upstream_reference')->>'price_multiplier','') <> ''))
     AND NOT EXISTS (
       SELECT 1 FROM public.wallet_ledger l WHERE l.user_id=j.user_id AND l.source_id=j.id AND l.entry_type='generation_charge'),false), (` + closeEligibleSQL + ` AND job_state.delivery_status<>'delivered'),
- ` + jobstate.TaskStatus + `,job_state.delivery_status,` + adminStatusReasonSQL + `,job_review.review_reason
+  ` + jobstate.TaskStatus + `,job_state.delivery_status,` + adminStatusReasonSQL + `,job_review.review_reason,` + wallet.UpstreamBillVerifiedSQL + `
  FROM public.generation_jobs j LEFT JOIN public.upstream_calls d ON d.job_id=j.id AND d.sequence_no=1
  LEFT JOIN public.price_versions p ON p.id=j.price_version_id AND p.offering_id=j.offering_id` + jobstate.Join + `
  WHERE j.id=$1::uuid`
@@ -158,8 +159,11 @@ const adminStatusReasonSQL = `CASE WHEN job_state.delivery_status='delivered' TH
          WHEN j.status='submit_unknown' AND j.error_code='UPSTREAM_RESPONSE_INCOMPLETE' THEN 'response_incomplete'
           WHEN j.status='submit_unknown' AND j.error_code='UPSTREAM_RESULT_UNTRACEABLE' THEN 'result_unverified' ELSE '' END`
 
-const adminListBodySQL = `SELECT j.id::text,u.account,j.capability,o.display_name,` + adminDisplayStatusSQL + `,j.charged_points::text,j.created_at` + billingColumns + `,
-  (j.refunded_points<j.charged_points AND ` + postedChargeSQL + `),upstream.consume_raw,upstream.refund_raw,upstream.net_usd` + modelIdentityColumns + `,o.upstream_model_id,` +
+const adminListBodySQL = `SELECT j.id::text,u.account,j.capability,o.display_name,` + adminDisplayStatusSQL + `,` + wallet.EffectiveGenerationChargeSQL + `::text,j.created_at` + billingColumns + `,
+  (j.refunded_points<` + wallet.EffectiveGenerationChargeSQL + ` AND ` + postedChargeSQL + `),
+  COALESCE(to_jsonb(j)->>'settled_ledger_consume_raw',upstream.consume_raw),
+  COALESCE(to_jsonb(j)->>'settled_ledger_refund_raw',upstream.refund_raw),
+  COALESCE(((to_jsonb(j)->>'settled_ledger_consume_raw')::numeric-(to_jsonb(j)->>'settled_ledger_refund_raw')::numeric)::text,upstream.net_usd)` + modelIdentityColumns + `,o.upstream_model_id,` +
 	adminStatusReasonSQL + `,job_state.delivery_status,job_state.settlement_status,job_review.review_reason
 ` + adminJobsFromSQL + `
 LEFT JOIN LATERAL (
@@ -263,9 +267,11 @@ func (r readRepository) userDetail(ctx context.Context, owner, id string) (Gener
 	if r.async {
 		query = asyncUserDetailQuery
 	}
-	j, err := scanGeneration(r.q.QueryRow(ctx, query, id, owner), r.async, evidence.scanTargets()...)
+	var verified bool
+	j, err := scanGeneration(r.q.QueryRow(ctx, query, id, owner), r.async, append(evidence.scanTargets(), &verified)...)
 	if err == nil {
 		j.Details = generationDetails(j.Type, evidence)
+		j.UpstreamBillVerified = verified
 	}
 	return j, err
 }
@@ -297,6 +303,7 @@ func (r readRepository) adminUpstreamDetail(ctx context.Context, id string) (Adm
 		targets = append(targets, j.AsyncTextMetadata.scanTargets()...)
 		targets = append(targets, &j.ResultState, &j.ResultExpiresAt)
 	}
+	targets = append(targets, &j.UpstreamBillVerified)
 	err := r.q.QueryRow(ctx, query, id).Scan(targets...)
 	return j, err
 }

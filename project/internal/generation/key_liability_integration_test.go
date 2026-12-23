@@ -69,7 +69,7 @@ func TestKeyLiabilitiesUnidentifiedSubmissionsPostgres(t *testing.T) {
 			upstream_task_id text, result_reference text, result_expires_at timestamptz, billing_pending_since timestamptz, task_completed_at timestamptz,
 			offering_id uuid, price_version_id uuid, model_billing_snapshot jsonb, validated_parameters jsonb,
 			error_code text, completed_at timestamptz, updated_at timestamptz DEFAULT now(), created_at timestamptz DEFAULT now(),
-			reserved_points numeric DEFAULT 0, charged_points numeric DEFAULT 0, refunded_points numeric DEFAULT 0)`,
+			reserved_points numeric DEFAULT 0, charged_points numeric DEFAULT 0, refunded_points numeric DEFAULT 0, quoted_points numeric DEFAULT 0)`,
 		`CREATE TEMP TABLE upstream_calls (id uuid DEFAULT gen_random_uuid(), job_id uuid, sequence_no int DEFAULT 1, dispatch_review_id uuid,
 			dispatch_activation_id uuid, status text DEFAULT 'unknown', reconciliation_status text DEFAULT 'pending',
 			upstream_model_id text DEFAULT 'image-model', credential_scope text DEFAULT 'scope', dispatch_pricing jsonb, dispatch_constraints jsonb,
@@ -241,7 +241,7 @@ func TestKeyLiabilitiesUnidentifiedSubmissionsPostgres(t *testing.T) {
 	update(`UPDATE generation_jobs SET user_id=$1,status='running',due_points=3,updated_at=statement_timestamp()-interval '2 hours' WHERE id=$2`, testUser, lostResult)
 	update(`UPDATE upstream_calls SET status='accepted',dispatch_activation_id=$2,upstream_request_id='known-bill',reconciliation_status='matched' WHERE job_id=$1`, lostResult, testActivation)
 	queryable := insertUnknown("2 hours")
-	update(`UPDATE generation_jobs SET user_id=$1,status='running',updated_at=statement_timestamp()-interval '2 hours' WHERE id=$2`, testUser, queryable)
+	update(`UPDATE generation_jobs SET user_id=$1,status='running',capability='image_generation',updated_at=statement_timestamp()-interval '2 hours' WHERE id=$2`, testUser, queryable)
 	update(`UPDATE upstream_calls SET status='accepted',dispatch_activation_id=$2,upstream_task_id='known-task' WHERE job_id=$1`, queryable, testActivation)
 	if recovered, err := r.recoverSubmitting(ctx); err != nil || len(recovered) != 1 || recovered[0].JobID != lostResult {
 		t.Fatalf("only unqueryable stale running result should be recovered: %v %v", recovered, err)
@@ -266,8 +266,12 @@ func TestKeyLiabilitiesUnidentifiedSubmissionsPostgres(t *testing.T) {
 	update(`UPDATE upstream_calls SET observed_result='{}' WHERE job_id=$1`, observed)
 	update(`INSERT INTO wallets (user_id,reserved_points) VALUES ($1,2)`, testUser)
 	deadlines, err := r.expireTraceableDeliveries(ctx)
-	if err != nil || len(deadlines) != 1 || deadlines[0].JobID != traceable {
-		t.Fatalf("expected only traceable, unfinished overdue text job: %v %v", deadlines, err)
+	expired := make(map[string]bool)
+	for _, item := range deadlines {
+		expired[item.JobID] = true
+	}
+	if err != nil || len(deadlines) != 2 || !expired[traceable] || !expired[billedText] {
+		t.Fatalf("expected traceable overdue text jobs, including the one with only a matched bill: %v %v", deadlines, err)
 	}
 	for _, step := range []struct{ id, status, call, task, request, code string }{
 		{traceable, "failed", "unknown", "", "original-request", deliveryDeadlineCode},
@@ -275,9 +279,9 @@ func TestKeyLiabilitiesUnidentifiedSubmissionsPostgres(t *testing.T) {
 		{queryable, "failed", "accepted", "known-task", "known-task-bill", mediaDeliveryNoChargeCode},
 		{young, "running", "accepted", "task", "", ""},
 		{observed, "running", "accepted", "task", "", ""},
-		{billedText, "submit_unknown", "unknown", "", "billed-text", ""},
+		{billedText, "failed", "unknown", "", "billed-text", deliveryDeadlineCode},
 	} {
-		if step.id != traceable {
+		if !expired[step.id] {
 			if code, err := r.finishMediaDeadline(ctx, pendingDispatch{JobID: step.id, UserID: testUser}, nil); err != nil || code != step.code {
 				t.Fatalf("media deadline: got %q %v; want %+v", code, err, step)
 			}
@@ -396,6 +400,73 @@ func TestKeyLiabilitiesUnidentifiedSubmissionsPostgres(t *testing.T) {
 				t.Fatalf("released legacy hold or late audit missing: %t, %v", audited, err)
 			}
 		}
+	}
+
+	longVideo := insertUnknown("61 minutes")
+	update(`UPDATE generation_jobs SET user_id=$1,status='running',api_key_id=$3,model_billing_snapshot='{}',updated_at=statement_timestamp()-interval '1 hour' WHERE id=$2`, testUser, longVideo, testKey)
+	update(`UPDATE upstream_calls SET status='accepted',upstream_task_id='long-video',upstream_request_id='long-video-request' WHERE job_id=$1`, longVideo)
+	longItem := pendingDispatch{JobID: longVideo, UserID: testUser}
+	if code, err := r.finishMediaDeadline(ctx, longItem, nil); err != nil || code != "" {
+		t.Fatalf("long video was closed by a soft deadline: %q %v", code, err)
+	}
+	checkLongVideo := func(status, code string) dispatchRecord {
+		t.Helper()
+		d, err := r.readDispatch(ctx, testUser, testKey, longVideo, false)
+		if err != nil || !d.LongVideoPoll || d.Status != status || d.ErrorCode != code || d.TaskID != "long-video" || d.RequestID != "long-video-request" {
+			t.Fatalf("long video state lost identity or changed incorrectly: %+v %v", d, err)
+		}
+		return d
+	}
+	longDispatch := checkLongVideo("running", "")
+	if claimed, err := r.claimLongVideoPoll(ctx, longDispatch); err != nil || !claimed {
+		t.Fatalf("first long video poll not claimed: %t %v", claimed, err)
+	}
+	if claimed, err := r.claimLongVideoPoll(ctx, longDispatch); err != nil || claimed {
+		t.Fatalf("duplicate long video poll was not backed off: %t %v", claimed, err)
+	}
+	if err := r.recordLongVideoPollState(ctx, longDispatch, false); err != nil {
+		t.Fatal(err)
+	}
+	longDispatch = checkLongVideo("submit_unknown", mediaDeliveryUnconfirmedCode)
+	update(`UPDATE generation_jobs SET updated_at=statement_timestamp()-interval '61 seconds' WHERE id=$1`, longVideo)
+	if claimed, err := r.claimLongVideoPoll(ctx, longDispatch); err != nil || !claimed {
+		t.Fatalf("ambiguous poll permanently blocked retry: %t %v", claimed, err)
+	}
+	if err := r.recordLongVideoPollState(ctx, longDispatch, true); err != nil {
+		t.Fatal(err)
+	}
+	longDispatch = checkLongVideo("running", "")
+	if err := r.recordObservation(ctx, longDispatch, []byte(`{"Reference":"aicost-video:long-video"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if claimed, err := r.claimLongVideoPoll(ctx, longDispatch); err != nil || claimed {
+		t.Fatalf("completed video still eligible to poll: %t %v", claimed, err)
+	}
+
+	failedSubmit := insertUnknown("1 second")
+	update(`UPDATE generation_jobs SET user_id=$1,status='submitting',model_billing_snapshot='{}',reserved_points=2 WHERE id=$2`, testUser, failedSubmit)
+	update(`UPDATE upstream_calls SET status='submitting' WHERE job_id=$1`, failedSubmit)
+	update(`UPDATE wallets SET reserved_points=2 WHERE user_id=$1`, testUser)
+	failedDispatch, err := r.readDispatch(ctx, testUser, testKey, failedSubmit, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	failedDispatch.Status, failedDispatch.RequestID, failedDispatch.TaskID = "running", "failed-submit-request", "failed-submit-task"
+	const terminalCode = "content_policy_violation"
+	if err := r.recordFailedMediaSubmit(ctx, failedDispatch, terminalCode); err != nil {
+		t.Fatal(err)
+	}
+	readFailed, err := r.readDispatch(ctx, testUser, testKey, failedSubmit, false)
+	if err != nil || readFailed.Status != "failed" || readFailed.result(true).MediaError != terminalCode ||
+		readFailed.RequestID != failedDispatch.RequestID || readFailed.TaskID != failedDispatch.TaskID {
+		t.Fatalf("terminal submission identity/reason not persisted: %+v %v", readFailed, err)
+	}
+	var settled bool
+	if err := tx.QueryRow(ctx, `SELECT j.reserved_points=0 AND j.due_points IS NULL AND c.status='failed' AND c.reconciliation_status='pending'
+		AND (SELECT count(*) FROM wallet_ledger WHERE source_id=j.id AND entry_type='generation_release' AND delta_available=2)=1
+		AND NOT EXISTS (SELECT 1 FROM usage_records WHERE job_id=j.id)
+		FROM generation_jobs j JOIN upstream_calls c ON c.job_id=j.id WHERE j.id=$1`, failedSubmit).Scan(&settled); err != nil || !settled {
+		t.Fatalf("terminal submission did not release the hold without inventing billing evidence: %t %v", settled, err)
 	}
 
 	for _, complete := range []bool{true, false} {

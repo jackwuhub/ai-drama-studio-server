@@ -47,6 +47,8 @@ type Service struct {
 	Manuals         *skills.ManualStore
 	CredentialScope string
 	Exits           map[string]UpstreamClients
+	// EnableSettledLedgerAdjustments is opt-in. It never enables new submissions.
+	EnableSettledLedgerAdjustments bool
 	// OperatorProbeQuotaPerUSD is the configured diagnostic exit's ledger
 	// conversion; publication tests read the exact saved price conversion.
 	OperatorProbeQuotaPerUSD uint64
@@ -164,6 +166,12 @@ type SubmitResult struct {
 	// InlineImage is available only on the original native media response.
 	// Never persist it or include it in job/status JSON.
 	InlineImage []byte `json:"-"`
+	// MediaError contains only a normalized terminal code. The native media
+	// surface maps it to fixed public copy; never expose raw provider errors.
+	MediaError string `json:"-"`
+	// MediaDeliveryUnconfirmed preserves the underlying submit_unknown phase,
+	// while the native media surface can distinguish known-ID delivery review.
+	MediaDeliveryUnconfirmed bool `json:"-"`
 }
 
 type dispatchContract struct {
@@ -905,6 +913,7 @@ func (s *Service) submitWithHandoff(ctx context.Context, tx pgx.Tx, req SubmitRe
 			textOutputErr, err = err, nil
 		}
 		d.RequestID = text.RequestID
+		logTextBillingEvidence(work, d, upstreamWire, text)
 		if err != nil {
 			kind := "unclassified"
 			switch {
@@ -969,6 +978,7 @@ func (s *Service) submitWithHandoff(ctx context.Context, tx pgx.Tx, req SubmitRe
 			return d.result(false), ErrReconciliation
 		}
 		d.Status = "failed"
+		d.ErrorCode = "UPSTREAM_NOT_SENT"
 		if d.Capability != "text" {
 			return d.result(false), err
 		}
@@ -980,7 +990,12 @@ func (s *Service) submitWithHandoff(ctx context.Context, tx pgx.Tx, req SubmitRe
 	callStatus := "accepted"
 	d.Status = "running"
 	submitErr := err
-	if submitErr != nil {
+	terminalMedia := isGeneratedMedia(d.Capability) && submitErr == nil && d.TaskID != "" && failedUpstream(upstreamStatus)
+	terminalText := d.Capability == "text" && errors.Is(submitErr, textstream.ErrTerminalResponse) && text.FailureCode != ""
+	if terminalText {
+		failureCode = text.FailureCode
+	}
+	if submitErr != nil && !terminalText {
 		d.Status, callStatus = "submit_unknown", "unknown"
 		if d.Capability != "text" {
 			slog.WarnContext(work, "media dispatch outcome unconfirmed", "job_id", d.JobID, "capability", d.Capability,
@@ -989,7 +1004,7 @@ func (s *Service) submitWithHandoff(ctx context.Context, tx pgx.Tx, req SubmitRe
 	}
 	var observation *observedGeneration
 	var observationErr error
-	if submitErr == nil && !failedUpstream(upstreamStatus) {
+	if submitErr == nil && !terminalMedia {
 		observation, observationErr = synchronousObservation(d, contract, upstreamPrice.Unit(), img, text, req.rawMedia != "")
 		if observationErr != nil && d.TaskID == "" {
 			d.Status, callStatus = "submit_unknown", "unknown"
@@ -997,6 +1012,9 @@ func (s *Service) submitWithHandoff(ctx context.Context, tx pgx.Tx, req SubmitRe
 	}
 	persistDispatch, stopDispatch := context.WithTimeout(context.WithoutCancel(work), 10*time.Second)
 	saveErr := s.updateDispatch(persistDispatch, func(r repository) error {
+		if terminalMedia || terminalText {
+			return r.recordFailedMediaSubmit(persistDispatch, d, upstreamFailureCode(upstreamStatus, failureCode))
+		}
 		raw, err := r.encodeObservation(persistDispatch, observation)
 		if err != nil {
 			return err
@@ -1014,16 +1032,30 @@ func (s *Service) submitWithHandoff(ctx context.Context, tx pgx.Tx, req SubmitRe
 		}
 		return d.result(false), ErrReconciliation
 	}
+	if terminalText {
+		d.Status, d.ErrorCode = "failed", upstreamFailureCode("rejected", failureCode)
+		return d.result(false), &VerifiedTextUpstreamError{Code: d.ErrorCode}
+	}
 	if submitErr != nil || observationErr != nil {
 		return d.result(false), ErrReconciliation
 	}
-	if failedUpstream(upstreamStatus) {
-		persist, stop := context.WithTimeout(context.WithoutCancel(work), 10*time.Second)
-		defer stop()
-		d, err = s.recordUpstreamFailure(persist, d, upstreamStatus, failureCode)
-		return d.result(false), err
+	if terminalMedia {
+		d.Status, d.ErrorCode = "failed", upstreamFailureCode(upstreamStatus, failureCode)
+		return d.result(false), nil
 	}
 	d.Downloadable = observation != nil && observation.Expires != nil && observation.Expires.After(time.Now())
+	if responseBilling && observation != nil && !observation.UsageUnavailable {
+		// The observation is durable first. A transient accounting failure must
+		// not turn a completed generation into a retry or erase its evidence.
+		chargeCtx, stop := context.WithTimeout(context.WithoutCancel(work), 2*time.Second)
+		settled, settleErr := s.reconcile(chargeCtx, req.UserID, d, *observation, contract, upstreamPrice, nil, false)
+		stop()
+		if settleErr == nil {
+			d = settled
+		} else {
+			slog.WarnContext(work, "observed usage settlement deferred", "job_id", d.JobID, "model", d.Model)
+		}
+	}
 	result := d.result(false)
 	if textOutputErr != nil {
 		return result, textOutputErr
@@ -1060,6 +1092,9 @@ func synchronousObservation(d dispatchRecord, contract dispatchContract, unit pr
 			observation.Usage, err = textUsage(text)
 			// Preserve completion but never infer billable units from missing usage.
 			observation.UsageUnavailable = err != nil
+			if contract.BillingMode == models.BillingResponseUsage && unit == pricing.Token {
+				observation.UsageUnavailable = observation.UsageUnavailable || !explicitResponseCacheUsage(text)
+			}
 		}
 	case "image_generation", "image_edit":
 		if img.ResultReference() == "" && len(img.ImageBytes()) == 0 {
@@ -1153,6 +1188,10 @@ func (s *Service) lookup(ctx context.Context, userID, keyID, jobID string, conte
 
 func (d dispatchRecord) result(replayed bool) SubmitResult {
 	result := SubmitResult{JobID: d.JobID, Status: d.Status, Replayed: replayed}
+	if isGeneratedMedia(d.Capability) && (d.Status == "failed" || d.Status == "expired") {
+		result.MediaError = d.ErrorCode
+	}
+	result.MediaDeliveryUnconfirmed = d.Capability == "video_generation" && d.Status == "submit_unknown" && d.ErrorCode == mediaDeliveryUnconfirmedCode
 	if d.Downloadable {
 		result.Output = json.RawMessage(`{"download_available":true}`)
 	}

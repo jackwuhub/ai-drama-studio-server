@@ -89,10 +89,13 @@ func (s Store) SettlePostpayTx(ctx context.Context, tx pgx.Tx, req PostpaySettle
 		return PostpaySettlementResult{}, err
 	}
 	var charge wallet.Amount
-	if job.priceSource.BillingMode == models.BillingResponseUsage && evidence.Source != "upstream_response" {
+	responseFallback := job.priceSource.BillingMode == models.BillingResponseUsage && evidence.Source == "upstream_log" &&
+		job.priceSource.Provider == "aicost" && job.billingUnit == string(pricing.Token) && job.priceSource.PriceMultiplier != "" &&
+		frozenPointsEqualOne(job.priceSource.AICostBilling)
+	if job.priceSource.BillingMode == models.BillingResponseUsage && evidence.Source != "upstream_response" && !responseFallback {
 		return PostpaySettlementResult{}, ErrEvidence
 	}
-	if job.priceSource.PriceMultiplier != "" && job.priceSource.BillingMode != models.BillingResponseUsage {
+	if responseFallback || job.priceSource.PriceMultiplier != "" && job.priceSource.BillingMode != models.BillingResponseUsage {
 		charge, err = ledgerCharge(job, evidence)
 	} else {
 		charge, err = pricing.Calculate(rule, req.Usage)
@@ -181,6 +184,14 @@ func ledgerCharge(job postpayJob, evidence PostpayEvidence) (wallet.Amount, erro
 	points.Mul(points, big.NewRat(1_000_000, 1))
 	micropoints := new(big.Int).Quo(points.Num(), points.Denom())
 	return wallet.ParseAmount(new(big.Rat).SetFrac(micropoints, big.NewInt(1_000_000)).FloatString(6))
+}
+
+func frozenPointsEqualOne(billing *models.AICostBilling) bool {
+	if billing == nil {
+		return false
+	}
+	conversion, ok := new(big.Rat).SetString(billing.PointsPerUSD)
+	return ok && conversion.Cmp(big.NewRat(1, 1)) == 0
 }
 
 // netUpstreamAmount accepts only amounts already checked by the evidence verifier.

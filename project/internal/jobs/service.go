@@ -88,28 +88,29 @@ type GenerationSummary struct {
 // result_reference as an arbitrary URL.
 type Generation struct {
 	AsyncTextMetadata
-	ID                  string              `json:"id"`
-	OfferingID          string              `json:"-"`
-	Type                string              `json:"type"`
-	Model               string              `json:"model"`
-	ModelID             string              `json:"model_id,omitempty"`
-	Icon                string              `json:"icon,omitempty"`
-	Status              string              `json:"status"`
-	StatusReason        string              `json:"status_reason,omitempty"`
-	DeliveryStatus      string              `json:"delivery_status"`
-	SettlementStatus    string              `json:"settlement_status"`
-	ChargedPoints       string              `json:"charged_points"`
-	ActualChargedPoints *string             `json:"actual_charged_points"`
-	RefundedPoints      string              `json:"refunded_points"`
-	ReservedPoints      string              `json:"reserved_points"`
-	DuePoints           *string             `json:"due_points"`
-	CreatedAt           time.Time           `json:"created_at"`
-	UpdatedAt           time.Time           `json:"updated_at"`
-	DownloadAvailable   bool                `json:"download_available"`
-	ResultState         string              `json:"result_state,omitempty"`
-	ResultExpiresAt     *time.Time          `json:"result_expires_at,omitempty"`
-	Progress            *GenerationProgress `json:"progress,omitempty"`
-	Details             *GenerationDetails  `json:"details,omitempty"`
+	ID                   string              `json:"id"`
+	OfferingID           string              `json:"-"`
+	Type                 string              `json:"type"`
+	Model                string              `json:"model"`
+	ModelID              string              `json:"model_id,omitempty"`
+	Icon                 string              `json:"icon,omitempty"`
+	Status               string              `json:"status"`
+	StatusReason         string              `json:"status_reason,omitempty"`
+	DeliveryStatus       string              `json:"delivery_status"`
+	SettlementStatus     string              `json:"settlement_status"`
+	ChargedPoints        string              `json:"charged_points"`
+	ActualChargedPoints  *string             `json:"actual_charged_points"`
+	RefundedPoints       string              `json:"refunded_points"`
+	ReservedPoints       string              `json:"reserved_points"`
+	DuePoints            *string             `json:"due_points"`
+	CreatedAt            time.Time           `json:"created_at"`
+	UpdatedAt            time.Time           `json:"updated_at"`
+	DownloadAvailable    bool                `json:"download_available"`
+	ResultState          string              `json:"result_state,omitempty"`
+	ResultExpiresAt      *time.Time          `json:"result_expires_at,omitempty"`
+	Progress             *GenerationProgress `json:"progress,omitempty"`
+	Details              *GenerationDetails  `json:"details,omitempty"`
+	UpstreamBillVerified bool                `json:"upstream_bill_verified,omitempty"`
 }
 
 type AdminJob struct {
@@ -143,18 +144,19 @@ type AdminJob struct {
 // retrieval information, user content, or extra billing data.
 type AdminMediaDetail struct {
 	AsyncTextMetadata
-	ID                string             `json:"id"`
-	Type              string             `json:"type"`
-	Details           *GenerationDetails `json:"details,omitempty"`
-	UpstreamRequestID string             `json:"upstream_request_id,omitempty"`
-	CanManuallySettle bool               `json:"can_manually_settle,omitempty"`
-	CanClose          bool               `json:"can_close,omitempty"`
-	Status            string             `json:"status,omitempty"`
-	DeliveryStatus    string             `json:"delivery_status,omitempty"`
-	StatusReason      string             `json:"status_reason,omitempty"`
-	ReviewReason      string             `json:"review_reason,omitempty"`
-	ResultState       string             `json:"result_state,omitempty"`
-	ResultExpiresAt   *time.Time         `json:"result_expires_at,omitempty"`
+	ID                   string             `json:"id"`
+	Type                 string             `json:"type"`
+	Details              *GenerationDetails `json:"details,omitempty"`
+	UpstreamRequestID    string             `json:"upstream_request_id,omitempty"`
+	CanManuallySettle    bool               `json:"can_manually_settle,omitempty"`
+	CanClose             bool               `json:"can_close,omitempty"`
+	Status               string             `json:"status,omitempty"`
+	DeliveryStatus       string             `json:"delivery_status,omitempty"`
+	StatusReason         string             `json:"status_reason,omitempty"`
+	ReviewReason         string             `json:"review_reason,omitempty"`
+	ResultState          string             `json:"result_state,omitempty"`
+	ResultExpiresAt      *time.Time         `json:"result_expires_at,omitempty"`
+	UpstreamBillVerified bool               `json:"upstream_bill_verified,omitempty"`
 }
 
 type UserFilter struct {

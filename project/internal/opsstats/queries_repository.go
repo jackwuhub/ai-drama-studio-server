@@ -5,6 +5,7 @@ import (
 
 	"ai-drama-studio-server/internal/jobs"
 	"ai-drama-studio-server/internal/jobstate"
+	"ai-drama-studio-server/internal/wallet"
 )
 
 const lockRefreshSQL = `SELECT pg_try_advisory_xact_lock($1)`
@@ -30,8 +31,10 @@ const refreshSQL = `WITH bounds AS (
 ), evidence AS (
   SELECT to_timestamp(floor(extract(epoch FROM j.created_at) / 1800) * 1800) AS bucket_start,
     j.offering_id, j.capability, j.status, j.charged_points, j.refunded_points, charge.points AS charge_points,
+    ` + wallet.EffectiveGenerationChargeSQL + ` AS effective_points,
     COALESCE(credit.points, 0) AS refund_points, upstream.n AS call_count,
-    upstream.matched_cost, upstream.net_usd, CASE
+    upstream.matched_cost, COALESCE((to_jsonb(j)->>'settled_ledger_consume_raw')::numeric
+      -(to_jsonb(j)->>'settled_ledger_refund_raw')::numeric,upstream.net_usd) AS net_usd, CASE
       WHEN billing.rate ~ '^[0-9]{1,30}(\.[0-9]{1,30})?$'
       THEN billing.rate::numeric
     END AS rate
@@ -65,13 +68,13 @@ const refreshSQL = `WITH bounds AS (
   ) upstream ON true
 ), amounts AS (
   SELECT bucket_start, offering_id, capability, status, net_usd, rate,
-    COALESCE(charge_points, 0) AS charged_points, refund_points,
-    COALESCE(charge_points, 0) - refund_points AS net_points,
+    CASE WHEN charge_points=charged_points THEN effective_points ELSE COALESCE(charge_points,0) END AS charged_points, refund_points,
+    (CASE WHEN charge_points=charged_points THEN effective_points ELSE COALESCE(charge_points,0) END) - refund_points AS net_points,
     (call_count > 0 OR status IN ('succeeded','settlement_pending','submit_unknown')
       OR charge_points IS NOT NULL OR charged_points <> 0 OR refunded_points <> 0 OR refund_points <> 0) AS candidate,
     COALESCE(matched_cost AND rate>0
       AND charge_points=charged_points AND refund_points=refunded_points
-      AND refund_points>=0 AND refund_points<=charge_points, false) AS matched
+       AND refund_points>=0 AND refund_points<=effective_points, false) AS matched
   FROM evidence
 ), inserted AS (
   INSERT INTO public.ops_stats_half_hour (bucket_start,jobs,succeeded,failed,submit_unknown,settlement_pending,

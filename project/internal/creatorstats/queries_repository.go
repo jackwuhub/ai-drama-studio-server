@@ -42,7 +42,13 @@ const eventRowsSQL = `
     AND a.resource_type='generation_job' AND a.outcome='succeeded'
   LEFT JOIN public.generation_jobs j ON j.id=a.resource_id AND j.user_id=l.user_id
   WHERE l.occurred_at >= $1 AND l.occurred_at < $2 AND l.entry_type='generation_refund'
-    AND l.delta_available+l.delta_reserved > 0 AND l.delta_available+l.delta_reserved < 'NaN'::numeric OWNER_WALLET`
+     AND l.delta_available+l.delta_reserved > 0 AND l.delta_available+l.delta_reserved < 'NaN'::numeric OWNER_WALLET
+   UNION ALL
+   SELECT l.occurred_at,l.user_id,j.offering_id,j.api_key_id,0::bigint,
+     GREATEST(0,-l.delta_available),GREATEST(0,l.delta_available)
+   FROM public.wallet_ledger l
+   JOIN public.generation_jobs j ON j.id=(to_jsonb(l)->>'settled_ledger_job_id')::uuid AND j.user_id=l.user_id
+   WHERE l.occurred_at >= $1 AND l.occurred_at < $2 AND l.entry_type='generation_ledger_adjustment' OWNER_WALLET`
 
 const dayMarkersSQL = `SELECT bucket_start FROM public.creator_stats_hourly
 WHERE user_id IS NULL AND bucket_start >= $1 AND bucket_start < $2`

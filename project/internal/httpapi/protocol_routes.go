@@ -310,6 +310,19 @@ func parseTextProtocolInput(raw []byte, protocol generation.TextProtocol) (proto
 }
 
 func protocolGenerationError(err error) (int, string, string) {
+	var upstreamFailure *generation.VerifiedTextUpstreamError
+	if errors.As(err, &upstreamFailure) {
+		switch upstreamFailure.Code {
+		case "content_filter", "content_policy_violation":
+			return http.StatusBadRequest, "content_policy_violation", "The upstream model rejected the content."
+		case "invalid_request_error", "invalid_parameter":
+			return http.StatusBadRequest, "invalid_generation_parameters", "The upstream model rejected a generation parameter."
+		case "rate_limit_exceeded":
+			return http.StatusTooManyRequests, "rate_limit_exceeded", "The upstream model is temporarily rate limited."
+		default:
+			return http.StatusBadGateway, "upstream_rejected", "The upstream model rejected the generation."
+		}
+	}
 	status, code, _ := generationErrorDetails(err)
 	switch {
 	case errors.Is(err, generation.ErrTextQuota):

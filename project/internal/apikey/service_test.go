@@ -92,7 +92,7 @@ const (
 )
 
 func TestJobSummarySQLOnlyExposesScopedPublicFields(t *testing.T) {
-	for _, condition := range []string{"WHERE j.user_id=$1::uuid AND j.api_key_id=$2::uuid", "(j.created_at,j.id)<($3::timestamptz,$4::uuid)", "ORDER BY j.created_at DESC,j.id DESC LIMIT $5", "j.offering_id::text", "j.charged_points::text", "j.refunded_points::text"} {
+	for _, condition := range []string{"WHERE j.user_id=$1::uuid AND j.api_key_id=$2::uuid", "(j.created_at,j.id)<($3::timestamptz,$4::uuid)", "ORDER BY j.created_at DESC,j.id DESC LIMIT $5", "j.offering_id::text", "settled_ledger_effective_points')::numeric,j.charged_points)::text", "j.refunded_points::text"} {
 		if !strings.Contains(jobSummariesSQL, condition) {
 			t.Fatalf("missing SQL clause %q", condition)
 		}

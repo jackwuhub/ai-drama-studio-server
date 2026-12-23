@@ -6,7 +6,7 @@ import type { CapabilitySaveStatus, CreateOperatorModelResult, NewOperatorModelS
 import type { WorkspaceState } from '../../workspace/use-workspace'
 import { formatBusinessNumber, formatBusinessPercent } from '../../shared/business-number'
 import { modelModeLabels as modeLabels, modeSummary, protocolLabels } from '../../shared/model-catalog'
-import { compareChannelPrices, displayPriceRate, listingPriceSummary, modelTestBlocker, priceFieldLabels, publicationBlocker, textListingPrice } from './pricing'
+import { compareChannelPrices, displayPriceRate, modelTestBlocker, priceFieldLabels, publicationBlocker } from './pricing'
 import { effectivePriceNoticeRows } from './price-notice'
 import ModelListingPrice from './ModelListingPrice.vue'
 import ModelOperationsModal from './ModelOperationsModal.vue'
@@ -382,9 +382,6 @@ function displayComparedPrice(value?: string) {
   const formatted = formatBusinessNumber(value)
   return formatted === '—' ? formatted : `¥${formatted}`
 }
-const listingPrices = computed(() => new Map([...pendingRows.value, ...(props.state.upstreamOfferings ?? [])].map(item => [item.offering_id,
-  { ...listingPriceSummary(item), textPrice: item.capability === 'text' ? textListingPrice(item) : undefined },
-])))
 function offeringStatus(offering: UpstreamOffering) {
   if (offering.status === 'published') return '已上架'
   if (offering.status === 'retired') return '已退役'
@@ -601,7 +598,7 @@ async function acknowledgeChange(id: string) {
             <span class="model-channel">渠道：{{ modelChannelName(record) }}</span>
           </div>
         </template></a-table-column>
-        <a-table-column key="price" title="价格" :width="175"><template #default="{ record }"><ModelListingPrice :price="listingPrices.get(record.offering_id)" /></template></a-table-column>
+        <a-table-column key="price" title="价格" align="right" :width="175"><template #default="{ record }"><ModelListingPrice :offering="record" /></template></a-table-column>
         <a-table-column key="actions" title="操作" fixed="right" :width="190"><template #default="{ record }">
           <ModelRowActions :model-name="record.display_name || record.model_id" :published="false" removable
             :publication-blocker="publicationBlocker(record)" :disabled="state.busy || removingOfferings.has(record.offering_id)"
@@ -627,7 +624,7 @@ async function acknowledgeChange(id: string) {
             <span class="model-channel">渠道：{{ modelChannelName(record) }}</span>
           </div>
         </template></a-table-column>
-        <a-table-column key="price" title="价格" :width="175"><template #default="{ record }"><ModelListingPrice :price="listingPrices.get(record.offering_id)" /></template></a-table-column>
+        <a-table-column key="price" title="价格" align="right" :width="175"><template #default="{ record }"><ModelListingPrice :offering="record" /></template></a-table-column>
         <a-table-column key="channel-actions" title="操作" fixed="right" :width="144"><template #default="{ record }">
           <ModelRowActions :model-name="record.display_name || record.model_id" published :disabled="state.busy"
             @toggle-listing="unpublishOffering(record)" @configure="openChannelOperations(record)" />
@@ -669,8 +666,8 @@ async function acknowledgeChange(id: string) {
             </div>
           </template>
         </a-table-column>
-        <a-table-column key="cost" title="价格" :width="190">
-          <template #default="{ record }"><ModelListingPrice :price="listingPrices.get(officialOffering(record)?.offering_id ?? '')" /></template>
+        <a-table-column key="cost" title="价格" align="right" :width="190">
+          <template #default="{ record }"><ModelListingPrice :offering="officialOffering(record)" /></template>
         </a-table-column>
         <a-table-column key="offerings" title="操作" fixed="right" :width="144">
           <template #default="{ record }">

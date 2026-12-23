@@ -787,7 +787,29 @@ func (r pgCatalogRepository) listOfferings(ctx context.Context, now time.Time) (
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
+	for _, item := range items {
+		if item.Status == "published" {
+			projected, err := NewPublicStore(r.pool).ListPublic(ctx, "", nil, now)
+			if err != nil && !errors.Is(err, ErrReviewUnavailable) {
+				return nil, err
+			}
+			attachPublishedDisplayPrices(items, projected)
+			break
+		}
+	}
 	return items, nil
+}
+
+func attachPublishedDisplayPrices(items []OperatorOffering, projected []PublicModel) {
+	prices := make(map[string]PublicPrice, len(projected))
+	for _, model := range projected {
+		prices[model.OfferingID] = model.Price
+	}
+	for i := range items {
+		if price, ok := prices[items[i].OfferingID]; ok && items[i].Status == "published" {
+			items[i].PublishedDisplayPrice = &price
+		}
+	}
 }
 
 func operatorOfferingActivationJoin(query string) string {

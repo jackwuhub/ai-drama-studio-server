@@ -249,7 +249,12 @@ async function confirmClose() {
         <template v-if="inspectedFailureReason">
           <dt>失败原因</dt><dd>{{ inspectedFailureReason }}</dd>
         </template>
-           <dt>账务状态</dt><dd>{{ taskSettlementLabel(liveTask) }}<div v-if="!neverSent(liveTask) && taskSettlementReason(liveTask.settlement_status)" class="muted">{{ taskSettlementReason(liveTask.settlement_status) }}</div></dd>
+         <dt>账务状态</dt>
+         <dd>
+           {{ taskSettlementLabel(liveTask) }}
+           <div v-if="!neverSent(liveTask) && taskSettlementReason(liveTask.settlement_status)" class="muted">{{ taskSettlementReason(liveTask.settlement_status) }}</div>
+           <div v-if="mediaDetail?.upstream_bill_verified === true" class="muted">上游账单已复核。</div>
+         </dd>
          <template v-if="!neverSent(liveTask)">
            <dt>上游 Request ID</dt>
            <dd>

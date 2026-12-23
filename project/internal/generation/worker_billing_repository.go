@@ -10,6 +10,32 @@ import (
 	"ai-drama-studio-server/internal/wallet"
 )
 
+// Settlement from an exact original bill never changes the failed delivery.
+// An expired or operator-closed task isn't proof of provider failure.
+func (r repository) settleTerminatedMediaLedger(ctx context.Context, call unconfirmedLedgerCall, d dispatchRecord, e PostpayEvidence) (bool, error) {
+	if !d.LedgerPriced || d.BillPosted || e.UpstreamEventID != call.request || call.request == "" {
+		return false, nil
+	}
+	req := PostpaySettlementRequest{UserID: call.owner, JobID: call.job, CallID: call.call}
+	job, err := r.lockPostpayJob(ctx, req)
+	if err != nil {
+		return false, err
+	}
+	if job.status != string(Failed) || job.callStatus != "failed" || job.requestID != call.request ||
+		job.priceSource.Provider != "aicost" || !frozenPointsEqualOne(job.priceSource.AICostBilling) || !verifiedProviderFailureCode(d.ErrorCode) {
+		return false, nil
+	}
+	posted, err := r.hasPostpayCharge(ctx, req)
+	if err != nil || posted {
+		return posted, err
+	}
+	e, err = normalizePostpayEvidence(&e)
+	if err != nil {
+		return false, err
+	}
+	return true, r.applyUnconfirmedVerifiedBill(ctx, req, job, e)
+}
+
 // applyWorkerBill keeps accounting independent of delivery. The user, job
 // and call are locked in the same order as synchronous settlement and refunds.
 func (r repository) applyWorkerBill(ctx context.Context, call unconfirmedLedgerCall, d dispatchRecord, price models.AICostUSDPricing, e PostpayEvidence) error {

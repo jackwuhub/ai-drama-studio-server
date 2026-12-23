@@ -67,6 +67,39 @@ func TestRawMediaStatusPublishesVerifiedResultBeforeSettlement(t *testing.T) {
 	}
 }
 
+func TestRawMediaTerminalErrorsKeepTaskAndDoNotLeakProviderText(t *testing.T) {
+	for _, tc := range []struct {
+		method, phase, code, want string
+		deliveryUnconfirmed       bool
+	}{
+		{http.MethodGet, "failed", "content_policy_violation", "content_policy_violation", false},
+		{http.MethodPost, "failed", "private-token:https://example.test/signed", "UPSTREAM_FAILED", false},
+		{http.MethodGet, "expired", "MEDIA_SUBMIT_TIMEOUT_NO_CHARGE", "MEDIA_SUBMIT_TIMEOUT_NO_CHARGE", false},
+		{http.MethodGet, "submit_unknown", "UPSTREAM_FAILED", "", false},
+		{http.MethodGet, "submit_unknown", "", "", true},
+	} {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(tc.method, "/v1/videos/"+testRawMediaJob, nil)
+		res := generation.SubmitResult{JobID: testRawMediaJob, Status: tc.phase, MediaError: tc.code, MediaDeliveryUnconfirmed: tc.deliveryUnconfirmed}
+		writeRawMedia(c, &rawMediaRoutesFake{}, "owner-user", "owner-key", generation.RawVideo, res, nil, "")
+		var payload struct {
+			TaskID         string `json:"task_id"`
+			DeliveryStatus string `json:"delivery_status"`
+			Error          struct {
+				Code    string `json:"code"`
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &payload); err != nil || w.Code != http.StatusOK || payload.TaskID != testRawMediaJob ||
+			payload.Error.Code != tc.want || (payload.Error.Message != "") != (tc.want != "") ||
+			(payload.DeliveryStatus == "unconfirmed") != tc.deliveryUnconfirmed ||
+			w.Header().Get("X-Generation-Job-Id") != testRawMediaJob || strings.Contains(w.Body.String(), "private-token") {
+			t.Fatalf("unsafe/missing terminal response: %d %s (%v)", w.Code, w.Body.String(), err)
+		}
+	}
+}
+
 func TestRawImageInlineOnlyIsDeliveredOnPOST(t *testing.T) {
 	var pixels bytes.Buffer
 	if err := png.Encode(&pixels, image.NewRGBA(image.Rect(0, 0, 2, 3))); err != nil {

@@ -106,7 +106,7 @@ onBeforeUnmount(() => detailRequest?.abort())
     <a-empty v-else-if="state.publicModelsLoaded && !state.publicModels.length" description="当前暂无上架模型" />
     <a-empty v-else-if="state.publicModels.length" :description="search.trim() ? '没有匹配的模型' : '当前分类没有已发布模型'" />
     <a-empty v-else description="目录尚未加载；请刷新查看已发布模型" />
-    <p v-if="cards.length" class="catalog-note muted">卡片显示平台向用户收取的积分单价。售价仅供参考，实际扣费以「积分消耗记录」为准。连通率为统计数据，不代表本次调用一定成功。</p>
+    <p v-if="cards.length" class="catalog-note muted">按 Token 计费时，卡片显示未缓存输入和输出中可核实的较低单价，详情可查看各项单价。售价仅供参考，实际扣费以「积分消耗记录」为准。连通率为统计数据，不代表本次调用一定成功。</p>
     <details v-if="cards.some(model => model.price?.unit === 'token')" class="token-pricing-example">
       <summary>如何理解每 100 万 Token 的参考价？</summary>
       <p>计算示例（非实际报价）：若未缓存输入和输出每 100 万 Token 分别为 10 和 40 积分，使用 80 万输入及 20 万输出、且无缓存，参考消耗为 16 积分。</p>

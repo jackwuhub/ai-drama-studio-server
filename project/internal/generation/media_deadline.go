@@ -3,10 +3,28 @@ package generation
 import (
 	"context"
 	"log/slog"
+	"strings"
 	"time"
 
 	"ai-drama-studio-server/internal/workermetrics"
 )
+
+const mediaDeliveryUnconfirmedCode = "MEDIA_DELIVERY_UNCONFIRMED"
+
+func activeVideoUpstream(state string) bool {
+	switch strings.ToLower(state) {
+	case "queued", "submitted", "pending", "processing", "running", "in_progress", "not_start":
+		return true
+	}
+	return false
+}
+
+func (s *Service) recordLongVideoPoll(ctx context.Context, d dispatchRecord, active bool) {
+	if !d.LongVideoPoll || len(d.Observation) != 0 || (active && d.Status != "submit_unknown") {
+		return
+	}
+	_ = s.updateDispatch(ctx, func(r repository) error { return r.recordLongVideoPollState(ctx, d, active) })
+}
 
 func (s *Service) finalizeMediaDeadline(ctx context.Context, logger *slog.Logger, item pendingDispatch, monitors ...*workermetrics.Reconciliation) {
 	// Give provider reads a small, independent budget. Neither a hung GET nor
@@ -15,6 +33,10 @@ func (s *Service) finalizeMediaDeadline(ctx context.Context, logger *slog.Logger
 	d, err := s.lookup(check, item.UserID, "", item.JobID, false)
 	var evidence *PostpayEvidence
 	if err == nil {
+		if d.Capability == "video_generation" && d.TaskID != "" && d.Status != string(Failed) {
+			stopCheck()
+			return // A recovered video ID moves the row to normal/backed-off delivery polling.
+		}
 		if d.TaskID != "" && d.Status != string(Failed) {
 			poll, cancel := context.WithTimeout(check, 4*time.Second)
 			_, _ = s.refreshDispatch(poll, item.UserID, "", d, "deadline")

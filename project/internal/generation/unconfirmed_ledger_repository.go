@@ -16,6 +16,10 @@ import (
 type unconfirmedLedgerCall struct{ job, owner, call, request string }
 
 const mediaNoChargeTerminalSQL = `(j.status='failed' AND to_jsonb(j)->>'error_code' IN ('` + mediaSubmitNoChargeCode + `','` + mediaDeliveryNoChargeCode + `','` + mediaDeliveryCostAbsorbedCode + `'))`
+const providerFailedSQL = `(j.status='failed' AND c.status='failed' AND c.completed_at IS NOT NULL AND c.observed_result IS NULL
+ AND to_jsonb(j)->>'error_code' IN ('UPSTREAM_FAILED','upstream_rejected','upstream_cancelled','content_policy_violation','content_filter',
+ 'invalid_request_error','invalid_parameter','model_not_found','insufficient_quota','rate_limit_exceeded','server_error')
+ AND NOT EXISTS (SELECT 1 FROM public.wallet_ledger l WHERE l.entry_type='generation_charge' AND l.source_id=j.id AND l.user_id=j.user_id))`
 
 // Claims are shared across API nodes. Older audit matches still require a
 // fresh lookup; they were not checked against the admission quota unit.
@@ -28,7 +32,7 @@ const claimUnconfirmedLedgerSQL = `WITH candidate AS (
      AND ((` + ledgerRecoverableMediaSQL + ` AND c.submitted_at <= statement_timestamp()-interval '5 minutes')
        OR (` + mediaNoChargeTerminalSQL + ` AND GREATEST(j.updated_at,j.completed_at) >= statement_timestamp()-interval '24 hours'
            AND (a.call_id IS NULL OR a.checked_at <= statement_timestamp()-interval '30 minutes'))
-       OR (` + ledgerDeadlineMediaSQL + ` AND j.completed_at >= statement_timestamp()-interval '24 hours')
+        OR ((` + ledgerDeadlineMediaSQL + ` OR ` + providerFailedSQL + `) AND j.completed_at >= statement_timestamp()-interval '24 hours')
        OR (NOT (` + dispatchResponsePricedSQL + `)
      AND ((j.status='submit_unknown' AND c.status='unknown' AND c.submitted_at <= statement_timestamp()-interval '10 minutes')
         OR (j.status='running' AND to_jsonb(c)->>'observed_result' IS NULL AND c.submitted_at <= statement_timestamp()-interval '5 minutes')
@@ -126,6 +130,21 @@ func (s *Service) checkOutstandingLedger(ctx context.Context, logger *slog.Logge
 	if _, err := s.recoverLedgerTask(ctx, call, d, usage); err != nil {
 		failed(workermetrics.ErrorWorkerTaskFailed)
 		logger.Warn("generation ledger task recovery deferred", "job_id", call.job)
+	}
+	if d.Status == string(Failed) {
+		if verifiedProviderFailureCode(d.ErrorCode) && d.LedgerPriced && contract.BillingMode != models.BillingResponseUsage {
+			var settled bool
+			if err := s.updateDispatch(ctx, func(r repository) error {
+				var err error
+				settled, err = r.settleTerminatedMediaLedger(ctx, call, d, PostpayEvidence{Source: "upstream_log", UpstreamEventID: call.request, ConsumeRaw: consume, RefundRaw: refund})
+				return err
+			}); err != nil || settled {
+				if err != nil {
+					failed(workermetrics.ErrorWorkerTaskFailed)
+				}
+				return
+			}
+		}
 	}
 	if d.Status == string(Failed) && isGeneratedMedia(d.Capability) {
 		var auditOnly bool

@@ -199,6 +199,10 @@ curl 'https://api.yuchuangworks.com/v1/videos' \
 
 图片和视频的异步回执可能为 `202`，记下 `task_id`；也可记录 `X-Generation-Job-Id`。这是平台任务 ID，后续统一查询。标准文本流按各自协议解析，不等待平台包装接口才有的 `result` 事件。
 
+- 使用原提交 Key 查询 `GET /v1/images/generations/:id` 或 `GET /v1/videos/:id`。终态失败以 `status: "failed"` 和 `error.code` / `error.message` 表达，并保留平台任务 ID；`error` 仅包含固定代码与说明，不透传上游原文。终态失败本身不证明上游费用为零。
+- 提交响应为 `502`、超时或 `submit_unknown` 时，不要自动换幂等键重发；已获得任务 ID 则查原任务。媒体没有可查询的上游任务 ID 时，平台保留约 15 分钟核对窗口；无用户账单而本地关单，不代表上游未接收或已取消。
+- 已获得上游任务 ID 的视频，超过 60 分钟后平台降低上游查询频率，不会仅因耗时或查状态失败就把任务标为终态。此时暂不能核实交付会返回 `status: "submit_unknown"`、`delivery_status: "unconfirmed"`，继续查询原平台任务即可；有可靠进度或结果后状态会更新。
+
 ## 4. 登录
 
 使用用户在网页平台已注册的账号。客户端不提供注册功能。

@@ -3,10 +3,8 @@ package generation
 import (
 	"context"
 	"errors"
-	"strings"
 
 	"ai-drama-studio-server/internal/aicost"
-	"ai-drama-studio-server/internal/jobstate"
 	"ai-drama-studio-server/internal/textstream"
 	"ai-drama-studio-server/internal/wallet"
 	"github.com/jackc/pgx/v5"
@@ -79,7 +77,6 @@ func (r repository) expireTraceableDeliveries(ctx context.Context) ([]pendingDis
  AND COALESCE(NULLIF(c.upstream_request_id,''),NULLIF(j.upstream_request_id,''),NULLIF(c.upstream_task_id,''),NULLIF(j.upstream_task_id,'')) IS NOT NULL
  AND j.result_reference IS NULL AND c.observed_result IS NULL AND c.inline_result IS NULL
  AND j.completed_at IS NULL AND c.completed_at IS NULL AND `+deliveryDeadlineElapsedSQL+`
- AND NOT COALESCE(`+strings.ReplaceAll(jobstate.TextLedgerDelivery, "state_call", "c")+`,false)
  ORDER BY COALESCE(c.submitted_at,j.created_at),j.id LIMIT 12 FOR UPDATE OF j,c SKIP LOCKED
  ) UPDATE public.generation_jobs j SET status='failed',error_code=$1,completed_at=clock_timestamp(),updated_at=clock_timestamp()
  FROM candidates x WHERE j.id=x.id RETURNING j.id::text,j.user_id::text`, deliveryDeadlineCode)

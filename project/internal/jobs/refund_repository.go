@@ -10,7 +10,7 @@ import (
 // A positive job amount is not enough: only return points actually posted in
 // the immutable wallet ledger. Each charge may have used a hold, so its net
 // effect is the sum of both deltas. Older jobs use their reservation as source.
-const postedChargeSQL = `(j.charged_points>0 AND EXISTS (
+const postedChargeSQL = `((j.charged_points>0 OR ` + wallet.UpstreamBillVerifiedSQL + `) AND EXISTS (
 	SELECT 1 FROM public.wallet_ledger l WHERE l.entry_type='generation_charge'
 	AND l.source_id=COALESCE(j.reservation_id,j.id) AND l.user_id=j.user_id
 	AND -(l.delta_available+l.delta_reserved)=j.charged_points))`
@@ -31,7 +31,7 @@ func (r refundRepository) lockJob(ctx context.Context, id string) (refundableJob
 	if err != nil {
 		return j, err
 	}
-	err = r.tx.QueryRow(ctx, `SELECT COALESCE(j.api_key_id::text,''),j.charged_points::text,j.refunded_points::text,`+postedChargeSQL+`
+	err = r.tx.QueryRow(ctx, `SELECT COALESCE(j.api_key_id::text,''),`+wallet.EffectiveGenerationChargeSQL+`::text,j.refunded_points::text,`+postedChargeSQL+`
 		FROM public.generation_jobs j WHERE j.id=$1 AND j.user_id=$2 FOR UPDATE OF j`, id, j.userID).
 		Scan(&j.keyID, &j.charged, &j.refunded, &j.hasPostedCharge)
 	return j, err

@@ -38,8 +38,7 @@ const Join = `
   COALESCE(to_jsonb(state_price)->>'billing_unit',to_jsonb(j)->'model_billing_snapshot'->>'billing_unit') AS billing_unit,
   NULLIF(to_jsonb(state_call)->>('upstream_'||'request_id'),'') IS NOT NULL AS has_request) state_evidence
  CROSS JOIN LATERAL (SELECT
-  CASE WHEN ` + TextLedgerDelivery + ` THEN 'delivered'
-       WHEN j.status='expired' THEN 'closed' WHEN j.status='failed' THEN 'failed'
+	CASE WHEN j.status='expired' THEN 'closed' WHEN j.status='failed' THEN 'failed'
        WHEN to_jsonb(j)->>'task_completed_at' IS NOT NULL OR state_evidence.observed OR (j.status='succeeded' AND state_call.observed_result->>'operator_confirmed' IS DISTINCT FROM 'true') THEN 'delivered'
       WHEN j.status IN ('submit_unknown','succeeded') THEN 'unconfirmed' ELSE 'pending' END AS delivery_status,
  CASE WHEN state_evidence.posted OR (j.status='succeeded' AND j.charged_points=0) THEN 'settled'
@@ -50,6 +49,9 @@ const Join = `
        WHEN j.status='failed' AND to_jsonb(j)->>'error_code'='DELIVERY_DEADLINE_EXCEEDED' THEN
          CASE WHEN state_evidence.response_billing OR NOT state_evidence.has_request THEN 'awaiting_evidence' ELSE 'awaiting_bill' END
        WHEN state_evidence.observed THEN CASE WHEN state_evidence.has_request THEN 'awaiting_bill' ELSE 'awaiting_evidence' END
+       WHEN j.status='failed' AND state_call.status='failed' AND state_evidence.has_request
+         AND to_jsonb(j)->>'error_code' IN ('UPSTREAM_FAILED','upstream_rejected','upstream_cancelled','content_policy_violation','content_filter',
+           'invalid_request_error','invalid_parameter','model_not_found','insufficient_quota','rate_limit_exceeded','server_error') THEN 'awaiting_bill'
        WHEN j.status IN ('failed','expired') THEN 'not_applicable' ELSE 'processing' END AS settlement_status
  ) job_state
  CROSS JOIN LATERAL (SELECT CASE
@@ -58,7 +60,7 @@ const Join = `
   WHEN job_state.delivery_status='pending' AND j.status IN ('running','queued','submitting','reserved') AND
        state_evidence.submitted_at <= statement_timestamp()-CASE WHEN j.capability='text' THEN interval '15 minutes' ELSE interval '60 minutes' END THEN 'result_unverified'
   WHEN job_state.settlement_status IN ('awaiting_bill','pending') AND state_call.reconciliation_status='mismatch' THEN 'billing_mismatch'
-  WHEN job_state.settlement_status IN ('awaiting_bill','pending') AND
+		WHEN job_state.settlement_status IN ('awaiting_bill','awaiting_evidence','pending') AND
         COALESCE(NULLIF(to_jsonb(j)->>'billing_pending_since','')::timestamptz,state_call.completed_at,state_evidence.submitted_at) <= statement_timestamp()-interval '30 minutes' THEN 'billing_overdue'
   ELSE '' END AS review_reason) job_review`
 

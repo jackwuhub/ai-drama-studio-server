@@ -85,7 +85,7 @@ const NetRechargedPointsSQL = `(COALESCE((SELECT sum(r.points) FROM public.recha
 func (r readRepository) totals(ctx context.Context, userID string) (available, recharged, consumed string, err error) {
 	err = r.q.QueryRow(ctx, `SELECT COALESCE(w.available_points,0)::text,
 		`+NetRechargedPointsSQL+`,
-		COALESCE((SELECT sum(j.charged_points-j.refunded_points) FROM public.generation_jobs j WHERE j.user_id=$1),0)::numeric(20,6)::text
+		COALESCE((SELECT sum(`+EffectiveGenerationChargeSQL+`-j.refunded_points) FROM public.generation_jobs j WHERE j.user_id=$1),0)::numeric(20,6)::text
 		FROM public.users u LEFT JOIN public.wallets w ON w.user_id=u.id WHERE u.id=$1`, userID).
 		Scan(&available, &recharged, &consumed)
 	return
@@ -120,20 +120,20 @@ func (r readRepository) cursorCreatedAt(ctx context.Context, userID string, filt
 func (r readRepository) usageByType(ctx context.Context, userID string) (ConsumptionByType, error) {
 	var v ConsumptionByType
 	err := r.q.QueryRow(ctx, `SELECT
-		COALESCE(sum(charged_points-refunded_points) FILTER (WHERE capability='text'),0)::numeric(20,6)::text,
-		COALESCE(sum(charged_points-refunded_points) FILTER (WHERE capability IN ('image_generation','image_edit')),0)::numeric(20,6)::text,
-		COALESCE(sum(charged_points-refunded_points) FILTER (WHERE capability='video_generation'),0)::numeric(20,6)::text
-		FROM public.generation_jobs WHERE user_id=$1`, userID).Scan(&v.Text, &v.Image, &v.Video)
+		COALESCE(sum(`+EffectiveGenerationChargeSQL+`-j.refunded_points) FILTER (WHERE capability='text'),0)::numeric(20,6)::text,
+		COALESCE(sum(`+EffectiveGenerationChargeSQL+`-j.refunded_points) FILTER (WHERE capability IN ('image_generation','image_edit')),0)::numeric(20,6)::text,
+		COALESCE(sum(`+EffectiveGenerationChargeSQL+`-j.refunded_points) FILTER (WHERE capability='video_generation'),0)::numeric(20,6)::text
+		FROM public.generation_jobs j WHERE user_id=$1`, userID).Scan(&v.Text, &v.Image, &v.Video)
 	return v, err
 }
 
 func (r readRepository) usageByModel(ctx context.Context, userID string) ([]ModelConsumption, error) {
 	rows, err := r.q.Query(ctx, `WITH totals AS (
 		SELECT CASE WHEN j.capability IN ('image_generation','image_edit') THEN 'image' WHEN j.capability='video_generation' THEN 'video' ELSE 'text' END AS kind,
-		j.offering_id,sum(j.charged_points-j.refunded_points) AS points
+		j.offering_id,sum(`+EffectiveGenerationChargeSQL+`-j.refunded_points) AS points
 		FROM public.generation_jobs j
 		WHERE j.user_id=$1 AND j.capability IN ('text','image_generation','image_edit','video_generation')
-		GROUP BY 1,2 HAVING sum(j.charged_points-j.refunded_points)>0
+		GROUP BY 1,2 HAVING sum(`+EffectiveGenerationChargeSQL+`-j.refunded_points)>0
 	), ranked AS (
 		SELECT *,row_number() OVER (PARTITION BY kind ORDER BY points DESC,offering_id) AS rank FROM totals
 	) SELECT kind,COALESCE(offering_id::text,''),sum(points)::numeric(20,6)::text FROM (
@@ -180,8 +180,8 @@ func (r readRepository) modelFilters(ctx context.Context, userID string) ([]Cons
 
 func (r readRepository) jobs(ctx context.Context, userID string, filter ConsumptionFilter, before *time.Time, cursor string, limit int) ([]Consumption, error) {
 	rows, err := r.q.Query(ctx, `SELECT j.id::text,j.offering_id::text,j.capability,j.status,j.created_at,
-		j.charged_points::text,j.refunded_points::text,
-		CASE WHEN job_state.settlement_status='settled' THEN j.charged_points::text END,
+		`+EffectiveGenerationChargeSQL+`::text,j.refunded_points::text,
+		CASE WHEN job_state.settlement_status='settled' THEN `+EffectiveGenerationChargeSQL+`::text END,
 		j.reserved_points::text,j.due_points::text,COALESCE(p.billing_unit,to_jsonb(j) #>> '{model_billing_snapshot,billing_unit}',''),
 		COALESCE((SELECT l.delta_reserved FROM public.wallet_ledger l
 			WHERE l.entry_type='generation_reserve' AND l.source_id=COALESCE(j.reservation_id,j.id) AND l.user_id=j.user_id),0)::numeric(20,6)::text,

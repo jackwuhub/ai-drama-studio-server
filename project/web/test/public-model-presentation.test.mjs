@@ -2,8 +2,6 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import ts from 'typescript'
-import { listingPriceSummary } from '../src/modules/model-diagnostics/pricing.ts'
-import { formatBusinessNumber } from '../src/shared/business-number.ts'
 
 const shared = new URL('../src/shared/model-catalog.ts', import.meta.url)
 const number = new URL('../src/shared/business-number.ts', import.meta.url)
@@ -11,20 +9,47 @@ const source = readFileSync(new URL('../src/modules/public-models/presentation.t
 const js = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText
   .replace(/from ['"]\.\.\/\.\.\/shared\/model-catalog\.ts['"]/, `from ${JSON.stringify(shared.href)}`)
   .replace(/from ['"]\.\.\/\.\.\/shared\/business-number\.ts['"]/, `from ${JSON.stringify(number.href)}`)
-const { publicConnectivity, publicModes, publicProtocols, publicPriceView } = await import(`data:text/javascript,${encodeURIComponent(js)}`)
+const { operatorPublishedPrice, publicConnectivity, publicModes, publicProtocols, publicPriceView } = await import(`data:text/javascript,${encodeURIComponent(js)}`)
 
-test('operator and public lists display the same saved platform tariff', () => {
-  for (const [pricing_rule, rule] of [
-    [{ unit: 'request', per_request: '3.190000' }, '约 3.190000 积分 / 次；按实际用量结算'],
-    [{ unit: 'second', per_second: '0.350000' }, '约 0.350000 积分 / 秒；按实际用量结算'],
-    [{ unit: 'token', per_1000_uncached_input: '0.0123', per_1000_output: '0.0246', per_1000_cache_read: '0' },
-      '每 100 万 Token 参考积分：未缓存输入 12.3，输出 24.6，缓存读取 0；按实际用量结算'],
+test('operator and public lists share one compact price from the published platform tariff', () => {
+  for (const [unit, rule, points, label] of [
+    ['request', '约 3.190000 积分 / 次；按实际用量结算', '3.19', '积分 / 次'],
+    ['image', '约 0.900000 积分 / 张；按实际用量结算', '0.9', '积分 / 张'],
+    ['second', '约 0.350000 积分 / 秒；按实际用量结算', '0.35', '积分 / 秒'],
+    ['token', '每 100 万 Token 参考积分：未缓存输入 24.6，输出 12.3，缓存读取 0；按实际用量结算', '12.3', '积分 / 百万 Token'],
+    ['token', '每 100 万 Token 参考积分：未缓存输入 0，输出 12.3；按实际用量结算', '0', '积分 / 百万 Token'],
+    ['token', '每 100 万 Token 参考积分：输出 12.3，缓存写入 0；按实际用量结算', '12.3', '积分 / 百万 Token'],
   ]) {
-    const operator = listingPriceSummary({ pricing_rule })
-    const publicView = publicPriceView({ unit: pricing_rule.unit, rule })
-    assert.equal(operator.unitLabel, publicView.unitLabel)
-    assert.deepEqual(operator.rates.map(({ label, points }) => ({ label, points: formatBusinessNumber(points) })), publicView.rates)
+    const price = { unit, rule }
+    const offering = { status: 'published', published_display_price: price, pricing_rule: { unit: 'request', per_request: '999' },
+      price_preview: { upstream_rates: { unit: 'request', per_request: '888' } }, aicost_billing: { markup_percent: '10' } }
+    const view = publicPriceView(price, true)
+    assert.equal(view.unitLabel, label)
+    assert.deepEqual(view.rates, [{ label: '参考价', points }])
+    assert.deepEqual(operatorPublishedPrice(offering), view)
+    for (const status of ['draft', 'unpublished', 'retired']) assert.deepEqual(operatorPublishedPrice({ ...offering, status }).rates, [])
+    assert.deepEqual(operatorPublishedPrice({ ...offering, published_display_price: undefined }).rates, [])
+    assert.doesNotMatch(JSON.stringify(view), /起|渠道|上游/)
   }
+})
+
+test('compact prices fail closed for cache-only, malformed, unverified or opaque public rules', () => {
+  for (const [unit, rule] of [
+    ['token', '每 100 万 Token 参考积分：缓存读取 0，缓存写入 1.2；按实际用量结算'],
+    ['token', '每 100 万 Token 参考积分：未缓存输入 0.01，未缓存输入 0；按实际用量结算'],
+    ['token', '约 2 积分 / 次'], ['request', '9 积分起'], ['second', '报价 5 积分 / 秒'],
+  ]) {
+    const price = { unit, rule, max_points: '100' }
+    const view = publicPriceView(price, true)
+    assert.deepEqual(view.rates, [])
+    assert.equal(view.note, '按实际用量结算；暂无法提供价格预估')
+    assert.deepEqual(operatorPublishedPrice({ status: 'published', published_display_price: price }), view)
+  }
+  const price = { unit: 'second', rule: '仅支持先用后付；按核对后的源视频实际用量结算，不提供报价或最高扣费预估。' }
+  const upscale = publicPriceView(price, true)
+  assert.equal(upscale.note, price.rule)
+  assert.deepEqual(upscale.rates, [])
+  assert.deepEqual(upscale, operatorPublishedPrice({ status: 'published', published_display_price: price }))
 })
 
 test('public token pricing formats available dimensions and distinguishes zero from unknown', () => {
@@ -38,6 +63,7 @@ test('public fixed and dynamic prices never display private rules or the preauth
   assert.deepEqual(publicPriceView({ unit: 'second', rule: '约 9 积分 / 次' }).rates, [])
   assert.equal(publicPriceView({ unit: 'token', rule: '示例扣费 10.000000 积分，最低 0.000100 积分' }).note, '示例扣费 10 积分，最低 0.0001 积分')
   assert.equal(publicPriceView({ unit: 'token', rule: '示例扣费 12,345.678 积分，最低 1e-7 积分' }).note, '示例扣费 1.23万 积分，最低 0.0000001 积分')
+  assert.equal(publicPriceView({ unit: 'request', rule: '9 积分起' }).note, '按实际用量结算；暂无法提供价格预估')
   for (const price of [{ unit: 'tiered', rule: '模拟价格', max_points: '0' }, { unit: 'token', rule: '渠道价 0.1 USD' }]) {
     assert.equal(publicPriceView(price).note, '按实际用量结算；暂无法提供价格预估')
     assert.deepEqual(publicPriceView(price).rates, [])
@@ -64,9 +90,10 @@ test('tiered model displays only the adjusted sample and its fixed assumptions',
   assert.match(view.note, /短上下文、默认服务档、无缓存：10 次，每次 8万 输入 \+ 2万 输出。仅为示例，实际按用量结算/)
   assert.doesNotMatch(JSON.stringify(view), /渠道|0\.288|USD/)
   const list = publicPriceView(price, true)
-  const operatorList = listingPriceSummary({ pricing_rule: { unit: 'tiered' } })
-  assert.equal(list.note, operatorList.note)
-  assert.deepEqual(list.rates, operatorList.rates)
+  const operatorList = operatorPublishedPrice({ status: 'published', published_display_price: price })
+  assert.deepEqual(list, operatorList)
+  assert.equal(list.note, '按实际用量结算')
+  assert.deepEqual(list.rates, [])
   for (const invalid of [{ points: '0' }, { points: '1e-3' }, { requests: 11 }, { output_tokens_per_request: 40000 }]) {
     assert.deepEqual(publicPriceView({ ...price, tiered_estimate: { ...sample, ...invalid } }).rates, [])
   }

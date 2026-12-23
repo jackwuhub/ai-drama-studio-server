@@ -5,7 +5,7 @@ import type { PaymentApi, PaymentOrder, PaymentOrderFilters, PaymentPackage, Pay
 import type {
   ActivationCode, AdminGeneration, AdminGenerationClose, AdminGenerationFilters, AdminMediaDetail, AdminOverview, AdminOverviewAiPressure, AdminOverviewHistory, AdminOverviewLive, AdminOverviewTask, AdminOverviewTaskFilter, AdminRecharge, AdminRedemption,
   AdminReferral, AdminReferralFilters, AdminUser, AdminUserDetail, AdminUserKeys, AsyncTextResult, BoundActivation, ConsumptionPage,
-  CreatedInviteCode, CreatedKey, Domain, Generation, GenerationListOptions, GenerationPage, GenerationRefund, GenerationSubmission, InviteCode, KeyJob, KeyModels, KeySummary, LoginResult,
+  CreatedInviteCode, CreatedKey, Domain, Generation, GenerationDetail, GenerationListOptions, GenerationPage, GenerationRefund, GenerationSubmission, InviteCode, KeyJob, KeyModels, KeySummary, LoginResult,
   MediaGenerationInput, Membership, Model, ModelReviewGap, ModelUsage, OperatorCode, Page, PendingModelSnapshot, TextGenerationInput,
   Profile, PublicModel, RechargeFilters, RechargeResult, Redemption, ReverseResult,
   DraftModelProbePlan, DraftModelProbeResult, ModelTestEvidence, ModelTestImport, PriceDraftInput, PriceDraftResult, Quote, QuoteInput, QuoteParameters, SkillCatalog, SkillCatalogDetail, SkillCatalogUpdate, SkillCatalogUpload, SkillManualUpdate, SkillRunPage,
@@ -476,7 +476,7 @@ export class ApiClient implements PaymentApi {
     if (cursor) q.set('cursor', cursor)
     return this.request<GenerationPage<Generation>>(`/generations?${q}`, 'GET', undefined, true, undefined, signal)
   }
-  generation(id: string, signal?: AbortSignal) { return this.request<Generation>(`/generations/${encodeURIComponent(id)}`, 'GET', undefined, true, undefined, signal) }
+  generation(id: string, signal?: AbortSignal) { return this.request<GenerationDetail>(`/generations/${encodeURIComponent(id)}`, 'GET', undefined, true, undefined, signal) }
   asyncGenerationText(id: string, signal?: AbortSignal) { return this.request<AsyncTextResult>(`/text/batches/tasks/${encodeURIComponent(id)}/result`, 'GET', undefined, true, undefined, signal, 'no-store') }
   submitMediaGeneration(input: MediaGenerationInput, key: string) {
     return this.request<GenerationSubmission>('/generations', 'POST', input, true, key)

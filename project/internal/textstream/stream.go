@@ -39,6 +39,7 @@ var (
 	ErrStatus             = errors.New("textstream upstream status unsuccessful")
 	ErrProtocolConversion = errors.New("textstream upstream protocol conversion not implemented")
 	ErrResponse           = errors.New("textstream upstream stream invalid, incomplete or too large")
+	ErrTerminalResponse   = errors.New("textstream upstream confirmed terminal error")
 	ErrDelivery           = errors.New("textstream downstream delivery failed")
 )
 
@@ -57,12 +58,13 @@ type Usage struct {
 // before settlement. Every error and incomplete delivery leaves Complete false.
 // RequestID identifies the AICost ledger entry even when delivery fails.
 type Result struct {
-	Complete   bool
-	Usage      *Usage
-	Frames     int
-	RequestID  string
-	Diagnostic string // fixed internal code; never contains response text
-	HTTPStatus int    // unsuccessful HTTP status, never body or headers
+	Complete    bool
+	Usage       *Usage
+	Frames      int
+	RequestID   string
+	Diagnostic  string // fixed internal code; never contains response text
+	HTTPStatus  int    // unsuccessful HTTP status, never body or headers
+	FailureCode string // allowlisted provider error code only
 }
 
 var requestIDPattern = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`)
@@ -179,6 +181,10 @@ func (c *Client) Stream(ctx context.Context, body []byte, emit func([]byte) erro
 				}
 				isDone, eventUsage, parseErr := parseFrame(frame)
 				if parseErr != nil {
+					if code := terminalChatError(frame); code != "" {
+						unknown.FailureCode, unknown.Frames = code, frames
+						return unknown, ErrTerminalResponse
+					}
 					return unknown, ErrResponse
 				}
 				if eventUsage != nil {
@@ -202,6 +208,29 @@ func (c *Client) Stream(ctx context.Context, body []byte, emit func([]byte) erro
 			return Result{Complete: true, Usage: usage, Frames: frames, RequestID: unknown.RequestID}, nil
 		}
 	}
+}
+
+func terminalChatError(frame []byte) string {
+	var data []byte
+	for _, line := range bytes.Split(frame, []byte{'\n'}) {
+		if bytes.HasPrefix(line, []byte("data:")) {
+			data = append(data, bytes.TrimSpace(line[5:])...)
+			data = append(data, '\n')
+		}
+	}
+	var payload struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(data, &payload) != nil {
+		return ""
+	}
+	switch payload.Error.Code {
+	case "content_policy_violation", "content_filter", "invalid_request_error", "invalid_parameter", "model_not_found", "insufficient_quota", "rate_limit_exceeded":
+		return payload.Error.Code
+	}
+	return ""
 }
 
 func parseFrame(frame []byte) (bool, *Usage, error) {

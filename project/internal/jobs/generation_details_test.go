@@ -68,7 +68,7 @@ func TestAdminMediaDetailReadScopeAndProjection(t *testing.T) {
 
 func TestAdminGenerationDetailExposesUpstreamIDForText(t *testing.T) {
 	const id = "00000000-0000-0000-0000-000000000010"
-	q := &mockQueryer{detail: mockReadRow{id, "text", "provider-1", true, true, "submit_unknown", "unconfirmed", "response_incomplete", "submission_unconfirmed"}}
+	q := &mockQueryer{detail: mockReadRow{id, "text", "provider-1", true, true, "submit_unknown", "unconfirmed", "response_incomplete", "submission_unconfirmed", false}}
 	s := NewWithQueryer(&pgxpool.Pool{}, q)
 	detail, err := s.AdminGenerationDetail(t.Context(), id)
 	if err != nil || q.query != adminUpstreamDetailSQL || q.calls != 1 || detail.UpstreamRequestID != "provider-1" || !detail.CanManuallySettle || !detail.CanClose || detail.Details != nil ||

@@ -28,6 +28,15 @@ test('an expired unconfirmed submission never claims the provider was not called
   assert.equal(asyncSubmissionTimeoutNote({ ...task, async_text: false }), '')
   assert.equal(asyncSubmissionTimeoutNote({ ...task, status: 'submit_unknown' }), '')
 })
+
+test('customer confirmation copy only occurs in task detail and depends on a strict verified marker', () => {
+  const template = descriptor.template.content
+  const [list, detail] = template.split('<a-modal :open="!!state.selectedGeneration"')
+  assert.ok(detail)
+  assert.doesNotMatch(list, /upstream_bill_verified|账单已复核/)
+  assert.match(detail, /v-if="state\.selectedGeneration\.upstream_bill_verified === true" class="muted">账单已复核。/)
+  assert.doesNotMatch(detail, /上游账单已复核/)
+})
 function mount(options) {
   const state = reactive({ generationStatus: '', generationDownloadable: false, generationUnfinished: false,
     generationSummary: null, ...options })

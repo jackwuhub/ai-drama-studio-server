@@ -15,6 +15,15 @@ const mediaDeliveryCostAbsorbedCode = "MEDIA_DELIVERY_TIMEOUT_COST_ABSORBED"
 
 const mediaCapabilitySQL = `j.capability IN ('image_generation','image_edit','video_generation')`
 const mediaTaskIDSQL = `COALESCE(NULLIF(c.upstream_task_id,''),NULLIF(j.upstream_task_id,''))`
+const activeMediaDeliverySQL = `j.status IN ('running','submit_unknown') AND j.completed_at IS NULL
+ AND c.status IN ('accepted','running','unknown') AND j.result_reference IS NULL
+ AND c.observed_result IS NULL AND c.inline_result IS NULL AND c.completed_at IS NULL`
+
+// An identified video can remain active past the original hour. Back off
+// status-only reads, but never treat the elapsed time as an upstream result.
+const longVideoDeliverySQL = `j.capability='video_generation' AND ` + mediaTaskIDSQL + ` IS NOT NULL
+ AND COALESCE(c.submitted_at,j.created_at) <= statement_timestamp()-interval '60 minutes'`
+const longVideoPollEligibleSQL = `j.updated_at <= statement_timestamp()-interval '1 minute'`
 
 func isGeneratedMedia(capability string) bool {
 	return capability == "image_generation" || capability == "image_edit" || capability == "video_generation"
@@ -22,11 +31,32 @@ func isGeneratedMedia(capability string) bool {
 
 const mediaDeadlineCandidateSQL = `(` + mediaCapabilitySQL + `) AND j.reservation_id IS NULL AND ` + dispatchProvenanceSQL + `
  AND j.result_reference IS NULL AND c.observed_result IS NULL AND c.inline_result IS NULL AND c.completed_at IS NULL
- AND ( (j.status IN ('running','submit_unknown') AND j.completed_at IS NULL AND c.status IN ('accepted','running','unknown')
+ AND ( (` + activeMediaDeliverySQL + `
+          AND NOT (` + longVideoDeliverySQL + `)
          AND (j.error_code IS DISTINCT FROM '` + mediaDeliveryReviewCode + `' OR j.updated_at <= statement_timestamp()-interval '5 minutes')
          AND COALESCE(c.submitted_at,j.created_at) <= statement_timestamp()-CASE WHEN ` + mediaTaskIDSQL + ` IS NULL
               THEN interval '15 minutes' ELSE interval '60 minutes' END)
-       OR (j.status='failed' AND j.error_code='DELIVERY_DEADLINE_EXCEEDED' AND ` + mediaNoCustomerBillSQL + `))`
+        OR (j.status='failed' AND j.error_code='DELIVERY_DEADLINE_EXCEEDED' AND ` + mediaNoCustomerBillSQL + `))`
+
+// Claim a slow-lane read across processes before calling the provider. An
+// unavailable, malformed, or mismatched poll must also obey the backoff.
+func (r repository) claimLongVideoPoll(ctx context.Context, d dispatchRecord) (bool, error) {
+	tag, err := r.tx.Exec(ctx, `UPDATE public.generation_jobs j SET updated_at=clock_timestamp()
+ FROM public.upstream_calls c WHERE j.id=$1 AND c.id=$2 AND c.job_id=j.id AND c.sequence_no=1
+ AND `+mediaTaskIDSQL+`=$3 AND `+activeMediaDeliverySQL+` AND `+longVideoDeliverySQL+`
+ AND `+longVideoPollEligibleSQL, d.JobID, d.CallID, d.TaskID)
+	return err == nil && tag.RowsAffected() == 1, err
+}
+
+func (r repository) recordLongVideoPollState(ctx context.Context, d dispatchRecord, active bool) error {
+	_, err := r.tx.Exec(ctx, `UPDATE public.generation_jobs j SET
+ status=CASE WHEN $4::boolean THEN 'running' ELSE 'submit_unknown' END,
+ error_code=CASE WHEN $4::boolean THEN NULL ELSE $5 END, updated_at=clock_timestamp()
+ FROM public.upstream_calls c WHERE j.id=$1 AND c.id=$2 AND c.job_id=j.id AND c.sequence_no=1
+ AND `+mediaTaskIDSQL+`=$3 AND `+activeMediaDeliverySQL+` AND `+longVideoDeliverySQL+`
+ AND (NOT $4::boolean OR j.status='submit_unknown')`, d.JobID, d.CallID, d.TaskID, active, mediaDeliveryUnconfirmedCode)
+	return err
+}
 
 // Never release through this path once a customer bill is prepared or posted.
 // The separate upstream audit is evidence of our cost, not a wallet charge.

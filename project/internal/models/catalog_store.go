@@ -643,6 +643,7 @@ func (s CatalogStore) OperatorPriceDraft(ctx context.Context, operatorID, public
 
 type OperatorOffering struct {
 	PricePreview                 *OperatorPricePreview `json:"price_preview,omitempty"`
+	PublishedDisplayPrice        *PublicPrice          `json:"published_display_price,omitempty"`
 	PricingActualOnly            bool                  `json:"pricing_actual_only,omitempty"`
 	CurrentConfigurationRevision int64                 `json:"current_configuration_revision,omitempty"`
 	PublishedCapability          *PublicModel          `json:"published_capability,omitempty"`

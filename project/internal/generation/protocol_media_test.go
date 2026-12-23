@@ -270,7 +270,7 @@ func (rawMediaLookupTx) Rollback(context.Context) error { return nil }
 
 func TestRawMediaDirectDownloadRejectsUnverifiedResult(t *testing.T) {
 	lookup := rowStep("j.api_key_id=NULLIF", testCall, "video_generation", "upstream-model", "settlement_pending", "req-id", "task-id", "scope",
-		json.RawMessage(nil), json.RawMessage(nil), json.RawMessage(`{"count":5}`), json.RawMessage(nil), []byte(nil), "0", "0", false, true, true, false)
+		json.RawMessage(nil), json.RawMessage(nil), json.RawMessage(`{"count":5}`), json.RawMessage(nil), []byte(nil), "0", "0", false, true, true, false, "", false)
 	lookup.queryArgs = func(args []any) {
 		if len(args) != 3 || args[0] != testJob || args[1] != testUser || args[2] != testKey {
 			t.Fatalf("missing owner and originating Key in content lookup: %v", args)

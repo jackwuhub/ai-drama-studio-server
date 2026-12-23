@@ -567,6 +567,12 @@ func writeRawMedia(c *gin.Context, service RawMediaService, userID, keyID string
 		phase, progress = "succeeded", 100 // Native status describes the result, not the ledger.
 	}
 	result := gin.H{"task_id": res.JobID, "status": phase}
+	if phase == "failed" {
+		result["error"] = rawMediaTerminalError(res.MediaError)
+	}
+	if phase == "submit_unknown" && res.MediaDeliveryUnconfirmed {
+		result["delivery_status"] = "unconfirmed"
+	}
 	status := http.StatusOK
 	if c.Request.Method == http.MethodPost && (phase == "queued" || phase == "processing") {
 		status = http.StatusAccepted
@@ -594,6 +600,35 @@ func writeRawMedia(c *gin.Context, service RawMediaService, userID, keyID string
 		}
 	}
 	c.JSON(status, result)
+}
+
+// Only fixed codes and copy can cross this boundary, including when legacy
+// rows contain unrecognized codes. Delivery failure is not proof of a fee.
+func rawMediaTerminalError(code string) gin.H {
+	var message string
+	switch code {
+	case "content_filter", "content_policy_violation":
+		message = "生成内容未通过内容审核"
+	case "invalid_request_error", "invalid_parameter":
+		message = "生成服务未接受该任务的参数"
+	case "upstream_cancelled":
+		message = "生成服务已取消该任务"
+	case "upstream_rejected":
+		message = "生成服务已拒绝该任务"
+	case "model_not_found", "insufficient_quota", "rate_limit_exceeded", "server_error":
+		message = "生成服务未能完成该任务"
+	case "UPSTREAM_NOT_SENT":
+		message = "任务未发送到生成服务"
+	case "MEDIA_SUBMIT_TIMEOUT_NO_CHARGE", "SUBMIT_TIMEOUT_UNCONFIRMED":
+		message = "平台等待提交结果超时，未扣积分；无法确认上游是否已接收"
+	case "MEDIA_DELIVERY_TIMEOUT_NO_CHARGE", "MEDIA_DELIVERY_TIMEOUT_COST_ABSORBED":
+		message = "平台等待交付超时，未扣积分；这不表示上游已取消"
+	case "DELIVERY_DEADLINE_EXCEEDED":
+		message = "平台等待交付超时；请核对任务及账单状态"
+	default:
+		code, message = "UPSTREAM_FAILED", "生成任务未能完成"
+	}
+	return gin.H{"code": code, "message": message}
 }
 
 func writeEncodedImage(result gin.H, protocol generation.RawMediaProtocol, data []byte, contentType string) {

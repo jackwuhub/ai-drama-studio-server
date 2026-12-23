@@ -64,6 +64,8 @@ func TestFilteredConsumptionPostgres(t *testing.T) {
 		 charged_points numeric(20,6) DEFAULT 1, refunded_points numeric(20,6) DEFAULT 0, reserved_points numeric(20,6) DEFAULT 0,
 		 due_points numeric(20,6), FOREIGN KEY(api_key_id,user_id) REFERENCES public.api_keys(id,user_id))`,
 		`CREATE TABLE public.price_versions (id uuid, offering_id uuid, billing_unit text, upstream_reference jsonb)`,
+		`CREATE TABLE public.upstream_calls (id uuid,job_id uuid,sequence_no integer,status text,observed_result jsonb,reconciliation_status text,submitted_at timestamptz,completed_at timestamptz)`,
+		`CREATE TABLE public.usage_records (job_id uuid,upstream_call_id uuid,sequence_no integer,source text)`,
 		`CREATE TABLE public.wallet_ledger (user_id uuid, source_id uuid, entry_type text, delta_reserved numeric(20,6), delta_available numeric(20,6))`,
 	} {
 		exec(sql)
@@ -158,6 +160,14 @@ func TestFilteredConsumptionPostgres(t *testing.T) {
 	exec(`UPDATE public.generation_jobs SET model_billing_snapshot='{"config_token":"fixture","max_points":6}' WHERE id=$1`, olderMatch)
 	if compact := read(filter, "", 20); !reflect.DeepEqual(compact.Items, withSnapshot.Items) {
 		t.Fatalf("compact admission lost its versioned billing fields: %+v", compact.Items)
+	}
+	exec(`ALTER TABLE public.generation_jobs ADD COLUMN settled_ledger_effective_points numeric(20,6)`)
+	exec(`UPDATE public.generation_jobs SET settled_ledger_effective_points=2.25 WHERE id=$1`, newerMatch)
+	exec(`INSERT INTO public.wallet_ledger(user_id,source_id,entry_type,delta_reserved,delta_available) VALUES($1,$2,'generation_charge',0,-1)`, owner, newerMatch)
+	corrected := read(filter, "", 20)
+	if corrected.TotalConsumedPoints != "7.250000" || corrected.UsageByType.Image != "6.250000" || corrected.Items[0].ChargedPoints != "2.250000" ||
+		corrected.Items[0].ActualChargedPoints == nil || *corrected.Items[0].ActualChargedPoints != "2.250000" {
+		t.Fatalf("verified correction missing from consumption projections: %+v", corrected)
 	}
 	for _, cursor := range []string{otherKeyJob, otherModelJob, foreignJob, directJob, otherTypeJob, outOfRangeJob} {
 		if _, err := consumptionHistory(ctx, consumptionFixture{tx}, owner, filter, cursor, 1); !errors.Is(err, ErrInput) {

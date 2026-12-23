@@ -184,7 +184,7 @@ func TestReadRepositoryUsageByType(t *testing.T) {
 		t.Fatalf("wrong usage distribution: %+v %v", v, err)
 	}
 	q := m.calls[0]
-	if !reflect.DeepEqual(q.args, []any{user}) || !strings.Contains(q.sql, "WHERE user_id=$1") || !strings.Contains(q.sql, "charged_points-refunded_points") || !strings.Contains(q.sql, "'image_generation','image_edit'") {
+	if !reflect.DeepEqual(q.args, []any{user}) || !strings.Contains(q.sql, "WHERE user_id=$1") || !strings.Contains(q.sql, EffectiveGenerationChargeSQL+"-j.refunded_points") || !strings.Contains(q.sql, "'image_generation','image_edit'") {
 		t.Fatalf("wrong scope or net usage calculation: %+v", q)
 	}
 }
@@ -208,7 +208,7 @@ func TestReadRepositoryBalanceAndTotals(t *testing.T) {
 		t.Fatalf("six-place totals: %q %q %q: %v", a, r, c, err)
 	}
 	sql := m.calls[2].sql
-	if !strings.Contains(sql, "sum(v.recovered_points)") || !strings.Contains(sql, "sum(j.charged_points-j.refunded_points)") ||
+	if !strings.Contains(sql, "sum(v.recovered_points)") || !strings.Contains(sql, "sum("+EffectiveGenerationChargeSQL+"-j.refunded_points)") ||
 		strings.Count(sql, "::numeric(20,6)::text") != 2 || !strings.Contains(sql, "WHERE j.user_id=$1") ||
 		!strings.Contains(sql, "WHERE r.user_id=$1") || !reflect.DeepEqual(m.calls[2].args, []any{user}) {
 		t.Fatalf("totals accounting/scope changed: %+v", m.calls[2])

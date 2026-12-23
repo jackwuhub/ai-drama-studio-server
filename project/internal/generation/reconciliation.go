@@ -40,6 +40,15 @@ func (s *Service) runMonitoredReconciliation(ctx context.Context, logger *slog.L
 	defer deadlineMonitor.Stop()
 	defer billingMonitor.Stop()
 	defer deliveryMonitor.Stop()
+	if s.EnableSettledLedgerAdjustments && (s.Ledger != nil || len(s.Exits) != 0) {
+		settledCtx, cancelSettled := context.WithCancel(ctx)
+		settledDone := make(chan struct{})
+		go func() {
+			defer close(settledDone)
+			s.runSettledLedgerRechecks(settledCtx, logger)
+		}()
+		defer func() { cancelSettled(); <-settledDone }()
+	}
 	var auditRequests chan struct{}
 	if s.Ledger != nil || len(s.Exits) != 0 {
 		auditRequests = make(chan struct{}, 1)

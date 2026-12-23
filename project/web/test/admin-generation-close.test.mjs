@@ -45,11 +45,12 @@ test('operator task actions gate list refunds and detail-only close and manual s
     adminGenerationFilters: {}, busy: false, alert: '', formatTime: () => '', formatPoints: () => '',
     api: {
       adminOverview: async () => ({ stats: null }),
-      adminMediaDetail: async id => ({ id, type: 'text', ...(id === 'incomplete' ? { upstream_request_id: 'ledger-1', can_manually_settle: true }
-        : id === 'running' ? (++streamReads === 1 ? { status: 'submitting', delivery_status: 'pending' }
-          : { status: streamReads === 2 ? 'submitting' : streamReads === 3 ? 'running' : 'succeeded',
-            delivery_status: streamReads < 4 ? 'pending' : 'delivered', upstream_request_id: 'stream-ledger' })
-        : id === 'request-only' ? { upstream_request_id: 'ledger-2' }
+       adminMediaDetail: async id => ({ id, type: 'text', ...(id === 'incomplete' ? { upstream_request_id: 'ledger-1', can_manually_settle: true }
+         : id === 'running' ? (++streamReads === 1 ? { status: 'submitting', delivery_status: 'pending' }
+           : { status: streamReads === 2 ? 'submitting' : streamReads === 3 ? 'running' : 'succeeded',
+             delivery_status: streamReads < 4 ? 'pending' : 'delivered', upstream_request_id: 'stream-ledger' })
+         : id === 'refundable' ? { upstream_bill_verified: true }
+         : id === 'request-only' ? { upstream_request_id: 'ledger-2', upstream_bill_verified: 'true' }
         : id === 'pending' && state.adminGenerations[0].status === 'submit_unknown' ? { upstream_request_id: 'ledger-3', can_close: true } : {}) }),
       manuallySettleGeneration: async (id, input) => { manualRequests.push([id, input]); return { status: 'succeeded' } },
     },
@@ -114,6 +115,14 @@ test('operator task actions gate list refunds and detail-only close and manual s
   assert.deepEqual(refundRequests, [['refundable', '运营补偿']])
   assert.equal(refundModal().props.open, false)
   assert.equal(button('refundable', '退还积分'), undefined)
+
+  await inspectTask('refundable')
+  assert.match(text(drawer()), /上游账单已复核。/)
+  assert.doesNotMatch(text(row('refundable')), /上游账单已复核/)
+  await inspectTask('request-only')
+  assert.doesNotMatch(text(drawer()), /上游账单已复核/)
+  drawer().props.onClose()
+  await nextTick()
 
   for (const id of ['running', 'expired', 'closed', 'pending', 'incomplete']) assert.equal(button(id, '结束任务'), undefined)
   assert.match(text(row('expired')), /已过期/)

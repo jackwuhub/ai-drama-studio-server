@@ -51,6 +51,7 @@ func TestUserProgressProductionProjectionsAreClosed(t *testing.T) {
 	for range new(detailEvidence).scanTargets() {
 		q.detail = append(q.detail, "")
 	}
+	q.detail = append(q.detail, false)
 	detail, err := s.UserDetail(context.Background(), owner, id)
 	if err != nil {
 		t.Fatal(err)

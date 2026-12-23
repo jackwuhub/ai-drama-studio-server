@@ -424,7 +424,7 @@ func TestInjectedReaderRunsProductionProjections(t *testing.T) {
 	if q.calls != beforeScoped {
 		t.Fatalf("scope mismatch reached queryer: %d -> %d", beforeScoped, q.calls)
 	}
-	q.detail = append(append(mockReadRow{}, pending...), "", "", "", "", "", "", "1024x1024", "", "", "", "", "", "", "", "", "", "", "1024", "1024", "")
+	q.detail = append(append(mockReadRow{}, pending...), "", "", "", "", "", "", "1024x1024", "", "", "", "", "", "", "", "", "", "", "1024", "1024", "", false)
 	detail, err := s.UserDetail(context.Background(), owner, id2)
 	if err != nil || detail.ID != id2 || detail.Type != "image" || q.query != userDetailSQL || !reflect.DeepEqual(q.args, []any{id2, owner}) {
 		t.Fatalf("production detail: %+v, %v, %q, %#v", detail, err, q.query, q.args)
@@ -438,13 +438,13 @@ func TestInjectedReaderRunsProductionProjections(t *testing.T) {
 		}
 	}
 	text := mockReadRow{id2, "text", "model", "succeeded", "2", stamp, stamp, false, &two, "0", &two, "1.000000", "demo-text", "", "", (*time.Time)(nil), []byte(nil), "delivered", "settled"}
-	q.detail = append(append(mockReadRow{}, text...), "", "", "2", "0", "3", "4", "", "", "", "", "", "", "", "", "", "", "", "", "", "")
+	q.detail = append(append(mockReadRow{}, text...), "", "", "2", "0", "3", "4", "", "", "", "", "", "", "", "", "", "", "", "", "", "", true)
 	detail, err = s.UserDetail(context.Background(), owner, id2)
 	if err != nil || detail.Type != "text" || detail.DownloadAvailable || detail.ActualChargedPoints == nil || detail.RefundedPoints != "1.000000" ||
 		!strings.Contains(q.query, "j.capability IN ('text',") || !strings.Contains(q.query, "j.capability <> 'text'") {
 		t.Fatalf("text status and billing without media content: %+v, %v", detail, err)
 	}
-	if detail.Details == nil || *detail.Details.InputTokens != 9 || *detail.Details.OutputTokens != 0 {
+	if detail.Details == nil || *detail.Details.InputTokens != 9 || *detail.Details.OutputTokens != 0 || !detail.UpstreamBillVerified {
 		t.Fatalf("missing historical token evidence: %+v", detail.Details)
 	}
 	key := "00000000-0000-0000-0000-000000000099"

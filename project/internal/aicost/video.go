@@ -62,7 +62,9 @@ func trackedVideoResultForMode(body []byte, requestID string, err error, require
 	status, err := parseVideoStatus(body)
 	result.TaskID, result.Status, result.Progress = status.TaskID, status.Status, status.Progress
 	result.FailureCode = status.FailureCode
-	if requestID == "" && requireLedgerID {
+	// An identified terminal response proves delivery failed, never how much
+	// the provider billed. Successful/active acknowledgements need the ID.
+	if requestID == "" && requireLedgerID && (err != nil || !mediaFailureStatus(status.Status)) {
 		return result, ErrResponse
 	}
 	return result, err
@@ -129,12 +131,10 @@ func parseVideoStatus(body []byte) (VideoStatus, error) {
 	case "queued", "submitted", "pending", "processing", "running", "in_progress", "completed", "succeeded", "failed", "cancelled", "canceled", "error", "rejected", "content_filter", "not_start", "success", "failure":
 		status := VideoStatus{TaskID: taskID, Status: response.Status, Progress: progress}
 		if hasImageValue(response.Error) {
-			switch phase {
-			case "failed", "error", "failure", "rejected", "content_filter":
-				status.FailureCode = mediaFailureCode(response.Error)
-			default:
+			if !mediaFailureStatus(phase) {
 				return status, ErrResponse
 			}
+			status.FailureCode = mediaFailureCode(response.Error)
 		}
 		return status, nil
 	default:

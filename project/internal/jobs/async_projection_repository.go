@@ -138,7 +138,7 @@ func asyncUserDetailSQL(keyScoped bool) string {
 	g = strings.Replace(g, generationColumns, generationColumns+asyncGeneratedMetadata+asyncGenerationTail, 1)
 	cols := asyncQueueGenerationColumns
 	if !keyScoped {
-		cols += strings.Repeat(`,''::text`, 20) // Same detail-evidence columns, no request or response for an unsubmitted task.
+		cols += strings.Repeat(`,''::text`, 20) + `,false` // No request or verified bill for an unsubmitted task.
 	}
 	return asyncGeneratedSQL(g) + ` UNION ALL SELECT ` + cols + asyncQueueFrom + ` WHERE ` + asyncQueueFilter + ` AND q.id=$1::uuid AND q.user_id=$2::uuid` + queueKey
 }
@@ -153,7 +153,7 @@ func asyncAdminListSQL() string {
 
 func asyncAdminDetailSQL() string {
 	g := strings.Replace(adminUpstreamDetailSQL, `job_review.review_reason`, `job_review.review_reason`+asyncGeneratedMetadata+asyncAdminResultColumns, 1)
-	return asyncGeneratedSQL(g) + ` UNION ALL SELECT q.id::text,'text','',false,false,` + asyncQueueStatus + `,` + asyncQueueDelivery + `,` + asyncQueueFailure + `,''` + asyncQueueMetadata + `,` + asyncQueueResult + `,NULL::timestamptz
+	return asyncGeneratedSQL(g) + ` UNION ALL SELECT q.id::text,'text','',false,false,` + asyncQueueStatus + `,` + asyncQueueDelivery + `,` + asyncQueueFailure + `,''` + asyncQueueMetadata + `,` + asyncQueueResult + `,NULL::timestamptz,false
  FROM public.async_text_queue q WHERE ` + asyncQueueFilter + ` AND q.id=$1::uuid`
 }
 
