@@ -22,16 +22,17 @@ export function generationStatusLabel(status: string) {
 }
 
 const settlementLabels: Record<TaskSettlementStatus, string> = {
-  not_applicable: '已结算', processing: '结算中', awaiting_evidence: '结算中', awaiting_bill: '结算中', pending: '结算中', settled: '已结算',
+  not_applicable: '已结算', processing: '结算中', awaiting_evidence: '结算中', awaiting_bill: '结算中', pending: '结算中', settled: '已结算', failed: '已结束',
 }
 const legacySettlements: Partial<Record<TaskSettlementWireStatus, TaskSettlementStatus>> = {
   charged: 'settled', not_charged: 'not_applicable', response_incomplete: 'awaiting_evidence',
 }
 export const settlementStatusOptions = [
   { value: '', label: '全部账务状态' },
-  ...(['processing', 'settled'] as const).map(value => ({ value, label: settlementLabels[value] })),
+  ...(['processing', 'settled', 'failed'] as const).map(value => ({ value, label: settlementLabels[value] })),
 ]
 export function taskSettlementReason(status?: TaskSettlementWireStatus) {
+  if (status === 'failed') return '人工结束结算，未扣积分；上游费用未核实'
   if (status === 'awaiting_bill') return '等待上游账单'
   if (status === 'pending') return '金额已确认，尚未入账'
   if (status === 'awaiting_evidence' || status === 'response_incomplete') return '等待核实用量或计费依据'

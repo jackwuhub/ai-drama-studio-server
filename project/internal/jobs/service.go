@@ -306,7 +306,7 @@ func validStatus(status string) bool {
 
 func validAdminFilter(f AdminFilter) bool {
 	switch f.SettlementStatus {
-	case "", "not_applicable", "processing", "awaiting_evidence", "awaiting_bill", "pending", "settled":
+	case "", "not_applicable", "processing", "awaiting_evidence", "awaiting_bill", "pending", "settled", "failed":
 	default:
 		return false
 	}
