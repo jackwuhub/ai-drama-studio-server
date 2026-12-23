@@ -58,6 +58,12 @@ type CatalogRepriceDecision struct {
 // the binding scope and every quote source participating in lowest-price
 // comparison. A failed or missing source cannot be replaced by an old quote.
 func PlanAICostCatalogReprice(current CurrentConfiguration, expectedScopes []string, snapshots []CatalogRepriceSnapshot) CatalogRepriceDecision {
+	return planAICostCatalogReprice(current, expectedScopes, snapshots, false)
+}
+
+// Observed quotes are positive evidence only. They do not establish catalog
+// completeness, model removal, tariff withdrawal, or a new execution unit.
+func planAICostCatalogReprice(current CurrentConfiguration, expectedScopes []string, snapshots []CatalogRepriceSnapshot, observed bool) CatalogRepriceDecision {
 	d := CatalogRepriceDecision{OfferingID: current.OfferingID, ConfigurationRevision: current.Revision}
 	d.Status, d.Reason = CatalogRepriceSkip, "non_catalog_price"
 	var source PriceSource
@@ -88,7 +94,7 @@ func PlanAICostCatalogReprice(current CurrentConfiguration, expectedScopes []str
 	}
 	for _, input := range snapshots {
 		s := input.Snapshot
-		if !scopes[s.SourceScope] || !input.Complete || len(s.Models) == 0 || s.CatalogVersion == "" || s.CatalogVersion == manualCatalogVersion || s.FetchedAt.IsZero() {
+		if !scopes[s.SourceScope] || (!observed && !input.Complete) || len(s.Models) == 0 || s.CatalogVersion == "" || s.CatalogVersion == manualCatalogVersion || s.FetchedAt.IsZero() {
 			return d
 		}
 		delete(scopes, s.SourceScope)
@@ -112,6 +118,13 @@ func PlanAICostCatalogReprice(current CurrentConfiguration, expectedScopes []str
 			return d
 		}
 		candidateUnit := spec.billingUnit()
+		if observed && candidateUnit != d.Previous.Unit {
+			if s.SourceScope == current.VerifiedChannelScope {
+				d.Reason = "binding_catalog_unit_unverified"
+				return d
+			}
+			continue
+		}
 		if candidateUnit != pricing.Request && candidateUnit != pricing.Second && candidateUnit != pricing.Token {
 			d.Reason = "unsupported_catalog_price"
 			return d
@@ -131,7 +144,10 @@ func PlanAICostCatalogReprice(current CurrentConfiguration, expectedScopes []str
 				quota = source.AICostBilling.QuotaPerUSD
 			}
 			price, err := spec.usdPricing(group, quota)
-			if err != nil {
+			if rate := price.comparisonRate(); err != nil || rate == nil || rate.Sign() <= 0 {
+				if observed {
+					continue
+				}
 				d.Reason = "invalid_catalog_price"
 				return d
 			}
@@ -145,10 +161,14 @@ func PlanAICostCatalogReprice(current CurrentConfiguration, expectedScopes []str
 			best = price
 			reference = CatalogRepriceReference{Scope: s.SourceScope, Group: group, CatalogVersion: s.CatalogVersion, FetchedAt: s.FetchedAt, Unit: price.Unit()}
 		}
-		if !comparable {
+		if !comparable && !observed {
 			d.Reason = "missing_catalog_price"
 			return d
 		}
+	}
+	if best.Unit() == "" {
+		d.Reason = "no_verified_comparable_quote"
+		return d
 	}
 	proposed, err := best.pricingRuleForEstimate(AICostPointsPerYuan, aicostMarkupFactor(markup), true)
 	if err != nil {

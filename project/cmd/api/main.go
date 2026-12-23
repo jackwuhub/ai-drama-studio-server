@@ -202,7 +202,7 @@ func main() {
 		go temporaryAssets.Run(ctx, logger, tempassets.JobStates(pool))
 	}
 	if !disableModelImports {
-		go httpapi.RunPrimaryCatalogSync(ctx, logger, generationService.Media, catalogStore)
+		go httpapi.RunAICostCatalogSync(ctx, logger, generationService.Media, catalogExits, catalogStore, os.Getenv("APP_AICOST_REPRICE_OPERATOR_ID"))
 	}
 	serverErr := make(chan error, 1)
 	go func() {

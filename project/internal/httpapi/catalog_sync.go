@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
+	"sync"
 	"time"
 
 	"ai-drama-studio-server/internal/aicost"
@@ -19,22 +21,109 @@ const (
 
 // RunPrimaryCatalogSync refreshes the primary catalog at startup and every 30 minutes.
 func RunPrimaryCatalogSync(ctx context.Context, logger *slog.Logger, primary *aicost.Client, store models.CatalogStore) {
-	if primary == nil || !store.Available() {
+	RunAICostCatalogSync(ctx, logger, primary, nil, store, "")
+}
+
+// RunAICostCatalogSync retains primary-only refresh when automatic publication
+// is not configured. The configured actor is never inferred from an admin list.
+func RunAICostCatalogSync(ctx context.Context, logger *slog.Logger, primary *aicost.Client, exits map[string]CatalogExit, store models.CatalogStore, operator string) {
+	if !store.Available() {
+		return
+	}
+	clients := map[string]upstream.Catalog{}
+	if primary != nil {
+		clients[models.AICostPrimaryScope] = primary
+	}
+	if operator != "" {
+		names := make([]string, 0, len(exits))
+		for name := range exits {
+			names = append(names, name)
+		}
+		slices.Sort(names)
+		for _, name := range names {
+			exit := exits[name]
+			if exit.Scope != "" && exit.Client != nil && clients[exit.Scope] == nil {
+				clients[exit.Scope] = exit.Client
+			}
+		}
+	}
+	if len(clients) == 0 {
 		return
 	}
 	ticker := time.NewTicker(primaryCatalogSyncInterval)
 	defer ticker.Stop()
 	for ctx.Err() == nil {
 		work, cancel := context.WithTimeout(ctx, catalogSyncTimeout)
-		_, _, err := refreshAICostCatalog(work, primary, store, models.AICostPrimaryScope)
+		observed := refreshObservedCatalogs(work, logger, store, clients)
 		cancel()
-		if err != nil && ctx.Err() == nil && !errors.Is(err, models.ErrCatalogSnapshotStale) {
-			logger.Warn("AICost primary catalog refresh failed", "error", err)
+		if operator != "" && len(observed) > 0 && ctx.Err() == nil {
+			work, cancel := context.WithTimeout(ctx, time.Minute)
+			applyObservedCatalogPrices(work, logger, store, operator, observed)
+			cancel()
 		}
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+		}
+	}
+}
+
+func refreshObservedCatalogs(ctx context.Context, logger *slog.Logger, store models.CatalogStore, clients map[string]upstream.Catalog) []models.CatalogRepriceSnapshot {
+	results := make(chan models.CatalogRepriceSnapshot, len(clients))
+	workers := make(chan struct{}, 8)
+	var group sync.WaitGroup
+	for scope, client := range clients {
+		group.Go(func() {
+			select {
+			case workers <- struct{}{}:
+			case <-ctx.Done():
+				return
+			}
+			defer func() { <-workers }()
+			if ctx.Err() != nil {
+				return
+			}
+			id, snapshot, err := refreshAICostCatalog(ctx, client, store, scope)
+			if err != nil {
+				if ctx.Err() == nil && !errors.Is(err, models.ErrCatalogSnapshotStale) {
+					logger.Warn("AICost catalog refresh failed", "scope", scope, "error", err)
+				}
+				return
+			}
+			results <- models.CatalogRepriceSnapshot{Snapshot: snapshot, ReceiptID: id}
+		})
+	}
+	group.Wait()
+	close(results)
+	var observed []models.CatalogRepriceSnapshot
+	for row := range results {
+		observed = append(observed, row)
+	}
+	return observed
+}
+
+func applyObservedCatalogPrices(ctx context.Context, logger *slog.Logger, store models.CatalogStore, operator string, observed []models.CatalogRepriceSnapshot) {
+	scopes := make([]string, 0, len(observed))
+	for _, row := range observed {
+		scopes = append(scopes, row.Snapshot.SourceScope)
+	}
+	offerings, err := store.ObservedAICostRepriceOfferings(ctx, scopes)
+	if err != nil {
+		logger.Warn("AICost price candidates unavailable")
+		return
+	}
+	for _, offering := range offerings {
+		if ctx.Err() != nil {
+			return
+		}
+		result, err := store.PublishObservedAICostCatalogReprice(ctx, operator, offering, observed)
+		if err != nil {
+			logger.Warn("AICost price update failed", "offering_id", offering)
+			continue
+		}
+		if result != nil {
+			logger.Info("AICost price updated", "offering_id", offering, "price_version_id", result.PriceVersionID)
 		}
 	}
 }

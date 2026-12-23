@@ -143,7 +143,18 @@ func TestPublishAICostCatalogRepricePostgres(t *testing.T) {
 	assertHeld([]models.CatalogRepriceSnapshot{primary, untrusted}, before.Price.ID)
 	assertHeld([]models.CatalogRepriceSnapshot{first, secondary}, before.Price.ID)
 
-	applied := publish(round)
+	observedRound := append([]models.CatalogRepriceSnapshot(nil), round...)
+	for i := range observedRound {
+		observedRound[i].Complete = false
+	}
+	ids, err := store.ObservedAICostRepriceOfferings(ctx, scopes)
+	if err != nil || len(ids) != 1 || ids[0] != id {
+		t.Fatalf("observed offerings: %v %v", ids, err)
+	}
+	applied, err := store.PublishObservedAICostCatalogReprice(ctx, operator, id, observedRound)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if applied == nil || applied.PreviousPriceVersionID != before.Price.ID || applied.PriceVersionID == before.Price.ID || applied.Reference.Scope != comparison || applied.Reference.Group != "discount" {
 		t.Fatalf("missing or incorrect applied result: %+v", applied)
 	}

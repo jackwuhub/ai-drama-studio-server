@@ -23,6 +23,39 @@ type CatalogRepriceApplied struct {
 // Missing migration 103, invalid/latest receipt evidence, unsafe projection
 // changes and cross-unit candidates never write a price or an audit event.
 func (s CatalogStore) PublishAICostCatalogReprice(ctx context.Context, operatorID, offeringID string, expectedScopes []string, snapshots []CatalogRepriceSnapshot) (*CatalogRepriceApplied, error) {
+	return s.publishAICostCatalogReprice(ctx, operatorID, offeringID, expectedScopes, snapshots, false)
+}
+
+// PublishObservedAICostCatalogReprice can only apply positive quotes from
+// snapshots actually accepted in this round. It cannot act on missing data.
+func (s CatalogStore) PublishObservedAICostCatalogReprice(ctx context.Context, operatorID, offeringID string, snapshots []CatalogRepriceSnapshot) (*CatalogRepriceApplied, error) {
+	scopes := make([]string, 0, len(snapshots))
+	for _, input := range snapshots {
+		scopes = append(scopes, input.Snapshot.SourceScope)
+	}
+	return s.publishAICostCatalogReprice(ctx, operatorID, offeringID, scopes, snapshots, true)
+}
+
+// ObservedAICostRepriceOfferings returns only published offerings bound to
+// scopes accepted in this round. The publisher locks and rechecks each row.
+func (s CatalogStore) ObservedAICostRepriceOfferings(ctx context.Context, scopes []string) ([]string, error) {
+	r, ok := s.repository.(pgCatalogRepository)
+	if !ok || r.pool == nil {
+		return nil, ErrCatalogStorage
+	}
+	rows, err := r.pool.Query(ctx, `SELECT o.id::text FROM public.model_offerings o
+	 JOIN public.model_current_configurations c ON c.offering_id=o.id
+	 JOIN public.price_versions p ON p.offering_id=o.id AND p.id=c.price_version_id
+	 WHERE o.status='published' AND p.retired_at IS NULL AND p.verified_channel_scope=ANY($1)
+	 AND p.upstream_reference->>'provider'='aicost' AND p.upstream_reference->>'catalog_version'<>$2
+	 ORDER BY o.id`, scopes, manualCatalogVersion)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
+func (s CatalogStore) publishAICostCatalogReprice(ctx context.Context, operatorID, offeringID string, expectedScopes []string, snapshots []CatalogRepriceSnapshot, observed bool) (*CatalogRepriceApplied, error) {
 	r, ok := s.repository.(pgCatalogRepository)
 	if !ok || r.pool == nil {
 		return nil, ErrCatalogStorage
@@ -36,7 +69,7 @@ func (s CatalogStore) PublishAICostCatalogReprice(ctx context.Context, operatorI
 	}
 	var result *CatalogRepriceApplied
 	err := pgx.BeginTxFunc(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
-		trusted, err := verifyCatalogRepriceReceipts(ctx, tx, expectedScopes, snapshots)
+		trusted, err := verifyCatalogRepriceReceipts(ctx, tx, expectedScopes, snapshots, observed)
 		if err != nil || trusted == nil {
 			return err
 		}
@@ -54,7 +87,7 @@ func (s CatalogStore) PublishAICostCatalogReprice(ctx context.Context, operatorI
 		if err := tx.QueryRow(ctx, `SELECT status FROM public.model_offerings WHERE id=$1 FOR UPDATE`, offeringID).Scan(&status); err != nil {
 			return err
 		}
-		if status != "published" && status != "unpublished" && status != "draft" {
+		if (observed && status != "published") || (status != "published" && status != "unpublished" && status != "draft") {
 			return nil
 		}
 		current, err := ReadCurrentConfiguration(ctx, tx, offeringID)
@@ -76,7 +109,7 @@ func (s CatalogStore) PublishAICostCatalogReprice(ctx context.Context, operatorI
 		if err != nil {
 			return err
 		}
-		decision := PlanAICostCatalogReprice(current, expectedScopes, trusted)
+		decision := planAICostCatalogReprice(current, expectedScopes, trusted, observed)
 		if decision.Status != CatalogRepriceProposed || decision.Proposed.Unit != decision.Previous.Unit {
 			return nil
 		}
@@ -143,7 +176,7 @@ func currentCatalogPriceRound(now, earliest, latest time.Time) bool {
 		!earliest.Before(now.Add(-catalogPriceRoundMaxAge)) && latest.Sub(earliest) <= catalogPriceRoundMaxSpread
 }
 
-func verifyCatalogRepriceReceipts(ctx context.Context, tx pgx.Tx, expectedScopes []string, values []CatalogRepriceSnapshot) ([]CatalogRepriceSnapshot, error) {
+func verifyCatalogRepriceReceipts(ctx context.Context, tx pgx.Tx, expectedScopes []string, values []CatalogRepriceSnapshot, observed bool) ([]CatalogRepriceSnapshot, error) {
 	if len(expectedScopes) == 0 || len(values) != len(expectedScopes) {
 		return nil, nil
 	}
@@ -160,7 +193,7 @@ func verifyCatalogRepriceReceipts(ctx context.Context, tx pgx.Tx, expectedScopes
 	out := make([]CatalogRepriceSnapshot, 0, len(scopes))
 	for _, scope := range scopes {
 		i := slices.IndexFunc(values, func(x CatalogRepriceSnapshot) bool { return x.Snapshot.SourceScope == scope })
-		if i < 0 || !values[i].Complete || !validCatalogUUID(values[i].ReceiptID) {
+		if i < 0 || (!observed && !values[i].Complete) || !validCatalogUUID(values[i].ReceiptID) {
 			return nil, nil
 		}
 		input := values[i]

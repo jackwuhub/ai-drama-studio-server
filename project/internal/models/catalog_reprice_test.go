@@ -84,6 +84,25 @@ func TestPlanAICostCatalogRepriceUnitChangeRemainsAdvisory(t *testing.T) {
 	}
 }
 
+func TestObservedCatalogRepriceUsesOnlyPositiveComparableQuotes(t *testing.T) {
+	current := repriceFixture(pricing.Rule{Unit: pricing.Request, PerRequest: "4.18"})
+	bound := repriceSnapshot(AICostPrimaryScope, `{"model_name":"model","model_type":"video","quota_type":1,"video_billing_unit":"request","enable_groups":["auto","free","execution"],"group_model_prices":{"auto":1,"free":0,"execution":3.8}}`)
+	other := repriceSnapshot("channel:other", `{"model_name":"model","model_type":"video","quota_type":1,"video_billing_unit":"request","enable_groups":["discount","invalid"],"group_model_prices":{"discount":2.9,"invalid":"invalid"}}`)
+	bound.Complete, other.Complete = false, false
+	scopes := []string{AICostPrimaryScope, "channel:other"}
+	d := planAICostCatalogReprice(current, scopes, []CatalogRepriceSnapshot{bound, other}, true)
+	if d.Status != CatalogRepriceProposed || d.Proposed.PerRequest != "3.190000" || d.Reference.Group != "discount" {
+		t.Fatalf("incorrect observed minimum: %+v", d)
+	}
+	current.PricingRule = []byte(`{"unit":"request","per_request":"3.190000"}`)
+	if d := planAICostCatalogReprice(current, scopes[:1], []CatalogRepriceSnapshot{bound}, true); d.Proposed.PerRequest != "4.180000" {
+		t.Fatalf("did not follow an observed increase: %+v", d)
+	}
+	if d := planAICostCatalogReprice(current, scopes[1:], []CatalogRepriceSnapshot{other}, true); d.Status != CatalogRepriceHold {
+		t.Fatalf("published without an accepted binding scope: %+v", d)
+	}
+}
+
 func TestPlanAICostCatalogRepriceTokenTupleAndStableTie(t *testing.T) {
 	snapshot := repriceSnapshot(AICostPrimaryScope, `{"model_name":"model","model_type":"language","quota_type":0,"enable_groups":["b","a"],"group_ratios":{"a":1,"b":1},"model_ratio":1,"completion_ratio":2,"cache_ratio":0.5}`)
 	scopes := []string{AICostPrimaryScope}
