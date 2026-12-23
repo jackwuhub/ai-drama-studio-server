@@ -7,6 +7,18 @@ const (
 	BillingResponseUsage  = "response_usage"
 )
 
+// supportsVerifiedActualCatalogBilling permits only already pinned provider
+// ledger contracts. A missing catalog estimate never enables ledger billing.
+func (s PriceSource) supportsVerifiedActualCatalogBilling() bool {
+	if s.Provider != "aicost" || (s.BillingMode != "" && s.BillingMode != BillingProviderLedger) ||
+		s.PriceMultiplier == "" || s.AICostBilling == nil || s.AICostBilling.QuotaPerUSD == 0 ||
+		s.AICostBilling.Group == "" || s.AICostBilling.Group != s.Group || s.Group == "auto" || s.LedgerOnly {
+		return false
+	}
+	_, err := s.AICostBilling.MarkupMultiplier(s.Group, s.PriceMultiplier)
+	return err == nil
+}
+
 // SupportsResponseBilling permits only dimensions this gateway can verify.
 // Tiered expressions and per-image pricing are not inferred from a result ID.
 func SupportsResponseBilling(capability string, unit pricing.Unit) bool {

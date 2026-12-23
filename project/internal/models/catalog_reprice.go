@@ -49,7 +49,10 @@ type CatalogRepriceDecision struct {
 	ConfigurationRevision int64
 	Previous, Proposed    pricing.Rule
 	Reference             CatalogRepriceReference
-	price                 AICostUSDPricing
+	// Withdrawal identifies the exact accepted binding observation. It is not
+	// a replacement execution receipt or evidence of a verified net charge.
+	Withdrawal *CatalogRepriceReference
+	price      AICostUSDPricing
 }
 
 // PlanAICostCatalogReprice chooses the lowest comparable offer in the complete
@@ -102,7 +105,7 @@ func planAICostCatalogReprice(current CurrentConfiguration, expectedScopes []str
 	var best AICostUSDPricing
 	var reference CatalogRepriceReference
 	var unit pricing.Unit
-	var bindingExplicitlyUnpriced bool
+	var withdrawal *CatalogRepriceReference
 	var inconclusiveComparison bool
 	for _, input := range snapshots {
 		s := input.Snapshot
@@ -141,8 +144,9 @@ func planAICostCatalogReprice(current CurrentConfiguration, expectedScopes []str
 			return d
 		}
 		unit = candidateUnit
-		if observed && s.SourceScope == current.VerifiedChannelScope {
-			bindingExplicitlyUnpriced = spec.explicitlyWithdrawsCatalogTariff(source.Group)
+		if observed && s.SourceScope == current.VerifiedChannelScope && spec.explicitlyWithdrawsCatalogTariff(source.Group) {
+			withdrawal = &CatalogRepriceReference{Scope: s.SourceScope, Group: source.Group,
+				CatalogVersion: s.CatalogVersion, FetchedAt: s.FetchedAt, Unit: candidateUnit}
 		}
 		comparable := false
 		for group := range spec.enabledGroups {
@@ -181,8 +185,12 @@ func planAICostCatalogReprice(current CurrentConfiguration, expectedScopes []str
 	}
 	if best.Unit() == "" {
 		d.Reason = "no_verified_comparable_quote"
-		if bindingExplicitlyUnpriced && !inconclusiveComparison {
+		if withdrawal != nil && !inconclusiveComparison {
 			d.Reason = "binding_catalog_tariff_explicitly_unavailable"
+			d.Withdrawal = withdrawal
+			if !source.supportsVerifiedActualCatalogBilling() {
+				d.Reason = "binding_catalog_tariff_unavailable_actual_billing_unsupported"
+			}
 		}
 		return d
 	}

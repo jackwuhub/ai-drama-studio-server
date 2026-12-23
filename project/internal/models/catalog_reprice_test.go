@@ -102,8 +102,18 @@ func TestObservedCatalogRepriceDistinguishesExplicitNullTariff(t *testing.T) {
 		}
 	}
 	bound := repriceSnapshot(AICostPrimaryScope, base+`,"model_price":null}`)
+	d := planAICostCatalogReprice(current, []string{AICostPrimaryScope}, []CatalogRepriceSnapshot{bound}, true)
+	if d.Withdrawal == nil || d.Withdrawal.Scope != AICostPrimaryScope || d.Withdrawal.Group != "execution" || d.Withdrawal.FetchedAt != bound.Snapshot.FetchedAt || d.Withdrawal.Unit != pricing.Request {
+		t.Fatalf("wrong accepted withdrawal evidence: %+v", d.Withdrawal)
+	}
+	responseBilling := current
+	responseBilling.UpstreamReference = append([]byte(`{"billing_mode":"response_usage",`), current.UpstreamReference[1:]...)
+	d = planAICostCatalogReprice(responseBilling, []string{AICostPrimaryScope}, []CatalogRepriceSnapshot{bound}, true)
+	if d.Status != CatalogRepriceHold || d.Withdrawal == nil || d.Reason != "binding_catalog_tariff_unavailable_actual_billing_unsupported" {
+		t.Fatalf("response billing must not be reinterpreted as provider ledger: %+v", d)
+	}
 	other := repriceSnapshot("channel:other", base+`,"group_model_prices":{"execution":2.9}}`)
-	d := planAICostCatalogReprice(current, []string{AICostPrimaryScope, "channel:other"}, []CatalogRepriceSnapshot{bound, other}, true)
+	d = planAICostCatalogReprice(current, []string{AICostPrimaryScope, "channel:other"}, []CatalogRepriceSnapshot{bound, other}, true)
 	if d.Status != CatalogRepriceProposed || d.Reference.Scope != "channel:other" {
 		t.Fatalf("a positive comparable quote takes precedence over a null tariff: %+v", d)
 	}
