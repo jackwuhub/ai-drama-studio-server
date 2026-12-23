@@ -14,17 +14,6 @@ export function businessQueueStages(queue?: AdminOverviewQueue | null) {
   return validCount(queue?.platform_queued) ? [{ key: 'platform_queued', label: '平台排队' } as const, ...queueStages] : queueStages
 }
 
-export function platformQueueWait(oldest?: string | null, sampledAt?: string) {
-  if (!oldest || !sampledAt) return '—'
-  const duration = Date.parse(sampledAt) - Date.parse(oldest)
-  if (!Number.isFinite(duration) || duration < 0) return '—'
-  const seconds = Math.floor(duration / 1000)
-  if (seconds < 60) return `${seconds} 秒`
-  const minutes = Math.floor(seconds / 60)
-  if (minutes < 60) return `${minutes} 分 ${seconds % 60} 秒`
-  return `${Math.floor(minutes / 60)} 小时 ${minutes % 60} 分`
-}
-
 export function validCount(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
 }
@@ -39,8 +28,9 @@ export function workerExecutionCounts(worker: AdminOverviewRuntime['worker']) {
     return lane && (lane.state === 'idle' || lane.state === 'busy') && validCount(lane.active) ? lane.active : undefined
   }
   const query = active('delivery_query'), deadline = active('delivery_deadline')
+  const dispatchConfigured = worker?.lanes?.find(item => item.kind === 'generation_dispatch')?.state
   return [
-    { label: '生成派发', value: active('generation_dispatch') },
+    { label: '生成派发', value: active('generation_dispatch'), unavailableLabel: dispatchConfigured === 'not_configured' ? '未启用' : undefined },
     { label: '交付处理', value: query !== undefined && deadline !== undefined ? query + deadline : undefined },
     { label: '常规结算', value: active('regular_settlement') },
     { label: '异常补查', value: active('ledger_audit') },
