@@ -30,23 +30,10 @@ func RunAICostCatalogSync(ctx context.Context, logger *slog.Logger, primary *aic
 	if !store.Available() {
 		return
 	}
-	clients := map[string]upstream.Catalog{}
-	if primary != nil {
-		clients[models.AICostPrimaryScope] = primary
+	if operator == "" {
+		exits = nil
 	}
-	if operator != "" {
-		names := make([]string, 0, len(exits))
-		for name := range exits {
-			names = append(names, name)
-		}
-		slices.Sort(names)
-		for _, name := range names {
-			exit := exits[name]
-			if exit.Scope != "" && exit.Client != nil && clients[exit.Scope] == nil {
-				clients[exit.Scope] = exit.Client
-			}
-		}
-	}
+	clients := aicostCatalogClients(primary, exits)
 	if len(clients) == 0 {
 		return
 	}
@@ -67,6 +54,25 @@ func RunAICostCatalogSync(ctx context.Context, logger *slog.Logger, primary *aic
 		case <-ticker.C:
 		}
 	}
+}
+
+func aicostCatalogClients(primary *aicost.Client, exits map[string]CatalogExit) map[string]upstream.Catalog {
+	clients := map[string]upstream.Catalog{}
+	if primary != nil {
+		clients[models.AICostPrimaryScope] = primary
+	}
+	names := make([]string, 0, len(exits))
+	for name := range exits {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	for _, name := range names {
+		exit := exits[name]
+		if exit.Scope != "" && exit.Client != nil && clients[exit.Scope] == nil {
+			clients[exit.Scope] = exit.Client
+		}
+	}
+	return clients
 }
 
 func refreshObservedCatalogs(ctx context.Context, logger *slog.Logger, store models.CatalogStore, clients map[string]upstream.Catalog) []models.CatalogRepriceSnapshot {
