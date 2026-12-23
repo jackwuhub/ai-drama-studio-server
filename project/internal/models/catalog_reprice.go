@@ -103,6 +103,7 @@ func planAICostCatalogReprice(current CurrentConfiguration, expectedScopes []str
 	var reference CatalogRepriceReference
 	var unit pricing.Unit
 	var bindingExplicitlyUnpriced bool
+	var inconclusiveComparison bool
 	for _, input := range snapshots {
 		s := input.Snapshot
 		raw, exists := s.Models[source.ModelID]
@@ -115,6 +116,10 @@ func planAICostCatalogReprice(current CurrentConfiguration, expectedScopes []str
 		}
 		spec, err := decodeAICostPricingSpec(raw)
 		if err != nil || spec.ID != source.ModelID {
+			if observed && s.SourceScope != current.VerifiedChannelScope {
+				inconclusiveComparison = true
+				continue
+			}
 			d.Reason = "invalid_catalog_price"
 			return d
 		}
@@ -124,6 +129,7 @@ func planAICostCatalogReprice(current CurrentConfiguration, expectedScopes []str
 				d.Reason = "binding_catalog_unit_unverified"
 				return d
 			}
+			inconclusiveComparison = true
 			continue
 		}
 		if candidateUnit != pricing.Request && candidateUnit != pricing.Second && candidateUnit != pricing.Token {
@@ -169,10 +175,13 @@ func planAICostCatalogReprice(current CurrentConfiguration, expectedScopes []str
 			d.Reason = "missing_catalog_price"
 			return d
 		}
+		if observed && !comparable && !spec.explicitlyWithdrawsCatalogTariff(source.Group) {
+			inconclusiveComparison = true
+		}
 	}
 	if best.Unit() == "" {
 		d.Reason = "no_verified_comparable_quote"
-		if bindingExplicitlyUnpriced {
+		if bindingExplicitlyUnpriced && !inconclusiveComparison {
 			d.Reason = "binding_catalog_tariff_explicitly_unavailable"
 		}
 		return d

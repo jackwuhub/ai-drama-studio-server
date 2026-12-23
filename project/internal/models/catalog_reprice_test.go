@@ -107,6 +107,11 @@ func TestObservedCatalogRepriceDistinguishesExplicitNullTariff(t *testing.T) {
 	if d.Status != CatalogRepriceProposed || d.Reference.Scope != "channel:other" {
 		t.Fatalf("a positive comparable quote takes precedence over a null tariff: %+v", d)
 	}
+	other = repriceSnapshot("channel:other", base+`,"group_model_prices":{"execution":"corrupt"}}`)
+	d = planAICostCatalogReprice(current, []string{AICostPrimaryScope, "channel:other"}, []CatalogRepriceSnapshot{bound, other}, true)
+	if d.Status != CatalogRepriceHold || d.Reason != "no_verified_comparable_quote" {
+		t.Fatalf("inconclusive comparison cannot authorize withdrawal: %+v", d)
+	}
 }
 
 func TestObservedCatalogRepriceUsesOnlyPositiveComparableQuotes(t *testing.T) {
@@ -125,6 +130,10 @@ func TestObservedCatalogRepriceUsesOnlyPositiveComparableQuotes(t *testing.T) {
 	}
 	if d := planAICostCatalogReprice(current, scopes[1:], []CatalogRepriceSnapshot{other}, true); d.Status != CatalogRepriceHold {
 		t.Fatalf("published without an accepted binding scope: %+v", d)
+	}
+	other = repriceSnapshot("channel:other", `{"model_name":"model","model_type":"video","quota_type":1,"model_price":"bad","group_model_prices":[]}`)
+	if d := planAICostCatalogReprice(current, scopes, []CatalogRepriceSnapshot{bound, other}, true); d.Status != CatalogRepriceProposed || d.Reference.Scope != AICostPrimaryScope {
+		t.Fatalf("secondary malformed price blocked valid binding quote: %+v", d)
 	}
 }
 
