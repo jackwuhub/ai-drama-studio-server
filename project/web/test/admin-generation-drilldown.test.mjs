@@ -144,9 +144,7 @@ test('shared delivery and billing vocabulary does not equate billing with result
   assert.equal(taskSettlementLabel({ settlement_status: 'response_incomplete' }), '结算中')
   assert.equal(taskSettlementLabel({ settlement_status: 'awaiting_bill' }), '结算中')
   assert.equal(taskSettlementReason('awaiting_bill'), '等待上游账单')
-  assert.equal(taskSettlementLabel({ status: 'failed', settlement_status: 'failed' }), '已结束')
-  assert.match(taskSettlementReason('failed'), /上游费用未核实/)
-  assert.deepEqual(settlementStatusOptions.map(({ label }) => label), ['全部账务状态', '结算中', '已结算', '已结束'])
+  assert.deepEqual(settlementStatusOptions.map(({ label }) => label), ['全部账务状态', '结算中', '已结算'])
 })
 
 async function loadFlow() {

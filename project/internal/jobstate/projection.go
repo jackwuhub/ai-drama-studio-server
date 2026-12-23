@@ -1,9 +1,6 @@
 // Package jobstate defines the operational projection shared by task lists and counters.
 package jobstate
 
-// SettlementAbortedCode closes settlement without attesting to upstream cost.
-const SettlementAbortedCode = "DELIVERY_TIMEOUT_SETTLEMENT_ABORTED"
-
 // TextLedgerDelivery accepts a verified positive net charge on the original
 // synchronous text request. An acceptance ID, unmatched bill or fully refunded
 // bill is not enough, and asynchronous tasks still require a result.
@@ -46,8 +43,7 @@ const Join = `
        WHEN to_jsonb(j)->>'task_completed_at' IS NOT NULL OR state_evidence.observed OR (j.status='succeeded' AND state_call.observed_result->>'operator_confirmed' IS DISTINCT FROM 'true') THEN 'delivered'
       WHEN j.status IN ('submit_unknown','succeeded') THEN 'unconfirmed' ELSE 'pending' END AS delivery_status,
  CASE WHEN state_evidence.posted OR (j.status='succeeded' AND j.charged_points=0) THEN 'settled'
-      WHEN j.status='failed' AND to_jsonb(j)->>'error_code'='` + SettlementAbortedCode + `' THEN 'failed'
-       WHEN j.due_points IS NOT NULL THEN 'pending'
+      WHEN j.due_points IS NOT NULL THEN 'pending'
        WHEN state_evidence.observed AND state_evidence.response_billing AND state_evidence.billing_unit='token' AND
          (state_call.observed_result->>'usage_unavailable'='true' OR state_call.observed_result->>'input_tokens' IS NULL OR state_call.observed_result->>'output_tokens' IS NULL) THEN 'awaiting_evidence'
        WHEN state_evidence.observed AND state_evidence.response_billing THEN 'processing'
