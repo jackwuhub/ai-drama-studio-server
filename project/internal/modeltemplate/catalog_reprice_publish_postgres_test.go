@@ -237,4 +237,28 @@ func TestPublishAICostCatalogRepricePostgres(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM public.aicost_catalog_price_changes WHERE offering_id=$1`, id).Scan(&versions); err != nil || versions != 1 {
 		t.Fatalf("rejected quote pair emitted a price change: %d %v", versions, err)
 	}
+
+	// Exercise the actual observed writer for an increase and then a clean
+	// withdrawal. The latter is advisory until quote-free admission is wired.
+	rise := save(bound, "observed-rise", "execution", "3.8", "request", base.Add(3*time.Minute+time.Second))
+	rise.Complete = false
+	raised, err := store.PublishObservedAICostCatalogReprice(ctx, operator, id, []models.CatalogRepriceSnapshot{rise})
+	if err != nil || raised == nil || raised.PreviousPriceVersionID != afterMarkup.Price.ID {
+		t.Fatalf("observed increase was not persisted: %+v %v", raised, err)
+	}
+	if a := activation(); a.Price.Rule.PerRequest != "4.560000" || a.PriceSource.Group != before.PriceSource.Group || a.PriceSource.SnapshotID != before.PriceSource.SnapshotID {
+		t.Fatalf("observed increase changed execution or lost markup: %+v", a)
+	}
+	withdrawnAt := base.Add(3*time.Minute + 2*time.Second)
+	withdrawn, err := models.ImportAICostSnapshot([]byte(fmt.Sprintf(`{"success":true,"data":{"catalog_version":"observed-no-tariff","models":[{"model_name":%q,"model_type":"video","quota_type":1,"video_billing_unit":"request","enable_groups":["execution"],"model_price":null}]}}`, modelID)), bound, withdrawnAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipt, err := store.SaveSnapshot(ctx, withdrawn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p, err := store.PublishObservedAICostCatalogReprice(ctx, operator, id, []models.CatalogRepriceSnapshot{{Snapshot: withdrawn, ReceiptID: receipt}}); err != nil || p != nil || activation().Price.ID != raised.PriceVersionID {
+		t.Fatalf("unwired withdrawal must not mutate the active price: %+v %v", p, err)
+	}
 }
