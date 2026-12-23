@@ -35,7 +35,8 @@ const claimUnconfirmedLedgerSQL = `WITH candidate AS (
         OR ((` + ledgerDeadlineMediaSQL + ` OR ` + providerFailedSQL + `) AND j.completed_at >= statement_timestamp()-interval '24 hours')
        OR (NOT (` + dispatchResponsePricedSQL + `)
      AND ((j.status='submit_unknown' AND c.status='unknown' AND c.submitted_at <= statement_timestamp()-interval '10 minutes')
-        OR (j.status='running' AND to_jsonb(c)->>'observed_result' IS NULL AND c.submitted_at <= statement_timestamp()-interval '5 minutes')
+         OR (j.status='running' AND to_jsonb(c)->>'observed_result' IS NULL AND c.submitted_at <= statement_timestamp()-interval '5 minutes'
+             AND NOT (j.capability='text' AND c.status='running' AND j.updated_at > statement_timestamp()-interval '5 minutes'))
         OR (j.status='settlement_pending' AND c.status='succeeded')
          OR (j.status='failed' AND to_jsonb(j)->>'error_code'='DELIVERY_DEADLINE_EXCEEDED' AND NOT (` + ledgerMediaCapabilitySQL + `)))
      AND NOT EXISTS (SELECT 1 FROM public.wallet_ledger l WHERE l.entry_type='generation_charge' AND l.source_id=j.id AND l.user_id=j.user_id)))

@@ -17,7 +17,6 @@ import (
 	"os"
 	"regexp"
 	"strings"
-	"time"
 
 	"ai-drama-studio-server/internal/requestlimit"
 )
@@ -29,7 +28,6 @@ const (
 	maxRequestBytes  = requestlimit.GenerationBytes
 	maxResponseBytes = 8 << 20
 	maxFrameBytes    = 256 << 10
-	requestTimeout   = 120 * time.Second
 )
 
 var (
@@ -108,11 +106,11 @@ func newClient(origin, token string) (*Client, error) {
 	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
-	// Some reasoning models take longer than 15 seconds to send headers.
-	// The total request still has the separate 120-second deadline.
-	transport.ResponseHeaderTimeout = 45 * time.Second
+	// Text response lifetime belongs to the caller's context, not the HTTP
+	// client. Keep the transport's connection and TLS handshake safeguards.
+	transport.ResponseHeaderTimeout = 0
 	return &Client{endpoint: origin, token: token, http: &http.Client{
-		Timeout: requestTimeout, Transport: transport,
+		Transport:     transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}, nil
 }

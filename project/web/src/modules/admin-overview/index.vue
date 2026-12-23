@@ -46,6 +46,7 @@ const settlementDetails = [
   { key: 'billing_pending', label: '待入账' },
 ] as const
 const workerCounts = computed(() => workerExecutionCounts(live.value?.runtime?.worker))
+const textDispatch = computed(() => live.value?.runtime?.realtime_text_dispatch)
 const queueExceptions = [
   { key: 'submit_unknown_stale', label: '提交待确认超 15 分钟', scope: { status: 'submit_unknown' }, link: '查看提交待确认任务' },
   { key: 'settlement_pending_stale', label: '待入账超 30 分钟', scope: { settlement_status: 'pending' }, link: '查看待入账任务' },
@@ -300,6 +301,14 @@ onBeforeUnmount(() => {
         <dl v-if="queue" class="queue-settlement" aria-label="结算明细" data-workspace-reveal="content">
           <div v-for="{ key, label } in settlementDetails" :key="key"><dt>{{ label }}</dt><dd>{{ count(queue[key]) }}</dd></div>
         </dl>
+        <div data-workspace-reveal="content">
+          <p class="queue-worker-heading muted" id="ops-text-dispatch">本节点 · 实时文本派发<span v-if="textDispatch?.enabled === false"> · 未配置</span><span v-else-if="!textDispatch"> · 暂无数据</span></p>
+          <dl class="queue-workers" aria-labelledby="ops-text-dispatch">
+            <div><dt>当前等待出站</dt><dd>{{ count(textDispatch?.enabled ? textDispatch.waiting : undefined) }}</dd></div>
+            <div><dt>近 5 分钟放行</dt><dd>{{ count(textDispatch?.enabled ? textDispatch.admitted_5m : undefined) }}</dd></div>
+            <div><dt>近 5 分钟平台限流</dt><dd>{{ count(textDispatch?.enabled ? textDispatch.throttled_5m : undefined) }}</dd></div>
+          </dl>
+        </div>
         <p v-if="workerCounts.length" class="queue-worker-heading muted">本节点 Worker · 正在执行</p>
         <dl v-if="workerCounts.length" class="queue-workers" aria-label="本节点 Worker 当前执行数" data-workspace-reveal="content">
           <div v-for="{ label, value } in workerCounts" :key="label"><dt>{{ label }}</dt><dd>{{ count(value) }}</dd></div>

@@ -71,7 +71,7 @@ func TryTextQuotaTx(ctx context.Context, tx pgx.Tx, scope string, spacing time.D
 }
 
 // PostgreSQL intervals use microsecond precision. Round up so a configured
-// requests-per-minute limit never becomes faster when crossing that boundary.
+// requests-per-minute or per-second limit never becomes faster when crossing that boundary.
 func quotaSpacingMicros(spacing time.Duration) int64 {
 	return (spacing + time.Microsecond - 1).Microseconds()
 }

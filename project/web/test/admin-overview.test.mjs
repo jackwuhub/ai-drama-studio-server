@@ -42,6 +42,17 @@ test('live queue and pressure charts fill the spare height of their cards', () =
   assert.match(view, /\.resource-capacity > span, \.sample-time time \{ white-space: nowrap;/)
 })
 
+test('live queue shows local realtime text dispatch separately from durable jobs and worker counts', () => {
+  const view = readFileSync(new URL('../src/modules/admin-overview/index.vue', import.meta.url), 'utf8')
+  assert.match(view, /live\.value\?\.runtime\?\.realtime_text_dispatch/)
+  assert.match(view, /查看排队任务[\s\S]*本节点 · 实时文本派发[\s\S]*本节点 Worker · 正在执行/)
+  assert.match(view, /textDispatch\?\.enabled === false[^>]*> · 未配置/)
+  assert.match(view, /!textDispatch[^>]*> · 暂无数据/)
+  for (const [label, field] of [['当前等待出站', 'waiting'], ['近 5 分钟放行', 'admitted_5m'], ['近 5 分钟平台限流', 'throttled_5m']]) {
+    assert.ok(view.includes(`<dt>${label}</dt><dd>{{ count(textDispatch?.enabled ? textDispatch.${field} : undefined) }}</dd>`))
+  }
+})
+
 test('server resources use rings only in two columns and bars everywhere else', () => {
   const view = readFileSync(new URL('../src/modules/admin-overview/index.vue', import.meta.url), 'utf8')
   assert.match(view, /\.resource-list \{[^}]*flex: 1 0 auto;/)

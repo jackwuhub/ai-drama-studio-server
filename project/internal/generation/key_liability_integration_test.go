@@ -196,9 +196,9 @@ func TestKeyLiabilitiesUnidentifiedSubmissionsPostgres(t *testing.T) {
 	check("expired job no longer reserves budget", "3", true, nil)
 	_ = insertUnknown("4 minutes")
 	check("expired and unknown tasks do not trigger a rolling breaker", "3", true, nil)
-	stuck := insertUnknown("1 minute")
+	stuck := insertUnknown("1 hour")
 	update(`UPDATE generation_jobs SET user_id=$1,status='submitting',capability='text',updated_at=statement_timestamp()-interval '4 minutes' WHERE id=$2`, testUser, stuck)
-	update(`UPDATE upstream_calls SET status='submitting',submitted_at=NULL,dispatch_activation_id=$2 WHERE job_id=$1`, stuck, testActivation)
+	update(`UPDATE upstream_calls SET status='submitting',dispatch_activation_id=$2 WHERE job_id=$1`, stuck, testActivation)
 	item := pendingDispatch{JobID: stuck, UserID: testUser}
 	if changed, err := r.expireUnconfirmed(ctx, item); err != nil || changed {
 		t.Fatalf("recent submitting task expired: %t %v", changed, err)
@@ -259,6 +259,9 @@ func TestKeyLiabilitiesUnidentifiedSubmissionsPostgres(t *testing.T) {
 	update(`UPDATE generation_jobs SET user_id=$1,capability='text' WHERE id=$2`, testUser, billedText)
 	update(`UPDATE upstream_calls SET dispatch_activation_id=$2,upstream_request_id='billed-text',consume_raw=1,reconciliation_status='matched' WHERE job_id=$1`, billedText, testActivation)
 	update(`INSERT INTO usage_records SELECT job_id,id,1,'upstream_log','matched',upstream_request_id FROM upstream_calls WHERE job_id=$1`, billedText)
+	liveText := insertUnknown("2 hours")
+	update(`UPDATE generation_jobs SET user_id=$1,capability='text',status='running',updated_at=statement_timestamp()-interval '1 minute' WHERE id=$2`, testUser, liveText)
+	update(`UPDATE upstream_calls SET status='running',dispatch_activation_id=$2,upstream_request_id='live-text' WHERE job_id=$1`, liveText, testActivation)
 	young := insertUnknown("59 minutes")
 	observed := insertUnknown("2 hours")
 	update(`UPDATE generation_jobs SET user_id=$1,status='running' WHERE id IN ($2,$3)`, testUser, young, observed)
@@ -276,10 +279,11 @@ func TestKeyLiabilitiesUnidentifiedSubmissionsPostgres(t *testing.T) {
 	for _, step := range []struct{ id, status, call, task, request, code string }{
 		{traceable, "failed", "unknown", "", "original-request", deliveryDeadlineCode},
 		{lostResult, "failed", "unknown", "", "known-bill", deliveryDeadlineCode},
-		{queryable, "failed", "accepted", "known-task", "known-task-bill", mediaDeliveryNoChargeCode},
+		{queryable, "running", "accepted", "known-task", "known-task-bill", ""},
 		{young, "running", "accepted", "task", "", ""},
 		{observed, "running", "accepted", "task", "", ""},
 		{billedText, "failed", "unknown", "", "billed-text", deliveryDeadlineCode},
+		{liveText, "running", "running", "", "live-text", ""},
 	} {
 		if !expired[step.id] {
 			if code, err := r.finishMediaDeadline(ctx, pendingDispatch{JobID: step.id, UserID: testUser}, nil); err != nil || code != step.code {
@@ -297,10 +301,10 @@ func TestKeyLiabilitiesUnidentifiedSubmissionsPostgres(t *testing.T) {
 	}
 	var evidence bool
 	if err := tx.QueryRow(ctx, `SELECT j.due_points=3 AND c.consume_raw=1 AND c.reconciliation_status='matched' AND
-		EXISTS (SELECT 1 FROM usage_records WHERE job_id=$1) AND (SELECT reserved_points=0 FROM generation_jobs WHERE id=$2)
-		AND EXISTS (SELECT 1 FROM wallet_ledger WHERE source_id=$2 AND entry_type='generation_release' AND delta_available=2 AND delta_reserved=-2)
+		EXISTS (SELECT 1 FROM usage_records WHERE job_id=$1) AND (SELECT reserved_points=2 FROM generation_jobs WHERE id=$2)
+		AND NOT EXISTS (SELECT 1 FROM wallet_ledger WHERE source_id=$2 AND entry_type='generation_release')
 		FROM generation_jobs j JOIN upstream_calls c ON c.job_id=j.id WHERE j.id=$1`, lostResult, queryable).Scan(&evidence); err != nil || !evidence {
-		t.Fatalf("deadline did not release unbilled hold or preserve verified billing: %t %v", evidence, err)
+		t.Fatalf("deadline changed traceable media hold or verified billing: %t %v", evidence, err)
 	}
 	if again, err := r.expireTraceableDeliveries(ctx); err != nil || len(again) != 0 {
 		t.Fatalf("deadline not idempotent: %v %v", again, err)
@@ -309,17 +313,17 @@ func TestKeyLiabilitiesUnidentifiedSubmissionsPostgres(t *testing.T) {
 	if err := tx.QueryRow(ctx, `SELECT id::text FROM upstream_calls WHERE job_id=$1`, queryable).Scan(&overdueCall); err != nil {
 		t.Fatal(err)
 	}
-	late, err := r.encodeObservation(ctx, &observedGeneration{Reference: "aicost-video:known-task"})
+	late, err := r.encodeObservation(ctx, &observedGeneration{Reference: "aicost-image:known-task"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := r.recordObservation(ctx, dispatchRecord{JobID: queryable, CallID: overdueCall}, late); err != nil {
 		t.Fatal(err)
 	}
-	var stillUnavailable bool
-	if err := tx.QueryRow(ctx, `SELECT status='failed' AND error_code=$2 AND result_reference IS NULL AND result_expires_at IS NULL
-		FROM generation_jobs WHERE id=$1`, queryable, mediaDeliveryNoChargeCode).Scan(&stillUnavailable); err != nil || !stillUnavailable {
-		t.Fatalf("late observation resurrected delivery: %t %v", stillUnavailable, err)
+	var delivered bool
+	if err := tx.QueryRow(ctx, `SELECT status='running' AND result_reference='aicost-image:known-task' AND result_expires_at IS NOT NULL
+		FROM generation_jobs WHERE id=$1`, queryable).Scan(&delivered); err != nil || !delivered {
+		t.Fatalf("overdue traceable image did not record completion: %t %v", delivered, err)
 	}
 	for _, tc := range []struct {
 		capability, age, status, code, task, want string
@@ -329,6 +333,8 @@ func TestKeyLiabilitiesUnidentifiedSubmissionsPostgres(t *testing.T) {
 		{"image_generation", "16 minutes", "submit_unknown", "", "", mediaSubmitNoChargeCode, false},
 		{"image_edit", "16 minutes", "submit_unknown", "", "", mediaSubmitNoChargeCode, false},
 		{"video_generation", "16 minutes", "submit_unknown", "", "recovered-task", "", false},
+		{"image_generation", "2 hours", "submit_unknown", "UPSTREAM_RESPONSE_INCOMPLETE", "known-image", "", false},
+		{"image_edit", "2 hours", "submit_unknown", "UPSTREAM_RESPONSE_INCOMPLETE", "known-edit", "", false},
 		{"video_generation", "61 minutes", "failed", deliveryDeadlineCode, "", mediaDeliveryNoChargeCode, false},
 		{"video_generation", "16 minutes", "submit_unknown", "", "", mediaDeliveryCostAbsorbedCode, true},
 		{"video_generation", "61 minutes", "failed", deliveryDeadlineCode, "", mediaDeliveryCostAbsorbedCode, true},
@@ -360,6 +366,19 @@ func TestKeyLiabilitiesUnidentifiedSubmissionsPostgres(t *testing.T) {
 		}
 		if code, err := r.finishMediaDeadline(ctx, item, bill); err != nil || code != tc.want {
 			t.Fatalf("media deadline: %+v: %q, %v", tc, code, err)
+		}
+		if tc.task != "" {
+			var callID string
+			if err := tx.QueryRow(ctx, `SELECT id::text FROM upstream_calls WHERE job_id=$1`, id).Scan(&callID); err != nil {
+				t.Fatal(err)
+			}
+			d := dispatchRecord{JobID: id, CallID: callID, TaskID: tc.task}
+			if changed, err := r.confirmRunningMedia(ctx, d); err != nil || !changed {
+				t.Fatalf("verified media should resume running: %+v: %t, %v", tc, changed, err)
+			}
+			if failed, err := r.markDispatchFailed(ctx, d, "upstream_cancelled"); err != nil || !failed {
+				t.Fatalf("provider terminal status should still fail media: %+v: %t, %v", tc, failed, err)
+			}
 		}
 		if releasesHold {
 			if code, err := r.finishMediaDeadline(ctx, item, bill); err != nil || code != "" {
@@ -444,7 +463,7 @@ func TestKeyLiabilitiesUnidentifiedSubmissionsPostgres(t *testing.T) {
 	}
 
 	failedSubmit := insertUnknown("1 second")
-	update(`UPDATE generation_jobs SET user_id=$1,status='submitting',model_billing_snapshot='{}',reserved_points=2 WHERE id=$2`, testUser, failedSubmit)
+	update(`UPDATE generation_jobs SET user_id=$1,status='submitting',api_key_id=$3,model_billing_snapshot='{}',reserved_points=2 WHERE id=$2`, testUser, failedSubmit, testKey)
 	update(`UPDATE upstream_calls SET status='submitting' WHERE job_id=$1`, failedSubmit)
 	update(`UPDATE wallets SET reserved_points=2 WHERE user_id=$1`, testUser)
 	failedDispatch, err := r.readDispatch(ctx, testUser, testKey, failedSubmit, false)

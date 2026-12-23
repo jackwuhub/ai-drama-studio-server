@@ -116,6 +116,14 @@ func (r repository) readDispatch(ctx context.Context, userID, keyID, jobID strin
 	return d, err
 }
 
+func (r repository) touchLiveText(ctx context.Context, d dispatchRecord) error {
+	_, err := r.tx.Exec(ctx, `UPDATE public.generation_jobs j SET updated_at=clock_timestamp()
+	 WHERE j.id=$1 AND j.capability='text' AND j.status IN ('submitting','running')
+	 AND EXISTS (SELECT 1 FROM public.upstream_calls c WHERE c.id=$2 AND c.job_id=j.id
+	 AND c.status IN ('submitting','running') AND c.observed_result IS NULL)`, d.JobID, d.CallID)
+	return err
+}
+
 func (r repository) recordRequestID(ctx context.Context, d dispatchRecord, requestID string) error {
 	_, err := r.tx.Exec(ctx, `WITH active_job AS (
 	 SELECT id FROM public.generation_jobs WHERE id=$2 AND status='submitting' FOR UPDATE
@@ -164,15 +172,19 @@ func (r repository) recordDispatch(ctx context.Context, d dispatchRecord, callSt
 	return nil
 }
 
-func (r repository) recordObservation(ctx context.Context, d dispatchRecord, observation []byte) error {
-	return r.recordObservationWithDeadline(ctx, d, observation, false)
+// A successful status lookup confirms the original media task was accepted.
+func (r repository) confirmRunningMedia(ctx context.Context, d dispatchRecord) (bool, error) {
+	tag, err := r.tx.Exec(ctx, `UPDATE public.generation_jobs j
+	 SET status='running',error_code=NULL,updated_at=clock_timestamp()
+	 FROM public.upstream_calls c WHERE j.id=$1 AND c.id=$2 AND c.job_id=j.id AND c.sequence_no=1
+	 AND j.status='submit_unknown' AND j.completed_at IS NULL AND c.completed_at IS NULL
+	 AND c.status IN ('unknown','accepted','running') AND c.observed_result IS NULL
+	 AND `+mediaCapabilitySQL+` AND `+mediaTaskIDSQL+`=NULLIF($3,'')`, d.JobID, d.CallID, d.TaskID)
+	return err == nil && tag.RowsAffected() == 1, err
 }
 
-func (r repository) recordObservationWithDeadline(ctx context.Context, d dispatchRecord, observation []byte, finalMediaCheck bool) error {
+func (r repository) recordObservation(ctx context.Context, d dispatchRecord, observation []byte) error {
 	deadline := `AND NOT (NOT (` + mediaCapabilitySQL + `) AND ` + deliveryDeadlineElapsedSQL + ` AND COALESCE(NULLIF(c.upstream_request_id,''),NULLIF(c.upstream_task_id,'')) IS NOT NULL)`
-	if finalMediaCheck {
-		deadline = `AND ` + mediaCapabilitySQL + ` AND ` + mediaTaskIDSQL + ` IS NOT NULL`
-	}
 	_, err := r.tx.Exec(ctx, `WITH active_job AS (
 		SELECT j.id FROM public.generation_jobs j JOIN public.upstream_calls c ON c.job_id=j.id
 		WHERE c.id=$1 AND j.status IN ('running','settlement_pending','submit_unknown')

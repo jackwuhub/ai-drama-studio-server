@@ -32,6 +32,7 @@ func TestOutstandingLedgerClaimUsesSubmissionAgeAndNeverClaimsPostedCharge(t *te
 	for _, want := range []string{
 		`j.status='submit_unknown' AND c.status='unknown' AND c.submitted_at <= statement_timestamp()-interval '10 minutes'`,
 		`j.status='running' AND to_jsonb(c)->>'observed_result' IS NULL AND c.submitted_at <= statement_timestamp()-interval '5 minutes'`,
+		`AND NOT (j.capability='text' AND c.status='running' AND j.updated_at > statement_timestamp()-interval '5 minutes')`,
 		`j.status='settlement_pending' AND c.status='succeeded'`,
 		`NULLIF(c.upstream_request_id,'') IS NOT NULL`,
 		`l.entry_type='generation_charge' AND l.source_id=j.id`,
@@ -41,7 +42,7 @@ func TestOutstandingLedgerClaimUsesSubmissionAgeAndNeverClaimsPostedCharge(t *te
 			t.Errorf("missing eligibility predicate %s", want)
 		}
 	}
-	if strings.Contains(claimUnconfirmedLedgerSQL, "j.capability='text'") {
+	if strings.Count(claimUnconfirmedLedgerSQL, "j.capability='text'") != 1 || !strings.Contains(claimUnconfirmedLedgerSQL, ledgerRecoverableMediaSQL) {
 		t.Fatal("claim inadvertently excludes media tasks")
 	}
 }

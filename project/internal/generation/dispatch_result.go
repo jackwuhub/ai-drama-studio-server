@@ -68,13 +68,13 @@ func downloadImage(ctx context.Context, model, reference string, hosts []string)
 	return data, mime, err
 }
 
-func (s *Service) saveObservationWithDeadline(ctx context.Context, d dispatchRecord, o observedGeneration, finalMediaCheck bool) error {
+func (s *Service) saveObservation(ctx context.Context, d dispatchRecord, o observedGeneration) error {
 	return s.updateDispatch(ctx, func(r repository) error {
 		raw, err := r.encodeObservation(ctx, &o)
 		if err != nil {
 			return err
 		}
-		return r.recordObservationWithDeadline(ctx, d, raw, finalMediaCheck)
+		return r.recordObservation(ctx, d, raw)
 	})
 }
 
@@ -213,12 +213,10 @@ func (s *Service) Refresh(ctx context.Context, userID, keyID, jobID string) erro
 }
 
 func (s *Service) refreshDispatch(ctx context.Context, userID, keyID string, d dispatchRecord, lane string) (dispatchRecord, error) {
-	if lane != "deadline" {
-		if _, loaded := s.refreshes.LoadOrStore(d.JobID, struct{}{}); loaded {
-			return d, nil
-		}
-		defer s.refreshes.Delete(d.JobID)
+	if _, loaded := s.refreshes.LoadOrStore(d.JobID, struct{}{}); loaded {
+		return d, nil
 	}
+	defer s.refreshes.Delete(d.JobID)
 	// The authorization read may predate another completed refresh. Re-read
 	// after acquiring the local claim before making any upstream request.
 	var err error
@@ -232,7 +230,7 @@ func (s *Service) refreshDispatch(ctx context.Context, userID, keyID string, d d
 	if d.NeedsWorkerBill {
 		return d, nil
 	}
-	if (lane == "delivery" || lane == "deadline") && len(d.Observation) != 0 || lane == "billing" && len(d.Observation) == 0 {
+	if lane == "delivery" && len(d.Observation) != 0 || lane == "billing" && len(d.Observation) == 0 {
 		return d, nil
 	}
 	if d.Status == "submit_unknown" && d.TaskID == "" && len(d.Observation) == 0 {
@@ -305,13 +303,30 @@ func (s *Service) refreshDispatch(ctx context.Context, userID, keyID string, d d
 			return s.recordUpstreamFailure(ctx, d, state, failureCode)
 		}
 		if !completedUpstream(state) {
-			s.recordLongVideoPoll(ctx, d, activeVideoUpstream(state))
+			active := activeVideoUpstream(state)
+			if d.LongVideoPoll && !active {
+				s.recordLongVideoPoll(ctx, d, false)
+			}
+			if active && d.Status == string(SubmitUnknown) {
+				var confirmed bool
+				err := s.updateDispatch(ctx, func(r repository) error {
+					var err error
+					confirmed, err = r.confirmRunningMedia(ctx, d)
+					return err
+				})
+				if err != nil {
+					return d, err
+				}
+				if confirmed {
+					d.Status, d.ErrorCode = string(Running), ""
+				}
+			}
 			return d, nil
 		}
-		if err := s.saveObservationWithDeadline(ctx, d, o, lane == "deadline"); err != nil {
+		if err := s.saveObservation(ctx, d, o); err != nil {
 			return d, err
 		}
-		if lane == "delivery" || lane == "deadline" {
+		if lane == "delivery" {
 			return d, nil // Persisted evidence is the billing lane's durable queue.
 		}
 		d, err = s.lookup(ctx, userID, keyID, d.JobID, false)

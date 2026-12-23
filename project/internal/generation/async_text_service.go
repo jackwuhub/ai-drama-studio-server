@@ -236,7 +236,7 @@ type TextQuotaError struct{ RetryAfter time.Duration }
 func (e *TextQuotaError) Error() string { return ErrTextQuota.Error() }
 func (e *TextQuotaError) Unwrap() error { return ErrTextQuota }
 
-func (s *Service) asyncTextGate(ctx context.Context, scope, model string, async bool) context.Context {
+func (s *Service) textDispatchGate(ctx, caller context.Context, scope, model string, async bool) context.Context {
 	if s.AsyncText == nil || s.AsyncText.Quota == nil {
 		return ctx
 	}
@@ -249,14 +249,14 @@ func (s *Service) asyncTextGate(ctx context.Context, scope, model string, async 
 		if async {
 			return nil
 		} // The non-streaming worker has reserved this one attempt.
-		delay, err := store.TryTextQuota(ctx, quota, spacing, TextQuotaRealtime)
-		if err != nil {
-			return ErrServiceUnavailable
+		queue := s.realtimeTextQueue(quota)
+		err := queue.wait(ctx, caller, realtimeTextWait, func(ctx context.Context) (time.Duration, error) {
+			return store.TryTextQuota(ctx, quota, spacing, TextQuotaRealtime)
+		})
+		if err == nil || errors.Is(err, ErrTextQuota) {
+			s.realtimeTextMetrics.record(time.Now(), err == nil)
 		}
-		if delay > 0 {
-			return &TextQuotaError{RetryAfter: delay}
-		}
-		return nil
+		return err
 	}, Observe429: func(ctx context.Context, delay time.Duration) {
 		if delay <= 0 {
 			delay = time.Second

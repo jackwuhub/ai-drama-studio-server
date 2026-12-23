@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"ai-drama-studio-server/internal/generation"
 	"ai-drama-studio-server/internal/hostmetrics"
 	"ai-drama-studio-server/internal/opsruntime"
 	"ai-drama-studio-server/internal/opsstats"
@@ -34,6 +35,10 @@ type reconciliationController interface {
 	RestartReconciliation(string) bool
 }
 
+type realtimeTextDispatchReader interface {
+	RealtimeTextDispatch(time.Time) generation.RealtimeTextDispatchSnapshot
+}
+
 func overviewDays(c *gin.Context) (int, bool) {
 	days := 7
 	if raw, ok := c.GetQueryArray("days"); ok {
@@ -49,7 +54,15 @@ func overviewDays(c *gin.Context) (int, bool) {
 	return days, true
 }
 
-func registerOverviewRoutes(admin *gin.RouterGroup, stats overviewReader, host *hostmetrics.Sampler, live opsRuntimeReader, worker *workermetrics.Reconciliation, controller reconciliationController) {
+func registerOverviewRoutes(admin *gin.RouterGroup, stats overviewReader, host *hostmetrics.Sampler, live opsRuntimeReader, worker *workermetrics.Reconciliation, controller reconciliationController, dispatch realtimeTextDispatchReader) {
+	readRuntime := func() gin.H {
+		now := time.Now()
+		runtime := gin.H{"worker": worker.Read(now)}
+		if dispatch != nil {
+			runtime["realtime_text_dispatch"] = dispatch.RealtimeTextDispatch(now)
+		}
+		return runtime
+	}
 	readHost := func() hostmetrics.Snapshot {
 		local := hostmetrics.Snapshot{Scope: "local_host"}
 		if host != nil {
@@ -59,7 +72,7 @@ func registerOverviewRoutes(admin *gin.RouterGroup, stats overviewReader, host *
 	}
 	admin.GET("/overview/live", func(c *gin.Context) {
 		c.Header("Cache-Control", "no-store")
-		out := gin.H{"queue": nil, "host": readHost(), "runtime": gin.H{"worker": worker.Read(time.Now())}}
+		out := gin.H{"queue": nil, "host": readHost(), "runtime": readRuntime()}
 		if stats != nil {
 			ctx, cancel := context.WithTimeout(c.Request.Context(), time.Second)
 			defer cancel()
@@ -99,7 +112,7 @@ func registerOverviewRoutes(admin *gin.RouterGroup, stats overviewReader, host *
 			return
 		}
 		out := gin.H{"stats": nil, "queue": nil, "host": readHost()}
-		runtime := gin.H{"worker": worker.Read(time.Now())}
+		runtime := readRuntime()
 		if live != nil {
 			ctx, cancel := context.WithTimeout(c.Request.Context(), time.Second)
 			if timing, err := live.Timing(ctx); err == nil {

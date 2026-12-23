@@ -27,8 +27,8 @@ func (s *Service) recordLongVideoPoll(ctx context.Context, d dispatchRecord, act
 }
 
 func (s *Service) finalizeMediaDeadline(ctx context.Context, logger *slog.Logger, item pendingDispatch, monitors ...*workermetrics.Reconciliation) {
-	// Give provider reads a small, independent budget. Neither a hung GET nor
-	// an unavailable ledger may keep the customer's hold beyond the deadline.
+	// Try to recover a missing task ID before the no-ID deadline. A recovered
+	// task is picked up by the normal delivery worker, not closed by this lane.
 	check, stopCheck := context.WithTimeout(ctx, 9*time.Second)
 	d, err := s.lookup(check, item.UserID, "", item.JobID, false)
 	var evidence *PostpayEvidence
@@ -38,9 +38,8 @@ func (s *Service) finalizeMediaDeadline(ctx context.Context, logger *slog.Logger
 			return // A recovered video ID moves the row to normal/backed-off delivery polling.
 		}
 		if d.TaskID != "" && d.Status != string(Failed) {
-			poll, cancel := context.WithTimeout(check, 4*time.Second)
-			_, _ = s.refreshDispatch(poll, item.UserID, "", d, "deadline")
-			cancel()
+			stopCheck()
+			return
 		}
 		if d.RequestID != "" {
 			if contract, _, err := readContract(d); err == nil {
@@ -52,9 +51,8 @@ func (s *Service) finalizeMediaDeadline(ctx context.Context, logger *slog.Logger
 						if err != nil {
 							logger.Warn("media deadline task recovery deferred", "job_id", item.JobID)
 						} else if recovered {
-							poll, cancel := context.WithTimeout(check, 3*time.Second)
-							_, _ = s.refreshDispatch(poll, item.UserID, "", d, "deadline")
-							cancel()
+							stopCheck()
+							return
 						}
 					}
 				}

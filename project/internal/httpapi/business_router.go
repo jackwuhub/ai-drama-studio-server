@@ -179,7 +179,8 @@ func RegisterUserAdminDomainRoutes(router *gin.Engine, authentication *auth.Serv
 		registerModelTemplateRoutes(admin, templates, suggestionCatalog)
 	}
 	registerOperatorAPIKeyRoutes(admin, services.Keys, authentication)
-	registerOverviewRoutes(admin, services.Overview, services.HostMetrics, services.OverviewRuntime, services.WorkerMetrics, services.WorkerControl)
+	dispatchMetrics, _ := services.Generation.(realtimeTextDispatchReader)
+	registerOverviewRoutes(admin, services.Overview, services.HostMetrics, services.OverviewRuntime, services.WorkerMetrics, services.WorkerControl, dispatchMetrics)
 	if services.aiPressure != nil {
 		registerAIPressureRoute(admin, services.aiPressure, services.APIPressure)
 	}

@@ -62,6 +62,7 @@ Authorization: Bearer <平台 API Key>
 
 - **放行与扣费：** 可用积分不大于零，或可信的单次费用超过可用余额，拒绝新任务。按次计费（含流文本）以及以冻结规则可计算额度的媒体请求会在提交前预占适用额度；预占不是实扣。按 Token／阶梯计价的文本不按理论最大输出预占，正余额且 Key、模型和参数检查通过即可开始生成；结束后按核实的账单和冻结价格结算。实际费用超出原可用积分时，已获准的流不中止，新请求待充值恢复为正后再放行。
 - **流文本断连：** 平台能确认首个上游连接在发送 HTTP 请求前失败时，会在同一个平台任务内最多再连一次，不再预占或创建第二单。若可能已经发出、已见上游响应或已输出部分文本，不盲目重发。同一幂等键复查原任务，不重播已结束的流；用户如明确另发一次新生成，用新键，第二次可能单独计费。
+- **实时文本出站限流：** 启用共享额度的渠道在突发时可在原连接上短等（最多 3 秒），拿到额度后按原协议返回。平台等待超限或队列满时返回 `429 rate_limit_exceeded`，附 `Retry-After`；这是未发上游的限流响应，不是异步任务回执。不要把其他未知提交或断连按此处理。
 - **按秒计费的视频：** 已启用可选时长计费规则的模型，在请求带有合法时长（或运营配置提供默认时长）时按该时长预占；未提供时长且无默认值时，不猜测时长、不预占，按核实后的原单上游账单结算。零预占不等于免费，仍需可用余额为正且符合 Key 授权与额度要求。
 - **交付和结算分开：** 收到生成结果不表示扣费已完成。后台补查原单不需要客户端重发生成；上游还没出账时，任务可继续显示为待结算。
 
@@ -250,6 +251,8 @@ Authorization: Bearer <access_token>
 
 `200` 返回 `items`、`next_cursor`、`status_counts`。`type` 区分 `text`、`image`、`video`；`status` 为任务流转状态，`delivery_status`（`pending`、`delivered`、`unconfirmed`、`failed`、`closed`）与 `settlement_status`（`awaiting_evidence`、`awaiting_bill`、`pending`、`settled`、`not_applicable`）分别说明交付和账务。`actual_charged_points` 或 `due_points` 为 `null` 代表该金额尚无依据，不是 0。存在 `progress` 时显示进度。翻页须沿用筛选条件及 `next_cursor`。
 
+已关联上游任务 ID 的图片和视频继续按原任务状态更新，平台不会因运行过久自动关单。临时查单超时不会使原任务终止；上游没有提供百分比时，只显示状态，不推算进度。
+
 运营端 `GET /api/v1/admin/generations` 的可选 `status_reason` 和 `review_reason` 是平台归类的原因代码，不是上游原始报错。例如 `submit_timeout_unconfirmed` 是平台未确认上游受理而结束；`charged_undelivered` 是已入账但交付未确认。用 `settlement_status` 查询财务待办；其中账务 `failed` 表示人工终止了未核实的结算，未扣款、上游费用仍未知，与任务交付状态独立。`needs_review=true` 查询与运营概览一致的交付待办；详情的 `can_close` / `can_manually_settle` 分别控制可用操作。
 
 **点开某条任务**时，图片和视频共用详情路径。任务 ID 用列表的 `id` 或生成回执的 `task_id`；不是模型 ID 或上游任务号。
@@ -341,6 +344,8 @@ Content-Type: application/json
 | 定稿视频提示词精修 | `stage: video_prompt, phase: locked_refinement` | 可选视频协议；省略时用通用协议 |
 
 `option_ids` 每类最多一个、最多四个，使用目录返回的稳定 ID；可省略。`profile` 可省略，若仍发送只接受 `wails-v1`，不再切换旧逻辑。`stream` 与普通 Chat 一致；建议每次逻辑调用发送稳定的 `Idempotency-Key`，超时后不要换键重发。非法组合返回参数错误；手册不可用时刷新目录，不要静默改用无 Skill 请求。
+
+同步文本请求没有平台应用层的固定首包或总时限；上游正常返回结束事件或关闭时结束。流式客户端应持续读取，不用短的总请求时限截断正常生成。代理或网络断开仍可能中止交付。客户端断开后，平台短暂读取原请求以保存计费证据；拿到 `X-Generation-Job-Id` 时可查原任务，不自动重发。
 
 **最终出图、出视频只传编排后的提示词，不带 `skill`。** 旧的 `/generations`、Responses、Messages、Gemini、图片和视频端点不再接受 `skill`；它们的普通模型调用不受影响。桌面仍须在实际文字调用点接入，并保留原本的断点、结构校验和回填逻辑。
 

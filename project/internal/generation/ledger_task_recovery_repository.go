@@ -41,8 +41,8 @@ func (s *Service) readOriginalLedger(ctx context.Context, d dispatchRecord) (aic
 }
 
 // A verified association gives the existing delivery worker a task to poll. It
-// changes neither the delivery state nor the billing state or deadline. The
-// immutable dispatch contract supplies the required quota conversion.
+// changes neither delivery nor billing state, but removes the task from the
+// no-ID timeout path. The frozen contract supplies the quota conversion.
 func (s *Service) recoverLedgerTask(ctx context.Context, call unconfirmedLedgerCall, d dispatchRecord, usage aicosttest.UsageSummary) (bool, error) {
 	id := usage.AssociatedTaskID(d.RequestID)
 	if id == "" || d.TaskID != "" || len(d.Observation) != 0 || d.JobID != call.job || d.CallID != call.call || d.RequestID != call.request || d.RequestID == "" {

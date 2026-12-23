@@ -54,6 +54,8 @@ type Service struct {
 	OperatorProbeQuotaPerUSD uint64
 	DisableModelImports      bool
 	refreshes                sync.Map // task IDs currently being refreshed by this API process
+	realtimeTextQueues       sync.Map // quota bucket -> *realtimeTextQueue
+	realtimeTextMetrics      realtimeTextMetrics
 }
 
 const PrimaryCredentialScope = "primary-token"
@@ -853,11 +855,20 @@ func (s *Service) submitWithHandoff(ctx context.Context, tx pgx.Tx, req SubmitRe
 		req.TextOutputCapped(contract.MaxOutputTokens)
 	}
 
-	// Keep collecting upstream evidence when the browser or desktop disconnects.
-	work, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Minute)
+	var work context.Context
+	var cancel context.CancelFunc
+	if d.Capability == "text" && handoff == nil && req.TextProtocol != "" {
+		work, cancel = s.liveTextContext(ctx, d)
+	} else if d.Capability == "text" {
+		// Async handoffs and legacy session routes keep a bounded budget.
+		work, cancel = context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+	} else {
+		// Media retains its existing execution budget.
+		work, cancel = context.WithTimeout(context.WithoutCancel(ctx), 3*time.Minute)
+	}
 	defer cancel()
 	if d.Capability == "text" {
-		work = s.asyncTextGate(work, d.Scope, d.Model, handoff != nil)
+		work = s.textDispatchGate(work, ctx, d.Scope, d.Model, handoff != nil)
 	}
 	if responseBilling {
 		work = upstream.WithResponseBilling(work)

@@ -260,6 +260,19 @@ func TestAsyncQueueStorePostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	otherInstance := AsyncQueueStore{DB: pool}
+	const realtimeScope = "realtime-200rps"
+	for i, instance := range []AsyncQueueStore{store, otherInstance} {
+		queue := newRealtimeTextQueue(2)
+		if err := queue.wait(ctx, ctx, realtimeTextWait, func(ctx context.Context) (time.Duration, error) {
+			return instance.TryTextQuota(ctx, realtimeScope, 5*time.Millisecond, TextQuotaRealtime)
+		}); err != nil {
+			t.Fatalf("realtime instance %d did not obtain a permit: %v", i, err)
+		}
+	}
+	var exactSpacing bool
+	if err := pool.QueryRow(ctx, `SELECT next_start_at-updated_at=interval '5 milliseconds' FROM public.text_dispatch_quota WHERE quota_scope=$1`, realtimeScope).Scan(&exactSpacing); err != nil || !exactSpacing {
+		t.Fatalf("200 rps spacing was not stored in the shared bucket: %v, %v", exactSpacing, err)
+	}
 	quota, err = otherInstance.TryTextQuota(ctx, "test-quota", 10*time.Second, TextQuotaAsync)
 	if err != nil || quota < 50*time.Second {
 		t.Fatalf("persisted provider cooldown shortened: %v %v", quota, err)

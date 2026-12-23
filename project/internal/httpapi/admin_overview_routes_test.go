@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"ai-drama-studio-server/internal/auth"
+	"ai-drama-studio-server/internal/generation"
 	"ai-drama-studio-server/internal/opsruntime"
 	"ai-drama-studio-server/internal/opsstats"
 	"ai-drama-studio-server/internal/workermetrics"
@@ -17,6 +18,12 @@ import (
 )
 
 type overviewReaderFunc func(context.Context, int) (opsstats.Report, error)
+
+type dispatchFixture struct{}
+
+func (dispatchFixture) RealtimeTextDispatch(time.Time) generation.RealtimeTextDispatchSnapshot {
+	return generation.RealtimeTextDispatchSnapshot{Enabled: true, Waiting: 2, Admitted5m: 23, Throttled5m: 4}
+}
 
 func (f overviewReaderFunc) Read(ctx context.Context, days int) (opsstats.Report, error) {
 	return f(ctx, days)
@@ -63,7 +70,7 @@ func TestRecentOpsTasksFilterAndRuntime(t *testing.T) {
 	}
 	router := gin.New()
 	live := &runtimeFixture{}
-	registerOverviewRoutes(router.Group("/api/v1/admin"), nil, nil, live, nil, nil)
+	registerOverviewRoutes(router.Group("/api/v1/admin"), nil, nil, live, nil, nil, nil)
 	if w := req(router, "/recent-tasks?status=failed&status=all"); w.Code != 400 || live.got != "" {
 		t.Fatalf("unexpected bad filter result: %v / %s", w.Code, live.got)
 	}
@@ -87,7 +94,7 @@ func TestAdminOverviewLiveAndHistoryAreIndependent(t *testing.T) {
 	registerOverviewRoutes(router.Group("/api/v1/admin"), overviewReaderFunc(func(_ context.Context, days int) (opsstats.Report, error) {
 		historyReads++
 		return opsstats.Report{Days: days}, nil
-	}), nil, nil, nil, nil)
+	}), nil, nil, nil, nil, dispatchFixture{})
 	request := func(r *gin.Engine, path string) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/admin/overview"+path, nil))
@@ -100,6 +107,9 @@ func TestAdminOverviewLiveAndHistoryAreIndependent(t *testing.T) {
 	}
 	if w := request(router, "/live"); w.Code != 200 || w.Header().Get("Cache-Control") != "no-store" || historyReads != 0 || !strings.Contains(w.Body.String(), `"running":4`) || strings.Contains(w.Body.String(), `"stats"`) {
 		t.Fatalf("live response should not read history: %d %s", w.Code, w.Body)
+	}
+	if w := request(router, "/live"); !strings.Contains(w.Body.String(), `"realtime_text_dispatch":{"enabled":true,"waiting":2,"admitted_5m":23,"throttled_5m":4}`) {
+		t.Fatalf("local dispatch snapshot missing: %s", w.Body)
 	}
 	if w := request(router, "/history?days=30"); w.Code != 200 || w.Header().Get("Cache-Control") != "no-store" || historyReads != 1 || !strings.Contains(w.Body.String(), `"days":30`) || strings.Contains(w.Body.String(), `"running"`) || strings.Contains(w.Body.String(), `"host"`) {
 		t.Fatalf("history response should not contain live data: %d %s", w.Code, w.Body)
@@ -129,7 +139,7 @@ func TestAdminOverviewRequiresOperatorAndScopesFailures(t *testing.T) {
 			t.Fatalf("unexpected range: %d", days)
 		}
 		return opsstats.Report{}, errors.New("private database details")
-	}), nil, nil, nil, nil)
+	}), nil, nil, nil, nil, nil)
 	for _, query := range []string{"?days=0", "?days=-1", "?days=91", "?days=bad", "?days=1&days=2"} {
 		if w := request(router, query); w.Code != 400 {
 			t.Fatalf("bad range %s accepted: %d", query, w.Code)
@@ -150,7 +160,7 @@ func TestOverviewWorkerLanesExposeLiveLocalCountsAndIndependentErrors(t *testing
 	worker.Lane(workermetrics.LaneAudit).RecordError(workermetrics.ErrorLedgerHTTPStatus, now)
 	w := httptest.NewRecorder()
 	router := gin.New()
-	registerOverviewRoutes(router.Group("/api/v1/admin"), nil, nil, nil, worker, nil)
+	registerOverviewRoutes(router.Group("/api/v1/admin"), nil, nil, nil, worker, nil, nil)
 	router.ServeHTTP(w, httptest.NewRequest("GET", "/api/v1/admin/overview/live", nil))
 	got := w.Body.String()
 	if w.Code != 200 || !strings.Contains(got, `"lanes":[`) || !strings.Contains(got, `"kind":"generation_dispatch","state":"busy"`) ||
@@ -180,7 +190,7 @@ func TestWorkerControlsRequireOperatorAndAcceptIdempotentActions(t *testing.T) {
 		t.Fatalf("unauthenticated worker control: %d %s", response.Code, response.Body)
 	}
 	router := gin.New()
-	registerOverviewRoutes(router.Group("/api/v1/admin"), nil, nil, nil, worker, controller)
+	registerOverviewRoutes(router.Group("/api/v1/admin"), nil, nil, nil, worker, controller, nil)
 	if response := request(router, "/api/v1/admin/overview/worker/run", ""); response.Code != 400 {
 		t.Fatalf("missing idempotency key accepted: %d", response.Code)
 	}
@@ -202,7 +212,7 @@ func TestWorkerControlMethodRejectsUnknownActionPath(t *testing.T) {
 	worker.SetControlState(true, false)
 	controller := &workerControllerFixture{}
 	router := gin.New()
-	registerOverviewRoutes(router.Group("/api/v1/admin"), nil, nil, nil, worker, controller)
+	registerOverviewRoutes(router.Group("/api/v1/admin"), nil, nil, nil, worker, controller, nil)
 	req := httptest.NewRequest("POST", "/api/v1/admin/overview/worker/stop", nil)
 	req.Header.Set("Idempotency-Key", "stop-key-1234567")
 	response := httptest.NewRecorder()

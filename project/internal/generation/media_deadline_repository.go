@@ -32,11 +32,10 @@ func isGeneratedMedia(capability string) bool {
 const mediaDeadlineCandidateSQL = `(` + mediaCapabilitySQL + `) AND j.reservation_id IS NULL AND ` + dispatchProvenanceSQL + `
  AND j.result_reference IS NULL AND c.observed_result IS NULL AND c.inline_result IS NULL AND c.completed_at IS NULL
  AND ( (` + activeMediaDeliverySQL + `
-          AND NOT (` + longVideoDeliverySQL + `)
-         AND (j.error_code IS DISTINCT FROM '` + mediaDeliveryReviewCode + `' OR j.updated_at <= statement_timestamp()-interval '5 minutes')
-         AND COALESCE(c.submitted_at,j.created_at) <= statement_timestamp()-CASE WHEN ` + mediaTaskIDSQL + ` IS NULL
-              THEN interval '15 minutes' ELSE interval '60 minutes' END)
-        OR (j.status='failed' AND j.error_code='DELIVERY_DEADLINE_EXCEEDED' AND ` + mediaNoCustomerBillSQL + `))`
+          AND ` + mediaTaskIDSQL + ` IS NULL
+          AND (j.error_code IS DISTINCT FROM '` + mediaDeliveryReviewCode + `' OR j.updated_at <= statement_timestamp()-interval '5 minutes')
+          AND COALESCE(c.submitted_at,j.created_at) <= statement_timestamp()-interval '15 minutes')
+         OR (j.status='failed' AND j.error_code='DELIVERY_DEADLINE_EXCEEDED' AND ` + mediaNoCustomerBillSQL + `))`
 
 // Claim a slow-lane read across processes before calling the provider. An
 // unavailable, malformed, or mismatched poll must also obey the backoff.

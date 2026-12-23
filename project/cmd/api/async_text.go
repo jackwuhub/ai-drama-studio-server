@@ -87,14 +87,14 @@ func asyncDispatchTuning(getenv func(string) string) (time.Duration, int, error)
 
 // A rule covers the entire upstream credential scope, not one model name.
 // Scope keys sharing the same real provider limit must name the same bucket.
-const maxSharedTextRequestsPerMinute = 12_000 // 200 requests/second, paced at 5 ms.
+const (
+	maxSharedTextRequestsPerMinute = 12_000
+	maxSharedTextRequestsPerSecond = 1_000 // The quota store supports spacing down to 1 ms.
+)
 
 func parseSharedTextQuota(raw string) (func(string, string) (string, time.Duration), error) {
-	type bucket struct {
-		Scope     string `json:"scope"`
-		PerMinute int    `json:"per_minute"`
-	}
-	byCredential := map[string]bucket{}
+	byCredential := map[string]string{}
+	limits := map[string]int{}
 	invalid := errors.New("invalid shared text quota configuration")
 	if len(raw) > 16<<10 {
 		return nil, invalid
@@ -115,36 +115,40 @@ func parseSharedTextQuota(raw string) (func(string, string) (string, time.Durati
 			return nil, invalid
 		}
 		fields, err := generation.DecodeRawMediaObject(rawBucket)
-		var b bucket
-		if err != nil || len(fields) != 2 || json.Unmarshal(fields["scope"], &b.Scope) != nil || json.Unmarshal(fields["per_minute"], &b.PerMinute) != nil {
+		var scope string
+		if err != nil || len(fields) != 2 || json.Unmarshal(fields["scope"], &scope) != nil || scope == "" || len(scope) > 128 {
 			return nil, invalid
 		}
-		byCredential[credential] = b
-	}
-	if token, err := dec.Token(); err != nil || token != json.Delim('}') || dec.Decode(new(any)) != io.EOF || len(byCredential) == 0 {
-		return nil, invalid
-	}
-	limits := map[string]int{}
-	for credential, b := range byCredential {
-		if credential == "" || b.Scope == "" || len(b.Scope) > 128 || b.PerMinute < 1 || b.PerMinute > maxSharedTextRequestsPerMinute {
-			return nil, invalid
-		}
-		for _, r := range b.Scope {
+		for _, r := range scope {
 			if !strings.ContainsRune("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:-", r) {
 				return nil, invalid
 			}
 		}
-		if old := limits[b.Scope]; old != 0 && old != b.PerMinute {
+		// With exactly two fields, the non-scope field must be one rate key.
+		var rate int
+		field, maxRate, multiplier := fields["per_minute"], maxSharedTextRequestsPerMinute, 1
+		if seconds := fields["per_second"]; seconds != nil {
+			field, maxRate, multiplier = seconds, maxSharedTextRequestsPerSecond, 60
+		}
+		if json.Unmarshal(field, &rate) != nil || rate < 1 || rate > maxRate {
 			return nil, invalid
 		}
-		limits[b.Scope] = b.PerMinute
+		perMinute := rate * multiplier
+		if old := limits[scope]; old != 0 && old != perMinute {
+			return nil, invalid
+		}
+		limits[scope] = perMinute
+		byCredential[credential] = scope
+	}
+	if token, err := dec.Token(); err != nil || token != json.Delim('}') || dec.Decode(new(any)) != io.EOF || len(byCredential) == 0 {
+		return nil, invalid
 	}
 	return func(credential, _ string) (string, time.Duration) {
-		b := byCredential[credential]
-		if b.PerMinute == 0 {
+		scope := byCredential[credential]
+		if scope == "" {
 			return "", 0
 		}
-		n := int64(b.PerMinute)
-		return b.Scope, time.Duration((int64(time.Minute) + n - 1) / n)
+		n := int64(limits[scope])
+		return scope, time.Duration((int64(time.Minute) + n - 1) / n)
 	}, nil
 }

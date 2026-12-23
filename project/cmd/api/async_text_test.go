@@ -105,11 +105,41 @@ func TestSharedTextQuotaRejectsAmbiguousConfiguration(t *testing.T) {
 		`{"a":{"scope":"x","scope":"y","per_minute":180}}`,
 		`{"a":{"scope":"x","per_minute":180,"per_minut":9000}}`,
 		`{"a":{"Scope":"x","per_minute":180}}`,
+		`{"a":{"scope":"x","per_second":200,"per_second":100}}`,
+		`{"a":{"scope":"x","per_second":200,"per_minute":0}}`,
+		`{"a":{"scope":"x","Per_Second":200}}`,
+		`{"a":{"scope":"x","per_second":null}}`,
+		`{"a":{"scope":"x","per_second":0}}`,
+		`{"a":{"scope":"x","per_second":1001}}`,
+		`{"a":{"scope":"x","per_second":200},"b":{"scope":"x","per_minute":11999}}`,
 		`{"a":{"scope":"x","per_minute":180}} {}`,
 		`{" a":{"scope":"x","per_minute":180}}`,
 	} {
 		if _, err := parseSharedTextQuota(raw); err == nil {
 			t.Fatalf("ambiguous configuration accepted: %s", raw)
+		}
+	}
+}
+
+func TestSharedTextQuotaSupportsProviderPerSecondLimits(t *testing.T) {
+	lookup, err := parseSharedTextQuota(`{"primary-token":{"scope":"aicost-text","per_second":200},"channel:aux":{"scope":"aicost-text","per_second":200},"channel:rpm":{"scope":"aicost-text","per_minute":12000},"channel:fast":{"scope":"fast","per_second":1000}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, credential := range []string{"primary-token", "channel:aux", "channel:rpm"} {
+		if scope, spacing := lookup(credential, "any-model"); scope != "aicost-text" || spacing != 5*time.Millisecond {
+			t.Fatalf("got %s, %v", scope, spacing)
+		}
+	}
+	if scope, spacing := lookup("channel:fast", "any-model"); scope != "fast" || spacing != time.Millisecond {
+		t.Fatalf("got %s, %v", scope, spacing)
+	}
+	for _, invalid := range []string{
+		`{"a":{"scope":"same","per_minute":180,"per_second":3}}`,
+		`{"a":{"scope":"same","per_second":200},"b":{"scope":"same","per_second":180}}`,
+	} {
+		if _, err := parseSharedTextQuota(invalid); err == nil {
+			t.Fatal("accepted ambiguous or conflicting limits")
 		}
 	}
 }

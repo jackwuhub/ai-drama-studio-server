@@ -234,6 +234,12 @@ interface AdminOverviewWorkerStatus {
 export type AdminOverviewWorkerLaneKind = 'generation_dispatch' | 'delivery_query' | 'delivery_deadline' | 'regular_settlement' | 'ledger_audit'
 
 export interface AdminOverviewRuntime {
+  realtime_text_dispatch?: {
+    enabled: boolean
+    waiting: number
+    admitted_5m: number
+    throttled_5m: number
+  } | null
   model_stability?: { from: string; to: string; finished: number; models: { offering_id?: string; model_id?: string; model_name: string; failed: number; finished: number }[] } | null
   worker?: AdminOverviewWorkerStatus & {
     kind: 'reconciliation'
