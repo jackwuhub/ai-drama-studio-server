@@ -91,7 +91,7 @@ func recordXiaoxiaoCatalogNotices(ctx context.Context, tx pgx.Tx, current Snapsh
 	if err != nil {
 		return err
 	}
-	previous, err := decodeAICostSnapshotModels(previousPayload)
+	previous, err := decodeXiaoxiaoNoticeSnapshot(previousPayload)
 	if err != nil {
 		return err
 	}
@@ -111,6 +111,26 @@ func recordXiaoxiaoCatalogNotices(ctx context.Context, tx pgx.Tx, current Snapsh
 		}
 	}
 	return nil
+}
+
+// Xiaoxiao catalog names may contain spaces. The AICost index deliberately
+// rejects them, so using it here would prevent every subsequent price
+// observation from being stored when the previous catalog has such a name.
+func decodeXiaoxiaoNoticeSnapshot(payload []byte) (Snapshot, error) {
+	data, err := decodeAICostCatalogData(payload)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	for _, raw := range data.Models {
+		var row struct {
+			Provider string `json:"catalog_provider"`
+		}
+		if json.Unmarshal(raw, &row) != nil || row.Provider != "xiaoxiao" {
+			return Snapshot{}, ErrCatalogStorage
+		}
+	}
+	models, err := indexProviderCatalogModels(data.Models, true)
+	return Snapshot{Models: models}, err
 }
 
 func readXiaoxiaoCatalogNotices(ctx context.Context, tx pgx.Tx) ([]CatalogModelChange, error) {

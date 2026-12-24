@@ -5,6 +5,17 @@ import (
 	"testing"
 )
 
+func TestDecodeXiaoxiaoNoticeSnapshotWithSpaces(t *testing.T) {
+	const payload = `{"data":{"models":[{"model_name":"Gemini Omni 1.2 Flash","catalog_provider":"xiaoxiao"},{"model_name":"sd2.0-fast满血","catalog_provider":"xiaoxiao"}]}}`
+	snapshot, err := decodeXiaoxiaoNoticeSnapshot([]byte(payload))
+	if err != nil || len(snapshot.Models) != 2 || snapshot.Models["Gemini Omni 1.2 Flash"] == nil {
+		t.Fatalf("cannot decode Xiaoxiao catalog: %v", err)
+	}
+	if _, err := decodeXiaoxiaoNoticeSnapshot([]byte(`{"data":{"models":[{"model_name":"other","catalog_provider":"other"}]}}`)); err == nil {
+		t.Fatal("accepted a different provider")
+	}
+}
+
 func TestXiaoxiaoCatalogNoticesComparePublicFieldsAndPrices(t *testing.T) {
 	row := func(category, description, parameters string) json.RawMessage {
 		raw, err := json.Marshal(map[string]any{"catalog_category": category, "description": description, "parameters": parameters,
