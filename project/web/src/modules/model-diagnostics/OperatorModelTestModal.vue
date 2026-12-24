@@ -61,6 +61,13 @@ const mediaError = ref('')
 const mediaLoading = ref(false)
 const mediaType = computed(() => test.value ? testMediaType(test.value.mode) : null)
 const canRetest = computed(() => !!attempt.value && !props.blocker && (pollPaused.value || canStartAnotherTest(test.value)))
+const showStart = computed(() => !props.blocker && !attempt.value)
+const startDisabled = computed(() => busy.value || checkingModes.value || storageBlocked.value || !capability.value ||
+  (skillEnabled.value && (skillLoading.value || !!skillError.value)))
+const showReload = computed(() => showStart.value && !checkingModes.value && !capability.value)
+const retestDisabled = computed(() => busy.value || mediaLoading.value || storageBlocked.value)
+function reloadOptions() { optionsRevision.value++ }
+defineExpose({ showStart, startDisabled, showReload, canRetest, retestDisabled, startTest, prepareAnother, reloadOptions })
 const needsStatus = computed(() => !!attempt.value && !pollPaused.value && (!test.value || pollOperatorTest(test.value)))
 const isRunning = computed(() => !!attempt.value && !pollPaused.value && !error.value &&
   (!test.value || ['submitting', 'running', 'reconciling'].includes(test.value.status)))
@@ -477,20 +484,12 @@ function prepareAnother() {
       </template>
        <a-alert v-if="pollPaused" type="info" show-icon message="已停止等待本次结果。旧请求可能仍在处理；再次测试只返回表单，不会自动提交。" />
     </div>
-    <footer v-if="(!blocker && !attempt) || canRetest" class="test-footer">
-       <a-space wrap class="test-actions">
-        <a-button v-if="!blocker && !attempt" type="primary" :disabled="busy || checkingModes || storageBlocked || !capability || (skillEnabled && (skillLoading || !!skillError))" @click="startTest">开始测试</a-button>
-        <a-button v-if="!blocker && !attempt && !checkingModes && !capability" @click="optionsRevision++">重新读取能力配置</a-button>
-         <a-button v-if="canRetest" type="primary" :disabled="busy || mediaLoading || storageBlocked" @click="prepareAnother">再次测试</a-button>
-       </a-space>
-    </footer>
   </div>
 </template>
 
 <style scoped>
-.test-layout { display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; min-width: 0; }
-.operator-test { display: grid; gap: 12px; min-height: 0; overflow: auto; overflow-x: hidden; overscroll-behavior: contain; padding-inline-end: 4px; container-type: inline-size; }
-.test-footer { flex: none; display: flex; justify-content: flex-end; border-top: 1px solid var(--pro-line); padding-top: 12px; margin-top: 12px; }
+.test-layout { min-width: 0; }
+.operator-test { display: grid; gap: 14px; min-width: 0; container-type: inline-size; }
 .operator-test section { min-width: 0; }
 .operator-test p { margin: 6px 0; }
 .operator-test pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: 6px 0; padding: 8px; background: var(--pro-subtle); }
@@ -510,5 +509,4 @@ function prepareAnother() {
 @container (max-width: 650px) { .test-form.with-skill-panel { grid-template-columns: minmax(0, 1fr); } }
 .test-stage { display: grid; gap: 4px; min-height: 24px; }
 .test-stage progress { width: 100%; height: 12px; accent-color: var(--pro-primary); }
-.test-actions { justify-content: flex-end; }
 </style>

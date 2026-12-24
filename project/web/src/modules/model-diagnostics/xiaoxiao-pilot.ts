@@ -32,7 +32,7 @@ export const xiaoxiaoChoices: Readonly<Record<string, readonly string[]>> = {
 }
 
 export const xiaoxiaoNumericLimits: Readonly<Record<string, readonly [number, number]>> = {
-  max_output_tokens: [1, 4096], temperature: [0, 2], duration_seconds: [4, 30],
+  temperature: [0, 2], duration_seconds: [4, 30],
 }
 
 export function xiaoxiaoFields(pilot: Pilot): CapabilityField[] {
@@ -44,7 +44,7 @@ export function xiaoxiaoFields(pilot: Pilot): CapabilityField[] {
     choice('resolution', '分辨率'), choice('aspect_ratio', '画面比例'),
   ]
   return [prompt,
-    { name: 'max_output_tokens', label: '最大输出 Token 数', type: 'integer', required: false, minimum: 1, maximum: 4096 },
+    { name: 'max_output_tokens', label: '最大输出 Token 数', type: 'integer', required: false, minimum: 1 },
     { name: 'temperature', label: '采样温度', type: 'number', required: false, minimum: 0, maximum: 2 },
   ]
 }

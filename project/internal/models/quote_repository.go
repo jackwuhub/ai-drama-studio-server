@@ -31,6 +31,7 @@ type ValidationContract struct {
 	Parameters          map[string]pricing.ParameterSpec
 	VideoReferenceImage bool
 	MaxOutputTokens     uint64
+	UnlimitedTextOutput bool
 }
 
 func ReadValidationContract(ctx context.Context, tx pgx.Tx, modelID string, now time.Time) (ValidationContract, error) {
@@ -116,13 +117,14 @@ func activationValidationContract(activation Activation) (ValidationContract, er
 	if activation.Capability == "text" {
 		var limits struct {
 			MaxOutputTokens uint64 `json:"activation_max_output_tokens"`
+			Unlimited       bool   `json:"xiaoxiao_unlimited_text_output"`
 		}
 		unit := activation.Price.Rule.Unit
 		if activation.Endpoint != "chat" || (unit != pricing.Token && unit != pricing.Request && unit != pricing.Tiered) ||
-			json.Unmarshal(activation.Constraints, &limits) != nil || limits.MaxOutputTokens == 0 {
+			json.Unmarshal(activation.Constraints, &limits) != nil || limits.MaxOutputTokens == 0 && !limits.Unlimited {
 			return ValidationContract{}, ErrReviewUnavailable
 		}
-		return ValidationContract{Capability: activation.Capability, MaxOutputTokens: limits.MaxOutputTokens}, nil
+		return ValidationContract{Capability: activation.Capability, MaxOutputTokens: limits.MaxOutputTokens, UnlimitedTextOutput: limits.Unlimited}, nil
 	}
 	contract, err := activationQuoteContract(activation)
 	if err != nil {

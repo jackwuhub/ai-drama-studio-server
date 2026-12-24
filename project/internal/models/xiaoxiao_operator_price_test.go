@@ -134,7 +134,7 @@ func TestXiaoxiaoConfigurationProjectsOnlyExecutableOptions(t *testing.T) {
 			t.Fatalf("text contract: %s %v", p.Activation.Constraints, err)
 		}
 		for _, invalid := range []string{
-			`{"name":"max_output_tokens","type":"integer","maximum":4097}`,
+			`{"name":"max_output_tokens","type":"integer","maximum":0}`,
 			`{"name":"max_output_tokens","type":"integer","maximum":256,"default":257}`,
 			`{"name":"temperature","type":"number","minimum":-0.1}`,
 			`{"name":"temperature","type":"number","maximum":2.1}`,

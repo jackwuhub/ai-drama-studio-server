@@ -9,7 +9,7 @@ import ModelIcon from '../../components/ModelIcon.vue'
 import { formatBusinessNumber, formatBusinessPercent, formatPriceEstimate } from '../../shared/business-number'
 import type { WorkspaceState } from '../../workspace/use-workspace'
 import CapabilityTemplateModal from './CapabilityTemplateModal.vue'
-import OperatorModelTestModal from './OperatorModelTestModal.vue'
+import OperatorModelTestDialog from './OperatorModelTestDialog.vue'
 import XiaoxiaoAdvertisedPrice from './XiaoxiaoAdvertisedPrice.vue'
 import { availablePriceFields, currentModelPriceEstimate, displayPriceRate, newModelPriceEstimate, priceFieldLabels, validMarkup } from './pricing'
 import { isXiaoxiaoChannel, XIAOXIAO_SCOPE } from './xiaoxiao-pilot'
@@ -400,14 +400,12 @@ const popupContainer = (trigger?: HTMLElement) => trigger?.closest<HTMLElement>(
       </div>
     </a-config-provider>
   </a-modal>
-  <a-modal v-if="testTemplate" open centered wrap-class-name="model-test-wrap" title="连通性测试" width="min(980px, calc(100vw - 24px))" :footer="null" :mask-closable="false" @cancel="testTemplate = undefined">
-    <OperatorModelTestModal :state="state" :model-id="testTemplate.model_id" :legacy-model-id="offering?.public_model_id" :blocker="blocker" :preferred-mode="preferredMode" :candidate-channel="newModel?.channel.id"
-      :editing-template="testTemplate" :video-contract="videoContract" :xiaoxiao="xiaoxiao" current-only />
-  </a-modal>
+  <OperatorModelTestDialog v-if="testTemplate" :state="state" :model-id="testTemplate.model_id" :legacy-model-id="offering?.public_model_id"
+    :blocker="blocker" :preferred-mode="preferredMode" :candidate-channel="newModel?.channel.id"
+    :editing-template="testTemplate" :video-contract="videoContract" :xiaoxiao="xiaoxiao" @cancel="testTemplate = undefined" />
 </template>
 
 <style scoped>
-:global(:root[data-workspace-glass] .ant-modal-wrap.model-test-wrap .ant-modal-body) { display:flex; flex-direction:column; overflow:hidden }
 :global(.model-operations-wrap .ant-modal) { max-width:calc(100vw - 24px); margin-block:0; padding-bottom:0 }
 :global(.model-operations-wrap .ant-modal-content) { overflow:hidden; padding:0 }
 :global(.model-operations-wrap .ant-modal-header) { margin:0; padding:14px 48px 8px 20px }

@@ -79,7 +79,7 @@ test('unified Xiaoxiao policy form uses one configuration save and offers both C
   assert.doesNotMatch(modal, /留空按 0% 预览|已保存的起步参考价（积分）|目录起步估算 · 加价后（积分）|起步参考价取自目录的完整基础档/)
   assert.match(modal, /<XiaoxiaoAdvertisedPrice v-if="advertisedRates\.length"/)
   assert.doesNotMatch(modal, /priceMode|price_mode|定价方式|预览加价百分比|固定售价|pricing_rule: directPricing|未核实|缺少缓存/)
-  assert.match(modal, /:xiaoxiao="xiaoxiao" current-only/)
+  assert.match(modal, /<OperatorModelTestDialog[\s\S]*:xiaoxiao="xiaoxiao"/)
   assert.doesNotMatch(modal, /:non-streaming-only="xiaoxiao"/)
   assert.match(probe, /const stream = ref\(!props.xiaoxiao\)/)
   assert.match(probe, /const streamRequested = computed\(\(\) => !props.nonStreamingOnly && stream.value\)[\s\S]*stream: streamRequested.value/)

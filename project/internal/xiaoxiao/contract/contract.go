@@ -19,7 +19,6 @@ func ValidModelID(id string) bool {
 }
 
 const (
-	MaxTextOutputTokens = 4096 // Local platform safety limit, not an upstream quota.
 	MinVideoSeconds     = 4
 	MaxVideoSeconds     = 30
 	MaxVideoPromptChars = 8000

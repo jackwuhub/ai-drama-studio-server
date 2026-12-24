@@ -46,13 +46,17 @@ func projectPublicCapabilities(item *PublicModel, frozen []byte, upscale bool) {
 			Output             uint64                         `json:"activation_max_output_tokens"`
 			Default            uint64                         `json:"platform_text_default_output_tokens"`
 			Version            int64                          `json:"platform_text_config_version"`
+			Unlimited          bool                           `json:"xiaoxiao_unlimited_text_output"`
 			NonStreamingOnly   bool                           `json:"platform_text_nonstream_only"`
 			Temperature        map[string]TextTemperatureRule `json:"platform_text_temperature"`
 			TemperatureDefault *float64                       `json:"xiaoxiao_text_temperature_default"`
 		}
 		if len(item.API) > 0 && json.Unmarshal(frozen, &limits) == nil && limits.Output <= 1<<53-1 {
-			item.MaxOutputTokens = limits.Output
-			if limits.Version > 0 && limits.Default > 0 && limits.Default <= limits.Output {
+			unlimited := limits.Unlimited || limits.NonStreamingOnly
+			if !unlimited {
+				item.MaxOutputTokens = limits.Output
+			}
+			if !unlimited && limits.Version > 0 && limits.Default > 0 && limits.Default <= limits.Output {
 				parameters["max_output_tokens"] = map[string]any{"maximum": limits.Output, "default": limits.Default}
 			}
 			if rule, ok := limits.Temperature["openai_chat"]; limits.NonStreamingOnly && ok {

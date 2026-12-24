@@ -213,7 +213,7 @@ func prepareXiaoxiaoExecution(c activationCandidate, next CurrentConfiguration, 
 		endpoint, label = "chat", publicTokenRateRule(rule)
 		contract["text_wire_protocols"] = []string{"openai_chat"}
 		contract["platform_text_nonstream_only"] = true
-		contract["activation_max_output_tokens"] = xiao.MaxTextOutputTokens
+		contract["xiaoxiao_unlimited_text_output"] = true
 		for _, f := range selected.Parameters {
 			if f.Name != "temperature" {
 				continue

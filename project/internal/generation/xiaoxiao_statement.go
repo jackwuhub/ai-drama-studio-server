@@ -274,14 +274,34 @@ func (s *Service) reconcileXiaoxiaoStatement(ctx context.Context, owner string, 
 		}
 		cancel()
 		if err != nil || !verifiesXiaoxiaoStatement(d, exact) {
-			if postErr := s.updateDispatch(ctx, func(r repository) error { return r.postXiaoxiaoProvisional(ctx, owner, d) }); postErr != nil && !errors.Is(postErr, wallet.ErrInsufficientPoints) && !errors.Is(postErr, apikey.ErrLimit) {
+			var decision billingDecision
+			postErr := s.updateDispatch(ctx, func(r repository) error {
+				var err error
+				decision, err = r.postXiaoxiaoProvisional(ctx, owner, d)
+				return err
+			})
+			decision.StatementStatus = "unmatched"
+			if err != nil {
+				decision.StatementStatus = "unavailable"
+			}
+			if postErr != nil {
+				decision.Reason, decision.Points = billingFailureReason(postErr), ""
+			}
+			logBillingDecision(ctx, "generation provisional billing decision", d, decision)
+			if postErr != nil && !errors.Is(postErr, wallet.ErrInsufficientPoints) && !errors.Is(postErr, apikey.ErrLimit) {
 				return postErr
 			}
 			return errors.Join(ErrEvidence, err)
 		}
 		evidence = &exact
 	}
-	return s.updateDispatch(ctx, func(r repository) error {
+	err := s.updateDispatch(ctx, func(r repository) error {
 		return r.applyXiaoxiaoStatement(ctx, owner, d, t, evidence)
 	})
+	if err != nil {
+		logBillingDecision(ctx, "generation statement billing decision", d, billingDecision{Reason: billingFailureReason(err)})
+		return err
+	}
+	s.logConfirmedXiaoxiaoCharge(ctx, owner, d)
+	return nil
 }

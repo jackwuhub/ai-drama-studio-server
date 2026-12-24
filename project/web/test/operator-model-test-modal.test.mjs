@@ -212,14 +212,15 @@ test('a persisted receipt key survives modal remount even before an id is known'
   assert.throws(() => readOperatorTestAttempt(session, key))
 })
 
-test('test actions are outside the scrollable form and results', () => {
-  const source = readFileSync(new URL('../src/modules/model-diagnostics/OperatorModelTestModal.vue', import.meta.url), 'utf8')
-  const owner = readFileSync(new URL('../src/modules/model-diagnostics/ModelOperationsModal.vue', import.meta.url), 'utf8')
-  assert.match(source, /<div class="operator-test">[\s\S]*<\/div>\s*<footer[^>]*class="test-footer">[\s\S]*@click="startTest">开始测试/)
-  assert.match(source, /\.operator-test \{[^}]*min-height: 0; overflow: auto/)
-  assert.match(source, /\.test-footer \{[^}]*flex: none/)
-  assert.match(owner, /wrap-class-name="model-test-wrap"/)
-  assert.match(owner, /\.model-test-wrap \.ant-modal-body\) \{[^}]*overflow:hidden/)
+test('test actions are in the Ant modal footer outside the form', () => {
+  const read = path => readFileSync(new URL(path, import.meta.url), 'utf8')
+  const source = read('../src/modules/model-diagnostics/OperatorModelTestModal.vue')
+  const dialog = read('../src/modules/model-diagnostics/OperatorModelTestDialog.vue')
+  const owner = read('../src/modules/model-diagnostics/ModelOperationsModal.vue')
+  assert.match(source, /defineExpose\(\{ showStart, startDisabled, showReload, canRetest, retestDisabled, startTest, prepareAnother, reloadOptions \}\)/)
+  assert.doesNotMatch(source, /<footer/)
+  assert.match(dialog, /<template #footer>[\s\S]*@click="controls.startTest"[\s\S]*@click="controls.prepareAnother"/)
+  assert.match(owner, /<OperatorModelTestDialog[^>]+:editing-template="testTemplate"/)
   assert.doesNotMatch(source, /\.operator-test pre \{[^}]*(?:overflow:|max-height:)/)
 })
 

@@ -35,13 +35,13 @@ func (r repository) claimXiaoxiaoStatement(ctx context.Context, owner string, d 
 }
 
 type xiaoxiaoSettlementJob struct {
-	keyID, held, request, model, task, status, capability string
-	due                                                   *string
-	quotaPerCNY                                           int64
-	price                                                 models.PriceSource
-	rule                                                  pricing.Rule
-	catalog, parameters                                   json.RawMessage
-	observation                                           observedGeneration
+	keyID, held, request, model, task, status, capability, priceVersion string
+	due                                                                 *string
+	quotaPerCNY                                                         int64
+	price                                                               models.PriceSource
+	rule                                                                pricing.Rule
+	catalog, parameters                                                 json.RawMessage
+	observation                                                         observedGeneration
 }
 
 func (r repository) lockXiaoxiaoOwner(ctx context.Context, owner string) error {
@@ -57,7 +57,7 @@ func (r repository) lockXiaoxiaoSettlement(ctx context.Context, owner string, d 
 	var raw json.RawMessage
 	err := r.tx.QueryRow(ctx, `SELECT COALESCE(j.api_key_id::text,''),j.reserved_points::text,j.due_points::text,
 	 COALESCE(c.upstream_request_id,''),c.upstream_model_id,COALESCE(`+mediaTaskIDSQL+`,''),j.status,c.xiaoxiao_statement_quota_per_cny,
-	 p.upstream_reference,p.pricing_rule,COALESCE(c.observed_result,'{}'::jsonb),j.capability,c.dispatch_pricing,j.validated_parameters
+	 p.upstream_reference,p.pricing_rule,COALESCE(c.observed_result,'{}'::jsonb),j.capability,c.dispatch_pricing,j.validated_parameters,COALESCE(j.price_version_id::text,'')
 	 FROM public.generation_jobs j JOIN public.upstream_calls c ON c.job_id=j.id AND c.sequence_no=1
 	 JOIN public.price_versions p ON `+dispatchPriceJoinSQL+`
 	 WHERE j.id=$1 AND j.user_id=$2 AND c.id=$3 AND (j.status IN ('running','submit_unknown','settlement_pending','succeeded') OR (j.status='failed' AND (j.error_code='DELIVERY_DEADLINE_EXCEEDED' OR c.status='failed'))) AND j.reservation_id IS NULL
@@ -67,7 +67,7 @@ func (r repository) lockXiaoxiaoSettlement(ctx context.Context, owner string, d 
 	 AND (j.upstream_request_id IS NULL OR j.upstream_request_id=c.upstream_request_id)
 	 AND (c.upstream_task_id IS NULL OR j.upstream_task_id IS NULL OR j.upstream_task_id=c.upstream_task_id)
 	 FOR UPDATE OF j,c`, d.JobID, owner, d.CallID).
-		Scan(&j.keyID, &j.held, &j.due, &j.request, &j.model, &j.task, &j.status, &j.quotaPerCNY, &j.price, &j.rule, &raw, &j.capability, &j.catalog, &j.parameters)
+		Scan(&j.keyID, &j.held, &j.due, &j.request, &j.model, &j.task, &j.status, &j.quotaPerCNY, &j.price, &j.rule, &raw, &j.capability, &j.catalog, &j.parameters, &j.priceVersion)
 	if err != nil {
 		return j, err
 	}
@@ -77,16 +77,18 @@ func (r repository) lockXiaoxiaoSettlement(ctx context.Context, owner string, d 
 	return j, nil
 }
 
-func (r repository) postXiaoxiaoProvisional(ctx context.Context, owner string, d dispatchRecord) error {
+func (r repository) postXiaoxiaoProvisional(ctx context.Context, owner string, d dispatchRecord) (billingDecision, error) {
+	var decision billingDecision
 	j, err := r.lockXiaoxiaoSettlement(ctx, owner, d)
 	if err != nil || (j.status != string(SettlementPending) && j.status != string(Running) && j.status != string(SubmitUnknown) && j.status != string(Succeeded)) || j.due != nil {
-		return err
+		return decision, err
 	}
+	decision.PriceVersion = j.priceVersion
 	if j.request != d.RequestID || j.model != d.Model || j.task != d.TaskID {
-		return ErrEvidence
+		return decision, ErrEvidence
 	}
 	if _, valid := j.price.XiaoxiaoStatementPercent(); !valid {
-		return ErrEvidence
+		return decision, ErrEvidence
 	}
 	points, ok := xiaoxiaoProvisionalCost(dispatchRecord{
 		Capability: j.capability, Model: j.model, TaskID: j.task, Catalog: j.catalog, RequestParameters: j.parameters,
@@ -106,16 +108,18 @@ func (r repository) postXiaoxiaoProvisional(ctx context.Context, owner string, d
 		}
 	}
 	if !ok {
-		return nil
+		decision.Reason = provisionalUnavailableReason(j)
+		return decision, nil
 	}
 	held, err := wallet.ParseAmount(j.held)
 	if err != nil {
-		return err
+		return decision, err
 	}
 	var already bool
 	if err = r.tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM public.wallet_ledger
 	 WHERE source_id=$1 AND user_id=$2 AND entry_type='generation_charge')`, d.JobID, owner).Scan(&already); err != nil || already {
-		return err
+		decision.Reason = "already_posted"
+		return decision, err
 	}
 	var chargeKey func() error
 	if j.keyID != "" {
@@ -131,10 +135,13 @@ func (r repository) postXiaoxiaoProvisional(ctx context.Context, owner string, d
 		}
 	}
 	if err = wallet.SettleHeldPostpayStrictTx(ctx, r.tx, owner, d.JobID, held, points, chargeKey); err != nil {
-		return err
+		return decision, err
 	}
 	_, err = r.tx.Exec(ctx, `UPDATE public.generation_jobs SET reserved_points=0,charged_points=$2::text::numeric WHERE id=$1`, d.JobID, points.String())
-	return err
+	if err == nil {
+		decision.Reason, decision.Points = "posted", points.String()
+	}
+	return decision, err
 }
 
 func (r repository) xiaoxiaoKeyFits(ctx context.Context, owner, keyID, jobID string, amount wallet.Amount) (bool, error) {

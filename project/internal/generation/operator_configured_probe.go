@@ -409,6 +409,7 @@ func (s *Service) configuredProbeChoice(publicID string, target dispatchRecord, 
 		contract: dispatchContract{MaxOutputTokens: 4096}, clients: probeClients(clients), text: clients.Text}
 	if isXiaoxiao {
 		config.clients.ledger = nil
+		config.contract.MaxOutputTokens = 0
 		if choice.mode == ProbeTextToVideo {
 			catalog := target.Catalog
 			if target.xiaoxiaoProbeCatalog != nil {
@@ -797,23 +798,13 @@ func (p *operatorProbePrepared) prepareConfiguredText(choice configuredProbeChoi
 		}
 	}
 	limit := p.contract.MaxOutputTokens
-	if p.target.Scope == models.XiaoxiaoCatalogScope {
-		for _, field := range choice.capability.Parameters {
-			if field.Name == "max_output_tokens" && field.Maximum != nil {
-				if ceiling := *field.Maximum; ceiling < 1 || ceiling > float64(limit) || float64(uint64(ceiling)) != ceiling {
-					return probeProblem(field.Name, "输出 Token 上限必须在平台安全范围内")
-				} else {
-					limit = uint64(ceiling)
-				}
-			}
-		}
-	}
-	if limit == 0 {
+	unlimited := p.target.Scope == models.XiaoxiaoCatalogScope
+	if limit == 0 && !unlimited {
 		return models.ErrActivationConfiguration
 	}
 	if raw := fields["max_output_tokens"]; raw != nil {
 		var supplied uint64
-		if json.Unmarshal(raw, &supplied) != nil || supplied == 0 || supplied > limit {
+		if json.Unmarshal(raw, &supplied) != nil || supplied == 0 || !unlimited && supplied > limit {
 			return probeProblem("max_output_tokens", "输出 Token 数超出当前调用限制")
 		}
 		limit = supplied
@@ -821,7 +812,9 @@ func (p *operatorProbePrepared) prepareConfiguredText(choice configuredProbeChoi
 	stream := !p.nonStreamingText
 	p.body = map[string]json.RawMessage{"stream": json.RawMessage(strconv.FormatBool(stream))}
 	p.body["messages"], _ = json.Marshal([]map[string]string{{"role": "user", "content": prompt}})
-	p.body["max_tokens"], _ = json.Marshal(limit)
+	if limit != 0 {
+		p.body["max_tokens"], _ = json.Marshal(limit)
+	}
 	if raw := fields["temperature"]; raw != nil {
 		var value float64
 		maxTemp := 2.0

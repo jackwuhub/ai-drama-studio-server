@@ -47,7 +47,7 @@ func validChatRequest(body map[string]json.RawMessage, stream bool) bool {
 			}
 		case "max_tokens", "max_completion_tokens":
 			var n uint64
-			if key != name || hasLimit || json.Unmarshal(raw, &n) != nil || n == 0 || n > MaxTextOutputTokens {
+			if key != name || hasLimit || json.Unmarshal(raw, &n) != nil || n == 0 {
 				return false
 			}
 			hasLimit = true

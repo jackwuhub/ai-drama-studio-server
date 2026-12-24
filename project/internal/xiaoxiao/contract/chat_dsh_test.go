@@ -50,3 +50,17 @@ func TestChatToolHistory(t *testing.T) {
 		t.Fatal("remote media unexpectedly accepted")
 	}
 }
+
+func TestChatAcceptsCallerOutputLengthAboveFormerPlatformCeiling(t *testing.T) {
+	var body map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(`{"model":"gpt-6.2-sol","stream":true,"stream_options":{"include_usage":true},"max_tokens":65536,"messages":[{"role":"user","content":"hello"}]}`), &body); err != nil {
+		t.Fatal(err)
+	}
+	if !ValidStreamingChatRequest(body) {
+		t.Fatal("caller output length was rejected")
+	}
+	body["max_completion_tokens"] = json.RawMessage("8192")
+	if ValidStreamingChatRequest(body) {
+		t.Fatal("conflicting output limits were accepted")
+	}
+}

@@ -69,7 +69,7 @@ func TestChatOptionalControlsAndRestrictedFields(t *testing.T) {
 		return fixtureResponse(200, chatOutput), nil
 	})
 	emit := func([]byte) error { return nil }
-	accepted := []string{"", `,"temperature":1.25,"n":1,"max_completion_tokens":128`, `,"temperature":0,"max_tokens":4096`,
+	accepted := []string{"", `,"temperature":1.25,"n":1,"max_completion_tokens":128`, `,"temperature":0,"max_tokens":65536`,
 		`,"top_p":0.9,"reasoning_effort":"high","tools":[],"store":false,"future_option":{"example":true}`}
 	for _, fields := range accepted {
 		want = minimal + fields + "}"
@@ -79,7 +79,7 @@ func TestChatOptionalControlsAndRestrictedFields(t *testing.T) {
 	}
 	for _, fields := range []string{
 		`,"temperature":2.1`, `,"temperature":null`, `,"store":true`,
-		`,"max_tokens":4097`, `,"max_tokens":128,"max_completion_tokens":128`, `,"n":2`, `,"api_key":"caller"`,
+		`,"max_tokens":0`, `,"max_tokens":128,"max_completion_tokens":128`, `,"n":2`, `,"api_key":"caller"`,
 		`,"base_url":"https://outside.example.com"`, `,"service_tier":"priority"`,
 	} {
 		if _, err := c.Native(t.Context(), []byte(minimal+fields+"}"), false, false, emit); !errors.Is(err, textstream.ErrRequest) || calls != len(accepted) {

@@ -100,11 +100,15 @@ func validationFingerprint(modelID, skillID string) string {
 
 func validationBody(contract models.ValidationContract) (json.RawMessage, error) {
 	if contract.Capability == "text" {
-		if contract.MaxOutputTokens == 0 {
+		if contract.MaxOutputTokens == 0 && !contract.UnlimitedTextOutput {
 			return nil, models.ErrReviewUnavailable
 		}
+		limit := uint64(32)
+		if contract.MaxOutputTokens != 0 {
+			limit = min(limit, contract.MaxOutputTokens)
+		}
 		return json.Marshal(map[string]any{
-			"stream": true, "max_tokens": min(32, contract.MaxOutputTokens),
+			"stream": true, "max_tokens": limit,
 			"messages": []map[string]string{{"role": "user", "content": "请用一句话描述一颗虚构的蓝色小行星。"}},
 		})
 	}

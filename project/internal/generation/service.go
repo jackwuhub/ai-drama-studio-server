@@ -214,29 +214,30 @@ type dispatchContract struct {
 		QuotaPerUSD uint64 `json:"quota_per_usd"`
 		LedgerOnly  bool   `json:"ledger_only"`
 	} `json:"aicost_billing"`
-	ResultHosts                []string `json:"result_hosts"`
-	VideoReferenceImage        bool     `json:"video_reference_image"`
-	videoValidateSyntaxOnly    bool
-	VideoImageField            string                                `json:"video_image_field"`
-	VideoDurationAs            string                                `json:"video_duration_as"`
-	VideoUpscale               string                                `json:"video_upscale"`
-	PlatformUpscaleFPS         []int                                 `json:"platform_upscale_fps"`
-	MaxOutputTokens            uint64                                `json:"activation_max_output_tokens"`
-	DefaultOutputTokens        uint64                                `json:"platform_text_default_output_tokens"`
-	TextWireProtocol           string                                `json:"text_wire_protocol"`
-	TextWireProtocols          []string                              `json:"text_wire_protocols"`
-	PlatformTextVersion        int64                                 `json:"platform_text_config_version"`
-	PlatformTextImages         map[string]models.TextImageInput      `json:"platform_text_images"`
-	PlatformTextTemperature    map[string]models.TextTemperatureRule `json:"platform_text_temperature"`
-	XiaoxiaoTemperatureDefault *float64                              `json:"xiaoxiao_text_temperature_default"`
-	ImageWireProtocol          string                                `json:"image_wire_protocol"`
-	PlatformImageModes         []string                              `json:"platform_image_modes"`
-	RawVideoSources            map[string]int                        `json:"raw_video_sources"`
-	PlatformVideoUploads       map[string]models.VideoUploadInput    `json:"platform_video_uploads"`
-	PlatformVideoPresence      []models.VideoPresenceRule            `json:"platform_video_presence_rules"`
-	PlatformVideoPrompt        string                                `json:"platform_video_prompt"`
-	PlatformVideoPromptDefault string                                `json:"platform_video_prompt_default"`
-	VideoQuote                 struct {
+	ResultHosts                 []string `json:"result_hosts"`
+	VideoReferenceImage         bool     `json:"video_reference_image"`
+	videoValidateSyntaxOnly     bool
+	VideoImageField             string                                `json:"video_image_field"`
+	VideoDurationAs             string                                `json:"video_duration_as"`
+	VideoUpscale                string                                `json:"video_upscale"`
+	PlatformUpscaleFPS          []int                                 `json:"platform_upscale_fps"`
+	MaxOutputTokens             uint64                                `json:"activation_max_output_tokens"`
+	XiaoxiaoUnlimitedTextOutput bool                                  `json:"xiaoxiao_unlimited_text_output"`
+	DefaultOutputTokens         uint64                                `json:"platform_text_default_output_tokens"`
+	TextWireProtocol            string                                `json:"text_wire_protocol"`
+	TextWireProtocols           []string                              `json:"text_wire_protocols"`
+	PlatformTextVersion         int64                                 `json:"platform_text_config_version"`
+	PlatformTextImages          map[string]models.TextImageInput      `json:"platform_text_images"`
+	PlatformTextTemperature     map[string]models.TextTemperatureRule `json:"platform_text_temperature"`
+	XiaoxiaoTemperatureDefault  *float64                              `json:"xiaoxiao_text_temperature_default"`
+	ImageWireProtocol           string                                `json:"image_wire_protocol"`
+	PlatformImageModes          []string                              `json:"platform_image_modes"`
+	RawVideoSources             map[string]int                        `json:"raw_video_sources"`
+	PlatformVideoUploads        map[string]models.VideoUploadInput    `json:"platform_video_uploads"`
+	PlatformVideoPresence       []models.VideoPresenceRule            `json:"platform_video_presence_rules"`
+	PlatformVideoPrompt         string                                `json:"platform_video_prompt"`
+	PlatformVideoPromptDefault  string                                `json:"platform_video_prompt_default"`
+	VideoQuote                  struct {
 		OptionalSeconds bool `json:"optional_seconds"`
 	} `json:"quote_contract"`
 	PlatformImageUpload  *models.VideoUploadInput `json:"platform_image_upload"`
@@ -315,7 +316,7 @@ func readDispatchContract(d dispatchRecord, diagnostic bool) (dispatchContract, 
 	if !localResponse && !statement && (contract.Billing.Group == "" || contract.Billing.QuotaPerUSD == 0 || !models.MatchesAICostExitScope(d.Scope, d.Capability, contract.Billing.Group)) {
 		return contract, models.AICostUSDPricing{}, ErrAdmission
 	}
-	if contract.DefaultOutputTokens != 0 && (d.Capability != "text" || contract.PlatformTextVersion < 1 || contract.DefaultOutputTokens > contract.MaxOutputTokens) {
+	if contract.DefaultOutputTokens != 0 && (d.Capability != "text" || contract.PlatformTextVersion < 1 || !contract.XiaoxiaoUnlimitedTextOutput && contract.DefaultOutputTokens > contract.MaxOutputTokens) {
 		return contract, models.AICostUSDPricing{}, ErrAdmission
 	}
 	if temp := contract.XiaoxiaoTemperatureDefault; temp != nil && (!localResponse && !statement || d.Capability != "text" || *temp < 0 || *temp > 2) {
@@ -427,6 +428,28 @@ type xiaoxiaoConfiguredVideoUpstream interface {
 func applyActivationTextLimit(body map[string]json.RawMessage, limit uint64) error {
 	_, err := constrainChatOutput(body, limit, false)
 	return err
+}
+
+// Xiaoxiao receives the caller's requested output length unchanged. When it
+// is absent the provider chooses its default. Historical activation ceilings
+// are retained in snapshots for audit and do not constrain these requests.
+func applyPlatformTextOutputLimits(scope string, protocol TextProtocol, body map[string]json.RawMessage, contract dispatchContract) (bool, error) {
+	if scope == models.XiaoxiaoCatalogScope {
+		return false, nil
+	}
+	if err := applyPublishedTextDefault(protocol, body, contract.DefaultOutputTokens); err != nil {
+		return false, err
+	}
+	switch protocol {
+	case TextOpenAI:
+		return constrainChatOutput(body, contract.MaxOutputTokens, true)
+	case TextResponses:
+		return false, applyResponsesLimit(body, contract.MaxOutputTokens)
+	case TextGemini:
+		return false, applyGeminiLimit(body, contract.MaxOutputTokens)
+	default:
+		return false, applyActivationTextLimit(body, contract.MaxOutputTokens)
+	}
 }
 
 func constrainChatOutput(body map[string]json.RawMessage, limit uint64, clamp bool) (bool, error) {
@@ -935,24 +958,8 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 		if err := validateTextTemperature(req.TextProtocol, body, contract.PlatformTextTemperature); err != nil {
 			return SubmitResult{}, err
 		}
-		if err := applyPublishedTextDefault(req.TextProtocol, body, contract.DefaultOutputTokens); err != nil {
-			return SubmitResult{}, err
-		}
-		limit := applyActivationTextLimit
-		if req.TextProtocol == TextOpenAI {
-			limit = func(body map[string]json.RawMessage, cap uint64) error {
-				var err error
-				outputCapped, err = constrainChatOutput(body, cap, true)
-				return err
-			}
-		}
-		if req.TextProtocol == TextResponses {
-			limit = applyResponsesLimit
-		}
-		if req.TextProtocol == TextGemini {
-			limit = applyGeminiLimit
-		}
-		if err := limit(body, contract.MaxOutputTokens); err != nil {
+		outputCapped, err = applyPlatformTextOutputLimits(d.Scope, req.TextProtocol, body, contract)
+		if err != nil {
 			return SubmitResult{}, err
 		}
 	}
@@ -1317,6 +1324,7 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 	}
 	callStatus := "accepted"
 	d.Status = "running"
+	responseAt := time.Now().UTC()
 	submitErr := err
 	if submitErr != nil {
 		d.Status, callStatus = "submit_unknown", "unknown"
@@ -1382,6 +1390,10 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 			d.Status = "running"
 		}
 		return d.result(false), ErrReconciliation
+	}
+
+	if observation != nil {
+		logGenerationResponse(work, d, job.Price.ID, string(job.Price.Rule.Unit), responseAt, observation)
 	}
 
 	if submitErr != nil && (upstreamHTTPStatus >= 400 || statementBilling && d.RequestID == "" && d.TaskID == "") {

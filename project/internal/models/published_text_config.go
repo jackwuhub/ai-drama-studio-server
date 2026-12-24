@@ -147,7 +147,9 @@ func freezeTextConfiguration(frozen []byte, version int64, raw []byte) ([]byte, 
 		return nil, unsupported
 	}
 	var capTokens uint64
-	if json.Unmarshal(contract["activation_max_output_tokens"], &capTokens) != nil || capTokens == 0 {
+	var unlimited bool
+	_ = json.Unmarshal(contract["xiaoxiao_unlimited_text_output"], &unlimited)
+	if !unlimited && (json.Unmarshal(contract["activation_max_output_tokens"], &capTokens) != nil || capTokens == 0) {
 		return nil, unsupported
 	}
 	type textRoute struct{ id, adapter, wire string }
@@ -162,7 +164,7 @@ func freezeTextConfiguration(frozen []byte, version int64, raw []byte) ([]byte, 
 	temperatures := map[string]TextTemperatureRule{}
 	var common uint64
 	var commonDefault uint64
-	for _, c := range desired.Capabilities {
+	for index, c := range desired.Capabilities {
 		i := slices.IndexFunc(routes[:], func(route textRoute) bool { return route.id == c.ID })
 		if i < 0 || c.Adapter != routes[i].adapter || selected[i] || len(c.Inputs) > 1 || len(c.Rules) > 0 {
 			return nil, unsupported
@@ -193,11 +195,11 @@ func freezeTextConfiguration(frozen []byte, version int64, raw []byte) ([]byte, 
 					return nil, unsupported
 				}
 				if f.Maximum != nil {
-					if json.Unmarshal(f.Maximum, &limit) != nil || limit == 0 || limit > capTokens || string(f.Maximum) == "null" {
+					if json.Unmarshal(f.Maximum, &limit) != nil || limit == 0 || !unlimited && limit > capTokens || string(f.Maximum) == "null" {
 						return nil, unsupported
 					}
 				}
-				if len(f.Default) > 0 && (json.Unmarshal(f.Default, &defaultTokens) != nil || defaultTokens == 0 || defaultTokens > limit) {
+				if len(f.Default) > 0 && (json.Unmarshal(f.Default, &defaultTokens) != nil || defaultTokens == 0 || limit != 0 && defaultTokens > limit) {
 					return nil, unsupported
 				}
 			case "temperature":
@@ -215,7 +217,7 @@ func freezeTextConfiguration(frozen []byte, version int64, raw []byte) ([]byte, 
 				return nil, unsupported
 			}
 		}
-		if common != 0 && (common != limit || commonDefault != defaultTokens) {
+		if index != 0 && (common != limit || commonDefault != defaultTokens) {
 			return nil, unsupported
 		}
 		common = limit
@@ -232,7 +234,11 @@ func freezeTextConfiguration(frozen []byte, version int64, raw []byte) ([]byte, 
 	delete(contract, "platform_text_temperature")
 	delete(contract, "platform_text_default_output_tokens")
 	contract["text_wire_protocols"], _ = json.Marshal(wires)
-	contract["activation_max_output_tokens"], _ = json.Marshal(common)
+	if common != 0 {
+		contract["activation_max_output_tokens"], _ = json.Marshal(common)
+	} else {
+		delete(contract, "activation_max_output_tokens")
+	}
 	if commonDefault != 0 {
 		contract["platform_text_default_output_tokens"], _ = json.Marshal(commonDefault)
 	}

@@ -14,23 +14,28 @@ const fixture = `
   import '/src/styles/app.css'
   import '/src/styles/liquid-glass.css'
   import '/src/styles/modal-viewport.css'
-  import Owner from '/src/modules/model-diagnostics/ModelOperationsModal.vue'
-  import Test from '/src/modules/model-diagnostics/OperatorModelTestModal.vue'
+  import Test from '/src/modules/model-diagnostics/OperatorModelTestDialog.vue'
   const dark = new URL(location.href).searchParams.get('theme') === 'dark'
   document.documentElement.setAttribute('data-workspace-glass', '')
   document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light')
   const template = { schema_version: 1, model_id: 'happywan-seconds', capabilities: [{
-    id: 'video_generation', label: '视频生成', adapter: 'aicost_video',
+    id: 'image_generation', label: '文生图', adapter: 'xiaoxiao_image',
     parameters: [{ name: 'prompt', label: '提示词', type: 'text', required: true },
       ...Array.from({ length: 12 }, (_, i) => ({ name: 'field_' + i, label: '参数 ' + i, type: 'text' }))],
     inputs: [], rules: []
   }] }
-  createApp({ components: { Owner }, render: () => h(ConfigProvider, {
+  const state = { profile: { id: 'fixture' }, explain: () => '读取失败，请稍后重新读取生成结果。'.repeat(8), api: {
+    startOperatorModelTest: async request => ({ id: 'fixture-result', model_id: template.model_id,
+      mode: request.mode, status: 'succeeded', unsaved_configuration: true, media_ready: true, billing: { status: 'matched' } }),
+    operatorModelTestMedia: async () => {
+      if (new URL(location.href).searchParams.has('mediaError')) throw new Error('fixture')
+      return new Blob(['<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="1200"><rect width="100%" height="100%" fill="green"/></svg>'], { type: 'image/svg+xml' })
+    }
+  }}
+  createApp({ render: () => h(ConfigProvider, {
     theme: { algorithm: dark ? theme.darkAlgorithm : theme.defaultAlgorithm }
-  }, () => h(Modal, { open: true, centered: true, title: '连通性测试', wrapClassName: 'model-test-wrap',
-    width: 'min(980px, calc(100vw - 24px))', footer: null }, () => h(Test, {
-      state: { profile: { id: 'fixture' } }, modelId: template.model_id, blocker: '', editingTemplate: template, currentOnly: true, xiaoxiao: true
-    }))) }).use(Antd).mount('#app')`
+  }, () => h(Test, { state, modelId: template.model_id, blocker: '', editingTemplate: template, xiaoxiao: true }))
+  }).use(Antd).mount('#app')`
 const html = '<!doctype html><html lang="zh-CN"><meta name="viewport" content="width=device-width,initial-scale=1"><main id="app"></main><script type="module" src="/model-scroll-fixture.js"></script></html>'
 let server, browser
 try {
@@ -51,7 +56,7 @@ try {
     const page = await browser.newPage({ viewport: { width, height: 700 }, reducedMotion: 'reduce' })
     for (const theme of ['light', 'dark']) {
       await page.goto(origin + '/model-scroll-test?theme=' + theme)
-      const form = page.locator('.operator-test')
+      const form = page.locator('.ant-modal-body')
       const footer = page.getByRole('button', { name: '开始测试' })
       await footer.waitFor()
       const dimensions = await form.evaluate(el => {
@@ -60,13 +65,36 @@ try {
           horizontal: el.scrollWidth > el.clientWidth }
       })
       assert.equal(dimensions.scrollable, true)
-      assert.equal(dimensions.bodyOverflow, 'hidden')
+      assert.equal(dimensions.bodyOverflow, 'auto')
       assert.equal(dimensions.horizontal, false)
       const before = await footer.boundingBox()
       await form.evaluate(el => { el.scrollTop = el.scrollHeight })
       const after = await footer.boundingBox()
       assert.equal(before.y, after.y)
       assert.ok(after.y + after.height <= 700)
+      await footer.click()
+      await page.getByText('请填写提示词。').waitFor()
+      await page.locator('.test-input-panel textarea').first().fill('fixture')
+      await footer.click()
+      await page.getByRole('img', { name: '测试模型生成的图片' }).waitFor()
+      const retest = page.getByRole('button', { name: '再次测试' })
+      await retest.waitFor()
+      const visible = await retest.evaluate(el => {
+        const rect = el.getBoundingClientRect()
+        const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.bottom - 2)
+        return rect.top >= 0 && rect.bottom <= innerHeight && (hit === el || el.contains(hit))
+      })
+      assert.equal(visible, true, 'retest button must be fully visible and clickable')
+      await retest.click()
+      await footer.waitFor()
+      await page.goto(origin + '/model-scroll-test?theme=' + theme + '&mediaError=1')
+      await page.locator('.test-input-panel textarea').first().fill('fixture')
+      await footer.click()
+      await page.getByRole('button', { name: '重新读取结果' }).waitFor()
+      await retest.waitFor()
+      assert.equal(await retest.isEnabled(), true)
+      await retest.click()
+      await footer.waitFor()
     }
     await page.close()
   }

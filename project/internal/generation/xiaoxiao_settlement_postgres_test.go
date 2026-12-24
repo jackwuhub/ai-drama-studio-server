@@ -339,7 +339,7 @@ func TestXiaoxiaoFinalStatementPostgres(t *testing.T) {
 				t.Fatalf("delivery should already be available: %+v / %v", got, err)
 			}
 			for range 2 {
-				if err := r.postXiaoxiaoProvisional(ctx, testUser, d); err != nil {
+				if _, err := r.postXiaoxiaoProvisional(ctx, testUser, d); err != nil {
 					t.Fatal(err)
 				}
 			}
