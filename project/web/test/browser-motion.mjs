@@ -59,7 +59,7 @@ const pageTargets = {
     '账户设置': [shell('.ant-card'), block('.ant-card-body'), shell('.profile-card'), block('.profile-card .ant-card-head'), block('.profile-card .ant-card-body')],
   },
   admin: {
-    '运营总览': [shell('.queue-block'), block('.queue-block .section-heading'), block('.queue-chart-slot'), shell('.pressure-card'), block('.pressure-active'), shell('.worker-status'), block('.worker-metadata')],
+    '运营总览': [shell('.queue-block'), block('.queue-block .section-heading'), block('.queue-chart-slot'), shell('.pressure-card'), block('.pressure-active')],
     '积分套餐': tableCard(),
     '充值管理': tableCard(),
     '用户管理': tableCard(),
@@ -84,7 +84,6 @@ function fixtureRoutes(domain) {
     '/wallet/consumption': q => api.consumption(q.get('cursor') ?? '', q.get('type') ?? ''),
     '/me/overview': q => api.userOverview(+q.get('days'), q.get('timezone')),
     '/me/usage-dashboard': q => api.usageDashboard(q.get('window'), q.get('key_id') ?? ''),
-    '/me/usage-dashboard/alerts': () => api.usageAlerts(),
     '/generations': q => api.generations(q.get('type') ?? '', q.get('cursor') ?? '', q.get('status') ?? '', q.get('download_available') === 'true', +(q.get('limit') ?? 20), undefined, { includeSummary: q.get('include_summary') === 'true' }),
     '/models': () => ({ items: [modelFixture] }),
     '/api-keys': () => api.keys(),
@@ -353,6 +352,7 @@ async function checkWorkspace(browser, origin, domain, viewport, reduced) {
   const catalogRefresh = { started: refreshStarted.promise, release: refreshResponse.resolve }
   let modelReads = 0
   let flowRunning = 46
+  let flowUnavailable = false
   const deferredFirstReads = new Map([['/admin/referrals', '.referral-map-surface'], ['/admin/skill-catalog', '.catalog-toolbar']])
   try {
     await addMotionRecorder(context)
@@ -380,7 +380,8 @@ async function checkWorkspace(browser, origin, domain, viewport, reduced) {
           if (method === 'GET' && stub && (path === '/payments/status' || route.request().headers().authorization === `Bearer ${token}`)) {
             let payload = await stub(searchParams)
             if (FLOW_LAYOUT_ONLY && path === '/admin/overview/live') {
-              payload.queue.flow_running = flowRunning
+              if (flowUnavailable) payload.queue = null
+              else payload.queue.flow_running = flowRunning
             }
             const pendingView = deferredFirstReads.get(path)
             if (pendingView) {
@@ -442,6 +443,7 @@ async function checkWorkspace(browser, origin, domain, viewport, reduced) {
       await page.locator('.ops-dashboard').waitFor({ state: 'visible' })
       await page.locator('.queue-chart-slot .chart-stage').waitFor()
       assert.equal(await page.locator('.queue-block').getByRole('button').count(), 1, 'only the statistics help button remains')
+      assert.equal(await page.getByText(/等待出站|平台限流|查看排队任务/).count(), 0)
       assert.equal(await page.getByRole('button', { name: /待响应证据/ }).count(), 0)
       await finishVisibleMotion(page)
       const pending = flow.locator('svg:visible [data-node="submit_unknown"]')
@@ -451,10 +453,13 @@ async function checkWorkspace(browser, origin, domain, viewport, reduced) {
       assert.equal(await flow.locator('svg:visible .node-count').count(), 5)
       assert.equal(await flow.locator('[data-edge="worker-settled"], .node-count-rise').count(), 0)
       const litEdges = flow.locator('svg:visible .branch-light')
-      assert.deepEqual(await litEdges.evaluateAll(paths => paths.map(path => path.parentElement.dataset.edge).sort()),
-        ['review-result', 'run-result', 'settling-settled', 'submit-direct'])
-      assert.deepEqual(await litEdges.evaluateAll(paths => paths.map(path => getComputedStyle(path).display)),
-        Array(4).fill(reduced ? 'none' : 'inline'))
+      const assertFlowLights = async () => {
+        assert.deepEqual(await litEdges.evaluateAll(paths => paths.map(path => path.parentElement.dataset.edge).sort()),
+          ['review-result', 'run-result', 'settling-settled', 'submit-direct', 'sync-result'])
+        assert.deepEqual(await litEdges.evaluateAll(paths => paths.map(path => getComputedStyle(path).display)),
+          Array(5).fill(reduced ? 'none' : 'inline'))
+      }
+      await assertFlowLights()
       flowRunning = 47
       await runningCount.getByText('47', { exact: true }).waitFor()
       const riseAnimation = await runningCount.evaluate(node => getComputedStyle(node).animationName)
@@ -486,7 +491,11 @@ async function checkWorkspace(browser, origin, domain, viewport, reduced) {
           const length = path.getTotalLength()
           const steps = Math.ceil(length / 3)
           const points = Array.from({ length: steps + 1 }, (_, i) => path.getPointAtLength(length * i / steps))
-          return { id: path.parentElement.dataset.edge, segments: points.slice(1).map((end, i) => [points[i], end]) }
+           return { id: path.parentElement.dataset.edge, segments: points.slice(1).flatMap((end, i) => {
+             const start = points[i]
+             // Sampling across an SVG move-only gap jumps farther than the step length.
+             return Math.hypot(end.x - start.x, end.y - start.y) <= 3.1 ? [[start, end]] : []
+           }) }
         })
         const orient = (a, b, c) => (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
         const crosses = ([a, b], [c, d]) => orient(a, b, c) * orient(a, b, d) < 0 && orient(c, d, a) * orient(c, d, b) < 0
@@ -528,17 +537,17 @@ async function checkWorkspace(browser, origin, domain, viewport, reduced) {
         const queueLayout = await page.locator('.queue-block').evaluate(card => {
           const bounds = card.getBoundingClientRect()
           const pressure = card.nextElementSibling.getBoundingClientRect()
-          const timeouts = card.querySelector('.queue-timeouts').getBoundingClientRect()
-          return { paired: Math.abs(bounds.top - pressure.top) < 1, bottomDelta: Math.abs(bounds.bottom - pressure.bottom), bottomGap: bounds.bottom - timeouts.bottom }
+           const footer = card.querySelector('.queue-exceptions, .queue-workers').getBoundingClientRect()
+           return { paired: Math.abs(bounds.top - pressure.top) < 1, bottomDelta: Math.abs(bounds.bottom - pressure.bottom), bottomGap: bounds.bottom - footer.bottom }
         })
         if (queueLayout.paired) assert.ok(queueLayout.bottomDelta < 1, `${width}: live cards must share the same bottom edge`)
         assert.ok(queueLayout.bottomGap <= 17, `${width}: the queue chart should consume spare card height`)
         assert.ok(layout.height <= 420, `${width}: ${JSON.stringify(layout)}`)
         assert.ok(layout.overflow <= 1 && !layout.overlaps.length && !layout.clipped && !layout.outside && layout.viewportOverflow <= 1, `${width}: ${JSON.stringify(layout)}`)
-        assert.equal(layout.nodeCount, 10)
-        assert.equal(layout.edgeCount, 13)
+        assert.equal(layout.nodeCount, 9)
+        assert.equal(layout.edgeCount, 12)
         if (layout.layout === 'flow-compact') assert.deepEqual(layout.crossings, [], `${width}: compact routes must not cross`)
-        assert.equal(layout.captionCount, 9)
+        assert.equal(layout.captionCount, 8)
         assert.deepEqual(layout.uncaptionedEdges, ['result-delivery', 'submit-failed', 'run-failed', 'review-failed'])
         if (width === 480) assert.ok(layout.diagramWidth >= 345, 'single-column layout uses the extra width')
         if (layout.columns === 2) assert.ok(layout.diagramWidth > 300 && layout.diagramWidth <= 329, 'paired cards use more of the available width')
@@ -551,7 +560,13 @@ async function checkWorkspace(browser, origin, domain, viewport, reduced) {
         console.log(`ok task flow ${width}px: ${Math.round(layout.height)}px high`)
       }
       assert.equal(await flow.getByRole('button', { name: '填充模拟数据' }).count(), 0)
-      assert.ok(await page.locator('.worker-status').evaluate(el => el.getBoundingClientRect().top >= el.previousElementSibling.getBoundingClientRect().bottom + 10))
+      assert.equal(await page.locator('.worker-status').count(), 0)
+      flowUnavailable = true
+      await page.getByText('未取得生成任务快照，不能视为 0 单。', { exact: true }).waitFor()
+      await flow.locator('svg:visible [data-node="running"]').getByText('—', { exact: true }).waitFor()
+      assert.equal(await litEdges.count(), 0)
+      flowUnavailable = false
+      await page.locator('.queue-chart-slot .chart-stage').waitFor()
       await page.setViewportSize({ width: 1440, height: 900 })
       await sider.getByRole('menuitem', { name: '任务执行查看' }).click()
       await page.getByText('生成任务运营列表', { exact: true }).waitFor()

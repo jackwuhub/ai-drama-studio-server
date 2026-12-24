@@ -17,12 +17,12 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"ai-drama-studio-server/internal/aicost"
 	"ai-drama-studio-server/internal/generation"
 	"ai-drama-studio-server/internal/jobs"
 	"ai-drama-studio-server/internal/media"
 	"ai-drama-studio-server/internal/models"
 	"ai-drama-studio-server/internal/requestlimit"
+	"ai-drama-studio-server/internal/upstreammedia"
 	"github.com/gin-gonic/gin"
 )
 
@@ -30,12 +30,12 @@ const (
 	rawVideoFilePartMax    = 20 << 20
 	rawVideoTotalFileMax   = 24 << 20
 	rawVideoTextPartMax    = 64 << 10
-	rawVideoMultipartParts = aicost.MaxVideoMultipartParts
+	rawVideoMultipartParts = upstreammedia.MaxVideoMultipartParts
 )
 
 var (
 	errRawVideoPartTooLarge = errors.New("video multipart part too large")
-	errRawImageFileTooLarge = errors.New("image edit file exceeds 764 KiB")
+	errRawImageFileTooLarge = errors.New("image edit file exceeds the platform request budget")
 )
 
 type RawMediaService interface {
@@ -124,7 +124,7 @@ func rawMediaSubmitForModel(service RawMediaService, protocol generation.RawMedi
 			return
 		}
 		var payload []byte
-		var videoFiles []aicost.VideoUpload
+		var videoFiles []upstreammedia.VideoUpload
 		var responseFormat string
 		videoMultipart := contentType == "multipart/form-data" && protocol == generation.RawVideo
 		body, err := limitGenerationBody(c)
@@ -145,7 +145,11 @@ func rawMediaSubmitForModel(service RawMediaService, protocol generation.RawMedi
 			payload, err = io.ReadAll(body)
 		case "multipart/form-data":
 			if !videoMultipart && protocol != generation.RawImageEdit {
-				authError(c, http.StatusUnsupportedMediaType, "UNSUPPORTED_MEDIA_TYPE", "此接口不接受文件代上传，请使用已有公网素材地址")
+				message := "此接口不接受 multipart/form-data"
+				if protocol == generation.RawImageGeneration {
+					message = "文生图仅接受 JSON；如模型支持图生图，请使用 /v1/images/edits 上传原图"
+				}
+				authError(c, http.StatusUnsupportedMediaType, "UNSUPPORTED_MEDIA_TYPE", message)
 				return
 			}
 			if params["boundary"] == "" || len(params["boundary"]) > 70 {
@@ -168,10 +172,10 @@ func rawMediaSubmitForModel(service RawMediaService, protocol generation.RawMedi
 		if err != nil {
 			var limit *http.MaxBytesError
 			if errors.Is(err, errRawImageFileTooLarge) {
-				writeImageSizeMessage(c, "", "图片编辑单文件不能超过 764 KiB")
+				writeImageSizeError(c, "")
 				return
 			}
-			if protocol != generation.RawVideo && (errors.As(err, &limit) || errors.Is(err, aicost.ErrImageRequestTooLarge)) {
+			if protocol != generation.RawVideo && (errors.As(err, &limit) || errors.Is(err, upstreammedia.ErrImageRequestTooLarge)) {
 				writeImageSizeError(c, "")
 				return
 			}
@@ -195,14 +199,13 @@ func rawMediaSubmitForModel(service RawMediaService, protocol generation.RawMedi
 			generationError(c, err)
 			return
 		}
-		skill, err := takeGatewaySkill(fields)
-		if err != nil {
-			generationError(c, generation.ErrStoreInput)
+		if err := rejectSkillOutsideChat(fields); err != nil {
+			authError(c, http.StatusUnprocessableEntity, "INVALID_INPUT", err.Error())
 			return
 		}
 		// For the OpenAI-shaped protocols, the raw submitter expects the ID in
 		// the body. Video multipart already resolved it before checking limits.
-		rewrite := skill != nil
+		rewrite := false
 		if protocol != generation.RawGeminiImage && !videoMultipart {
 			var name string
 			if json.Unmarshal(fields["model"], &name) == nil && validRawMediaModelName(name) {
@@ -227,33 +230,27 @@ func rawMediaSubmitForModel(service RawMediaService, protocol generation.RawMedi
 			modelID = model.LegacyID
 		}
 		res, err := service.SubmitRawMedia(c.Request.Context(), generation.RawMediaRequest{UserID: userID,
-			KeyID: keyID, IdempotencyKey: idem, ModelID: modelID, AcceptedModel: model, Protocol: protocol, Body: payload, VideoFiles: videoFiles, VideoMultipart: videoMultipart, Skill: skill})
+			KeyID: keyID, IdempotencyKey: idem, ModelID: modelID, AcceptedModel: model, Protocol: protocol, Body: payload, VideoFiles: videoFiles, VideoMultipart: videoMultipart})
 		writeRawMedia(c, service, userID, keyID, protocol, res, err, responseFormat)
 	}
 }
 
 func rawVideoMultipartReference(field string) (reference, list bool) {
-	switch field {
-	case "image", "start_frame", "end_frame":
-		return true, false
-	case "images", "reference_images", "videos", "audios", "audio_reference":
-		return true, true
-	default:
-		return false, false
-	}
+	kind, list := models.VideoMaterialSlot(field)
+	return kind != "", list
 }
 
 func validRawMediaModelName(name string) bool {
 	return name != "" && len(name) <= 160 && strings.TrimSpace(name) == name && !strings.ContainsRune(name, 0)
 }
 
-func readRawVideoMultipart(input io.Reader, boundary string, resolveModel func(string) (string, error), isUpscale ...func(string) bool) (_ []byte, _ []aicost.VideoUpload, resultErr error) {
+func readRawVideoMultipart(input io.Reader, boundary string, resolveModel func(string) (string, error), isUpscale ...func(string) bool) (_ []byte, _ []upstreammedia.VideoUpload, resultErr error) {
 	body := &multipartGenerationBody{input: input}
 	defer body.preserveLimitError(&resultErr)
 	reader := multipart.NewReader(body, boundary)
 	fields := make(map[string]any)
 	fileFields := make(map[string]bool)
-	var files []aicost.VideoUpload
+	var files []upstreammedia.VideoUpload
 	var upscale bool
 	var totalFileBytes int64
 	for parts := 0; ; parts++ {
@@ -314,7 +311,7 @@ func readRawVideoMultipart(input io.Reader, boundary string, resolveModel func(s
 			totalFileBytes += int64(len(data))
 			fileFields[field] = true
 			// Leave the media type, file contents and model limits to the service.
-			files = append(files, aicost.VideoUpload{Field: field, Filename: filename, ContentType: part.Header.Get("Content-Type"), Data: data})
+			files = append(files, upstreammedia.VideoUpload{Field: field, Filename: filename, ContentType: part.Header.Get("Content-Type"), Data: data})
 			continue
 		}
 		if !utf8.Valid(data) {
@@ -358,8 +355,13 @@ func readRawVideoMultipart(input io.Reader, boundary string, resolveModel func(s
 					return nil, nil, generation.ErrStoreInput
 				}
 			}
-		case "prompt", "size", "aspect_ratio", "resolution", "response_format", "fps":
+		case "prompt", "size", "aspect_ratio", "resolution", "response_format", "fps", "quality", "reference_mode":
 			fields[field] = value
+		case "audio":
+			if value != "true" && value != "false" {
+				return nil, nil, generation.ErrStoreInput
+			}
+			fields[field] = value == "true"
 		case "skill":
 			if !json.Valid(data) {
 				return nil, nil, generation.ErrStoreInput
@@ -403,7 +405,10 @@ func readRawImageEdit(input io.Reader, boundary string) (_ []byte, resultErr err
 	defer body.preserveLimitError(&resultErr)
 	reader := multipart.NewReader(body, boundary)
 	fields := make(map[string]json.RawMessage)
-	for {
+	var images []string
+	var formField string
+	var totalImageBytes int64
+	for parts := 0; ; parts++ {
 		p, err := reader.NextRawPart()
 		if err == io.EOF {
 			break
@@ -411,7 +416,7 @@ func readRawImageEdit(input io.Reader, boundary string) (_ []byte, resultErr err
 		if err != nil {
 			return nil, err
 		}
-		if len(fields) >= 24 || len(p.Header.Values("Content-Transfer-Encoding")) != 0 || len(p.Header.Values("Content-Disposition")) != 1 {
+		if parts >= 24+upstreammedia.MaxImageEditReferences || len(fields) >= 24 || len(p.Header.Values("Content-Transfer-Encoding")) != 0 || len(p.Header.Values("Content-Disposition")) != 1 {
 			return nil, generation.ErrStoreInput
 		}
 		disposition, params, err := mime.ParseMediaType(p.Header.Get("Content-Disposition"))
@@ -420,30 +425,36 @@ func readRawImageEdit(input io.Reader, boundary string) (_ []byte, resultErr err
 		}
 		field := params["name"]
 		filename, file := params["filename"]
-		if field == "image[]" {
-			field = "image"
+		image := field == "image" || field == "image[]"
+		if image && (!file || filename == "" || formField != "" && field != formField || len(images) >= upstreammedia.MaxImageEditReferences) {
+			return nil, generation.ErrStoreInput
 		}
-		if !generation.ValidRawMediaFieldName(field) || fields[field] != nil {
+		if !generation.ValidRawMediaFieldName(field) || fields[field] != nil || field == "images" {
 			return nil, generation.ErrStoreInput
 		}
 		limit := int64(64 << 10)
-		if field == "image" {
-			limit = models.MaxImageEditBytes
+		if image {
+			// Bound decoded multipart bytes so the internal base64 payload fits
+			// the total request budget. The saved slot's own limit is checked by
+			// the generation service after resolving the offering.
+			limit = (requestlimit.GenerationBytes-(2<<20))/4*3 - totalImageBytes
 		}
 		data, err := io.ReadAll(io.LimitReader(p, limit+1))
 		if err != nil {
 			return nil, err
 		}
-		if field == "image" && int64(len(data)) > limit {
+		if image && int64(len(data)) > limit {
 			return nil, errRawImageFileTooLarge
 		}
 		if len(data) == 0 || int64(len(data)) > limit {
 			return nil, generation.ErrStoreInput
 		}
-		if field == "image" && file && filename != "" {
+		if image {
 			// The service validates bytes and chooses its own outgoing filename.
-			fields[field], _ = json.Marshal(base64.StdEncoding.EncodeToString(data))
-		} else if !file && field != "image" && utf8.Valid(data) {
+			totalImageBytes += int64(len(data))
+			images = append(images, base64.StdEncoding.EncodeToString(data))
+			formField = field
+		} else if !file && utf8.Valid(data) {
 			if field == "skill" {
 				if !json.Valid(data) {
 					return nil, generation.ErrStoreInput
@@ -458,8 +469,13 @@ func readRawImageEdit(input io.Reader, boundary string) (_ []byte, resultErr err
 			return nil, generation.ErrStoreInput
 		}
 	}
-	if fields["image"] == nil {
+	if len(images) == 0 {
 		return nil, generation.ErrStoreInput
+	}
+	if len(images) == 1 {
+		fields["image"], _ = json.Marshal(images[0]) // keep historical idempotency
+	} else {
+		fields["images"], _ = json.Marshal(images)
 	}
 	if _, err := io.Copy(io.Discard, body); err != nil {
 		return nil, err
@@ -504,7 +520,7 @@ func rawMediaDownload(service RawMediaService, protocol generation.RawMediaProto
 }
 
 func writeImageSizeError(c *gin.Context, jobID string) {
-	writeImageSizeMessage(c, jobID, aicost.ImageRequestTooLargeMessage)
+	writeImageSizeMessage(c, jobID, upstreammedia.ImageRequestTooLargeMessage)
 }
 
 func writeImageSizeMessage(c *gin.Context, jobID, message string) {
@@ -515,7 +531,7 @@ func writeImageSizeMessage(c *gin.Context, jobID, message string) {
 }
 
 func writeRawMedia(c *gin.Context, service RawMediaService, userID, keyID string, protocol generation.RawMediaProtocol, res generation.SubmitResult, err error, responseFormat string) {
-	if errors.Is(err, aicost.ErrImageRequestTooLarge) {
+	if errors.Is(err, upstreammedia.ErrImageRequestTooLarge) {
 		writeImageSizeError(c, res.JobID)
 		return
 	}
@@ -524,6 +540,19 @@ func writeRawMedia(c *gin.Context, service RawMediaService, userID, keyID string
 	}
 	_ = json.Unmarshal(res.Output, &available)
 	knownPending := errors.Is(err, generation.ErrReconciliation) && (res.Status == "running" || res.Status == "settlement_pending" || available.Download)
+	if err != nil && res.UpstreamHTTPStatus >= 400 {
+		_, code, message, param := publicUpstreamTextError(http.StatusBadRequest, res.UpstreamErrorBody)
+		status := res.UpstreamHTTPStatus
+		if res.JobID != "" {
+			c.Header("X-Generation-Job-Id", res.JobID)
+		}
+		detail := gin.H{"code": code, "message": message}
+		if param != "" {
+			detail["param"] = param
+		}
+		c.JSON(status, gin.H{"error": detail})
+		return
+	}
 	if res.JobID == "" || err != nil && !knownPending {
 		if err == nil {
 			err = generation.ErrServiceUnavailable
@@ -575,7 +604,7 @@ func writeRawMedia(c *gin.Context, service RawMediaService, userID, keyID string
 			result["result_url"] = "/v1/videos/" + res.JobID + "/content"
 		}
 	} else if phase == "succeeded" && available.Download {
-		if protocol != generation.RawGeminiImage && responseFormat == "url" {
+		if protocol != generation.RawGeminiImage && responseFormat != "b64_json" {
 			result["data"] = []gin.H{{"url": "/v1/images/generations/" + res.JobID + "/content"}}
 		} else {
 			data, contentType, err := service.RawMediaContent(c.Request.Context(), userID, keyID, res.JobID, protocol)

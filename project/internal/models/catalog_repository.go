@@ -52,14 +52,21 @@ type catalogRepository interface {
 type pgCatalogRepository struct{ pool *pgxpool.Pool }
 
 func (r pgCatalogRepository) setOfferingPublicDescription(ctx context.Context, id, description string) error {
-	single, err := currentConfigurationAvailable(ctx, r.pool)
+	return setOfferingPublicDescription(ctx, r.pool, id, description)
+}
+
+func setOfferingPublicDescription(ctx context.Context, db interface {
+	catalogSnapshotQueryer
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+}, id, description string) error {
+	single, err := currentConfigurationAvailable(ctx, db)
 	if err != nil {
 		return err
 	}
 	if single {
 		return ErrCurrentConfigurationConflict // Use the aggregate save/CAS after cutover.
 	}
-	updated, err := r.pool.Exec(ctx, `UPDATE public.model_offerings SET operator_public_description=$2
+	updated, err := db.Exec(ctx, `UPDATE public.model_offerings SET operator_public_description=$2
 		WHERE id=$1 AND status IN ('draft','unpublished','published')`, id, description)
 	if err == nil && updated.RowsAffected() == 0 {
 		return ErrCatalogNotFound
@@ -124,21 +131,55 @@ func (r pgCatalogRepository) insertSnapshot(ctx context.Context, id string, snap
 			storedID = id
 			return err
 		}
-		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('aicost-catalog:' || $1, 0))`, snapshot.SourceScope); err != nil {
+		if err := lockCatalogScope(ctx, tx, snapshot.SourceScope); err != nil {
 			return err
 		}
+		noticesAvailable, err := catalogSyncNoticeAvailable(ctx, tx)
+		if err != nil {
+			return err
+		}
+		var state catalogSyncObservation
+		if noticesAvailable {
+			state, err = readCatalogSyncObservation(ctx, tx, snapshot.SourceScope)
+			if err != nil {
+				return err
+			}
+			if !state.observedAt.IsZero() && !snapshot.FetchedAt.After(state.observedAt) {
+				return ErrCatalogSnapshotStale
+			}
+		}
 		var previousID string
-		var samePayload, olderObservation bool
-		err := tx.QueryRow(ctx, `SELECT id::text, payload = $2::jsonb, GREATEST(fetched_at,
-			(SELECT observed_at FROM public.aicost_catalog_observations WHERE source_scope=$1)) >= $3
+		var samePayload, olderObservation, membershipLoss bool
+		err = tx.QueryRow(ctx, `SELECT id::text, payload = $2::jsonb, GREATEST(fetched_at,
+			(SELECT observed_at FROM public.aicost_catalog_observations WHERE source_scope=$1)) >= $3,
+			EXISTS (SELECT spec->>'model_name' FROM jsonb_array_elements(payload #> '{data,models}') AS before_item(spec)
+				EXCEPT SELECT spec->>'model_name' FROM jsonb_array_elements($2::jsonb #> '{data,models}') AS after_item(spec))
 			FROM public.upstream_catalog_snapshots WHERE source_scope=$1 AND fetch_status='succeeded' AND catalog_version IS DISTINCT FROM $4
 			ORDER BY fetched_at DESC, id DESC LIMIT 1`, snapshot.SourceScope, []byte(snapshot.Payload), snapshot.FetchedAt, manualCatalogVersion).
-			Scan(&previousID, &samePayload, &olderObservation)
+			Scan(&previousID, &samePayload, &olderObservation, &membershipLoss)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
 		if olderObservation && !samePayload {
 			return ErrCatalogSnapshotStale
+		}
+		// Xiaoxiao's public directory supplies an exact count, validated by
+		// ImportXiaoxiaoSnapshot before reaching this store. A removed model
+		// must not prevent price updates for the remaining models. Offerings
+		// are retained independently and missing price evidence is held.
+		if (membershipLoss && snapshot.SourceScope != XiaoxiaoCatalogScope) || aicostCatalogExplicitlyPartial(snapshot.Payload) {
+			if noticesAvailable && !olderObservation {
+				if err := writeCatalogSyncObservation(ctx, tx, snapshot.SourceScope, snapshot.FetchedAt, state.outcome, catalogSyncCoverageUnverified); err != nil {
+					return err
+				}
+			}
+			// Commit the scope notice, but do not persist an ambiguous snapshot.
+			return nil
+		}
+		if noticesAvailable && !olderObservation {
+			if err := writeCatalogSyncObservation(ctx, tx, snapshot.SourceScope, snapshot.FetchedAt, state.outcome, catalogSyncAccepted); err != nil {
+				return err
+			}
 		}
 		// Keep the latest observation time even when the immutable snapshot is reused.
 		if !olderObservation {
@@ -165,6 +206,9 @@ func (r pgCatalogRepository) insertSnapshot(ctx context.Context, id string, snap
 		_, err = tx.Exec(ctx, `SELECT public.record_aicost_catalog_changes($1,$2)`, previousID, id)
 		return err
 	})
+	if err == nil && storedID == "" {
+		return "", ErrCatalogCoverageUnverified
+	}
 	return storedID, err
 }
 
@@ -214,6 +258,11 @@ type catalogSnapshotPair struct {
 func (r pgCatalogRepository) catalogChanges(ctx context.Context) (CatalogChanges, error) {
 	out := CatalogChanges{Changes: []CatalogModelChange{}}
 	err := pgx.BeginTxFunc(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		var err error
+		out.SyncNotices, err = readPendingCatalogSyncNotices(ctx, tx, "")
+		if err != nil {
+			return err
+		}
 		pair, err := latestDistinctSnapshots(ctx, tx)
 		if err != nil || pair.currentID == nil {
 			return err
@@ -228,7 +277,7 @@ func (r pgCatalogRepository) catalogChanges(ctx context.Context) (CatalogChanges
 				SELECT spec FROM jsonb_array_elements($2::jsonb #> '{data,models}') AS models(spec)
 				WHERE c.kind='added' AND spec->>'model_name'=c.model_id LIMIT 1
 			) current_model ON true
-			WHERE c.acknowledged_at IS NULL
+			WHERE c.acknowledged_at IS NULL AND c.kind <> 'removed'
 			AND (c.kind <> 'added' OR (
 				NOT EXISTS (SELECT 1 FROM public.model_offerings o WHERE o.upstream_model_id=c.model_id)
 				AND current_model.spec IS NOT NULL
@@ -281,7 +330,11 @@ func changesFromSnapshotPair(pair catalogSnapshotPair) (CatalogChanges, error) {
 	if err != nil {
 		return CatalogChanges{}, err
 	}
-	out.Changes = diffCatalogModels(previous, current)
+	for _, change := range diffCatalogModels(previous, current) {
+		if change.Kind != "removed" {
+			out.Changes = append(out.Changes, change)
+		}
+	}
 	return out, nil
 }
 
@@ -319,7 +372,7 @@ func (r pgCatalogRepository) acknowledgeCatalogChange(ctx context.Context, opera
 	)
 	SELECT EXISTS(SELECT 1 FROM public.aicost_catalog_changes WHERE id=$1)`, id, operatorID).Scan(&exists)
 	if err == nil && !exists {
-		return ErrCatalogNotFound
+		return r.acknowledgeCatalogSyncNotice(ctx, operatorID, id, "")
 	}
 	return err
 }
@@ -380,6 +433,9 @@ func (r pgCatalogRepository) savePriceDraft(ctx context.Context, operatorID, pub
 		if err := tx.QueryRow(ctx, `SELECT source_scope FROM public.model_source_receipts
 			WHERE id=$1 AND fetch_status='succeeded'`, source.SnapshotID).Scan(&scope); err != nil {
 			return err
+		}
+		if scope == XiaoxiaoCatalogScope {
+			return ErrPriceDraftConflict
 		}
 		// Preserve the lock namespace for legacy accounts while independent
 		// channel models no longer share a billing-group identity.
@@ -565,6 +621,10 @@ func readPriceDraft(ctx context.Context, db interface {
 }
 
 func (r pgCatalogRepository) listOfferings(ctx context.Context, now time.Time) ([]OperatorOffering, error) {
+	return r.listOfferingsForScope(ctx, now, "")
+}
+
+func (r pgCatalogRepository) listOfferingsForScope(ctx context.Context, now time.Time, scope string) ([]OperatorOffering, error) {
 	// Keep schema detection and the price projection in one snapshot.
 	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
@@ -621,8 +681,13 @@ func (r pgCatalogRepository) listOfferings(ctx context.Context, now time.Time) (
 			 FROM public.price_versions WHERE offering_id=o.id AND cfg.offering_id IS NULL AND version_no IS NOT NULL ORDER BY version_no DESC LIMIT 1)
 		) p(id,version_no,billing_unit,pricing_rule,upstream_reference,effective_at,retired_at,verified_channel_scope) ON true`
 	}
+	args := []any{now}
+	if scope != "" {
+		statusFilter += ` AND COALESCE(to_jsonb(o)->>'channel_scope',s.source_scope,'')=$2`
+		args = append(args, scope)
+	}
 	rows, err := tx.Query(ctx, `WITH visible(id, model_id, name, description, capability, parameters, unit, rule, max_points) AS (`+query+`)
-		SELECT o.id::text, o.upstream_snapshot_id::text, public.offering_legacy_model_key(o.id), `+nameProjection+`, o.upstream_model_id, o.display_name, o.capability,
+		SELECT o.id::text, COALESCE(o.upstream_snapshot_id::text,''), public.offering_legacy_model_key(o.id), `+nameProjection+`, o.upstream_model_id, o.display_name, o.capability,
 			`+operatorListingStatus+`, o.listed_at IS NOT NULL, v.id IS NOT NULL, o.published_at IS NOT NULL,
 			COALESCE(p.version_no, 0), p.pricing_rule, COALESCE(p.upstream_reference->>'group', ''),
 			CASE WHEN COALESCE(p.upstream_reference->>'price_multiplier','')='' THEN COALESCE(fixed.group_name, '') ELSE '' END,
@@ -648,8 +713,8 @@ func (r pgCatalogRepository) listOfferings(ctx context.Context, now time.Time) (
 			FROM public.model_tests t
 			WHERE t.offering_id=o.id AND t.evidence->>'credential_scope'=COALESCE(o.channel_scope,s.source_scope)
 			AND t.evidence->>'upstream_model_id'=o.upstream_model_id) checks
-		WHERE o.upstream_snapshot_id IS NOT NULL`+statusFilter+`
-		ORDER BY o.id`, now)
+		WHERE (o.upstream_snapshot_id IS NOT NULL OR o.channel_scope='channel:xiaoxiao')`+statusFilter+`
+		ORDER BY o.id`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -703,6 +768,7 @@ func (r pgCatalogRepository) listOfferings(ctx context.Context, now time.Time) (
 				item.ConfigurationVersion = item.CurrentConfigurationRevision
 			}
 			constraints = currentConstraints
+			item.XiaoxiaoProvisionalPrice = xiaoxiaoStatementConstraints(currentConstraints)
 		} else if single && item.Status != "published" {
 			item.CanPublish = false
 			item.PublicationIssue = "请先保存模型配置。"
@@ -713,7 +779,7 @@ func (r pgCatalogRepository) listOfferings(ctx context.Context, now time.Time) (
 				description, item.Capability, parameters, unit, rule, maxPoints, resolvedPublicUpscale(item.ModelID, constraints))
 			item.Available = available && !publicationOnly(constraints)
 			if item.Available {
-				public.API = apiCapabilities(item.Capability, constraints)
+				public.API = publishedAPICapabilities(item.Capability, item.ModelID, constraints)
 				projectPublicCapabilities(&public, constraints, len(public.Modes) == 1 && public.Modes[0] == videoUpscaleMode)
 				item.API = public.API
 				item.PublishedCapability = &public
@@ -725,10 +791,86 @@ func (r pgCatalogRepository) listOfferings(ctx context.Context, now time.Time) (
 		return nil, err
 	}
 	rows.Close()
+	var policyAvailable bool
+	for _, item := range items {
+		if item.CredentialScope == XiaoxiaoCatalogScope {
+			policyAvailable, err = xiaoxiaoPricePolicyAvailable(ctx, tx)
+			if err != nil {
+				return nil, err
+			}
+			break
+		}
+	}
+	var xiaoxiaoObservation xiaoxiaoPriceObservation
+	var xiaoxiaoDetails map[string]*XiaoxiaoCatalogDetails
+	if policyAvailable {
+		xiaoxiaoObservation, err = readXiaoxiaoObservation(ctx, tx)
+		if err != nil {
+			return nil, ErrCatalogStorage
+		}
+		xiaoxiaoDetails, err = readXiaoxiaoCatalogDetails(ctx, tx, xiaoxiaoObservation)
+		if err != nil {
+			return nil, ErrCatalogStorage
+		}
+	}
+	for i := range items {
+		item := &items[i]
+		if item.CredentialScope != XiaoxiaoCatalogScope {
+			continue
+		}
+		item.XiaoxiaoCatalogDetails = xiaoxiaoDetails[item.ModelID]
+		// Listing is independent of runtime readiness. The execution and quote
+		// readers continue to require a valid serving projection.
+		item.CanPublish = item.Status == "draft" || item.Status == "unpublished"
+		item.PublicationIssue = ""
+		if policyAvailable {
+			policy, err := readXiaoxiaoPolicyRecord(ctx, tx, item.OfferingID)
+			if err != nil {
+				return nil, err
+			}
+			if policy.mode == XiaoxiaoPriceFollow {
+				item.XiaoxiaoMarkupPercent = policy.markup
+				if xiaoxiaoObservation.id != "" {
+					if evidence, found := xiaoxiaoObservation.evidence[item.ModelID]; found {
+						item.XiaoxiaoCatalogRateEstimates = XiaoxiaoCatalogRateEstimates(evidence, policy.markup)
+						if len(item.XiaoxiaoCatalogRateEstimates) == 0 && item.XiaoxiaoCatalogDetails != nil {
+							evidence.CatalogRates = item.XiaoxiaoCatalogDetails.Rates
+							item.XiaoxiaoCatalogRateEstimates = XiaoxiaoCatalogRateEstimates(evidence, policy.markup)
+						}
+						item.XiaoxiaoCatalogPriceStale = !xiaoxiaoObservation.fresh()
+					}
+				}
+			}
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
+	for _, item := range items {
+		if item.Status == "published" && item.Capability == "text" {
+			published, err := NewPublicStore(r.pool).ListPublic(ctx, "", nil, now)
+			if err != nil && !errors.Is(err, ErrReviewUnavailable) {
+				return nil, err
+			}
+			attachPublishedTieredEstimates(items, published)
+			break
+		}
+	}
 	return items, nil
+}
+
+func attachPublishedTieredEstimates(items []OperatorOffering, published []PublicModel) {
+	byOffering := make(map[string]*PublicTieredPriceEstimate)
+	for _, model := range published {
+		if model.Capability == "text" && model.Price.Unit == "tiered" && model.Price.TieredEstimate != nil {
+			byOffering[model.OfferingID] = model.Price.TieredEstimate
+		}
+	}
+	for i := range items {
+		if items[i].Status == "published" && items[i].Capability == "text" {
+			items[i].PublishedTieredEstimate = byOffering[items[i].OfferingID]
+		}
+	}
 }
 
 func operatorOfferingActivationJoin(query string) string {
@@ -753,29 +895,50 @@ const userInvocationVerified = `EXISTS (
 	AND u.upstream_request_id=ac.upstream_request_id AND u.upstream_event_id=ac.upstream_request_id
 	AND u.user_charged_points=j.charged_points AND j.due_points=j.charged_points AND j.completed_at IS NOT NULL
 	AND (j.capability='text' OR nullif(j.result_reference,'') IS NOT NULL)
+) OR EXISTS (
+ SELECT 1 FROM public.generation_jobs j
+ JOIN public.upstream_calls ac ON ac.job_id=j.id
+ JOIN public.xiaoxiao_statement_confirmations f ON f.call_id=ac.id
+ JOIN public.usage_records u ON u.job_id=j.id AND u.upstream_call_id=ac.id
+ WHERE j.offering_id=o.id AND j.price_version_id=COALESCE(
+   (SELECT (to_jsonb(cfg_current)->>'price_version_id')::uuid FROM public.model_current_configurations cfg_current WHERE cfg_current.offering_id=o.id),p.id)
+ AND j.api_key_id IS NOT NULL AND j.status='succeeded'
+ AND ac.provider='xiaoxiao' AND ac.credential_scope='channel:xiaoxiao' AND ac.upstream_model_id=o.upstream_model_id
+ AND ac.status='succeeded' AND ac.reconciliation_status='matched'
+ AND nullif(ac.upstream_request_id,'') IS NOT NULL AND ac.upstream_request_id=j.upstream_request_id
+ AND f.request_id=ac.upstream_request_id AND f.provider_model=ac.upstream_model_id
+ AND f.quota_per_cny=ac.xiaoxiao_statement_quota_per_cny
+ AND u.source='upstream_log' AND u.reconciliation_status='matched'
+ AND u.upstream_request_id=ac.upstream_request_id AND u.upstream_event_id=ac.upstream_request_id
+ AND u.user_charged_points=j.charged_points AND j.due_points=j.charged_points AND j.completed_at IS NOT NULL
+ AND (j.capability='text' OR nullif(j.result_reference,'') IS NOT NULL)
 )`
 
 func (r pgCatalogRepository) setOfferingEnabled(ctx context.Context, operatorID, offeringID string, enabled bool, verify func(context.Context, string, string) error) error {
 	return pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
-		if enabled {
-			available, err := activationAvailable(ctx, tx)
-			if err != nil {
-				return err
-			}
-			if !available {
-				return ErrActivationMigrationRequired
-			}
-			single, err := currentConfigurationAvailable(ctx, tx)
-			if err != nil {
-				return err
-			}
-			if single {
-				return publishCurrentOfferingTx(ctx, tx, operatorID, offeringID, verify)
-			}
-			return setOfferingActivatedTx(ctx, tx, operatorID, offeringID, verify)
-		}
-		return unpublishOfferingTx(ctx, tx, operatorID, offeringID)
+		return setOfferingEnabledTx(ctx, tx, operatorID, offeringID, enabled, verify)
 	})
+}
+
+func setOfferingEnabledTx(ctx context.Context, tx pgx.Tx, operatorID, offeringID string, enabled bool, verify func(context.Context, string, string) error) error {
+	if !enabled {
+		return unpublishOfferingTx(ctx, tx, operatorID, offeringID)
+	}
+	available, err := activationAvailable(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if !available {
+		return ErrActivationMigrationRequired
+	}
+	single, err := currentConfigurationAvailable(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if single {
+		return publishCurrentOfferingTx(ctx, tx, operatorID, offeringID, verify)
+	}
+	return setOfferingActivatedTx(ctx, tx, operatorID, offeringID, verify)
 }
 
 func publishCurrentOfferingTx(ctx context.Context, tx pgx.Tx, operatorID, offeringID string, verify func(context.Context, string, string) error) error {
@@ -792,16 +955,18 @@ func publishCurrentOfferingTx(ctx context.Context, tx pgx.Tx, operatorID, offeri
 	if status != "draft" && status != "unpublished" {
 		return ErrOfferingUnavailable
 	}
-	cfg, err := ReadCurrentConfiguration(ctx, tx, offeringID)
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && !cfg.HasPublicationContract() {
-		return &ActivationBlocker{Reason: "请先保存完整的模型配置和售价，再上架。"}
-	}
-	if err != nil {
-		return err
-	}
-	if verify != nil {
-		if err := verify(ctx, scope, model); err != nil {
-			return &catalogVisibilityError{err: err}
+	if scope != XiaoxiaoCatalogScope {
+		cfg, err := ReadCurrentConfiguration(ctx, tx, offeringID)
+		if errors.Is(err, pgx.ErrNoRows) || err == nil && !cfg.HasPublicationContract() {
+			return &ActivationBlocker{Reason: "请先保存完整的模型配置和售价，再上架。"}
+		}
+		if err != nil {
+			return err
+		}
+		if verify != nil {
+			if err := verify(ctx, scope, model); err != nil {
+				return &catalogVisibilityError{err: err}
+			}
 		}
 	}
 	_, err = tx.Exec(ctx, `UPDATE public.model_offerings SET status='published',listed_at=NULL,
@@ -816,7 +981,7 @@ func unpublishOfferingTx(ctx context.Context, tx pgx.Tx, operatorID, offeringID 
 	var status string
 	var listedOnly bool
 	err := tx.QueryRow(ctx, `SELECT status, listed_at IS NOT NULL FROM public.model_offerings
-			WHERE id=$1 AND upstream_snapshot_id IS NOT NULL FOR UPDATE`, offeringID).Scan(&status, &listedOnly)
+			WHERE id=$1 AND (upstream_snapshot_id IS NOT NULL OR channel_scope='channel:xiaoxiao') FOR UPDATE`, offeringID).Scan(&status, &listedOnly)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrCatalogNotFound
 	}

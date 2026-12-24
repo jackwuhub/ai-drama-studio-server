@@ -396,6 +396,8 @@ func (s *Store) Open(id, expiry, signature string) (*os.File, Metadata, error) {
 
 // Sweep keeps asynchronous/unknown work until the hard TTL, observes terminal
 // jobs once, and persists the grace deadline so restarts do not reset it.
+// Missing jobs are not terminal evidence: operator probes use private IDs and
+// there can also be a gap between staging and committing a generation job.
 func (s *Store) Sweep(ctx context.Context, state JobState) (int, error) {
 	unlock, err := s.lock(ctx)
 	if err != nil {
@@ -424,7 +426,7 @@ func (s *Store) Sweep(ctx context.Context, state JobState) (int, error) {
 				states[m.JobID] = status
 			}
 			switch status {
-			case "succeeded", "failed", "expired", "cancelled", "canceled", "missing":
+			case "succeeded", "failed", "expired", "cancelled", "canceled":
 				deadline := now.Add(s.cfg.Grace)
 				m.DeleteAfter = &deadline
 				if s.writeMetadata(m) != nil {

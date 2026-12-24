@@ -3,7 +3,7 @@ import TableAction from '../../components/TableAction.vue'
 import { AppstoreOutlined, FundOutlined, ThunderboltOutlined, WalletOutlined } from '@ant-design/icons-vue'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ApiError, formatActualCharge } from '../../api/client'
-import type { Generation, UsageAlert, UsageAlerts, UsageDashboard, UsageDetailFilter, UsageDetailItem, UsageWindow, Wallet } from '../../api/types'
+import type { Generation, UsageDashboard, UsageDetailFilter, UsageDetailItem, UsageWindow, Wallet } from '../../api/types'
 import ModelIcon from '../../components/ModelIcon.vue'
 import type { WorkspaceState } from '../../workspace/use-workspace'
 import { formatBusinessNumber } from '../../shared/business-number.ts'
@@ -29,7 +29,6 @@ const trendsLoading = ref(false)
 const trendsError = ref('')
 let trendRequest: AbortController | undefined
 let detailRequest: AbortController | undefined
-const alerts = ref<UsageAlerts | null>(null)
 const details = ref<UsageDetailFilter | null>(null)
 const detailModel = ref('')
 const detailItems = ref<UsageDetailItem[]>([])
@@ -177,18 +176,6 @@ function openBucket(selection: { bucket: string; model?: string; keyId?: string;
   void readDetails()
 }
 
-function alertTitle(row: UsageAlert) {
-  if (row.kind === 'settlement_pending') return '任务待结算'
-  if (row.kind === 'media_expiring') return `结果即将到期${row.expires_at ? ` · ${dashboardTimestamp(row.expires_at, timezone)}` : ''}`
-  return `${row.key_alias || 'API Key'} · 剩余 ${formatBusinessNumber(row.remaining_points)} 积分`
-}
-
-function openAlert(row: UsageAlert) {
-  const { state } = props
-  if (row.kind !== 'key_low_quota' && row.job_id) return state.openRecentGeneration(row.job_id)
-  if (row.key_id) state.openOverviewKey(row.key_id)
-}
-
 async function load() {
   if (loading.value) return
   const current = ++epoch
@@ -209,7 +196,6 @@ async function load() {
   await Promise.all([
     capture('wallet', () => api.wallet(), value => { wallet.value = value }),
     capture('tasks', () => api.generations('media', '', '', false, 5), page => { tasks.value = page.items }),
-    capture('alerts', () => api.usageAlerts(), value => { alerts.value = value }),
     trends,
   ])
   if (current === epoch) {
@@ -232,16 +218,6 @@ onBeforeUnmount(() => { epoch++; trendRequest?.abort(); detailRequest?.abort() }
       </div>
       <span v-if="loadedAt" class="updated-at">更新于 {{ loadedAt }}</span>
     </header>
-
-    <a-alert v-if="alerts?.items.length" type="warning" show-icon message="待处理提醒">
-      <template #description>
-        <a-space wrap>
-          <a-button v-for="(row, i) in alerts.items" :key="`${row.kind}-${row.job_id || row.key_id || i}`" size="small" :disabled="state.busy" @click="openAlert(row)">{{ alertTitle(row) }} →</a-button>
-          <span v-if="alerts.truncated" class="muted">这里只显示部分提醒</span>
-        </a-space>
-      </template>
-    </a-alert>
-    <a-alert v-else-if="errors.alerts" type="info" show-icon message="暂时无法检查待处理提醒" />
 
     <section class="summary-grid" aria-label="用量指标" :aria-busy="loading || trendsLoading">
       <article v-for="card in cards" :key="card.key" :class="['summary-card', `summary-${card.key}`]">

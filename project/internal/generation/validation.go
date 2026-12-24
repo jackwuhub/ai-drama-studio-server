@@ -120,6 +120,11 @@ func validationBody(contract models.ValidationContract) (json.RawMessage, error)
 		}
 		if contract.Capability == "video_generation" && name == "count" {
 			seconds, ok := videoduration.TestSecondsForRange(spec.Minimum, spec.Maximum)
+			if len(spec.Numbers) > 0 {
+				seconds, ok = spec.Numbers[0], spec.AcceptsNumber(spec.Numbers[0])
+			} else if spec.Step != 0 && (!ok || !spec.AcceptsNumber(seconds)) {
+				seconds, ok = spec.Minimum, spec.AcceptsNumber(spec.Minimum)
+			}
 			if !ok {
 				return nil, models.ErrReviewUnavailable
 			}

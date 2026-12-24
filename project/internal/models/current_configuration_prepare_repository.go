@@ -79,7 +79,7 @@ func prepareCurrentConfiguration(ctx context.Context, db quoteReader, current, n
 	if err != nil {
 		return CurrentConfiguration{}, err
 	}
-	strict := forPublication || status == "published"
+	strict := c.Scope != XiaoxiaoCatalogScope && (forPublication || status == "published")
 	clearCurrentConfigurationProjection(&next)
 	if len(next.Specification) > 0 && !isConfigObject(next.Specification) {
 		return CurrentConfiguration{}, ErrCatalogInput
@@ -107,7 +107,7 @@ func prepareCurrentConfiguration(ctx context.Context, db quoteReader, current, n
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return CurrentConfiguration{}, err
 		}
-		if verified && source.Provider == "aicost" {
+		if verified && (source.Provider == "aicost" && c.Scope != XiaoxiaoCatalogScope || source.Provider == xiaoxiaoPriceProvider && c.Scope == XiaoxiaoCatalogScope) {
 			next.VerifiedChannelScope = c.Scope
 		} else {
 			return CurrentConfiguration{}, &ActivationBlocker{Reason: "无法验证售价引用的上游型号或来源目录。"}
@@ -117,7 +117,7 @@ func prepareCurrentConfiguration(ctx context.Context, db quoteReader, current, n
 		return CurrentConfiguration{}, &ActivationBlocker{Reason: "售价与当前渠道的来源不一致。"}
 	}
 	if executable {
-		prepared, err := deriveCurrentConfiguration(c, current, next, status == "published", editor, source)
+		prepared, err := deriveCurrentConfiguration(c, current, next, status == "published" && strict, editor, source)
 		if err == nil && prepared.HasPublicationContract() {
 			if _, visible := reviewedPublicModelWithUpscale(c.OfferingID, c.PublicID, c.Name, c.Description, c.Capability,
 				prepared.PublicParameters, prepared.BillingUnit, prepared.PublicPriceRule, prepared.MaxPoints,
@@ -128,7 +128,7 @@ func prepareCurrentConfiguration(ctx context.Context, db quoteReader, current, n
 		if err == nil {
 			err = ErrActivationConfiguration
 		}
-		if !editor || !errors.Is(err, ErrActivationConfiguration) {
+		if (!editor && c.Scope != XiaoxiaoCatalogScope) || !errors.Is(err, ErrActivationConfiguration) {
 			return prepared, err
 		}
 		if strict {
@@ -165,7 +165,7 @@ func deriveCurrentConfiguration(c activationCandidate, current, next CurrentConf
 	configuredVideo := c.Capability == "video_generation" && len(next.Specification) > 0
 	var prepared preparedActivation
 	var err error
-	if editor && len(next.Specification) > 0 {
+	if (editor || c.Scope == XiaoxiaoCatalogScope) && len(next.Specification) > 0 {
 		prepared, err = prepareOperatorExecution(c, next, source, configuredVideo)
 	} else {
 		prepared, err = c.preparePublicationForTemplate(configuredVideo)
@@ -177,7 +177,7 @@ func deriveCurrentConfiguration(c activationCandidate, current, next CurrentConf
 		if published && len(current.ExecutionConstraints) > 0 && !publicationOnly(current.ExecutionConstraints) {
 			return CurrentConfiguration{}, &ActivationBlocker{Reason: "当前修改会使已上架模型失去可执行的调用或计费配置。"}
 		}
-	} else if len(next.Specification) > 0 {
+	} else if len(next.Specification) > 0 && c.Scope != XiaoxiaoCatalogScope {
 		config := textPublicationConfig{Independent: true, MediaIndependent: true, Version: current.Revision + 1, Spec: next.Specification}
 		projected := prepared
 		if c.Capability == "video_generation" {
@@ -229,6 +229,9 @@ func prepareOperatorExecution(c activationCandidate, next CurrentConfiguration, 
 	var rule pricing.Rule
 	if strictJSON(next.PricingRule, &rule) != nil {
 		return preparedActivation{}, ErrActivationConfiguration
+	}
+	if c.Scope == XiaoxiaoCatalogScope {
+		return prepareXiaoxiaoExecution(c, next, source, rule)
 	}
 	endpoint, constraints, params, label, maximum, err := activationConfigurationForOperator(c.Capability, c.Scope, source, rule, configuredVideo, adapter)
 	if err != nil {

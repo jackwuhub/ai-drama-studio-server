@@ -43,6 +43,7 @@ type reconciliationScheduler struct {
 	refresh               func(context.Context, pendingDispatch)
 	monitor               *workermetrics.Reconciliation
 	manual                <-chan time.Time
+	priority              <-chan pendingDispatch
 	onManual              func()
 }
 
@@ -52,10 +53,13 @@ type reconciliationScheduler struct {
 func runReconciliationScheduler(ctx context.Context, ticks <-chan time.Time, cfg reconciliationScheduler) {
 	ctx, cancel := context.WithCancel(ctx)
 	queue := make(chan pendingDispatch, cfg.capacity)
+	// Keep fresh receipts out of the scan backlog. A full scan queue must
+	// never discard a priority notification.
+	urgent := make(chan pendingDispatch, cfg.capacity)
 	var mu sync.Mutex
 	pending := make(map[string]bool)
 	var workers sync.WaitGroup
-	for i := 0; i < cfg.concurrency; i++ {
+	runWorker := func(input <-chan pendingDispatch) {
 		workers.Add(1)
 		go func() {
 			defer workers.Done()
@@ -63,7 +67,7 @@ func runReconciliationScheduler(ctx context.Context, ticks <-chan time.Time, cfg
 				select {
 				case <-ctx.Done():
 					return
-				case item, ok := <-queue:
+				case item, ok := <-input:
 					if !ok || ctx.Err() != nil {
 						return
 					}
@@ -79,7 +83,15 @@ func runReconciliationScheduler(ctx context.Context, ticks <-chan time.Time, cfg
 			}
 		}()
 	}
-	defer func() { cancel(); close(queue); workers.Wait() }()
+	for i := 0; i < cfg.concurrency; i++ {
+		runWorker(queue)
+	}
+	if cfg.priority != nil {
+		for i := 0; i < min(4, cfg.concurrency); i++ {
+			runWorker(urgent)
+		}
+	}
+	defer func() { cancel(); close(queue); close(urgent); workers.Wait() }()
 	var cursor string
 	scan := func() {
 		if ctx.Err() != nil {
@@ -94,8 +106,12 @@ func runReconciliationScheduler(ctx context.Context, ticks <-chan time.Time, cfg
 		}
 		items, err := cfg.scan(ctx, cursor)
 		if err != nil {
+			if ctx.Err() == nil {
+				cfg.monitor.RecordError(workermetrics.ErrorScanFailed, time.Now())
+			}
 			return
 		} // Retry the same cursor after transient failure.
+		cfg.monitor.ScanRecovered(workermetrics.ErrorScanFailed, time.Now())
 		if len(items) == 0 {
 			cursor = ""
 			return
@@ -123,6 +139,16 @@ func runReconciliationScheduler(ctx context.Context, ticks <-chan time.Time, cfg
 		select {
 		case <-ctx.Done():
 			return
+		case item := <-cfg.priority:
+			mu.Lock()
+			if !pending[item.JobID] {
+				select {
+				case urgent <- item:
+					pending[item.JobID] = true
+				default: // The persistent scan will pick this up if urgent is full.
+				}
+			}
+			mu.Unlock()
 		case _, ok := <-cfg.manual:
 			if !ok {
 				return

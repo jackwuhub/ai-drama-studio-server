@@ -14,22 +14,18 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"os"
 	"regexp"
 	"strings"
-	"time"
 
 	"ai-drama-studio-server/internal/requestlimit"
 )
 
 const (
-	DefaultTokenEnv  = "AICOST_API_KEY"
 	trustedOrigin    = "https://www.aicost.me"
 	chatPath         = "/v1/chat/completions"
 	maxRequestBytes  = requestlimit.GenerationBytes
 	maxResponseBytes = 8 << 20
 	maxFrameBytes    = 256 << 10
-	requestTimeout   = 120 * time.Second
 )
 
 var (
@@ -63,6 +59,9 @@ type Result struct {
 	RequestID  string
 	Diagnostic string // fixed internal code; never contains response text
 	HTTPStatus int    // unsuccessful HTTP status, never body or headers
+	// ErrorBody is a bounded, structurally validated public protocol error
+	// envelope from the upstream. It is not logged or stored as job content.
+	ErrorBody []byte
 }
 
 var requestIDPattern = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`)
@@ -75,15 +74,6 @@ type Client struct {
 
 func (c *Client) String() string   { return "textstream.Client(redacted)" }
 func (c *Client) GoString() string { return c.String() }
-
-// NewFromEnv reads a server-side token. Neither the origin nor Authorization
-// header can be supplied by a client request. Empty name uses AICOST_API_KEY.
-func NewFromEnv(name string) (*Client, error) {
-	if name == "" {
-		name = DefaultTokenEnv
-	}
-	return NewClient(os.Getenv(name))
-}
 
 // NewClient uses a server-configured token with the fixed production origin.
 func NewClient(token string, wrap ...func(http.RoundTripper) http.RoundTripper) (*Client, error) {
@@ -106,11 +96,11 @@ func newClient(origin, token string) (*Client, error) {
 	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
-	// Some reasoning models take longer than 15 seconds to send headers.
-	// The total request still has the separate 120-second deadline.
-	transport.ResponseHeaderTimeout = 45 * time.Second
+	// Text response lifetime belongs to the caller's context, not the HTTP
+	// client. Keep the transport's connection and TLS handshake safeguards.
+	transport.ResponseHeaderTimeout = 0
 	return &Client{endpoint: origin, token: token, http: &http.Client{
-		Timeout: requestTimeout, Transport: transport,
+		Transport:     transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}, nil
 }
@@ -151,6 +141,12 @@ func (c *Client) Stream(ctx context.Context, body []byte, emit func([]byte) erro
 	unknown.RequestID = upstream.CaptureLedgerRequestID(ctx, resp.Header.Values(upstream.LedgerRequestIDHeader))
 	if resp.StatusCode != http.StatusOK {
 		unknown.HTTPStatus = resp.StatusCode
+		if resp.StatusCode >= 400 && resp.StatusCode < 500 && resp.StatusCode != http.StatusRequestTimeout && resp.StatusCode != http.StatusTooManyRequests &&
+			resp.ContentLength <= 64<<10 {
+			if body, readErr := io.ReadAll(io.LimitReader(resp.Body, (64<<10)+1)); readErr == nil && len(body) <= 64<<10 && validJSONErrorObject(body) {
+				unknown.ErrorBody = body
+			}
+		}
 		return unknown, ErrStatus
 	}
 	if !strings.EqualFold(strings.TrimSpace(strings.Split(resp.Header.Get("Content-Type"), ";")[0]), "text/event-stream") {
@@ -202,6 +198,14 @@ func (c *Client) Stream(ctx context.Context, body []byte, emit func([]byte) erro
 			return Result{Complete: true, Usage: usage, Frames: frames, RequestID: unknown.RequestID}, nil
 		}
 	}
+}
+
+func validJSONErrorObject(body []byte) bool {
+	var envelope map[string]json.RawMessage
+	if !json.Valid(body) || json.Unmarshal(body, &envelope) != nil || envelope == nil {
+		return false
+	}
+	return envelope["error"] != nil || envelope["message"] != nil
 }
 
 func parseFrame(frame []byte) (bool, *Usage, error) {

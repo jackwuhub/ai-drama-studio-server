@@ -9,7 +9,6 @@ import (
 
 	"ai-drama-studio-server/internal/activation"
 	"ai-drama-studio-server/internal/adminview"
-	"ai-drama-studio-server/internal/aicost"
 	"ai-drama-studio-server/internal/apikey"
 	"ai-drama-studio-server/internal/auth"
 	"ai-drama-studio-server/internal/creatorinsights"
@@ -22,11 +21,13 @@ import (
 	"ai-drama-studio-server/internal/modeltemplate"
 	"ai-drama-studio-server/internal/operatortest"
 	"ai-drama-studio-server/internal/payments"
+	"ai-drama-studio-server/internal/payments/storage"
 	"ai-drama-studio-server/internal/skills"
 	"ai-drama-studio-server/internal/tempassets"
 	"ai-drama-studio-server/internal/upstream"
 	"ai-drama-studio-server/internal/wallet"
 	"ai-drama-studio-server/internal/workermetrics"
+	"ai-drama-studio-server/internal/xiaoxiao"
 	"github.com/gin-gonic/gin"
 )
 
@@ -36,6 +37,7 @@ type BusinessServices struct {
 	Invitations         *invitation.Service
 	Wallet              wallet.Service
 	Payments            *payments.Service
+	PaymentHistory      *storage.Repository
 	Activation          *activation.Service
 	Keys                *apikey.Service
 	AdminViews          *adminview.Service
@@ -45,13 +47,10 @@ type BusinessServices struct {
 	Catalog             models.CatalogStore
 	DisableModelImports bool
 	PublicModels        models.PublicStore
-	ModelMetrics        *PublicModelMetrics
-	Upstream            *aicost.Client
-	UpstreamExits       map[string]CatalogExit
-	Channels            []upstream.Connection
+	XiaoxiaoCatalog     *xiaoxiao.Client
+	XiaoxiaoPanel       *xiaoxiao.PanelClient
 	Jobs                *jobs.Service
 	Generation          GenerationService
-	DraftProbe          *DraftImageProbe
 	OperatorTests       *operatortest.Service
 	Overview            overviewReader
 	HostMetrics         *hostmetrics.Sampler
@@ -89,17 +88,22 @@ func NewBusinessRouter(logger *slog.Logger, ping func(context.Context) error, au
 			c.JSON(http.StatusServiceUnavailable, gin.H{"status": "not_ready", "dependency": "database"})
 			return
 		}
+		if services.XiaoxiaoCatalog == nil {
+			c.Header("Cache-Control", "no-store")
+			c.JSON(http.StatusServiceUnavailable, gin.H{"status": "not_ready", "dependency": "xiaoxiao"})
+			return
+		}
 		c.Header("Cache-Control", "no-store")
 		c.JSON(http.StatusOK, gin.H{"status": "ready"})
 	})
 	registerTemporaryAssetRoutes(router, services.TemporaryAssets)
-	registerChannelRoutes(router, authentication, services.Upstream != nil, services.Channels, services.UpstreamExits)
+	registerChannelRoutes(router, authentication, services.XiaoxiaoCatalog != nil)
 	RegisterCapabilityRoutes(router)
 	RegisterAuthRoutes(router, authentication)
 	RegisterBusinessRoutes(router, authentication, services.Jobs, services.PublicModels)
 	RegisterCreatorDashboardRoutes(router, authentication, services.CreatorStats, services.CreatorInsights, services.PublicModels)
 	RegisterUserAdminDomainRoutes(router, authentication, services)
-	registerPaymentRoutes(router, authentication, services.Payments)
+	registerPaymentRoutes(router, authentication, services.Payments, services.PaymentHistory)
 	RegisterActivationRoutesToRouter(router, authentication, services.Activation)
 	RegisterAPIKeyRoutesToRouter(router, authentication, services.Keys, services.PublicModels)
 	RegisterKeyModelRoutes(router, services.Keys, services.PublicModels)
@@ -134,21 +138,11 @@ func NewBusinessRouter(logger *slog.Logger, ping func(context.Context) error, au
 			registerGeminiGateway(beta, services.Generation, nil, lookup, lookupOffering)
 		}
 	}
-	if keyGroup != nil && services.Manuals != nil && services.Manuals.DB != nil {
-		registerWailsSkillRoutes(keyGroup, services.Manuals, services.SkillPreviews)
+	var catalogClient upstream.Catalog
+	if services.XiaoxiaoCatalog != nil {
+		catalogClient = services.XiaoxiaoCatalog
 	}
-	_, rawMediaAvailable := services.Generation.(RawMediaService)
-	registerCatalogRoutes(router, authentication, services.Upstream, services.Catalog, services.UpstreamExits,
-		services.TemporaryAssets != nil && services.Keys != nil && rawMediaAvailable, services.DisableModelImports, services.ModelTemplates)
-	registerModelReviewRoutes(router, authentication, services.PublicModels.ReviewPreflight(), services.DisableModelImports)
-	if authentication != nil && services.PublicModels.ReviewPreflight().Available() {
-		group := router.Group("/api/v1/admin/model-reviews")
-		group.Use(func(c *gin.Context) { c.Header("Cache-Control", "no-store") }, RequireOperator(authentication))
-		if services.DisableModelImports {
-			group.Use(rejectModelImport)
-		}
-		registerDraftImageProbe(group, services.PublicModels.ReviewPreflight(), services.DraftProbe)
-	}
+	registerCatalogRoutes(router, authentication, services.Catalog, catalogClient, services.DisableModelImports, services.ModelTemplates)
 	return router
 }
 
@@ -161,16 +155,14 @@ func RegisterUserAdminDomainRoutes(router *gin.Engine, authentication *auth.Serv
 	admin := router.Group("/api/v1/admin")
 	admin.Use(func(c *gin.Context) { c.Header("Cache-Control", "no-store") }, RequireOperator(authentication))
 	RegisterAdminViewRoutes(admin, services.AdminViews, services.Wallet)
+	registerXiaoxiaoCostRoute(admin, services.Jobs, services.XiaoxiaoPanel)
 	if service, ok := services.Generation.(*generation.Service); ok && service != nil {
 		registerManualGenerationSettlement(admin, service.ManuallySettle)
 	}
 	if services.ModelTemplates != nil {
-		var suggestionCatalog capabilityCatalogReader
-		templates := services.ModelTemplates.PlatformOnly()
-		if !services.DisableModelImports {
-			suggestionCatalog = services.Catalog
-		}
-		registerModelTemplateRoutes(admin, templates, suggestionCatalog)
+		// The suggestion parser recognizes the retired distributor's request
+		// associations. Xiaoxiao uses its own catalog hints and preset templates.
+		registerModelTemplateRoutes(admin, services.ModelTemplates.PlatformOnly(), nil)
 	}
 	registerOperatorAPIKeyRoutes(admin, services.Keys, authentication)
 	registerOverviewRoutes(admin, services.Overview, services.HostMetrics, services.OverviewRuntime, services.WorkerMetrics, services.WorkerControl)
@@ -179,8 +171,8 @@ func RegisterUserAdminDomainRoutes(router *gin.Engine, authentication *auth.Serv
 	}
 	RegisterInvitationRoutes(user, admin, services.Invitations)
 	RegisterWalletRoutes(user, admin, services.Wallet, services.PublicModels)
-	registerPublicModelRoutes(user, services.PublicModels, services.ModelMetrics)
-	registerPublicModelListRoute(admin, services.PublicModels, services.ModelMetrics)
+	RegisterPublicModelRoutes(user, services.PublicModels)
+	registerPublicModelListRoute(admin, services.PublicModels, false)
 	user.Use(withPublicModelNames(services.PublicModels))
 	RegisterGenerationRoutes(user, services.Generation)
 	if services.Manuals != nil && services.Manuals.DB != nil {

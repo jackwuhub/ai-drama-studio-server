@@ -2,6 +2,7 @@ package generation
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net"
@@ -9,7 +10,9 @@ import (
 	"time"
 
 	"ai-drama-studio-server/internal/jobs"
+	"ai-drama-studio-server/internal/models"
 	"ai-drama-studio-server/internal/pricing"
+	"ai-drama-studio-server/internal/upstreammedia"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
@@ -27,6 +30,48 @@ func TestRawMediaRejectsDuplicateAndTrailingInput(t *testing.T) {
 	for _, raw := range []string{`{"model":"m","model":"other"}`, `{"model":"m","\u006dodel":"other"}`, `{} {}`, `[]`, `null`} {
 		if _, err := DecodeRawMediaObject([]byte(raw)); !errors.Is(err, ErrStoreInput) {
 			t.Fatalf("accepted %q: %v", raw, err)
+		}
+	}
+}
+
+func TestRawImageEditBindsPrivateReferencesWithoutChangingBillingParams(t *testing.T) {
+	img := base64.StdEncoding.EncodeToString(configuredProbePNG(t))
+	array, _ := json.Marshal([]string{img, img})
+	body, _ := json.Marshal(map[string]json.RawMessage{"images": array, "n": json.RawMessage(`1`), "prompt": json.RawMessage(`"fixture"`)})
+	req := SubmitRequest{Capability: "image_edit", ModelID: "fixture", Body: body, rawMedia: RawImageEdit}
+	_, admission, err := prepareGeneration(req)
+	if err != nil || string(admission.RequestParameters) != `{"n":1}` {
+		t.Fatalf("wrong billing parameters: %s %v", admission.RequestParameters, err)
+	}
+	refs, err := decodeRawImageReferences(nil, array)
+	if err != nil || len(refs) != 2 {
+		t.Fatalf("references=%d %v", len(refs), err)
+	}
+	if _, err := decodeRawImageReferences(json.RawMessage(`"also-present"`), array); !errors.Is(err, ErrStoreInput) {
+		t.Fatalf("mixed scalar/array: %v", err)
+	}
+	contract := dispatchContract{PlatformImageUpload: &models.VideoUploadInput{MaxCount: 2, MaxBytes: 1024, MIMETypes: []string{"image/png"}}}
+	if err := validatePublishedImageReferences(refs, contract); err != nil {
+		t.Fatal(err)
+	}
+	contract.PlatformImageUpload.MaxCount = 1
+	if err := validatePublishedImageReferences(refs, contract); !errors.Is(err, ErrAdmission) {
+		t.Fatalf("slot cap bypassed: %v", err)
+	}
+	contract.PlatformImageUpload.MaxCount = 2
+	contract.MediaInputTransport = "url"
+	if err := validatePublishedImageReferences(refs, contract); !errors.Is(err, ErrAdmission) {
+		t.Fatalf("URL mode accepted multipart array: %v", err)
+	}
+}
+
+func TestImageGenerationDoesNotSilentlyDiscardReference(t *testing.T) {
+	for _, protocol := range []RawMediaProtocol{"", RawImageGeneration} {
+		for _, field := range []string{"image", "images", "image[]"} {
+			body, _ := json.Marshal(map[string]any{"prompt": "draw", field: "fixture"})
+			if _, _, err := prepareGeneration(SubmitRequest{Capability: "image_generation", Body: body, rawMedia: protocol}); !errors.Is(err, ErrStoreInput) {
+				t.Fatalf("%q accepted reference %q: %v", protocol, field, err)
+			}
 		}
 	}
 }
@@ -54,6 +99,85 @@ func TestRawVideoQuoteSeparatesSecretsAndBindsDuration(t *testing.T) {
 	_, differing, err := prepareGeneration(request)
 	if err != nil || differing.RequestFingerprint == intent.RequestFingerprint {
 		t.Fatalf("source not bound to idempotency: %#v %v", differing, err)
+	}
+}
+
+func TestRawVideoCountIsDurationAlias(t *testing.T) {
+	body := rawMediaObject(t, `{"prompt":"move","count":4,"resolution":"480p"}`)
+	if err := normalizeRawVideoAliases(body); err != nil || string(body["seconds"]) != "4" || body["count"] != nil {
+		t.Fatalf("duration alias was not normalized: %v", err)
+	}
+	for _, input := range []string{
+		`{"count":4,"seconds":4}`, `{"count":4,"duration":4}`,
+		`{"count":0}`, `{"count":-1}`, `{"count":4.5}`, `{"count":"4"}`,
+	} {
+		if err := normalizeRawVideoAliases(rawMediaObject(t, input)); err == nil {
+			t.Errorf("accepted ambiguous or invalid duration: %s", input)
+		}
+	}
+}
+
+func TestRawVideoSeparatesAudioSwitchFromReferenceAndBindsBooleanDefault(t *testing.T) {
+	body := rawMediaObject(t, `{"audio":false,"audio_url":"https://cdn.example.com/track.wav","quality":"high","reference_mode":"element"}`)
+	if err := validateVideoSettings(body); err != nil {
+		t.Fatal(err)
+	}
+	if !rawMediaNonQuoteField(RawVideo, "audio_url") || rawMediaNonQuoteField(RawVideo, "audio") {
+		t.Fatal("audio switch and source must remain separate")
+	}
+	if err := validateVideoSettings(rawMediaObject(t, `{"audio":"https://cdn.example.com/track.wav"}`)); err == nil {
+		t.Fatal("scalar audio source bypassed typed slot")
+	}
+	params, err := normalizeRawMediaQuoteParameters("video_generation", []byte(`{"quality":"high","reference_mode":"element"}`), map[string]pricing.ParameterSpec{
+		"quality": {Values: []string{"high"}}, "reference_mode": {Values: []string{"element"}}, "audio": {Boolean: true, Default: "false"},
+	}, true)
+	if err != nil || string(params) != `{"audio":false,"quality":"high","reference_mode":"element"}` {
+		t.Fatalf("params=%s err=%v", params, err)
+	}
+}
+
+func TestRawVideoBindsConfiguredAliasesWithoutTreatingAudioAsMaterial(t *testing.T) {
+	data := configuredProbePNG(t)
+	contract := dispatchContract{VideoDurationAs: "duration", RawVideoSources: map[string]int{"style_references": 2},
+		PlatformVideoUploads: map[string]models.VideoUploadInput{"style_references": {
+			Name: "style_references", MaxCount: 2, MaxBytes: 1024, MIMETypes: []string{"image/png"},
+		}},
+	}
+	req := SubmitRequest{rawMedia: RawVideo, videoFiles: []upstreammedia.VideoUpload{{Field: "style_references", ContentType: "image/png", Data: data}}}
+	params := json.RawMessage(`{"audio":false,"count":11,"quality":"custom","reference_mode":"style"}`)
+	body := rawMediaObject(t, `{"prompt":"fixture","seconds":11}`)
+	if err := bindRawMediaContract(t.Context(), req, body, params, contract); err != nil {
+		t.Fatal(err)
+	}
+	if body["seconds"] != nil || body["style_references"] != nil || string(body["duration"]) != "11" || string(body["audio"]) != "false" || string(body["quality"]) != `"custom"` || string(body["reference_mode"]) != `"style"` || req.videoFiles[0].Field != "style_references" {
+		t.Fatalf("wrong outbound parameter shape: %s / %q", body, req.videoFiles[0].Field)
+	}
+	req.videoFiles[0].Field = "element_references"
+	if err := bindRawMediaContract(t.Context(), req, body, params, contract); !errors.Is(err, ErrStoreInput) {
+		t.Fatalf("unconfigured source accepted: %v", err)
+	}
+}
+
+func TestVideoDispatchUsesExplicitPresenceRules(t *testing.T) {
+	rules := []models.VideoPresenceRule{
+		{Type: "requires", Fields: [2]string{"end_frame", "start_frame"}},
+		{Type: "exclusive", Fields: [2]string{"audio", "audio_url"}},
+		{Type: "requires", Fields: [2]string{"start_frame", "count"}},
+	}
+	for _, tc := range []struct {
+		body  string
+		files []upstreammedia.VideoUpload
+		ok    bool
+	}{
+		{`{"duration":7}`, []upstreammedia.VideoUpload{{Field: "start_frame"}, {Field: "end_frame"}}, true},
+		{`{"seconds":7}`, []upstreammedia.VideoUpload{{Field: "end_frame"}}, false},
+		{`{"audio":false}`, []upstreammedia.VideoUpload{{Field: "audio_url"}}, false},
+		{`{"audio":false}`, nil, true},
+		{`{"audio":null}`, []upstreammedia.VideoUpload{{Field: "audio_url"}}, true},
+	} {
+		if err := validateVideoPresenceRules(rawMediaObject(t, tc.body), tc.files, rules); (err == nil) != tc.ok {
+			t.Errorf("body %s: %v", tc.body, err)
+		}
 	}
 }
 
@@ -150,13 +274,13 @@ func TestRawMediaCreatesKeyBoundQuoteAndWalletHold(t *testing.T) {
 			t.Fatalf("Key quota missing frozen upper bound: %v", args)
 		}
 	}
-	steps := append(initialStoreSteps(), rowStep("public.schema_migrations", true), rowStep("public.model_offerings", testOffering),
-		admissionTimeStep(req.KeyID, now), activationSchemaStep(true), activation,
+	steps := append(initialStoreSteps(), admissionSchemaStep(true, false, true), rowStep("public.model_offerings", testOffering),
+		admissionTimeStep(req.KeyID, now), activation,
 		activationSchemaStep(true), activation, activationSchemaStep(true), activation,
 		quote, writeStep("INSERT INTO public.quote_usage_evidence"), lock,
 		activationSchemaStep(true), activation,
 		rowStep("e.activation_id=$2::uuid AND e.publication_review_id IS NULL", []byte(`{"requests":1}`), []byte(`{"requests":1}`), []byte(params), bounds.Fingerprint),
-		activationSchemaStep(true), lockKeyForAdmissionStep(), keyCheck, walletFundingStep(t, maximum, maximum), writeStep("UPDATE public.quotes"),
+		lockKeyForAdmissionStep(), keyCheck, walletFundingStep(t, maximum, maximum), writeStep("UPDATE public.quotes"),
 		rowStep("INSERT INTO public.generation_jobs", testJob), rowStep("dispatch_activation_id", testCall))
 	steps = append(steps, postpayWalletSteps(maximum)...)
 	steps = append(steps, writeStep("UPDATE public.wallets"), writeStep("INSERT INTO public.wallet_ledger"))
@@ -167,13 +291,31 @@ func TestRawMediaCreatesKeyBoundQuoteAndWalletHold(t *testing.T) {
 	}
 }
 
-func TestRawGeminiFrozenOptions(t *testing.T) {
-	for _, config := range []string{`"1K"`, `"2K"`} {
+func TestRawGeminiExtractsTypedOptionsForSavedContract(t *testing.T) {
+	for _, config := range []string{`"1K"`, `"2K"`, `true`} {
 		payload := `{"contents":[{"role":"user","parts":[{"text":"image"}]}],"generationConfig":{"responseModalities":["TEXT","IMAGE"],"imageConfig":{"imageSize":` + config + `,"aspectRatio":"1:1"}}}`
 		mode, body, err := geminiRawMedia(rawMediaObject(t, payload))
-		if config == `"1K"` && (err != nil || mode != "image_generation" || string(body["prompt"]) != `"image"`) || config == `"2K"` && err == nil {
+		if config == `true` && err == nil || config == `"1K"` && (err != nil || mode != "image_generation" || body["size"] != nil) || config == `"2K"` && (err != nil || string(body["size"]) != config) {
 			t.Fatalf("config %s: %s %#v %v", config, mode, body, err)
 		}
+	}
+}
+
+func TestGeminiResolutionUsesSingleNativeSizeField(t *testing.T) {
+	body := rawMediaObject(t, `{"prompt":"fixture","resolution":"2K","aspect_ratio":"16:9"}`)
+	payload, err := configuredGeminiImagePayload(body, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields := rawMediaObject(t, string(payload))
+	config := rawMediaObject(t, string(fields["generationConfig"]))
+	wire := rawMediaObject(t, string(config["imageConfig"]))
+	if string(wire["imageSize"]) != `"2K"` || string(wire["aspectRatio"]) != `"16:9"` || len(wire) != 2 {
+		t.Fatal(string(payload))
+	}
+	body["size"] = json.RawMessage(`"1K"`)
+	if _, err := configuredGeminiImagePayload(body, nil); !errors.Is(err, ErrStoreInput) {
+		t.Fatalf("conflicting size aliases accepted: %v", err)
 	}
 }
 
@@ -270,7 +412,7 @@ func (rawMediaLookupTx) Rollback(context.Context) error { return nil }
 
 func TestRawMediaDirectDownloadRejectsUnverifiedResult(t *testing.T) {
 	lookup := rowStep("j.api_key_id=NULLIF", testCall, "video_generation", "upstream-model", "settlement_pending", "req-id", "task-id", "scope",
-		json.RawMessage(nil), json.RawMessage(nil), json.RawMessage(`{"count":5}`), json.RawMessage(nil), []byte(nil), "0", "0", false, true, true, false)
+		json.RawMessage(nil), json.RawMessage(nil), json.RawMessage(`{"count":5}`), json.RawMessage(nil), []byte(nil), "0", "0", false, true, true, false, (*xiaoxiaoStatementTerms)(nil), false)
 	lookup.queryArgs = func(args []any) {
 		if len(args) != 3 || args[0] != testJob || args[1] != testUser || args[2] != testKey {
 			t.Fatalf("missing owner and originating Key in content lookup: %v", args)

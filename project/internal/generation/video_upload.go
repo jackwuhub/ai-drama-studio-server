@@ -9,8 +9,9 @@ import (
 	"slices"
 	"sort"
 
-	"ai-drama-studio-server/internal/aicost"
 	"ai-drama-studio-server/internal/media"
+	"ai-drama-studio-server/internal/models"
+	"ai-drama-studio-server/internal/upstreammedia"
 )
 
 // VideoUpscaleMaxFileBytes is the documented decimal 80 MB source limit.
@@ -18,7 +19,7 @@ const VideoUpscaleMaxFileBytes = 80_000_000
 
 type videoUploadFingerprint struct{ Field, Type, SHA256 string }
 
-func fingerprintVideoUploads(files []aicost.VideoUpload) []videoUploadFingerprint {
+func fingerprintVideoUploads(files []upstreammedia.VideoUpload) []videoUploadFingerprint {
 	var out []videoUploadFingerprint
 	for _, file := range files {
 		h := sha256.Sum256(file.Data)
@@ -43,7 +44,7 @@ func validateVideoMultipartFields(body map[string]json.RawMessage) error {
 	return nil
 }
 
-func validateVideoUpscaleUpload(files []aicost.VideoUpload) error {
+func validateVideoUpscaleUpload(files []upstreammedia.VideoUpload) error {
 	if len(files) != 1 || files[0].Field != "videos" || len(files[0].Data) > VideoUpscaleMaxFileBytes {
 		return ErrStoreInput
 	}
@@ -61,14 +62,15 @@ func validateVideoUpscaleUpload(files []aicost.VideoUpload) error {
 
 // Do not trust the client's filename or MIME declaration. All bytes are
 // bounded, validated before the durable intent, and sent only to the pinned upstream.
-func validateVideoUploads(files []aicost.VideoUpload) error {
-	if len(files) > aicost.MaxVideoMultipartParts {
+func validateVideoUploads(files []upstreammedia.VideoUpload) error {
+	if len(files) > upstreammedia.MaxVideoMultipartParts {
 		return ErrStoreInput
 	}
 	total := 0
 	for i := range files {
 		f := &files[i]
-		if rawVideoSourceMaximum[f.Field] == 0 || len(f.Data) == 0 || len(f.Data) > 20<<20 {
+		kind, _ := models.VideoMaterialSlot(f.Field)
+		if kind == "" || len(f.Data) == 0 || len(f.Data) > 20<<20 {
 			return ErrStoreInput
 		}
 		total += len(f.Data)
@@ -76,13 +78,13 @@ func validateVideoUploads(files []aicost.VideoUpload) error {
 			return ErrStoreInput
 		}
 		var name, typ string
-		switch f.Field {
-		case "videos":
+		switch kind {
+		case "video":
 			if media.ValidateVideo(f.Data) != nil {
 				return ErrStoreInput
 			}
 			name, typ = "reference.mp4", "video/mp4"
-		case "audios", "audio_reference":
+		case "audio":
 			if validUploadedWAV(f.Data) {
 				name, typ = "reference.wav", "audio/wav"
 			} else if validUploadedMP3(f.Data) {
@@ -155,12 +157,48 @@ func validUploadedWAV(data []byte) bool {
 
 // Only local parts have a verified size and MIME. Never fetch client URLs
 // merely to verify user-configured limits.
-func validatePublishedVideoUploads(body map[string]json.RawMessage, files []aicost.VideoUpload, contract dispatchContract) error {
+func validateVideoPresenceRules(body map[string]json.RawMessage, files []upstreammedia.VideoUpload, rules []models.VideoPresenceRule) error {
+	if len(rules) == 0 {
+		return nil
+	}
+	present := make(map[string]bool, len(body)+len(files)+1)
+	for key, value := range body {
+		v := string(value)
+		if v != "" && v != "null" && v != `""` {
+			present[key] = true
+		}
+	}
+	present["count"] = present["count"] || present["seconds"] || present["duration"]
+	for _, file := range files {
+		present[file.Field] = true
+	}
+	for _, rule := range rules {
+		a, b := rule.Fields[0], rule.Fields[1]
+		if a == "" || b == "" || a == b {
+			return ErrAdmission
+		}
+		switch rule.Type {
+		case "requires":
+			if present[a] && !present[b] {
+				return ErrStoreInput
+			}
+		case "exclusive":
+			if present[a] && present[b] {
+				return ErrStoreInput
+			}
+		default:
+			return ErrAdmission
+		}
+	}
+	return nil
+}
+
+func validatePublishedVideoUploads(body map[string]json.RawMessage, files []upstreammedia.VideoUpload, contract dispatchContract) error {
 	if contract.PlatformVideoUploads == nil {
 		return nil
 	}
 	for name := range body {
-		if rawVideoSourceMaximum[name] != 0 {
+		if models.IsVideoMaterial(name) {
 			return ErrStoreInput
 		}
 	}
@@ -182,7 +220,7 @@ func validatePublishedVideoUploads(body map[string]json.RawMessage, files []aico
 
 // Check files and URLs together against the same frozen model contract.
 // Sentinels are validation-only: never stored, resolved, or sent upstream.
-func validateVideoWithFiles(body map[string]json.RawMessage, files []aicost.VideoUpload, contract dispatchContract) error {
+func validateVideoWithFiles(body map[string]json.RawMessage, files []upstreammedia.VideoUpload, contract dispatchContract) error {
 	if len(files) == 0 {
 		return validateRawVideoSources(body, contract)
 	}
@@ -199,13 +237,13 @@ func validateVideoWithFiles(body map[string]json.RawMessage, files []aicost.Vide
 		byField[file.Field] = append(byField[file.Field], sentinel)
 	}
 	for field, values := range byField {
-		switch field {
-		case "image", "start_frame", "end_frame":
+		_, list := models.VideoMaterialSlot(field)
+		if !list {
 			if len(values) != 1 {
 				return ErrStoreInput
 			}
 			combined[field], _ = json.Marshal(values[0])
-		default:
+		} else {
 			combined[field], _ = json.Marshal(values)
 		}
 	}
@@ -214,7 +252,7 @@ func validateVideoWithFiles(body map[string]json.RawMessage, files []aicost.Vide
 	}
 	normalizeVideoUploadFields(files, contract)
 	for key := range body {
-		if rawVideoSourceMaximum[key] != 0 {
+		if models.IsVideoMaterial(key) {
 			delete(body, key)
 		}
 	}
@@ -222,14 +260,14 @@ func validateVideoWithFiles(body map[string]json.RawMessage, files []aicost.Vide
 		delete(combined, file.Field)
 	}
 	for key, value := range combined {
-		if rawVideoSourceMaximum[key] != 0 {
+		if models.IsVideoMaterial(key) {
 			body[key] = value
 		}
 	}
 	return nil
 }
 
-func normalizeVideoUploadFields(files []aicost.VideoUpload, contract dispatchContract) {
+func normalizeVideoUploadFields(files []upstreammedia.VideoUpload, contract dispatchContract) {
 	if !contract.VideoReferenceImage || contract.RawVideoSources["image"] != 0 || contract.RawVideoSources["images"] != 0 {
 		return
 	}

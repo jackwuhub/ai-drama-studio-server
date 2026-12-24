@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import TableAction from '../../components/TableAction.vue'
 import { computed, onMounted, onScopeDispose, ref, watch } from 'vue'
-import { UserOutlined, WechatOutlined } from '@ant-design/icons-vue'
+import RechargeSource from '../../components/RechargeSource.vue'
 import BusinessDatePicker from '../../components/BusinessDatePicker.vue'
 import type { AdminRecharge } from '../../api'
 import type { PaymentOrder, PaymentOrderFilters, PaymentOrderStatus } from '../../api/payment-types.ts'
@@ -22,6 +22,12 @@ const wechatCursor = ref('')
 const wechatError = ref('')
 const wechatLoading = ref(false)
 const wechatIncluded = ref(false)
+const summary = ref<{ points: string; paid_amount: string } | null>(null)
+const summaryError = ref('')
+const summaryLoading = ref(false)
+let summaryRequest = 0
+let summaryFilters: { username?: string; from?: string; to?: string; source?: string; status?: string; order_no?: string } = {}
+
 let submittedFilters: PaymentOrderFilters = {}
 let active = true
 let reloadOnEnable = false
@@ -44,7 +50,7 @@ const rows = computed<RechargeRow[]>(() => {
   } satisfies RechargeRow))
   const { status, order_no } = props.state.rechargeSubmittedFilters
   const selectedManual = manual.filter(row => (!status || status === row.status) && (!order_no || row.manual.id.toLowerCase().includes(order_no.toLowerCase())))
-  if (!props.state.paymentEnabled) return selectedManual
+  if (!props.state.paymentHistoryAvailable) return selectedManual
   const wechat = wechatRows.value.map((order): RechargeRow => ({
     key: `wechat:${order.id}`, source: 'wechat', username: order.username, points: order.points,
     createdAt: order.createdAt, status: order.status, wechat: order,
@@ -57,7 +63,7 @@ const showMore = computed(() => !!(props.state.rechargeCursor || wechatCursor.va
 async function applyFilters() {
   if (props.state.busy || wechatLoading.value) return
   const previous = props.state.rechargeSubmittedFilters
-  const enabled = props.state.paymentEnabled
+  const enabled = props.state.paymentHistoryAvailable
   const status = enabled ? statusFilter.value : ''
   const manualStatus = status === 'credited' || status === 'reversed' ? status : undefined
   const paymentStatus = status && !manualStatus ? status as PaymentOrderStatus : undefined
@@ -67,9 +73,28 @@ async function applyFilters() {
   if (!active || props.state.rechargeSubmittedFilters === previous) return
   const { username, from, to } = props.state.rechargeSubmittedFilters
   submittedFilters = { username, from, to, status: paymentStatus, order_no: orderNo }
-  wechatIncluded.value = props.state.paymentEnabled && selection !== 'manual' && !manualStatus
+  wechatIncluded.value = props.state.paymentHistoryAvailable && selection !== 'manual' && !manualStatus
   wechatRows.value = []; wechatError.value = ''; wechatCursor.value = ''
-  if (wechatIncluded.value) await loadWechat(false)
+  summaryFilters = { username, from, to, source: enabled ? selection : 'manual', status: enabled ? status : '', order_no: orderNo }
+  await Promise.all([loadSummary(), wechatIncluded.value ? loadWechat(false) : Promise.resolve()])
+}
+
+async function loadSummary() {
+  const request = ++summaryRequest
+  summary.value = null; summaryError.value = ''; summaryLoading.value = true
+  try {
+    const result = await props.state.api.adminRechargeSummary(summaryFilters)
+    if (active && request === summaryRequest) summary.value = result
+  } catch (error) {
+    if (active && request === summaryRequest) summaryError.value = props.state.explain(error)
+  } finally {
+    if (active && request === summaryRequest) summaryLoading.value = false
+  }
+}
+
+async function submitReverse() {
+  await props.state.reverse()
+  if (active && !props.state.reverseId) await loadSummary()
 }
 
 async function loadWechat(more: boolean) {
@@ -91,9 +116,10 @@ async function moreRows() {
 function updateWechat(order: PaymentOrder) {
   wechatRows.value = wechatRows.value.flatMap(item => item.id !== order.id ? [item]
     : submittedFilters.status && submittedFilters.status !== order.status ? [] : [order])
+  void loadSummary()
 }
 onMounted(() => { void applyFilters() })
-watch(() => [props.state.paymentEnabled, props.state.busy, wechatLoading.value] as const, ([enabled, busy, loading], [oldEnabled]) => {
+watch(() => [props.state.paymentHistoryAvailable, props.state.busy, wechatLoading.value] as const, ([enabled, busy, loading], [oldEnabled]) => {
   if (enabled !== oldEnabled) reloadOnEnable = true
   if (active && reloadOnEnable && !busy && !loading) { reloadOnEnable = false; void applyFilters() }
 })
@@ -132,12 +158,12 @@ function closeReverse() {
     <a-form layout="vertical" class="filter-form" @submit.prevent="applyFilters">
       <a-row :gutter="12" align="bottom">
         <a-col :xs="24" :sm="12" :xl="6"><a-form-item label="用户名"><a-input v-model:value="state.rechargeFilters.username" /></a-form-item></a-col>
-        <a-col v-if="state.paymentEnabled" :xs="24" :sm="12" :xl="6"><a-form-item label="订单号"><a-input v-model:value="orderNumber" allow-clear :maxlength="64" placeholder="订单号 / 商户单号 / 微信交易号" /></a-form-item></a-col>
+        <a-col v-if="state.paymentHistoryAvailable" :xs="24" :sm="12" :xl="6"><a-form-item label="订单号"><a-input v-model:value="orderNumber" allow-clear :maxlength="64" placeholder="订单号 / 商户单号 / 微信交易号" /></a-form-item></a-col>
         <a-col :xs="24" :sm="12" :xl="6"><a-form-item label="开始时间"><BusinessDatePicker v-model:value="state.rechargeFilters.from" show-time format="YYYY-MM-DD HH:mm" value-format="YYYY-MM-DDTHH:mm:ss" style="width:100%" /></a-form-item></a-col>
         <a-col :xs="24" :sm="12" :xl="6"><a-form-item label="结束时间"><BusinessDatePicker v-model:value="state.rechargeFilters.to" show-time format="YYYY-MM-DD HH:mm" value-format="YYYY-MM-DDTHH:mm:ss" style="width:100%" /></a-form-item></a-col>
         <a-col :xs="24" :sm="12" :xl="3">
           <a-form-item label="来源">
-            <a-select v-if="state.paymentEnabled" v-model:value="source" @change="statusFilter = ''">
+            <a-select v-if="state.paymentHistoryAvailable" v-model:value="source" @change="statusFilter = ''">
               <a-select-option value="">全部</a-select-option>
               <a-select-option value="manual">人工充值</a-select-option>
               <a-select-option value="wechat">微信支付</a-select-option>
@@ -148,7 +174,7 @@ function closeReverse() {
             </a-select>
           </a-form-item>
         </a-col>
-        <a-col v-if="state.paymentEnabled" :xs="24" :sm="12" :xl="5">
+        <a-col v-if="state.paymentHistoryAvailable" :xs="24" :sm="12" :xl="5">
           <a-form-item label="状态">
             <a-select v-model:value="statusFilter">
               <a-select-option value="">全部</a-select-option>
@@ -159,16 +185,23 @@ function closeReverse() {
         <a-col :xs="24" :sm="12" :xl="3"><a-form-item><a-button type="primary" html-type="submit" :loading="state.busy || wechatLoading">查询</a-button></a-form-item></a-col>
       </a-row>
     </a-form>
-    <p v-if="state.rechargeCursor && (state.rechargeSubmittedFilters.order_no || state.rechargeSubmittedFilters.status)" class="muted">人工充值仅在已加载记录中按编号或状态筛选；可继续加载以查找更早的记录。</p>
-    <a-table :loading="state.busy || wechatLoading" :data-source="rows" :pagination="false" row-key="key" :scroll="rows.length ? { x: state.paymentEnabled ? 1120 : 960 } : undefined">
+    <div class="recharge-summary" aria-label="充值汇总" aria-live="polite">
+      <p v-if="summaryLoading">正在统计充值数据…</p>
+      <p v-else-if="summaryError">充值汇总暂不可用</p>
+      <template v-else-if="summary">
+        <a-statistic title="充值积分" :value="state.formatPoints(summary.points)" :value-style="{ fontSize: '16px' }" />
+        <a-statistic title="支付金额" :value="`¥${summary.paid_amount}`" :value-style="{ fontSize: '16px' }" />
+      </template>
+    </div>
+    <a-table :loading="state.busy || wechatLoading" :data-source="rows" :pagination="false" row-key="key" :scroll="rows.length ? { x: state.paymentHistoryAvailable ? 1120 : 960 } : undefined">
       <template #emptyText>{{ state.busy || wechatLoading ? '正在读取…' : wechatError ? '充值记录暂不可用' : showMore ? '已加载记录中暂无匹配项' : '暂无匹配记录' }}</template>
       <a-table-column key="username" data-index="username" title="用户" />
-      <a-table-column key="source" title="来源"><template #default="{ record }"><a-space :size="6"><WechatOutlined v-if="record.wechat" aria-hidden="true" style="color: var(--pro-good)" /><UserOutlined v-else aria-hidden="true" />{{ record.wechat ? '微信支付' : sourceLabel(record.manual.source) }}</a-space></template></a-table-column>
+      <a-table-column key="source" title="来源"><template #default="{ record }"><RechargeSource :source="record.source" /></template></a-table-column>
       <a-table-column key="points" title="积分"><template #default="{ record }">{{ state.formatPoints(record.points) }}</template></a-table-column>
-      <a-table-column v-if="state.paymentEnabled" key="payment" title="实付金额">
+      <a-table-column v-if="state.paymentHistoryAvailable" key="payment" title="实付金额">
         <template #default="{ record }">{{ record.wechat && hasPayment(record.wechat) ? money(record.wechat.priceFen) : '—' }}</template>
       </a-table-column>
-      <a-table-column key="description" :title="state.paymentEnabled ? '充值说明' : '原因'"><template #default="{ record }">{{ record.wechat ? record.wechat.packageName : record.manual.reason || '—' }}</template></a-table-column>
+      <a-table-column key="description" :title="state.paymentHistoryAvailable ? '充值说明' : '原因'"><template #default="{ record }">{{ record.wechat ? record.wechat.packageName : record.manual.reason || '—' }}</template></a-table-column>
       <a-table-column key="created_at" title="时间"><template #default="{ record }">{{ state.formatTime(record.createdAt) }}</template></a-table-column>
       <a-table-column key="status" title="状态">
         <template #default="{ record }: { record: RechargeRow }">
@@ -183,7 +216,7 @@ function closeReverse() {
         <template #default="{ record }">
            <a-space :size="6">
               <TableAction label="查看充值记录详情" text="详情" tone="view" @click="showDetail(record)" />
-             <TableAction v-if="record.wechat && record.wechat.refundableFen > 0" label="退款" tone="danger" :disabled="!record.wechat.canRefund" @click="openWechatRefund(record.wechat)" />
+             <TableAction v-if="record.wechat && record.wechat.refundableFen > 0" label="退款" tone="danger" :disabled="!state.paymentEnabled || !record.wechat.canRefund" @click="openWechatRefund(record.wechat)" />
               <TableAction v-if="record.manual?.source === 'manual_recharge' && !record.manual.reversal" label="冲正此笔充值" text="冲正" tone="danger" @click="openReverse(record.manual)" />
           </a-space>
         </template>
@@ -191,7 +224,7 @@ function closeReverse() {
     </a-table>
     <a-button v-if="showMore" class="more" :loading="state.busy || wechatLoading" @click="moreRows">加载更多</a-button>
   </a-card>
-  <WechatOrderDetails v-if="state.paymentEnabled && wechatOrderId" :key="wechatOrderId" :order-id="wechatOrderId" :state="state" :open-refund="wechatOpenRefund" @update="updateWechat" @close="wechatOrderId = ''" />
+  <WechatOrderDetails v-if="state.paymentHistoryAvailable && wechatOrderId" :key="wechatOrderId" :order-id="wechatOrderId" :state="state" :open-refund="wechatOpenRefund" @update="updateWechat" @close="wechatOrderId = ''" />
   <a-modal :open="!!detail" title="充值记录详情" :footer="null" @cancel="detail = null">
     <a-descriptions v-if="detail" :column="1" bordered size="small">
       <a-descriptions-item label="记录 ID">{{ detail.id }}</a-descriptions-item>
@@ -220,6 +253,26 @@ function closeReverse() {
       <a-descriptions-item label="时间">{{ state.formatTime(reverseRecord.created_at) }}</a-descriptions-item>
     </a-descriptions>
     <a-alert message="冲正将扣回该用户积分；保留原充值记录，最多扣回当前可用积分，未追回部分不再追扣。请核对记录及原因。" type="warning" show-icon class="wallet-note" />
-    <a-form layout="vertical" @submit.prevent="state.reverse"><a-form-item label="冲正原因" required><a-input v-model:value="state.reverseReason" maxlength="500" /></a-form-item><a-button type="primary" danger html-type="submit" :disabled="!state.reverseReason.trim()" :loading="state.busy">确认冲正</a-button></a-form>
+    <a-form layout="vertical" @submit.prevent="submitReverse"><a-form-item label="冲正原因" required><a-input v-model:value="state.reverseReason" maxlength="500" /></a-form-item><a-button type="primary" danger html-type="submit" :disabled="!state.reverseReason.trim()" :loading="state.busy">确认冲正</a-button></a-form>
   </a-modal>
 </template>
+
+<style scoped>
+.recharge-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 20px;
+  align-items: center;
+  margin: 0 0 10px;
+  padding: 6px 12px;
+  border: 1px solid var(--pro-accent-line);
+  border-radius: var(--material-inset-radius);
+  background: var(--pro-tint);
+  color: var(--pro-text);
+  font-variant-numeric: tabular-nums;
+}
+.recharge-summary p { margin: 0; }
+.recharge-summary :deep(.ant-statistic) { display: flex; align-items: baseline; gap: 6px; }
+.recharge-summary :deep(.ant-statistic-title) { margin: 0; color: var(--pro-text); }
+.recharge-summary :deep(.ant-statistic-content) { color: var(--pro-primary); line-height: 1.35; }
+</style>

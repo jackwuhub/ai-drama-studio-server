@@ -3,7 +3,7 @@ package generation
 import (
 	"context"
 
-	"ai-drama-studio-server/internal/aicosttest"
+	"ai-drama-studio-server/internal/upstream"
 )
 
 const ledgerMediaCapabilitySQL = `(COALESCE(to_jsonb(j)->>'capability','') IN ('image_generation','image_edit','video_generation'))`
@@ -32,18 +32,18 @@ const recordLedgerTaskSQL = `WITH locked_job AS (
 	) UPDATE public.generation_jobs j SET upstream_task_id=$8,updated_at=clock_timestamp()
 	 FROM recorded c WHERE j.id=c.job_id`
 
-func (s *Service) readOriginalLedger(ctx context.Context, d dispatchRecord) (aicosttest.UsageSummary, error) {
+func (s *Service) readOriginalLedger(ctx context.Context, d dispatchRecord) (upstream.UsageSummary, error) {
 	clients, ok := s.upstreamClients(d.Scope)
 	if !ok || clients.Ledger == nil {
-		return aicosttest.UsageSummary{}, ErrServiceUnavailable
+		return upstream.UsageSummary{}, ErrServiceUnavailable
 	}
 	return clients.Ledger.ReconcileUsage(ctx, d.RequestID, d.Model)
 }
 
 // A verified association gives the existing delivery worker a task to poll. It
-// changes neither the delivery state nor the billing state or deadline. The
-// immutable dispatch contract supplies the required quota conversion.
-func (s *Service) recoverLedgerTask(ctx context.Context, call unconfirmedLedgerCall, d dispatchRecord, usage aicosttest.UsageSummary) (bool, error) {
+// changes neither delivery nor billing state, but removes the task from the
+// no-ID timeout path. The frozen contract supplies the quota conversion.
+func (s *Service) recoverLedgerTask(ctx context.Context, call unconfirmedLedgerCall, d dispatchRecord, usage upstream.UsageSummary) (bool, error) {
 	id := usage.AssociatedTaskID(d.RequestID)
 	if id == "" || d.TaskID != "" || len(d.Observation) != 0 || d.JobID != call.job || d.CallID != call.call || d.RequestID != call.request || d.RequestID == "" {
 		return false, nil

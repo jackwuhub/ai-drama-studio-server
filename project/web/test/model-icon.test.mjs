@@ -5,7 +5,7 @@ import ts from 'typescript'
 import { createSSRApp, h } from 'vue'
 import { compileScript, parse } from 'vue/compiler-sfc'
 import { renderToString } from 'vue/server-renderer'
-import { aicostModelIcon, modelBrandIcon } from '../src/shared/model-icon.ts'
+import { catalogModelIcon, modelBrandIcon } from '../src/shared/model-icon.ts'
 
 test('model IDs resolve to downloaded assets without adding any model', () => {
   const icons = new URL('../src/assets/model-icons/', import.meta.url)
@@ -18,19 +18,36 @@ test('model IDs resolve to downloaded assets without adding any model', () => {
   assert.equal(modelBrandIcon('unknown-fixture'), 'model-generic')
 })
 
-test('upstream icons only use explicit mapped tokens or public AiCost image assets', () => {
-  assert.deepEqual(aicostModelIcon('Moonshot'), { local: 'moonshot' })
-  assert.deepEqual(aicostModelIcon('DeepSeek.Color'), { local: 'deepseek-color' })
-  assert.deepEqual(aicostModelIcon('/public/logo.png'), { remote: 'https://www.aicost.me/public/logo.png' })
-  for (const icon of ['unmapped', 'constructor', '//www.aicost.me/icon.svg', '/\\outside.test/icon.svg', 'https://else.test/icon.svg', 'https://www.aicost.me/private.svg?secret=x', '/api/private']) {
-    assert.deepEqual(aicostModelIcon(icon), {}, icon)
+test('Xiaoxiao directory aliases use verified local family marks without guessing unknown brands', () => {
+  const icons = new URL('../src/assets/model-icons/', import.meta.url)
+  const entries = {
+    'Gemini Omni 1.2 Flash': 'gemini-color.svg', 'H3满血版': 'hailuo-official.png', 'h3-video-prism': 'hailuo-official.png',
+    'achernar-seedream-5.0-pro': 'dreamina-official.png', 'denebola-seedream-5-5': 'dreamina-official.png',
+    'sd2.0-fast满血': 'dreamina-official.png', 'sd2.0满血稳定版': 'dreamina-official.png',
+    'happywan-pro': 'wan.png', 'happywan-seconds': 'wan.png',
+    'castor-midjourney-v7': 'midjourney.svg', 'pixverse-v7': 'pixverse-official.png', 'qwen4-max': 'qwen-official.png',
+    'hy4flash-free': 'hunyuan-official.png', 'Muse Video 2.0': 'meta-color.svg', 'XR-h3-video': 'model-generic.svg',
+    'sd2.0-unverified': 'model-generic.svg', 'happywan-unverified': 'model-generic.svg',
+  }
+  for (const [name, asset] of Object.entries(entries)) {
+    assert.equal(modelBrandIcon(name), asset.replace(/\.(svg|png)$/, ''), name)
+    assert.ok(existsSync(new URL(asset, icons)), asset)
+  }
+})
+
+test('directory icons only use explicitly mapped local tokens', () => {
+  assert.equal(catalogModelIcon('Moonshot'), 'moonshot')
+  assert.equal(catalogModelIcon('DeepSeek.Color'), 'deepseek-color')
+  assert.equal(catalogModelIcon('hailuo'), 'hailuo-official')
+  for (const icon of ['unmapped', 'constructor', '/public/logo.png', '//www.aicost.me/icon.svg', '/\\outside.test/icon.svg', 'https://else.test/icon.svg', 'https://www.aicost.me/private.svg?secret=x', '/api/private']) {
+    assert.equal(catalogModelIcon(icon), undefined, icon)
   }
 })
 
 test('compact icons use a local decorative image without exposing model identifiers as URLs', async () => {
   const source = readFileSync(new URL('../src/components/ModelIcon.vue', import.meta.url), 'utf8')
   const { content } = compileScript(parse(source, { filename: 'ModelIcon.vue' }).descriptor, { id: 'model-icon', inlineTemplate: true })
-  const assets = Object.fromEntries(['openai', 'model-generic'].map(icon => [`../assets/model-icons/${icon}.svg`, `/assets/${icon}.svg`]))
+  const assets = Object.fromEntries(['openai.svg', 'model-generic.svg', 'dreamina-official.png', 'wan.png', 'meta-color.svg'].map(file => [`../assets/model-icons/${file}`, `/assets/${file}`]))
   const shared = new URL('../src/shared/model-icon.ts', import.meta.url).href
   const linked = content.replace(/from ['"]vue['"]/g, `from ${JSON.stringify(import.meta.resolve('vue'))}`)
     .replace(/from ['"]\.\.\/shared\/model-icon['"]/, `from ${JSON.stringify(shared)}`)
@@ -40,8 +57,12 @@ test('compact icons use a local decorative image without exposing model identifi
   const render = props => renderToString(createSSRApp({ render: () => h(ModelIcon, props) }))
   const compact = await render({ modelId: 'gpt-image-2', upstream: 'https://untrusted.invalid/private.svg', size: 'small' })
   assert.match(compact, /class="model-icon model-icon-small" aria-hidden="true"/)
-  assert.match(compact, /<img src="\/assets\/openai\.svg" alt(?:="")? width="14" height="14"[^>]*referrerpolicy="no-referrer"/)
+  assert.match(compact, /<img src="\/assets\/openai\.svg" alt(?:="")? width="14" height="14"/)
   assert.doesNotMatch(compact, /gpt-image-2|untrusted/)
+  for (const [modelId, asset] of [['sd2.0-fast满血', 'dreamina-official.png'], ['sd2.0满血稳定版', 'dreamina-official.png'], ['happywan-pro', 'wan.png'], ['happywan-seconds', 'wan.png'], ['Muse Video 2.0', 'meta-color.svg']]) {
+    const html = await render({ modelId })
+    assert.ok(html.includes(`<img src="/assets/${asset}"`), `${modelId}: ${html}`)
+  }
   assert.match(await render({ modelId: 'https://untrusted.invalid/id' }), /<img src="\/assets\/model-generic\.svg" alt(?:="")? width="19" height="19"/)
 })
 
@@ -52,5 +73,6 @@ test('overview and task drawers use model IDs rather than branded display copy f
   assert.match(overview, /<ModelIcon v-if="item\.model_id" :model-id="item\.model_id" size="small" \/>/)
   assert.match(overview, /<ModelIcon :model-id="record\.model_id \|\| record\.model" :upstream="record\.icon" \/>/)
   const adminTasks = readModule('admin-generations/index')
-  assert.match(adminTasks, /<a-drawer[^>]*>[^]*?<ModelIcon :model-id="inspectedTask\.model_id \|\| inspectedTask\.model" :upstream="inspectedTask\.icon" \/>/)
+  assert.match(adminTasks, /<ModelIcon :model-id="record\.model \|\| record\.model_id" :upstream="record\.icon" \/>/)
+  assert.match(adminTasks, /<a-drawer[^>]*>[^]*?<ModelIcon :model-id="inspectedTask\.model \|\| inspectedTask\.model_id \|\| ''" :upstream="inspectedTask\.icon" \/>/)
 })

@@ -68,6 +68,7 @@ type Reversal struct {
 
 type RechargeFilter struct {
 	Username, Source, AmountMin, AmountMax string
+	OrderNo, Status                        string
 	From, To                               *time.Time
 }
 
@@ -166,6 +167,9 @@ func validSearch(v string) bool {
 }
 
 func validateRechargeFilter(f RechargeFilter) error {
+	if len(f.OrderNo) > 64 || strings.ContainsRune(f.OrderNo, 0) || f.Status != "" && f.Status != "credited" && f.Status != "reversed" {
+		return ErrInvalid
+	}
 	if f.Username != "" && !auth.ValidExistingAccount(f.Username) {
 		return ErrInvalid
 	}

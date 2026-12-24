@@ -61,13 +61,13 @@ func TestWorkbenchCatalogKeepsUnimportedEntriesAndWailsAvailability(t *testing.T
 			workflowItems = len(category.Items)
 		}
 		for _, item := range category.Items {
-			if item.Suggestion == "" || (category.ID != "workflow" && workbenchSuggestions[item.ID] == "") || len(item.Stages) == 0 || items[item.ID].ID != "" {
+			if item.Suggestion == "" || (category.ID != "workflow" && !strings.HasPrefix(item.ID, "reference.") && workbenchSuggestions[item.ID] == "") || len(item.Stages) == 0 || items[item.ID].ID != "" {
 				t.Fatalf("invalid directory item: %+v", item)
 			}
 			items[item.ID] = item
 		}
 	}
-	if workflowItems != 19 || len(items) != 75+19 {
+	if workflowItems != 19 || len(items) != 75+19+2 {
 		t.Fatalf("incorrect count: %d total, %d workflow", len(items), workflowItems)
 	}
 	for _, tc := range []struct {

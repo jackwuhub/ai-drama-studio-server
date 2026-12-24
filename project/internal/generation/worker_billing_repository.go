@@ -61,10 +61,6 @@ func (r repository) applyWorkerBill(ctx context.Context, call unconfirmedLedgerC
 	if _, err := r.tx.Exec(ctx, saveUnconfirmedLedgerSQL, req.CallID, e.ConsumeRaw, e.RefundRaw, e.UpstreamEventID); err != nil {
 		return err
 	}
-	if isGeneratedMedia(d.Capability) && job.status != string(SettlementPending) {
-		return nil // Undelivered media bills are evidence for operations, not customer charges.
-	}
-
 	if job.status == string(SettlementPending) {
 		return r.recheckPendingBill(ctx, req, job, d, price, e)
 	}

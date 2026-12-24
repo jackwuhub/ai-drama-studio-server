@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"strings"
 	"unicode"
+
+	"ai-drama-studio-server/internal/models"
 )
 
 // ValidRawMediaFieldName also protects names used in multipart headers.
@@ -41,14 +43,18 @@ func validMediaExtensionName(name string) bool {
 	// Recognize common snake_case / camelCase / [] spellings when screening
 	// routes, credentials, source assets and billable dimensions.
 	key := mediaExtensionKey(name)
+	if models.IsVideoMaterial(name) {
+		return false // even nested material keys may not bypass media validation
+	}
 	switch key {
 	case "model", "modelid", "skill", "endpoint", "baseurl", "host", "url", "route", "path", "apikey", "key", "token", "credential", "authorization", "headers", "taskid", "jobid", "quote", "quoteid", "price", "usage", "cost", "billing", "unit", "count", "n",
 		"candidatecount", "numcandidates", "numberofcandidates", "batch", "batchsize", "samples", "samplecount", "imagecount", "videocount", "outputcount", "numimages", "numvideos", "numoutputs", "numsamples", "numinferenceimages", "numberofimages", "numberofvideos", "numberofoutputs", "numberofvariants", "seconds", "duration", "durationseconds", "durationms", "videoduration", "videodurationseconds", "numseconds", "lengthseconds", "length", "frames", "numframes", "framecount",
 		"image", "images", "referenceimage", "referenceimages", "inputimage", "inputimages", "mask", "startframe", "endframe", "firstframe", "lastframe", "video", "videos", "audio", "audios", "audioreference", "file", "files", "filedata", "inlinedata", "cachedcontent", "media", "inputs", "imagebytes", "source", "sourceurl", "uri",
+		"inputreference", "firstframeimage", "imagereference", "inputvideo", "stylereferences", "elementreferences", "audioreferences", "referencevideos", "videoreferences", "referenceaudios", "imagesbase64", "audiosbase64",
 		"responseformat", "responsemodalities", "imageconfig", "imagesize", "generationconfig", "contents", "stream", "mj", "mjoperation":
 		return false
 	}
-	return key != "" && !strings.HasSuffix(key, "url") && !strings.HasSuffix(key, "uri") && !strings.HasSuffix(key, "filepath")
+	return key != "" && !strings.HasSuffix(key, "url") && !strings.HasSuffix(key, "urls") && !strings.HasSuffix(key, "uri") && !strings.HasSuffix(key, "filepath")
 }
 
 func mediaExtensionKey(name string) string {

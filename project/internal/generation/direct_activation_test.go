@@ -32,10 +32,10 @@ func TestActivationTieredIntentHasNoQuoteOrWalletHold(t *testing.T) {
 				t.Fatalf("unbounded calls must not invent a Key ceiling: %v", args[3])
 			}
 		}
-		steps := append(initialStoreSteps(), rowStep("public.schema_migrations", true), rowStep("public.model_offerings", testOffering),
-			admissionTimeStep(req.KeyID, now), activationSchemaStep(true),
+		steps := append(initialStoreSteps(), admissionSchemaStep(true, false, true), rowStep("public.model_offerings", testOffering),
+			admissionTimeStep(req.KeyID, now),
 			activationStep(now, "text", "chat", "", []byte(`{"activation_max_output_tokens":4096}`), []byte(`{"unit":"tiered"}`)),
-			activationSchemaStep(true), lockKeyForAdmissionStep(), keyCheck)
+			lockKeyForAdmissionStep(), keyCheck)
 		if fits {
 			intent := rowStep("INSERT INTO public.generation_jobs", testJob)
 			intent.queryArgs = func(args []any) {
@@ -64,19 +64,19 @@ func TestSingleConfigurationAdmissionPinsPriceAndKeepsDispatchEvidence(t *testin
 	now := time.Now().UTC()
 	req := PostpayRequest{ReserveRequest: storeRequest(), ModelID: "current-text", Capability: "text", Endpoint: "chat"}
 	req.QuoteID, req.KeyID = "", testKey
-	steps := append(initialStoreSteps(), rowStep("public.schema_migrations", true), rowStep("public.model_offerings", testOffering),
-		admissionTimeStep(req.KeyID, now), activationSchemaStep(true), rowStep("to_regclass('public.model_current_configurations')", true),
+	steps := append(initialStoreSteps(), admissionSchemaStep(true, true, true), rowStep("public.model_offerings", testOffering),
+		admissionTimeStep(req.KeyID, now),
 		rowStep("FOR SHARE OF c", testActivation, "text", "chat", "scope", "upstream", "",
 			[]byte(`{"activation_max_output_tokens":4096,"text_wire_protocol":"openai_chat"}`), []byte(`{"model_name":"upstream"}`), []byte(`{"unit":"tiered"}`),
 			testOffering, 1, now.Add(-time.Minute), []byte(`{"provider":"aicost","price_multiplier":"1"}`), "tiered", true, testPrice, (*time.Time)(nil)),
-		activationSchemaStep(true), lockKeyForAdmissionStep(), rowStep("model_billing_snapshot", true), walletFundingStep(t, "0", "0.000001"))
-	intent := rowStep("FROM public.model_current_configurations c WHERE c.offering_id=$4 AND c.config_token=$5", testJob)
+		lockKeyForAdmissionStep(), rowStep("model_billing_snapshot", true), walletFundingStep(t, "0", "0.000001"))
+	intent := rowStep("FROM public.model_current_configurations c WHERE c.offering_id=$4 AND c.config_token=$5", testJob, testCall)
 	intent.queryArgs = func(args []any) {
 		if args[4] != testActivation || args[2] != "" || args[10] != "0.000000" || args[11] != testPrice {
 			t.Errorf("unexpected snapshot admission: %v", args)
 		}
 	}
-	steps = append(steps, intent, rowStep("request_fingerprint,dispatch_constraints,dispatch_pricing", testCall))
+	steps = append(steps, intent)
 	tx := &storeTx{t: t, steps: steps}
 	job, err := (Store{}).AdmitPostpayTx(t.Context(), tx, req)
 	if err != nil || !job.currentConfig || job.JobID != testJob || job.CallID != testCall || len(tx.steps) != 0 {
@@ -103,8 +103,8 @@ func TestActivationMediaRequiresEvidenceFromSameContract(t *testing.T) {
 		if !matching {
 			quoteActivation.row.values[0] = testReview
 		}
-		steps := append(initialStoreSteps(), rowStep("public.schema_migrations", true), rowStep("public.model_offerings", testOffering),
-			rowStep("user_activation_entitlements", now), activationSchemaStep(true), activation,
+		steps := append(initialStoreSteps(), admissionSchemaStep(true, false, true), rowStep("public.model_offerings", testOffering),
+			rowStep("user_activation_entitlements", now), activation,
 			rowStep("FROM public.quotes", testOffering, testPrice, maximum, maximum, now.Add(time.Minute), false),
 			activationSchemaStep(true), quoteActivation)
 		if matching {
@@ -237,7 +237,8 @@ func TestPendingDispatchIncludesCurrentAndLegacyProvenance(t *testing.T) {
 			t.Errorf("pending dispatch SQL missing %q", predicate)
 		}
 	}
-	if !strings.Contains(query, "(c.observed_result IS NOT NULL OR ("+mediaTaskIDSQL+" IS NOT NULL AND j.capability <> 'text'))") {
-		t.Fatal("response-incomplete text tasks must not be treated as output-bearing reconciliations")
+	if !strings.Contains(query, "("+mediaTaskIDSQL+" IS NOT NULL AND j.capability <> 'text')") ||
+		!strings.Contains(query, "AND $4='billing'") {
+		t.Fatal("incomplete tasks must be restricted to media delivery or independent statement billing")
 	}
 }

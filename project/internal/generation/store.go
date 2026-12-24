@@ -16,6 +16,7 @@ import (
 )
 
 var (
+	errSerialAdmission       = errors.New("admission requires exclusive accounting lock")
 	ErrQuoteUsageUnavailable = errors.New("quote has no independently verified, persisted expected and maximum billable usage")
 	ErrStoreInput            = errors.New("invalid generation reservation input")
 	ErrStoreConflict         = errors.New("generation idempotency key or quote already used")
@@ -42,8 +43,11 @@ type PostpayRequest struct {
 	AcceptedModel                                  models.AcceptedModel
 	autoQuote                                      bool
 	rawMedia                                       bool
+	rawGeminiImage                                 bool
 	videoUpscale                                   string
 	legacyRequestFingerprint                       string // compare only for same-offering replay; never write
+	parallelText                                   bool   // internal, only for no-hold unlimited-Key admissions
+	xiaoxiaoQuotaPerCNY                            uint64 // trusted server setting for new dispatches only
 }
 
 type PostpayJob struct {
@@ -59,6 +63,7 @@ type PostpayJob struct {
 	constraints     json.RawMessage
 	priceSource     models.PriceSource
 	rawParameters   json.RawMessage
+	xiaoxiaoTerms   *xiaoxiaoStatementTerms
 }
 
 // Store persists admission and accounting.
@@ -95,7 +100,14 @@ func (s Store) AdmitPostpayTx(ctx context.Context, tx pgx.Tx, req PostpayRequest
 	}
 	req.UserID, req.KeyID, req.QuoteID = strings.ToLower(req.UserID), strings.ToLower(req.KeyID), strings.ToLower(req.QuoteID)
 	r := repository{tx: tx}
-	if err := r.lockUser(ctx, req.UserID); err != nil {
+	if req.parallelText {
+		if req.Capability != "text" || req.KeyID == "" || req.QuoteID != "" {
+			return job, ErrStoreInput
+		}
+		if err := r.lockParallelTextUser(ctx, req.UserID, req.IdempotencyKey); err != nil {
+			return job, err
+		}
+	} else if err := r.lockUser(ctx, req.UserID); err != nil {
 		return job, err
 	}
 	old, err := r.findReplayForOffering(ctx, req.ReserveRequest, target.OfferingID)
@@ -121,7 +133,8 @@ func (s Store) AdmitPostpayTx(ctx context.Context, tx pgx.Tx, req PostpayRequest
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return job, err
 	}
-	if err = models.CheckQuoteAvailability(ctx, tx); err != nil {
+	schema, err := models.ReadAdmissionSchema(ctx, tx)
+	if err != nil {
 		return job, err
 	}
 	offeringID := target.OfferingID
@@ -139,8 +152,8 @@ func (s Store) AdmitPostpayTx(ctx context.Context, tx pgx.Tx, req PostpayRequest
 	}
 	quoted := "0"
 	maximum := ""
-	ledgerOnlyDuration := false
-	activation, err := models.ReadActivationByOffering(ctx, tx, offeringID, now)
+	var mediaQuote QuoteEvidenceInput
+	activation, err := models.ReadActivationForAdmission(ctx, tx, offeringID, now, schema)
 	configured := err == nil
 	if err != nil && !errors.Is(err, models.ErrReviewUnavailable) {
 		return job, err
@@ -151,10 +164,9 @@ func (s Store) AdmitPostpayTx(ctx context.Context, tx pgx.Tx, req PostpayRequest
 		}
 	}
 	if upscale {
-		if !configured {
-			return job, ErrAdmission
-		}
-		job.rawParameters = req.RequestParameters
+		// This legacy route is billed by source duration. Neither the output
+		// settings nor the upload byte limit proves a maximum source duration.
+		return job, ErrAdmission
 	} else if req.Capability == "text" {
 		if !configured {
 			job.Price, _, err = models.ReadTextPriceByOffering(ctx, tx, offeringID, now)
@@ -170,12 +182,41 @@ func (s Store) AdmitPostpayTx(ctx context.Context, tx pgx.Tx, req PostpayRequest
 					return job, err
 				}
 				var media struct {
-					VideoPrompt string `json:"platform_video_prompt"`
+					VideoPrompt   string          `json:"platform_video_prompt"`
+					XiaoxiaoVideo json.RawMessage `json:"xiaoxiao_video_contract"`
 				}
 				if configured && req.Capability == "video_generation" && json.Unmarshal(activation.Constraints, &media) != nil {
 					return job, ErrAdmission
 				}
-				req.RequestParameters, err = normalizeRawMediaQuoteParameters(req.Capability, req.RequestParameters, contract.AllowedParameters, media.VideoPrompt != "")
+				if req.rawGeminiImage {
+					// The native request explicitly contains both options, even when
+					// their historical values are omitted from the intent fingerprint.
+					var fields map[string]json.RawMessage
+					if json.Unmarshal(req.RequestParameters, &fields) != nil || fields == nil {
+						return job, ErrStoreInput
+					}
+					for name, legacy := range geminiImageDefaultOptions {
+						if name == "size" {
+							if _, ok := contract.AllowedParameters["resolution"]; ok {
+								if fields["size"] != nil {
+									fields["resolution"] = fields["size"]
+									delete(fields, "size")
+								}
+								name = "resolution"
+							}
+						}
+						if _, allowed := contract.AllowedParameters[name]; allowed && fields[name] == nil {
+							fields[name], _ = json.Marshal(legacy)
+						}
+					}
+					req.RequestParameters, _ = json.Marshal(fields)
+				}
+				// Xiaoxiao image defaults are explicit. In particular, one optional
+				// quality choice without a configured default must stay omitted.
+				_, quality := contract.AllowedParameters["quality"]
+				useConfiguredDefaults := media.VideoPrompt != "" || configured &&
+					activation.CredentialScope == models.XiaoxiaoCatalogScope && (req.Capability == "image_generation" && quality || len(media.XiaoxiaoVideo) != 0)
+				req.RequestParameters, err = normalizeRawMediaQuoteParameters(req.Capability, req.RequestParameters, contract.AllowedParameters, useConfiguredDefaults)
 				if err != nil {
 					return job, err
 				}
@@ -205,12 +246,8 @@ func (s Store) AdmitPostpayTx(ctx context.Context, tx pgx.Tx, req PostpayRequest
 			return job, ErrQuoteEvidence
 		}
 		job.Price, job.QuotedUsage = verified.Price, verified.StoredExpected
-		quoted = verified.Quote.QuotedPoints.String()
 		maximum = verified.Quote.MaxPoints.String()
-		if configured && req.Capability == "video_generation" && verified.Price.Rule.Unit == pricing.Second && verified.StoredExpected.Seconds == 0 {
-			var contract dispatchContract
-			ledgerOnlyDuration = json.Unmarshal(activation.Constraints, &contract) == nil && contract.VideoQuote.OptionalSeconds && videoDurationAbsent(req.RequestParameters)
-		}
+		mediaQuote = verified
 	}
 	if job.Price.OfferingID != offeringID {
 		return job, ErrAdmission
@@ -221,9 +258,16 @@ func (s Store) AdmitPostpayTx(ctx context.Context, tx pgx.Tx, req PostpayRequest
 			return job, err
 		}
 	}
+	// Legacy response-priced jobs may still settle, but admitting a new
+	// Xiaoxiao job requires explicitly saved statement pricing.
+	if job.CredentialScope == models.XiaoxiaoCatalogScope {
+		if err := job.freezeXiaoxiaoStatement(req.xiaoxiaoQuotaPerCNY); err != nil {
+			return job, err
+		}
+	}
 	// A request-priced text call costs one request regardless of transport.
-	// Token/tiered text and source-video upscaling have no trusted amount at
-	// admission. Do not use a model ceiling as the wallet requirement.
+	// Token/tiered text has no trusted amount at admission. Do not use a model
+	// ceiling as the wallet requirement or apply any media reserve rules to it.
 	if req.Capability == "text" && job.Price.Rule.Unit == pricing.Request {
 		job.QuotedUsage = pricing.Usage{Requests: 1}
 		points, err := pricing.Calculate(job.Price.Rule, job.QuotedUsage)
@@ -232,25 +276,58 @@ func (s Store) AdmitPostpayTx(ctx context.Context, tx pgx.Tx, req PostpayRequest
 		}
 		quoted = points.String()
 	}
-	required, err := wallet.ParseAmount(quoted)
-	if err != nil {
-		return PostpayJob{}, err
+	var required wallet.Amount
+	if req.Capability == "text" {
+		required, err = wallet.ParseAmount(quoted)
+		if err != nil {
+			return PostpayJob{}, err
+		}
+	} else {
+		ledgerPriced := job.priceSource.PriceMultiplier != "" && job.priceSource.BillingMode != models.BillingResponseUsage
+		canSettle := models.SupportsDispatchBilling(req.Capability, job.Price.Rule.Unit, ledgerPriced) ||
+			job.xiaoxiaoTerms != nil && models.SupportsResponseBilling(req.Capability, job.Price.Rule.Unit)
+		if !canSettle || job.xiaoxiaoTerms != nil && (req.Capability == "image_generation" || req.Capability == "image_edit") &&
+			!models.XiaoxiaoConfirmedImageReservation(job.UpstreamModel, req.Capability, job.priceSource.Specification) {
+			return PostpayJob{}, ErrAdmission
+		}
+		required, err = pricing.MediaReservation(mediaQuote.contract, job.Price, req.RequestParameters, mediaQuote.StoredExpected, mediaQuote.StoredMaximum)
+		if err != nil {
+			return PostpayJob{}, ErrAdmission
+		}
+		quoted = required.String()
+	}
+	// Only requests that cannot create a hold and have an unlimited Key may
+	// share accounting locks. All other requests retry in the exclusive path.
+	if req.parallelText {
+		if postpayWalletHold(job.Price.Rule.Unit, job.priceSource.PriceMultiplier != "", false, required).Sign() != 0 {
+			return job, errSerialAdmission
+		}
+		if err := r.lockUnlimitedKey(ctx, req.KeyID, req.UserID); err != nil {
+			return job, err
+		}
 	}
 	if req.KeyID != "" {
 		if maximum == "" {
 			maximum = targetMaximum
 		}
-		if ledgerOnlyDuration {
-			maximum = ""
+		if req.Capability != "text" || job.xiaoxiaoTerms != nil && required.Sign() > 0 {
+			// Use the provisional liability, not the model-wide maximum, for a
+			// valid media request. Admission and the worker lock the same owner.
+			maximum = required.String()
 		}
-		if err := r.checkPostpayKey(ctx, req.KeyID, req.UserID, offeringID, maximum); err != nil {
+		if err := r.checkKeyLiabilities(ctx, req.KeyID, req.UserID, offeringID, maximum, schema.Activation); err != nil {
 			return job, err
 		}
 	}
 	// Reject unfunded known prices (including legacy request-priced media)
 	// before consuming a quote or writing an intent. Unknown amounts only
 	// need a positive balance. Replays do not dispatch or charge again.
-	if err = r.requireWalletFunds(ctx, req.UserID, required); err != nil {
+	if req.parallelText {
+		err = r.requireSharedWalletFunds(ctx, req.UserID, required)
+	} else {
+		err = r.requireWalletFunds(ctx, req.UserID, required)
+	}
+	if err != nil {
 		return job, err
 	}
 	if req.QuoteID != "" {
@@ -258,7 +335,10 @@ func (s Store) AdmitPostpayTx(ctx context.Context, tx pgx.Tx, req PostpayRequest
 			return job, err
 		}
 	}
-	hold := postpayWalletHold(job.Price.Rule.Unit, job.priceSource.PriceMultiplier != "", upscale, required)
+	hold := postpayWalletHold(job.Price.Rule.Unit, job.priceSource.PriceMultiplier != "", false, required)
+	if req.Capability != "text" {
+		hold = required
+	}
 	if err = r.insertPostpayIntent(ctx, req, &job, quoted, hold); err != nil {
 		return PostpayJob{}, err
 	}
@@ -286,12 +366,18 @@ func postpayWalletHold(unit pricing.Unit, ledgerPriced, upscale bool, required w
 }
 
 func (job *PostpayJob) useActivation(req PostpayRequest, a models.Activation, offeringID string) error {
-	// Direct contracts always settle against the ledger. Only the exact
-	// source-video upscale contract can bypass the media quote.
-	if a.ID == "" || a.Price.ID == "" || a.Price.OfferingID != offeringID || a.Capability != req.Capability || a.Endpoint != req.Endpoint ||
+	validBilling := a.PriceSource.PriceMultiplier != "" && models.SupportsDispatchBilling(req.Capability, a.Price.Rule.Unit, true)
+	if a.CredentialScope == models.XiaoxiaoCatalogScope && a.PriceSource.BillingMode == models.BillingResponseUsage {
+		contract, _, err := readContract(dispatchRecord{Model: a.UpstreamModel, Capability: req.Capability, Scope: a.CredentialScope,
+			Catalog: a.Catalog, Constraints: a.Constraints, BillingMode: a.PriceSource.BillingMode})
+		validBilling = err == nil && a.PriceSource.Provider == "xiaoxiao" && a.Price.Rule.Unit == contract.xiaoxiaoBillingUnit(req.Capability)
+	}
+	if a.CredentialScope == models.XiaoxiaoCatalogScope && a.PriceSource.BillingMode == models.BillingXiaoxiaoStatement {
+		_, validBilling = a.PriceSource.XiaoxiaoStatementPercent()
+	}
+	if a.ID == "" || a.Price.ID == "" || a.Price.OfferingID != offeringID || !a.SupportsDispatchRoute(req.Capability, req.Endpoint) ||
 		a.CredentialScope == "" || a.UpstreamModel == "" || len(a.Catalog) == 0 || len(a.Constraints) == 0 ||
-		(req.CredentialScope != "" && req.CredentialScope != a.CredentialScope) || a.PriceSource.PriceMultiplier == "" ||
-		!models.SupportsDispatchBilling(req.Capability, a.Price.Rule.Unit, true) {
+		(req.CredentialScope != "" && req.CredentialScope != a.CredentialScope) || !validBilling {
 		return ErrAdmission
 	}
 	var kind struct {

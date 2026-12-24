@@ -13,18 +13,20 @@ import (
 
 	"ai-drama-studio-server/internal/pricing"
 	"ai-drama-studio-server/internal/videoduration"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 var (
-	ErrCatalogInput         = errors.New("invalid catalog store input")
-	ErrCatalogForbidden     = errors.New("operator authorization required")
-	ErrCatalogNotFound      = errors.New("catalog resource not found")
-	ErrCatalogSnapshotStale = errors.New("newer catalog snapshot already stored")
-	ErrPriceDraftConflict   = errors.New("price draft is not editable or version changed")
-	ErrPriceGroupConflict   = errors.New("price draft group differs from the fixed upstream model group")
-	ErrPriceBillingConflict = errors.New("price draft changes established billing conversion inputs")
-	ErrCatalogStorage       = errors.New("catalog storage failed")
+	ErrCatalogInput              = errors.New("invalid catalog store input")
+	ErrCatalogForbidden          = errors.New("operator authorization required")
+	ErrCatalogNotFound           = errors.New("catalog resource not found")
+	ErrCatalogSnapshotStale      = errors.New("newer catalog snapshot already stored")
+	ErrCatalogCoverageUnverified = errors.New("upstream catalog coverage could not be verified")
+	ErrPriceDraftConflict        = errors.New("price draft is not editable or version changed")
+	ErrPriceGroupConflict        = errors.New("price draft group differs from the fixed upstream model group")
+	ErrPriceBillingConflict      = errors.New("price draft changes established billing conversion inputs")
+	ErrCatalogStorage            = errors.New("catalog storage failed")
 )
 
 // CatalogStore manages AICost snapshots and offerings on internal operator paths.
@@ -37,15 +39,10 @@ type CatalogStore struct {
 	verifyVisibility func(context.Context, string, string) error
 }
 
-// WithAICostVisibility checks new operator writes against the real model list
+// WithUpstreamVisibility checks new operator writes against the real model list
 // for the exact credential scope. Runtime dispatch and settlement stay offline.
-func (s CatalogStore) WithAICostVisibility(verify func(context.Context, string, string) error) CatalogStore {
+func (s CatalogStore) WithUpstreamVisibility(verify func(context.Context, string, string) error) CatalogStore {
 	s.verifyVisibility = verify
-	return s
-}
-
-func (s CatalogStore) WithAICostBillingDefaults(points string, quota uint64, cny string) CatalogStore {
-	s.pointsPerUSD, s.quotaPerUSD, s.cnyPerUSD = points, quota, cny
 	return s
 }
 
@@ -57,11 +54,6 @@ func (s CatalogStore) aicostPointsPerUnit() string {
 		return s.pointsPerUSD
 	}
 	return "1"
-}
-
-func (s CatalogStore) WithAICostPriceMultiplier(multiplier string) CatalogStore {
-	s.priceMultiplier = multiplier
-	return s
 }
 
 func NewCatalogStore(pool *pgxpool.Pool) CatalogStore {
@@ -90,6 +82,7 @@ func (s CatalogStore) SaveSnapshot(ctx context.Context, snapshot Snapshot) (stri
 	if !s.hasCatalogRepository() {
 		return "", ErrCatalogInput
 	}
+	// The Xiaoxiao transport importer also emits the internal envelope.
 	verified, err := ImportAICostSnapshot(snapshot.Payload, snapshot.SourceScope, snapshot.FetchedAt)
 	if err != nil || verified.CatalogVersion == manualCatalogVersion || snapshot.CatalogVersion != verified.CatalogVersion || snapshot.SHA256 != verified.SHA256 {
 		return "", ErrCatalogInput
@@ -99,13 +92,29 @@ func (s CatalogStore) SaveSnapshot(ctx context.Context, snapshot Snapshot) (stri
 		return "", ErrCatalogStorage
 	}
 	storedID, err := s.catalogRepository().insertSnapshot(ctx, id, verified)
-	if errors.Is(err, ErrCatalogSnapshotStale) {
+	if errors.Is(err, ErrCatalogSnapshotStale) || errors.Is(err, ErrCatalogCoverageUnverified) {
 		return "", err
 	}
 	if err != nil {
 		return "", ErrCatalogStorage
 	}
 	return storedID, nil
+}
+
+// RecordCatalogSyncFailure records a scope-only incident without persisting
+// raw errors, payloads or credentials. Fetch failures never replace a snapshot.
+func (s CatalogStore) RecordCatalogSyncFailure(ctx context.Context, scope string, observedAt time.Time) error {
+	if !s.hasCatalogRepository() || !validIdentifier(scope, 120) || observedAt.IsZero() {
+		return ErrCatalogInput
+	}
+	if store, ok := s.catalogRepository().(interface {
+		recordCatalogSyncFailure(context.Context, string, time.Time) error
+	}); ok {
+		if err := store.recordCatalogSyncFailure(ctx, scope, observedAt.UTC()); err != nil {
+			return ErrCatalogStorage
+		}
+	}
+	return nil
 }
 
 // ListOperatorSummaries requires a caller-authenticated operator ID, then
@@ -219,6 +228,25 @@ func (s CatalogStore) OperatorModelGroups(ctx context.Context, operatorID, snaps
 	return groups, nil
 }
 
+// OperatorXiaoxiaoModelGroups keeps old snapshot IDs out of the live catalog
+// route while preserving the historical store and read paths.
+func (s CatalogStore) OperatorXiaoxiaoModelGroups(ctx context.Context, operatorID, snapshotID string) (AICostModelGroups, error) {
+	if !s.hasCatalogRepository() || !validCatalogUUID(operatorID) || !validCatalogUUID(snapshotID) {
+		return AICostModelGroups{}, ErrCatalogInput
+	}
+	if err := s.authorizeOperator(ctx, operatorID); err != nil {
+		return AICostModelGroups{}, err
+	}
+	scope, err := s.catalogRepository().snapshotScope(ctx, snapshotID)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && scope != XiaoxiaoCatalogScope {
+		return AICostModelGroups{}, ErrCatalogNotFound
+	}
+	if err != nil {
+		return AICostModelGroups{}, ErrCatalogStorage
+	}
+	return s.OperatorModelGroups(ctx, operatorID, snapshotID)
+}
+
 func (s CatalogStore) operatorCatalogData(ctx context.Context, operatorID, snapshotID string) (aicostCatalogData, error) {
 	payload, err := s.OperatorPayload(ctx, operatorID, snapshotID)
 	if err != nil {
@@ -246,21 +274,27 @@ type PriceDraftInput struct {
 }
 
 type PriceSource struct {
-	MediaInputTransport string          `json:"media_input_transport,omitempty"`
-	Provider            string          `json:"provider"`
-	SnapshotID          string          `json:"snapshot_id"`
-	CatalogVersion      string          `json:"catalog_version"`
-	ModelID             string          `json:"model_id"`
-	Group               string          `json:"group"`
-	Specification       json.RawMessage `json:"upstream_spec"`
-	AICostBilling       *AICostBilling  `json:"aicost_billing,omitempty"`
-	PriceMultiplier     string          `json:"price_multiplier,omitempty"`
-	LedgerOnly          bool            `json:"ledger_only,omitempty"`
-	TextWireProtocol    string          `json:"text_wire_protocol,omitempty"`
+	MediaInputTransport string                   `json:"media_input_transport,omitempty"`
+	Provider            string                   `json:"provider"`
+	SnapshotID          string                   `json:"snapshot_id"`
+	CatalogVersion      string                   `json:"catalog_version"`
+	ModelID             string                   `json:"model_id"`
+	Group               string                   `json:"group"`
+	Specification       json.RawMessage          `json:"upstream_spec"`
+	AICostBilling       *AICostBilling           `json:"aicost_billing,omitempty"`
+	PriceMultiplier     string                   `json:"price_multiplier,omitempty"`
+	CatalogPriceBasis   *AICostCatalogPriceBasis `json:"catalog_price_basis,omitempty"` // Reference evidence only; not a dispatch or settlement binding.
+	LedgerOnly          bool                     `json:"ledger_only,omitempty"`
+	TextWireProtocol    string                   `json:"text_wire_protocol,omitempty"`
 	// BillingMode selects settlement for non-AiCost fixed/usage prices. Blank
 	// preserves the historical AiCost behavior.
-	BillingMode         string `json:"billing_mode,omitempty"`
-	VideoDurationPolicy string `json:"video_duration_policy,omitempty"`
+	BillingMode string `json:"billing_mode,omitempty"`
+	// Frozen on the immutable price version. Never read the live policy to settle a generation.
+	XiaoxiaoStatementMarkup string `json:"xiaoxiao_statement_markup_percent,omitempty"`
+	// Exact directory CNY/second by resolution; used only for a provisional quote.
+	XiaoxiaoCatalogVideoRates map[string]string   `json:"xiaoxiao_catalog_video_rates,omitempty"`
+	XiaoxiaoCatalogTokenTiers *XiaoxiaoTokenTiers `json:"xiaoxiao_catalog_token_tiers,omitempty"`
+	VideoDurationPolicy       string              `json:"video_duration_policy,omitempty"`
 }
 
 type PriceDraft struct {
@@ -623,43 +657,49 @@ func (s CatalogStore) OperatorPriceDraft(ctx context.Context, operatorID, public
 }
 
 type OperatorOffering struct {
-	PricePreview                 *OperatorPricePreview `json:"price_preview,omitempty"`
-	CurrentConfigurationRevision int64                 `json:"current_configuration_revision,omitempty"`
-	PublishedCapability          *PublicModel          `json:"published_capability,omitempty"`
-	ConfigurationVersion         int64                 `json:"configuration_version"`
-	PreviouslyPublished          bool                  `json:"previously_published"`
-	PublicationIssue             string                `json:"publication_issue,omitempty"`
-	SourceSnapshotID             string                `json:"source_snapshot_id"`
-	CredentialScope              string                `json:"credential_scope,omitempty"`
-	ManualSource                 bool                  `json:"manual_source,omitempty"`
-	OfferingID                   string                `json:"offering_id"`
-	PublicID                     string                `json:"public_model_id"`
-	CallName                     string                `json:"call_name,omitempty"`
-	ModelID                      string                `json:"model_id"`
-	Name                         string                `json:"display_name"`
-	PublicDescription            string                `json:"public_description"`
-	UpstreamDescription          string                `json:"upstream_description,omitempty"`
-	Capability                   string                `json:"capability"`
-	Status                       string                `json:"status"`
-	ListedOnly                   bool                  `json:"listed_only,omitempty"`
-	Available                    bool                  `json:"available"`
-	PriceVersionID               string                `json:"price_version_id,omitempty"`
-	PriceReady                   bool                  `json:"price_ready"`
-	ConnectivityStatus           string                `json:"connectivity_status"`
-	CanPublish                   bool                  `json:"can_publish"`
-	Version                      int                   `json:"version"`
-	Rule                         json.RawMessage       `json:"pricing_rule,omitempty"`
-	Group                        string                `json:"group,omitempty"`
-	FixedGroup                   string                `json:"fixed_group,omitempty"`
-	ExecutionGroup               string                `json:"execution_group,omitempty"`
-	PriceMultiplier              string                `json:"price_multiplier,omitempty"`
-	LedgerOnly                   bool                  `json:"ledger_only,omitempty"`
-	TextWireProtocol             string                `json:"text_wire_protocol,omitempty"`
-	API                          []APICapability       `json:"api,omitempty"`
-	AICostBilling                *AICostBilling        `json:"aicost_billing,omitempty"`
-	TestPassed                   int                   `json:"test_passed"`
-	TestTotal                    int                   `json:"test_total"`
-	UserInvocationVerified       bool                  `json:"user_invocation_verified"`
+	XiaoxiaoCatalogDetails       *XiaoxiaoCatalogDetails       `json:"xiaoxiao_catalog_details,omitempty"`
+	XiaoxiaoMarkupPercent        string                        `json:"xiaoxiao_markup_percent,omitempty"`
+	XiaoxiaoProvisionalPrice     bool                          `json:"xiaoxiao_provisional_price,omitempty"`
+	XiaoxiaoCatalogRateEstimates []XiaoxiaoCatalogRateEstimate `json:"xiaoxiao_catalog_rate_estimates,omitempty"`
+	XiaoxiaoCatalogPriceStale    bool                          `json:"xiaoxiao_catalog_price_stale,omitempty"`
+	PricePreview                 *OperatorPricePreview         `json:"price_preview,omitempty"`
+	PublishedTieredEstimate      *PublicTieredPriceEstimate    `json:"published_tiered_estimate,omitempty"`
+	CurrentConfigurationRevision int64                         `json:"current_configuration_revision,omitempty"`
+	PublishedCapability          *PublicModel                  `json:"published_capability,omitempty"`
+	ConfigurationVersion         int64                         `json:"configuration_version"`
+	PreviouslyPublished          bool                          `json:"previously_published"`
+	PublicationIssue             string                        `json:"publication_issue,omitempty"`
+	SourceSnapshotID             string                        `json:"source_snapshot_id"`
+	CredentialScope              string                        `json:"credential_scope,omitempty"`
+	ManualSource                 bool                          `json:"manual_source,omitempty"`
+	OfferingID                   string                        `json:"offering_id"`
+	PublicID                     string                        `json:"public_model_id"`
+	CallName                     string                        `json:"call_name,omitempty"`
+	ModelID                      string                        `json:"model_id"`
+	Name                         string                        `json:"display_name"`
+	PublicDescription            string                        `json:"public_description"`
+	UpstreamDescription          string                        `json:"upstream_description,omitempty"`
+	Capability                   string                        `json:"capability"`
+	Status                       string                        `json:"status"`
+	ListedOnly                   bool                          `json:"listed_only,omitempty"`
+	Available                    bool                          `json:"available"`
+	PriceVersionID               string                        `json:"price_version_id,omitempty"`
+	PriceReady                   bool                          `json:"price_ready"`
+	ConnectivityStatus           string                        `json:"connectivity_status"`
+	CanPublish                   bool                          `json:"can_publish"`
+	Version                      int                           `json:"version"`
+	Rule                         json.RawMessage               `json:"pricing_rule,omitempty"`
+	Group                        string                        `json:"group,omitempty"`
+	FixedGroup                   string                        `json:"fixed_group,omitempty"`
+	ExecutionGroup               string                        `json:"execution_group,omitempty"`
+	PriceMultiplier              string                        `json:"price_multiplier,omitempty"`
+	LedgerOnly                   bool                          `json:"ledger_only,omitempty"`
+	TextWireProtocol             string                        `json:"text_wire_protocol,omitempty"`
+	API                          []APICapability               `json:"api,omitempty"`
+	AICostBilling                *AICostBilling                `json:"aicost_billing,omitempty"`
+	TestPassed                   int                           `json:"test_passed"`
+	TestTotal                    int                           `json:"test_total"`
+	UserInvocationVerified       bool                          `json:"user_invocation_verified"`
 }
 
 var ErrOfferingUnavailable = errors.New("offering is retired or lacks an active saved price")

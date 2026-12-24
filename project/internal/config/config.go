@@ -2,7 +2,6 @@ package config
 
 import (
 	"fmt"
-	"math/big"
 	"net"
 	"net/url"
 	"regexp"
@@ -12,19 +11,13 @@ import (
 )
 
 type Config struct {
-	HTTPAddr              string
-	DatabaseURL           string
-	DatabaseMaxConns      int32
-	DatabaseMinConns      int32
-	DatabaseTimeout       time.Duration
-	DatabaseTLSMode       string
-	AICostPriceMultiplier string
-	AICostPointsPerUSD    string
-	AICostCNYPerUSD       string
-	AICostQuotaPerUSD     uint64
+	HTTPAddr         string
+	DatabaseURL      string
+	DatabaseMaxConns int32
+	DatabaseMinConns int32
+	DatabaseTimeout  time.Duration
+	DatabaseTLSMode  string
 }
-
-var aicostMultiplierFormat = regexp.MustCompile(`^(0|[1-9][0-9]*)(\.[0-9]+)?$`)
 
 // Load validates process configuration without logging environment values.
 func Load(getenv func(string) string) (Config, error) {
@@ -72,31 +65,10 @@ func Load(getenv func(string) string) (Config, error) {
 		return Config{}, err
 	}
 
-	multiplier := strings.TrimSpace(getenv("AICOST_PRICE_MULTIPLIER"))
-	if multiplier == "" {
-		multiplier = "1"
-	}
-	if len(multiplier) > 32 || !aicostMultiplierFormat.MatchString(multiplier) {
-		return Config{}, fmt.Errorf("AICOST_PRICE_MULTIPLIER must be a decimal at least 1")
-	}
-	rate, _ := new(big.Rat).SetString(multiplier)
-	if rate.Cmp(big.NewRat(1, 1)) < 0 {
-		return Config{}, fmt.Errorf("AICOST_PRICE_MULTIPLIER must be a decimal at least 1")
-	}
-
-	// AiCost's displayed USD is a legacy label for RMB amounts. Do not let
-	// old FX environment settings inflate a newly published price version.
-	const pointsPerUSD, cnyPerUSD = "1", "1"
-	quotaPerUSD, err := intSetting(getenv, "AICOST_QUOTA_PER_USD", 500000, 1, 1_000_000_000)
-	if err != nil {
-		return Config{}, err
-	}
-
 	return Config{
 		HTTPAddr: addr, DatabaseURL: databaseURL, DatabaseMaxConns: maxConns,
 		DatabaseMinConns: minConns, DatabaseTimeout: time.Duration(timeoutSeconds) * time.Second,
-		DatabaseTLSMode: tlsMode, AICostPriceMultiplier: multiplier, AICostPointsPerUSD: pointsPerUSD,
-		AICostCNYPerUSD: cnyPerUSD, AICostQuotaPerUSD: uint64(quotaPerUSD),
+		DatabaseTLSMode: tlsMode,
 	}, nil
 }
 

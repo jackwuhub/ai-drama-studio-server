@@ -88,6 +88,15 @@ func (m *mockCatalogRepository) snapshotScope(context.Context, string) (string, 
 	return AICostPrimaryScope, nil
 }
 
+func TestOperatorXiaoxiaoCatalogRejectsRetiredSnapshotBeforeReadingPayload(t *testing.T) {
+	repo := &mockCatalogRepository{scope: AICostPrimaryScope}
+	store := CatalogStore{repository: repo}
+	_, err := store.OperatorXiaoxiaoModelGroups(t.Context(), testCatalogOperatorID, testCatalogSnapshotID)
+	if !errors.Is(err, ErrCatalogNotFound) || repo.payloadID != "" || repo.authorizeCalls != 1 {
+		t.Fatalf("retired snapshot reached catalog reader: err=%v payload=%q auth=%d", err, repo.payloadID, repo.authorizeCalls)
+	}
+}
+
 func (m *mockCatalogRepository) savePriceDraft(_ context.Context, _ string, publicModelID string, input PriceDraftInput, source PriceSource) (PriceDraft, error) {
 	m.savedInput, m.savedSource = input, source
 	m.draft = PriceDraft{PublicModelID: publicModelID, DisplayName: input.DisplayName, Version: input.ExpectedVersion + 1, Rule: input.Rule, Source: source}
@@ -160,8 +169,7 @@ func TestOperatorCatalogChanges(t *testing.T) {
 	repo.snapshotPair.currentPayload = []byte(`{"data":{"models":[{"model_name":"m","quota_type":1,"model_price":0.12345678901234567892,"enable_groups":["new"],"model_ratio":2,"unknown":{"a":1.0,"b":2},"new_spec":true},{"model_name":"a"}]}}`)
 	assertJSON(`{"current_snapshot_id":"` + current + `","previous_snapshot_id":"` + previous + `","changes":[` +
 		`{"kind":"added","model_id":"a","fields":[{"field":"model_name","before":null,"after":"a"}]},` +
-		`{"kind":"changed","model_id":"m","fields":[{"field":"enable_groups","before":["old"],"after":["new"]},{"field":"model_price","before":0.12345678901234567891,"after":0.12345678901234567892},{"field":"model_ratio","before":1,"after":2},{"field":"new_spec","before":null,"after":true},{"field":"quota_type","before":0,"after":1}]},` +
-		`{"kind":"removed","model_id":"z","fields":[{"field":"model_name","before":"z","after":null}]}]}`)
+		`{"kind":"changed","model_id":"m","fields":[{"field":"enable_groups","before":["old"],"after":["new"]},{"field":"model_price","before":0.12345678901234567891,"after":0.12345678901234567892},{"field":"model_ratio","before":1,"after":2},{"field":"new_spec","before":null,"after":true},{"field":"quota_type","before":0,"after":1}]}]}`)
 }
 
 func TestCatalogAdditionPreservesOriginalAndCurrentRates(t *testing.T) {
@@ -397,7 +405,7 @@ func TestNewDraftRequiresVisibilityOfExactCatalogIDAndRejectsProtocolAliases(t *
 	repo := &mockCatalogRepository{payload: []byte(`{"data":{"models":[{"model_name":"test-model","model_type":"language","quota_type":1,"supported_endpoint_types":["openai","openai-response","gemini"],"enable_groups":["g"]}]}}`)}
 	var checked int
 	blocked := errors.New("not listed")
-	store := (CatalogStore{repository: repo}).WithAICostVisibility(func(_ context.Context, scope, model string) error {
+	store := (CatalogStore{repository: repo}).WithUpstreamVisibility(func(_ context.Context, scope, model string) error {
 		checked++
 		if scope != AICostPrimaryScope || model != id {
 			t.Fatalf("checking wrong scope or ID: %s %s", scope, model)
@@ -592,7 +600,7 @@ func TestSameUpstreamModelOnDifferentConnectionsKeepsIndependentPublicIDs(t *tes
 		repo.scope = scope
 		repo.payload = []byte(`{"data":{"models":[{"model_name":"gpt-image-2","model_type":"image","quota_type":1,"group_model_prices":{"main":0.007},"enable_groups":["main"]}]}}`)
 		store := (CatalogStore{repository: repo}).WithAICostPriceMultiplier("1").WithAICostBillingDefaults("1", 500000, "1").
-			WithAICostVisibility(func(_ context.Context, verifiedScope, upstreamID string) error {
+			WithUpstreamVisibility(func(_ context.Context, verifiedScope, upstreamID string) error {
 				if verifiedScope != scope || upstreamID != model {
 					t.Fatalf("visibility check scope=%s, upstream model=%s", verifiedScope, upstreamID)
 				}
@@ -714,4 +722,14 @@ func TestMarkupEditKeepsEvidenceSnapshotOnlyForIdenticalSpecification(t *testing
 			}
 		})
 	}
+}
+
+// Historical billing fixtures can specify the frozen conversion inputs.
+func (s CatalogStore) WithAICostBillingDefaults(points string, quota uint64, cny string) CatalogStore {
+	s.pointsPerUSD, s.quotaPerUSD, s.cnyPerUSD = points, quota, cny
+	return s
+}
+func (s CatalogStore) WithAICostPriceMultiplier(multiplier string) CatalogStore {
+	s.priceMultiplier = multiplier
+	return s
 }

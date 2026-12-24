@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"ai-drama-studio-server/internal/upstream"
 	"ai-drama-studio-server/internal/videoduration"
 )
 
@@ -31,7 +32,7 @@ const (
 var (
 	ErrInput     = errors.New("media experiment input invalid")
 	ErrTransport = errors.New("media experiment transport failed")
-	ErrStatus    = errors.New("media experiment upstream status unsuccessful")
+	ErrStatus    = upstream.ErrUsageStatus
 	ErrResponse  = errors.New("media experiment response invalid or too large")
 )
 

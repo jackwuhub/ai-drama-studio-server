@@ -23,7 +23,7 @@ const percent = computed(() => {
   const value = props.task.progress?.percent
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 100 ? value : undefined
 })
-const showBar = computed(() => active.value || resultReady.value)
+const showBar = computed(() => (active.value || resultReady.value))
 const now = ref(Date.now())
 let timer: ReturnType<typeof setInterval> | undefined
 onMounted(() => { timer = setInterval(() => { if (active.value) now.value = Date.now() }, 1000) })

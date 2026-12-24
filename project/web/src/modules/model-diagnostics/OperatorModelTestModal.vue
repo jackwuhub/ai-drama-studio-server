@@ -9,20 +9,22 @@ import { formatBusinessNumber, formatBusinessPercent } from '../../shared/busine
 import { randomUUID } from '../../shared/uuid'
 import { canStartAnotherTest, configuredModeLabels, editingTestForms, modeLabels, operatorTestIssue, operatorTestProgress, pollOperatorTest, readOperatorTestAttempt, statusLabels, testInputIssue, testMediaType, type OperatorTestAttempt } from './operator-test'
 import { withoutTextImageFields } from './text-model-fields'
+import { xiaoxiaoVideoTestInputIssue, type XiaoxiaoVideoContract } from './xiaoxiao-catalog'
 
-const props = defineProps<{ state: WorkspaceState; modelId: string; legacyModelId?: string; blocker: string; preferredMode?: 'text_to_image' | 'image_to_image'; draftRevision?: number; editingTemplate?: CapabilityTemplate; currentOnly?: boolean; candidateChannel?: string }>()
+const props = defineProps<{ state: WorkspaceState; modelId: string; legacyModelId?: string; blocker: string; preferredMode?: 'text_to_image' | 'image_to_image'; draftRevision?: number; editingTemplate?: CapabilityTemplate; currentOnly?: boolean; candidateChannel?: string; xiaoxiao?: boolean; nonStreamingOnly?: boolean; videoContract?: XiaoxiaoVideoContract }>()
 const emit = defineEmits<{ useSaved: [] }>()
 const preferred = computed(() => props.preferredMode === 'text_to_image' ? 'image_generation' : props.preferredMode === 'image_to_image' ? 'image_edit' : undefined)
 const capabilities = ref<ModelCapability[]>([])
 const modes = computed(() => capabilities.value.map(capability => capability.id))
 const mode = ref<OperatorConfiguredTestMode>()
 const capability = computed(() => capabilities.value.find(candidate => candidate.id === mode.value))
-const stream = ref(true)
+const stream = ref(!props.xiaoxiao)
+const streamRequested = computed(() => !props.nonStreamingOnly && stream.value)
 const textMode = computed(() => mode.value !== undefined && testMediaType(mode.value) === null)
 const routes = ref<OperatorModelTestOptions['routes']>()
 const selectedRoute = computed(() => {
   const route = mode.value ? routes.value?.[mode.value] : undefined
-  if (!route || mode.value !== 'text_gemini' || stream.value) return route
+  if (!route || mode.value !== 'text_gemini' || streamRequested.value) return route
   return { ...route, path: route.path.replace(/:streamGenerateContent\?alt=sse$/, ':generateContent') }
 })
 const templateVersion = ref<number>()
@@ -185,7 +187,7 @@ watch(() => [mounted.value, props.blocker, props.draftRevision, optionsRevision.
   if (editing) {
     checkingModes.value = false
     if (editing.model_id !== props.modelId) { optionsError.value = '当前配置与测试模型不一致。'; return }
-    capabilities.value = editingTestForms(editing)
+    capabilities.value = editingTestForms(editing, props.xiaoxiao)
     mode.value = preferred.value && modes.value.includes(preferred.value) ? preferred.value : modes.value[0]
     return
   }
@@ -201,7 +203,8 @@ watch(() => [mounted.value, props.blocker, props.draftRevision, optionsRevision.
           (preferred.value && !['image_generation', 'image_edit'].includes(item.id))) return []
       if (!(item.parameters === null || Array.isArray(item.parameters)) || !(item.inputs === null || Array.isArray(item.inputs))) return []
       seen.add(item.id)
-      return [withoutTextImageFields({ ...item, parameters: item.parameters ?? [], inputs: item.inputs ?? [], rules: item.rules ?? [] })]
+      const entry = { ...item, parameters: item.parameters ?? [], inputs: item.inputs ?? [], rules: item.rules ?? [] }
+      return [props.xiaoxiao ? entry : withoutTextImageFields(entry)]
     })
     routes.value = options.routes
     templateVersion.value = options.template_version
@@ -302,7 +305,8 @@ async function startTest() {
   const version = templateVersion.value
   const editing = props.editingTemplate
   if (attempt.value || props.blocker || busy.value || checkingModes.value || storageBlocked.value || !selected || (!editing && !version)) return
-  inputError.value = testInputIssue(selected, values.value, files.value)
+  inputError.value = testInputIssue(selected, values.value, files.value) ||
+    (props.videoContract ? xiaoxiaoVideoTestInputIssue(props.videoContract, selected, values.value) : '')
   if (inputError.value) return
   let skill: OperatorModelTestSkill | undefined
   if (skillEnabled.value) {
@@ -318,7 +322,7 @@ async function startTest() {
   clearMedia()
   error.value = ''
   errorDetails.value = ''
-  const streamChoice = textMode.value ? { stream: stream.value } : {}
+  const streamChoice = textMode.value ? { stream: streamRequested.value } : {}
   const current: OperatorTestAttempt = { key: randomUUID(), mode: selected.id, ...streamChoice, ...(skill ? { skillApplied: true } : {}),
     ...(editing ? { unsavedConfiguration: true } : { templateVersion: version }) }
   const request: OperatorModelTestRequest = { model_id: props.modelId, mode: selected.id, parameters: { ...values.value }, ...streamChoice,
@@ -403,7 +407,8 @@ function prepareAnother() {
       <div v-if="!blocker && !attempt && capability" class="test-form" :class="{ 'with-skill-panel': canApplySkill }">
         <section class="test-input-panel" aria-label="测试输入">
         <h3>{{ editingTemplate ? '测试输入 · 当前编辑' : `测试输入 · 能力配置 v${templateVersion}` }}</h3>
-        <div v-if="textMode" class="test-mode">
+        <p v-if="textMode && nonStreamingOnly" class="muted">此渠道仅支持非流式输出。</p>
+        <div v-else-if="textMode" class="test-mode">
           <label for="operator-model-test-stream">流式输出</label>
           <a-switch id="operator-model-test-stream" v-model:checked="stream" :disabled="busy || storageBlocked" aria-label="流式输出" />
         </div>

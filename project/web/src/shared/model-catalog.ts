@@ -4,7 +4,7 @@ export const modelModeLabels: Readonly<Record<string, string>> = {
 
 export const protocolLabels: Readonly<Record<string, string>> = {
   openai_chat: 'OpenAI Chat', openai_responses: 'OpenAI Responses', anthropic_messages: 'Claude Messages',
-  gemini_generate_content: 'Gemini GenerateContent', openai_images: 'OpenAI Images', openai_videos: 'OpenAI Videos',
+  gemini_generate_content: 'Gemini GenerateContent', openai_images: 'OpenAI Images', openai_image_edit: 'OpenAI Image Edits', openai_videos: 'OpenAI Videos',
 }
 
 export const billingUnitLabels: Readonly<Record<string, string>> = {

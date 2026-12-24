@@ -132,7 +132,7 @@ test('the operator homepage owns the read-only flow while the task list keeps st
   assert.match(view, /liveTask\.status_reason === 'response_incomplete'[^>]*>\s*<dt>状态原因<\/dt><dd>响应不完整/)
   assert.doesNotMatch(view, /GenerationFlow/)
   const overview = read('../src/modules/admin-overview/index.vue')
-  assert.match(overview, /<div class="live-grid">[\s\S]*?id="ops-queue"[\s\S]*?id="ops-pressure"[\s\S]*?id="ops-host"[\s\S]*?<\/section>\s*<GenerationFlow class="live-flow" :queue="queue" \/>\s*<\/div>/)
+  assert.match(overview, /<div class="live-grid">[\s\S]*?id="ops-queue"[\s\S]*?id="ops-pressure"[\s\S]*?id="ops-host"[\s\S]*?<\/section>\s*<GenerationFlow class="live-flow" :queue="queue" :stale="queueStale" \/>\s*<\/div>/)
   assert.match(overview, /\.live-flow \{ grid-column: 1 \/ -1; align-self: start; \}/)
   assert.match(overview, /\.live-section \{ container: overview-live \/ inline-size;/)
   assert.match(overview, /@container overview-live \(min-width: 640px\) \{\s*\.live-grid \{ grid-template-columns: repeat\(2, minmax\(0, 1fr\)\);/)

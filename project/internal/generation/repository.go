@@ -32,6 +32,36 @@ func (r repository) lockUser(ctx context.Context, userID string) error {
 	return err
 }
 
+// Shared user locks exclude settlement and other exclusive accounting writers.
+// An idempotency lock serializes retries of the same intent across API nodes.
+func (r repository) lockParallelTextUser(ctx context.Context, userID, idempotencyKey string) error {
+	var active bool
+	err := r.tx.QueryRow(ctx, `SELECT status='active' FROM public.users WHERE id=$1 FOR SHARE`, userID).Scan(&active)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && !active {
+		return ErrAdmission
+	}
+	if err != nil {
+		return err
+	}
+	_, err = r.tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('generation-admission:' || $1::text || ':' || $2::text, 0))`, userID, idempotencyKey)
+	return err
+}
+
+func (r repository) lockUnlimitedKey(ctx context.Context, keyID, userID string) error {
+	var unlimited bool
+	err := r.tx.QueryRow(ctx, `SELECT points_limit IS NULL FROM public.api_keys WHERE id=$1 AND user_id=$2 FOR SHARE`, keyID, userID).Scan(&unlimited)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrAdmission
+	}
+	if err != nil {
+		return err
+	}
+	if !unlimited {
+		return errSerialAdmission
+	}
+	return nil
+}
+
 func (r repository) findReplay(ctx context.Context, req ReserveRequest) (replayRecord, error) {
 	return r.findReplayForOffering(ctx, req, "")
 }
@@ -134,6 +164,18 @@ func (r repository) requireWalletFunds(ctx context.Context, userID string, minim
 	return err
 }
 
+// A no-hold request only needs to verify the balance. Shared locks still
+// exclude wallet updates until the intent has been committed.
+func (r repository) requireSharedWalletFunds(ctx context.Context, userID string, minimum wallet.Amount) error {
+	var funded bool
+	err := r.tx.QueryRow(ctx, `SELECT available_points>0 AND available_points >= $2::text::numeric
+		FROM public.wallets WHERE user_id=$1 FOR SHARE`, userID, minimum.String()).Scan(&funded)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && !funded {
+		return wallet.ErrInsufficientPoints
+	}
+	return err
+}
+
 type quoteUsage struct {
 	Requests      uint64 `json:"requests"`
 	Images        uint64 `json:"images"`
@@ -229,7 +271,7 @@ func (r repository) verifyQuote(ctx context.Context, req ReserveRequest, q reser
 	if err := VerifyQuoteEvidence(ctx, state, in); err != nil {
 		return in, err
 	}
-	in.Price = price
+	in.Price, in.contract = price, contract
 	return in, nil
 }
 
@@ -256,13 +298,22 @@ func (r repository) consumeQuote(ctx context.Context, req ReserveRequest, retire
 	return err
 }
 
+func offeringDispatchCapability(capability string) string {
+	if capability == "image_generation" || capability == "image_edit" {
+		return `(capability=$2 OR (capability IN ('image_generation','image_edit') AND EXISTS (
+			SELECT 1 FROM public.model_current_configurations c WHERE c.offering_id=model_offerings.id
+			AND (c.execution_constraints->'platform_image_modes') ? $2)))`
+	}
+	return `capability=$2`
+}
+
 func (r repository) postpayOffering(ctx context.Context, modelID, capability string) (string, error) {
 	var offeringID string
 	predicate := `id=public.offering_id_for_legacy_model_key($1)`
 	if storeUUID.MatchString(modelID) {
 		predicate = `id=($1::text)::uuid`
 	}
-	err := r.tx.QueryRow(ctx, `SELECT id::text FROM public.model_offerings WHERE `+predicate+` AND capability=$2 AND status='published' FOR SHARE`, modelID, capability).Scan(&offeringID)
+	err := r.tx.QueryRow(ctx, `SELECT id::text FROM public.model_offerings WHERE `+predicate+` AND `+offeringDispatchCapability(capability)+` AND status='published' FOR SHARE`, modelID, capability).Scan(&offeringID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", ErrAdmission
 	}
@@ -272,7 +323,7 @@ func (r repository) postpayOffering(ctx context.Context, modelID, capability str
 func (r repository) lockAcceptedOffering(ctx context.Context, model models.AcceptedModel, capability string) error {
 	var present int
 	err := r.tx.QueryRow(ctx, `SELECT 1 FROM public.model_offerings
-		WHERE id=($1::text)::uuid AND capability=$2 AND status='published' FOR SHARE`, model.OfferingID, capability).Scan(&present)
+		WHERE id=($1::text)::uuid AND `+offeringDispatchCapability(capability)+` AND status='published' FOR SHARE`, model.OfferingID, capability).Scan(&present)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrAdmission
 	}
@@ -295,14 +346,6 @@ func (r repository) lockAcceptedCallName(ctx context.Context, model models.Accep
 		return ErrStoreConflict
 	}
 	return err
-}
-
-func (r repository) checkPostpayKey(ctx context.Context, keyID, userID, offeringID, maximum string) error {
-	activationAvailable, err := r.activationAvailable(ctx)
-	if err != nil {
-		return err
-	}
-	return r.checkKeyLiabilities(ctx, keyID, userID, offeringID, maximum, activationAvailable)
 }
 
 // ErrPriorUsagePending is retained for protocol error compatibility.
@@ -335,11 +378,13 @@ func (r repository) checkKeyLiabilities(ctx context.Context, keyID, userID, offe
 		THEN (k.points_limit IS NULL OR k.consumed_points+k.reserved_points+liabilities.points<k.points_limit)
 		ELSE (k.points_limit IS NULL OR k.consumed_points+k.reserved_points+NULLIF($4,'')::numeric+liabilities.points<=k.points_limit) END
 		FROM public.api_keys k
-		CROSS JOIN LATERAL (SELECT COALESCE(SUM(COALESCE(j.due_points, CASE
+		CROSS JOIN LATERAL (SELECT COALESCE(SUM(GREATEST(CASE WHEN `+dispatchStatementPricedSQL+` OR
+			(j.capability IN ('image_generation','image_edit','video_generation') AND j.reserved_points>0) THEN j.reserved_points END, COALESCE(j.due_points, CASE
+			WHEN `+dispatchStatementPricedSQL+` OR (j.capability IN ('image_generation','image_edit','video_generation') AND j.reserved_points>0) THEN NULL
 			WHEN j.capability='video_generation' AND j.quoted_points=0
 			 AND c.dispatch_constraints #>> '{quote_contract,optional_seconds}'='true'
 			 AND NOT (COALESCE(j.validated_parameters,'{}'::jsonb) ?| ARRAY['count','duration','seconds']) THEN NULL
-			ELSE COALESCE(`+ceilings+`) END)),0) AS points
+			ELSE COALESCE(`+ceilings+`) END))),0) AS points
 			FROM public.generation_jobs j
 			LEFT JOIN public.quotes q ON q.id=j.quote_id
 			JOIN public.upstream_calls c ON c.job_id=j.id AND c.sequence_no=1
@@ -392,7 +437,9 @@ func (r repository) insertPostpayIntent(ctx context.Context, req PostpayRequest,
 		if priceID == job.activationID {
 			priceID = ""
 		}
-		if err := r.tx.QueryRow(ctx, `INSERT INTO public.generation_jobs
+		// Insert the job and its first dispatch in one round trip. The CTE
+		// preserves the same transaction and returns both generated IDs.
+		query := `WITH inserted AS (INSERT INTO public.generation_jobs
 			(id,user_id,api_key_id,quote_id,offering_id,price_version_id,model_billing_snapshot,capability,status,idempotency_key,request_fingerprint,validated_parameters,quoted_points,reserved_points)
 			SELECT gen_random_uuid(),$1,NULLIF($2,'')::uuid,NULLIF($3,'')::uuid,c.offering_id,NULLIF($12,'')::uuid,
 			       jsonb_build_object('config_token',c.config_token,'max_points',c.max_points) ||
@@ -401,14 +448,23 @@ func (r repository) insertPostpayIntent(ctx context.Context, req PostpayRequest,
 			       ELSE jsonb_build_object('billing_unit',c.billing_unit,'pricing_rule',c.pricing_rule,
 			                               'upstream_reference',c.upstream_reference) END,
 			       $6,'submitting',$7,$8,$9,$10::text::numeric,$11::text::numeric
-			FROM public.model_current_configurations c WHERE c.offering_id=$4 AND c.config_token=$5 RETURNING id::text`,
-			req.UserID, req.KeyID, req.QuoteID, job.Price.OfferingID, job.activationID, req.Capability, req.IdempotencyKey, req.RequestFingerprint, req.RequestParameters, quoted, hold.String(), priceID).Scan(&job.JobID); err != nil {
-			return err
+			FROM public.model_current_configurations c WHERE c.offering_id=$4 AND c.config_token=$5 RETURNING id)
+			INSERT INTO public.upstream_calls
+			(id,job_id,sequence_no,credential_scope,upstream_model_id,status,request_fingerprint,dispatch_constraints,dispatch_pricing`
+		args := []any{req.UserID, req.KeyID, req.QuoteID, job.Price.OfferingID, job.activationID, req.Capability, req.IdempotencyKey, req.RequestFingerprint, req.RequestParameters, quoted, hold.String(), priceID,
+			job.CredentialScope, job.UpstreamModel, req.RequestFingerprint, job.constraints, job.catalogModel}
+		values := ` SELECT gen_random_uuid(),id,1,$13,$14,'submitting',$15,$16,$17`
+		if job.CredentialScope == models.XiaoxiaoCatalogScope {
+			query += `,provider`
+			values += `,'xiaoxiao'`
+			if job.xiaoxiaoTerms != nil {
+				query += `,xiaoxiao_statement_quota_per_cny`
+				values += `,$18`
+				args = append(args, int64(job.xiaoxiaoTerms.QuotaPerCNY))
+			}
 		}
-		return r.tx.QueryRow(ctx, `INSERT INTO public.upstream_calls
-			(id,job_id,sequence_no,credential_scope,upstream_model_id,status,request_fingerprint,dispatch_constraints,dispatch_pricing)
-			VALUES (gen_random_uuid(),$1,1,$2,$3,'submitting',$4,$5,$6) RETURNING id::text`,
-			job.JobID, job.CredentialScope, job.UpstreamModel, req.RequestFingerprint, job.constraints, job.catalogModel).Scan(&job.CallID)
+		query += `)` + values + ` FROM inserted RETURNING job_id::text,id::text`
+		return r.tx.QueryRow(ctx, query, args...).Scan(&job.JobID, &job.CallID)
 	}
 	if err := r.tx.QueryRow(ctx, `INSERT INTO public.generation_jobs
 		(id,user_id,api_key_id,quote_id,offering_id,price_version_id,capability,status,idempotency_key,request_fingerprint,validated_parameters,quoted_points,reserved_points)

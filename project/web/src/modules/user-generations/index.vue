@@ -12,16 +12,18 @@ import GenerationParameters from '../generations/GenerationParameters.vue'
 import GenerationProgress from '../generations/GenerationProgress.vue'
 
 const props = defineProps<{ state: WorkspaceState }>()
-const filters = [
+const baseFilters = [
   { key: 'all', label: '全部', countKey: 'all' },
   { key: 'running', label: '生成中', countKey: 'in_progress' },
   { key: 'downloadable', label: '可下载', countKey: 'download_available' },
   { key: 'unfinished', label: '未完成', countKey: 'unfinished' },
 ] as const
+const filters = baseFilters
 type FilterKey = typeof filters[number]['key']
 type CountKey = typeof filters[number]['countKey']
 const activeFilter = computed<FilterKey>(() => props.state.generationDownloadable ? 'downloadable'
-  : props.state.generationUnfinished ? 'unfinished' : props.state.generationStatus === 'in_progress' ? 'running' : 'all')
+  : props.state.generationUnfinished ? 'unfinished' : props.state.generationStatus === 'in_progress' ? 'running'
+  : 'all')
 
 function filterCount(key: CountKey) {
   return formatBusinessNumber(props.state.generationSummary?.[key])
@@ -51,6 +53,7 @@ function resultLabel(task: Generation) {
   if (task.result_state === 'pending' || task.delivery_status === 'pending' || (!task.result_state && processingStatuses.has(task.status))) return '等待结果'
   return '暂无可下载结果'
 }
+
 function chargedWithoutDelivery(task: Generation) {
   const actual = task.actual_charged_points ?? ''
   return !!task.delivery_status && task.delivery_status !== 'delivered' && !canSave(task) && task.result_state !== 'expired' &&
@@ -184,7 +187,7 @@ onScopeDispose(clearPreview)
            <a-alert v-if="chargedWithoutDelivery(state.selectedGeneration)" class="delivery-notice" type="warning" show-icon
              message="此任务已有实扣积分，但尚未交付结果。" />
           <p v-if="state.selectedGeneration.result_expires_at && (canSave(state.selectedGeneration) || state.selectedGeneration.result_state === 'expired')" class="muted result-expiry">
-            {{ state.selectedGeneration.result_state === 'expired' ? '过期时间' : '可下载至' }}：{{ state.formatTime(state.selectedGeneration.result_expires_at) }}
+            {{ state.selectedGeneration.result_state === 'expired' ? '过期时间' : state.selectedGeneration.type === 'text' ? '可查看至' : '可下载至' }}：{{ state.formatTime(state.selectedGeneration.result_expires_at) }}
           </p>
           <div v-if="canSave(state.selectedGeneration)" class="preview-frame">
             <template v-if="preview">
@@ -210,7 +213,7 @@ onScopeDispose(clearPreview)
             <span class="model-label"><ModelIcon :model-id="state.selectedGeneration.model_id || state.selectedGeneration.model" :upstream="state.selectedGeneration.icon" />{{ state.publicText(state.selectedGeneration.model, 120) }}</span>
           </a-descriptions-item>
             <a-descriptions-item label="任务状态">{{ taskDeliveryProgressLabel(state.selectedGeneration) }}<div v-if="upstreamQueueNote(state.selectedGeneration)" class="muted">{{ upstreamQueueNote(state.selectedGeneration) }}</div></a-descriptions-item>
-            <a-descriptions-item label="账务状态">{{ taskSettlementLabel(state.selectedGeneration) }}<div v-if="taskSettlementReason(state.selectedGeneration.settlement_status)" class="muted">{{ taskSettlementReason(state.selectedGeneration.settlement_status) }}</div></a-descriptions-item>
+             <a-descriptions-item label="账务状态">{{ taskSettlementLabel(state.selectedGeneration) }}<div v-if="state.selectedGeneration.settlement_status === 'awaiting_bill'" class="muted">正在等待本次请求的结算账单。结果交付不必等待结算完成。</div><div v-else-if="taskSettlementReason(state.selectedGeneration.settlement_status)" class="muted">{{ taskSettlementReason(state.selectedGeneration.settlement_status) }}</div></a-descriptions-item>
           <a-descriptions-item label="创建时间">{{ state.formatTime(state.selectedGeneration.created_at) }}</a-descriptions-item>
           <a-descriptions-item label="最后更新">{{ state.formatTime(state.selectedGeneration.updated_at) }}</a-descriptions-item>
           <a-descriptions-item label="任务 ID"><code class="task-id">{{ state.publicText(state.selectedGeneration.id, 120) }}</code></a-descriptions-item>

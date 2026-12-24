@@ -1,0 +1,395 @@
+package generation
+
+import (
+	"context"
+	"os"
+	"testing"
+	"time"
+
+	"ai-drama-studio-server/internal/models"
+	"ai-drama-studio-server/internal/pricing"
+	"ai-drama-studio-server/internal/testdb"
+	"ai-drama-studio-server/internal/upstreammedia"
+	"ai-drama-studio-server/internal/wallet"
+	"ai-drama-studio-server/internal/xiaoxiao"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// Exercise the real locking, settlement, wallet and Key SQL against temporary
+// relations. This test never sends a generation or provider status request.
+func TestXiaoxiaoHeldVideoSettlementPostgres(t *testing.T) {
+	url := os.Getenv("GENERATION_TEST_DATABASE_URL")
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	var tx pgx.Tx
+	var err error
+	if socket := os.Getenv("XIAOXIAO_VIDEO_TEST_SOCKET_DIR"); socket != "" {
+		cfg, configErr := pgx.ParseConfig("host=" + socket + " port=5432 user=postgres dbname=postgres sslmode=disable")
+		if configErr != nil || cfg.Host != socket || len(cfg.Fallbacks) != 0 || len(socket) == 0 || socket[0] != '/' {
+			t.Fatal("requires isolated Unix socket")
+		}
+		conn, connErr := pgx.ConnectConfig(ctx, cfg)
+		if connErr != nil {
+			t.Fatal(connErr)
+		}
+		defer conn.Close(context.Background())
+		var marker bool
+		if err := conn.QueryRow(ctx, `SELECT isolated FROM public.xiaoxiao_video_test_marker`).Scan(&marker); err != nil || !marker {
+			t.Fatal("requires isolated Xiaoxiao video test marker")
+		}
+		tx, err = conn.Begin(ctx)
+	} else {
+		if url == "" {
+			t.Skip("neither disposable local database nor isolated PGlite socket configured")
+		}
+		if err := testdb.Validate(url); err != nil {
+			t.Fatal(err)
+		}
+		pool, poolErr := pgxpool.New(ctx, url)
+		if poolErr != nil {
+			t.Fatal(poolErr)
+		}
+		defer pool.Close()
+		if err := testdb.VerifyConnected(ctx, pool); err != nil {
+			t.Fatal(err)
+		}
+		tx, err = pool.Begin(ctx)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.Background())
+	for _, sql := range []string{
+		`CREATE TEMP TABLE users (id uuid PRIMARY KEY)`,
+		`CREATE TEMP TABLE api_keys (id uuid PRIMARY KEY, user_id uuid, points_limit numeric,
+			consumed_points numeric DEFAULT 0, reserved_points numeric DEFAULT 0)`,
+		`CREATE TEMP TABLE wallets (user_id uuid PRIMARY KEY, available_points numeric DEFAULT 0,
+			reserved_points numeric DEFAULT 0, version int DEFAULT 0, updated_at timestamptz)`,
+		`CREATE TEMP TABLE wallet_ledger (id uuid PRIMARY KEY, entry_type text, source_id uuid, user_id uuid,
+			delta_available numeric, delta_reserved numeric, available_after numeric, reserved_after numeric, description text,
+			UNIQUE(entry_type,source_id))`,
+		`CREATE TEMP TABLE price_versions (id uuid PRIMARY KEY, offering_id uuid, billing_unit text, pricing_rule jsonb, upstream_reference jsonb)`,
+		`CREATE TEMP TABLE generation_jobs (id uuid PRIMARY KEY, user_id uuid, api_key_id uuid, reservation_id uuid,
+			capability text, offering_id uuid, price_version_id uuid, status text, request_fingerprint text DEFAULT 'same',
+			upstream_request_id text, upstream_task_id text, due_points numeric(20,6), charged_points numeric(20,6) DEFAULT 0,
+			reserved_points numeric, result_reference text, result_expires_at timestamptz, error_code text, completed_at timestamptz, updated_at timestamptz)`,
+		`CREATE TEMP TABLE upstream_calls (id uuid PRIMARY KEY, job_id uuid, sequence_no int DEFAULT 1, status text,
+			provider text, credential_scope text, request_fingerprint text DEFAULT 'same', upstream_request_id text, upstream_task_id text,
+			dispatch_constraints jsonb, consume_raw numeric, refund_raw numeric, reconciliation_status text, completed_at timestamptz, observed_result jsonb)`,
+		`CREATE TEMP TABLE usage_records (id uuid PRIMARY KEY, job_id uuid, upstream_call_id uuid, sequence_no int, source text,
+			upstream_request_id text, upstream_event_id text, usage_dimensions jsonb, upstream_consume numeric, upstream_refund numeric,
+			reconciliation_status text, occurred_at timestamptz, user_charged_points numeric DEFAULT 0, UNIQUE(job_id,sequence_no))`,
+	} {
+		if _, err := tx.Exec(ctx, sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hold, err := wallet.ParseAmount("2.500000")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name                          string
+		seconds                       uint64
+		charge, available, unusedHold string
+	}{
+		{"full duration", 5, "2.500000", "7.500000", "0"},
+		{"shorter output", 4, "2.000000", "8.000000", "0.5"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture, err := tx.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer fixture.Rollback(context.Background())
+			for _, step := range []struct {
+				query string
+				args  []any
+			}{
+				{`INSERT INTO pg_temp.users VALUES ($1)`, []any{testUser}},
+				{`INSERT INTO pg_temp.api_keys (id,user_id,points_limit) VALUES ($1,$2,5)`, []any{testKey, testUser}},
+				{`INSERT INTO pg_temp.wallets (user_id,available_points) VALUES ($1,10)`, []any{testUser}},
+				{`INSERT INTO pg_temp.price_versions VALUES ($1,$2,'second','{"unit":"second","per_second":"0.5"}',
+					'{"provider":"xiaoxiao","billing_mode":"response_usage"}')`, []any{testPrice, testOffering}},
+				{`INSERT INTO pg_temp.generation_jobs (id,user_id,api_key_id,capability,offering_id,price_version_id,status,reserved_points,upstream_task_id)
+					VALUES ($1,$2,$3,'video_generation',$4,$5,'running',2.5,'task_1')`, []any{testJob, testUser, testKey, testOffering, testPrice}},
+				{`INSERT INTO pg_temp.upstream_calls (id,job_id,status,provider,credential_scope,upstream_task_id)
+					VALUES ($1,$2,'running','xiaoxiao','channel:xiaoxiao','task_1')`, []any{testCall, testJob}},
+			} {
+				if _, err := fixture.Exec(ctx, step.query, step.args...); err != nil {
+					t.Fatal(err)
+				}
+			}
+			db := keyLiabilityFixtureTx{fixture}
+			if err := wallet.HoldPostpayTx(ctx, db, testUser, testJob, hold); err != nil {
+				t.Fatal(err)
+			}
+			d := dispatchRecord{Model: "h3-video", TaskID: "task_1", Scope: models.XiaoxiaoCatalogScope, RequestParameters: []byte(`{"count":5}`)}
+			o, err := xiaoxiaoVideoObservation(d, dispatchContract{ResponseUnit: pricing.Second}, upstreammedia.VideoStatus{
+				TaskID: d.TaskID, Status: "succeeded", Height: 480, DurationSeconds: tc.seconds,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			expires := time.Now().UTC().Add(time.Hour).Truncate(time.Microsecond)
+			req := PostpaySettlementRequest{UserID: testUser, JobID: testJob, CallID: testCall, Usage: o.Usage,
+				Evidence: &PostpayEvidence{Source: "upstream_response", ResultReference: o.Reference, ResultExpiresAt: &expires}}
+			for _, replay := range []bool{false, true} {
+				got, err := (Store{}).SettlePostpayTx(ctx, db, req)
+				if err != nil || got.Status != Succeeded || got.Replayed != replay || got.ChargedPoints.String() != tc.charge {
+					t.Fatalf("replay=%v settlement=%+v err=%v", replay, got, err)
+				}
+			}
+			var ok bool
+			err = fixture.QueryRow(ctx, `SELECT j.status='succeeded' AND j.charged_points=$2::text::numeric AND j.reserved_points=0
+				AND w.available_points=$3::text::numeric AND w.reserved_points=0
+				AND k.consumed_points=$2::text::numeric AND k.reserved_points=0
+				AND u.source='upstream_response' AND u.user_charged_points=$2::text::numeric
+				AND (SELECT count(*) FROM pg_temp.wallet_ledger WHERE source_id=j.id)=2
+				AND EXISTS (SELECT 1 FROM pg_temp.wallet_ledger WHERE source_id=j.id AND entry_type='generation_charge'
+					AND delta_available=$4::text::numeric AND delta_reserved=-2.5)
+				FROM pg_temp.generation_jobs j JOIN pg_temp.wallets w ON w.user_id=j.user_id
+				JOIN pg_temp.api_keys k ON k.id=j.api_key_id JOIN pg_temp.usage_records u ON u.job_id=j.id
+				WHERE j.id=$1`, testJob, tc.charge, tc.available, tc.unusedHold).Scan(&ok)
+			if err != nil || !ok {
+				t.Fatalf("wallet, Key, or ledger mismatch after settlement and replay: %v", err)
+			}
+		})
+	}
+	for _, status := range []string{"succeeded", "failed"} {
+		t.Run("Omni "+status, func(t *testing.T) {
+			fixture, err := tx.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer fixture.Rollback(context.Background())
+			for _, step := range []struct {
+				query string
+				args  []any
+			}{
+				{`INSERT INTO pg_temp.users VALUES ($1)`, []any{testUser}},
+				{`INSERT INTO pg_temp.api_keys (id,user_id,points_limit) VALUES ($1,$2,5)`, []any{testKey, testUser}},
+				{`INSERT INTO pg_temp.wallets (user_id,available_points) VALUES ($1,10)`, []any{testUser}},
+				{`INSERT INTO pg_temp.price_versions VALUES ($1,$2,'request','{"unit":"request","per_request":"0.44"}',
+					'{"provider":"xiaoxiao","billing_mode":"response_usage"}')`, []any{testPrice, testOffering}},
+				{`INSERT INTO pg_temp.generation_jobs (id,user_id,api_key_id,capability,offering_id,price_version_id,status,reserved_points,upstream_task_id)
+					VALUES ($1,$2,$3,'video_generation',$4,$5,'running',0.44,'task_1')`, []any{testJob, testUser, testKey, testOffering, testPrice}},
+				{`INSERT INTO pg_temp.upstream_calls (id,job_id,status,provider,credential_scope,upstream_task_id)
+					VALUES ($1,$2,'running','xiaoxiao','channel:xiaoxiao','task_1')`, []any{testCall, testJob}},
+			} {
+				if _, err := fixture.Exec(ctx, step.query, step.args...); err != nil {
+					t.Fatal(err)
+				}
+			}
+			db := keyLiabilityFixtureTx{fixture}
+			hold, _ := wallet.ParseAmount("0.44")
+			if err := wallet.HoldPostpayTx(ctx, db, testUser, testJob, hold); err != nil {
+				t.Fatal(err)
+			}
+			spec := omniVideoContract()
+			d := dispatchRecord{JobID: testJob, CallID: testCall, Model: spec.Model, TaskID: "task_1", Scope: models.XiaoxiaoCatalogScope,
+				RequestParameters: []byte(`{"count":11,"resolution":"1080p"}`)}
+			o, err := xiaoxiaoVideoObservation(d, dispatchContract{ResponseUnit: pricing.Request, XiaoxiaoVideo: &spec}, upstreammedia.VideoStatus{
+				TaskID: d.TaskID, Status: status, DurationSeconds: 11,
+			})
+			charge, balance, records := "0", "10", 0
+			if status == "succeeded" {
+				if err != nil || o.Usage != (pricing.Usage{Requests: 1}) {
+					t.Fatalf("expected one request, got %+v %v", o, err)
+				}
+				expires := time.Now().UTC().Add(time.Hour).Truncate(time.Microsecond)
+				req := PostpaySettlementRequest{UserID: testUser, JobID: testJob, CallID: testCall, Usage: o.Usage,
+					Evidence: &PostpayEvidence{Source: "upstream_response", ResultReference: o.Reference, ResultExpiresAt: &expires}}
+				for _, replay := range []bool{false, true} {
+					got, err := (Store{}).SettlePostpayTx(ctx, db, req)
+					if err != nil || got.Status != Succeeded || got.Replayed != replay || got.ChargedPoints.String() != "0.440000" {
+						t.Fatalf("replay=%v settlement=%+v err=%v", replay, got, err)
+					}
+				}
+				charge, balance, records = "0.44", "9.56", 1
+			} else {
+				if err != ErrEvidence {
+					t.Fatalf("failed output yielded settlement evidence: %+v %v", o, err)
+				}
+				for _, dispatch := range []bool{true, false} {
+					got, err := (repository{tx: db}).markDispatchFailed(ctx, d, "UPSTREAM_FAILED")
+					if got != dispatch || err != nil {
+						t.Fatalf("failure expected transition %v, got %v %v", dispatch, got, err)
+					}
+				}
+			}
+			var ok bool
+			err = fixture.QueryRow(ctx, `SELECT j.status=$2 AND j.charged_points=$3::text::numeric AND j.reserved_points=0
+				AND w.available_points=$4::text::numeric AND w.reserved_points=0 AND k.consumed_points=$3::text::numeric
+				AND (SELECT count(*) FROM pg_temp.usage_records WHERE job_id=j.id)=$5
+				AND (SELECT count(*) FROM pg_temp.wallet_ledger WHERE source_id=j.id AND entry_type='generation_charge')=$5
+				FROM pg_temp.generation_jobs j JOIN pg_temp.wallets w ON w.user_id=j.user_id
+				JOIN pg_temp.api_keys k ON k.id=j.api_key_id WHERE j.id=$1`, testJob, status, charge, balance, records).Scan(&ok)
+			if err != nil || !ok {
+				t.Fatalf("wallet, Key, or ledger mismatch after %s and replay: %v", status, err)
+			}
+		})
+	}
+}
+
+func TestXiaoxiaoFinalStatementPostgres(t *testing.T) {
+	url := os.Getenv("GENERATION_TEST_DATABASE_URL")
+	if url == "" {
+		t.Skip("GENERATION_TEST_DATABASE_URL not configured")
+	}
+	if err := testdb.Validate(url); err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	pool, err := pgxpool.New(ctx, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	if err := testdb.VerifyConnected(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.Background())
+	for _, sql := range []string{
+		`CREATE TEMP TABLE users (id uuid PRIMARY KEY)`,
+		`CREATE TEMP TABLE api_keys (id uuid PRIMARY KEY,user_id uuid,points_limit numeric,consumed_points numeric DEFAULT 0,reserved_points numeric DEFAULT 0)`,
+		`CREATE TEMP TABLE wallets (user_id uuid PRIMARY KEY,available_points numeric DEFAULT 0,reserved_points numeric DEFAULT 0,version int DEFAULT 0,updated_at timestamptz)`,
+		`CREATE TEMP TABLE wallet_ledger (id uuid PRIMARY KEY,entry_type text,source_id uuid,user_id uuid,delta_available numeric,delta_reserved numeric,
+		 available_after numeric,reserved_after numeric,description text,UNIQUE(entry_type,source_id))`,
+		`CREATE TEMP TABLE price_versions (id uuid PRIMARY KEY,offering_id uuid,billing_unit text,pricing_rule jsonb,upstream_reference jsonb)`,
+		`CREATE TEMP TABLE generation_jobs (id uuid PRIMARY KEY,user_id uuid,api_key_id uuid,reservation_id uuid,capability text,offering_id uuid,price_version_id uuid,status text,
+		 request_fingerprint text DEFAULT 'same',upstream_request_id text,upstream_task_id text,due_points numeric(20,6),charged_points numeric(20,6) DEFAULT 0,
+		 reserved_points numeric(20,6) DEFAULT 0,result_reference text,result_expires_at timestamptz,error_code text,completed_at timestamptz,
+		 updated_at timestamptz,task_completed_at timestamptz,billing_pending_since timestamptz,created_at timestamptz DEFAULT now(),validated_parameters jsonb,
+		 model_billing_snapshot jsonb DEFAULT '{}')`,
+		`CREATE TEMP TABLE upstream_calls (id uuid PRIMARY KEY,job_id uuid,sequence_no int DEFAULT 1,status text,provider text,credential_scope text,
+		 upstream_model_id text,request_fingerprint text DEFAULT 'same',upstream_request_id text,upstream_task_id text,dispatch_constraints jsonb,dispatch_pricing jsonb,
+		 consume_raw numeric(30,12) DEFAULT 0,refund_raw numeric(30,12) DEFAULT 0,reconciliation_status text,completed_at timestamptz,submitted_at timestamptz,
+		 observed_result jsonb,dispatch_review_id uuid,xiaoxiao_statement_quota_per_cny bigint,xiaoxiao_statement_checked_at timestamptz)`,
+		`CREATE TEMP TABLE usage_records (id uuid PRIMARY KEY,job_id uuid,upstream_call_id uuid,sequence_no int,source text,
+		 upstream_request_id text,upstream_event_id text,usage_dimensions jsonb,upstream_consume numeric,upstream_refund numeric,reconciliation_status text,
+		 occurred_at timestamptz,user_charged_points numeric DEFAULT 0,UNIQUE(job_id,sequence_no))`,
+		`CREATE TEMP TABLE xiaoxiao_statement_confirmations (call_id uuid PRIMARY KEY,request_id text UNIQUE,provider_model text,log_id bigint,quota bigint,
+		 quota_per_cny bigint,markup_percent numeric,final_points numeric(20,6),matched_tier text,refund_quota bigint DEFAULT 0)`,
+		`CREATE TEMP TABLE xiaoxiao_billing_adjustments (id uuid DEFAULT gen_random_uuid(),job_id uuid,call_id uuid,request_id text,net_quota bigint,refund_quota bigint,effective_points numeric,delta_points numeric)`,
+	} {
+		if _, err = tx.Exec(ctx, sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		name, initialWallet, initialKey, after, charge string
+		quota                                          int64
+	}{
+		{"refund excess hold", "10", "10", "9", "1", 400000},
+		{"collect top up", "10", "10", "7", "3", 1200000},
+		{"explicit zero releases all", "2.5", "10", "2.5", "0", 0},
+		{"microcharge from observed token quota applies a percentage once", "10", "10", "9.999970", "0.000030", 12},
+		{"insufficient funds preserve confirmed cost", "2.5", "10", "7", "3", 1200000},
+		{"insufficient Key limit preserves confirmed cost", "10", "2.5", "7", "3", 1200000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture, err := tx.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer fixture.Rollback(context.Background())
+			db := keyLiabilityFixtureTx{fixture}
+			r := repository{tx: db}
+			exec := func(sql string, args ...any) {
+				t.Helper()
+				if _, err := fixture.Exec(ctx, sql, args...); err != nil {
+					t.Fatal(err)
+				}
+			}
+			exec(`INSERT INTO pg_temp.users VALUES ($1)`, testUser)
+			exec(`INSERT INTO pg_temp.api_keys (id,user_id,points_limit) VALUES ($1,$2,$3::text::numeric)`, testKey, testUser, tc.initialKey)
+			exec(`INSERT INTO pg_temp.wallets (user_id,available_points) VALUES ($1,$2::text::numeric)`, testUser, tc.initialWallet)
+			exec(`INSERT INTO pg_temp.price_versions VALUES ($1,$2,'second','{"unit":"second","per_second":"0.5"}',
+			 '{"provider":"xiaoxiao","billing_mode":"xiaoxiao_statement","xiaoxiao_statement_markup_percent":"25"}')`, testPrice, testOffering)
+			exec(`INSERT INTO pg_temp.generation_jobs (id,user_id,api_key_id,capability,offering_id,price_version_id,status,reserved_points,upstream_task_id,upstream_request_id)
+			 VALUES ($1,$2,$3,'video_generation',$4,$5,'running',2.5,'task','request')`, testJob, testUser, testKey, testOffering, testPrice)
+			exec(`INSERT INTO pg_temp.upstream_calls (id,job_id,status,provider,credential_scope,upstream_task_id,upstream_request_id,upstream_model_id,xiaoxiao_statement_quota_per_cny)
+			 VALUES ($1,$2,'running','xiaoxiao','channel:xiaoxiao','task','request','h3-video',500000)`, testCall, testJob)
+			hold, _ := wallet.ParseAmount("2.5")
+			if err := wallet.HoldPostpayTx(ctx, db, testUser, testJob, hold); err != nil {
+				t.Fatal(err)
+			}
+			obs := observedGeneration{Usage: pricing.Usage{Seconds: 4}, RequestedSeconds: 5, Reference: "xiaoxiao-video:task"}
+			d := dispatchRecord{JobID: testJob, CallID: testCall, Scope: models.XiaoxiaoCatalogScope, Capability: "video_generation", Model: "h3-video", RequestID: "request", TaskID: "task"}
+			raw, err := r.encodeObservation(ctx, &obs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := r.recordObservation(ctx, d, raw); err != nil {
+				t.Fatal(err)
+			}
+			// The panel reuses its local log ID for a distinct exact request.
+			// Keep request_id and call_id unique; log_id is evidence, not identity.
+			exec(`INSERT INTO pg_temp.xiaoxiao_statement_confirmations
+				(call_id,request_id,provider_model,log_id,quota,quota_per_cny,markup_percent,final_points,matched_tier)
+				VALUES ('95000000-0000-4000-8000-000000000101','prior-request','h3-video',1,10,500000,25,0.000025,'prior')`)
+			got, err := r.readDispatch(ctx, testUser, testKey, testJob, true)
+			if err != nil || !got.Downloadable || got.Status != "settlement_pending" || got.XiaoxiaoTerms == nil || got.XiaoxiaoTerms.Markup != "25" {
+				t.Fatalf("delivery should already be available: %+v / %v", got, err)
+			}
+			for range 2 {
+				if err := r.postXiaoxiaoProvisional(ctx, testUser, d); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var provisional bool
+			err = fixture.QueryRow(ctx, `SELECT j.status='settlement_pending' AND j.reserved_points=0 AND j.charged_points=2
+              AND w.available_points=$1::text::numeric-2 AND w.reserved_points=0 AND k.consumed_points=2
+              AND (SELECT count(*) FROM pg_temp.wallet_ledger WHERE entry_type='generation_charge')=1
+              FROM pg_temp.generation_jobs j JOIN pg_temp.wallets w ON w.user_id=j.user_id JOIN pg_temp.api_keys k ON k.id=j.api_key_id`, tc.initialWallet).Scan(&provisional)
+			if err != nil || !provisional {
+				t.Fatalf("provisional charge mismatch: %v", err)
+			}
+			if claimed, confirmed, err := r.claimXiaoxiaoStatement(ctx, testUser, d); !claimed || confirmed || err != nil {
+				t.Fatalf("claim = %t / %t / %v", claimed, confirmed, err)
+			}
+			if claimed, _, err := r.claimXiaoxiaoStatement(ctx, testUser, d); claimed || err != nil {
+				t.Fatalf("replay claim = %t / %v", claimed, err)
+			}
+			evidence := xiaoxiao.BillingEvidence{Source: xiaoxiao.BillingEvidenceLog, RequestID: d.RequestID, ModelName: d.Model, LogType: 2, LogID: 1, Quota: tc.quota, BillingSource: "wallet", MatchedTier: "standard"}
+			if tc.charge == "0" || tc.charge == "0.000030" || tc.charge == "1" {
+				evidence.RefundQuota = 1
+			}
+			if tc.charge == "3" && (tc.initialWallet == "2.5" || tc.initialKey == "2.5") {
+				attempt, err := fixture.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				err = (repository{tx: keyLiabilityFixtureTx{attempt}}).applyXiaoxiaoStatement(ctx, testUser, d, *got.XiaoxiaoTerms, &evidence)
+				if err == nil {
+					t.Fatal("expected insufficient funds or key limit")
+				}
+				_ = attempt.Rollback(ctx)
+				exec(`UPDATE pg_temp.wallets SET available_points=8`)
+				exec(`UPDATE pg_temp.api_keys SET points_limit=10`)
+			}
+			if err := r.applyXiaoxiaoStatement(ctx, testUser, d, *got.XiaoxiaoTerms, &evidence); err != nil {
+				t.Fatal(err)
+			}
+			if err := r.applyXiaoxiaoStatement(ctx, testUser, d, *got.XiaoxiaoTerms, nil); err != nil {
+				t.Fatal(err)
+			}
+			var final bool
+			err = fixture.QueryRow(ctx, `SELECT j.status='succeeded' AND j.reserved_points=0 AND j.charged_points=$1::text::numeric
+			 AND w.reserved_points=0 AND w.available_points=$2::text::numeric AND k.consumed_points=$1::text::numeric
+			 AND (SELECT count(*) FROM pg_temp.xiaoxiao_statement_confirmations WHERE matched_tier='standard')=1
+			 AND (SELECT count(*) FROM pg_temp.wallet_ledger WHERE entry_type='generation_charge')=1
+			 AND (SELECT count(*) FROM pg_temp.wallet_ledger WHERE entry_type='generation_statement_adjustment')=1
+			 FROM pg_temp.generation_jobs j JOIN pg_temp.wallets w ON w.user_id=j.user_id JOIN pg_temp.api_keys k ON k.id=j.api_key_id`, tc.charge, tc.after).Scan(&final)
+			if err != nil || !final {
+				t.Fatalf("final, wallet, key or exact-once mismatch: %v", err)
+			}
+		})
+	}
+}

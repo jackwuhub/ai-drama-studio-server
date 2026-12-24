@@ -30,6 +30,12 @@ func NewPublicStore(pool publicReadDB) PublicStore {
 	return PublicStore{repo: readRepository{db: pool}}
 }
 
+// XiaoxiaoOnly hides removed-provider offerings during the test database reset.
+func (s PublicStore) XiaoxiaoOnly() PublicStore {
+	s.repo.xiaoxiaoOnly = true
+	return s
+}
+
 func (s PublicStore) Available() bool { return s.repo.db != nil }
 
 // ReviewPreflight returns an operator diagnostics store for the same database
@@ -174,6 +180,10 @@ func (s PublicStore) findPublic(ctx context.Context, keyID string, allowedOfferi
 }
 
 func (s PublicStore) readPublic(ctx context.Context, keyID string, allowedOfferingIDs map[string]bool, now time.Time, filter, input string, explicit bool) ([]PublicModel, error) {
+	return s.readPublicProjection(ctx, keyID, allowedOfferingIDs, now, filter, input, explicit, nil)
+}
+
+func (s PublicStore) readPublicProjection(ctx context.Context, keyID string, allowedOfferingIDs map[string]bool, now time.Time, filter, input string, explicit bool, decorate func(*PublicModel, publicModelRow)) ([]PublicModel, error) {
 	result := make([]PublicModel, 0)
 	if !s.Available() {
 		return result, ErrReviewUnavailable
@@ -213,7 +223,7 @@ func (s PublicStore) readPublic(ctx context.Context, keyID string, allowedOfferi
 					item.Description = description
 				}
 			}
-			item.API = apiCapabilities(item.Capability, row.constraints)
+			item.API = publishedAPICapabilities(item.Capability, row.upstreamModel, row.constraints)
 			if publicationOnly(row.constraints) {
 				item.Price.MaxPoints = "" // there is no executable reservation ceiling
 			}
@@ -222,6 +232,8 @@ func (s PublicStore) readPublic(ctx context.Context, keyID string, allowedOfferi
 				if len(item.API) != 1 || item.API[0].Mode != videoUpscaleMode {
 					continue
 				}
+			} else if xiaoxiaoStatementConstraints(row.constraints) {
+				item.Price = publicStatementCatalogPrice(item.Price, row)
 			} else {
 				item.Price = publicCatalogPrice(item.Price, row.priceVersionRule)
 			}
@@ -240,6 +252,9 @@ func (s PublicStore) readPublic(ctx context.Context, keyID string, allowedOfferi
 			item.Icon = modelicon.ForModel(row.icon, row.upstreamModel)
 			item.MetricsModelID = row.upstreamModel
 			item.PublishedAt = row.publishedAt.UTC()
+			if decorate != nil {
+				decorate(&item, row)
+			}
 			result = append(result, item)
 		}
 	}

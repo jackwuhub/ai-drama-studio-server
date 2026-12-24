@@ -1,6 +1,7 @@
 package models
 
 import (
+	"encoding/json"
 	"math/big"
 	"regexp"
 	"strings"
@@ -108,7 +109,48 @@ func publicCatalogPrice(price PublicPrice, rawRule []byte) PublicPrice {
 	return price
 }
 
+func publicStatementCatalogPrice(price PublicPrice, row publicModelRow) PublicPrice {
+	price = xiaoxiaoStatementPublicPrice(price, row.priceVersionRule)
+	var schedule struct {
+		Rates json.RawMessage `json:"xiaoxiao_video_quote_rates"`
+	}
+	if row.capability != "video_generation" || json.Unmarshal(row.constraints, &schedule) != nil || len(schedule.Rates) == 0 {
+		return price
+	}
+	// For a resolution schedule the scalar rule is its highest-tier reserve,
+	// not a catalog rate. Never display it, even if the schedule is invalid.
+	price.Rule = xiaoxiaoStatementDisplay + TieredPublicRule
+	var pinned pricing.Rule
+	if price.Unit != string(pricing.Second) || publicationOnly(row.constraints) || reviewedVideoReference(row.constraints) ||
+		strictJSON(row.priceVersionRule, &pinned) != nil || hasDuplicateJSONKeys(row.priceVersionRule) {
+		return price
+	}
+	contract, err := activationQuoteContract(Activation{ID: row.offeringID, Capability: row.capability, MaxPoints: row.maxPoints,
+		Constraints: row.constraints, Price: pricing.Version{ID: row.offeringID, OfferingID: row.offeringID, Rule: pinned}})
+	if err != nil || len(contract.CatalogVideoQuoteRates) == 0 {
+		return price
+	}
+	var lowest *big.Rat
+	for _, resolution := range contract.AllowedParameters["resolution"].Values {
+		rate, _ := new(big.Rat).SetString(contract.CatalogVideoQuoteRates[resolution]) // validated by activationQuoteContract
+		if lowest == nil || rate.Cmp(lowest) < 0 {
+			lowest = rate
+		}
+	}
+	// Six fractional places in the rate and eight in the markup factor.
+	// Keep the exact display product; the hold and quote round separately.
+	points := strings.TrimRight(strings.TrimRight(lowest.Mul(lowest, xiaoxiaoMarkupFactor(contract.CatalogQuoteMarkup)).FloatString(14), "0"), ".")
+	price.Rule = xiaoxiaoStatementDisplay + "最低 " + points + " 积分 / 秒；目录估算按所选分辨率和时长计算。"
+	return price
+}
+
 func publicTokenRateRule(rule pricing.Rule) string {
+	if rule.Per1000000Input != "" || rule.Per1000000Output != "" {
+		if _, err := pricing.Calculate(rule, pricing.Usage{}); err != nil {
+			return TieredPublicRule
+		}
+		return "每 100 万 Token 参考积分：输入（含缓存） " + rule.Per1000000Input + "，输出 " + rule.Per1000000Output + "；按实际用量结算"
+	}
 	parts := make([]string, 0, 4)
 	for _, dim := range []struct{ label, value string }{
 		{"未缓存输入", rule.Per1000UncachedInput}, {"输出", rule.Per1000Output},

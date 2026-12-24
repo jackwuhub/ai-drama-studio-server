@@ -2,6 +2,7 @@ package generation
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -31,7 +32,7 @@ func (s *Service) recheckSavedProbeConfiguration(ctx context.Context, revision s
 	} else if _, err := tx.Exec(ctx, `SELECT public.lock_model_execution_configuration($1)`, revision.model); err != nil {
 		return models.ErrCatalogStorage
 	}
-	draft, err := modeltemplate.ReadSavedProbeConfiguration(ctx, tx, revision.model, s.DisableModelImports)
+	draft, err := modeltemplate.ReadSavedProbeConfiguration(ctx, tx, revision.model, s.DisableModelImports, planned.Scope == models.XiaoxiaoCatalogScope)
 	if err != nil {
 		return err
 	}
@@ -78,7 +79,45 @@ func configuredProbeIdentity(ctx context.Context, tx pgx.Tx, publicID string) (d
 	if target.Model == "" || target.Scope == "" || target.Status == "retired" {
 		return dispatchRecord{}, ErrOperatorProbeMode
 	}
+	if target.Scope == models.XiaoxiaoCatalogScope && byOffering && models.XiaoxiaoExecutionProtocol(target.Model, target.Capability, nil) == "" {
+		// Non-pilot diagnostics only use the exact receipt and tariff already
+		// bound to the offering; a request's edited template cannot supply it.
+		c, err := models.ReadCurrentConfiguration(ctx, tx, publicID)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return dispatchRecord{}, models.ErrCatalogStorage
+		}
+		var source models.PriceSource
+		if c.HasPublicationContract() && c.VerifiedChannelScope == target.Scope && json.Unmarshal(c.UpstreamReference, &source) == nil && source.ModelID == target.Model && source.Provider == "xiaoxiao" {
+			target.Catalog = source.Specification
+		}
+	}
 	return target, nil
+}
+
+func bindConfiguredProbeImageCatalog(ctx context.Context, tx pgx.Tx, offeringID string, target *dispatchRecord) error {
+	if target.Scope != models.XiaoxiaoCatalogScope || !storeUUID.MatchString(offeringID) {
+		return nil
+	}
+	raw, err := models.ReadXiaoxiaoImageProbeCatalog(ctx, tx, target.Model, offeringID)
+	if raw == nil {
+		raw = json.RawMessage(`null`) // Do not fall back to a different receipt on a missing exact row.
+	}
+	target.xiaoxiaoProbeCatalog = raw
+	return err
+}
+
+func bindConfiguredProbeVideoCatalog(ctx context.Context, tx pgx.Tx, offeringID string, target *dispatchRecord) error {
+	if target.Scope != models.XiaoxiaoCatalogScope || target.Capability != "video_generation" || !storeUUID.MatchString(offeringID) {
+		return nil
+	}
+	// A configured publication's already-bound specification takes priority;
+	// for a draft, consult only that offering's exact captured provider row.
+	if _, ok := models.XiaoxiaoVideoExecutionContract(target.Model, target.Catalog); ok {
+		return nil
+	}
+	var err error
+	target.xiaoxiaoProbeCatalog, err = models.ReadXiaoxiaoVideoProbeCatalog(ctx, tx, target.Model, offeringID)
+	return err
 }
 
 func readOperatorProbeTarget(ctx context.Context, tx pgx.Tx, modelID string) (models.ValidationContract, dispatchRecord, string, error) {
@@ -101,7 +140,7 @@ func readOperatorProbeTarget(ctx context.Context, tx pgx.Tx, modelID string) (mo
 	activation, err := models.ReadActivationByOffering(ctx, tx, offeringID, now)
 	if err == nil {
 		target = dispatchRecord{Capability: activation.Capability, Model: activation.UpstreamModel,
-			Scope: activation.CredentialScope, Catalog: activation.Catalog, Constraints: activation.Constraints}
+			Scope: activation.CredentialScope, Catalog: activation.Catalog, Constraints: activation.Constraints, BillingMode: activation.PriceSource.BillingMode}
 		return validation, target, activation.Endpoint, nil
 	}
 	if !errors.Is(err, models.ErrReviewUnavailable) {

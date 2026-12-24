@@ -3,13 +3,17 @@ package httpapi
 import (
 	"context"
 	"fmt"
+	"io"
+	"log/slog"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
-	"ai-drama-studio-server/internal/aicost"
 	"ai-drama-studio-server/internal/auth"
 	"ai-drama-studio-server/internal/models"
+	"ai-drama-studio-server/internal/modeltemplate"
+	"ai-drama-studio-server/internal/upstream"
+	"ai-drama-studio-server/internal/xiaoxiao"
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -56,27 +60,31 @@ func TestCatalogSyncIsOperatorOnly(t *testing.T) {
 	}
 	defer pool.Close()
 	// A missing client still protects the route, but never contacts upstream.
-	RegisterCatalogRoutes(router, &auth.Service{}, nil, models.NewCatalogStore(pool), nil)
+	registerCatalogRoutes(router, &auth.Service{}, models.NewCatalogStore(pool), nil, false, nil)
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, httptest.NewRequest("POST", "/api/v1/admin/upstream/models/sync", nil))
 	if rec.Code != 401 {
 		t.Fatalf("unconfigured sync must still require operator session: %d", rec.Code)
 	}
-	t.Setenv("AICOST_TEST_TOKEN", "test-only-token")
-	client, err := aicost.NewFromEnv("AICOST_TEST_TOKEN")
+	client, err := xiaoxiao.NewClient("test-only-token")
 	if err != nil {
 		t.Fatal(err)
 	}
 	protected := gin.New()
-	RegisterCatalogRoutes(protected, &auth.Service{}, client, models.NewCatalogStore(pool), nil)
+	registerCatalogRoutes(protected, &auth.Service{}, models.NewCatalogStore(pool), client, false, modeltemplate.New(pool))
 	for _, route := range []struct{ method, path string }{
 		{"GET", "/api/v1/admin/upstream/models"},
 		{"GET", "/api/v1/admin/upstream/models/visibility"},
 		{"GET", "/api/v1/admin/upstream/models/changes"},
 		{"POST", "/api/v1/admin/upstream/models/changes/change/acknowledge"},
 		{"GET", "/api/v1/admin/upstream/models/snapshots/snapshot"},
-		{"GET", "/api/v1/admin/upstream/models/price-drafts/model"},
-		{"PUT", "/api/v1/admin/upstream/models/price-drafts/model"},
+		{"GET", "/api/v1/admin/upstream/models/snapshots/snapshot/price-evidence"},
+		{"GET", "/api/v1/admin/upstream/models/model/price-follow"},
+		{"PUT", "/api/v1/admin/upstream/models/model/price-follow"},
+		{"POST", "/api/v1/admin/upstream/models/configurations"},
+		{"GET", "/api/v1/admin/upstream/models/offerings"},
+		{"PATCH", "/api/v1/admin/upstream/models/offerings/model"},
+		{"DELETE", "/api/v1/admin/upstream/models/offerings/model"},
 		{"PUT", "/api/v1/admin/upstream/models/offerings/model/public-description"},
 		{"POST", "/api/v1/admin/upstream/models/sync"},
 	} {
@@ -101,6 +109,85 @@ func TestModelImportStopDoesNotStopOtherRouterHandlers(t *testing.T) {
 		router.ServeHTTP(rec, httptest.NewRequest("POST", x.path, nil))
 		if rec.Code != x.status || x.path == "/sync" && !strings.Contains(rec.Body.String(), "MODEL_IMPORT_DISABLED") {
 			t.Fatalf("%s: %d %s", x.path, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestXiaoxiaoOnlyCatalogDoesNotRegisterRetiredImportRoutes(t *testing.T) {
+	pool, err := pgxpool.New(t.Context(), "postgres://localhost:5432/unused")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	router := NewBusinessRouter(slog.New(slog.NewTextHandler(io.Discard, nil)), func(context.Context) error { return nil }, &auth.Service{},
+		BusinessServices{Catalog: models.NewCatalogStore(pool), PublicModels: models.NewPublicStore(pool)})
+	const root = "/api/v1/admin"
+	for _, route := range []struct {
+		method, path string
+		status       int
+	}{
+		{"POST", "/upstream/models/offerings", 404}, {"POST", "/upstream/models/offerings/operator-declared", 404},
+		{"GET", "/upstream/models/price-drafts/model", 404}, {"PUT", "/upstream/models/price-drafts/model", 404},
+		{"GET", "/upstream/models/markup", 404}, {"PUT", "/upstream/models/markup", 404},
+		{"GET", "/upstream/models/snapshots/snapshot/request-associations", 404},
+		{"GET", "/model-reviews/gaps", 404}, {"GET", "/model-reviews/pending-snapshots", 404},
+		{"GET", "/model-reviews/offerings/model/preflight", 404}, {"POST", "/model-reviews/offerings/model/tests", 404},
+		{"POST", "/model-reviews/offerings/model/draft-probe", 404},
+		{"GET", "/upstream/channels", 401}, {"POST", "/upstream/models/sync", 401},
+		{"GET", "/upstream/models/offerings", 401}, {"GET", "/upstream/models/snapshots/snapshot/price-evidence", 401},
+	} {
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(route.method, root+route.path, nil))
+		if rec.Code != route.status {
+			t.Errorf("%s %s: got %d, want %d", route.method, route.path, rec.Code, route.status)
+		}
+	}
+}
+
+func TestCatalogAcceptsOnlyTheXiaoxiaoExit(t *testing.T) {
+	client, err := xiaoxiao.NewClient("test-only-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		query  string
+		client upstream.Catalog
+		status int
+	}{
+		{"", client, 204}, {"?exit=xiaoxiao", client, 204},
+		{"?exit=aicost", client, 422}, {"?exit=text", client, 422}, {"?exit=", client, 422},
+		{"?exit=xiaoxiao&exit=xiaoxiao", client, 422}, {"?exit=xiaoxiao", nil, 503},
+	} {
+		rec := httptest.NewRecorder()
+		ctx, _ := gin.CreateTestContext(rec)
+		ctx.Request = httptest.NewRequest("GET", "/visibility"+tc.query, nil)
+		if requireXiaoxiaoCatalogClient(ctx, tc.client) {
+			rec.WriteHeader(204)
+		}
+		if rec.Code != tc.status {
+			t.Errorf("query %q: got %d, want %d", tc.query, rec.Code, tc.status)
+		}
+	}
+}
+
+func TestBusinessReadinessRequiresXiaoxiaoCatalog(t *testing.T) {
+	client, err := xiaoxiao.NewClient("test-only-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		client *xiaoxiao.Client
+		status int
+		body   string
+	}{
+		{nil, 503, `"dependency":"xiaoxiao"`},
+		{client, 200, `"status":"ready"`},
+	} {
+		router := NewBusinessRouter(slog.New(slog.NewTextHandler(io.Discard, nil)), func(context.Context) error { return nil }, nil, BusinessServices{XiaoxiaoCatalog: tc.client})
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest("GET", "/readyz", nil))
+		if rec.Code != tc.status || !strings.Contains(rec.Body.String(), tc.body) {
+			t.Fatalf("wrong readiness: %d %s", rec.Code, rec.Body.String())
 		}
 	}
 }

@@ -22,7 +22,7 @@ func TestGenerationDetailsMissingAndUnsafeEvidence(t *testing.T) {
 	}{
 		{"text", detailEvidence{uncached: "0", historicalOutput: "0", cacheRead: "0", cacheWrite: "0"}},
 		{"text", detailEvidence{input: "2", output: private}},
-		{"image_edit", detailEvidence{mediaDetailEvidence: mediaDetailEvidence{requestedSize: private, width: "-1024", height: "10", requestedQuality: "SECRET", requestedAspectRatio: "SGVsbG8=", requestedImageFormat: "token", requestedImageCount: "31", referenceImageCount: "2"}}},
+		{"image_edit", detailEvidence{mediaDetailEvidence: mediaDetailEvidence{requestedSize: private, width: "-1024", height: "10", requestedQuality: "SECRET", requestedAspectRatio: "SGVsbG8=", requestedImageFormat: "token", requestedImageCount: "31", referenceImageCount: "6"}}},
 		{"video_generation", detailEvidence{mediaDetailEvidence: mediaDetailEvidence{requestedResolution: `{"url":"private"}`, requestedSeconds: `"9"`, width: "99", height: "99999999", requestedFPS: "133", referenceVideoCount: "11", referenceAudioCount: "-7"}}},
 	} {
 		if d := generationDetails(tc.kind, tc.in); d != nil {
@@ -42,6 +42,13 @@ func TestGenerationDetailsMissingAndUnsafeEvidence(t *testing.T) {
 	const want = `{"requested_seconds":5,"requested_resolution":"1440p","video_resolution":{"width":720,"height":1280}}`
 	if string(body) != want || strings.Contains(string(body), "input_tokens") {
 		t.Fatalf("public video detail = %s", body)
+	}
+}
+
+func TestImageEditDetailKeepsReferenceCountSeparateFromOutput(t *testing.T) {
+	d := generationDetails("image_edit", detailEvidence{mediaDetailEvidence: mediaDetailEvidence{requestedImageCount: "1", referenceImageCount: "3"}})
+	if d == nil || d.ReferenceImageCount != 3 || d.RequestedImageCount != 1 {
+		t.Fatalf("wrong image edit projection: %+v", d)
 	}
 }
 
@@ -68,12 +75,15 @@ func TestAdminMediaDetailReadScopeAndProjection(t *testing.T) {
 
 func TestAdminGenerationDetailExposesUpstreamIDForText(t *testing.T) {
 	const id = "00000000-0000-0000-0000-000000000010"
-	q := &mockQueryer{detail: mockReadRow{id, "text", "provider-1", true, true, "submit_unknown", "unconfirmed", "response_incomplete", "submission_unconfirmed"}}
+	q := &mockQueryer{detail: mockReadRow{id, "text", "provider-1", true, true, "submit_unknown", "unconfirmed", "response_incomplete", "submission_unconfirmed", "token", "response_usage", "14", "0", false, "awaiting_evidence", false, false}}
 	s := NewWithQueryer(&pgxpool.Pool{}, q)
 	detail, err := s.AdminGenerationDetail(t.Context(), id)
 	if err != nil || q.query != adminUpstreamDetailSQL || q.calls != 1 || detail.UpstreamRequestID != "provider-1" || !detail.CanManuallySettle || !detail.CanClose || detail.Details != nil ||
 		detail.Status != "submit_unknown" || detail.DeliveryStatus != "unconfirmed" || detail.StatusReason != "response_incomplete" || detail.ReviewReason != "submission_unconfirmed" {
 		t.Fatalf("unexpected text detail: %+v, %v", detail, err)
+	}
+	if b := detail.BillingDetails; b == nil || b.PricingMode != "token" || b.UsageSource != "response" || *b.InputTokens != 14 || *b.OutputTokens != 0 || *b.TotalTokens != 14 || detail.SettlementReason != "awaiting_evidence" {
+		t.Fatalf("unexpected billing detail: %+v", detail)
 	}
 }
 

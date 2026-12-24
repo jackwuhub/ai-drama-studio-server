@@ -123,7 +123,7 @@ test('recharge and referral queries keep the last good cursor after a failed sea
 test('delivery and billing are independent and every failure route ends at the same node', () => {
   const flow = readFileSync(new URL('../src/modules/admin-generations/GenerationFlow.vue', import.meta.url), 'utf8')
   assert.doesNotMatch(flow, /(?:label:|caption: \{ text:)\s*['"](?:上游明确失败|提交超时|超时关闭)/)
-  for (const edge of ['start-direct', 'submit-direct', 'review-result', 'review-failed', 'async-handoff', 'settling-settled']) {
+  for (const edge of ['start-direct', 'sync-result', 'submit-direct', 'review-result', 'review-failed', 'async-handoff', 'settling-settled']) {
     assert.match(flow, new RegExp(`id: '${edge}'`))
   }
   assert.equal([...flow.matchAll(/id: 'failed', label:/g)].length, 1)
@@ -133,6 +133,15 @@ test('delivery and billing are independent and every failure route ends at the s
   assert.doesNotMatch(list, /仅看待复核|v-model:checked="state\.adminGenerationFilters\.needs_review"/)
 })
 
+test('compact flow aligns processing with submission and separates the result and failure paths', () => {
+  const flow = readFileSync(new URL('../src/modules/admin-generations/GenerationFlow.vue', import.meta.url), 'utf8')
+  assert.match(flow, /id: 'running'[^\n]+compact: \[268, 29\]/)
+  assert.match(flow, /id: 'submit-direct'[^\n]+compact: 'M169 29 H255'/)
+  assert.match(flow, /id: 'run-result'[^\n]+Q300 29 300 37 V152/)
+  assert.match(flow, /id: 'sync-result', from: 'submitting', to: 'evidence'/)
+  assert.doesNotMatch(flow, /platform_queued|queue-failed/)
+})
+
 test('shared delivery and billing vocabulary does not equate billing with result delivery', async () => {
   const { taskDeliveryProgressLabel, settlementStatusOptions, taskSettlementLabel, taskSettlementReason } = await import('../src/modules/generations/status.ts')
   assert.equal(taskDeliveryProgressLabel({ status: 'running', delivery_status: 'pending' }), '处理中')
@@ -140,11 +149,15 @@ test('shared delivery and billing vocabulary does not equate billing with result
   assert.equal(taskDeliveryProgressLabel({ status: 'settlement_pending', delivery_status: 'delivered' }), '已完成')
   assert.equal(taskDeliveryProgressLabel({ status: 'running', delivery_status: 'pending', progress: { stage: 'processing' } }), '处理中')
   assert.equal(taskDeliveryProgressLabel({ status: 'expired', delivery_status: 'closed' }), '已关闭，未交付')
-  assert.equal(taskSettlementLabel({ settlement_status: 'awaiting_evidence' }), '结算中')
-  assert.equal(taskSettlementLabel({ settlement_status: 'response_incomplete' }), '结算中')
-  assert.equal(taskSettlementLabel({ settlement_status: 'awaiting_bill' }), '结算中')
+  assert.equal(taskSettlementLabel({ settlement_status: 'awaiting_evidence' }), '待结算')
+  assert.equal(taskSettlementLabel({ settlement_status: 'response_incomplete' }), '待结算')
+  assert.equal(taskSettlementLabel({ settlement_status: 'awaiting_bill' }), '待结算')
+  assert.equal(taskSettlementLabel({ settlement_status: 'not_applicable' }), '—')
+  assert.equal(taskSettlementLabel({ settlement_status: 'settled' }), '已结算')
   assert.equal(taskSettlementReason('awaiting_bill'), '等待上游账单')
-  assert.deepEqual(settlementStatusOptions.map(({ label }) => label), ['全部账务状态', '结算中', '已结算'])
+  assert.equal(taskSettlementLabel({ status: 'failed', settlement_status: 'failed' }), '已终止')
+  assert.match(taskSettlementReason('failed'), /上游费用未核实/)
+  assert.deepEqual(settlementStatusOptions.map(({ label }) => label), ['全部账务状态', '待结算', '已结算', '已终止'])
 })
 
 async function loadFlow() {
@@ -159,14 +172,23 @@ async function loadFlow() {
   return (await import(`data:text/javascript,${encodeURIComponent(js)}`)).default
 }
 
+test('generation flow does not import pre-admission queue metrics', async () => {
+  const component = await loadFlow()
+  const html = await renderToString(h(component, { queue: { platform_queued: 11, flow_failed: 0, flow_failed_from_platform_queued: 1 } }))
+  assert.doesNotMatch(html, /平台排队|platform_queued|queue-failed|branch-light/)
+  assert.equal([...html.matchAll(/aria-label="请求处理中：—"/g)].length, 2)
+  assert.equal([...html.matchAll(/aria-label="失败"/g)].length, 2)
+})
+
 test('both flow layouts show activity and attributed failure lights without a direct-posting line', async () => {
   const component = await loadFlow()
   for (const props of [{}, { queue: null }, { queue: {} }]) {
     const empty = await renderToString(h(component, props))
-    assert.equal([...empty.matchAll(/class="node-count"[^>]*>0</g)].length, 8)
+    assert.equal([...empty.matchAll(/class="node-count"[^>]*>—</g)].length, 10)
+    assert.doesNotMatch(empty, /class="node-count"[^>]*>0</)
     assert.doesNotMatch(empty, /branch-light/)
   }
-  const markup = await renderToString(h(component, { queue: { flow_submitting: 1, flow_running: 0, flow_settling: 4, flow_billing_ready: 2 } }))
+  const markup = await renderToString(h(component, { queue: { flow_submitting: 1, flow_running: 0, flow_settling: 4, flow_billing_ready: 2, flow_failed: 0 } }))
   assert.doesNotMatch(markup, /等待计费|data-node="billing_worker"/)
   assert.match(markup, /<h3>任务流转<\/h3>/)
   assert.match(markup, /当前任务数 · 每 5 秒刷新/)
@@ -184,16 +206,16 @@ test('both flow layouts show activity and attributed failure lights without a di
     }))
     assert.equal(groups.size, 9)
     assert.equal(groups.has('reserved') || groups.has('queued'), false)
-    assert.match(layout, /data-edge="async-handoff"[\s\S]*证据异步交给计费/)
+    assert.match(layout, /data-edge="async-handoff"[\s\S]*交给后台结算/)
     assert.equal(groups.has('awaiting_evidence'), false)
     assert.equal(groups.has('awaiting_bill'), false)
-    assert.match(groups.get('settling'), />结算中</)
+    assert.match(groups.get('settling'), />待结算</)
     assert.match(groups.get('submitting'), /node-count[^>]*>1</)
     assert.match(groups.get('running'), /node-count[^>]*>0</)
     assert.match(groups.get('settling'), /node-count[^>]*>4</)
     for (const id of ['start', 'evidence', 'delivered', 'failed', 'settled']) assert.doesNotMatch(groups.get(id), /node-count/)
     assert.match(groups.get('submit_unknown'), /只查原单，不重复提交/)
-    assert.match(groups.get('settled'), /不一定代表扣了费/)
+    assert.match(groups.get('settled'), /实际扣费金额以积分记录为准/)
     assert.doesNotMatch(layout, /node-count-rise|worker-settled|直接入账/)
     assert.doesNotMatch(layout, /data-edge="worker-settling"/)
     assert.match(layout, /data-edge="settling-settled"/)
@@ -220,6 +242,8 @@ test('both flow layouts show activity and attributed failure lights without a di
       if (failed > 0) {
         assert.match(group, new RegExp(`aria-label="失败：${failed}"`))
         assert.match(group, new RegExp(`class="node-count"[^>]*>${failed}<`))
+      } else if (failed === undefined) {
+        assert.match(group, /aria-label="失败：—"/)
       } else {
         assert.match(group, /aria-label="失败"/)
         assert.doesNotMatch(group, /node-count/)
@@ -235,7 +259,7 @@ test('both flow layouts show activity and attributed failure lights without a di
     }
   }
   const litByStage = {
-    flow_submitting: ['submit-direct'],
+    flow_submitting: ['submit-direct', 'sync-result'],
     flow_running: ['run-result'],
     flow_submit_unknown: ['review-result'],
     flow_settling: ['settling-settled'],

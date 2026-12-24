@@ -9,7 +9,7 @@ import { formatBusinessNumber } from '../../shared/business-number'
 import ModelPrice from './ModelPrice.vue'
 import PublicModelCard from './PublicModelCard.vue'
 import ModelGuide from './ModelGuide.vue'
-import { publicConnectivity, publicModes, publicProtocols, supplierCopy } from './presentation'
+import { publicModes, publicProtocols, supplierCopy } from './presentation'
 
 const props = defineProps<{ state: WorkspaceState }>()
 const category = ref('all')
@@ -26,7 +26,7 @@ function modelCategory(capability: string) {
   return capability
 }
 function publicId(model: PublicModel) {
-  return supplierCopy.test(model.id) ? '' : props.state.publicText(model.id, 160)
+  return model.id.startsWith('directory:') || supplierCopy.test(model.id) ? '' : props.state.publicText(model.id, 160)
 }
 function modelName(model: PublicModel) {
   const name = !supplierCopy.test(model.name) && props.state.publicText(model.name, 120).trim()
@@ -54,7 +54,6 @@ const cards = computed(() => {
     return [model]
   })
 })
-const selectedConnectivity = computed(() => selectedModel.value ? publicConnectivity(selectedModel.value) : null)
 async function openModel(id: string) {
   detailRequest?.abort()
   const request = new AbortController()
@@ -106,7 +105,7 @@ onBeforeUnmount(() => detailRequest?.abort())
     <a-empty v-else-if="state.publicModelsLoaded && !state.publicModels.length" description="当前暂无上架模型" />
     <a-empty v-else-if="state.publicModels.length" :description="search.trim() ? '没有匹配的模型' : '当前分类没有已发布模型'" />
     <a-empty v-else description="目录尚未加载；请刷新查看已发布模型" />
-    <p v-if="cards.length" class="catalog-note muted">卡片显示平台向用户收取的积分单价。售价仅供参考，实际扣费以「积分消耗记录」为准。连通率为统计数据，不代表本次调用一定成功。</p>
+    <p v-if="cards.length" class="catalog-note muted">已上架模型均在此显示；暂不可调用的模型不提供调用示例。售价仅供参考，实际扣费以「积分消耗记录」为准。</p>
     <details v-if="cards.some(model => model.price?.unit === 'token')" class="token-pricing-example">
       <summary>如何理解每 100 万 Token 的参考价？</summary>
       <p>计算示例（非实际报价）：若未缓存输入和输出每 100 万 Token 分别为 10 和 40 积分，使用 80 万输入及 20 万输出、且无缓存，参考消耗为 16 积分。</p>
@@ -118,13 +117,12 @@ onBeforeUnmount(() => detailRequest?.abort())
       <template v-else-if="selectedModel">
         <header class="detail-header">
           <h2><ModelIcon :model-id="selectedModel.id" :upstream="selectedModel.icon" />{{ modelName(selectedModel) }}</h2>
-          <p v-if="publicId(selectedModel)" class="detail-id">API 调用名：<code>{{ publicId(selectedModel) }}</code></p>
-          <div class="model-tags"><span v-for="mode in publicModes(selectedModel)" :key="mode" class="capability-tag">{{ mode }}</span></div>
+          <p v-if="publicId(selectedModel)" class="detail-id">{{ selectedModel.callable === false ? '模型 ID：' : 'API 调用名：' }}<code>{{ publicId(selectedModel) }}</code></p>
+          <div class="model-tags"><span v-for="mode in publicModes(selectedModel)" :key="mode" class="capability-tag">{{ mode }}</span><a-tag v-if="selectedModel.callable === false">暂不可调用</a-tag></div>
           <p class="full-description">{{ publicDescription(selectedModel.description, 4096) }}</p>
         </header>
         <ModelPrice :price="selectedModel.price" />
-        <p class="detail-connectivity muted">连通率：{{ selectedConnectivity?.label ?? '暂无统计' }}<template v-if="selectedConnectivity?.window"> · {{ selectedConnectivity.window }}</template></p>
-        <ModelGuide :key="selectedModel.id" :model="selectedModel" :public-id="publicId(selectedModel)" />
+        <ModelGuide v-if="selectedModel.callable !== false" :key="selectedModel.id" :model="selectedModel" :public-id="publicId(selectedModel)" />
       </template>
     </a-drawer>
   </div>
@@ -146,7 +144,7 @@ onBeforeUnmount(() => detailRequest?.abort())
 .catalog-note { margin: 0; font-size: 12px; }
 .detail-header { overflow-wrap: anywhere; }
 .full-description { white-space: pre-wrap; }
-.detail-id, .detail-connectivity { margin: 6px 0 10px; }
+.detail-id { margin: 6px 0 10px; }
 .public-detail-section { border-top: 1px solid var(--pro-line); margin-top: 12px; padding-top: 14px; }
 .public-detail-section h3 { font-size: 15px; margin: 0 0 8px; }
 .protocol-list { display: grid; gap: 8px; list-style: none; padding: 0; margin: 0; overflow-wrap: anywhere; }

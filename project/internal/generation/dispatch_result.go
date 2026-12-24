@@ -4,18 +4,21 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 	"time"
 
-	"ai-drama-studio-server/internal/aicost"
-	"ai-drama-studio-server/internal/aicosttest"
 	"ai-drama-studio-server/internal/jobs"
 	"ai-drama-studio-server/internal/media"
 	"ai-drama-studio-server/internal/models"
 	"ai-drama-studio-server/internal/pricing"
+	"ai-drama-studio-server/internal/upstream"
+	"ai-drama-studio-server/internal/upstreammedia"
+	xiao "ai-drama-studio-server/internal/xiaoxiao/contract"
 )
 
 type observedGeneration struct {
+	Stream            *bool `json:"stream,omitempty"`
 	Usage             pricing.Usage
 	UsageUnavailable  bool `json:"usage_unavailable,omitempty"`
 	OperatorConfirmed bool `json:"operator_confirmed,omitempty"`
@@ -23,6 +26,7 @@ type observedGeneration struct {
 	Expires           *time.Time
 	RequestedSeconds  uint64  `json:"requested_seconds,omitempty"`
 	ActualSeconds     float64 `json:"actual_seconds,omitempty"`
+	ResultResolution  string  `json:"result_resolution,omitempty"`
 	InputTokens       *int64  `json:"input_tokens,omitempty"`
 	OutputTokens      *int64  `json:"output_tokens,omitempty"`
 	ResultWidth       uint32  `json:"result_width,omitempty"`
@@ -30,7 +34,7 @@ type observedGeneration struct {
 	InlineResponse    bool    `json:"inline_response,omitempty"`
 }
 
-func imageObservation(d dispatchRecord, contract dispatchContract, img aicost.ImageResult) (observedGeneration, error) {
+func imageObservation(d dispatchRecord, contract dispatchContract, img upstreammedia.ImageResult) (observedGeneration, error) {
 	o := observedGeneration{Usage: pricing.Usage{Requests: 1}, Reference: img.ResultReference()}
 	if o.Reference != "" {
 		registry, err := media.NewRegistry([]media.Contract{{ModelID: d.Model, Endpoint: media.ImageGeneration,
@@ -68,13 +72,22 @@ func downloadImage(ctx context.Context, model, reference string, hosts []string)
 	return data, mime, err
 }
 
-func (s *Service) saveObservationWithDeadline(ctx context.Context, d dispatchRecord, o observedGeneration, finalMediaCheck bool) error {
+func downloadBoundImage(ctx context.Context, model, reference string, hosts []string, provider any) ([]byte, string, error) {
+	if reader, ok := provider.(interface {
+		DownloadImageResult(context.Context, string, string, []string) ([]byte, string, error)
+	}); ok {
+		return reader.DownloadImageResult(ctx, model, reference, hosts)
+	}
+	return downloadImage(ctx, model, reference, hosts)
+}
+
+func (s *Service) saveObservation(ctx context.Context, d dispatchRecord, o observedGeneration) error {
 	return s.updateDispatch(ctx, func(r repository) error {
 		raw, err := r.encodeObservation(ctx, &o)
 		if err != nil {
 			return err
 		}
-		return r.recordObservationWithDeadline(ctx, d, raw, finalMediaCheck)
+		return r.recordObservation(ctx, d, raw)
 	})
 }
 
@@ -102,6 +115,15 @@ func (s *Service) reconcile(ctx context.Context, userID string, d dispatchRecord
 		if o.OperatorConfirmed || !models.SupportsResponseBilling(d.Capability, contract.ResponseUnit) {
 			return d, ErrEvidence
 		}
+		if d.Scope == models.XiaoxiaoCatalogScope && (contract.ResponseUnit != contract.xiaoxiaoBillingUnit(d.Capability) ||
+			(d.Capability == "image_generation" || d.Capability == "image_edit") &&
+				(d.TaskID != "" || o.Reference == "" || o.Expires == nil || o.ResultWidth == 0 || o.ResultHeight == 0)) {
+			return d, ErrEvidence
+		}
+		if contract.XiaoxiaoVideo != nil && (d.TaskID == "" || o.Reference != "xiaoxiao-video:"+d.TaskID || o.Expires == nil ||
+			o.UsageUnavailable || contract.ResponseUnit == pricing.Request && o.Usage != (pricing.Usage{Requests: 1})) {
+			return d, ErrEvidence
+		}
 		switch contract.ResponseUnit {
 		case pricing.Request:
 			if d.Capability != "text" && (o.Reference == "" || o.Expires == nil) &&
@@ -111,6 +133,14 @@ func (s *Service) reconcile(ctx context.Context, userID string, d dispatchRecord
 			usage = pricing.Usage{Requests: 1}
 		case pricing.Token:
 			if o.UsageUnavailable || o.InputTokens == nil || o.OutputTokens == nil || *o.InputTokens < 0 || *o.OutputTokens < 0 {
+				return d, ErrEvidence
+			}
+			if d.Scope == models.XiaoxiaoCatalogScope && !matchesResponseTokenUsage(usage, uint64(*o.InputTokens), uint64(*o.OutputTokens)) {
+				return d, ErrEvidence
+			}
+		case pricing.Second:
+			if o.Usage.Seconds == 0 || o.Reference == "" || o.Expires == nil ||
+				d.Scope != models.XiaoxiaoCatalogScope && (o.RequestedSeconds == 0 || o.Usage.Seconds > o.RequestedSeconds) {
 				return d, ErrEvidence
 			}
 		}
@@ -130,13 +160,13 @@ func (s *Service) reconcile(ctx context.Context, userID string, d dispatchRecord
 		}
 		readLedger := ledger.ReconcileUsage
 		if fastLedger, ok := ledger.(interface {
-			ReconcileBillingUsage(context.Context, string, string) (aicosttest.UsageSummary, error)
+			ReconcileBillingUsage(context.Context, string, string) (upstream.UsageSummary, error)
 		}); ok && billingWorker {
 			readLedger = fastLedger.ReconcileBillingUsage
 		}
 		actual, err := readLedger(ctx, d.RequestID, d.Model)
 		if err != nil {
-			if errors.Is(err, aicosttest.ErrUsageConflict) {
+			if errors.Is(err, upstream.ErrUsageConflict) {
 				if saveErr := s.updateDispatch(ctx, func(r repository) error { return r.markMismatch(ctx, d.CallID) }); saveErr != nil {
 					return d, saveErr
 				}
@@ -164,6 +194,13 @@ func (s *Service) reconcile(ctx context.Context, userID string, d dispatchRecord
 	return s.settleObserved(ctx, userID, d, o, o.Usage, evidence)
 }
 
+func matchesResponseTokenUsage(usage pricing.Usage, input, output uint64) bool {
+	// Subtract within bounds so even malformed persisted counts cannot wrap
+	// and accidentally reproduce the observed prompt total.
+	return usage.Output == output && usage.UncachedInput <= input && usage.CacheRead <= input-usage.UncachedInput &&
+		usage.CacheWrite == input-usage.UncachedInput-usage.CacheRead
+}
+
 func (s *Service) settleObserved(ctx context.Context, userID string, d dispatchRecord, o observedGeneration, usage pricing.Usage, evidence PostpayEvidence) (dispatchRecord, error) {
 	var status Phase
 	err := s.updateDispatch(ctx, func(r repository) error {
@@ -188,12 +225,10 @@ func (s *Service) Refresh(ctx context.Context, userID, keyID, jobID string) erro
 }
 
 func (s *Service) refreshDispatch(ctx context.Context, userID, keyID string, d dispatchRecord, lane string) (dispatchRecord, error) {
-	if lane != "deadline" {
-		if _, loaded := s.refreshes.LoadOrStore(d.JobID, struct{}{}); loaded {
-			return d, nil
-		}
-		defer s.refreshes.Delete(d.JobID)
+	if _, loaded := s.refreshes.LoadOrStore(lane+":"+d.JobID, struct{}{}); loaded {
+		return d, nil
 	}
+	defer s.refreshes.Delete(lane + ":" + d.JobID)
 	// The authorization read may predate another completed refresh. Re-read
 	// after acquiring the local claim before making any upstream request.
 	var err error
@@ -201,13 +236,38 @@ func (s *Service) refreshDispatch(ctx context.Context, userID, keyID string, d d
 	if err != nil {
 		return d, err
 	}
+	// A confirmed statement with a posted charge is final. Delivery can
+	// continue independently, but billing must never query the provider again.
+	if lane == "billing" && d.XiaoxiaoTerms != nil && d.StatementConfirmed && d.BillPosted {
+		return d, nil
+	}
+	if lane == "billing" && (d.Status == "failed" || d.Status == "succeeded") && d.XiaoxiaoTerms != nil && (d.RequestID != "" || d.TaskID != "") {
+		clients, ok := s.upstreamClients(d.Scope)
+		if !ok {
+			return d, ErrServiceUnavailable
+		}
+		return d, s.reconcileXiaoxiaoStatement(ctx, userID, d, observedGeneration{}, *d.XiaoxiaoTerms, clients)
+	}
 	if d.Status == "succeeded" || d.Status == "failed" || d.Status == "expired" || d.Status == "submitting" {
 		return d, nil
 	}
 	if d.NeedsWorkerBill {
 		return d, nil
 	}
-	if (lane == "delivery" || lane == "deadline") && len(d.Observation) != 0 || lane == "billing" && len(d.Observation) == 0 {
+	// Statement billing never polls or waits for delivery. Query the exact
+	// statement first and use a provisional charge only if it is unavailable.
+	if lane == "billing" && d.XiaoxiaoTerms != nil {
+		if d.RequestID != "" || d.TaskID != "" {
+			clients, ok := s.upstreamClients(d.Scope)
+			if !ok {
+				return d, ErrServiceUnavailable
+			}
+			return d, s.reconcileXiaoxiaoStatement(ctx, userID, d, observedGeneration{}, *d.XiaoxiaoTerms, clients)
+		}
+		return d, ErrEvidence
+	}
+
+	if lane == "delivery" && len(d.Observation) != 0 || lane == "billing" && len(d.Observation) == 0 && d.XiaoxiaoTerms == nil {
 		return d, nil
 	}
 	if d.Status == "submit_unknown" && d.TaskID == "" && len(d.Observation) == 0 {
@@ -223,13 +283,19 @@ func (s *Service) refreshDispatch(ctx context.Context, userID, keyID string, d d
 	}
 	var o observedGeneration
 	if len(d.Observation) == 0 {
+		if lane == "billing" && d.XiaoxiaoTerms != nil && d.RequestID != "" {
+			return d, s.reconcileXiaoxiaoStatement(ctx, userID, d, observedGeneration{}, *d.XiaoxiaoTerms, clients)
+		}
 		if clients.Media == nil || d.TaskID == "" {
 			return d, ErrReconciliation
 		}
 		var state, failureCode string
 		switch d.Capability {
 		case "image_generation", "image_edit":
-			var image aicost.ImageResult
+			if d.Scope == models.XiaoxiaoCatalogScope {
+				return d, ErrEvidence // No verified async image completion/refund envelope.
+			}
+			var image upstreammedia.ImageResult
 			image, err = clients.Media.GetImageStatus(ctx, d.TaskID)
 			if err != nil || image.TaskID != d.TaskID {
 				return d, ErrReconciliation
@@ -244,14 +310,31 @@ func (s *Service) refreshDispatch(ctx context.Context, userID, keyID string, d d
 				}
 			}
 		case "video_generation":
-			video, err := clients.Media.GetVideoStatus(ctx, d.TaskID)
+			getStatus, _, err := videoReaders(clients.Media, contract)
+			if err != nil {
+				return d, err
+			}
+			video, err := getStatus(ctx, d.TaskID)
 			if err != nil || video.TaskID != d.TaskID {
 				return d, ErrReconciliation
 			}
 			state, failureCode = video.Status, video.FailureCode
 			s.recordProgress(ctx, d.JobID, state, video.Progress)
 			if completedUpstream(state) {
-				o, err = videoCompletionObservation(d, contract, p.Unit())
+				if d.Scope == models.XiaoxiaoCatalogScope && (contract.BillingMode == models.BillingResponseUsage || contract.XiaoxiaoStatement != nil) {
+					o, err = xiaoxiaoVideoObservation(d, contract, video)
+					if errors.Is(err, ErrEvidence) && contract.XiaoxiaoStatement != nil && video.DurationSeconds == 0 && video.Width == 0 && video.Height == 0 {
+						// An authenticated completion with the original task ID and a
+						// usable output can be delivered without billing metadata.
+						// The Worker must then use the statement, not estimated seconds.
+						o, err = observedGeneration{Reference: "xiaoxiao-video:" + d.TaskID, UsageUnavailable: true}, nil
+					}
+					// Delivery state follows the authenticated task status.
+					// Download validation is performed on the content request.
+
+				} else {
+					o, err = videoCompletionObservation(d, contract, p.Unit())
+				}
 				if err != nil {
 					return d, err
 				}
@@ -263,12 +346,29 @@ func (s *Service) refreshDispatch(ctx context.Context, userID, keyID string, d d
 			return s.recordUpstreamFailure(ctx, d, state, failureCode)
 		}
 		if !completedUpstream(state) {
+			if d.Status == string(SubmitUnknown) {
+				var confirmed bool
+				err := s.updateDispatch(ctx, func(r repository) error {
+					var err error
+					confirmed, err = r.confirmRunningMedia(ctx, d)
+					return err
+				})
+				if err != nil {
+					return d, err
+				}
+				if confirmed {
+					d.Status = string(Running)
+				}
+			}
 			return d, nil
 		}
-		if err := s.saveObservationWithDeadline(ctx, d, o, lane == "deadline"); err != nil {
+		if err := s.saveObservation(ctx, d, o); err != nil {
 			return d, err
 		}
-		if lane == "delivery" || lane == "deadline" {
+		if contract.XiaoxiaoStatement != nil {
+			d.Status = string(Succeeded)
+		}
+		if lane == "delivery" {
 			return d, nil // Persisted evidence is the billing lane's durable queue.
 		}
 		d, err = s.lookup(ctx, userID, keyID, d.JobID, false)
@@ -276,8 +376,14 @@ func (s *Service) refreshDispatch(ctx context.Context, userID, keyID string, d d
 			return d, err
 		}
 	}
-	if json.Unmarshal(d.Observation, &o) != nil || (contract.BillingMode != models.BillingResponseUsage && !d.LedgerPriced && p.Unit() == pricing.Second && o.Usage.Seconds == 0) {
+	if json.Unmarshal(d.Observation, &o) != nil || (contract.XiaoxiaoStatement == nil && contract.BillingMode != models.BillingResponseUsage && !d.LedgerPriced && p.Unit() == pricing.Second && o.Usage.Seconds == 0) {
 		return d, ErrReconciliation
+	}
+	if contract.XiaoxiaoStatement != nil {
+		if lane != "billing" {
+			return d, nil
+		}
+		return d, s.reconcileXiaoxiaoStatement(ctx, userID, d, o, *contract.XiaoxiaoStatement, clients)
 	}
 	if d.Capability != "text" {
 		s.recordProgress(ctx, d.JobID, "reconciling", nil)
@@ -299,7 +405,7 @@ func (s *Service) recordUpstreamFailure(ctx context.Context, d dispatchRecord, s
 }
 
 func upstreamFailureCode(status, code string) string {
-	if safe := aicost.SafeMediaFailureCode(code); safe != "" {
+	if safe := upstreammedia.SafeMediaFailureCode(code); safe != "" {
 		return safe
 	}
 	switch strings.ToLower(status) {
@@ -320,6 +426,89 @@ func completedUpstream(status string) bool {
 		return true
 	}
 	return false
+}
+
+func xiaoxiaoVideoObservation(d dispatchRecord, contract dispatchContract, video upstreammedia.VideoStatus) (observedGeneration, error) {
+	if contract.XiaoxiaoConfiguredVideo {
+		if d.TaskID == "" || video.TaskID != d.TaskID || !completedUpstream(video.Status) {
+			return observedGeneration{}, ErrEvidence
+		}
+		seconds, _ := requestedVideoSeconds(d.RequestParameters)
+		return observedGeneration{Reference: "xiaoxiao-video:" + d.TaskID, RequestedSeconds: seconds,
+			ActualSeconds: float64(video.DurationSeconds), ResultResolution: videoResultResolution(video),
+			Usage: pricing.Usage{Seconds: video.DurationSeconds}, UsageUnavailable: video.DurationSeconds == 0}, nil
+	}
+	spec := contract.XiaoxiaoVideo
+	if spec == nil {
+		legacy := xiao.LegacyVideoContract()
+		spec = &legacy
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(d.RequestParameters, &fields) != nil || fields == nil {
+		return observedGeneration{}, ErrEvidence
+	}
+	if count := fields["count"]; count != nil {
+		if fields["seconds"] != nil || fields["duration"] != nil {
+			return observedGeneration{}, ErrEvidence
+		}
+		fields["seconds"] = count
+	}
+	settings, ok := spec.Settings(fields)
+	if !ok || d.Model != spec.Model || d.TaskID == "" || video.TaskID != d.TaskID || !completedUpstream(video.Status) ||
+		contract.ResponseUnit != spec.BillingUnit {
+		return observedGeneration{}, ErrEvidence
+	}
+	usage := pricing.Usage{Seconds: video.DurationSeconds}
+	unavailable := video.DurationSeconds == 0
+	if spec.BillingUnit == pricing.Request {
+		usage = pricing.Usage{Requests: 1}
+		unavailable = false
+	}
+	return observedGeneration{Reference: "xiaoxiao-video:" + d.TaskID, RequestedSeconds: settings.Seconds,
+		ActualSeconds: float64(video.DurationSeconds), ResultResolution: videoResultResolution(video),
+		Usage: usage, UsageUnavailable: unavailable}, nil
+}
+
+// Prefer the provider's reported tier. Pixel metadata can identify a tier
+// when the provider omits its label. Never substitute the requested tier.
+func videoResultResolution(video upstreammedia.VideoStatus) string {
+	resolution := strings.ToLower(strings.TrimSpace(video.Resolution))
+	if strings.HasSuffix(resolution, "p") {
+		n, err := strconv.Atoi(strings.TrimSuffix(resolution, "p"))
+		if err == nil && n > 0 && n <= 8192 {
+			return strconv.Itoa(n) + "p"
+		}
+	}
+	if video.Width > 0 && video.Height > 0 && video.Width <= 8192 && video.Height <= 8192 {
+		return strconv.Itoa(min(video.Width, video.Height)) + "p"
+	}
+	return ""
+}
+
+func videoReaders(upstream operatorProbeMedia, contract dispatchContract) (func(context.Context, string) (upstreammedia.VideoStatus, error), func(context.Context, string) ([]byte, error), error) {
+	if contract.XiaoxiaoConfiguredVideo {
+		client, ok := upstream.(xiaoxiaoConfiguredVideoUpstream)
+		if !ok {
+			return nil, nil, ErrServiceUnavailable
+		}
+		return func(ctx context.Context, id string) (upstreammedia.VideoStatus, error) {
+				return client.GetConfiguredVideoStatus(ctx, contract.ResultHosts, id)
+			}, func(ctx context.Context, id string) ([]byte, error) {
+				return client.GetConfiguredVideoContent(ctx, contract.ResultHosts, id)
+			}, nil
+	}
+	if contract.XiaoxiaoVideo != nil {
+		client, ok := upstream.(xiaoxiaoContractVideoUpstream)
+		if !ok {
+			return nil, nil, ErrServiceUnavailable
+		}
+		return func(ctx context.Context, id string) (upstreammedia.VideoStatus, error) {
+				return client.GetVideoStatusWithContract(ctx, *contract.XiaoxiaoVideo, contract.ResultHosts, id)
+			}, func(ctx context.Context, id string) ([]byte, error) {
+				return client.GetVideoContentWithContract(ctx, *contract.XiaoxiaoVideo, contract.ResultHosts, id)
+			}, nil
+	}
+	return upstream.GetVideoStatus, upstream.GetVideoContent, nil
 }
 
 func videoCompletionObservation(d dispatchRecord, contract dispatchContract, unit pricing.Unit) (observedGeneration, error) {
@@ -395,7 +584,12 @@ func (s *Service) Content(ctx context.Context, userID, keyID, jobID string) ([]b
 		if d.TaskID == "" && strings.HasPrefix(o.Reference, "https://") {
 			// A synchronous image may supply an allowed URL without a task ID.
 			// Revalidate the original reference against the frozen host contract.
-			return downloadImage(ctx, d.Model, o.Reference, contract.ResultHosts)
+			var provider any
+			if d.Scope == models.XiaoxiaoCatalogScope {
+				clients, _ := s.upstreamClients(d.Scope)
+				provider = clients.Media
+			}
+			return downloadBoundImage(ctx, d.Model, o.Reference, contract.ResultHosts, provider)
 		}
 		clients, ok := s.upstreamClients(d.Scope)
 		if !ok || clients.Media == nil || d.TaskID == "" {
@@ -425,11 +619,15 @@ func (s *Service) Content(ctx context.Context, userID, keyID, jobID string) ([]b
 		if !ok || clients.Media == nil || d.TaskID == "" {
 			return nil, "", ErrServiceUnavailable
 		}
-		state, err := clients.Media.GetVideoStatus(ctx, d.TaskID)
+		getStatus, getContent, err := videoReaders(clients.Media, contract)
+		if err != nil {
+			return nil, "", err
+		}
+		state, err := getStatus(ctx, d.TaskID)
 		if err != nil || state.TaskID != d.TaskID || !completedUpstream(state.Status) {
 			return nil, "", jobs.ErrNotFound
 		}
-		if contract.VideoUpscale == "" && contract.BillingMode != models.BillingResponseUsage && !usesVideoLedgerWithoutDuration(d, contract, p.Unit()) {
+		if contract.VideoUpscale == "" && contract.XiaoxiaoStatement == nil && contract.BillingMode != models.BillingResponseUsage && !usesVideoLedgerWithoutDuration(d, contract, p.Unit()) {
 			seconds, ok := requestedVideoSeconds(d.RequestParameters)
 			if !ok || !d.LedgerPriced && p.Unit() == pricing.Second && seconds != o.Usage.Seconds {
 				return nil, "", jobs.ErrNotFound
@@ -437,7 +635,13 @@ func (s *Service) Content(ctx context.Context, userID, keyID, jobID string) ([]b
 		}
 		// The user explicitly requested the media bytes: stream the upstream
 		// task content through memory and the response, but never persist it.
-		data, err := clients.Media.GetVideoContent(ctx, d.TaskID)
+		if contract.XiaoxiaoVideo != nil {
+			if _, err := xiaoxiaoVideoObservation(d, contract, state); err != nil &&
+				!(contract.XiaoxiaoStatement != nil && state.DurationSeconds == 0 && state.Width == 0 && state.Height == 0) {
+				return nil, "", jobs.ErrNotFound
+			}
+		}
+		data, err := getContent(ctx, d.TaskID)
 		if err != nil {
 			return nil, "", err
 		}

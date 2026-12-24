@@ -1,8 +1,6 @@
 package aicost
 
 import (
-	"ai-drama-studio-server/internal/upstream"
-
 	"bytes"
 	"context"
 	"encoding/base64"
@@ -13,9 +11,11 @@ import (
 	"unicode/utf8"
 
 	"ai-drama-studio-server/internal/media"
+	"ai-drama-studio-server/internal/upstream"
+	"ai-drama-studio-server/internal/upstreammedia"
 )
 
-const GeminiImageSize, GeminiImageAspectRatio = "1K", "1:1"
+const GeminiImageSize, GeminiImageAspectRatio = upstreammedia.DefaultGeminiImageSize, upstreammedia.DefaultGeminiImageAspectRatio
 
 // CreateGeminiImage submits a single text-to-image request using AICost's
 // documented Gemini native interface. The requested size is fixed to 1K at
@@ -48,6 +48,12 @@ func ValidGeminiImageModel(model string, hasReference bool) bool {
 	}
 }
 
+// SupportsGeminiImage checks the adapter's native model and reference
+// compatibility without submitting a request.
+func (c *Client) SupportsGeminiImage(model string, hasReference bool) bool {
+	return c != nil && ValidGeminiImageModel(model, hasReference)
+}
+
 // CreateGeminiImageNative sends the generation service's validated native
 // request without dropping provider extensions. It shares the same fixed route
 // and verified single-output response/reconciliation as the standard adapter.
@@ -62,42 +68,20 @@ func (c *Client) CreateGeminiImageNative(ctx context.Context, model string, payl
 }
 
 func (c *Client) createGeminiImage(ctx context.Context, model, prompt string, reference []byte) (ImageResult, error) {
-	if !ValidGeminiImageModel(model, len(reference) > 0) || ctx == nil || len(prompt) > maxImageRequestBytes || !utf8.ValidString(prompt) || strings.TrimSpace(prompt) == "" && len(reference) == 0 {
+	if !ValidGeminiImageModel(model, len(reference) > 0) || ctx == nil {
 		return ImageResult{}, ErrImageInput
 	}
-	parts := make([]map[string]any, 0, 2)
-	if strings.TrimSpace(prompt) != "" {
-		parts = append(parts, map[string]any{"text": prompt})
-	}
-	if len(reference) != 0 {
-		// Bound both validation and encoding before allocating the JSON body.
-		if len(reference) > base64.StdEncoding.DecodedLen(maxImageRequestBytes) ||
-			base64.StdEncoding.EncodedLen(len(reference))+len(prompt) > maxImageRequestBytes {
-			return ImageResult{}, ErrImageRequestTooLarge
-		}
-		mime, err := media.ValidateImage(reference)
-		if err != nil || mime != "image/png" && mime != "image/jpeg" && mime != "image/webp" {
-			return ImageResult{}, ErrImageInput
-		}
-		parts = append(parts, map[string]any{"inlineData": map[string]string{
-			"mimeType": mime,
-			"data":     base64.StdEncoding.EncodeToString(reference),
-		}})
-	}
-	payload, err := json.Marshal(map[string]any{
-		"contents": []any{map[string]any{
-			"role":  "user",
-			"parts": parts,
-		}},
-		"generationConfig": map[string]any{
-			"responseModalities": []string{"TEXT", "IMAGE"},
-			"imageConfig":        map[string]string{"imageSize": GeminiImageSize, "aspectRatio": GeminiImageAspectRatio},
-		},
-	})
+	payload, err := GeminiImagePayload(prompt, reference, GeminiImageSize, GeminiImageAspectRatio)
 	if err != nil {
-		return ImageResult{}, ErrImageInput
+		return ImageResult{}, err
 	}
 	return c.CreateGeminiImageNative(ctx, model, payload, len(reference) > 0)
+}
+
+// GeminiImagePayload builds the native single-output request for configured
+// controls. Size and ratio are already checked against the saved contract.
+func GeminiImagePayload(prompt string, reference []byte, size, ratio string) (json.RawMessage, error) {
+	return upstreammedia.GeminiImagePayload(prompt, reference, size, ratio)
 }
 
 func (c *Client) submitGeminiImage(ctx context.Context, path string, payload []byte) (ImageResult, error) {
@@ -143,8 +127,7 @@ func (c *Client) submitGeminiImage(ctx context.Context, path string, payload []b
 	if err != nil {
 		return result, err
 	}
-	result.image = image
-	return result, nil
+	return result.WithPayload("", image), nil
 }
 
 func parseGeminiImage(body []byte) ([]byte, error) {

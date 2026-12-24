@@ -17,9 +17,21 @@ func projectPublicCapabilities(item *PublicModel, frozen []byte, upscale bool) {
 	parameters := make(map[string]any)
 	q, quoteErr := parseQuoteContract(frozen, item.OfferingID, pricing.Unit(item.Price.Unit), item.Price.MaxPoints)
 	var videoConfig struct {
-		Prompt string `json:"platform_video_prompt"`
+		Prompt        string `json:"platform_video_prompt"`
+		ImageSyncOnly bool   `json:"platform_image_sync_only"`
 	}
-	if item.Capability == "video_generation" && !upscale && quoteErr == nil && json.Unmarshal(frozen, &videoConfig) == nil && videoConfig.Prompt == "" {
+	_ = json.Unmarshal(frozen, &videoConfig)
+	if modes := configuredImageModes(frozen); (item.Capability == "image_generation" || item.Capability == "image_edit") && modes != nil {
+		item.Modes = []string{}
+		for _, route := range item.API {
+			if route.MediaInputs["image"] > 0 {
+				item.Modes = append(item.Modes, "image_to_image")
+			} else {
+				item.Modes = append(item.Modes, "text_to_image")
+			}
+		}
+	}
+	if item.Capability == "video_generation" && !upscale && quoteErr == nil && videoConfig.Prompt == "" {
 		if count, ok := q.AllowedParameters["count"]; ok && len(count.Values) == 0 &&
 			(count.Maximum < videoduration.MinimumSeconds || count.Minimum > videoduration.MaximumSeconds) {
 			// A published offering is still discoverable, but no duration can
@@ -31,14 +43,33 @@ func projectPublicCapabilities(item *PublicModel, frozen []byte, upscale bool) {
 	switch item.Capability {
 	case "text":
 		var limits struct {
-			Output  uint64 `json:"activation_max_output_tokens"`
-			Default uint64 `json:"platform_text_default_output_tokens"`
-			Version int64  `json:"platform_text_config_version"`
+			Output             uint64                         `json:"activation_max_output_tokens"`
+			Default            uint64                         `json:"platform_text_default_output_tokens"`
+			Version            int64                          `json:"platform_text_config_version"`
+			NonStreamingOnly   bool                           `json:"platform_text_nonstream_only"`
+			Temperature        map[string]TextTemperatureRule `json:"platform_text_temperature"`
+			TemperatureDefault *float64                       `json:"xiaoxiao_text_temperature_default"`
 		}
 		if len(item.API) > 0 && json.Unmarshal(frozen, &limits) == nil && limits.Output <= 1<<53-1 {
 			item.MaxOutputTokens = limits.Output
 			if limits.Version > 0 && limits.Default > 0 && limits.Default <= limits.Output {
 				parameters["max_output_tokens"] = map[string]any{"maximum": limits.Output, "default": limits.Default}
+			}
+			if rule, ok := limits.Temperature["openai_chat"]; limits.NonStreamingOnly && ok {
+				low, high := 0.0, 2.0
+				if rule.Minimum != nil {
+					low = *rule.Minimum
+				}
+				if rule.Maximum != nil {
+					high = *rule.Maximum
+				}
+				if low >= 0 && high <= 2 && low <= high {
+					spec := map[string]any{"minimum": low, "maximum": high, "required": rule.Required && limits.TemperatureDefault == nil}
+					if d := limits.TemperatureDefault; d != nil && rule.Accepts(*d) && *d >= 0 && *d <= 2 {
+						spec["default"] = *d
+					}
+					parameters["temperature"] = spec
+				}
 			}
 		}
 		// Preserve the existing model-level flag as a summary of actual routes,
@@ -47,12 +78,12 @@ func projectPublicCapabilities(item *PublicModel, frozen []byte, upscale bool) {
 			parameters["stream"] = slices.ContainsFunc(item.API, func(route APICapability) bool { return route.Streaming })
 		}
 	case "image_generation", "image_edit":
-		names = []string{"prompt", "size", "resolution", "quality", "output_format", "moderation", "n"}
+		names = []string{"prompt", "size", "aspect_ratio", "resolution", "quality", "output_format", "moderation", "n"}
 	case "video_generation":
 		if upscale {
 			names = []string{"resolution", "fps", "videos"}
 		} else {
-			names = []string{"prompt", "count", "seconds", "duration", "size", "resolution", "aspect_ratio"}
+			names = []string{"prompt", "count", "seconds", "duration", "size", "resolution", "aspect_ratio", "quality", "reference_mode", "audio"}
 			if publishedVideoImageInput(item.API) {
 				parameters["reference_image"] = true
 			}
@@ -89,7 +120,7 @@ func projectPublicCapabilities(item *PublicModel, frozen []byte, upscale bool) {
 			spec, found := q.AllowedParameters[quoteName]
 			if quoteErr != nil || !found || !publicValueMatchesQuote(name, parameters[name], spec) {
 				delete(parameters, name)
-			} else if structure, ok := parameters[name].(map[string]any); ok && (item.Capability != "video_generation" || item.API[0].VideoPrompt == "") {
+			} else if structure, ok := parameters[name].(map[string]any); ok && !videoConfig.ImageSyncOnly && (item.Capability != "video_generation" || item.API[0].VideoPrompt == "") {
 				if name == "count" || name == "seconds" || name == "duration" || spec.Maximum == 0 && len(spec.Values) > 1 || spec.Maximum != 0 && spec.Minimum != spec.Maximum {
 					structure["required"] = true
 				}
@@ -122,10 +153,18 @@ func publishedVideoModes(routes []APICapability) []string {
 	if route.VideoPrompt == "disabled" {
 		modes = slices.DeleteFunc(modes, func(mode string) bool { return mode == "text_to_video" })
 	}
-	if route.MediaInputs["videos"] > 0 {
+	hasKind := func(kind string) bool {
+		for name, count := range route.MediaInputs {
+			if k, _ := VideoMaterialSlot(name); k == kind && count > 0 {
+				return true
+			}
+		}
+		return false
+	}
+	if hasKind("video") {
 		modes = append(modes, "video_to_video")
 	}
-	if route.MediaInputs["audios"] > 0 || route.MediaInputs["audio_reference"] > 0 {
+	if hasKind("audio") {
 		modes = append(modes, "reference_to_video")
 	}
 	for name, slot := range route.VideoUploads {
@@ -133,7 +172,8 @@ func publishedVideoModes(routes []APICapability) []string {
 			continue
 		}
 		modes = slices.DeleteFunc(modes, func(mode string) bool {
-			return mode == "text_to_video" || mode == "image_to_video" && (name == "videos" || name == "audios" || name == "audio_reference") ||
+			kind, _ := VideoMaterialSlot(name)
+			return mode == "text_to_video" || mode == "image_to_video" && (kind == "video" || kind == "audio") ||
 				(mode == "video_to_video" || mode == "reference_to_video") && (name == "start_frame" || name == "end_frame")
 		})
 	}
@@ -145,6 +185,10 @@ func validPublicDuration(value float64) bool {
 }
 
 func publicValueMatchesQuote(name string, raw any, spec pricing.ParameterSpec) bool {
+	if name == "audio" {
+		v, ok := raw.(map[string]any)
+		return ok && v["type"] == "boolean" && spec.Boolean
+	}
 	var values []any
 	switch value := raw.(type) {
 	case map[string]any:
@@ -177,6 +221,18 @@ func publicParameterValue(name string, raw any) any {
 }
 
 func publicParameterValueForConfiguration(name string, raw any, configuredVideo bool) any {
+	if name == "audio" {
+		if value, ok := raw.(map[string]any); ok && configuredVideo && value["type"] == "boolean" {
+			out := map[string]any{"type": "boolean"}
+			for _, field := range []string{"required", "default"} {
+				if v, ok := value[field].(bool); ok {
+					out[field] = v
+				}
+			}
+			return out
+		}
+		return nil
+	}
 	if name == "prompt" {
 		if value, ok := raw.(string); ok && value == "text" {
 			return value

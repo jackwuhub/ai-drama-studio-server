@@ -1,0 +1,47 @@
+/* Keep Ant dialogs within the viewport, including dialogs mounted to body. */
+:root[data-workspace-glass] .ant-modal-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  padding: 16px;
+  overflow: hidden;
+}
+
+:root[data-workspace-glass] .ant-modal-centered::before {
+  display: none;
+}
+
+:root[data-workspace-glass] .ant-modal-wrap .ant-modal {
+  top: 0;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: calc(100vw - 32px);
+  max-height: calc(100vh - 32px);
+  max-height: calc(100dvh - 32px);
+  margin: 0;
+  padding-bottom: 0;
+}
+
+:root[data-workspace-glass] .ant-modal-wrap .ant-modal-content {
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  /* Ant wraps content in an extra element, so inheritance stops there. */
+  max-height: calc(100vh - 32px);
+  max-height: calc(100dvh - 32px);
+  min-height: 0;
+}
+
+:root[data-workspace-glass] .ant-modal-wrap :is(.ant-modal-header, .ant-modal-footer) {
+  flex: 0 0 auto;
+}
+
+:root[data-workspace-glass] .ant-modal-wrap .ant-modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+}

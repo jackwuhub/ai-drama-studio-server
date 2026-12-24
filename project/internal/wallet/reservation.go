@@ -125,6 +125,20 @@ func HoldPostpayTx(ctx context.Context, tx pgx.Tx, userID, jobID string, hold Am
 	return postHeldPoints(ctx, tx, userID, jobID, "generation_reserve", hold.Neg(), hold, nil, false)
 }
 
+// ResizeProvisionalPostpayTx adjusts an existing job's estimate once without
+// posting any consumption. Its caller locks the job and persists the new hold
+// in this transaction. A higher estimate cannot incur wallet debt.
+func ResizeProvisionalPostpayTx(ctx context.Context, tx pgx.Tx, userID, jobID string, held, estimate Amount) error {
+	if held.Sign() < 0 || estimate.Sign() < 0 {
+		return ErrInput
+	}
+	delta, err := estimate.Add(held.Neg())
+	if err != nil || delta.Sign() == 0 {
+		return err
+	}
+	return postHeldPoints(ctx, tx, userID, jobID, "generation_provisional_hold", delta.Neg(), delta, nil, true)
+}
+
 // SettleHeldPostpayTx consumes the actual charge and returns the estimate to
 // available points in the same ledger entry. The actual charge can incur debt.
 func SettleHeldPostpayTx(ctx context.Context, tx pgx.Tx, userID, jobID string, hold, charge Amount, chargeKey func() error) error {

@@ -5,6 +5,7 @@ import (
 	"slices"
 
 	"ai-drama-studio-server/internal/textstream"
+	xiao "ai-drama-studio-server/internal/xiaoxiao/contract"
 )
 
 // APICapability describes the platform endpoint, not a claim that a channel
@@ -29,6 +30,20 @@ func publicationOnly(frozen []byte) bool {
 	return json.Unmarshal(frozen, &flags) == nil && flags.Only
 }
 
+// Existing statement-priced configurations gain the narrow streaming upgrade
+// without rewriting a saved configuration or advertising legacy exits.
+func publishedAPICapabilities(capability, upstreamModel string, frozen []byte) []APICapability {
+	api := apiCapabilities(capability, frozen)
+	if capability == "text" && xiao.ChatStreamingModel(upstreamModel) && xiaoxiaoStatementConstraints(frozen) {
+		for i := range api {
+			if api[i].Protocol == "openai_chat" && api[i].Mode == "native" {
+				api[i].Streaming = true
+			}
+		}
+	}
+	return api
+}
+
 func apiCapabilities(capability string, frozen []byte) []APICapability {
 	if publicationOnly(frozen) {
 		return []APICapability{}
@@ -37,7 +52,11 @@ func apiCapabilities(capability string, frozen []byte) []APICapability {
 		TextWire       string                      `json:"text_wire_protocol"`
 		TextWires      []string                    `json:"text_wire_protocols"`
 		TextVersion    int64                       `json:"platform_text_config_version"`
+		TextNonStream  bool                        `json:"platform_text_nonstream_only"`
 		ImageWire      string                      `json:"image_wire_protocol"`
+		Transport      string                      `json:"media_input_transport"`
+		ImageModes     []string                    `json:"platform_image_modes"`
+		ImageSyncOnly  bool                        `json:"platform_image_sync_only"`
 		ImageUpload    *VideoUploadInput           `json:"platform_image_upload"`
 		VideoReference bool                        `json:"video_reference_image"`
 		VideoSources   map[string]uint             `json:"raw_video_sources"`
@@ -50,7 +69,7 @@ func apiCapabilities(capability string, frozen []byte) []APICapability {
 	}
 	switch capability {
 	case "text":
-		chat := APICapability{Protocol: "openai_chat", Endpoint: "/v1/chat/completions", Mode: "native", Streaming: true}
+		chat := APICapability{Protocol: "openai_chat", Endpoint: "/v1/chat/completions", Mode: "native", Streaming: !contract.TextNonStream}
 		messages := APICapability{Protocol: "anthropic_messages", Endpoint: "/v1/messages", Mode: "text_subset"}
 		responses := APICapability{Protocol: "openai_responses", Endpoint: "/v1/responses", Mode: "native", Streaming: true}
 		gemini := []APICapability{{Protocol: "gemini_generate_content", Endpoint: "/v1beta/models/{id}:generateContent", Mode: "native"},
@@ -106,6 +125,30 @@ func apiCapabilities(capability string, frozen []byte) []APICapability {
 		}
 		return []APICapability{chat, messages}
 	case "image_generation", "image_edit":
+		if contract.ImageModes != nil {
+			var routes []APICapability
+			for _, mode := range contract.ImageModes {
+				route := APICapability{Protocol: "openai_images", Endpoint: "/v1/images/generations", Mode: "adapted", Async: !contract.ImageSyncOnly}
+				switch mode {
+				case "image_generation":
+				case "image_edit":
+					slot := contract.ImageUpload
+					if !ValidImageEditSlot(slot, true, contract.ImageWire == "" && contract.Transport != "url") {
+						return nil
+					}
+					route.Endpoint, route.MediaInputs, route.ImageUpload = "/v1/images/edits", map[string]uint{"image": uint(slot.MaxCount)}, slot
+				default:
+					return nil
+				}
+				if contract.ImageWire == "gemini_generate_content" {
+					route.Protocol, route.Endpoint, route.Async = contract.ImageWire, "/v1beta/models/{id}:generateContent", false
+				} else if contract.ImageWire != "" {
+					return nil
+				}
+				routes = append(routes, route)
+			}
+			return routes
+		}
 		endpoint := "/v1/images/generations"
 		var inputs map[string]uint
 		if capability == "image_edit" {
@@ -170,8 +213,8 @@ func publishedVideoImageInput(routes []APICapability) bool {
 		if route.Endpoint != "/v1/videos" {
 			continue
 		}
-		for _, field := range []string{"image", "images", "reference_images", "start_frame", "end_frame"} {
-			if route.MediaInputs[field] > 0 {
+		for field, count := range route.MediaInputs {
+			if kind, _ := VideoMaterialSlot(field); kind == "image" && count > 0 {
 				return true
 			}
 		}

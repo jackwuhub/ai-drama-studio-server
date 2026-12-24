@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
@@ -28,37 +27,6 @@ const (
 	maxImageIDBytes       = 128
 	maxImageURLBytes      = 4096
 )
-
-var ErrImageInput = errors.New("aicost image input invalid or too large")
-
-// ErrImageRequestTooLarge is safe to display verbatim to the caller.
-var ErrImageRequestTooLarge = fmt.Errorf("%s: %w", ImageRequestTooLargeMessage, ErrImageInput)
-
-const ImageRequestTooLargeMessage = "图片与参数的请求体超过 100 MiB 限制"
-
-// ImageResult contains reconciliation metadata and at most one synchronous
-// result. Use TaskID and Status to distinguish an asynchronous task response.
-type ImageResult struct {
-	RequestID string
-	TaskID    string
-	Status    string
-	// Progress is an explicitly supplied percentage; nil means unavailable.
-	Progress    *float64
-	FailureCode string // fixed allowlist; no upstream error text
-	reference   string
-	image       []byte
-}
-
-func (r ImageResult) String() string   { return "aicost.ImageResult(redacted)" }
-func (r ImageResult) GoString() string { return r.String() }
-
-// ResultReference returns a private HTTPS result URL, if supplied. Callers must
-// apply the reviewed result-host policy and use the protected downloader.
-func (r ImageResult) ResultReference() string { return r.reference }
-
-// ImageBytes returns a copy of the decoded inline result, if supplied. Callers
-// must validate the media before serving it.
-func (r ImageResult) ImageBytes() []byte { return bytes.Clone(r.image) }
 
 // CreateImage submits one JSON object to the fixed image generation endpoint.
 // A valid response request ID survives HTTP, read, and parse errors. A submission
@@ -90,30 +58,44 @@ func (c *Client) EditImageByURL(ctx context.Context, fields map[string]json.RawM
 
 // EditImage submits a reference image to the fixed image edits endpoint.
 func (c *Client) EditImage(ctx context.Context, fields map[string]json.RawMessage, image []byte, extension string) (ImageResult, error) {
-	if ctx == nil || len(image) == 0 || len(image) > maxImageRequestBytes {
-		return ImageResult{}, ErrImageInput
-	}
-	switch extension {
-	case "png", "jpeg", "webp":
-	default:
+	return c.EditImageReferences(ctx, fields, []ImageEditReference{{Data: image, Extension: extension}})
+}
+
+// EditImageReferences writes ordered files in one POST without any fallback
+// retry. A reference count does not change the existing one-output contract.
+func (c *Client) EditImageReferences(ctx context.Context, fields map[string]json.RawMessage, references []ImageEditReference) (ImageResult, error) {
+	if ctx == nil || len(references) == 0 || len(references) > MaxImageEditReferences {
 		return ImageResult{}, ErrImageInput
 	}
 	var payload bytes.Buffer
 	form := multipart.NewWriter(&payload)
-	header := make(textproto.MIMEHeader)
 	partName := "image"
 	var model string
-	if json.Unmarshal(fields["model"], &model) == nil && model == "gpt-image-2" {
+	if len(references) > 1 || json.Unmarshal(fields["model"], &model) == nil && model == "gpt-image-2" {
 		partName = "image[]" // documented primary form, never retry a paid edit
 	}
-	header.Set("Content-Disposition", `form-data; name="`+partName+`"; filename="reference.`+extension+`"`)
-	header.Set("Content-Type", "image/"+extension)
-	part, err := form.CreatePart(header)
-	if err != nil {
-		return ImageResult{}, ErrImageInput
-	}
-	if _, err := part.Write(image); err != nil {
-		return ImageResult{}, ErrImageInput
+	for _, reference := range references {
+		if len(reference.Data) == 0 {
+			return ImageResult{}, ErrImageInput
+		}
+		if len(reference.Data) > maxImageRequestBytes-payload.Len() {
+			return ImageResult{}, ErrImageRequestTooLarge
+		}
+		switch reference.Extension {
+		case "png", "jpeg", "webp":
+		default:
+			return ImageResult{}, ErrImageInput
+		}
+		header := make(textproto.MIMEHeader)
+		header.Set("Content-Disposition", `form-data; name="`+partName+`"; filename="reference.`+reference.Extension+`"`)
+		header.Set("Content-Type", "image/"+reference.Extension)
+		part, err := form.CreatePart(header)
+		if err != nil {
+			return ImageResult{}, ErrImageInput
+		}
+		if _, err := part.Write(reference.Data); err != nil {
+			return ImageResult{}, ErrImageInput
+		}
 	}
 	for name, raw := range fields {
 		value := string(raw)
@@ -347,11 +329,11 @@ func parseImageItem(item imageEnvelope) (ImageResult, error) {
 	}
 	switch {
 	case encoded == "" && validImageReference(reference):
-		return ImageResult{reference: reference}, nil
+		return ImageResult{}.WithPayload(reference, nil), nil
 	case encoded != "" && (reference == "" || validImageReference(reference)) && !strings.ContainsAny(encoded, "\r\n"):
 		image, err := base64.StdEncoding.Strict().DecodeString(encoded)
 		if err == nil && len(image) != 0 {
-			return ImageResult{reference: reference, image: image}, nil
+			return ImageResult{}.WithPayload(reference, image), nil
 		}
 	}
 	return ImageResult{}, ErrResponse
@@ -387,8 +369,8 @@ func parseImageTask(response imageEnvelope) (ImageResult, error) {
 		if err != nil || payload.TaskID != "" {
 			return ImageResult{}, ErrResponse
 		}
-		result.reference, result.image = payload.reference, payload.image
-		return result, nil
+		payload.TaskID, payload.Status, payload.Progress = taskID, status, progress
+		return payload, nil
 	case "queued", "pending", "processing", "running", "in_progress", "failed", "cancelled", "canceled", "error", "rejected", "content_filter", "not_start", "failure":
 		if hasImageValue(response.Data) {
 			return ImageResult{}, ErrResponse

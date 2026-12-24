@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math/big"
 	"slices"
 	"strconv"
 	"time"
@@ -27,6 +28,7 @@ type ParameterSpec struct {
 	Step     uint64   `json:"step,omitempty"`
 	Optional bool     `json:"optional,omitempty"`
 	Default  string   `json:"default,omitempty"` // Canonical wire value, if configured.
+	Boolean  bool     `json:"boolean,omitempty"`
 }
 
 func (s ParameterSpec) AcceptsNumber(n uint64) bool {
@@ -43,6 +45,9 @@ type ParameterPairRule struct {
 }
 
 func pairChoice(spec ParameterSpec, value string) (any, bool) {
+	if spec.Boolean {
+		return value == "true", value == "true" || value == "false"
+	}
 	if spec.Maximum > 0 {
 		n, err := strconv.ParseUint(value, 10, 64)
 		return n, err == nil && spec.AcceptsNumber(n) && strconv.FormatUint(n, 10) == value
@@ -90,6 +95,7 @@ type Contract struct {
 	TestPassed           bool
 	Configured           bool `json:",omitempty"` // Omit for legacy review fingerprints.
 	CurrentConfiguration bool `json:",omitempty"` // Identifies a quote on the model's single editable configuration.
+	StatementOnly        bool `json:",omitempty"` // A quote on this contract is a hold estimate, not a final tariff or cap.
 	RequestSeconds       bool `json:",omitempty"` // Each request binds its own reservation, not a model-wide duration.
 	OptionalSeconds      bool `json:",omitempty"` // Omitted seconds are reconciled from the provider ledger.
 	Unit                 Unit
@@ -99,6 +105,10 @@ type Contract struct {
 	ReviewMaxPoints      string
 	VideoReferenceImage  bool
 	ParameterPairs       []ParameterPairRule `json:",omitempty"`
+	// Trusted, frozen rates by resolution. Not part of persisted quote evidence
+	// or final settlement; the scalar rule must cover their highest rate.
+	CatalogVideoQuoteRates map[string]string `json:"-"`
+	CatalogQuoteMarkup     string            `json:"-"`
 }
 
 type Bounds struct {
@@ -135,7 +145,8 @@ func DeriveBounds(c Contract, v Version, normalizedJSON []byte) (Bounds, error) 
 			c.Configured && name == "configured" ||
 			name == "count" && c.Unit != Request && (spec.Maximum == 0 || spec.Optional && !c.OptionalSeconds) ||
 			(spec.Step != 0 || len(spec.Numbers) != 0) && spec.Maximum == 0 ||
-			spec.Minimum > spec.Maximum || (spec.Maximum == 0) == (len(spec.Values) == 0) {
+			spec.Minimum > spec.Maximum || (!spec.Boolean && (spec.Maximum == 0) == (len(spec.Values) == 0)) ||
+			spec.Boolean && (name != "audio" || spec.Maximum != 0 || len(spec.Values) != 0) {
 			return failure, ErrBounds
 		}
 		if spec.Default != "" {
@@ -190,7 +201,13 @@ func DeriveBounds(c Contract, v Version, normalizedJSON []byte) (Bounds, error) 
 		if err != nil {
 			return failure, ErrBounds
 		}
-		if spec.Maximum > 0 {
+		if spec.Boolean {
+			v, ok := value.(bool)
+			if !ok {
+				return failure, ErrBounds
+			}
+			values[key] = v
+		} else if spec.Maximum > 0 {
 			n, isNumber := value.(json.Number)
 			if !isNumber {
 				return failure, ErrBounds
@@ -303,4 +320,98 @@ func NewBoundedQuote(c Contract, v Version, normalizedJSON []byte, now, expires 
 		return Quote{}, "", ErrBounds
 	}
 	return q, b.Fingerprint, nil
+}
+
+// MediaReservation selects the provisional debit to hold, not a settlement
+// tariff. It assumes the caller has independently derived/verified b against
+// this server-side contract and normalized request. When a permitted dimension
+// is absent, the frozen scalar upper bound remains the reservation rate.
+func MediaReservation(c Contract, v Version, normalizedJSON []byte, expected, maximum Usage) (wallet.Amount, error) {
+	var zero wallet.Amount
+	if c.Unit != v.Rule.Unit || c.Unit != Request && c.Unit != Image && c.Unit != Second {
+		return zero, ErrBounds
+	}
+	usage := expected
+	if c.Unit == Second && usage.Seconds == 0 {
+		if !c.OptionalSeconds || maximum.Seconds != c.FixedMaximum || c.FixedMaximum > c.PlatformMaximum {
+			return zero, ErrBounds
+		}
+		// Explicit or materialized defaults are already in expected. If none
+		// reached the wire, only the verified maximum covers the omission.
+		usage.Seconds = maximum.Seconds
+	}
+	scalar, err := Calculate(v.Rule, usage)
+	if err != nil || scalar.Sign() <= 0 {
+		return zero, ErrBounds
+	}
+	if len(c.CatalogVideoQuoteRates) == 0 {
+		return scalar, nil
+	}
+	if !c.StatementOnly || c.Unit != Second {
+		return zero, ErrBounds
+	}
+	markup, ok := mediaReservationDecimal(c.CatalogQuoteMarkup)
+	if !ok || markup.Cmp(big.NewRat(10000, 1)) > 0 {
+		return zero, ErrBounds
+	}
+	markup.Quo(markup, big.NewRat(100, 1)).Add(markup, big.NewRat(1, 1))
+	var fields struct {
+		Resolution *string `json:"resolution"`
+	}
+	if json.Unmarshal(normalizedJSON, &fields) != nil {
+		return zero, ErrBounds
+	}
+	resolutions := c.AllowedParameters["resolution"].Values
+	if len(resolutions) == 0 || len(resolutions) != len(c.CatalogVideoQuoteRates) {
+		return zero, ErrBounds
+	}
+	selection := ""
+	if fields.Resolution != nil {
+		selection = *fields.Resolution
+		if !slices.Contains(resolutions, selection) {
+			return zero, ErrBounds
+		}
+	}
+	var selected wallet.Amount
+	for _, resolution := range resolutions {
+		rate, ok := mediaReservationDecimal(c.CatalogVideoQuoteRates[resolution])
+		if !ok || rate.Sign() <= 0 {
+			return zero, ErrBounds
+		}
+		rate.Mul(rate, markup)
+		amount, err := mediaReservationAmount(rate, usage.Seconds, scalar)
+		if err != nil {
+			return zero, err
+		}
+		if resolution == selection {
+			selected = amount
+		}
+	}
+	if selected.Sign() == 0 {
+		return scalar, nil // Allowed omission; reserve the frozen highest tier.
+	}
+	return selected, nil
+}
+
+func mediaReservationDecimal(raw string) (*big.Rat, bool) {
+	if _, err := wallet.ParseAmount(raw); err != nil {
+		return nil, false
+	}
+	n, ok := new(big.Rat).SetString(raw)
+	return n, ok && n.Sign() >= 0
+}
+
+func mediaReservationAmount(rate *big.Rat, units uint64, ceiling wallet.Amount) (wallet.Amount, error) {
+	amount := new(big.Rat).Mul(rate, big.NewRat(1_000_000, 1))
+	micros, remainder := new(big.Int), new(big.Int)
+	micros.QuoRem(amount.Num(), amount.Denom(), remainder)
+	if remainder.Sign() != 0 {
+		micros.Add(micros, big.NewInt(1))
+	}
+	unitRate := new(big.Rat).SetFrac(micros, big.NewInt(1_000_000)).FloatString(6)
+	held, err := Calculate(Rule{Unit: Second, PerSecond: unitRate}, Usage{Seconds: units})
+	if err != nil || held.Sign() <= 0 || held.Cmp(ceiling) > 0 {
+		return wallet.Amount{}, ErrBounds
+	}
+	return held, nil
 }

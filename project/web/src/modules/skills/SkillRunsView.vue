@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { SKILL_RUN_PAGE_SIZE } from '../../api/types'
+import { SKILL_RUN_PAGE_SIZE, type SkillRun } from '../../api/types'
 import { formatBusinessNumber } from '../../shared/business-number.ts'
 import type { WorkspaceState } from '../../workspace/use-workspace'
+import SkillRunThumbnail from './SkillRunThumbnail.vue'
+import { recordedSkillOptions, skillOptionIndex } from './run-options.ts'
 
 const props = defineProps<{ state: WorkspaceState }>()
 
@@ -18,6 +20,8 @@ const assetLabels = new Map([
 const sourceLabels = new Map([['builtin', '内置'], ['override', '覆盖'], ['uploaded', '上传']])
 const pageNumber = computed(() => props.state.skillRunOffset / SKILL_RUN_PAGE_SIZE + 1)
 const changeStage = (value: unknown) => props.state.loadSkillRuns(String(value))
+const optionIndex = computed(() => skillOptionIndex(props.state.skillCatalog))
+const skillOptions = (record: SkillRun) => recordedSkillOptions(record, optionIndex.value)
 </script>
 
 <template>
@@ -45,14 +49,11 @@ const changeStage = (value: unknown) => props.state.loadSkillRuns(String(value))
       :locale="{ emptyText: state.alert && !state.skillRunPage ? '记录加载失败，请刷新数据重试' : '暂无符合条件的调用记录' }"
       :pagination="false"
       size="small"
-      :scroll="{ x: 660 }"
+      :scroll="{ x: 820 }"
       row-key="job_id"
     >
       <a-table-column key="created_at" title="提交时间" :width="175">
         <template #default="{ record }">{{ state.formatTime(record.created_at) }}</template>
-      </a-table-column>
-      <a-table-column key="job_id" title="任务编号" :width="250">
-        <template #default="{ record }"><code class="skill-run-code">{{ record.job_id }}</code></template>
       </a-table-column>
       <a-table-column key="stage" title="阶段 / 资产类型" :width="145">
         <template #default="{ record }">
@@ -60,41 +61,49 @@ const changeStage = (value: unknown) => props.state.loadSkillRuns(String(value))
           <div v-if="record.asset_kind" class="skill-run-meta">{{ assetLabels.get(record.asset_kind) ?? record.asset_kind }}</div>
         </template>
       </a-table-column>
-      <a-table-column key="details" title="调用详情">
+      <a-table-column key="details" title="调用的 Skill">
         <template #default="{ record }">
-          <details v-if="record.option_ids?.length || record.manuals?.length" class="run-details">
-            <summary>{{ formatBusinessNumber(record.option_ids?.length ?? 0) }} 个选项 · {{ formatBusinessNumber(record.manuals?.length ?? 0) }} 份手册</summary>
-            <p v-if="record.option_ids?.length" class="skill-run-code">选项：{{ record.option_ids.join('、') }}</p>
-            <ul v-if="record.manuals?.length" class="skill-run-manuals">
-              <li v-for="manual in record.manuals" :key="manual.path">
+          <ul v-if="record.option_ids?.length" class="run-options">
+            <li v-for="option in skillOptions(record)" :key="option.id" :title="option.id">
+              <SkillRunThumbnail :preview="option.preview" :api="state.api" />
+              <span>{{ option.label }}</span>
+            </li>
+          </ul>
+          <details v-if="record.manuals?.length" class="run-details" :open="!record.option_ids?.length || undefined">
+            <summary>引用手册（{{ formatBusinessNumber(record.manuals.length) }}）</summary>
+            <ul class="skill-run-manuals">
+              <li v-for="(manual, index) in record.manuals" :key="index">
                 <code class="skill-run-code">{{ manual.path }}</code>
-                <div class="skill-run-meta">{{ sourceLabels.get(manual.source) ?? manual.source }} · 版本 {{ manual.revision }}</div>
+                <div class="skill-run-meta">{{ sourceLabels.get(manual.source) ?? manual.source }} · 版本 {{ manual.revision }}<span v-if="manual.part"> · {{ manual.part }}</span></div>
               </li>
             </ul>
           </details>
-          <span v-else>—</span>
+          <span v-else-if="!record.option_ids?.length">—</span>
         </template>
       </a-table-column>
+      <a-table-column key="job_id" title="任务编号" :width="185">
+        <template #default="{ record }"><code class="skill-run-code">{{ record.job_id }}</code></template>
+      </a-table-column>
     </a-table>
-    <div v-if="state.skillRunPage" class="skill-run-pagination" role="group" aria-label="调用记录分页">
+    <nav v-if="state.skillRunPage && (state.skillRunOffset || state.skillRunPage.has_more)" class="skill-run-pagination" aria-label="调用记录分页">
       <a-button :disabled="state.busy || !state.skillRunOffset" @click="state.turnSkillRunPage(-1)">上一页</a-button>
-      <span aria-live="polite">第 {{ pageNumber }} 页</span>
+      <span aria-live="polite">第 {{ formatBusinessNumber(pageNumber) }} 页</span>
       <a-button :disabled="state.busy || !state.skillRunPage.has_more" @click="state.turnSkillRunPage(1)">下一页</a-button>
-    </div>
+    </nav>
   </section>
 </template>
 
 <style scoped>
 .skill-run-note { margin-bottom: 16px; }
-.skill-run-toolbar, .skill-run-pagination { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
-.skill-run-toolbar { margin-bottom: 16px; }
+.skill-run-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 16px; }
 .skill-run-stage { width: 180px; max-width: 100%; }
-.skill-run-pagination { justify-content: flex-end; margin-top: 16px; }
+.skill-run-pagination { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 12px; margin-top: 16px; }
 .skill-run-code { overflow-wrap: anywhere; }
+.run-options { display: flex; flex-wrap: wrap; gap: 6px; list-style: none; padding: 0; margin: 0; }
+.run-options li { display: grid; justify-items: center; align-content: start; gap: 4px; inline-size: 90px; max-inline-size: 100%; min-inline-size: 0; padding: 5px; border: 1px solid var(--pro-line); border-radius: 6px; text-align: center; white-space: normal; overflow-wrap: anywhere; }
+.run-options + .run-details { margin-top: 6px; }
 .run-details summary { cursor: pointer; color: var(--pro-primary); }
-.run-details[open] { display: grid; gap: 6px; }
-.run-details p { margin: 6px 0; }
 .skill-run-meta { margin-top: 2px; color: var(--pro-muted); font-size: 12px; }
-.skill-run-manuals { margin: 0; padding: 0; list-style: none; }
+.skill-run-manuals { margin: 6px 0 0; padding: 0; list-style: none; }
 .skill-run-manuals li + li { margin-top: 6px; }
 </style>

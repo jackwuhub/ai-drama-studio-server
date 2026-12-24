@@ -106,8 +106,7 @@ func submitGeminiText(c *gin.Context, service protocolTextSubmitter, model model
 		geminiGatewayError(c, 400, "INVALID_ARGUMENT", "Send a Gemini request object without model or stream fields.")
 		return
 	}
-	skill, err := takeGatewaySkill(body)
-	if err != nil {
+	if err := rejectSkillOutsideChat(body); err != nil {
 		geminiGatewayError(c, 400, "INVALID_ARGUMENT", err.Error())
 		return
 	}
@@ -127,7 +126,7 @@ func submitGeminiText(c *gin.Context, service protocolTextSubmitter, model model
 	}
 	result, err := service.Submit(c.Request.Context(), generation.SubmitRequest{
 		UserID: userID, KeyID: keyID, ModelID: model.LegacyID, AcceptedModel: model, Capability: "text", IdempotencyKey: idem,
-		TextProtocol: generation.TextGemini, Body: payload, Skill: skill,
+		TextProtocol: generation.TextGemini, Body: payload,
 		TextProtocolJob:        func(id string) { c.Header("X-Generation-Job-Id", id) },
 		TextStreamBytesWritten: c.Writer.Size,
 	}, func(raw []byte) error {
@@ -153,10 +152,6 @@ func submitGeminiText(c *gin.Context, service protocolTextSubmitter, model model
 		}
 		delete(object, "responseId")
 		delete(object, "modelVersion")
-		if skill != nil {
-			delete(object, "systemInstruction")
-			delete(object, "system_instruction")
-		}
 		reply, _ = json.Marshal(object)
 		frames++
 		if !streaming {

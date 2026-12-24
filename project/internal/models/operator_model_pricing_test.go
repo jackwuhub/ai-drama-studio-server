@@ -11,7 +11,7 @@ import (
 
 func TestUpdateCurrentPriceMarkupPreservesPinnedEvidence(t *testing.T) {
 	const scope = "channel:pinned"
-	store := (CatalogStore{repository: &manualCatalogRepo{}}).WithAICostPriceMultiplier("1").WithAICostBillingDefaults("1", 500000, "1").WithAICostVisibility(func(context.Context, string, string) error { return nil })
+	store := (CatalogStore{repository: &manualCatalogRepo{}}).WithAICostPriceMultiplier("1").WithAICostBillingDefaults("1", 500000, "1").WithUpstreamVisibility(func(context.Context, string, string) error { return nil })
 	for _, amount := range []string{"2", ""} {
 		input := &ManualAICostModel{ModelID: "manual-image", BillingGroup: "group", MarkupPercent: "10", Protocol: "openai_images", UpstreamUSD: amount}
 		if amount != "" {

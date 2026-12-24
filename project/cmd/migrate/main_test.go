@@ -40,6 +40,25 @@ func TestRepositoryMigrationNumbersAreUnique(t *testing.T) {
 	}
 }
 
+func TestXiaoxiaoStatementLogIDReuseMigrationPreservesRequestUniqueness(t *testing.T) {
+	items, err := loadMigrations("../../migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range items {
+		if item.version != 118 {
+			continue
+		}
+		if item.name != "xiaoxiao_statement_log_id_reuse" ||
+			!strings.Contains(item.sql, "DROP CONSTRAINT xiaoxiao_statement_confirmations_log_id_key") ||
+			strings.Contains(item.sql, "DROP CONSTRAINT xiaoxiao_statement_confirmations_request_id_key") {
+			t.Fatalf("migration must remove only provider log-ID uniqueness: %+v", item)
+		}
+		return
+	}
+	t.Fatal("Xiaoxiao log-ID reuse migration 118 is missing")
+}
+
 func TestCanonicalMigrationIgnoresEmbeddedChecksum(t *testing.T) {
 	a := canonicalMigration([]byte("VALUES (1, 'initial_schema', '" + strings.Repeat("a", 64) + "');"))
 	b := canonicalMigration([]byte("VALUES (1, 'initial_schema', '" + strings.Repeat("b", 64) + "');"))

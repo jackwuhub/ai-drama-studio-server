@@ -147,6 +147,7 @@ type PublicModel struct {
 	Description     string                      `json:"description,omitempty"`
 	Icon            string                      `json:"icon,omitempty"`
 	Capability      string                      `json:"capability"`
+	Callable        *bool                       `json:"callable,omitempty"` // User directory only; never bypasses request admission.
 	Modes           []string                    `json:"modes"`
 	Parameters      map[string]any              `json:"parameters"`
 	Price           PublicPrice                 `json:"price"`
@@ -177,7 +178,9 @@ func PublicModes(capability string, videoReferenceImage bool) []string {
 type PublicPrice struct {
 	Unit           string                     `json:"unit"`
 	Rule           string                     `json:"rule"`
+	Provisional    bool                       `json:"provisional,omitempty"`
 	MaxPoints      string                     `json:"max_points,omitempty"`
+	StartingPoints string                     `json:"starting_points,omitempty"` // Display only; uses Unit.
 	TieredEstimate *PublicTieredPriceEstimate `json:"tiered_estimate,omitempty"`
 }
 

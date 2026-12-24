@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"ai-drama-studio-server/internal/consumptionbilling"
 	"context"
 	"fmt"
 	"math/big"
@@ -157,6 +158,9 @@ func projectWalletConsumption(ctx context.Context, catalog walletModelNameCatalo
 	for i := range page.Items {
 		row := &page.Items[i]
 		row.Model = walletCallName(names[row.OfferingID], row.OfferingID)
+		if row.BillingEvidence != nil {
+			row.BillingDetails = consumptionbilling.Project(*row.BillingEvidence, row.Type)
+		}
 	}
 	for i := range page.ModelFilters {
 		option := &page.ModelFilters[i]

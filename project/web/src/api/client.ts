@@ -1,4 +1,5 @@
 import type { CapabilityDraft, CapabilitySuggestion, CapabilityTemplate, CapabilityValues, CapabilityCheck, CapabilitySaveStatus, CreateOperatorModelInput, CreateOperatorModelResult, ModelCapability, OperatorModelConfiguration, UpdateOperatorModelInput } from './model-templates'
+import type { UpdateXiaoxiaoPriceFollow, XiaoxiaoPriceEvidence, XiaoxiaoPriceFollow } from './xiaoxiao-price-follow'
 import { randomUUID } from '../shared/uuid.ts'
 import { businessFilterISO } from '../shared/business-time.ts'
 import type { PaymentApi, PaymentOrder, PaymentOrderFilters, PaymentPackage, PaymentPackageInput, PaymentRefund } from './payment-types.ts'
@@ -9,8 +10,8 @@ import type {
   MediaGenerationInput, Membership, Model, ModelReviewGap, ModelUsage, OperatorCode, Page, PendingModelSnapshot, TextGenerationInput,
   Profile, PublicModel, RechargeFilters, RechargeResult, Redemption, ReverseResult,
   DraftModelProbePlan, DraftModelProbeResult, ModelTestEvidence, ModelTestImport, PriceDraftInput, PriceDraftResult, Quote, QuoteInput, QuoteParameters, SkillCatalog, SkillCatalogDetail, SkillCatalogUpdate, SkillCatalogUpload, SkillManualUpdate, SkillRunPage,
-  UpstreamCatalog, UpstreamCatalogChanges, UpstreamMarkup, UpstreamModelSnapshot, UpstreamModelStatistics, UpstreamOffering, UpstreamSyncResult,
-  OverviewRange, UsageAlerts, UsageDashboard, UsageDetailFilter, UsageDetailItem, UsageWindow, UserOverview, UserRechargeResult, Wallet,
+  UpstreamCatalog, UpstreamCatalogChanges, UpstreamModelSnapshot, UpstreamOffering, UpstreamSyncResult,
+  OverviewRange, UsageDashboard, UsageDetailFilter, UsageDetailItem, UsageWindow, UserOverview, UserRechargeResult, Wallet,
   OperatorConfiguredTestMode, OperatorModelTest, OperatorModelTestOptions, OperatorModelTestRequest, OperatorModelTestSkillOptions,
 } from './types'
 import { SKILL_RUN_PAGE_SIZE } from './types.ts'
@@ -344,9 +345,16 @@ export class ApiClient implements PaymentApi {
   adminOperatorCodes(cursor = '') { return this.request<Page<OperatorCode>>(`/admin/activation-codes?limit=20&cursor=${encodeURIComponent(cursor)}`) }
   adminUserActivations(id: string, cursor = '') { return this.request<Page<AdminRedemption>>(`/admin/users/${encodeURIComponent(id)}/activation-codes?limit=20${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`) }
   rechargeUser(id: string, username: string, points: string, reason: string, key: string) { return this.request<UserRechargeResult>(`/admin/users/${encodeURIComponent(id)}/recharge`, 'POST', { username, points, reason }, true, key) }
-  adminRecharges({ order_no: _orderNo, status: _status, ...filters }: RechargeFilters = {}, cursor = '') { const q = new URLSearchParams({ limit: '20' }); for(const [k,v] of Object.entries(filters)) if(v) q.set(k, (k === 'from' || k === 'to') ? businessFilterISO(v) : v); if(cursor) q.set('cursor',cursor); return this.request<Page<AdminRecharge>>(`/admin/recharges?${q}`) }
+  adminRecharges(filters: RechargeFilters = {}, cursor = '') { const q = new URLSearchParams({ limit: '20' }); for(const [k,v] of Object.entries(filters)) if(v) q.set(k, (k === 'from' || k === 'to') ? businessFilterISO(v) : v); if(cursor) q.set('cursor',cursor); return this.request<Page<AdminRecharge>>(`/admin/recharges?${q}`) }
+  adminRechargeSummary(filters: { username?: string; from?: string; to?: string; source?: string; status?: string; order_no?: string } = {}) {
+    const query = new URLSearchParams()
+    for (const [key, value] of Object.entries(filters)) {
+      if (value) query.set(key, key === 'from' || key === 'to' ? businessFilterISO(value) : value)
+    }
+    return this.request<{ points: string; paid_amount: string }>(`/admin/recharge-summary?${query}`, 'GET', undefined, true, undefined, undefined, 'no-store')
+  }
   reverseRecharge(id: string, reason: string, key: string) { return this.request<ReverseResult>(`/admin/recharges/${encodeURIComponent(id)}/reverse`, 'POST', { reason }, true, key) }
-  paymentStatus() { return this.request<{ enabled: boolean }>('/payments/status', 'GET', undefined, false, undefined, undefined, 'no-store') }
+  paymentStatus() { return this.request<{ enabled: boolean; history_available?: boolean }>('/payments/status', 'GET', undefined, false, undefined, undefined, 'no-store') }
   rechargePackages() { return this.request<Page<PaymentPackage>>('/me/recharge-packages', 'GET', undefined, true, undefined, undefined, 'no-store') }
   createPaymentOrder(packageId: string, key: string, signal?: AbortSignal) { return this.request<PaymentOrder>('/me/payment-orders', 'POST', { packageId }, true, key, signal) }
   paymentOrders(cursor = '') { return this.request<Page<PaymentOrder>>(`/me/payment-orders?${this.paymentQuery(cursor)}`, 'GET', undefined, true, undefined, undefined, 'no-store') }
@@ -370,6 +378,21 @@ export class ApiClient implements PaymentApi {
     return query
   }
   skillCatalog() { return this.request<SkillCatalog>('/admin/skill-catalog') }
+  skillLibrary(signal?: AbortSignal) {
+    return this.request<{ items: { path: string; title: string; format: string }[] }>('/admin/skill-library', 'GET', undefined, true, undefined, signal, 'no-store')
+  }
+  skillLibraryDocument(path: string, signal?: AbortSignal) {
+    const query = new URLSearchParams({ path })
+    return this.request<{ path: string; title: string; format: string; body: string; source: string; revision: number }>(`/admin/skill-library?${query}`, 'GET', undefined, true, undefined, signal, 'no-store')
+  }
+  skillSceneOptions(scope: { stage: string; phase?: string; asset_kind?: string; source_mode?: string }, signal?: AbortSignal) {
+    const query = new URLSearchParams()
+    for (const [key, value] of Object.entries(scope)) if (value) query.set(key, value)
+    return this.request<{ items: { id: string; kind: string; label: string; preview_url?: string }[] }>(`/admin/skill-options?${query}`, 'GET', undefined, true, undefined, signal, 'no-store')
+  }
+  skillRehearsal(input: { stage: string; phase?: string; asset_kind?: string; source_mode?: string; episode?: number; option_ids?: string[]; story_text?: string }, signal?: AbortSignal) {
+    return this.request<{ manuals: { path: string; source: string; revision: number; part?: string }[]; assembled_bytes: number }>('/admin/skill-rehearsal', 'POST', input, true, undefined, signal)
+  }
   private skillCatalogItemPath(id: string) {
     if (!id || id === '.' || id === '..' || /[^a-z0-9._-]/i.test(id)) throw new ApiError('Skill 编号无效', 0)
     return `/admin/skill-catalog/${id}`
@@ -447,9 +470,6 @@ export class ApiClient implements PaymentApi {
     if (filter.key_id) q.set('key_id', filter.key_id)
     if (cursor) q.set('cursor', cursor)
     return this.request<Page<UsageDetailItem>>(`/me/usage-dashboard/details?${q}`, 'GET', undefined, true, undefined, signal)
-  }
-  usageAlerts(signal?: AbortSignal) {
-    return this.request<UsageAlerts>('/me/usage-dashboard/alerts', 'GET', undefined, true, undefined, signal)
   }
   generations(type: Generation['type'] | 'media' | '' = '', cursor = '', status = '', downloadable = false, limit = 20, signal?: AbortSignal, { includeSummary, apiKeyId }: GenerationListOptions = {}) {
     const q = new URLSearchParams({ limit: String(limit) })
@@ -565,43 +585,28 @@ export class ApiClient implements PaymentApi {
   pendingModelSnapshots() { return this.request<Page<PendingModelSnapshot>>('/admin/model-reviews/pending-snapshots?limit=20') }
   upstreamModels() { return this.request<Page<UpstreamModelSnapshot> & { configured_exits?: string[]; has_primary?: boolean; imports_disabled?: boolean }>('/admin/upstream/models') }
   upstreamChannels() { return this.request<Page<import('./types').UpstreamChannel>>('/admin/upstream/channels') }
-  addChannelModel(input: PriceDraftInput, channel: string) {
-    const query = channel === 'aicost' ? '' : `?${new URLSearchParams({ exit: channel })}`
-    return this.request<PriceDraftResult>(`/admin/upstream/models/offerings${query}`, 'POST', input)
-  }
-  addOperatorDeclaredModel(input: import('./types').ManualAICostModelInput, channel: string) {
-    const query = channel === 'aicost' ? '' : `?${new URLSearchParams({ exit: channel })}`
-    return this.request<PriceDraftResult>(`/admin/upstream/models/offerings/operator-declared${query}`, 'POST', input)
-  }
   modelConfiguration(model: string) {
     return this.request<OperatorModelConfiguration>('/admin/model-configurations/' + encodeURIComponent(model))
   }
   saveModelConfiguration(model: string, input: UpdateOperatorModelInput) {
     return this.request<OperatorModelConfiguration>('/admin/model-configurations/' + encodeURIComponent(model), 'PUT', input)
   }
+  xiaoxiaoPriceFollow(offeringId: string) {
+    return this.request<XiaoxiaoPriceFollow>(`/admin/upstream/models/${encodeURIComponent(offeringId)}/price-follow`, 'GET', undefined, true, undefined, undefined, 'no-store')
+  }
+  saveXiaoxiaoPriceFollow(offeringId: string, input: UpdateXiaoxiaoPriceFollow) {
+    return this.request<XiaoxiaoPriceFollow>(`/admin/upstream/models/${encodeURIComponent(offeringId)}/price-follow`, 'PUT', input)
+  }
   createModelConfiguration(input: CreateOperatorModelInput, channel: string) {
-    const query = channel === 'aicost' ? '' : `?${new URLSearchParams({ exit: channel })}`
+    const query = `?${new URLSearchParams({ exit: channel })}`
     return this.request<CreateOperatorModelResult>(`/admin/upstream/models/configurations${query}`, 'POST', input)
   }
   upstreamModelCatalog(id: string) { return this.request<UpstreamCatalog>(`/admin/upstream/models/snapshots/${encodeURIComponent(id)}`) }
-  upstreamMarkup() { return this.request<UpstreamMarkup>('/admin/upstream/models/markup') }
-  saveUpstreamMarkup(markupPercent: string) {
-    return this.request<UpstreamMarkup>('/admin/upstream/models/markup', 'PUT', { markup_percent: markupPercent })
+  xiaoxiaoCatalogPriceEvidence(id: string) {
+    return this.request<{ items: Record<string, XiaoxiaoPriceEvidence>; catalog_sequence?: number }>(`/admin/upstream/models/snapshots/${encodeURIComponent(id)}/price-evidence`, 'GET', undefined, true, undefined, undefined, 'no-store')
   }
   upstreamModelChanges() { return this.request<UpstreamCatalogChanges>('/admin/upstream/models/changes') }
   acknowledgeModelChange(id: string) { return this.request<void>(`/admin/upstream/models/changes/${encodeURIComponent(id)}/acknowledge`, 'POST') }
-  async upstreamModelStatistics(): Promise<UpstreamModelStatistics> {
-    const fetcher = this.fetcher
-    const response = await fetcher('https://www.aicost.me/api/public/model-stats/hourly', {
-      credentials: 'omit', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(8000),
-    })
-    if (!response.ok) throw new Error(`HTTP ${response.status}`)
-    const { success, data } = await response.json()
-    if (success !== true || !Array.isArray(data?.models) || !Number.isFinite(data.window_minutes) || data.window_minutes <= 0) {
-      throw new Error('统计接口返回的数据格式无效')
-    }
-    return data
-  }
   upstreamModelVisibility(exit?: string) {
     const query = exit ? `?${new URLSearchParams({ exit })}` : ''
     return this.request<{ model_ids: string[] }>(`/admin/upstream/models/visibility${query}`)

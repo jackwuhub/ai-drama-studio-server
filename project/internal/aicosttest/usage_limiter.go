@@ -7,11 +7,13 @@ import (
 	"strconv"
 	"sync"
 	"time"
+
+	"ai-drama-studio-server/internal/upstream"
 )
 
 // ErrUsageRateLimited is safe to log; it never contains request IDs or credentials.
 // Callers should defer reconciliation rather than retrying within the same pass.
-var ErrUsageRateLimited = errors.New("usage ledger query deferred by rate limit")
+var ErrUsageRateLimited = upstream.ErrUsageRateLimited
 
 // UsageRetryAfter separates an upstream 429 from the in-process gate. A zero
 // delay with upstream=true means the response supplied no valid Retry-After.

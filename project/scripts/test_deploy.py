@@ -100,7 +100,7 @@ class ReleaseEnvTests(unittest.TestCase):
             env = config / APP_ENV_FILE
             env.touch(mode=0o600)
             shared = "HTTP_ADDR=127.0.0.1:8080\nDB_PORT=5433\nDB_NAME=app\nDB_USER=deploy\nDB_PASSWORD='test@/?# $'\nDB_TLS_MODE=disable\n"
-            content = shared + "DB_HOST=public.example.org\nDB_HOST_PRIVATE=private.example.org\nAICOST_TOKEN=local-only\nAICOST_BASE_URL=https://local.example.org\n"
+            content = shared + "DB_HOST=public.example.org\nDB_HOST_PRIVATE=private.example.org\nAICOST_TOKEN=local-only\nAICOST_BASE_URL=https://local.example.org\nAICOST_TEXT_TOKEN=retired\nAPP_AICOST_REPRICE_OPERATOR_ID=retired\n"
             env.write_text(content, encoding="utf-8")
             self.assertEqual(load_release_env(config, 8080), (("DB_HOST=private.example.org\n" + shared).encode(), "private.example.org", 5433))
             self.assertEqual(env.read_text(encoding="utf-8"), content)
@@ -142,6 +142,17 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(nginx.count("error_log /var/log/test-api/nginx/error.log"), 3)
         self.assertNotIn("ai_drama_http_preview_blocked", nginx)
 
+    def test_sites_keep_default_read_timeout_and_standard_text_overrides(self):
+        config = Path(__file__).resolve().parents[1] / "config"
+        sites = load_nginx(config, {"deploy_dir": "/srv/test", "api_port": 8081, "service_name": "test-api"})
+        self.assertEqual(sites["api.conf"].count("\n    proxy_read_timeout 600s;"), 1)
+        self.assertEqual(sites["web.conf"].count("\n    proxy_read_timeout 600s;"), 2)
+        self.assertEqual(sites["web.conf"].count("proxy_read_timeout"), 2)
+        for location in ("= /v1/chat/completions", "= /v1/messages", "= /v1/responses",
+                         "~ ^/v1beta/models/[^/]+:(generateContent|streamGenerateContent)$"):
+            self.assertIn(f"location {location} {{ proxy_read_timeout 24h;", sites["api.conf"])
+        self.assertEqual(sites["api.conf"].count("proxy_read_timeout"), 5)
+
     def test_sites_share_one_request_body_limit_without_route_overrides(self):
         config = Path(__file__).resolve().parents[1] / "config"
         sites = load_nginx(config, {"deploy_dir": "/srv/test", "api_port": 8081, "service_name": "test-api"})
@@ -149,6 +160,16 @@ class PackageTests(unittest.TestCase):
             for host in hosts:
                 self.assertIn(f"server_name {host}.yuchuangworks.com;\n    client_max_body_size 100m;", sites[filename])
             self.assertEqual(sites[filename].count("client_max_body_size"), len(hosts))
+
+    def test_temporary_asset_reads_use_only_the_api_gateway(self):
+        config = Path(__file__).resolve().parents[1] / "config"
+        sites = load_nginx(config, {"deploy_dir": "/srv/test", "api_port": 8081, "service_name": "test-api"})
+        self.assertIn("location ^~ /api/v1/temporary-assets/ {\n"
+                      "        access_log off;\n"
+                      "        limit_except GET { deny all; }\n"
+                      "        proxy_pass http://ai_drama_studio_api;\n"
+                      "    }", sites["api.conf"])
+        self.assertEqual(sites["web.conf"].count("location ^~ /api/v1/temporary-assets/ { access_log off; return 404; }"), 2)
 
     def test_sites_separate_web_entries_from_the_public_gateway(self):
         config = Path(__file__).resolve().parents[1] / "config"

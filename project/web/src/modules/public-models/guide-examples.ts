@@ -1,6 +1,7 @@
 import type { ModelProtocol, PublicModel, PublishedModelInput } from '../../api/types.ts'
 import { formatBusinessNumber } from '../../shared/business-number.ts'
 import { protocolLabels, publicModelParameters } from '../../shared/model-catalog.ts'
+import { singleVideoReferenceFields, videoReferenceKind } from '../../shared/video-reference-fields.ts'
 
 export const PUBLIC_GATEWAY = 'https://api.yuchuangworks.com'
 
@@ -35,16 +36,18 @@ const videoFields: Record<string, GuideField> = {
   videos: { key: 'videos', example: '["https://example.com/clip.mp4"]', purpose: '提供视频素材；具体是参考还是编辑，以该模型说明为准。' },
   audios: { key: 'audios', example: '["https://example.com/track.mp3"]', purpose: '提供音频素材；并不代表模型默认会生成音轨。' },
   audio_reference: { key: 'audio_reference', example: '["https://example.com/voice.mp3"]', purpose: '提供参考音频。', condition: '须同时传 reference_images。' },
+  quality: { key: 'quality', purpose: '设置视频质量档位。' },
+  reference_mode: { key: 'reference_mode', purpose: '指定参考图的用途。' },
 }
 
 type GuideModel = Pick<PublicModel, 'capability' | 'max_output_tokens' | 'parameter_pairs'> & {
+  modes?: PublicModel['modes'];
   parameters?: PublicModel['parameters']; api?: (Pick<ModelProtocol, 'protocol' | 'endpoint'> & Partial<ModelProtocol>)[]
 }
 
 const bearer = 'Authorization: Bearer（加平台 Key）'
 const geminiEndpoint = /^\/v1beta\/models\/\{(?:id|model)\}:(?:generateContent|streamGenerateContent\?alt=sse)$/
 const mediaFields = new Set(['image', 'images', 'videos', 'audios', 'reference_images', 'start_frame', 'end_frame', 'audio_reference'])
-const singleVideoFields = new Set(['image', 'start_frame', 'end_frame'])
 const imageMimes = ['image/png', 'image/jpeg', 'image/webp']
 const audioMimes = ['audio/mpeg', 'audio/wav']
 const fileExtensions: Readonly<Record<string, string>> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'video/mp4': 'mp4', 'audio/mpeg': 'mp3', 'audio/wav': 'wav' }
@@ -168,25 +171,29 @@ function imageFields(protocol: string, edit: boolean, parameters: Parameter[], s
   const fields: GuideField[] = [{ key: gemini ? 'contents[].parts[].text' : 'prompt', example: `"${edit ? '改成水彩画风' : '绘制水彩风格的古镇'}"`, purpose: '描述画面或希望怎样修改原图。' }]
   if (edit) {
     const mime = slot?.mime_types[0] ?? 'image/png'
-    fields.push({ key: gemini ? 'contents[].parts[].inlineData' : 'image',
+    fields.push({ key: gemini ? 'contents[].parts[].inlineData' : (slot?.max_count ?? 1) > 1 ? 'image[]' : 'image',
       example: gemini ? JSON.stringify({ inlineData: { mimeType: mime, data: '…' } }) : `input.${fileExtensions[mime]}`,
       purpose: gemini ? '在文字之后添加一个 inlineData part；mimeType 填实际 MIME，data 传原始 Base64（不带 Data URI 前缀）。'
-        : '在 multipart/form-data 的 image 文件字段上传一张本地原图。',
+        : (slot?.max_count ?? 1) > 1 ? '上传多张本地参考图时，重复使用 image[] 文件字段。' : '在 multipart/form-data 的 image 文件字段上传一张本地原图。',
       condition: slot ? slotLimit(slot, '张') : '必填一张原图。' })
   }
   if (!gemini) for (const [key, purpose] of Object.entries(imageSettings)) {
     const spec = parameters.find(row => row.key === key)
     if (spec) fields.push(publicSetting(key, spec, purpose, key === 'n'))
   }
+  if (gemini) for (const [name, key, purpose] of [['size', 'imageSize', '设置图片分辨率档位。'], ['aspect_ratio', 'aspectRatio', '设置图片画幅。']]) {
+    const spec = parameters.find(row => row.key === name || name === 'size' && row.key === 'resolution')
+    if (spec) fields.push(publicSetting(`generationConfig.imageConfig.${key}`, spec, purpose))
+  }
   return fields
 }
 
 function publishedVideoSlots(uploads: ModelProtocol['video_uploads']) {
   return Object.entries(uploads ?? {}).flatMap(([field, raw]) => {
-    if (!mediaFields.has(field)) return []
-    const audio = field === 'audios' || field === 'audio_reference'
-    const count = singleVideoFields.has(field) ? 1 : 100
-    const slot = uploadSlot(raw, field, audio ? audioMimes : field === 'videos' ? ['video/mp4'] : imageMimes, count, 20 * 1024 * 1024)
+    const kind = videoReferenceKind.get(field)
+    if (!kind) return []
+    const count = singleVideoReferenceFields.has(field) ? 1 : 100
+    const slot = uploadSlot(raw, field, kind === 'audio' ? audioMimes : kind === 'video' ? ['video/mp4'] : imageMimes, count, 20 * 1024 * 1024)
     return slot ? [slot] : []
   })
 }
@@ -195,9 +202,9 @@ function videoMediaFields(uploads: PublishedModelInput[], legacy: [string, numbe
   if (!uploads.length) return legacy.map(([field, count]) => ({ ...videoFields[field], condition: `最多 ${formatBusinessNumber(count)} 个。${videoFields[field].condition ?? ''}` }))
   return uploads.map(slot => {
     const field = videoFields[slot.name]
-    const purpose = field.purpose.replace('以数组传入参考图片；即使只有一张也使用数组。', '上传参考图片。')
+    const purpose = field?.purpose.replace('以数组传入参考图片；即使只有一张也使用数组。', '上传参考图片。') ?? '按此接口的字段名称上传参考素材。'
     return { key: slot.name, example: `input.${fileExtensions[slot.mime_types[0]]}`, purpose,
-      condition: `${slotLimit(slot, '个文件')}${singleVideoFields.has(slot.name) ? '' : '多文件重复同名表单字段。'}` }
+      condition: `${slotLimit(slot, '个文件')}${singleVideoReferenceFields.has(slot.name) ? '' : '多文件重复同名表单字段。'}` }
   })
 }
 
@@ -229,7 +236,10 @@ export function guideModel(model: GuideModel, sanitize: (text: string) => string
     }
     if (route.mode === 'video_upscale') return []
     const duration = parameters.find(parameter => ['count', 'seconds', 'duration'].includes(parameter.key))
-    const format = requestFormat(route.protocol, route.endpoint, model.capability, !!duration)
+    const imageEdit = isImage && (route.endpoint === '/v1/images/edits' || route.protocol === 'gemini_generate_content' &&
+      (mediaSpec.some(([field]) => field === 'image') || !model.modes?.includes('text_to_image') && model.capability === 'image_edit'))
+    const routeCapability = isImage ? (imageEdit ? 'image_edit' : 'image_generation') : model.capability
+    const format = requestFormat(route.protocol, route.endpoint, routeCapability, !!duration)
     if (!format) return []
     const streaming = route.streaming === true
     let fields: GuideField[] = []
@@ -240,12 +250,12 @@ export function guideModel(model: GuideModel, sanitize: (text: string) => string
     if (model.capability === 'text') {
       fields = textFields(route.protocol, streaming, cap)
     } else if (isImage) {
-      const slot = uploadSlot(route.image_upload, 'image', imageMimes, 1, 764 * 1024)
-      fields = imageFields(route.protocol, model.capability === 'image_edit', parameters, slot?.required ? slot : undefined)
-      if (model.capability === 'image_edit') {
+      const slot = uploadSlot(route.image_upload, 'image', imageMimes, route.protocol === 'gemini_generate_content' ? 1 : 5, 20 * 1024 * 1024)
+      fields = imageFields(route.protocol, imageEdit, parameters, slot?.required ? slot : undefined)
+      if (imageEdit) {
         const mime = slot?.mime_types[0] ?? 'image/png'
         if (route.protocol === 'gemini_generate_content') inlineImage = mime
-        else files = [{ field: 'image', filename: `input.${fileExtensions[mime]}`, required: true }]
+        else files = [{ field: (slot?.max_count ?? 1) > 1 ? 'image[]' : 'image', filename: `input.${fileExtensions[mime]}`, required: true }]
       }
     } else if (isVideo) {
       // Do not apply the older URL/count guide to a configured local-only route.
@@ -254,10 +264,14 @@ export function guideModel(model: GuideModel, sanitize: (text: string) => string
       files = uploads.map(slot => ({ field: slot.name, filename: `input.${fileExtensions[slot.mime_types[0]]}`, required: slot.required }))
       if (hasUploadSpec) media = uploads.map(slot => `${slot.name}（最多 ${formatBusinessNumber(slot.max_count)} 个）`).join('、')
       const prompt = route.video_prompt === 'disabled' ? [] : [route.video_prompt === 'optional' ? { ...videoFields.prompt, purpose: '可选；未提交时，使用已保存的默认提示词（如有）。' } : videoFields.prompt]
-      fields = [videoFields.model, ...prompt, ...['seconds', 'aspect_ratio', 'resolution', 'size'].flatMap(key => {
+      const audio = model.parameters?.audio
+      const audioSpec = audio && typeof audio === 'object' && 'type' in audio && audio.type === 'boolean'
+        ? audio as { default?: boolean; required?: boolean } : undefined
+      fields = [videoFields.model, ...prompt, ...['seconds', 'aspect_ratio', 'resolution', 'size', 'quality', 'reference_mode'].flatMap(key => {
         const spec = key === 'seconds' ? duration : find(key)
         return spec ? [publicSetting(key, spec, videoFields[key].purpose, key === 'seconds', key === 'seconds' ? 'seconds 与 duration 二选一。' : '')] : []
-      }), ...videoMediaFields(uploads, hasUploadSpec ? [] : mediaSpec)]
+      }), ...(audioSpec ? [{ key: 'audio', example: audioSpec.required || typeof audioSpec.default === 'boolean' ? String(audioSpec.default ?? true) : undefined,
+        purpose: '生成输出音轨的布尔开关，不是参考音频素材。', condition: audioSpec.required ? '必填。' : '可选。' }] : []), ...videoMediaFields(uploads, hasUploadSpec ? [] : mediaSpec)]
       if (uploads.length) {
         format.body = `用 multipart/form-data 提交 model、已启用的参数和本地素材文件；素材不接受 URL 或内联 Base64。让客户端生成 boundary，整表单不超过 24 MiB。${duration ? '按公开时长规格填写 seconds。' : ''}${uploads.some(slot => slot.required) || route.video_prompt === 'disabled' ? '' : '不传素材时可用 JSON。'}`
       } else if (!hasUploadSpec && mediaSpec.length) {
@@ -280,13 +294,13 @@ export function guideModel(model: GuideModel, sanitize: (text: string) => string
 // Pick jointly valid examples: per-field first choices need not satisfy all
 // published allowed-pairs rules. Fail closed if there is no bounded solution.
 function exampleSettings(route: GuideRoute) {
-  const keys = new Set(['max_tokens', 'max_output_tokens', 'generationConfig.maxOutputTokens', 'size', 'resolution', 'quality', 'output_format', 'moderation', 'n', 'seconds', 'aspect_ratio', 'fps'])
+  const keys = new Set(['max_tokens', 'max_output_tokens', 'generationConfig.maxOutputTokens', 'generationConfig.imageConfig.imageSize', 'generationConfig.imageConfig.aspectRatio', 'size', 'resolution', 'quality', 'reference_mode', 'output_format', 'moderation', 'n', 'seconds', 'aspect_ratio', 'fps', 'audio'])
   const numeric = new Set(['max_tokens', 'max_output_tokens', 'generationConfig.maxOutputTokens', 'n', 'seconds', 'fps'])
   const entries = route.fields.filter(field => keys.has(field.key) && field.example).map(({ key, example }) => {
     const raw = example!
     const value = raw.startsWith('"') ? JSON.parse(raw) as string : raw
-    return [key, numeric.has(key) ? Number(value) : value] as const
-  }).filter(([, value]) => typeof value === 'string' || positiveInt(value))
+    return [key, key === 'audio' ? raw === 'true' : numeric.has(key) ? Number(value) : value] as const
+  }).filter(([, value]) => typeof value === 'string' || typeof value === 'boolean' || positiveInt(value))
   const rules = route.pairs ?? []
   let budget = 8192
   function choose(index: number, picked: Record<string, string>) : Record<string, string> | undefined {
@@ -329,7 +343,9 @@ export function guideConnection(route: GuideRoute, modelID: string, root: string
   } else if (gemini) {
     const isImage = route.mode === 'adapted'
     body = { contents: [{ role: 'user', parts: [{ text: isImage ? mediaPrompt : prompt }, ...(image ? [{ inlineData: { mimeType: image, data: 'REPLACE_WITH_IMAGE_BASE64' } }] : [])] }] }
-    if (isImage) body.generationConfig = { responseModalities: ['TEXT', 'IMAGE'], imageConfig: { imageSize: '1K', aspectRatio: '1:1' } }
+    if (isImage) body.generationConfig = { responseModalities: ['TEXT', 'IMAGE'], imageConfig: {
+      imageSize: settings['generationConfig.imageConfig.imageSize'] ?? '1K', aspectRatio: settings['generationConfig.imageConfig.aspectRatio'] ?? '1:1',
+    } }
     else if (outputLimit !== undefined) body.generationConfig = { maxOutputTokens: outputLimit }
   } else if (route.mode !== 'video_upscale' && (route.protocol !== 'openai_videos' || route.fields.some(field => field.key === 'prompt'))) {
     body.prompt = mediaPrompt

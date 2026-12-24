@@ -15,7 +15,7 @@ func TestAICostLiveImageConnectivity(t *testing.T) {
 	if os.Getenv("AICOST_PAID_IMAGE_CONNECTIVITY") != "1" {
 		t.Skip("live AICost image connectivity test is opt-in")
 	}
-	client, err := aicost.NewFromEnv("AICOST_TOKEN")
+	client, err := aicost.NewClient(os.Getenv("AICOST_TOKEN"))
 	if err != nil {
 		t.Fatal("AICost token not configured")
 	}

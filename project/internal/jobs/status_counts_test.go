@@ -40,6 +40,15 @@ func TestAdminDeliveredFilterDoesNotDependOnSettlement(t *testing.T) {
 	}
 }
 
+func TestSettledFilterExcludesNotApplicable(t *testing.T) {
+	for _, query := range []string{adminListSQL, adminStatusCountsSQL} {
+		if strings.Contains(query, "AND job_state.settlement_status='not_applicable'") ||
+			!strings.Contains(query, "job_state.settlement_status IN ('awaiting_evidence','awaiting_bill','pending')") {
+			t.Fatal("billing filters must distinguish settled and not applicable while grouping pending states")
+		}
+	}
+}
+
 func TestUserInProgressFilterLeavesStatusCountsRaw(t *testing.T) {
 	q := &mockQueryer{rows: &mockReadRows{}, countRows: []mockReadRow{
 		{"reserved", int64(2)}, {"settlement_pending", int64(3)}, {"submit_unknown", int64(4)},

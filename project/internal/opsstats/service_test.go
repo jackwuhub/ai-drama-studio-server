@@ -248,9 +248,14 @@ func TestPostgresReport(t *testing.T) {
 		t.Fatalf("late settlement/refund did not revise original cohorts: %+v, %+v", second.Trend, f)
 	}
 	refresh()
-	if again := read(); !reflect.DeepEqual(second, again) {
+	// Materialized history must be idempotent; the independent live queue
+	// includes a fresh server-side sampling time on every read.
+	again, stable := read(), second
+	again.Queue, stable.Queue = nil, nil
+	if !reflect.DeepEqual(stable, again) {
 		t.Fatalf("recomputation is not idempotent: %+v != %+v", second, again)
 	}
+
 	// A successful batch from before midnight cannot establish today's zeroes.
 	exec(`UPDATE public.ops_stats_refresh SET generated_at=date_trunc('day',now(),'Asia/Shanghai')-interval '1 second'`)
 	if stale := read(); len(stale.Trend) != 1 || stale.Trend[0].Date != second.Trend[0].Date {
@@ -309,6 +314,40 @@ func TestPostgresReport(t *testing.T) {
 	if queue, err := s.ReadQueue(ctx); err != nil || queue.FlowFailed != 0 || queue.FlowFailedFromSubmitting != 0 || queue.FlowFailedFromRunning != 0 || queue.FlowFailedFromUnknown != 0 || queue.SubmitTimeout24h != 1 {
 		t.Fatalf("failed jobs outside the five-second window should not light the flow: %+v, %v", queue, err)
 	}
+	// The production live channel has its own real generation records. Keep
+	// response usage and video acceptance distinct from one another.
+	exec(`INSERT INTO public.model_offerings(id,upstream_model_id,display_name,capability,created_by,updated_by,channel_scope)
+	      SELECT id,model,model,capability,'00000000-0000-0000-0000-000000000002','00000000-0000-0000-0000-000000000002','channel:xiaoxiao'
+	      FROM (VALUES ('10000000-0000-0000-0000-000000000001'::uuid,'glm-5.3-flash','text'),
+	                   ('10000000-0000-0000-0000-000000000002'::uuid,'h3-video','video_generation')) scope(id,model,capability);
+	      INSERT INTO public.price_versions(id,offering_id,version_no,billing_unit,pricing_rule,upstream_reference,currency_or_unit,effective_at,created_by)
+	      SELECT p.id,o.id,1,unit,'{}','{"billing_mode":"response_usage"}','CNY',statement_timestamp(),'00000000-0000-0000-0000-000000000002'
+	      FROM public.model_offerings o JOIN (VALUES ('11000000-0000-0000-0000-000000000001'::uuid,'text','token'),
+	           ('11000000-0000-0000-0000-000000000002'::uuid,'video_generation','second')) p(id,capability,unit) ON p.capability=o.capability
+	      WHERE o.channel_scope='channel:xiaoxiao';
+	      INSERT INTO public.generation_jobs(id,user_id,offering_id,price_version_id,capability,status,idempotency_key,request_fingerprint,
+	        validated_parameters,quoted_points,error_code,created_at,completed_at,updated_at)
+	      SELECT gen_random_uuid(),'00000000-0000-0000-0000-000000000001',o.id,p.id,j.capability,j.status,j.name,repeat('b',64),'{}',0,j.err,
+	          statement_timestamp()-interval '48 hours',statement_timestamp()-j.finished_ago,statement_timestamp()-coalesce(j.finished_ago,interval '48 hours')
+	      FROM (VALUES ('xx-request','text','submitting',NULL::text,NULL::interval),('xx-result','text','running',NULL,NULL),
+	                   ('xx-video','video_generation','running',NULL,NULL),('xx-expired','text','expired','SUBMIT_TIMEOUT_UNCONFIRMED',interval '1 second'),
+	                   ('xx-deadline','text','failed','DELIVERY_DEADLINE_EXCEEDED',interval '2 days'),
+	                   ('xx-past','text','succeeded',NULL,interval '3 days')) j(name,capability,status,err,finished_ago)
+	      JOIN public.model_offerings o ON o.channel_scope='channel:xiaoxiao' AND o.capability=j.capability
+	      JOIN public.price_versions p ON p.offering_id=o.id;
+	      INSERT INTO public.upstream_calls(id,job_id,sequence_no,provider,credential_scope,upstream_model_id,upstream_task_id,status,request_fingerprint,observed_result)
+	      SELECT gen_random_uuid(),j.id,1,'xiaoxiao','channel:xiaoxiao',o.upstream_model_id,
+	        CASE WHEN j.idempotency_key='xx-video' THEN 'video-fixture-id' END,'running',j.request_fingerprint,
+	        CASE WHEN j.idempotency_key='xx-result' THEN '{"input_tokens":3,"output_tokens":4}'::jsonb END
+	      FROM public.generation_jobs j JOIN public.model_offerings o ON o.id=j.offering_id
+	      WHERE j.idempotency_key IN ('xx-video','xx-result');
+	`)
+	current, err := s.WithLiveChannel("channel:xiaoxiao").ReadQueue(ctx)
+	if err != nil || current.FlowSubmitting != 1 || current.FlowRunning != 1 || current.FlowBillingReady != 1 ||
+		current.BillingAwaitingEvidence != 1 || current.BillingAwaitingBill != 0 || current.FlowSettling != 2 ||
+		current.FlowFailed != 1 || current.SubmitTimeout24h != 1 {
+		t.Fatalf("current generation snapshot does not reflect request, result, video receipt and deadlines: %+v, %v", current, err)
+	}
 	// A verified positive bill is delivery evidence only for synchronous text;
 	// it does not need to have posted locally, and it can supersede a deadline.
 	exec(`UPDATE public.generation_jobs SET status='submit_unknown' WHERE idempotency_key='chart-22-1';
@@ -331,7 +370,8 @@ func TestPostgresReport(t *testing.T) {
 	exec(`UPDATE public.upstream_calls SET refund_raw=0,upstream_task_id='async' WHERE upstream_request_id='14'`)
 	assertUnknown(2) // A text request with an asynchronous task still needs a result.
 	exec(`UPDATE public.upstream_calls SET upstream_task_id=NULL WHERE upstream_request_id='14';
-         UPDATE public.generation_jobs SET status='failed',error_code='DELIVERY_DEADLINE_EXCEEDED',completed_at=statement_timestamp() WHERE idempotency_key='14'`)
+         UPDATE public.generation_jobs SET status='failed',error_code='DELIVERY_DEADLINE_EXCEEDED',completed_at=statement_timestamp() WHERE idempotency_key='14';
+         UPDATE public.generation_jobs SET completed_at=statement_timestamp()-interval '6 seconds' WHERE idempotency_key='xx-expired'`)
 	if queue, err := s.ReadQueue(ctx); err != nil || queue.FlowFailed != 0 {
 		t.Fatalf("a billed synchronous text stream should not remain a delivery failure: %+v, %v", queue, err)
 	}
@@ -343,6 +383,166 @@ func TestPostgresReport(t *testing.T) {
 	if err := tx.QueryRow(ctx, `SELECT NOT EXISTS (SELECT FROM information_schema.columns
 	  WHERE table_schema='public' AND table_name='generation_jobs' AND column_name='processing_entered_at')`).Scan(&retired); err != nil || !retired {
 		t.Fatalf("processing transition stamp was not retired: %v", err)
+	}
+
+	channel := s.WithLiveChannel("channel:xiaoxiao")
+	before, err := channel.ReadQueue(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec(`INSERT INTO public.generation_jobs(id,user_id,offering_id,price_version_id,capability,status,idempotency_key,
+	       request_fingerprint,validated_parameters,quoted_points,charged_points,created_at,updated_at,completed_at)
+	     SELECT gen_random_uuid(),'00000000-0000-0000-0000-000000000001',o.id,p.id,'text',v.status,v.name,
+	       repeat('c',64),'{}',0,0,now()-interval '3 days',now()-interval '2 days',now()-interval '2 days'
+	     FROM public.model_offerings o JOIN public.price_versions p ON p.offering_id=o.id
+	     CROSS JOIN (VALUES ('succeeded','xx-late-success'),('failed','xx-late-failure')) v(status,name)
+	     WHERE o.id='10000000-0000-0000-0000-000000000001';
+	     INSERT INTO public.upstream_calls(id,job_id,sequence_no,provider,credential_scope,upstream_model_id,
+	       upstream_request_id,status,request_fingerprint,xiaoxiao_statement_quota_per_cny)
+	     SELECT gen_random_uuid(),id,1,'xiaoxiao','channel:xiaoxiao','test',idempotency_key,
+	       status,request_fingerprint,500000 FROM public.generation_jobs
+	     WHERE idempotency_key IN ('xx-late-success','xx-late-failure')`)
+	after, err := channel.ReadQueue(ctx)
+	if err != nil || after.FlowSettling != before.FlowSettling+2 || after.BillingAwaitingBill != before.BillingAwaitingBill+2 {
+		t.Fatalf("old delivered and failed jobs must remain in the settlement backlog: before=%+v after=%+v err=%v", before, after, err)
+	}
+	exec(`UPDATE public.generation_jobs SET error_code='DELIVERY_TIMEOUT_SETTLEMENT_ABORTED' WHERE idempotency_key='xx-late-failure';
+	      UPDATE public.generation_jobs SET due_points=2 WHERE idempotency_key='xx-late-success'`)
+	after, err = channel.ReadQueue(ctx)
+	if err != nil || after.FlowSettling != before.FlowSettling+1 || after.BillingPending != before.BillingPending+1 {
+		t.Fatalf("ended jobs must leave the backlog and verified dues must be pending: %+v, %v", after, err)
+	}
+	exec(`INSERT INTO public.generation_jobs(id,user_id,offering_id,price_version_id,capability,status,idempotency_key,
+	       request_fingerprint,validated_parameters,quoted_points,charged_points,due_points,created_at,updated_at)
+	     SELECT gen_random_uuid(),user_id,offering_id,price_version_id,capability,'succeeded','xx-late-due',
+	       request_fingerprint,'{}',0,0,2,now()-interval '3 days',now()-interval '2 days'
+	     FROM public.generation_jobs WHERE idempotency_key='xx-late-success'`)
+	due, err := channel.ReadQueue(ctx)
+	if err != nil || due.FlowSettling != after.FlowSettling+1 || due.BillingPending != after.BillingPending+1 {
+		t.Fatalf("a delivered job with a verified unposted amount must remain pending: %+v, %v", due, err)
+	}
+	exec(`INSERT INTO public.generation_jobs(id,user_id,offering_id,price_version_id,capability,status,idempotency_key,
+	       request_fingerprint,validated_parameters,quoted_points,charged_points,error_code,created_at,updated_at)
+	     SELECT gen_random_uuid(),user_id,offering_id,price_version_id,capability,'failed','xx-rejected',
+	       request_fingerprint,'{}',0,0,'upstream_rejected',now()-interval '2 days',now()
+	     FROM public.generation_jobs WHERE idempotency_key='xx-late-success';
+	     INSERT INTO public.upstream_calls(id,job_id,sequence_no,provider,credential_scope,upstream_model_id,
+	       status,request_fingerprint,xiaoxiao_statement_quota_per_cny)
+	     SELECT gen_random_uuid(),id,1,'xiaoxiao','channel:xiaoxiao','test','failed',request_fingerprint,500000
+	     FROM public.generation_jobs WHERE idempotency_key='xx-rejected'`)
+	rejected, err := channel.ReadQueue(ctx)
+	if err != nil || rejected.FlowSettling != due.FlowSettling ||
+		rejected.BillingAwaitingEvidence != due.BillingAwaitingEvidence || rejected.BillingAwaitingBill != due.BillingAwaitingBill {
+		t.Fatalf("a rejected submission without a request or usage must not enter settlement: %+v, %v", rejected, err)
+	}
+
+}
+
+func TestPostgresXiaoxiaoFinance(t *testing.T) {
+	url := os.Getenv("OPS_STATS_TEST_DATABASE_URL")
+	if url == "" {
+		t.Skip("OPS_STATS_TEST_DATABASE_URL not set")
+	}
+	if err := testdb.Validate(url); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	pool, err := pgxpool.New(ctx, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	if err := testdb.VerifyConnected(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.Background()) //nolint:errcheck
+	var empty bool
+	if err := tx.QueryRow(ctx, `SELECT NOT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema='public')`).Scan(&empty); err != nil || !empty {
+		t.Fatalf("operations test requires an empty public schema (err=%v)", err)
+	}
+	exec := func(sql string) {
+		t.Helper()
+		if _, err := tx.Exec(ctx, sql, pgx.QueryExecModeSimpleProtocol); err != nil {
+			t.Fatal(err)
+		}
+	}
+	execFile := func(path string) {
+		t.Helper()
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		exec(string(data))
+	}
+	exec(`SET LOCAL TIME ZONE 'America/New_York'`)
+	files, err := filepath.Glob("../../migrations/*.sql")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("migrations missing: %v", err)
+	}
+	for _, file := range files {
+		if filepath.Base(file) == "000028_ops_stats_charts.sql" {
+			// A v27 projection does not contain the new chart metrics; the
+			// upgrade must not advertise its generated_at as valid chart data.
+			exec(`INSERT INTO public.ops_stats_refresh (generated_at) VALUES (transaction_timestamp())`)
+		}
+		execFile(file)
+	}
+	execFile("testdata/seed.sql")
+	execFile("testdata/late.sql")
+	s := &Service{db: rollbackDB{tx}}
+	var stamp time.Time
+	if err := tx.QueryRow(ctx, `SELECT transaction_timestamp()+interval '1 microsecond'`).Scan(&stamp); err != nil {
+		t.Fatal(err)
+	}
+	refresh := func() {
+		t.Helper()
+		if err := s.refresh(ctx, &stamp); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func() Report {
+		t.Helper()
+		r, err := s.Read(ctx, 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	// A statement-backed Xiaoxiao job has no AICost rate. It must contribute
+	// only when every call has matching statement and usage evidence.
+	exec(`INSERT INTO public.price_versions(id,offering_id,version_no,billing_unit,pricing_rule,upstream_reference,currency_or_unit,effective_at,retired_at,created_by)
+	      VALUES ('00000000-0000-0000-0000-000000000044','00000000-0000-0000-0000-000000000003',2,'request','{}','{}','CNY',now()-interval '1 second',now(),'00000000-0000-0000-0000-000000000002');
+	      INSERT INTO public.generation_jobs(id,user_id,offering_id,price_version_id,capability,status,idempotency_key,request_fingerprint,
+	        validated_parameters,quoted_points,charged_points,created_at,updated_at)
+	      VALUES ('00000000-0000-0000-0000-000000000041','00000000-0000-0000-0000-000000000001',
+	        '00000000-0000-0000-0000-000000000003','00000000-0000-0000-0000-000000000044','text','succeeded',
+	        'stats-xiaoxiao',repeat('a',64),'{}',0,1.5,transaction_timestamp()-interval '1 second',now());
+	      INSERT INTO public.wallet_ledger(id,user_id,entry_type,source_id,delta_available,delta_reserved,available_after,reserved_after)
+	      VALUES (gen_random_uuid(),'00000000-0000-0000-0000-000000000001','generation_charge','00000000-0000-0000-0000-000000000041',-1.5,0,0,0);
+	      INSERT INTO public.upstream_calls(id,job_id,sequence_no,provider,credential_scope,upstream_model_id,upstream_request_id,
+	        status,request_fingerprint,consume_raw,refund_raw,reconciliation_status,xiaoxiao_statement_quota_per_cny)
+	      VALUES ('00000000-0000-0000-0000-000000000042','00000000-0000-0000-0000-000000000041',1,'xiaoxiao',
+	        'channel:xiaoxiao','test-xiao','stats-xiao-request','succeeded',repeat('a',64),0.75,0,'matched',500000);
+	      INSERT INTO public.xiaoxiao_statement_confirmations(call_id,request_id,provider_model,log_id,quota,quota_per_cny,markup_percent,final_points)
+	      VALUES ('00000000-0000-0000-0000-000000000042','stats-xiao-request','test-xiao',987654321,375000,500000,100,1.5);
+	      INSERT INTO public.usage_records(id,job_id,upstream_call_id,sequence_no,source,upstream_request_id,upstream_event_id,usage_dimensions,reconciliation_status,occurred_at)
+	      VALUES (gen_random_uuid(),'00000000-0000-0000-0000-000000000041','00000000-0000-0000-0000-000000000042',1,
+	        'upstream_log','stats-xiao-request','stats-xiao-request','{}','matched',now())`)
+	refresh()
+	if finance := read().Finance; deref(finance.MatchedUpstreamUSD) != "8.250000000000" || deref(finance.VerifiedDifferenceUSD) != "11.250000000000" {
+		t.Fatalf("Xiaoxiao statement not included: %+v", finance)
+	}
+	exec(`INSERT INTO public.upstream_calls(id,job_id,sequence_no,provider,credential_scope,upstream_model_id,status,request_fingerprint,reconciliation_status)
+	      VALUES (gen_random_uuid(),'00000000-0000-0000-0000-000000000041',2,'xiaoxiao','channel:xiaoxiao',
+	        'test-xiao','unknown',repeat('a',64),'pending')`)
+	refresh()
+	if finance := read().Finance; deref(finance.MatchedUpstreamUSD) != "7.500000000000" || deref(finance.VerifiedDifferenceUSD) != "10.500000000000" {
+		t.Fatalf("partially matched job included: %+v", finance)
 	}
 }
 

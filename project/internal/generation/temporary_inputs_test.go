@@ -12,8 +12,8 @@ import (
 	"strings"
 	"testing"
 
-	"ai-drama-studio-server/internal/aicost"
 	"ai-drama-studio-server/internal/tempassets"
+	"ai-drama-studio-server/internal/upstreammedia"
 )
 
 func TestLocalInputsBecomeReadableHostedURLs(t *testing.T) {
@@ -26,14 +26,14 @@ func TestLocalInputsBecomeReadableHostedURLs(t *testing.T) {
 	for _, capability := range []string{"image_edit", "video_generation"} {
 		t.Run(capability, func(t *testing.T) {
 			body := map[string]json.RawMessage{"prompt": json.RawMessage(`"original prompt"`)}
-			var files []aicost.VideoUpload
+			var files []upstreammedia.VideoUpload
 			var reference []byte
 			if capability == "image_edit" {
 				reference = validationReference
 			} else {
 				raw, _ := json.Marshal([]string{"https://example.com/existing.png", "data:image/png;base64," + base64.StdEncoding.EncodeToString(validationReference)})
 				body["images"] = raw
-				files = []aicost.VideoUpload{{Field: "videos", ContentType: "video/mp4", Data: []byte("validated video bytes")}}
+				files = []upstreammedia.VideoUpload{{Field: "videos", ContentType: "video/mp4", Data: []byte("validated video bytes")}}
 			}
 			ids, err := stageHostedInputs(context.Background(), store, owner, job, capability, body, files, reference, "png")
 			if err != nil || len(ids) == 0 {

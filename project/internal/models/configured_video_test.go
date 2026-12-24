@@ -8,6 +8,25 @@ import (
 	"ai-drama-studio-server/internal/pricing"
 )
 
+func TestConfiguredVideoSlotChecksMediaTypeNotModelSupport(t *testing.T) {
+	for _, tc := range []struct {
+		field, mime string
+		ok          bool
+	}{
+		{"style_references", "image/png", true},
+		{"style_references", "audio/wav", false},
+		{"input_video", "video/mp4", true},
+		{"input_video", "image/png", false},
+		{"audio_url", "audio/wav", true},
+		{"audio_url", "application/octet-stream", false},
+	} {
+		input := VideoUploadInput{Name: tc.field, MaxCount: 1, MaxBytes: 1024, MIMETypes: []string{tc.mime}}
+		if got := input.ValidConfiguredVideo(); got != tc.ok {
+			t.Errorf("%s %s: %v", tc.field, tc.mime, got)
+		}
+	}
+}
+
 func TestConfiguredVideoProjectionAcceptsOperatorInputsWithoutCatalogSupport(t *testing.T) {
 	const id = "video-with-incomplete-catalog"
 	rule := pricing.Rule{Unit: pricing.Second, PerSecond: "2.000000"}
@@ -27,6 +46,21 @@ func TestConfiguredVideoProjectionAcceptsOperatorInputsWithoutCatalogSupport(t *
 			Price: pricing.Version{ID: "price", OfferingID: "offering", Rule: rule},
 		}}, params: public, publicRule: label}
 	}
+	t.Run("typed options and distinct material fields", func(t *testing.T) {
+		p := makeBase()
+		raw := []byte(`{"schema_version":1,"capabilities":[{"id":"video_generation","adapter":"aicost_video","parameters":[{"name":"prompt","type":"text"},{"name":"quality","type":"enum","options":["channel-grade"]},{"name":"reference_mode","type":"enum","options":["element"]},{"name":"audio","type":"boolean","default":false}],"inputs":[{"name":"audio_url","max_count":1,"max_bytes":1048576,"mime_types":["audio/wav"]}]}]}`)
+		if err := freezeConfiguredVideo(&p, 2, raw, true); err != nil {
+			t.Fatal(err)
+		}
+		m := PublicModel{Capability: "video_generation", API: apiCapabilities("video_generation", p.Activation.Constraints)}
+		if len(m.API) != 1 || m.API[0].VideoUploads["audio_url"].MaxCount != 1 {
+			t.Fatalf("reference audio slot lost: %+v", m.API)
+		}
+		var projected map[string]json.RawMessage
+		if err := json.Unmarshal(p.params, &projected); err != nil || string(projected["audio"]) != `{"default":false,"required":false,"type":"boolean"}` || projected["quality"] == nil || projected["reference_mode"] == nil {
+			t.Fatalf("typed options lost: %s (%v)", p.params, err)
+		}
+	})
 	for _, tc := range []struct {
 		inputs   string
 		modes    []string

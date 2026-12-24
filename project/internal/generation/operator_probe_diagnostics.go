@@ -5,8 +5,8 @@ import (
 	"errors"
 	"time"
 
-	"ai-drama-studio-server/internal/aicost"
 	"ai-drama-studio-server/internal/textstream"
+	"ai-drama-studio-server/internal/upstreammedia"
 )
 
 // OperatorProbeDiagnostic is safe for the operator receipt. It never contains
@@ -22,7 +22,7 @@ func probeDiagnostic(code string) *OperatorProbeDiagnostic {
 }
 
 func probeRequestDiagnostic(phase string, err error, httpStatus int) *OperatorProbeDiagnostic {
-	var status aicost.HTTPStatusError
+	var status upstreammedia.HTTPStatusError
 	if errors.As(err, &status) {
 		httpStatus = int(status)
 	}
@@ -37,15 +37,15 @@ func probeRequestDiagnostic(phase string, err error, httpStatus int) *OperatorPr
 	}
 	code := "SUBMIT_RESPONSE_INVALID"
 	switch {
-	case httpStatus != 0 || errors.Is(err, aicost.ErrStatus) || errors.Is(err, textstream.ErrStatus):
+	case httpStatus != 0 || errors.Is(err, upstreammedia.ErrStatus) || errors.Is(err, textstream.ErrStatus):
 		code = "SUBMIT_HTTP_ERROR"
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
 		code = "SUBMIT_TIMEOUT"
-	case errors.Is(err, aicost.ErrTransport), errors.Is(err, textstream.ErrTransport):
+	case errors.Is(err, upstreammedia.ErrTransport), errors.Is(err, textstream.ErrTransport):
 		code = "SUBMIT_TRANSPORT_ERROR"
-	case errors.Is(err, aicost.ErrCredential), errors.Is(err, textstream.ErrCredential):
+	case errors.Is(err, upstreammedia.ErrCredential), errors.Is(err, textstream.ErrCredential):
 		code = "CHANNEL_CREDENTIAL_UNAVAILABLE"
-	case errors.Is(err, aicost.ErrImageInput), errors.Is(err, aicost.ErrVideoInput), errors.Is(err, textstream.ErrRequest):
+	case errors.Is(err, upstreammedia.ErrImageInput), errors.Is(err, upstreammedia.ErrVideoInput), errors.Is(err, textstream.ErrRequest):
 		code = "UPSTREAM_INPUT_INVALID"
 	}
 	return &OperatorProbeDiagnostic{Code: code, UpstreamHTTP: httpStatus}
@@ -54,7 +54,7 @@ func probeRequestDiagnostic(phase string, err error, httpStatus int) *OperatorPr
 func probeMediaFailure(u *OperatorProbeUpdate, upstreamCode string) (string, string) {
 	// An adapter may only forward recognized codes; unknown strings are dropped
 	// here too so an alternate adapter cannot put free text in the receipt.
-	u.Diagnostic = &OperatorProbeDiagnostic{Code: "UPSTREAM_TASK_FAILED", UpstreamCode: aicost.SafeMediaFailureCode(upstreamCode)}
+	u.Diagnostic = &OperatorProbeDiagnostic{Code: "UPSTREAM_TASK_FAILED", UpstreamCode: upstreammedia.SafeMediaFailureCode(upstreamCode)}
 	switch u.UpstreamStatus {
 	case "cancelled", "canceled":
 		return "failed", "上游已取消本次生成。"

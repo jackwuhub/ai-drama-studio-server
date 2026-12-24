@@ -108,8 +108,8 @@ const recentTasksSQL = `SELECT j.id::text,j.offering_id::text,o.display_name,j.c
  j.created_at,j.submitted_at,j.completed_at,
  CASE WHEN j.completed_at >= j.created_at THEN extract(epoch FROM j.completed_at-j.created_at)::double precision END,
  posted.points,j.reserved_points::text,
-  COALESCE((SELECT sum(l.delta_reserved) FROM public.wallet_ledger l WHERE l.user_id=j.user_id
-	  AND l.entry_type='generation_reserve' AND l.delta_reserved>0 AND l.source_id=COALESCE(j.reservation_id,j.id)),0)::numeric(20,6)::text
+   COALESCE((SELECT sum(l.delta_reserved) FROM public.wallet_ledger l WHERE l.user_id=j.user_id
+	  AND l.entry_type IN ('generation_reserve','generation_provisional_hold') AND l.source_id=COALESCE(j.reservation_id,j.id)),0)::numeric(20,6)::text
  FROM public.generation_jobs j JOIN public.model_offerings o ON o.id=j.offering_id
  LEFT JOIN LATERAL (SELECT true AS present, (-(l.delta_available+l.delta_reserved))::text AS points FROM public.wallet_ledger l
   WHERE l.user_id=j.user_id AND l.entry_type='generation_charge' AND l.source_id=COALESCE(j.reservation_id,j.id)) posted ON true

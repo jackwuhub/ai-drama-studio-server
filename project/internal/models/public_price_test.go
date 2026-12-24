@@ -135,6 +135,8 @@ func TestPublicCatalogPriceDoesNotGuessAmounts(t *testing.T) {
 		{"token", `{"unit":"token","per_1000_output":"2","per_1000_output":"1"}`, TieredPublicRule},
 		{"token", `{"unit":"token","per_1000_uncached_input":"","per_1000_cache_read":"-1"}`, TieredPublicRule},
 		{"token", `{"unit":"token","per_1000_cache_write":"0.000003"}`, "每 100 万 Token 参考积分：缓存写入 0.003；按实际用量结算"},
+		{"token", `{"unit":"token","per_1000000_input":"0.104","per_1000000_output":"0.5200000052"}`, "每 100 万 Token 参考积分：输入（含缓存） 0.104，输出 0.5200000052；按实际用量结算"},
+		{"token", `{"unit":"token","per_1000000_input":"0.104","per_1000000_output":"0.52","per_1000_cache_write":"0"}`, TieredPublicRule},
 		{"second", `{"unit":"second","per_second":"0.010101"}`, "约 0.010101 积分 / 秒；按实际用量结算"},
 		{"request", `{"unit":"request","per_request":"x*3"}`, TieredPublicRule},
 	} {
@@ -163,5 +165,51 @@ func TestPublicCatalogUsesPublishedMarkupExactlyOnce(t *testing.T) {
 	items, err := NewPublicStore(&publicPriceDB{activated: true, rows: rows}).ListPublic(t.Context(), "", nil, time.Now())
 	if err != nil || len(items) != 1 || items[0].Price.Rule != "约 6.000000 积分 / 次；按实际用量结算" {
 		t.Fatalf("catalog should show the 6-point marked-up unit price, not cost or the accounting cap: %+v (%v)", items, err)
+	}
+}
+
+func TestPublicVideoCatalogProjectsOnlyMinimumEligibleMarkedUpRate(t *testing.T) {
+	for _, tc := range []struct{ name, resolutions, rates, markup, hold, want string }{
+		{"multiple enabled tiers", `["1080p","720p","768p"]`, `{"720p":"0.0308","768p":"0.0555","1080p":"0.1048"}`, "12.5", "0.1179", "0.03465"},
+		{"single enabled tier and exact small markup", `["768p"]`, `{"768p":"0.0555"}`, "0.000001", "0.055501", "0.055500000555"},
+		{"unapproved extra tier", `["768p","1080p"]`, `{"480p":"0.001","768p":"0.0555","1080p":"0.1048"}`, "12.5", "0.1179", ""},
+		{"incomplete schedule", `["768p","1080p"]`, `{"1080p":"0.1048"}`, "12.5", "0.1179", ""},
+		{"empty schedule", `["768p"]`, `null`, "12.5", "0.1179", ""},
+		{"stale hold", `["768p","1080p"]`, `{"768p":"0.0555","1080p":"0.1048"}`, "12.5", "0.1048", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			constraints := []byte(`{"xiaoxiao_statement_billing":true,"platform_video_prompt":"required",` +
+				`"quote_contract":{"fixed_maximum":5,"platform_maximum":5,"request_seconds":true,` +
+				`"parameters":{"count":{"minimum":5,"maximum":5},"resolution":{"values":` + tc.resolutions + `}}},` +
+				`"xiaoxiao_video_quote_rates":{"rates":` + tc.rates + `,"markup_percent":"` + tc.markup + `"}}`)
+			pinned := []byte(`{"unit":"second","per_second":"` + tc.hold + `"}`)
+			makeRows := func() *reviewTestRows {
+				return &reviewTestRows{rows: [][]any{{reviewedOfferingUUID, "model", "Video", "", "video_generation",
+					[]byte(`{"prompt":"text","resolution":` + tc.resolutions + `}`), "second", "按所选分辨率估算", "1", pinned, time.Now(),
+					constraints, false, "", "model", []byte(nil), (*string)(nil)}}}
+			}
+			db := &publicPriceDB{activated: true, rows: makeRows()}
+			store := NewPublicStore(db)
+			items, err := store.ListPublic(t.Context(), "", nil, time.Now())
+			if err != nil || len(items) != 1 {
+				t.Fatalf("list: %+v (%v)", items, err)
+			}
+			db.rows = makeRows()
+			details, err := store.DetailPublic(t.Context(), "model", time.Now())
+			if err != nil || details.Price != items[0].Price {
+				t.Fatalf("detail price differs from list: %+v (%v)", details.Price, err)
+			}
+			want := xiaoxiaoStatementDisplay + TieredPublicRule
+			if tc.want != "" {
+				want = xiaoxiaoStatementDisplay + "最低 " + tc.want + " 积分 / 秒；目录估算按所选分辨率和时长计算。"
+			}
+			if got := details.Price; got.Rule != want || got.Unit != "second" || !got.Provisional || got.MaxPoints != "" {
+				t.Fatalf("price = %+v; want %q, provisional without accounting ceiling", got, want)
+			}
+			encoded, err := json.Marshal(details.Price)
+			if err != nil || strings.Contains(string(encoded), tc.hold) || strings.Contains(string(encoded), "markup_percent") || hasSupplierCopy(string(encoded)) {
+				t.Fatalf("unexpected public price JSON: %s (%v)", encoded, err)
+			}
+		})
 	}
 }

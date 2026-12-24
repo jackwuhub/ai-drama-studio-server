@@ -33,12 +33,20 @@ type Draft struct {
 type Service struct {
 	pool         *pgxpool.Pool
 	platformOnly bool
+	xiaoxiaoOnly bool
 }
 
 func New(pool *pgxpool.Pool) *Service { return &Service{pool: pool} }
 
 // PlatformOnly disables the legacy editor for not-yet-imported model IDs.
-func (s *Service) PlatformOnly() *Service { return &Service{pool: s.pool, platformOnly: true} }
+func (s *Service) PlatformOnly() *Service {
+	return &Service{pool: s.pool, platformOnly: true, xiaoxiaoOnly: s.xiaoxiaoOnly}
+}
+
+// XiaoxiaoOnly keeps retired supplier data out of operator lookups by ID.
+func (s *Service) XiaoxiaoOnly() *Service {
+	return &Service{pool: s.pool, platformOnly: true, xiaoxiaoOnly: true}
+}
 
 type modelTypeReader interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
@@ -143,6 +151,18 @@ func (s *Service) Read(ctx context.Context, model string) (Draft, error) {
 	if s == nil || s.pool == nil {
 		return Draft{}, ErrStorage
 	}
+	if s.xiaoxiaoOnly {
+		if id, err := readOperatorModelIdentity(ctx, s.pool, model, false); err != nil {
+			return Draft{}, err
+		} else if id.scope != models.XiaoxiaoCatalogScope {
+			return Draft{}, ErrNotFound
+		}
+		draft, found, err := readCurrentTemplate(ctx, s.pool, model)
+		if !found && err == nil {
+			return Draft{}, ErrNotFound
+		}
+		return draft, err
+	}
 	if draft, found, err := readCurrentTemplate(ctx, s.pool, model); found || err != nil {
 		return draft, err
 	}
@@ -170,11 +190,15 @@ func ReadSavedPlatformConfiguration(ctx context.Context, db modelTypeReader, mod
 // ReadSavedProbeConfiguration keeps old evidence readable but selects the sole
 // current revision when one exists. A current row with no template is an
 // explicit absence; never consult a superseded template for that row.
-func ReadSavedProbeConfiguration(ctx context.Context, db modelTypeReader, model string, platformOnly bool) (Draft, error) {
+func ReadSavedProbeConfiguration(ctx context.Context, db modelTypeReader, model string, platformOnly bool, operatorFields ...bool) (Draft, error) {
 	if err := validateModelID(model); err != nil {
 		return Draft{}, err
 	}
-	if draft, found, err := readCurrentTemplate(ctx, db, model); found || err != nil {
+	validate := Validate
+	if len(operatorFields) != 0 && operatorFields[0] {
+		validate = ValidateOperatorFields
+	}
+	if draft, found, err := readCurrentTemplateWithValidation(ctx, db, model, validate); found || err != nil {
 		return draft, err
 	}
 	var offering pgtype.UUID
@@ -193,6 +217,10 @@ func ReadSavedProbeConfiguration(ctx context.Context, db modelTypeReader, model 
 }
 
 func readCurrentTemplate(ctx context.Context, db modelTypeReader, model string) (Draft, bool, error) {
+	return readCurrentTemplateWithValidation(ctx, db, model, Validate)
+}
+
+func readCurrentTemplateWithValidation(ctx context.Context, db modelTypeReader, model string, validate func(Template) error) (Draft, bool, error) {
 	available, err := models.CurrentConfigurationAvailable(ctx, db)
 	if err != nil {
 		return Draft{}, false, ErrStorage
@@ -229,7 +257,7 @@ func readCurrentTemplate(ctx context.Context, db modelTypeReader, model string) 
 		return Draft{}, true, ErrStorage
 	}
 	d.Template.ModelID = model
-	if err := Validate(d.Template); err != nil {
+	if err := validate(d.Template); err != nil {
 		return Draft{}, true, err
 	}
 	for _, capability := range d.Template.Capabilities {
@@ -413,6 +441,9 @@ func (s *Service) SaveWithStatus(ctx context.Context, operator string, expected 
 }
 
 func (s *Service) SaveWithDescription(ctx context.Context, operator string, expected int64, expectedStatus string, t Template, description *string) (Draft, error) {
+	if s != nil && s.xiaoxiaoOnly {
+		return Draft{}, ErrConflict // The combined current editor is the only writer.
+	}
 	if description != nil {
 		value, valid := models.NormalizeOperatorPublicDescription(*description)
 		if !valid {

@@ -4,11 +4,10 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"strings"
 
 	"ai-drama-studio-server/internal/models"
 	"ai-drama-studio-server/internal/modeltemplate"
-	"ai-drama-studio-server/internal/upstream"
+	xiao "ai-drama-studio-server/internal/xiaoxiao/contract"
 )
 
 var (
@@ -22,25 +21,21 @@ func (s *Service) planCandidateProbe(ctx context.Context, model, mode string, in
 	if s == nil {
 		return empty, ErrServiceUnavailable
 	}
-	var scope string
-	if input.CandidateChannel == "aicost" {
-		scope = models.AICostPrimaryScope
-	} else if upstream.IsCustomConnectionID(input.CandidateChannel) {
-		scope = (upstream.Connection{ID: input.CandidateChannel}).Scope()
-	} else {
+	if input.CandidateChannel != "xiaoxiao" {
 		return empty, ErrOperatorProbeChannel
 	}
+	scope := models.XiaoxiaoCatalogScope
 	// This registry is configured at startup; never accept a raw scope,
 	// credential, or URL, or fall back to another channel's visibility.
 	clients, ok := s.Exits[scope]
 	if !ok || clients.Visibility == nil {
 		return empty, ErrOperatorProbeChannel
 	}
-	if model == "" || len(model) > 200 || strings.TrimSpace(model) != model || strings.ContainsFunc(model, func(r rune) bool { return r < 0x21 || r == 0x7f }) {
+	if !xiao.ValidModelID(model) {
 		return empty, ErrOperatorProbeInput
 	}
 	modelType := candidateProbeModelType(mode)
-	if modelType == "" || scope != models.AICostPrimaryScope && models.VideoUpscaleResolution(model) != "" {
+	if modelType == "" || models.VideoUpscaleResolution(model) != "" {
 		return empty, ErrOperatorProbeMode
 	}
 	// First-save templates are normally validated with a platform model ID.
@@ -48,13 +43,33 @@ func (s *Service) planCandidateProbe(ctx context.Context, model, mode string, in
 	// send exact vendor IDs such as "vendor/model" without treating them as paths.
 	t := *input.Template
 	t.ModelID = models.ChannelModelID(scope, model)
-	if err := modeltemplate.ValidateEditable(t); err != nil {
+	if err := modeltemplate.ValidateOperatorFields(t); err != nil {
 		return empty, err
 	}
 	if err := modeltemplate.ValidateModelType(*input.Template, modelType); err != nil {
 		return empty, err
 	}
-	plan, err := s.planDraftProbe(ctx, t, mode, dispatchRecord{Scope: scope, Model: model}, input)
+	target := dispatchRecord{Scope: scope, Model: model}
+	imageEvidence := mode == "image_generation" && hasConfiguredProbeImageQuality(t)
+	if scope == models.XiaoxiaoCatalogScope && (imageEvidence || mode == "video_generation") {
+		if s.DB == nil {
+			return empty, ErrServiceUnavailable
+		}
+		tx, err := s.DB.Begin(ctx)
+		if err != nil {
+			return empty, models.ErrCatalogStorage
+		}
+		if imageEvidence {
+			target.xiaoxiaoProbeCatalog, err = models.ReadXiaoxiaoImageProbeCatalog(ctx, tx, model, "")
+		} else {
+			target.xiaoxiaoProbeCatalog, err = models.ReadXiaoxiaoVideoProbeCatalog(ctx, tx, model, "")
+		}
+		_ = tx.Rollback(context.WithoutCancel(ctx))
+		if err != nil {
+			return empty, err
+		}
+	}
+	plan, err := s.planDraftProbe(ctx, t, mode, target, input)
 	if err != nil {
 		return empty, err
 	}

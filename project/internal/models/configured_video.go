@@ -150,7 +150,21 @@ func freezeConfiguredVideo(p *preparedActivation, version int64, raw []byte, opt
 				projected["default"], _ = strconv.ParseUint(spec.Default, 10, 64)
 			}
 			public["count"], params["count"] = projected, spec
-		case "resolution", "aspect_ratio", "size":
+		case "audio":
+			if field.Type != "boolean" || len(field.Options)+len(field.Numbers) > 0 || field.Minimum != nil || field.Maximum != nil || field.Step != nil {
+				return block("音轨开关须为布尔值。")
+			}
+			spec.Boolean = true
+			projected := map[string]any{"type": "boolean", "required": field.Required && len(field.Default) == 0}
+			if len(field.Default) != 0 {
+				if string(field.Default) != "true" && string(field.Default) != "false" {
+					return block("音轨开关默认值须为布尔值。")
+				}
+				spec.Default = string(field.Default)
+				projected["default"] = spec.Default == "true"
+			}
+			public[field.Name], params[field.Name] = projected, spec
+		case "resolution", "aspect_ratio", "size", "quality", "reference_mode":
 			// An optional free-text setting travels in the native API request,
 			// independently of the numeric reservation inputs. Do not invent choices.
 			if field.Type == "text" && !field.Required && len(field.Options)+len(field.Numbers)+len(field.Default) == 0 && field.Minimum == nil && field.Maximum == nil && field.Step == nil {
@@ -190,7 +204,31 @@ func freezeConfiguredVideo(p *preparedActivation, version int64, raw []byte, opt
 		params["count"] = pricing.ParameterSpec{Minimum: 1, Maximum: maxSeconds, Optional: true}
 	}
 	var pairs []pricing.ParameterPairRule
+	var presence []VideoPresenceRule
 	for _, rule := range c.Rules {
+		if rule.Type == "requires" || rule.Type == "exclusive" {
+			if len(rule.Fields) != 2 || rule.Fields[0] == rule.Fields[1] || len(rule.Pairs) != 0 {
+				return block("视频参数组合规则格式无效。")
+			}
+			compiled := VideoPresenceRule{Type: rule.Type}
+			for i, name := range rule.Fields {
+				wire := seen[name]
+				if wire == "" {
+					for _, input := range c.Inputs {
+						if input.Name == name {
+							wire = name
+							break
+						}
+					}
+				}
+				if wire == "" {
+					return block("视频组合规则只能引用已启用的字段。")
+				}
+				compiled.Fields[i] = wire
+			}
+			presence = append(presence, compiled)
+			continue
+		}
 		if rule.Type != "allowed_pairs" || len(rule.Fields) != 2 {
 			return block("当前公开视频接口不支持该组合规则。")
 		}
@@ -214,6 +252,10 @@ func freezeConfiguredVideo(p *preparedActivation, version int64, raw []byte, opt
 	frozen["quote_contract"], _ = json.Marshal(quote)
 	frozen["platform_media_config_version"], _ = json.Marshal(version)
 	frozen["platform_video_prompt"], _ = json.Marshal(prompt)
+	delete(frozen, "platform_video_presence_rules")
+	if len(presence) > 0 {
+		frozen["platform_video_presence_rules"], _ = json.Marshal(presence)
+	}
 	next, _ := json.Marshal(frozen)
 	validation := p.Activation
 	validation.ID, validation.Constraints = validation.Price.ID, next
@@ -224,4 +266,11 @@ func freezeConfiguredVideo(p *preparedActivation, version int64, raw []byte, opt
 	p.Activation.Constraints, p.Validation = next, bounds
 	p.params, _ = json.Marshal(public)
 	return nil
+}
+
+// VideoPresenceRule projects operator-authored relationships, not upstream
+// model assumptions. A boolean false still counts as a supplied parameter.
+type VideoPresenceRule struct {
+	Type   string    `json:"type"`
+	Fields [2]string `json:"fields"`
 }

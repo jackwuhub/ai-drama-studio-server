@@ -17,6 +17,7 @@ import (
 	"ai-drama-studio-server/internal/media"
 	"ai-drama-studio-server/internal/models"
 	"ai-drama-studio-server/internal/pricing"
+	"ai-drama-studio-server/internal/upstreammedia"
 )
 
 // Deliberately paid, one request per selected model. An exclusive receipt is
@@ -33,7 +34,7 @@ func TestLiveCatalogCandidate(t *testing.T) {
 	if err != nil || !info.IsDir() || info.Mode().Perm() != 0700 {
 		t.Fatal("receipt directory must exist with permissions 0700")
 	}
-	client, err := aicost.NewFromEnv("AICOST_TOKEN")
+	client, err := aicost.NewClient(os.Getenv("AICOST_TOKEN"))
 	if err != nil {
 		t.Fatal("missing provider configuration")
 	}
@@ -137,9 +138,9 @@ func TestLiveCatalogCandidate(t *testing.T) {
 			var generationErr error
 			if c.path == "video" || c.path == "video_reference" {
 				body, _ := json.Marshal(map[string]any{"model": c.model, "prompt": prompt, "duration": c.seconds, "resolution": c.resolution, "aspect_ratio": "16:9"})
-				var result aicost.VideoResult
+				var result upstreammedia.VideoResult
 				if c.path == "video_reference" {
-					result, err = client.CreateVideoMultipartTracked(ctx, body, []aicost.VideoUpload{{Field: "images", Filename: "reference.png", ContentType: "image/png", Data: validationReference}})
+					result, err = client.CreateVideoMultipartTracked(ctx, body, []upstreammedia.VideoUpload{{Field: "images", Filename: "reference.png", ContentType: "image/png", Data: validationReference}})
 				} else {
 					result, err = client.CreateVideoTracked(ctx, body)
 				}
@@ -167,7 +168,7 @@ func TestLiveCatalogCandidate(t *testing.T) {
 					}
 				}
 			} else {
-				var result aicost.ImageResult
+				var result upstreammedia.ImageResult
 				if c.path == "gemini" {
 					result, generationErr = client.CreateGeminiImage(ctx, c.model, prompt)
 				} else if c.path == "image_edit" {

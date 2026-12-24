@@ -53,20 +53,6 @@ func TestDetailsValidationAndCursorScope(t *testing.T) {
 	}
 }
 
-func TestMediaExpiryAlertsCoverOnlyFinalDay(t *testing.T) {
-	for _, required := range []string{
-		"j.result_expires_at > statement_timestamp()",
-		"j.result_expires_at <= statement_timestamp() + interval '1 day'",
-	} {
-		if !strings.Contains(alertsSQL, required) {
-			t.Errorf("media expiry alert SQL missing %q", required)
-		}
-	}
-	if strings.Contains(alertsSQL, "interval '10 minutes'") {
-		t.Fatal("media expiry alert still uses the former short window")
-	}
-}
-
 type noKeyQueryer struct{ queried bool }
 type noKeyRow struct{}
 

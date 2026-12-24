@@ -316,13 +316,13 @@ test('public catalog UI is separate from Key offerings and never renders review 
   assert.match(source, /function modelId\(model: Model\) \{ return model\.offering_id \|\| '' \}/)
 })
 
-test('public catalog cards show approved model copy, platform rates and measured connectivity', () => {
+test('public catalog cards show approved model copy and platform rates without connectivity metrics', () => {
   const catalog = readFileSync(new URL('../src/modules/public-models/index.vue', import.meta.url), 'utf8')
   const card = readFileSync(new URL('../src/modules/public-models/PublicModelCard.vue', import.meta.url), 'utf8')
   assert.match(catalog, /<PublicModelCard v-for="model in cards"[^>]*@details="openModel"/)
   assert.match(card, /props\.model\.description/)
   assert.match(card, /<ModelPrice :price="model.price"/)
-  assert.match(card, /:value="connectivity.rate"[\s\S]*暂无统计/)
+  assert.doesNotMatch(card + catalog, /连通率|暂无统计/)
   assert.match(card, /@click="emit\('details', model\.id\)">查看详情/)
   assert.match(catalog, /售价仅供参考/)
   assert.doesNotMatch(card, /quoteFields|<a-form|公开参数名/)
@@ -758,22 +758,6 @@ test('operator model diagnostics are authenticated read-only requests and prefli
   }
 })
 
-test('operator markup setting accepts exact decimals and draft creation inherits the server setting', async () => {
-  const markup = { markup_percent: '12.50', price_multiplier: '1.125' }
-  const { client, calls } = mockClient('admin', [{ body: markup }, { body: markup }, { body: { version: 1 } }])
-  client.setToken('operator-session')
-  assert.deepEqual(await client.upstreamMarkup(), markup)
-  assert.deepEqual(await client.saveUpstreamMarkup(markup.markup_percent), markup)
-  const draft = { snapshot_id: 'snapshot-1', model_id: 'model/1', expected_version: 0, capability: 'text' }
-  assert.equal((await client.saveUpstreamPriceDraft('model/1', draft)).version, 1)
-  assert.deepEqual(calls.map(call => [call.method, call.url, call.body && JSON.parse(call.body)]), [
-    ['GET', '/api/v1/admin/upstream/models/markup', undefined],
-    ['PUT', '/api/v1/admin/upstream/models/markup', { markup_percent: '12.50' }],
-    ['PUT', '/api/v1/admin/upstream/models/price-drafts/model%2F1', draft],
-  ])
-  for (const call of calls) assert.equal(call.headers.Authorization, 'Bearer operator-session')
-})
-
 test('quote fetches parameter limits and submits only model and parameters', async () => {
   const spec = { parameters: { count: { maximum: 4 }, size: { values: ['1024x1024'] } } }
   const quote = { id: 'quote-1', model_id: 'model/1', quoted_points: '2.000000', max_points: '4.000000', expires_at: '2026-12-16T04:00:00Z' }
@@ -787,6 +771,16 @@ test('quote fetches parameter limits and submits only model and parameters', asy
     ['POST', '/api/v1/quotes', input],
   ])
   for (const call of calls) assert.equal(call.headers.Authorization, 'Bearer user-session')
+})
+
+test('statement video quote preserves the selected catalog estimate separately from the reserve', async () => {
+  const quote = { id: 'quote-1', model_id: 'model-1', quoted_points: '0.589500', reserve_points: '0.312190',
+    catalog_estimated_points: '0.312187', provisional: true, expires_at: '2026-12-16T04:00:00Z' }
+  const { client, calls } = mockClient('user', [{ status: 201, body: quote }])
+  client.setToken('user-session')
+  const input = { model_id: 'model-1', parameters: { count: 5, resolution: '768p' } }
+  assert.deepEqual(await client.createQuote(input), quote)
+  assert.deepEqual(JSON.parse(calls[0].body), input)
 })
 
 test('generation submits the quoted media payload with the same idempotency key on retry', async () => {

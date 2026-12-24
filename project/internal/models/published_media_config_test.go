@@ -2,6 +2,7 @@ package models
 
 import (
 	"encoding/json"
+	"slices"
 	"testing"
 
 	"ai-drama-studio-server/internal/pricing"
@@ -168,5 +169,44 @@ func TestImageEditSlotOnlyNarrowsExistingEditEndpoint(t *testing.T) {
 	p.Activation.Capability = "image_generation"
 	if freezeMediaConfiguration(&p, 2, spec) == nil {
 		t.Fatal("generation-only model incorrectly gained edit input")
+	}
+}
+
+func TestOperatorImageModesUseSavedSlotsNotOfferingCategory(t *testing.T) {
+	for _, category := range []string{"image_generation", "image_edit"} {
+		for _, tc := range []struct {
+			name, inputs string
+			text, edit   bool
+		}{
+			{"disabled", `[]`, true, false},
+			{"optional", `[{"name":"images","required":false,"max_count":1,"max_bytes":8388608,"mime_types":["image/png"]}]`, true, true},
+			{"required", `[{"name":"images","required":true,"max_count":1,"max_bytes":8388608,"mime_types":["image/png"]}]`, false, true},
+		} {
+			t.Run(category+"/"+tc.name, func(t *testing.T) {
+				p := preparedActivation{OfferingConnectivityTarget: OfferingConnectivityTarget{Activation: Activation{
+					Capability: category, Endpoint: category, MaxPoints: "1", CurrentConfiguration: true,
+					Price:       pricing.Version{ID: "price", OfferingID: "offering", Rule: pricing.Rule{Unit: pricing.Request, PerRequest: "1"}},
+					Constraints: []byte(`{"quote_contract":{"fixed_maximum":1,"platform_maximum":1,"parameters":{}}}`),
+				}}, params: []byte(`{}`)}
+				spec := []byte(`{"schema_version":1,"capabilities":[{"id":"image_generation","adapter":"openai_image","parameters":[{"name":"prompt","type":"text","required":false}],"inputs":` + tc.inputs + `}]}`)
+				if err := freezeMediaConfigurationWithOperatorOptions(&p, 2, spec, true); err != nil {
+					t.Fatal(err)
+				}
+				if p.Activation.SupportsDispatchRoute("image_generation", "image_generation") != tc.text || p.Activation.SupportsDispatchRoute("image_edit", "image_edit") != tc.edit ||
+					p.Activation.SupportsDispatchRoute("image_edit", "image_generation") {
+					t.Fatalf("incorrect runtime permissions: %s", p.Activation.Constraints)
+				}
+				item := PublicModel{Capability: category, API: apiCapabilities(category, p.Activation.Constraints)}
+				projectPublicCapabilities(&item, p.Activation.Constraints, false)
+				if slices.Contains(item.Modes, "text_to_image") != tc.text || slices.Contains(item.Modes, "image_to_image") != tc.edit {
+					t.Fatalf("wrong public modes: %+v", item)
+				}
+				for _, route := range item.API {
+					if route.Endpoint == "/v1/images/edits" && (route.ImageUpload == nil || route.ImageUpload.MaxBytes != 8388608 || !route.ImageUpload.Required) {
+						t.Fatalf("wrong edit route: %+v", route)
+					}
+				}
+			})
+		}
 	}
 }

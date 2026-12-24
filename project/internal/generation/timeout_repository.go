@@ -5,9 +5,9 @@ import (
 	"errors"
 	"strings"
 
-	"ai-drama-studio-server/internal/aicost"
 	"ai-drama-studio-server/internal/jobstate"
 	"ai-drama-studio-server/internal/textstream"
+	"ai-drama-studio-server/internal/upstreammedia"
 	"ai-drama-studio-server/internal/wallet"
 	"github.com/jackc/pgx/v5"
 )
@@ -17,7 +17,7 @@ import (
 const unconfirmedTimeoutPredicate = `j.reservation_id IS NULL AND ` + dispatchProvenanceSQL + `
  AND ((j.status='submit_unknown' AND c.status='unknown') OR (j.status='submitting' AND c.status='submitting'))
  AND NOT (j.status='submit_unknown' AND ` + mediaCapabilitySQL + `)
- AND CASE WHEN j.error_code='UPSTREAM_RESULT_UNTRACEABLE' THEN GREATEST(c.submitted_at,j.updated_at)
+ AND CASE WHEN j.error_code='UPSTREAM_RESULT_UNTRACEABLE' OR (j.status='submitting' AND j.capability='text') THEN GREATEST(c.submitted_at,j.updated_at)
   ELSE COALESCE(c.submitted_at,j.updated_at) END <= statement_timestamp()-CASE
   WHEN j.status='submit_unknown' AND j.capability='text' AND j.reserved_points=0 THEN interval '2 minutes'
   WHEN j.status='submitting' AND j.capability='text' AND j.reserved_points=0 THEN interval '5 minutes'
@@ -30,8 +30,8 @@ const unconfirmedTimeoutPredicate = `j.reservation_id IS NULL AND ` + dispatchPr
  AND NOT EXISTS (SELECT 1 FROM public.usage_records u WHERE u.job_id=j.id)`
 
 // A persisted upstream ID is proof of traceability, not delivery or a charge.
-// The window exceeds the live submission budget and its final database write;
-// recording the first response header also advances j.updated_at.
+// A synchronous text dispatch advances updated_at while it still owns the
+// upstream connection. Other submissions retain their bounded dispatch window.
 const recoverableSubmissionPredicate = `j.reservation_id IS NULL AND ` + dispatchProvenanceSQL + `
  AND j.status='submitting' AND c.status='submitting'
  AND GREATEST(c.submitted_at,j.updated_at) <= statement_timestamp()-CASE
@@ -62,7 +62,7 @@ func definitivePreSendFailure(d dispatchRecord, err error) bool {
 	if d.Capability == "text" {
 		return errors.Is(err, textstream.ErrNotSent) || errors.Is(err, textstream.ErrRequest) || errors.Is(err, textstream.ErrCredential)
 	}
-	return errors.Is(err, aicost.ErrVideoInput) || errors.Is(err, aicost.ErrImageInput) || errors.Is(err, aicost.ErrImageRequestTooLarge) || errors.Is(err, aicost.ErrCredential)
+	return errors.Is(err, upstreammedia.ErrVideoInput) || errors.Is(err, upstreammedia.ErrImageInput) || errors.Is(err, upstreammedia.ErrImageRequestTooLarge) || errors.Is(err, upstreammedia.ErrCredential)
 }
 
 // Use the original submission time, never updated_at: progress, ledger reads,
@@ -78,7 +78,9 @@ func (r repository) expireTraceableDeliveries(ctx context.Context) ([]pendingDis
  AND ((j.status='running' AND c.status IN ('accepted','running','unknown')) OR (j.status='submit_unknown' AND c.status='unknown'))
  AND COALESCE(NULLIF(c.upstream_request_id,''),NULLIF(j.upstream_request_id,''),NULLIF(c.upstream_task_id,''),NULLIF(j.upstream_task_id,'')) IS NOT NULL
  AND j.result_reference IS NULL AND c.observed_result IS NULL AND c.inline_result IS NULL
- AND j.completed_at IS NULL AND c.completed_at IS NULL AND `+deliveryDeadlineElapsedSQL+`
+  AND j.completed_at IS NULL AND c.completed_at IS NULL AND `+deliveryDeadlineElapsedSQL+`
+  AND NOT (j.capability='text' AND j.status='running' AND c.status='running'
+    AND j.updated_at > statement_timestamp()-interval '5 minutes')
  AND NOT COALESCE(`+strings.ReplaceAll(jobstate.TextLedgerDelivery, "state_call", "c")+`,false)
  ORDER BY COALESCE(c.submitted_at,j.created_at),j.id LIMIT 12 FOR UPDATE OF j,c SKIP LOCKED
  ) UPDATE public.generation_jobs j SET status='failed',error_code=$1,completed_at=clock_timestamp(),updated_at=clock_timestamp()

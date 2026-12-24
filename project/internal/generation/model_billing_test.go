@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"ai-drama-studio-server/internal/apikey"
 	"ai-drama-studio-server/internal/models"
 	"ai-drama-studio-server/internal/pricing"
 	"ai-drama-studio-server/internal/wallet"
@@ -47,10 +48,9 @@ func TestPostpayVideoHoldsQuotedSeconds(t *testing.T) {
 	} {
 		t.Run(tc.available, func(t *testing.T) {
 			steps := append(initialStoreSteps(),
-				rowStep("public.schema_migrations", true),
+				admissionSchemaStep(false, false, true),
 				rowStep("public.model_offerings", testOffering),
 				rowStep("public.user_activation_entitlements", now),
-				activationSchemaStep(false),
 				rowStep("FROM public.quotes", testOffering, testPrice, videoQuotedHold, maxPoints, now.Add(time.Minute), false),
 				activationSchemaStep(false),
 				rowStep("FOR SHARE OF p", testOffering, modelID, "Reviewed video", "", capability, []byte(parameters),
@@ -73,6 +73,69 @@ func TestPostpayVideoHoldsQuotedSeconds(t *testing.T) {
 			job, err := (Store{}).AdmitPostpayTx(t.Context(), tx, req)
 			if !errors.Is(err, tc.wantErr) || len(tx.steps) != 0 || (err == nil && (job.JobID != testJob || job.QuotedUsage != (pricing.Usage{Seconds: 5}))) {
 				t.Fatalf("job = %+v, error = %v, remaining steps = %d", job, err, len(tx.steps))
+			}
+		})
+	}
+}
+
+func TestPostpayVideoOmittedSecondsUsesVerifiedMaximumBeforeIntent(t *testing.T) {
+	const capability = "video_generation"
+	const maxPoints = "1.245462"
+	now := time.Now().UTC()
+	constraints := []byte(`{"quote_contract":{"fixed_maximum":6,"platform_maximum":6,"request_seconds":true,"optional_seconds":true,"parameters":{"count":{"minimum":1,"maximum":6,"optional":true}}}}`)
+	contract := pricing.Contract{ID: testActivation, Configured: true, Unit: pricing.Second, RequestSeconds: true, OptionalSeconds: true,
+		FixedMaximum: 6, PlatformMaximum: 6, ReviewMaxPoints: maxPoints, AllowedParameters: map[string]pricing.ParameterSpec{"count": {Minimum: 1, Maximum: 6, Optional: true}}}
+	price := pricing.Version{ID: testPrice, OfferingID: testOffering, Rule: pricing.Rule{Unit: pricing.Second, PerSecond: "0.207577"}}
+	req := PostpayRequest{ReserveRequest: storeRequest(), ModelID: "configured-video", Capability: capability, Endpoint: capability}
+	bounds, err := pricing.DeriveBounds(contract, price, req.RequestParameters)
+	if err != nil || bounds.Expected.Seconds != 0 || bounds.Maximum.Seconds != 6 {
+		t.Fatalf("unverified omitted duration: %+v %v", bounds, err)
+	}
+	for _, tc := range []struct {
+		name string
+		key  bool
+		want error
+	}{
+		{"funded", false, nil}, {"Key exceeded", true, apikey.ErrLimit}, {"wallet below reserve", false, wallet.ErrInsufficientPoints},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := req
+			if tc.key {
+				req.KeyID = testKey
+			}
+			activation := func() storeStep {
+				return activationStep(now, capability, capability, maxPoints, constraints, []byte(videoBillingRule))
+			}
+			steps := append(initialStoreSteps(), admissionSchemaStep(true, false, true), rowStep("public.model_offerings", testOffering),
+				admissionTimeStep(req.KeyID, now), activation(),
+				rowStep("FROM public.quotes", testOffering, testPrice, "0", maxPoints, now.Add(time.Minute), false), activationSchemaStep(true), activation(),
+				rowStep("e.activation_id=$2::uuid", []byte(`{"seconds":0}`), []byte(`{"seconds":6}`), []byte(req.RequestParameters), bounds.Fingerprint))
+			if tc.key {
+				gate := rowStep("k.model_access_mode", false)
+				gate.queryArgs = func(args []any) {
+					if args[3] != maxPoints {
+						t.Fatalf("Key gate expected maximum reserve, got %v", args)
+					}
+				}
+				steps = append(steps, lockKeyForAdmissionStep(), gate)
+			} else if tc.want != nil {
+				steps = append(steps, walletFundingStep(t, maxPoints, "1.245461"))
+			} else {
+				intent := rowStep("INSERT INTO public.generation_jobs", testJob)
+				intent.queryArgs = func(args []any) {
+					if args[9] != maxPoints || args[10] != maxPoints {
+						t.Fatalf("intent must use the same reserve and not invent duration: %v", args)
+					}
+				}
+				steps = append(steps, walletFundingStep(t, maxPoints, maxPoints), writeStep("UPDATE public.quotes"), intent,
+					rowStep("dispatch_activation_id", testCall))
+				steps = append(steps, postpayWalletSteps(maxPoints)...)
+				steps = append(steps, writeStep("UPDATE public.wallets"), writeStep("INSERT INTO public.wallet_ledger"))
+			}
+			tx := &storeTx{t: t, steps: steps}
+			job, err := (Store{}).AdmitPostpayTx(t.Context(), tx, req)
+			if !errors.Is(err, tc.want) || len(tx.steps) != 0 || job.QuotedUsage.Seconds != 0 || (job.CallID != "") != (tc.want == nil) {
+				t.Fatalf("job=%+v err=%v want=%v steps=%d", job, err, tc.want, len(tx.steps))
 			}
 		})
 	}

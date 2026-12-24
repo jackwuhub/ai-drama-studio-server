@@ -95,7 +95,7 @@ func TestValidationReplayReturnsOriginalJobWithoutCatalogOrQuote(t *testing.T) {
 			rowStep("LEFT JOIN public.upstream_calls", testJob, "", testCall, fingerprint, testQuote, "", false)}
 		if matching {
 			steps = append(steps, rowStep("OR to_jsonb(c)->>'dispatch_activation_id' IS NOT NULL", testCall, "image_edit", "upstream", "running", "", "", "scope",
-				json.RawMessage(nil), json.RawMessage(nil), json.RawMessage(`{"n":1}`), json.RawMessage(nil), []byte(nil), "", "", false, true, false, false))
+				json.RawMessage(nil), json.RawMessage(nil), json.RawMessage(`{"n":1}`), json.RawMessage(nil), []byte(nil), "", "", false, true, false, false, (*xiaoxiaoStatementTerms)(nil), false))
 		}
 		tx := &validationTx{storeTx: &storeTx{t: t, steps: steps}}
 		service := &Service{DB: validationDB{tx}}
@@ -135,7 +135,7 @@ func testMediaValidationRollback(t *testing.T, skillEnabled bool) {
 	steps := append(initialStoreSteps(), rowStep("user_activation_entitlements", now), rowStep("offering_id_for_legacy_model_key", testOffering), rowStep("public.schema_migrations", true),
 		rowStep("status='published' FOR SHARE", testOffering), activationSchemaStep(false), rowStep("AND o.id=$2 FOR SHARE", capability, constraints), activationSchemaStep(false), quoteModel)
 	steps = append(steps, rowStep("FROM public.users", true), storeStep{sql: "j.offering_id=($4::text)::uuid", row: storeRow{err: pgx.ErrNoRows}})
-	steps = append(steps, rowStep("public.schema_migrations", true), rowStep("SELECT 1 FROM public.model_offerings", 1), rowStep("user_activation_entitlements", now), activationSchemaStep(false), activationSchemaStep(false), quoteModel,
+	steps = append(steps, admissionSchemaStep(false, false, true), rowStep("SELECT 1 FROM public.model_offerings", 1), rowStep("user_activation_entitlements", now), activationSchemaStep(false), quoteModel,
 		storeStep{sql: "INSERT INTO public.quotes", exec: func(args []any) (pgconn.CommandTag, error) {
 			createdQuote = args[0].(string)
 			if args[1] != testUser || args[2] != testOffering || args[4].(json.RawMessage) == nil || string(args[4].(json.RawMessage)) != parameters || args[5] != "2.000000" || args[6] != "2.000000" || args[9] != "" {

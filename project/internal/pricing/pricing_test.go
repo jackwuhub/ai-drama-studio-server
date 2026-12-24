@@ -20,6 +20,8 @@ func TestCalculateUnitsAndTruncationOnce(t *testing.T) {
 		{Rule{Unit: Token, Per1000UncachedInput: "0.000001", Per1000Output: "0.000001", Per1000CacheRead: "0", Per1000CacheWrite: "0"}, Usage{UncachedInput: 500, Output: 500}, "0.000001"},
 		{Rule{Unit: Token, Per1000UncachedInput: "0.000001", Per1000Output: "0", Per1000CacheRead: "0", Per1000CacheWrite: "0"}, Usage{UncachedInput: 999}, "0.000000"},
 		{Rule{Unit: Token, Per1000UncachedInput: "2", Per1000Output: "3", Per1000CacheRead: "0.5", Per1000CacheWrite: "1"}, Usage{UncachedInput: 100, Output: 200, CacheRead: 300, CacheWrite: 400}, "1.350000"},
+		{Rule{Unit: Token, Per1000000Input: "0.104", Per1000000Output: "0.52"}, Usage{UncachedInput: 1000, CacheRead: 200, CacheWrite: 300, Output: 200}, "0.000260"},
+		{Rule{Unit: Token, Per1000000Input: "0.104", Per1000000Output: "0.52"}, Usage{UncachedInput: 5, Output: 1}, "0.000001"},
 	} {
 		got, err := Calculate(tc.rule, tc.usage)
 		if err != nil || got.String() != tc.want {
@@ -34,6 +36,9 @@ func TestFailClosedUnknownRulesAndOverflow(t *testing.T) {
 		{Unit: Request, PerRequest: ""}, {Unit: Request, PerRequest: "-1"},
 		{Unit: Request, PerRequest: "0.0000001"}, {Unit: Request, PerRequest: "1", PerImage: "1"},
 		{Unit: Token, Per1000UncachedInput: "1", Per1000Output: "1"},
+		{Unit: Token, Per1000000Input: "0.104"},
+		{Unit: Token, Per1000000Input: "0.104", Per1000000Output: "0.52", Per1000CacheRead: "0"},
+		{Unit: Request, PerRequest: "1", Per1000000Input: "0.104"},
 	} {
 		if _, err := Calculate(rule, Usage{Requests: 1}); !errors.Is(err, ErrRule) {
 			t.Errorf("rule %+v got %v", rule, err)
@@ -44,6 +49,22 @@ func TestFailClosedUnknownRulesAndOverflow(t *testing.T) {
 	}
 	if _, err := Calculate(Rule{Unit: Request, PerRequest: "99999999999999.999999"}, Usage{Requests: 2}); !errors.Is(err, wallet.ErrAmount) {
 		t.Fatal(err)
+	}
+}
+
+func TestTwoRateTokenRejectsInvalidRatesAndAggregateUsageOverflow(t *testing.T) {
+	rule := Rule{Unit: Token, Per1000000Input: "0.104", Per1000000Output: "0.52"}
+	if _, err := Calculate(rule, Usage{UncachedInput: ^uint64(0), CacheRead: 1}); !errors.Is(err, ErrUsage) {
+		t.Fatalf("input overflow: %v", err)
+	}
+	if _, err := Calculate(rule, Usage{UncachedInput: ^uint64(0) - 1, CacheRead: 1, CacheWrite: 1}); !errors.Is(err, ErrUsage) {
+		t.Fatalf("input overflow with cache write: %v", err)
+	}
+	for _, value := range []string{"100000000000000", "0.000000000000001", "-0.1", "1e-3", " 0.52"} {
+		rule.Per1000000Output = value
+		if _, err := Calculate(rule, Usage{}); !errors.Is(err, ErrRule) {
+			t.Errorf("rate %q: %v", value, err)
+		}
 	}
 }
 

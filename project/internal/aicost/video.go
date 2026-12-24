@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -18,26 +17,6 @@ const (
 	maxVideoRequestBytes = requestlimit.GenerationBytes
 	maxVideoContentBytes = 128 << 20
 )
-
-var ErrVideoInput = errors.New("aicost video input invalid or too large")
-
-// VideoResult contains reconciliation metadata for a video submission.
-type VideoResult struct {
-	RequestID   string
-	TaskID      string
-	Status      string
-	Progress    *float64
-	FailureCode string
-}
-
-// VideoStatus contains the task ID and upstream status from a video poll.
-type VideoStatus struct {
-	TaskID string
-	Status string
-	// Progress is the optional upstream percentage, never inferred from status.
-	Progress    *float64
-	FailureCode string // fixed allowlist; no upstream error text
-}
 
 // CreateVideo submits a single JSON video task and returns the raw response.
 // A transport error after submission has an unknown outcome. Do not retry the POST automatically.

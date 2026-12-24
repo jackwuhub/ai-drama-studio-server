@@ -1,15 +1,16 @@
 <script setup lang="ts">
 import type { PublicModel } from '../../api/types'
 import { computed } from 'vue'
-import { publicPriceView } from './presentation'
+import { hasStartingPrice, publicPriceView } from './presentation'
 
 const props = defineProps<{ price?: PublicModel['price'] }>()
 const view = computed(() => publicPriceView(props.price))
+const title = computed(() => props.price?.provisional === true || hasStartingPrice(props.price) ? '起步参考价' : '平台参考售价')
 </script>
 
 <template>
-  <section class="price-panel" aria-label="平台参考售价">
-    <div class="price-heading"><strong>平台参考售价</strong><span>{{ view.unitLabel || view.billing }}</span></div>
+  <section class="price-panel" :aria-label="title">
+    <div class="price-heading"><strong>{{ title }}</strong><span>{{ view.unitLabel || view.billing }}</span></div>
     <dl v-if="view.rates.length" class="price-rates">
       <div v-for="item in view.rates" :key="item.label"><dt>{{ item.label }}</dt><dd>{{ item.points }}</dd></div>
     </dl>

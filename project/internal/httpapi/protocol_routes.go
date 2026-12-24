@@ -139,6 +139,11 @@ func serveTextProtocol(service protocolTextSubmitter, keys protocolKeyAuthentica
 				writeProtocolError(c, protocol, http.StatusBadGateway, "invalid_upstream_response", "The upstream response could not be delivered in this protocol.")
 			}
 		case err != nil:
+			if result.UpstreamHTTPStatus != 0 && len(result.UpstreamErrorBody) > 0 {
+				status, code, message, param := publicUpstreamTextError(result.UpstreamHTTPStatus, result.UpstreamErrorBody)
+				writeProtocolError(c, protocol, status, code, message, param)
+				return
+			}
 			var invalid *generation.TextParameterError
 			if protocol == generation.TextOpenAI && errors.As(err, &invalid) {
 				slog.InfoContext(c.Request.Context(), "chat request rejected", "model", publicModel, "code", "invalid_request", "param", invalid.Param, "reason", invalid.Message)
@@ -154,6 +159,65 @@ func serveTextProtocol(service protocolTextSubmitter, keys protocolKeyAuthentica
 			writeProtocolError(c, protocol, http.StatusBadGateway, "reconciliation_required", "The generation could not be confirmed. Check its status before retrying.")
 		}
 	}
+}
+
+func publicUpstreamTextError(status int, raw []byte) (int, string, string, string) {
+	var envelope struct {
+		Error json.RawMessage `json:"error"`
+	}
+	var detail struct {
+		Type    string `json:"type"`
+		Code    string `json:"code"`
+		Message string `json:"message"`
+		Param   string `json:"param"`
+		Field   string `json:"field"`
+	}
+	if json.Unmarshal(raw, &envelope) == nil && len(envelope.Error) > 0 && json.Unmarshal(envelope.Error, &detail) == nil {
+	} else if json.Unmarshal(raw, &detail) != nil {
+		detail = struct {
+			Type    string `json:"type"`
+			Code    string `json:"code"`
+			Message string `json:"message"`
+			Param   string `json:"param"`
+			Field   string `json:"field"`
+		}{}
+	}
+	code := publicErrorAtom(detail.Code, 64)
+	if code == "" {
+		code = "upstream_rejected_request"
+	}
+	message := publicErrorMessage(detail.Message)
+	if message == "" {
+		message = "The upstream rejected this request."
+	}
+	param := publicErrorAtom(detail.Param, 64)
+	if param == "" {
+		param = publicErrorAtom(detail.Field, 64)
+	}
+	if status < 400 || status > 499 || status == http.StatusRequestTimeout || status == http.StatusTooManyRequests {
+		return http.StatusBadGateway, "upstream_error", "The generation service rejected this request.", ""
+	}
+	return status, code, message, param
+}
+
+func publicErrorAtom(value string, maximum int) string {
+	if len(value) == 0 || len(value) > maximum {
+		return ""
+	}
+	for _, r := range value {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_' || r == '-' || r == '.') {
+			return ""
+		}
+	}
+	return value
+}
+
+func publicErrorMessage(value string) string {
+	value = strings.TrimSpace(value)
+	if value == "" || len(value) > 512 || strings.ContainsAny(value, "\r\n\x00") || strings.Contains(value, "Bearer ") || strings.Contains(value, "sk-") {
+		return ""
+	}
+	return value
 }
 
 func protocolHeaderEquals(header http.Header, name, value string) bool {
@@ -218,7 +282,11 @@ func parseTextProtocolInput(raw []byte, protocol generation.TextProtocol) (proto
 	if err != nil {
 		return input, err
 	}
-	input.skill, err = takeGatewaySkill(body)
+	if protocol == generation.TextOpenAI {
+		input.skill, err = takeGatewaySkill(body)
+	} else {
+		err = rejectSkillOutsideChat(body)
+	}
 	if err != nil {
 		return input, err
 	}
@@ -298,6 +366,8 @@ func protocolGenerationError(err error) (int, string, string) {
 	switch {
 	case errors.Is(err, generation.ErrProtocolStreaming):
 		return http.StatusBadRequest, "streaming_unavailable", "Streaming Messages requires a model with native Anthropic transport. Set stream to false for this model."
+	case errors.Is(err, generation.ErrModelStreamingUnavailable):
+		return http.StatusBadRequest, "streaming_unavailable", "This model does not support streaming on this endpoint. Set stream to false or select a streaming-capable model."
 	case errors.Is(err, generation.ErrAdmission), errors.Is(err, apikey.ErrModel), errors.Is(err, models.ErrPublicModelNotFound):
 		return http.StatusNotFound, "model_not_found", "The model is unavailable for this API key and capability."
 	case code == "SKILL_OPTION_UNAVAILABLE":
@@ -345,7 +415,11 @@ func writeProtocolError(c *gin.Context, protocol generation.TextProtocol, status
 		if status >= 500 {
 			kind = "server_error"
 		} else if status == http.StatusTooManyRequests {
-			kind = "insufficient_quota"
+			if code == "rate_limit_exceeded" {
+				kind = "rate_limit_error"
+			} else {
+				kind = "insufficient_quota"
+			}
 		}
 		var param any
 		if len(field) != 0 && field[0] != "" {

@@ -95,10 +95,10 @@ export function testInputIssue(capability: ModelCapability, values: Record<strin
   return ''
 }
 
-export function editingTestForms(template: CapabilityTemplate): ModelCapability[] {
+export function editingTestForms(template: CapabilityTemplate, preserveTextImages = false): ModelCapability[] {
   const explicitEdit = template.capabilities.some(c => c.id === 'image_edit')
   return template.capabilities.flatMap(c => {
-    if (c.id !== 'image_generation') return [withoutTextImageFields(c)]
+    if (c.id !== 'image_generation') return [preserveTextImages ? c : withoutTextImageFields(c)]
     const forms: ModelCapability[] = []
     if (c.parameters.some(f => f.name === 'prompt') && !c.inputs.some(i => i.required)) forms.push({ ...c, inputs: [], label: '文生图',
       field_order: c.field_order?.filter(name => name !== 'images'), rules: c.rules.filter(rule => !rule.fields.includes('images')) })

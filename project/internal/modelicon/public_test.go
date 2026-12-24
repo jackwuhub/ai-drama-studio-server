@@ -10,6 +10,12 @@ func TestForModel(t *testing.T) {
 		{"https://www.aicost.me/icon.png", "gpt-example", "https://www.aicost.me/icon.png"},
 		{"https://www.aicost.me/icon.png?secret=x", "claude-foo", "claude"},
 		{"https://other.invalid/icon.png", "private-unknown", ""},
+		{"", "happywan-seconds", "wan"},
+		{"", "H3满血版", "hailuo"},
+		{"", "h3-video-flex", "hailuo"},
+		{"", "minimax-h3-768p", "hailuo"},
+		{"", "XR-h3-video", ""},
+		{"", "happywan-unverified", ""},
 	} {
 		if got := ForModel(tc.raw, tc.model); got != tc.want {
 			t.Errorf("ForModel(%q, %q) = %q, want %q", tc.raw, tc.model, got, tc.want)

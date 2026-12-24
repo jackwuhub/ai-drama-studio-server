@@ -77,6 +77,41 @@ func TestEditImageMultipartRequest(t *testing.T) {
 	}
 }
 
+func TestImageEditReferencesPreservesOrderInOneRequest(t *testing.T) {
+	var calls atomic.Int32
+	c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if err := r.ParseMultipartForm(1 << 20); err != nil {
+			t.Error(err)
+			return
+		}
+		parts := r.MultipartForm.File["image[]"]
+		if len(parts) != 2 || r.FormValue("n") != "1" || r.FormValue("output_format") != "jpeg" {
+			t.Errorf("unexpected files or form fields: %d", len(parts))
+			return
+		}
+		for i, want := range []string{"one", "two"} {
+			f, err := parts[i].Open()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			data, err := io.ReadAll(f)
+			f.Close()
+			if err != nil || string(data) != want {
+				t.Errorf("reference %d not preserved", i)
+			}
+		}
+		w.Header().Set("X-Oneapi-Request-Id", "req_fixture-123")
+		_, _ = io.WriteString(w, `{"data":[{"b64_json":"AQID"}]}`)
+	})
+	fields := map[string]json.RawMessage{"model": []byte(`"fixture"`), "n": []byte(`1`), "output_format": []byte(`"jpeg"`)}
+	_, err := c.EditImageReferences(t.Context(), fields, []ImageEditReference{{Data: []byte("one"), Extension: "png"}, {Data: []byte("two"), Extension: "jpeg"}})
+	if err != nil || calls.Load() != 1 {
+		t.Fatalf("requests=%d error=%v", calls.Load(), err)
+	}
+}
+
 func TestCreateImageResponseShapes(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

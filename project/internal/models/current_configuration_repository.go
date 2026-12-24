@@ -127,6 +127,20 @@ func WriteCurrentConfiguration(ctx context.Context, db quoteReader, operatorID s
 	return stored, err
 }
 
+// advanceCurrentConfigurationRevision updates only editor CAS and audit fields.
+// It must not invoke the price selector or derive a new execution contract.
+func advanceCurrentConfigurationRevision(ctx context.Context, db quoteReader, operatorID string, current CurrentConfiguration) (CurrentConfiguration, error) {
+	err := db.QueryRow(ctx, `UPDATE public.model_current_configurations SET updated_by=$2,
+		revision=revision+1,config_token=gen_random_uuid(),updated_at=clock_timestamp()
+		WHERE offering_id=$1 AND revision=$3 AND config_token=$4
+		RETURNING revision,config_token::text,updated_at,updated_by::text`, current.OfferingID, operatorID, current.Revision, current.Token).
+		Scan(&current.Revision, &current.Token, &current.SavedAt, &current.SavedBy)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return CurrentConfiguration{}, ErrCurrentConfigurationConflict
+	}
+	return current, err
+}
+
 func nullableConfigJSON(raw []byte) any {
 	if len(raw) == 0 {
 		return nil

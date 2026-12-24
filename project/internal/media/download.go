@@ -386,18 +386,41 @@ func validGIF(b []byte) bool {
 
 // VideoSeconds reads the positive, whole-second duration in an MP4 movie header.
 func VideoSeconds(data []byte) (uint64, error) {
-	if len(data) > maxResultBytes {
-		return 0, ErrDenied
-	}
-	mvhd, valid := mp4MovieHeader(data)
-	if !valid {
-		return 0, ErrDenied
-	}
-	scale, duration := movieTime(mvhd)
-	if scale == 0 || duration == 0 || duration%scale != 0 {
+	duration, scale, err := videoDurationFraction(data)
+	if err != nil || duration%scale != 0 {
 		return 0, ErrDenied
 	}
 	return duration / scale, nil
+}
+
+// VideoDurationCeiling measures the same complete MP4 that will be submitted.
+// The upward rounding is for conservative reservation only, not proof of
+// supplier usage or of a supplier rounding rule.
+func VideoDurationCeiling(data []byte) (uint64, error) {
+	duration, scale, err := videoDurationFraction(data)
+	if err != nil {
+		return 0, err
+	}
+	seconds := duration / scale
+	if duration%scale != 0 {
+		seconds++
+	}
+	return seconds, nil
+}
+
+func videoDurationFraction(data []byte) (duration, scale uint64, err error) {
+	if len(data) > maxResultBytes {
+		return 0, 0, ErrDenied
+	}
+	mvhd, valid := mp4MovieHeader(data)
+	if !valid {
+		return 0, 0, ErrDenied
+	}
+	scale, duration = movieTime(mvhd)
+	if scale == 0 || duration == 0 {
+		return 0, 0, ErrDenied
+	}
+	return duration, scale, nil
 }
 
 func movieTime(mvhd []byte) (scale, duration uint64) {

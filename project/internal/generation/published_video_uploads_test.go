@@ -4,25 +4,25 @@ import (
 	"encoding/json"
 	"testing"
 
-	"ai-drama-studio-server/internal/aicost"
 	"ai-drama-studio-server/internal/models"
 	"ai-drama-studio-server/internal/pricing"
+	"ai-drama-studio-server/internal/upstreammedia"
 )
 
 func TestPublishedLocalVideoUploadLimits(t *testing.T) {
 	contract := dispatchContract{PlatformVideoUploads: map[string]models.VideoUploadInput{"start_frame": {Name: "start_frame", Required: true, MaxCount: 1, MaxBytes: 3, MIMETypes: []string{"image/png"}}}}
-	frame := aicost.VideoUpload{Field: "start_frame", ContentType: "image/png", Data: []byte{1, 2, 3}}
+	frame := upstreammedia.VideoUpload{Field: "start_frame", ContentType: "image/png", Data: []byte{1, 2, 3}}
 	for _, tc := range []struct {
 		body  map[string]json.RawMessage
-		files []aicost.VideoUpload
+		files []upstreammedia.VideoUpload
 		ok    bool
 	}{
-		{nil, []aicost.VideoUpload{frame}, true},
+		{nil, []upstreammedia.VideoUpload{frame}, true},
 		{nil, nil, false},
 		{map[string]json.RawMessage{"start_frame": json.RawMessage(`"https://example.invalid/image"`)}, nil, false},
-		{nil, []aicost.VideoUpload{frame, frame}, false},
-		{nil, []aicost.VideoUpload{{Field: frame.Field, ContentType: "image/jpeg", Data: frame.Data}}, false},
-		{nil, []aicost.VideoUpload{{Field: frame.Field, ContentType: frame.ContentType, Data: []byte{1, 2, 3, 4}}}, false},
+		{nil, []upstreammedia.VideoUpload{frame, frame}, false},
+		{nil, []upstreammedia.VideoUpload{{Field: frame.Field, ContentType: "image/jpeg", Data: frame.Data}}, false},
+		{nil, []upstreammedia.VideoUpload{{Field: frame.Field, ContentType: frame.ContentType, Data: []byte{1, 2, 3, 4}}}, false},
 	} {
 		if err := validatePublishedVideoUploads(tc.body, tc.files, contract); (err == nil) != tc.ok {
 			t.Fatalf("files=%d want %t got %v", len(tc.files), tc.ok, err)
@@ -36,8 +36,8 @@ func TestPublishedLocalVideoUploadLimits(t *testing.T) {
 func TestConfiguredVideoAcceptsNinetyReferencesAndConfiguredDuration(t *testing.T) {
 	contract := dispatchContract{RawVideoSources: map[string]int{"images": 90},
 		PlatformVideoUploads: map[string]models.VideoUploadInput{"images": {Name: "images", MaxCount: 90, MaxBytes: 1024, MIMETypes: []string{"image/png"}}}}
-	file := aicost.VideoUpload{Field: "images", ContentType: "image/png", Data: []byte{1}}
-	files := make([]aicost.VideoUpload, 91)
+	file := upstreammedia.VideoUpload{Field: "images", ContentType: "image/png", Data: []byte{1}}
+	files := make([]upstreammedia.VideoUpload, 91)
 	for i := range files {
 		files[i] = file
 	}

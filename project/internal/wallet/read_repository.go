@@ -183,13 +183,24 @@ func (r readRepository) jobs(ctx context.Context, userID string, filter Consumpt
 		j.charged_points::text,j.refunded_points::text,
 		CASE WHEN job_state.settlement_status='settled' THEN j.charged_points::text END,
 		j.reserved_points::text,j.due_points::text,COALESCE(p.billing_unit,to_jsonb(j) #>> '{model_billing_snapshot,billing_unit}',''),
-		COALESCE((SELECT l.delta_reserved FROM public.wallet_ledger l
-			WHERE l.entry_type='generation_reserve' AND l.source_id=COALESCE(j.reservation_id,j.id) AND l.user_id=j.user_id),0)::numeric(20,6)::text,
+		COALESCE((SELECT sum(l.delta_reserved) FROM public.wallet_ledger l
+			WHERE l.entry_type IN ('generation_reserve','generation_provisional_hold') AND l.source_id=COALESCE(j.reservation_id,j.id) AND l.user_id=j.user_id),0)::numeric(20,6)::text,
 		COALESCE(left(CASE WHEN p.id IS NOT NULL THEN p.upstream_reference #>> '{upstream_spec,icon}'
 			ELSE to_jsonb(j) #>> '{model_billing_snapshot,upstream_reference,upstream_spec,icon}' END,512),''),
-		job_state.delivery_status,job_state.settlement_status
+		job_state.delivery_status,job_state.settlement_status,COALESCE(k.alias,''),
+		CASE WHEN state_call.observed_result IS NOT NULL OR NULLIF(state_call.upstream_task_id,'') IS NOT NULL
+		  THEN COALESCE(state_call.observed_result,'{}'::jsonb) || jsonb_build_object('_has_task',NULLIF(state_call.upstream_task_id,'') IS NOT NULL)
+		  END,u.usage_dimensions,
+		CASE WHEN j.task_completed_at>=j.created_at THEN extract(epoch FROM j.task_completed_at-j.created_at)::double precision END,
+		COALESCE(j.model_billing_snapshot->'pricing_rule',p.pricing_rule),
+		COALESCE(j.model_billing_snapshot->'upstream_reference',p.upstream_reference),
+		COALESCE((SELECT f.matched_tier FROM public.xiaoxiao_statement_confirmations f
+		  WHERE f.call_id=state_call.id AND f.request_id=state_call.upstream_request_id
+		    AND f.provider_model=state_call.upstream_model_id AND state_call.reconciliation_status='matched'),'')
 		FROM public.generation_jobs j
 		LEFT JOIN public.price_versions p ON p.id=j.price_version_id AND p.offering_id=j.offering_id`+jobstate.Join+`
+		LEFT JOIN public.api_keys k ON k.id=j.api_key_id AND k.user_id=j.user_id
+		LEFT JOIN public.usage_records u ON u.job_id=j.id AND u.upstream_call_id=state_call.id AND u.sequence_no=1
 		WHERE `+consumptionJobScope+` AND ($7::timestamptz IS NULL OR (j.created_at,j.id)<($7,$8::uuid))
 		ORDER BY j.created_at DESC,j.id DESC LIMIT $9`, append(consumptionJobScopeArgs(userID, filter), before, nullableID(cursor), limit)...)
 	if err != nil {
@@ -199,10 +210,16 @@ func (r readRepository) jobs(ctx context.Context, userID string, filter Consumpt
 	items := []Consumption{}
 	for rows.Next() {
 		var v Consumption
+		var observed, usage []byte
+		var evidence BillingEvidence
 		if err = rows.Scan(&v.JobID, &v.OfferingID, &v.Type, &v.Status, &v.CalledAt, &v.ChargedPoints, &v.RefundedPoints,
-			&v.ActualChargedPoints, &v.ReservedPoints, &v.DuePoints, &v.BillingUnit, &v.PrepaidPoints, &v.Icon, &v.DeliveryStatus, &v.SettlementStatus); err != nil {
+			&v.ActualChargedPoints, &v.ReservedPoints, &v.DuePoints, &v.BillingUnit, &v.PrepaidPoints, &v.Icon, &v.DeliveryStatus, &v.SettlementStatus,
+			&v.KeyAlias, &observed, &usage, &v.TaskSeconds, &evidence.Rule, &evidence.Source, &evidence.ConfirmedTier); err != nil {
 			return nil, err
 		}
+		evidence.Usage, evidence.Observed = usage, observed
+		v.BillingEvidence = &evidence
+		v.setUsageDetails(observed, usage)
 		v.Icon = modelicon.Public(v.Icon)
 		items = append(items, v)
 	}

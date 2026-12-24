@@ -17,6 +17,7 @@ import (
 	"ai-drama-studio-server/internal/models"
 	"ai-drama-studio-server/internal/pricing"
 	"ai-drama-studio-server/internal/textstream"
+	"ai-drama-studio-server/internal/upstreammedia"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -226,27 +227,27 @@ func TestOperatorProbePartialTextFailsButReconcilesOriginalRequest(t *testing.T)
 
 type mockProbeMedia struct {
 	operatorProbeMedia
-	imageCreate func(context.Context, json.RawMessage) (aicost.ImageResult, error)
-	imageEdit   func(context.Context, map[string]json.RawMessage, []byte, string) (aicost.ImageResult, error)
-	imageGet    func(context.Context, string) (aicost.ImageResult, error)
-	videoCreate func(context.Context, json.RawMessage) (aicost.VideoResult, error)
-	videoGet    func(context.Context, string) (aicost.VideoStatus, error)
+	imageCreate func(context.Context, json.RawMessage) (upstreammedia.ImageResult, error)
+	imageEdit   func(context.Context, map[string]json.RawMessage, []byte, string) (upstreammedia.ImageResult, error)
+	imageGet    func(context.Context, string) (upstreammedia.ImageResult, error)
+	videoCreate func(context.Context, json.RawMessage) (upstreammedia.VideoResult, error)
+	videoGet    func(context.Context, string) (upstreammedia.VideoStatus, error)
 	videoBytes  func(context.Context, string) ([]byte, error)
 }
 
-func (m mockProbeMedia) CreateImage(ctx context.Context, raw json.RawMessage) (aicost.ImageResult, error) {
+func (m mockProbeMedia) CreateImage(ctx context.Context, raw json.RawMessage) (upstreammedia.ImageResult, error) {
 	return m.imageCreate(ctx, raw)
 }
-func (m mockProbeMedia) EditImage(ctx context.Context, raw map[string]json.RawMessage, data []byte, extension string) (aicost.ImageResult, error) {
+func (m mockProbeMedia) EditImage(ctx context.Context, raw map[string]json.RawMessage, data []byte, extension string) (upstreammedia.ImageResult, error) {
 	return m.imageEdit(ctx, raw, data, extension)
 }
-func (m mockProbeMedia) GetImageResult(ctx context.Context, id string) (aicost.ImageResult, error) {
+func (m mockProbeMedia) GetImageResult(ctx context.Context, id string) (upstreammedia.ImageResult, error) {
 	return m.imageGet(ctx, id)
 }
-func (m mockProbeMedia) CreateVideoTracked(ctx context.Context, raw json.RawMessage) (aicost.VideoResult, error) {
+func (m mockProbeMedia) CreateVideoTracked(ctx context.Context, raw json.RawMessage) (upstreammedia.VideoResult, error) {
 	return m.videoCreate(ctx, raw)
 }
-func (m mockProbeMedia) GetVideoStatus(ctx context.Context, id string) (aicost.VideoStatus, error) {
+func (m mockProbeMedia) GetVideoStatus(ctx context.Context, id string) (upstreammedia.VideoStatus, error) {
 	return m.videoGet(ctx, id)
 }
 func (m mockProbeMedia) GetVideoContent(ctx context.Context, id string) ([]byte, error) {
@@ -285,16 +286,16 @@ func TestOperatorProbeVideoAfterUncertainSubmission(t *testing.T) {
 			var checkpoint bool
 			upstream := operatorProbeClients{
 				media: mockProbeMedia{
-					videoCreate: func(_ context.Context, _ json.RawMessage) (aicost.VideoResult, error) {
+					videoCreate: func(_ context.Context, _ json.RawMessage) (upstreammedia.VideoResult, error) {
 						calls = append(calls, "POST")
-						return aicost.VideoResult{RequestID: "mock-request", TaskID: "mock-task", Status: "queued"}, aicost.ErrResponse
+						return upstreammedia.VideoResult{RequestID: "mock-request", TaskID: "mock-task", Status: "queued"}, upstreammedia.ErrResponse
 					},
-					videoGet: func(_ context.Context, id string) (aicost.VideoStatus, error) {
+					videoGet: func(_ context.Context, id string) (upstreammedia.VideoStatus, error) {
 						if id != "mock-task" || !checkpoint {
 							t.Fatal("task ID should be checkpointed before querying it")
 						}
 						calls = append(calls, "GET status")
-						return aicost.VideoStatus{TaskID: id, Status: "succeeded"}, nil
+						return upstreammedia.VideoStatus{TaskID: id, Status: "succeeded"}, nil
 					},
 					videoBytes: func(_ context.Context, id string) ([]byte, error) {
 						if id != "mock-task" {
@@ -359,14 +360,14 @@ func TestOperatorProbeContinuesKnownMediaAfterSubmissionDeadline(t *testing.T) {
 				polled++
 			}
 			upstream := operatorProbeClients{media: mockProbeMedia{
-				videoCreate: func(ctx context.Context, _ json.RawMessage) (aicost.VideoResult, error) {
+				videoCreate: func(ctx context.Context, _ json.RawMessage) (upstreammedia.VideoResult, error) {
 					posted++
 					<-ctx.Done() // The submit window is exhausted when the adapter returns the task ID.
-					return aicost.VideoResult{TaskID: task, Status: "failed"}, aicost.ErrResponse
+					return upstreammedia.VideoResult{TaskID: task, Status: "failed"}, upstreammedia.ErrResponse
 				},
-				videoGet: func(ctx context.Context, id string) (aicost.VideoStatus, error) {
+				videoGet: func(ctx context.Context, id string) (upstreammedia.VideoStatus, error) {
 					checkPoll(ctx, id)
-					return aicost.VideoStatus{TaskID: id, Status: tc.status}, nil
+					return upstreammedia.VideoStatus{TaskID: id, Status: tc.status}, nil
 				},
 				videoBytes: func(_ context.Context, id string) ([]byte, error) {
 					if id != task {
@@ -374,14 +375,14 @@ func TestOperatorProbeContinuesKnownMediaAfterSubmissionDeadline(t *testing.T) {
 					}
 					return testProbeMP4(), nil
 				},
-				imageCreate: func(ctx context.Context, _ json.RawMessage) (aicost.ImageResult, error) {
+				imageCreate: func(ctx context.Context, _ json.RawMessage) (upstreammedia.ImageResult, error) {
 					posted++
 					<-ctx.Done()
-					return aicost.ImageResult{TaskID: task}, ctx.Err()
+					return upstreammedia.ImageResult{TaskID: task}, ctx.Err()
 				},
-				imageGet: func(ctx context.Context, id string) (aicost.ImageResult, error) {
+				imageGet: func(ctx context.Context, id string) (upstreammedia.ImageResult, error) {
 					checkPoll(ctx, id)
-					return aicost.ImageResult{TaskID: id, Status: tc.status}, nil
+					return upstreammedia.ImageResult{TaskID: id, Status: tc.status}, nil
 				},
 			}}
 			s := &Service{}
@@ -424,21 +425,21 @@ func TestOperatorProbeReportsMediaProgressWithoutAStateChange(t *testing.T) {
 				return "failed", nil, "insufficient_quota"
 			}
 			upstream := operatorProbeClients{media: mockProbeMedia{
-				imageCreate: func(context.Context, json.RawMessage) (aicost.ImageResult, error) {
+				imageCreate: func(context.Context, json.RawMessage) (upstreammedia.ImageResult, error) {
 					posts++
-					return aicost.ImageResult{TaskID: task, Status: "processing", Progress: &zero}, nil
+					return upstreammedia.ImageResult{TaskID: task, Status: "processing", Progress: &zero}, nil
 				},
-				imageGet: func(_ context.Context, id string) (aicost.ImageResult, error) {
+				imageGet: func(_ context.Context, id string) (upstreammedia.ImageResult, error) {
 					state, percent, code := next(id)
-					return aicost.ImageResult{TaskID: id, Status: state, Progress: percent, FailureCode: code}, nil
+					return upstreammedia.ImageResult{TaskID: id, Status: state, Progress: percent, FailureCode: code}, nil
 				},
-				videoCreate: func(context.Context, json.RawMessage) (aicost.VideoResult, error) {
+				videoCreate: func(context.Context, json.RawMessage) (upstreammedia.VideoResult, error) {
 					posts++
-					return aicost.VideoResult{TaskID: task, Status: "processing", Progress: &zero}, nil
+					return upstreammedia.VideoResult{TaskID: task, Status: "processing", Progress: &zero}, nil
 				},
-				videoGet: func(_ context.Context, id string) (aicost.VideoStatus, error) {
+				videoGet: func(_ context.Context, id string) (upstreammedia.VideoStatus, error) {
 					state, percent, code := next(id)
-					return aicost.VideoStatus{TaskID: id, Status: state, Progress: percent, FailureCode: code}, nil
+					return upstreammedia.VideoStatus{TaskID: id, Status: state, Progress: percent, FailureCode: code}, nil
 				},
 			}}
 			s := &Service{}
@@ -498,12 +499,12 @@ func TestOperatorProbeUncertainImageDoesNotResubmitOrInventCost(t *testing.T) {
 	s := &Service{}
 	posts := 0
 	upstream := operatorProbeClients{
-		media: mockProbeMedia{imageEdit: func(_ context.Context, body map[string]json.RawMessage, reference []byte, extension string) (aicost.ImageResult, error) {
+		media: mockProbeMedia{imageEdit: func(_ context.Context, body map[string]json.RawMessage, reference []byte, extension string) (upstreammedia.ImageResult, error) {
 			posts++
 			if body["image"] != nil || !bytes.Equal(reference, validationReference) || extension != "png" {
 				t.Fatal("incorrect multipart fixture")
 			}
-			return aicost.ImageResult{}, aicost.ErrTransport
+			return upstreammedia.ImageResult{}, upstreammedia.ErrTransport
 		}},
 		ledger: func(context.Context, string, string) (aicosttest.UsageSummary, error) {
 			t.Fatal("must not query an uncorrelated ledger")
@@ -527,12 +528,12 @@ func TestOperatorGeminiEditSelectsNativeReferenceWithoutPrice(t *testing.T) {
 	s := &Service{}
 	posts := 0
 	config := probeTestConfig(models.ValidationContract{Capability: "image_edit"}, operatorProbeClients{
-		geminiReference: func(_ context.Context, model, prompt string, ref []byte) (aicost.ImageResult, error) {
+		geminiReference: func(_ context.Context, model, prompt string, ref []byte) (upstreammedia.ImageResult, error) {
 			posts++
 			if model != "mock-upstream" || prompt == "" || !bytes.Equal(ref, validationReference) {
 				t.Fatal("Gemini did not receive the shared reference fixture")
 			}
-			return aicost.ImageResult{RequestID: "mock-request"}, aicost.ErrStatus
+			return upstreammedia.ImageResult{RequestID: "mock-request"}, upstreammedia.ErrStatus
 		},
 		ledger: func(context.Context, string, string) (aicosttest.UsageSummary, error) {
 			t.Fatal("catalog connectivity plan must not wait for a price or ledger")
@@ -556,12 +557,12 @@ func TestOperatorGeminiEditSelectsNativeReferenceWithoutPrice(t *testing.T) {
 
 func TestOperatorProbeAcceptsOnlyValidatedImageBytes(t *testing.T) {
 	ctx := context.Background()
-	got, mime, err := probeImageContent(ctx, "mock", nil, validationReference, "")
+	got, mime, err := probeImageContent(ctx, "mock", nil, validationReference, "", nil)
 	if err != nil || mime != "image/png" || !bytes.Equal(got, validationReference) {
 		t.Fatalf("valid PNG rejected: %v", err)
 	}
 	for _, invalid := range [][]byte{[]byte("<html>not an image</html>"), validationReference[:48], testProbeMP4()} {
-		got, mime, err := probeImageContent(ctx, "mock", nil, invalid, "")
+		got, mime, err := probeImageContent(ctx, "mock", nil, invalid, "", nil)
 		if err == nil || mime != "" || got != nil {
 			t.Fatal("invalid or non-image media returned")
 		}

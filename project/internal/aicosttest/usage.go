@@ -3,42 +3,24 @@ package aicosttest
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"math/big"
 	"net/http"
 	"net/url"
 	"strconv"
 	"time"
+
+	"ai-drama-studio-server/internal/upstream"
 )
 
-// ErrUnreconciled means the ledger cannot yet support a definite charge.
-// In particular an empty successful query is not evidence of a free request.
-var ErrUnreconciled = errors.New("usage ledger not reconciled")
-
-// ErrUsageConflict distinguishes contradictory billing evidence from a ledger
-// that has not published any evidence yet. It does not include row contents.
-var ErrUsageConflict = errors.Join(ErrUnreconciled, errors.New("conflicting usage ledger evidence"))
+var (
+	ErrUnreconciled  = upstream.ErrUnreconciled
+	ErrUsageConflict = upstream.ErrUsageConflict
+)
 
 const maxUsagePages = 10
 
-// UsageSummary contains exact ledger amounts in AiCost billing units (RMB).
-// USD field names are historical; no exchange rate is applied here.
-type UsageSummary struct {
-	USD, ConsumeUSD, RefundUSD *big.Rat
-	QuotaPerUSD                *big.Int
-	LogCount                   int
-	// TaskID is an optional, unambiguous association from the ledger rows.
-	// It is not evidence that the task ran or that a result is available.
-	TaskID string
-}
-
-// AssociatedTaskID never allows the original request ID to be used for polling.
-func (s UsageSummary) AssociatedTaskID(requestID string) string {
-	if s.TaskID != requestID && validTaskID(s.TaskID) {
-		return s.TaskID
-	}
-	return ""
-}
+// UsageSummary is the legacy name for the shared usage ledger evidence.
+type UsageSummary = upstream.UsageSummary
 
 type usagePage struct {
 	Success bool `json:"success"`

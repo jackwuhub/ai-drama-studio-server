@@ -2,8 +2,6 @@ package httpapi
 
 import (
 	"context"
-	"errors"
-	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -14,13 +12,13 @@ import (
 	"ai-drama-studio-server/internal/opsstats"
 	"ai-drama-studio-server/internal/workermetrics"
 	"github.com/gin-gonic/gin"
-	"github.com/jackc/pgx/v5/pgconn"
 )
 
 type overviewReader interface {
 	Read(context.Context, int) (opsstats.Report, error)
 	ReadHistory(context.Context, int) (opsstats.Report, error)
 	ReadQueue(context.Context) (opsstats.Queue, error)
+	LiveQueue() opsstats.QueueSnapshot
 }
 
 type opsRuntimeReader interface {
@@ -50,6 +48,9 @@ func overviewDays(c *gin.Context) (int, bool) {
 }
 
 func registerOverviewRoutes(admin *gin.RouterGroup, stats overviewReader, host *hostmetrics.Sampler, live opsRuntimeReader, worker *workermetrics.Reconciliation, controller reconciliationController) {
+	readRuntime := func() gin.H {
+		return gin.H{"worker": worker.Read(time.Now())}
+	}
 	readHost := func() hostmetrics.Snapshot {
 		local := hostmetrics.Snapshot{Scope: "local_host"}
 		if host != nil {
@@ -59,20 +60,11 @@ func registerOverviewRoutes(admin *gin.RouterGroup, stats overviewReader, host *
 	}
 	admin.GET("/overview/live", func(c *gin.Context) {
 		c.Header("Cache-Control", "no-store")
-		out := gin.H{"queue": nil, "host": readHost(), "runtime": gin.H{"worker": worker.Read(time.Now())}}
+		out := gin.H{"queue": nil, "host": readHost(), "runtime": readRuntime()}
 		if stats != nil {
-			ctx, cancel := context.WithTimeout(c.Request.Context(), time.Second)
-			defer cancel()
-			if queue, err := stats.ReadQueue(ctx); err == nil {
-				out["queue"] = queue
-			} else if c.Request.Context().Err() == nil {
-				var pgErr *pgconn.PgError
-				if errors.As(err, &pgErr) {
-					slog.Warn("live task queue unavailable", "sqlstate", pgErr.Code)
-				} else {
-					slog.Warn("live task queue unavailable", "timeout", errors.Is(ctx.Err(), context.DeadlineExceeded))
-				}
-			}
+			snapshot := stats.LiveQueue()
+			out["queue"] = snapshot.Queue
+			out["queue_snapshot"] = snapshot
 		}
 		c.JSON(http.StatusOK, out)
 	})
@@ -99,7 +91,7 @@ func registerOverviewRoutes(admin *gin.RouterGroup, stats overviewReader, host *
 			return
 		}
 		out := gin.H{"stats": nil, "queue": nil, "host": readHost()}
-		runtime := gin.H{"worker": worker.Read(time.Now())}
+		runtime := readRuntime()
 		if live != nil {
 			ctx, cancel := context.WithTimeout(c.Request.Context(), time.Second)
 			if timing, err := live.Timing(ctx); err == nil {

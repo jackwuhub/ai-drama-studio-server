@@ -32,7 +32,9 @@ const (
 
 // Rule contains CUSTOMER prices in points (not upstream costs). Every enabled
 // dimension requires an explicit price, including an intentional "0". Prices
-// have at most six fractional places; token prices are per 1,000 tokens.
+// have at most six fractional places, except explicit two-rate per-million
+// prices, which retain up to fourteen fractional places for exact markup.
+// Historical token prices use four separate per-thousand rates.
 // The ledger-only Tiered marker has no local prices.
 type Rule struct {
 	Unit                 Unit   `json:"unit"`
@@ -43,10 +45,19 @@ type Rule struct {
 	Per1000Output        string `json:"per_1000_output,omitempty"`
 	Per1000CacheRead     string `json:"per_1000_cache_read,omitempty"`
 	Per1000CacheWrite    string `json:"per_1000_cache_write,omitempty"`
+	Per1000000Input      string `json:"per_1000000_input,omitempty"`
+	Per1000000Output     string `json:"per_1000000_output,omitempty"`
 }
 
 // IsTiered reports whether r is a ledger-only marker with no local rates.
 func (r Rule) IsTiered() bool { return r == (Rule{Unit: Tiered}) }
+
+// IsTwoRateToken reports whether the rule has exactly the per-million fields.
+// These prices cover aggregate input (including cached tokens once) and output.
+func (r Rule) IsTwoRateToken() bool {
+	return r.Per1000000Input != "" && r.Per1000000Output != "" &&
+		r == (Rule{Unit: Token, Per1000000Input: r.Per1000000Input, Per1000000Output: r.Per1000000Output})
+}
 
 type Version struct {
 	ID          string
@@ -83,6 +94,7 @@ type Quote struct {
 }
 
 var decimal = regexp.MustCompile(`^(0|[1-9][0-9]*)(\.[0-9]{1,6})?$`)
+var perMillionDecimal = regexp.MustCompile(`^(0|[1-9][0-9]{0,13})(\.[0-9]{1,14})?$`)
 
 func price(s string) (*big.Rat, error) {
 	if len(s) > 128 || !decimal.MatchString(s) {
@@ -120,6 +132,9 @@ func within(a, b Usage) bool {
 }
 
 func validRule(r Rule) bool {
+	if r.Per1000000Input != "" || r.Per1000000Output != "" {
+		return r.IsTwoRateToken()
+	}
 	switch r.Unit {
 	case Request:
 		return r.PerRequest != "" && r.PerImage == "" && r.PerSecond == "" && r.Per1000UncachedInput == "" && r.Per1000Output == "" && r.Per1000CacheRead == "" && r.Per1000CacheWrite == ""
@@ -144,57 +159,44 @@ func Calculate(r Rule, u Usage) (wallet.Amount, error) {
 		return wallet.Amount{}, ErrUsage
 	}
 	total := new(big.Rat)
-	items := []struct {
+	type chargeItem struct {
 		count       uint64
 		rate        string
 		denominator int64
-	}{}
+	}
+	var items []chargeItem
 	switch r.Unit {
 	case Request:
-		items = append(items, struct {
-			count       uint64
-			rate        string
-			denominator int64
-		}{u.Requests, r.PerRequest, 1})
+		items = []chargeItem{{u.Requests, r.PerRequest, 1}}
 	case Image:
-		items = append(items, struct {
-			count       uint64
-			rate        string
-			denominator int64
-		}{u.Images, r.PerImage, 1})
+		items = []chargeItem{{u.Images, r.PerImage, 1}}
 	case Second:
-		items = append(items, struct {
-			count       uint64
-			rate        string
-			denominator int64
-		}{u.Seconds, r.PerSecond, 1})
+		items = []chargeItem{{u.Seconds, r.PerSecond, 1}}
 	case Token:
-		items = append(items,
-			struct {
-				count       uint64
-				rate        string
-				denominator int64
-			}{u.UncachedInput, r.Per1000UncachedInput, 1000},
-			struct {
-				count       uint64
-				rate        string
-				denominator int64
-			}{u.Output, r.Per1000Output, 1000},
-			struct {
-				count       uint64
-				rate        string
-				denominator int64
-			}{u.CacheRead, r.Per1000CacheRead, 1000},
-			struct {
-				count       uint64
-				rate        string
-				denominator int64
-			}{u.CacheWrite, r.Per1000CacheWrite, 1000})
+		if r.IsTwoRateToken() {
+			input := u.UncachedInput + u.CacheRead
+			if input < u.UncachedInput || input+u.CacheWrite < input {
+				return wallet.Amount{}, ErrUsage
+			}
+			items = []chargeItem{{input + u.CacheWrite, r.Per1000000Input, 1_000_000}, {u.Output, r.Per1000000Output, 1_000_000}}
+		} else {
+			items = []chargeItem{{u.UncachedInput, r.Per1000UncachedInput, 1000}, {u.Output, r.Per1000Output, 1000},
+				{u.CacheRead, r.Per1000CacheRead, 1000}, {u.CacheWrite, r.Per1000CacheWrite, 1000}}
+		}
 	}
 	for _, item := range items {
-		rate, err := price(item.rate)
-		if err != nil {
-			return wallet.Amount{}, err
+		var rate *big.Rat
+		if item.denominator == 1_000_000 {
+			if len(item.rate) > 29 || !perMillionDecimal.MatchString(item.rate) {
+				return wallet.Amount{}, ErrRule
+			}
+			rate, _ = new(big.Rat).SetString(item.rate)
+		} else {
+			var err error
+			rate, err = price(item.rate)
+			if err != nil {
+				return wallet.Amount{}, err
+			}
 		}
 		term := new(big.Rat).Mul(rate, new(big.Rat).SetInt(new(big.Int).SetUint64(item.count)))
 		total.Add(total, term.Quo(term, big.NewRat(item.denominator, 1)))

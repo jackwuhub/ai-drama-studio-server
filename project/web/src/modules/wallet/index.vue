@@ -1,12 +1,15 @@
 <script setup lang="ts">
 import { DownOutlined, InfoCircleOutlined } from '@ant-design/icons-vue'
 import { computed, nextTick, onMounted, ref } from 'vue'
-import { formatActualCharge } from '../../api/client'
+import type { Consumption } from '../../api/types'
 import BusinessDatePicker from '../../components/BusinessDatePicker.vue'
 import ModelIcon from '../../components/ModelIcon.vue'
+import TableAction from '../../components/TableAction.vue'
 import { formatBusinessPercent } from '../../shared/business-number.ts'
+import { canonicalPoints } from '../../shared/points'
 import type { WorkspaceState } from '../../workspace/use-workspace'
 import { taskSettlementLabel } from '../generations/status'
+import { requestMode, usageSummary } from './usage-presentation'
 const props = defineProps<{ state: WorkspaceState }>()
 const historyHeading = ref<HTMLElement>()
 const modelOptions = computed(() => {
@@ -51,6 +54,11 @@ const barSegments = computed(() => segments.value.flatMap(item => {
 }))
 const usageStatus = computed(() => props.state.consumption?.usage_by_type ? '' : props.state.busy ? '正在读取积分分布…' : '暂无积分分布数据')
 const billingInfoOpen = ref(false)
+const selectedConsumption = ref<Consumption | null>(null)
+const tokenCount = (value: number | null | undefined) => value == null ? '—' : value.toLocaleString('en-US')
+const charge = (row: Consumption) => row.actual_charged_points != null ? canonicalPoints(row.actual_charged_points)
+  : row.settlement_status === 'not_applicable' || row.settlement_status === 'not_charged' ? '未扣费' : '—'
+const duration = (value: number | null | undefined) => value == null ? '—' : `${value.toFixed(1)}s`
 const breakdown = (key: string) => props.state.consumption?.usage_by_model?.filter(item => item.type === key) ?? []
 const modelShare = (points: string, total: string) => {
   const percent = pointWeight(total) ? pointWeight(points) / pointWeight(total) * 100 : 0
@@ -125,20 +133,76 @@ const taskTypes: Record<string, string> = { text: '文本', image: '图片', ima
        <template #message>当前仅查看指定 API Key 的积分明细</template>
       <template #action><a-button size="small" :disabled="state.busy" @click="state.clearConsumptionFocus">查看全部</a-button></template>
     </a-alert>
-    <a-table :data-source="state.consumptionItems" :loading="state.busy && !state.consumptionItems.length" :pagination="false" row-key="job_id" :scroll="state.consumptionItems.length ? { x: 850 } : undefined">
+    <a-table :data-source="state.consumptionItems" :loading="state.busy && !state.consumptionItems.length" :pagination="false" row-key="job_id" :scroll="state.consumptionItems.length ? { x: 940 } : undefined">
       <template #emptyText>{{ state.busy ? '正在读取…' : '暂无消耗记录' }}</template>
-      <a-table-column key="job_id" title="任务编号"><template #default="{ record }"><code>{{ record.job_id }}</code></template></a-table-column>
-      <a-table-column key="called_at" title="时间"><template #default="{ record }">{{ state.formatTime(record.called_at) }}</template></a-table-column>
-      <a-table-column key="model" title="模型">
+      <a-table-column key="called_at" title="时间" :width="180"><template #default="{ record }">{{ state.formatTime(record.called_at) }}</template></a-table-column>
+      <a-table-column key="key_alias" title="令牌" :width="125"><template #default="{ record }">{{ record.key_alias || '非 Key 调用' }}</template></a-table-column>
+      <a-table-column key="model" title="模型" :width="210">
         <template #default="{ record }"><span class="model-label"><ModelIcon v-if="record.model || record.icon" :model-id="record.model" :upstream="record.icon" />{{ record.model || '未命名模型' }}</span></template>
       </a-table-column>
-       <a-table-column key="type" title="类型"><template #default="{ record }">{{ taskTypes[record.type] ?? record.type }}</template></a-table-column>
-      <a-table-column key="actual_charged_points" title="实扣积分"><template #default="{ record }">{{ formatActualCharge(record) }}</template></a-table-column>
-      <a-table-column key="settlement_status" title="账务状态"><template #default="{ record }">{{ taskSettlementLabel(record) }}</template></a-table-column>
-      <a-table-column key="refunded_points" title="退还积分"><template #default="{ record }">{{ state.formatPoints(record.refunded_points) }}</template></a-table-column>
+      <a-table-column key="request_mode" title="请求方式" :width="90"><template #default="{ record }">{{ requestMode(record) }}</template></a-table-column>
+      <a-table-column key="usage" title="用量" :width="175"><template #default="{ record }">
+        <span class="token-count">{{ usageSummary(record) }}</span>
+        <small v-if="record.type === 'text' && record.cache_read" class="token-cache">缓存读取 {{ tokenCount(record.cache_read) }}</small>
+      </template></a-table-column>
+      <a-table-column key="actual_charged_points" title="费用（积分）" :width="120"><template #default="{ record }">{{ charge(record) }}</template></a-table-column>
+      <a-table-column key="task_seconds" title="任务耗时" :width="100"><template #default="{ record }">{{ duration(record.task_seconds) }}</template></a-table-column>
+      <a-table-column key="actions" title="详情" fixed="right" :width="76"><template #default="{ record }">
+        <TableAction label="查看积分消耗详情" text="详情" tone="view" @click="selectedConsumption = record" />
+      </template></a-table-column>
     </a-table>
     <a-button v-if="state.consumptionCursor" class="more" :disabled="state.busy" @click="state.nextConsumption">加载更多</a-button>
   </a-card>
+  <a-drawer :open="!!selectedConsumption" title="积分消耗详情" width="min(540px, 100vw)" @close="selectedConsumption = null">
+    <div v-if="selectedConsumption" class="billing-detail">
+      <section>
+        <h3>调用信息</h3>
+        <a-descriptions :column="1" bordered size="small">
+          <a-descriptions-item label="任务编号"><span class="detail-id">{{ selectedConsumption.job_id }}</span></a-descriptions-item>
+          <a-descriptions-item label="时间">{{ state.formatTime(selectedConsumption.called_at) }}</a-descriptions-item>
+          <a-descriptions-item label="令牌">{{ selectedConsumption.key_alias || '非 Key 调用' }}</a-descriptions-item>
+          <a-descriptions-item label="模型">{{ selectedConsumption.model || '未命名模型' }}</a-descriptions-item>
+          <a-descriptions-item label="任务类型">{{ taskTypes[selectedConsumption.type] ?? selectedConsumption.type }}</a-descriptions-item>
+          <a-descriptions-item label="请求方式">{{ requestMode(selectedConsumption, '未记录') }}</a-descriptions-item>
+          <a-descriptions-item label="用量">{{ usageSummary(selectedConsumption, '未记录') }}</a-descriptions-item>
+          <a-descriptions-item label="任务耗时">{{ duration(selectedConsumption.task_seconds) }}</a-descriptions-item>
+        </a-descriptions>
+      </section>
+      <section>
+        <h3>计费详情</h3>
+        <a-descriptions :column="1" bordered size="small">
+          <a-descriptions-item label="计费模式">{{ selectedConsumption.billing_details?.mode || '—' }}</a-descriptions-item>
+          <a-descriptions-item label="命中阶梯">{{ selectedConsumption.billing_details?.matched_tier || '—' }}</a-descriptions-item>
+          <a-descriptions-item label="实扣积分">{{ charge(selectedConsumption) }}</a-descriptions-item>
+          <a-descriptions-item label="退还积分">{{ canonicalPoints(selectedConsumption.refunded_points) }}</a-descriptions-item>
+          <a-descriptions-item label="账务状态">{{ taskSettlementLabel(selectedConsumption) }}</a-descriptions-item>
+        </a-descriptions>
+      </section>
+      <section>
+        <h3>用量参数</h3>
+        <a-descriptions v-if="selectedConsumption.billing_details?.usage.length" :column="1" bordered size="small">
+          <a-descriptions-item v-for="item in selectedConsumption.billing_details.usage" :key="item.label" :label="item.label">{{ item.value }}</a-descriptions-item>
+        </a-descriptions>
+        <p v-else class="detail-note">暂无已记录的用量参数</p>
+      </section>
+      <section>
+        <h3>平台积分费率</h3>
+        <a-list v-if="selectedConsumption.billing_details?.tiers.length" bordered :data-source="selectedConsumption.billing_details.tiers" size="small">
+          <template #renderItem="{ item }">
+            <a-list-item>
+              <div class="tier-detail">
+                <div class="tier-heading"><strong>{{ item.label }}</strong><a-tag v-if="item.matched" color="success">已命中</a-tag></div>
+                <span v-if="item.condition" class="detail-note">{{ item.condition }}</span>
+                <div v-for="rate in item.rates" :key="rate.label" class="tier-rate"><span>{{ rate.label }}</span><span>{{ rate.points }} 积分 / {{ rate.unit }}</span></div>
+              </div>
+            </a-list-item>
+          </template>
+        </a-list>
+        <p v-else class="detail-note">暂无可展示的费率记录</p>
+        <p class="detail-note">费率为任务创建时的参考积分费率，最终以实扣积分为准。</p>
+      </section>
+    </div>
+  </a-drawer>
 </template>
 
 <style scoped>
@@ -152,6 +216,16 @@ const taskTypes: Record<string, string> = { text: '文本', image: '图片', ima
 .billing-toggle[aria-expanded='true'] .billing-chevron { transform: rotate(180deg); }
 .billing-info { margin: 0 0 14px; padding: 8px 12px; border-inline-start: 2px solid var(--pro-info-line); border-radius: 4px; color: var(--pro-info-text); background: var(--pro-info-bg); font-size: 12px; }
 .model-label { display: inline-flex; align-items: center; gap: 6px; overflow-wrap: anywhere; }
+.token-count { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.token-cache { display: block; color: var(--pro-muted); }
+.detail-id { overflow-wrap: anywhere; }
+.billing-detail { display: grid; gap: 20px; }
+.billing-detail section { min-width: 0; }
+.billing-detail h3 { margin: 0 0 8px; color: var(--pro-text); font-size: 13px; font-weight: 650; }
+.detail-note { margin: 8px 0 0; color: var(--pro-muted); overflow-wrap: anywhere; }
+.tier-detail { display: grid; gap: 6px; width: 100%; min-width: 0; }
+.tier-heading, .tier-rate { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; }
+.tier-rate { color: var(--pro-muted); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .model-filter-label { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; vertical-align: middle; }
 .model-filter-label > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wallet-usage { margin-bottom: 16px; }

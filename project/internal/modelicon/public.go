@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-var publicIconToken = regexp.MustCompile(`(?i)^(openai|claude|deepseek|gemini|glm|zhipu|moonshot|kimi|grok|xai|kling|minimax|jimeng|volcengine|midjourney|wan|magi)(\.color)?$`)
+var publicIconToken = regexp.MustCompile(`(?i)^(openai|claude|deepseek|gemini|glm|zhipu|moonshot|kimi|grok|xai|kling|minimax|hailuo|jimeng|volcengine|midjourney|wan|magi)(\.color)?$`)
 
 var brandIcons = []struct {
 	pattern *regexp.Regexp
@@ -22,9 +22,10 @@ var brandIcons = []struct {
 	{regexp.MustCompile(`^(kimi|moonshot)([-.]|$)`), "moonshot"},
 	{regexp.MustCompile(`^grok([-.]|$)`), "grok"},
 	{regexp.MustCompile(`^kling([-.]|$)`), "kling"},
+	{regexp.MustCompile(`^h3(-video([-.]|$)|满血版$)|^minimax-h3([-.]|$)|^hailuo([-.]|$)`), "hailuo"},
 	{regexp.MustCompile(`^(minimax|hailuo)([-.]|$)`), "minimax"},
 	{regexp.MustCompile(`^((seedance|seedream)([-._]|[0-9]|$)|jimeng([-.]|$))`), "jimeng"},
-	{regexp.MustCompile(`^(wan([-.]|[0-9])|vt-happywan([-.]|$))`), "wan"},
+	{regexp.MustCompile(`^(wan([-.]|[0-9])|vt-happywan([-.]|$)|happywan-(pro|seconds)$)`), "wan"},
 	{regexp.MustCompile(`^(kl-)?magi([-.]|$)`), "magi"},
 	{regexp.MustCompile(`^(火山|volcengine([-.]|$))`), "volcengine"},
 }

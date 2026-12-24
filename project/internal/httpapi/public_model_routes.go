@@ -13,14 +13,10 @@ import (
 )
 
 func RegisterPublicModelRoutes(user *gin.RouterGroup, store models.PublicStore) {
-	registerPublicModelRoutes(user, store, nil)
-}
-
-func registerPublicModelRoutes(user *gin.RouterGroup, store models.PublicStore, metrics *PublicModelMetrics) {
 	registerQuoteParametersRoute(user, store, nil)
 	registerQuoteRoute(user, store, nil)
-	registerPublicModelListRoute(user, store, metrics, true)
-	registerPublicModelDetailRoute(user, store, metrics)
+	registerPublicModelListRoute(user, store, true)
+	registerPublicModelDetailRoute(user, store)
 }
 
 func registerQuoteParametersRoute(group *gin.RouterGroup, store models.PublicStore, keys *apikey.Service) {
@@ -124,7 +120,7 @@ func registerQuoteRoute(group *gin.RouterGroup, store models.PublicStore, keys *
 	})
 }
 
-func registerPublicModelListRoute(group *gin.RouterGroup, store models.PublicStore, metrics *PublicModelMetrics, publicNames ...bool) {
+func registerPublicModelListRoute(group *gin.RouterGroup, store models.PublicStore, usePublicNames bool) {
 	group.GET("/models", func(c *gin.Context) {
 		if _, exists := c.GetQuery("capability"); exists && len(c.QueryArray("capability")) != 1 {
 			authError(c, http.StatusUnprocessableEntity, "INVALID_INPUT", "无效模型分类")
@@ -133,7 +129,13 @@ func registerPublicModelListRoute(group *gin.RouterGroup, store models.PublicSto
 		capability := c.Query("capability")
 		switch capability {
 		case "", "text", "image_generation", "image_edit", "video_generation":
-			items, err := store.ListPublic(c.Request.Context(), "", nil, time.Now().UTC())
+			var items []models.PublicModel
+			var err error
+			if usePublicNames {
+				items, err = store.ListUserDirectory(c.Request.Context(), time.Now().UTC())
+			} else {
+				items, err = store.ListPublic(c.Request.Context(), "", nil, time.Now().UTC())
+			}
 			if errors.Is(err, models.ErrReviewUnavailable) {
 				c.JSON(http.StatusOK, gin.H{"items": []any{}})
 				return
@@ -142,32 +144,14 @@ func registerPublicModelListRoute(group *gin.RouterGroup, store models.PublicSto
 				businessError(c, err)
 				return
 			}
-			filtered := make([]modelWithMetrics, 0, len(items))
-			usePublicNames := len(publicNames) > 0 && publicNames[0]
-			var ids []string
+			filtered := make([]models.PublicModel, 0, len(items))
 			for _, item := range items {
 				if capability == "" || item.Capability == capability {
-					filtered = append(filtered, metrics.project(item))
 					if usePublicNames {
-						ids = append(ids, item.OfferingID)
-					}
-				}
-			}
-			if len(ids) != 0 {
-				names, err := store.PublicCallNamesByOffering(c.Request.Context(), ids)
-				if err != nil {
-					generationError(c, err)
-					return
-				}
-				visible := filtered[:0]
-				for _, item := range filtered {
-					item.ID = names[item.OfferingID]
-					if item.ID != "" {
 						item.Name = projectUserModelLabel(item.Name, item.ID)
-						visible = append(visible, item)
 					}
+					filtered = append(filtered, item)
 				}
-				filtered = visible
 			}
 			c.JSON(http.StatusOK, gin.H{"items": filtered})
 		default:
@@ -176,10 +160,10 @@ func registerPublicModelListRoute(group *gin.RouterGroup, store models.PublicSto
 	})
 }
 
-func registerPublicModelDetailRoute(user *gin.RouterGroup, store models.PublicStore, metrics *PublicModelMetrics) {
+func registerPublicModelDetailRoute(user *gin.RouterGroup, store models.PublicStore) {
 	user.GET("/models/:id", func(c *gin.Context) {
 		c.Header("Cache-Control", "private, no-store")
-		item, err := store.FindPublicByCallName(c.Request.Context(), "", nil, time.Now().UTC(), c.Param("id"))
+		item, err := store.FindUserDirectoryModel(c.Request.Context(), c.Param("id"), time.Now().UTC())
 		switch {
 		case errors.Is(err, models.ErrPublicModelNotFound):
 			authError(c, http.StatusNotFound, "NOT_FOUND", "模型不存在")
@@ -190,19 +174,8 @@ func registerPublicModelDetailRoute(user *gin.RouterGroup, store models.PublicSt
 		case err != nil:
 			businessError(c, err)
 		default:
-			projected := metrics.project(item)
-			name, err := store.PublicCallNameByOffering(c.Request.Context(), item.OfferingID)
-			if err != nil {
-				generationError(c, err)
-				return
-			}
-			if name == "" {
-				authError(c, http.StatusNotFound, "NOT_FOUND", "模型不存在")
-				return
-			}
-			projected.ID = name
-			projected.Name = projectUserModelLabel(projected.Name, projected.ID)
-			c.JSON(http.StatusOK, projected)
+			item.Name = projectUserModelLabel(item.Name, item.ID)
+			c.JSON(http.StatusOK, item)
 		}
 	})
 }

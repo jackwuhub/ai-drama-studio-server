@@ -10,6 +10,7 @@ import { formatBusinessNumber } from '../../shared/business-number.ts'
 import type { WorkspaceState } from '../../workspace/use-workspace'
 import GenerationParameters from '../generations/GenerationParameters.vue'
 import { generationStatusLabel, settlementStatusOptions, taskDeliveryProgressLabel, taskSettlementLabel, taskSettlementReason, upstreamQueueNote } from '../generations/status'
+import { operatorBillingRows, operatorSettlementReason } from './billing-details'
 const props = defineProps<{ state: WorkspaceState }>()
 async function submitFilters() {
   if (props.state.busy) return
@@ -26,7 +27,9 @@ const visibleSettlementOptions = computed(() => settlementFilter.value === 'pend
 const types: Record<string, string> = { text: '文本', image: '图片', video: '视频' }
 const taskStatuses = ['submitting', 'running', 'submit_unknown', 'succeeded', 'failed']
 const typeOptions = [{ value: '', label: '全部类型' }, ...Object.entries(types).map(([value, label]) => ({ value, label }))]
-const statusOptions = [{ value: '', label: '全部任务状态' }, ...taskStatuses.map(value => ({ value, label: generationStatusLabel(value) }))]
+const statusOptions = computed(() => {
+  return [{ value: '', label: '全部任务状态' }, ...taskStatuses.map(value => ({ value, label: generationStatusLabel(value) }))]
+})
 const reviewReasonLabels: Readonly<Record<string, string>> = {
   charged_undelivered: '已扣费，未交付', submission_unconfirmed: '未确认上游是否受理', result_unverified: '尚未核实生成结果',
   billing_mismatch: '账单金额不一致', billing_overdue: '账务等待超时',
@@ -48,7 +51,7 @@ const terminalReasonLabels: Record<string, string> = {
 function failureReason(task: Pick<AdminGeneration, 'status' | 'status_reason'>) {
   if (task.status !== 'failed' && task.status !== 'expired') return ''
   const code = task.status_reason
-  return code && Object.hasOwn(terminalReasonLabels, code) ? terminalReasonLabels[code] : '未记录具体失败原因'
+  return (code && Object.hasOwn(terminalReasonLabels, code) ? terminalReasonLabels[code] : '未记录具体失败原因')
 }
 // The wire field name is historical; this project's AiCost amounts are RMB.
 function upstreamNetCost(task: AdminGeneration) { return props.state.formatPoints(task.upstream_net_usd) }
@@ -61,10 +64,15 @@ const liveTask = computed(() => {
   const status = mediaDetail.value?.status
   if (!task || !status) return task
   return { ...task, status, delivery_status: mediaDetail.value?.delivery_status ?? task.delivery_status,
+    result_state: mediaDetail.value?.result_state ?? task.result_state, result_expires_at: mediaDetail.value?.result_expires_at ?? task.result_expires_at,
+    delivered_at: mediaDetail.value?.delivered_at ?? task.delivered_at,
     status_reason: mediaDetail.value?.status_reason, review_reason: mediaDetail.value?.review_reason }
 })
 const activeDetail = computed(() => ['reserved', 'submitting', 'queued', 'running'].includes(liveTask.value?.status ?? ''))
 const inspectedFailureReason = computed(() => liveTask.value ? failureReason(liveTask.value) : '')
+const billingRows = computed(() => inspectedTask.value ? operatorBillingRows(inspectedTask.value.type, mediaDetail.value?.billing_details) : [])
+const inspectedSettlementReason = computed(() => liveTask.value
+  ? operatorSettlementReason(mediaDetail.value?.settlement_reason) ?? taskSettlementReason(liveTask.value.settlement_status) : '')
 let detailRequest: AbortController | null = null
 let detailTimer: ReturnType<typeof setTimeout> | undefined
 function closeSummary() {
@@ -111,8 +119,8 @@ const manualSaving = ref(false)
 const manualError = ref('')
 const usAmount = /^[0-9]{1,14}(\.[0-9]{1,12})?$/
 const manualValid = computed(() => usAmount.test(manualConsume.value.trim()) && usAmount.test(manualRefund.value.trim()) && !!manualReason.value.trim())
-const canManuallySettle = computed(() => mediaDetail.value?.can_manually_settle === true)
-const canClose = computed(() => mediaDetail.value?.can_close === true)
+const canManuallySettle = computed(() => !!liveTask.value && mediaDetail.value?.can_manually_settle === true)
+const canClose = computed(() => !!liveTask.value && mediaDetail.value?.can_close === true)
 function openManualSettlement() {
   if (!inspectedTask.value || !canManuallySettle.value || !mediaDetail.value?.upstream_request_id || props.state.busy) return
   manualTask.value = { id: inspectedTask.value.id, requestID: mediaDetail.value.upstream_request_id }
@@ -173,7 +181,7 @@ async function confirmClose() {
 </script>
 <template>
    <a-card title="生成任务运营列表" class="task-card">
-  <p class="muted task-note" data-workspace-reveal="content">交付与结算独立统计。详情可查看任务编号、账务明细及已记录的媒体参数，不提供结果下载。</p>
+  <p class="muted task-note" data-workspace-reveal="content">交付与结算独立统计。详情可查看任务编号、计费依据、已记录的用量及媒体参数，不提供结果下载。</p>
    <a-form layout="vertical" class="filter-form" @submit.prevent="submitFilters">
     <a-row :gutter="12" align="bottom">
       <a-col :xs="24" :sm="12" :xl="3"><a-form-item label="用户名"><a-input v-model:value="state.adminGenerationFilters.username" placeholder="精确匹配" maxlength="32" /></a-form-item></a-col>
@@ -192,7 +200,7 @@ async function confirmClose() {
     <a-table-column key="model" title="模型" :width="260">
       <template #default="{ record }">
         <span v-if="record.model || record.model_id" class="model-identity">
-          <ModelIcon :model-id="record.model_id || record.model" :upstream="record.icon" />
+          <ModelIcon :model-id="record.model || record.model_id" :upstream="record.icon" />
           <span class="cell-ellipsis" :title="record.model || record.model_id">{{ record.model || record.model_id }}</span>
         </span>
         <span v-else>—</span>
@@ -214,7 +222,7 @@ async function confirmClose() {
      <a-table-column key="actions" title="操作" fixed="right" :width="166"><template #default="{ record }">
        <a-space>
          <TableAction label="查看任务详情" text="详情" tone="view" @click="inspectTask(record)" />
-         <TableAction v-if="record.refundable" label="退还积分" text="退还" tone="danger" :disabled="state.busy" @click="openRefund(record)" />
+          <TableAction v-if="record.refundable" label="退还积分" text="退还" tone="danger" :disabled="state.busy" @click="openRefund(record)" />
        </a-space>
     </template></a-table-column>
    </a-table>
@@ -228,7 +236,7 @@ async function confirmClose() {
         <dt>模型</dt>
         <dd>
           <span v-if="inspectedTask.model || inspectedTask.model_id" class="model-identity">
-            <ModelIcon :model-id="inspectedTask.model_id || inspectedTask.model" :upstream="inspectedTask.icon" />
+            <ModelIcon :model-id="inspectedTask.model || inspectedTask.model_id || ''" :upstream="inspectedTask.icon" />
             <span>
               {{ inspectedTask.model || inspectedTask.model_id }}
               <code v-if="inspectedTask.model && inspectedTask.model_id && inspectedTask.model_id !== inspectedTask.model" class="summary-model-id">{{ inspectedTask.model_id }}</code>
@@ -241,7 +249,7 @@ async function confirmClose() {
         <template v-if="inspectedFailureReason">
           <dt>失败原因</dt><dd>{{ inspectedFailureReason }}</dd>
         </template>
-           <dt>账务状态</dt><dd>{{ taskSettlementLabel(inspectedTask) }}<div v-if="taskSettlementReason(inspectedTask.settlement_status)" class="muted">{{ taskSettlementReason(inspectedTask.settlement_status) }}</div></dd>
+           <dt>账务状态</dt><dd>{{ taskSettlementLabel(liveTask) }}<div v-if="inspectedSettlementReason" class="muted">{{ inspectedSettlementReason }}</div></dd>
            <dt>上游 Request ID</dt>
            <dd>
              <CredentialValue v-if="mediaDetail?.upstream_request_id" :value="mediaDetail.upstream_request_id" label="上游 Request ID" />
@@ -262,14 +270,18 @@ async function confirmClose() {
         <dt>上游原始消耗（元）</dt><dd>{{ state.formatPoints(inspectedTask.upstream_consume_raw) }}</dd>
         <dt>上游原始退款（元）</dt><dd>{{ state.formatPoints(inspectedTask.upstream_refund_raw) }}</dd>
       </dl>
-      <section v-if="inspectedTask.type !== 'text'" class="summary-media" aria-label="媒体参数">
-        <GenerationParameters v-if="mediaDetail" :type="inspectedTask.type" :details="mediaDetail.details" />
-        <p v-else-if="mediaDetailState === 'loading'" class="muted" role="status">正在读取媒体参数…</p>
-        <div v-else-if="mediaDetailState === 'error'" role="status">
-          <span class="muted">暂时无法读取媒体参数。</span>
-          <a-button type="link" @click="refreshTaskDetail">重试</a-button>
-        </div>
-      </section>
+       <section class="summary-billing" aria-label="计费明细">
+         <a-descriptions v-if="mediaDetail" title="计费明细" bordered :column="1">
+           <a-descriptions-item v-for="row in billingRows" :key="row.label" :label="row.label"><span class="billing-value">{{ row.value }}</span></a-descriptions-item>
+           <a-descriptions-item v-if="!billingRows.length" label="计费依据"><span class="muted">未记录</span></a-descriptions-item>
+         </a-descriptions>
+         <p v-if="mediaDetailState === 'loading'" class="muted" role="status">正在读取计费明细…</p>
+         <div v-if="mediaDetailState === 'error'" class="billing-read-error">
+           <span class="muted" role="status">暂时无法读取最新计费明细。</span>
+           <a-button type="link" @click="refreshTaskDetail">重试</a-button>
+         </div>
+         <GenerationParameters v-if="mediaDetail && inspectedTask.type !== 'text'" :type="inspectedTask.type" :details="mediaDetail.details" />
+       </section>
     </template>
     <template v-if="inspectedTask && (canManuallySettle || canClose)" #footer>
       <a-space wrap>
@@ -323,6 +335,11 @@ async function confirmClose() {
 .task-card { min-width: 0; }
 .task-note { margin: 0 0 16px; }
 .task-table :deep(.ant-table-thead > tr > th), .task-table :deep(.ant-table-tbody > tr > td) { white-space: nowrap; vertical-align: middle; }
+/* Keep scrolling cells behind the fixed action column fully covered. */
+.task-table :deep(.ant-table-tbody > tr > td.ant-table-cell-fix-right) { background-color: var(--pro-surface); }
+.task-table :deep(.ant-table-thead > tr > th.ant-table-cell-fix-right) { background-color: var(--pro-subtle); }
+.task-table :deep(.ant-table-tbody > tr:hover > td.ant-table-cell-fix-right),
+.task-table :deep(.ant-table-tbody > tr > td.ant-table-cell-fix-right.ant-table-cell-row-hover) { background-color: var(--pro-raised); }
 .model-identity { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .cell-ellipsis { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .failure-reason { margin-top: 2px; color: var(--pro-muted); font-size: 12px; cursor: help; }
@@ -332,6 +349,8 @@ async function confirmClose() {
 .task-summary dt, .task-summary dd { margin: 0; padding-block: 8px; border-bottom: 1px solid var(--pro-line); }
 .task-summary dd { overflow-wrap: anywhere; }
 .summary-model-id { display: block; }
-.summary-media { margin-bottom: 20px; }
+.summary-billing { display: grid; gap: 14px; min-width: 0; margin-bottom: 20px; }
+.billing-value { overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.billing-read-error { display: grid; justify-items: start; gap: 14px; }
 .manual-error { margin-block-start: 14px; }
 </style>

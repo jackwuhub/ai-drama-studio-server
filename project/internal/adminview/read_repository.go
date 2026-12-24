@@ -43,8 +43,10 @@ func (r poolReadRepository) recharges(ctx context.Context, f RechargeFilter, lim
  WHERE ($1='' OR u.account_normalized=lower($1)) AND ($2::timestamptz IS NULL OR r.created_at >= $2)
  AND ($3::timestamptz IS NULL OR r.created_at < $3)
  AND ($4::numeric IS NULL OR r.reference_amount >= $4) AND ($5::numeric IS NULL OR r.reference_amount <= $5)
+ AND ($8='' OR strpos(lower(r.id::text),lower($8))>0)
+ AND ($9='' OR ($9='credited' AND v.id IS NULL) OR ($9='reversed' AND v.id IS NOT NULL))
  ORDER BY r.created_at DESC,r.id DESC LIMIT $6 OFFSET $7`, f.Username, f.From, f.To,
-		nullAmount(f.AmountMin), nullAmount(f.AmountMax), limit, offset)
+		nullAmount(f.AmountMin), nullAmount(f.AmountMax), limit, offset, f.OrderNo, f.Status)
 }
 func (r poolReadRepository) confirmUser(ctx context.Context, id, username string) pgx.Row {
 	return r.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM public.users

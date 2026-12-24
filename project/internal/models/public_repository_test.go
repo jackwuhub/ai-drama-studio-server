@@ -177,7 +177,7 @@ type offeringNameRow struct {
 
 type acceptedModelFixture struct {
 	publishedReviewDB
-	registered, legacy string
+	registered, legacy, scope string
 }
 
 func (d *acceptedModelFixture) QueryRow(ctx context.Context, query string, args ...any) pgx.Row {
@@ -188,7 +188,11 @@ func (d *acceptedModelFixture) QueryRow(ctx context.Context, query string, args 
 	if args[0] != d.registered {
 		return offeringNameRow{err: pgx.ErrNoRows}
 	}
-	return acceptedModelFixtureRow{[]string{reviewedOfferingUUID, d.legacy, d.registered, "火山-超分-720p", AICostPrimaryScope}}
+	scope := d.scope
+	if scope == "" {
+		scope = AICostPrimaryScope
+	}
+	return acceptedModelFixtureRow{[]string{reviewedOfferingUUID, d.legacy, d.registered, "火山-超分-720p", scope}}
 }
 
 type acceptedModelFixtureRow struct{ values []string }
@@ -218,6 +222,21 @@ func TestPublicAcceptedModelUsesRegisteredNameNotLegacyID(t *testing.T) {
 		if _, err := store.ResolveAcceptedModel(t.Context(), input); !errors.Is(err, ErrPublicModelNotFound) {
 			t.Fatalf("unregistered identifier accepted: %q, %v", input, err)
 		}
+	}
+}
+
+func TestXiaoxiaoOnlyAcceptedModelDoesNotFallBackToLegacy(t *testing.T) {
+	if _, err := (PublicStore{}).XiaoxiaoOnly().ResolveAcceptedModel(t.Context(), "model"); !errors.Is(err, ErrCatalogStorage) {
+		t.Fatalf("missing catalog allowed fallback: %v", err)
+	}
+	db := &acceptedModelFixture{publishedReviewDB: publishedReviewDB{row: publishedReviewRow{value: true}}, registered: "model", legacy: "model"}
+	store := NewPublicStore(db).XiaoxiaoOnly()
+	if _, err := store.ResolveAcceptedModel(t.Context(), db.registered); !errors.Is(err, ErrPublicModelNotFound) {
+		t.Fatalf("legacy model accepted: %v", err)
+	}
+	db.scope = XiaoxiaoCatalogScope
+	if got, err := store.ResolveAcceptedModel(t.Context(), db.registered); err != nil || got.OfferingID != reviewedOfferingUUID || got.UpscaleResolution != "" {
+		t.Fatalf("Xiaoxiao model not correctly resolved: %+v %v", got, err)
 	}
 }
 

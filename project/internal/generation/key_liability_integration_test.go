@@ -69,12 +69,12 @@ func TestKeyLiabilitiesUnidentifiedSubmissionsPostgres(t *testing.T) {
 			upstream_task_id text, result_reference text, result_expires_at timestamptz, billing_pending_since timestamptz, task_completed_at timestamptz,
 			offering_id uuid, price_version_id uuid, model_billing_snapshot jsonb, validated_parameters jsonb,
 			error_code text, completed_at timestamptz, updated_at timestamptz DEFAULT now(), created_at timestamptz DEFAULT now(),
-			reserved_points numeric DEFAULT 0, charged_points numeric DEFAULT 0, refunded_points numeric DEFAULT 0)`,
+			quoted_points numeric DEFAULT 0,reserved_points numeric DEFAULT 0, charged_points numeric DEFAULT 0, refunded_points numeric DEFAULT 0)`,
 		`CREATE TEMP TABLE upstream_calls (id uuid DEFAULT gen_random_uuid(), job_id uuid, sequence_no int DEFAULT 1, dispatch_review_id uuid,
 			dispatch_activation_id uuid, status text DEFAULT 'unknown', reconciliation_status text DEFAULT 'pending',
 			upstream_model_id text DEFAULT 'image-model', credential_scope text DEFAULT 'scope', dispatch_pricing jsonb, dispatch_constraints jsonb,
 			upstream_request_id text, upstream_task_id text, observed_result jsonb, inline_result bytea, completed_at timestamptz,
-			consume_raw numeric DEFAULT 0, refund_raw numeric DEFAULT 0, submitted_at timestamptz)`,
+			consume_raw numeric DEFAULT 0, refund_raw numeric DEFAULT 0, submitted_at timestamptz, xiaoxiao_statement_quota_per_cny bigint)`,
 		`CREATE TEMP TABLE price_versions (id uuid, offering_id uuid, upstream_reference jsonb)`,
 		`CREATE TEMP TABLE quotes (id uuid, max_points numeric)`,
 		`CREATE TEMP TABLE unconfirmed_submission_checks (call_id uuid PRIMARY KEY,checked_at timestamptz,matched_at timestamptz,
@@ -164,6 +164,18 @@ func TestKeyLiabilitiesUnidentifiedSubmissionsPostgres(t *testing.T) {
 	}
 	update(`UPDATE api_keys SET points_limit=5 WHERE id=$1`, testKey)
 	check("isolated old unbounded unknown does not permanently lock a capped Key", "2", true, nil)
+	// Account for funds already held for a Xiaoxiao order even before its
+	// eventual cost is known; do not add the hold a second time after lookup.
+	update(`UPDATE upstream_calls SET xiaoxiao_statement_quota_per_cny=500000 WHERE job_id=$1`, b)
+	update(`UPDATE generation_jobs SET reserved_points=4 WHERE id=$1`, b)
+	check("statement hold blocks another known provisional liability", "2", true, apikey.ErrLimit)
+	check("statement hold permits exactly the unreserved remainder", "1", true, nil)
+	update(`UPDATE generation_jobs SET due_points=3 WHERE id=$1`, b)
+	check("smaller exact due does not double-count the hold", "1", true, nil)
+	update(`UPDATE generation_jobs SET due_points=5 WHERE id=$1`, b)
+	check("verified due can exceed the old hold", "1", true, apikey.ErrLimit)
+	update(`UPDATE generation_jobs SET reserved_points=0,due_points=NULL WHERE id=$1`, b)
+	update(`UPDATE upstream_calls SET xiaoxiao_statement_quota_per_cny=NULL WHERE job_id=$1`, b)
 	update(`UPDATE upstream_calls SET dispatch_activation_id=$2 WHERE job_id=$1`, b, testActivation)
 	check("known ceiling fits exact Key budget", "2", true, nil)
 	check("known ceiling still counts against capped Key", "3", true, apikey.ErrLimit)
@@ -272,7 +284,7 @@ func TestKeyLiabilitiesUnidentifiedSubmissionsPostgres(t *testing.T) {
 	for _, step := range []struct{ id, status, call, task, request, code string }{
 		{traceable, "failed", "unknown", "", "original-request", deliveryDeadlineCode},
 		{lostResult, "failed", "unknown", "", "known-bill", deliveryDeadlineCode},
-		{queryable, "failed", "accepted", "known-task", "known-task-bill", mediaDeliveryNoChargeCode},
+		{queryable, "running", "accepted", "known-task", "known-task-bill", ""},
 		{young, "running", "accepted", "task", "", ""},
 		{observed, "running", "accepted", "task", "", ""},
 		{billedText, "submit_unknown", "unknown", "", "billed-text", ""},
@@ -293,10 +305,10 @@ func TestKeyLiabilitiesUnidentifiedSubmissionsPostgres(t *testing.T) {
 	}
 	var evidence bool
 	if err := tx.QueryRow(ctx, `SELECT j.due_points=3 AND c.consume_raw=1 AND c.reconciliation_status='matched' AND
-		EXISTS (SELECT 1 FROM usage_records WHERE job_id=$1) AND (SELECT reserved_points=0 FROM generation_jobs WHERE id=$2)
-		AND EXISTS (SELECT 1 FROM wallet_ledger WHERE source_id=$2 AND entry_type='generation_release' AND delta_available=2 AND delta_reserved=-2)
+		EXISTS (SELECT 1 FROM usage_records WHERE job_id=$1) AND (SELECT reserved_points=2 FROM generation_jobs WHERE id=$2)
+		AND NOT EXISTS (SELECT 1 FROM wallet_ledger WHERE source_id=$2 AND entry_type='generation_release')
 		FROM generation_jobs j JOIN upstream_calls c ON c.job_id=j.id WHERE j.id=$1`, lostResult, queryable).Scan(&evidence); err != nil || !evidence {
-		t.Fatalf("deadline did not release unbilled hold or preserve verified billing: %t %v", evidence, err)
+		t.Fatalf("deadline changed traceable media hold or verified billing: %t %v", evidence, err)
 	}
 	if again, err := r.expireTraceableDeliveries(ctx); err != nil || len(again) != 0 {
 		t.Fatalf("deadline not idempotent: %v %v", again, err)
@@ -312,10 +324,10 @@ func TestKeyLiabilitiesUnidentifiedSubmissionsPostgres(t *testing.T) {
 	if err := r.recordObservation(ctx, dispatchRecord{JobID: queryable, CallID: overdueCall}, late); err != nil {
 		t.Fatal(err)
 	}
-	var stillUnavailable bool
-	if err := tx.QueryRow(ctx, `SELECT status='failed' AND error_code=$2 AND result_reference IS NULL AND result_expires_at IS NULL
-		FROM generation_jobs WHERE id=$1`, queryable, mediaDeliveryNoChargeCode).Scan(&stillUnavailable); err != nil || !stillUnavailable {
-		t.Fatalf("late observation resurrected delivery: %t %v", stillUnavailable, err)
+	var delivered bool
+	if err := tx.QueryRow(ctx, `SELECT status='running' AND result_reference='aicost-video:known-task' AND result_expires_at IS NOT NULL
+		FROM generation_jobs WHERE id=$1`, queryable).Scan(&delivered); err != nil || !delivered {
+		t.Fatalf("overdue traceable video did not record completion: %t %v", delivered, err)
 	}
 	for _, tc := range []struct {
 		capability, age, status, code, task, want string
@@ -325,6 +337,8 @@ func TestKeyLiabilitiesUnidentifiedSubmissionsPostgres(t *testing.T) {
 		{"image_generation", "16 minutes", "submit_unknown", "", "", mediaSubmitNoChargeCode, false},
 		{"image_edit", "16 minutes", "submit_unknown", "", "", mediaSubmitNoChargeCode, false},
 		{"video_generation", "16 minutes", "submit_unknown", "", "recovered-task", "", false},
+		{"image_generation", "2 hours", "submit_unknown", "UPSTREAM_RESPONSE_INCOMPLETE", "known-image", "", false},
+		{"image_edit", "2 hours", "submit_unknown", "UPSTREAM_RESPONSE_INCOMPLETE", "known-edit", "", false},
 		{"video_generation", "61 minutes", "failed", deliveryDeadlineCode, "", mediaDeliveryNoChargeCode, false},
 		{"video_generation", "16 minutes", "submit_unknown", "", "", mediaDeliveryCostAbsorbedCode, true},
 		{"video_generation", "61 minutes", "failed", deliveryDeadlineCode, "", mediaDeliveryCostAbsorbedCode, true},
@@ -356,6 +370,19 @@ func TestKeyLiabilitiesUnidentifiedSubmissionsPostgres(t *testing.T) {
 		}
 		if code, err := r.finishMediaDeadline(ctx, item, bill); err != nil || code != tc.want {
 			t.Fatalf("media deadline: %+v: %q, %v", tc, code, err)
+		}
+		if tc.task != "" {
+			var callID string
+			if err := tx.QueryRow(ctx, `SELECT id::text FROM upstream_calls WHERE job_id=$1`, id).Scan(&callID); err != nil {
+				t.Fatal(err)
+			}
+			d := dispatchRecord{JobID: id, CallID: callID, TaskID: tc.task}
+			if changed, err := r.confirmRunningMedia(ctx, d); err != nil || !changed {
+				t.Fatalf("verified media should resume running: %+v: %t, %v", tc, changed, err)
+			}
+			if failed, err := r.markDispatchFailed(ctx, d, "upstream_cancelled"); err != nil || !failed {
+				t.Fatalf("provider terminal status should still fail media: %+v: %t, %v", tc, failed, err)
+			}
 		}
 		if releasesHold {
 			if code, err := r.finishMediaDeadline(ctx, item, bill); err != nil || code != "" {

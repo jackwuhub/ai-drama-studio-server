@@ -49,12 +49,18 @@ func TestLoad(t *testing.T) {
 	}
 }
 
-func TestAiCostRMBIgnoresLegacyFXSettings(t *testing.T) {
-	cfg, err := Load(func(key string) string {
-		return map[string]string{"DATABASE_URL": "postgres://user:pass@localhost/app", "AICOST_POINTS_PER_USD": "7.3", "AICOST_CNY_PER_USD": "7.2", "AICOST_QUOTA_PER_USD": "250000"}[key]
+func TestLoadDoesNotConsultRetiredUpstreamSettings(t *testing.T) {
+	_, err := Load(func(key string) string {
+		if strings.HasPrefix(key, "AICOST_") || strings.HasPrefix(key, "APP_AICOST_") {
+			t.Fatalf("active config reads retired setting %s", key)
+		}
+		if key == "DATABASE_URL" {
+			return "postgres://user:pass@localhost/app"
+		}
+		return ""
 	})
-	if err != nil || cfg.AICostCNYPerUSD != "1" || cfg.AICostPointsPerUSD != "1" || cfg.AICostQuotaPerUSD != 250000 {
-		t.Fatalf("new prices must use RMB 1:1 without changing the quota divisor: %+v, %v", cfg, err)
+	if err != nil {
+		t.Fatal(err)
 	}
 }
 

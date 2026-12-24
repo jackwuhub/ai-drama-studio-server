@@ -6,7 +6,8 @@ import (
 	"log/slog"
 	"time"
 
-	"ai-drama-studio-server/internal/aicosttest"
+	"ai-drama-studio-server/internal/models"
+	"ai-drama-studio-server/internal/upstream"
 	"ai-drama-studio-server/internal/workermetrics"
 	"github.com/jackc/pgx/v5/pgconn"
 )
@@ -26,14 +27,28 @@ func (s *Service) runMonitoredReconciliation(ctx context.Context, logger *slog.L
 		return
 	}
 	defer monitor.Stop()
+	deliveryMonitor := monitor.Lane(workermetrics.LaneDelivery)
+	if s.Media == nil && len(s.Exits) == 0 {
+		// The scheduler still runs its submission recovery prelude; it does
+		// not run delivery queries without a media client or configured exit.
+		deliveryMonitor = nil
+	}
+	deadlineMonitor := monitor.Lane(workermetrics.LaneDeadline)
+	billingMonitor := monitor.Lane(workermetrics.LaneBilling)
+	auditMonitor := monitor.Lane(workermetrics.LaneAudit)
+	// The deadline lane is shared by the scheduler and delivery's existing
+	// pre-scan cleanup; stop it only after both execution paths drain.
+	defer deadlineMonitor.Stop()
+	defer billingMonitor.Stop()
+	defer deliveryMonitor.Stop()
 	var auditRequests chan struct{}
-	if s.Ledger != nil || len(s.Exits) != 0 {
+	if !s.XiaoxiaoOnly && (s.Ledger != nil || len(s.Exits) != 0) {
 		auditRequests = make(chan struct{}, 1)
 		auditCtx, cancelAudit := context.WithCancel(ctx)
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			s.runOutstandingLedgerChecks(auditCtx, logger, auditRequests)
+			s.runOutstandingLedgerChecks(auditCtx, logger, auditRequests, auditMonitor)
 		}()
 		defer func() { cancelAudit(); <-done }()
 	}
@@ -47,13 +62,14 @@ func (s *Service) runMonitoredReconciliation(ctx context.Context, logger *slog.L
 		billingTick := time.NewTicker(billingInterval)
 		defer billingTick.Stop()
 		runReconciliationScheduler(billingCtx, billingTick.C, reconciliationScheduler{
-			concurrency: billingConcurrency, capacity: billingBatchSize, timeout: 15 * time.Second, monitor: monitor, manual: billingRequests,
+			concurrency: billingConcurrency, capacity: billingBatchSize, timeout: 15 * time.Second, monitor: billingMonitor, manual: billingRequests, priority: s.xiaoxiaoBillingQueue(),
 			scan: func(ctx context.Context, cursor string) ([]pendingDispatch, error) {
 				return s.pendingReconciliation(ctx, cursor, "billing")
 			},
 			refresh: func(ctx context.Context, item pendingDispatch) {
 				if _, err := s.refreshDispatch(ctx, item.UserID, "", dispatchRecord{JobID: item.JobID}, "billing"); err != nil && ctx.Err() == nil &&
-					!errors.Is(err, aicosttest.ErrUnreconciled) && !errors.Is(err, aicosttest.ErrUsageRateLimited) && !errors.Is(err, ErrEvidence) {
+					!errors.Is(err, upstream.ErrUnreconciled) && !errors.Is(err, upstream.ErrUsageRateLimited) && !errors.Is(err, ErrEvidence) {
+					billingMonitor.RecordError(workermetrics.ErrorWorkerTaskFailed, time.Now())
 					logger.Debug("generation billing deferred", "job_id", item.JobID)
 				}
 			},
@@ -67,7 +83,7 @@ func (s *Service) runMonitoredReconciliation(ctx context.Context, logger *slog.L
 		tick := time.NewTicker(reconciliationInterval)
 		defer tick.Stop()
 		runReconciliationScheduler(deadlineCtx, tick.C, reconciliationScheduler{
-			concurrency: 2, capacity: reconciliationBatchSize, timeout: 16 * time.Second, monitor: monitor,
+			concurrency: 2, capacity: reconciliationBatchSize, timeout: 16 * time.Second, monitor: deadlineMonitor,
 			scan: func(ctx context.Context, cursor string) (items []pendingDispatch, err error) {
 				work, cancel := context.WithTimeout(ctx, 5*time.Second)
 				defer cancel()
@@ -81,7 +97,9 @@ func (s *Service) runMonitoredReconciliation(ctx context.Context, logger *slog.L
 				}
 				return
 			},
-			refresh: func(ctx context.Context, item pendingDispatch) { s.finalizeMediaDeadline(ctx, logger, item) },
+			refresh: func(ctx context.Context, item pendingDispatch) {
+				s.finalizeMediaDeadline(ctx, logger, item, deadlineMonitor)
+			},
 		})
 	}()
 	defer func() { cancelDeadlines(); <-deadlineDone }()
@@ -91,7 +109,7 @@ func (s *Service) runMonitoredReconciliation(ctx context.Context, logger *slog.L
 	defer logger.Info("generation reconciliation worker stopped")
 	runReconciliationScheduler(ctx, ticker.C, reconciliationScheduler{
 		concurrency: reconciliationConcurrency, capacity: reconciliationBatchSize,
-		timeout: 15 * time.Second, monitor: monitor,
+		timeout: 15 * time.Second, monitor: deliveryMonitor,
 		manual: manual,
 		onManual: func() {
 			select {
@@ -117,16 +135,13 @@ func (s *Service) runMonitoredReconciliation(ctx context.Context, logger *slog.L
 				} else {
 					logger.Warn("generation reconciliation scan failed", "lane", "delivery", "timeout", errors.Is(err, context.DeadlineExceeded))
 				}
-				monitor.RecordError(workermetrics.ErrorScanFailed, time.Now())
-			} else {
-				monitor.ScanRecovered(workermetrics.ErrorScanFailed, time.Now())
 			}
 			return items, err
 		},
 		beforeScan: func(ctx context.Context) {
-			s.finalizeDeliveryDeadlines(ctx, logger, monitor)
-			s.recoverStaleSubmissions(ctx, logger, monitor)
-			s.expireUnconfirmedSubmissions(ctx, logger, monitor)
+			s.finalizeDeliveryDeadlines(ctx, logger, deadlineMonitor)
+			s.recoverStaleSubmissions(ctx, logger, deadlineMonitor)
+			s.expireUnconfirmedSubmissions(ctx, logger, deadlineMonitor)
 		},
 		refresh: func(ctx context.Context, item pendingDispatch) {
 			if err := s.Refresh(ctx, item.UserID, "", item.JobID); err != nil {
@@ -134,11 +149,11 @@ func (s *Service) runMonitoredReconciliation(ctx context.Context, logger *slog.L
 				if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 					return
 				}
-				if errors.Is(err, aicosttest.ErrUsageRateLimited) {
+				if errors.Is(err, upstream.ErrUsageRateLimited) {
 					logger.Debug("generation ledger read deferred", "job_id", item.JobID, "cause", "ledger_rate_limit")
 					return
 				}
-				if errors.Is(err, aicosttest.ErrUnreconciled) {
+				if errors.Is(err, upstream.ErrUnreconciled) {
 					logger.Debug("generation reconciliation deferred", "job_id", item.JobID, "cause", "ledger_evidence_pending")
 					return
 				}
@@ -147,14 +162,14 @@ func (s *Service) runMonitoredReconciliation(ctx context.Context, logger *slog.L
 				if errors.Is(err, ErrServiceUnavailable) {
 					cause = "upstream_scope_unavailable"
 					errorCode = workermetrics.ErrorUpstreamScopeUnavailable
-				} else if errors.Is(err, aicosttest.ErrStatus) {
+				} else if errors.Is(err, upstream.ErrUsageStatus) {
 					cause = "ledger_http_status"
 					errorCode = workermetrics.ErrorLedgerHTTPStatus
 				} else if errors.Is(err, ErrReconciliation) {
 					cause = "reconciliation_timeout"
 					errorCode = workermetrics.ErrorReconciliationPending
 				}
-				monitor.RecordError(errorCode, time.Now())
+				deliveryMonitor.RecordError(errorCode, time.Now())
 				logger.Warn("generation reconciliation deferred", "job_id", item.JobID, "cause", cause)
 			}
 		},
@@ -234,5 +249,8 @@ func (s *Service) pendingReconciliation(ctx context.Context, cursor, lane string
 		return nil, err
 	}
 	defer tx.Rollback(query)
+	if s.XiaoxiaoOnly {
+		return (repository{tx: tx}).pendingDispatchLaneForScope(query, cursor, lane, models.XiaoxiaoCatalogScope)
+	}
 	return (repository{tx: tx}).pendingDispatchLane(query, cursor, lane)
 }

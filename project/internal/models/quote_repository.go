@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math/big"
 	"time"
 
 	"ai-drama-studio-server/internal/pricing"
@@ -182,11 +183,14 @@ func CheckQuoteAvailability(ctx context.Context, tx pgx.Tx) error {
 }
 
 type ModelQuote struct {
-	ID           string    `json:"id"`
-	ModelID      string    `json:"model_id"`
-	QuotedPoints string    `json:"quoted_points"`
-	MaxPoints    string    `json:"max_points"`
-	ExpiresAt    time.Time `json:"expires_at"`
+	ID                     string    `json:"id"`
+	ModelID                string    `json:"model_id"`
+	QuotedPoints           string    `json:"quoted_points"`
+	MaxPoints              string    `json:"max_points,omitempty"`
+	Provisional            bool      `json:"provisional,omitempty"`
+	ReservePoints          string    `json:"reserve_points,omitempty"`
+	CatalogEstimatedPoints string    `json:"catalog_estimated_points,omitempty"`
+	ExpiresAt              time.Time `json:"expires_at"`
 }
 
 func (s PublicStore) QuoteParameters(ctx context.Context, modelID string) (map[string]pricing.ParameterSpec, error) {
@@ -314,7 +318,18 @@ func writeReviewedQuote(ctx context.Context, tx pgx.Tx, userID, keyID, offeringI
 	if err != nil {
 		return result, ErrCatalogStorage
 	}
-	result = ModelQuote{id, modelID, quote.QuotedPoints.String(), quote.MaxPoints.String(), quote.ExpiresAt}
+	result = ModelQuote{ID: id, ModelID: modelID, QuotedPoints: quote.QuotedPoints.String(), MaxPoints: quote.MaxPoints.String(), ExpiresAt: quote.ExpiresAt}
+	reserve, err := pricing.MediaReservation(contract, version, parameters, quote.Expected, quote.Maximum)
+	if err != nil {
+		return ModelQuote{}, ErrReviewUnavailable
+	}
+	result.ReservePoints = reserve.String()
+	if contract.StatementOnly {
+		// Persist the verified ceiling in storage for quote integrity only. The
+		// caller receives the estimate and intended hold, never a settlement cap.
+		result.Provisional, result.MaxPoints = true, ""
+		result.CatalogEstimatedPoints = xiaoxiaoQuoteCatalogEstimate(contract, parameters, quote.Expected.Seconds)
+	}
 	if contract.CurrentConfiguration {
 		priceID := version.ID
 		if priceID == contract.ID {
@@ -328,7 +343,7 @@ func writeReviewedQuote(ctx context.Context, tx pgx.Tx, userID, keyID, offeringI
 			                      'expected_usage',$12::jsonb,'maximum_usage',$13::jsonb)
 			   || CASE WHEN $14='' OR NOT EXISTS (SELECT 1 FROM public.schema_migrations WHERE version=83)
 			           THEN jsonb_build_object('pricing_rule',$10::jsonb) ELSE '{}'::jsonb END)`,
-			id, userID, offeringID, parameters, result.QuotedPoints, result.MaxPoints, result.ExpiresAt, keyID,
+			id, userID, offeringID, parameters, result.QuotedPoints, quote.MaxPoints.String(), result.ExpiresAt, keyID,
 			contract.ID, rule, fingerprint, quoteUsage(quote.Expected), quoteUsage(quote.Maximum), priceID)
 		if err != nil {
 			return ModelQuote{}, ErrCatalogStorage
@@ -338,7 +353,7 @@ func writeReviewedQuote(ctx context.Context, tx pgx.Tx, userID, keyID, offeringI
 	_, err = tx.Exec(ctx, `INSERT INTO public.quotes
 		(id,user_id,offering_id,price_version_id,validated_parameters,quoted_points,max_points,expires_at,evidence_eligible,created_at,api_key_id)
 		VALUES ($1,$2,$3,$4,$5,$6::text::numeric,$7::text::numeric,$8,true,$9,NULLIF($10,'')::uuid)`,
-		id, userID, version.OfferingID, version.ID, parameters, result.QuotedPoints, result.MaxPoints, result.ExpiresAt, now, keyID)
+		id, userID, version.OfferingID, version.ID, parameters, result.QuotedPoints, quote.MaxPoints.String(), result.ExpiresAt, now, keyID)
 	if err != nil {
 		return ModelQuote{}, ErrCatalogStorage
 	}
@@ -361,6 +376,45 @@ func writeReviewedQuote(ctx context.Context, tx pgx.Tx, userID, keyID, offeringI
 		return ModelQuote{}, ErrCatalogStorage
 	}
 	return result, nil
+}
+
+type xiaoxiaoVideoQuoteRates struct {
+	Rates  map[string]string `json:"rates"`
+	Markup string            `json:"markup_percent"`
+}
+
+// Called only after the shared quote path validates the entire parameter
+// object and fixes the requested duration. The result excludes references
+// because only the exact, prompt-only video contract can supply these rates.
+func xiaoxiaoQuoteCatalogEstimate(contract pricing.Contract, parameters []byte, seconds uint64) string {
+	if len(contract.CatalogVideoQuoteRates) == 0 || !contract.StatementOnly || seconds == 0 {
+		return ""
+	}
+	if _, ok := normalizeXiaoxiaoMarkup(contract.CatalogQuoteMarkup); !ok {
+		return ""
+	}
+	rate, ok := new(big.Rat).SetString(xiaoxiaoSelectedCatalogVideoRate(contract, parameters))
+	if !ok {
+		return ""
+	}
+	total := rate.Mul(rate, xiaoxiaoMarkupFactor(contract.CatalogQuoteMarkup))
+	total.Mul(total, new(big.Rat).SetInt(new(big.Int).SetUint64(seconds)))
+	micro := total.Mul(total, big.NewRat(1_000_000, 1))
+	return new(big.Rat).SetFrac(new(big.Int).Quo(micro.Num(), micro.Denom()), big.NewInt(1_000_000)).FloatString(6)
+}
+
+func xiaoxiaoSelectedCatalogVideoRate(contract pricing.Contract, parameters []byte) string {
+	var selection struct {
+		Resolution *string `json:"resolution"`
+	}
+	if json.Unmarshal(parameters, &selection) != nil {
+		return ""
+	}
+	resolution := contract.AllowedParameters["resolution"].Default
+	if selection.Resolution != nil {
+		resolution = *selection.Resolution
+	}
+	return contract.CatalogVideoQuoteRates[resolution]
 }
 
 type quoteReader interface {
@@ -417,6 +471,13 @@ func activationQuoteContract(activation Activation) (pricing.Contract, error) {
 	contract.Configured = true
 	contract.CurrentConfiguration = activation.CurrentConfiguration
 	contract.VideoReferenceImage = activation.Capability == "video_generation" && reviewedVideoReference(activation.Constraints)
+	if len(contract.CatalogVideoQuoteRates) > 0 {
+		highest, complete := xiaoxiaoHighestVideoRate(contract.AllowedParameters["resolution"].Values, contract.CatalogVideoQuoteRates)
+		reserveRule, valid := xiaoxiaoVideoReserveRule(highest, contract.CatalogQuoteMarkup)
+		if !complete || !valid || !equalXiaoxiaoRules(reserveRule, activation.Price.Rule) {
+			return pricing.Contract{}, ErrReviewUnavailable
+		}
+	}
 	if validateQuoteContract(contract, activation.Price) != nil {
 		return pricing.Contract{}, ErrReviewUnavailable
 	}
@@ -475,6 +536,7 @@ func loadQuoteContract(constraints []byte, id string, unit pricing.Unit, maxPoin
 func parseQuoteContract(constraints []byte, id string, unit pricing.Unit, maxPoints string) (pricing.Contract, error) {
 	var input struct {
 		QuoteContract json.RawMessage `json:"quote_contract"`
+		VideoRates    json.RawMessage `json:"xiaoxiao_video_quote_rates"`
 	}
 	var q struct {
 		FixedMaximum    uint64                           `json:"fixed_maximum"`
@@ -505,14 +567,31 @@ func parseQuoteContract(constraints []byte, id string, unit pricing.Unit, maxPoi
 			return pricing.Contract{}, ErrReviewUnavailable
 		}
 	}
-	return pricing.Contract{ID: id, Unit: unit,
-		AllowedParameters: q.Parameters, FixedMaximum: q.FixedMaximum, PlatformMaximum: q.PlatformMaximum, ReviewMaxPoints: maxPoints, RequestSeconds: q.RequestSeconds, OptionalSeconds: q.OptionalSeconds, ParameterPairs: q.ParameterPairs}, nil
+	contract := pricing.Contract{ID: id, Unit: unit,
+		AllowedParameters: q.Parameters, FixedMaximum: q.FixedMaximum, PlatformMaximum: q.PlatformMaximum, ReviewMaxPoints: maxPoints, RequestSeconds: q.RequestSeconds, OptionalSeconds: q.OptionalSeconds, ParameterPairs: q.ParameterPairs,
+		StatementOnly: xiaoxiaoStatementConstraints(constraints)}
+	if len(input.VideoRates) > 0 {
+		var rates xiaoxiaoVideoQuoteRates
+		if !contract.StatementOnly || !q.RequestSeconds || unit != pricing.Second || strictJSON(input.VideoRates, &rates) != nil {
+			return pricing.Contract{}, ErrReviewUnavailable
+		}
+		if _, ok := xiaoxiaoHighestVideoRate(q.Parameters["resolution"].Values, rates.Rates); !ok {
+			return pricing.Contract{}, ErrReviewUnavailable
+		}
+		if percent, ok := normalizeXiaoxiaoMarkup(rates.Markup); !ok || percent != rates.Markup {
+			return pricing.Contract{}, ErrReviewUnavailable
+		}
+		contract.CatalogVideoQuoteRates, contract.CatalogQuoteMarkup = rates.Rates, rates.Markup
+	}
+	return contract, nil
 }
 
 func validateQuoteContract(contract pricing.Contract, version pricing.Version) error {
 	parameters := make(map[string]any, len(contract.AllowedParameters))
 	for name, spec := range contract.AllowedParameters {
-		if len(spec.Numbers) > 0 {
+		if spec.Boolean {
+			parameters[name] = spec.Default == "true"
+		} else if len(spec.Numbers) > 0 {
 			parameters[name] = spec.Numbers[0]
 		} else if spec.Maximum > 0 {
 			n := max(1, spec.Minimum)

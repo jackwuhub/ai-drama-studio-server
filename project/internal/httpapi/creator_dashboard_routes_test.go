@@ -65,15 +65,10 @@ func (s *dashboardSpy) Details(_ context.Context, owner string, q creatorinsight
 	return creatorinsights.DetailPage{Items: []creatorinsights.Detail{}}, s.err
 }
 
-func (s *dashboardSpy) Alerts(_ context.Context, owner string) (creatorinsights.AlertList, error) {
-	s.owner = owner
-	return creatorinsights.AlertList{Items: []creatorinsights.Alert{{Kind: "settlement_pending", Destination: "task"}}}, s.err
-}
-
 func TestCreatorDashboardRequiresSessionAndDisablesCaching(t *testing.T) {
 	r := gin.New()
 	RegisterCreatorDashboardRoutes(r, &auth.Service{}, creatorstats.New(&pgxpool.Pool{}), creatorinsights.New(&pgxpool.Pool{}))
-	for _, suffix := range []string{"", "/details", "/alerts"} {
+	for _, suffix := range []string{"", "/details"} {
 		for _, token := range []string{"", "Bearer platform-api-key"} {
 			w := httptest.NewRecorder()
 			req := httptest.NewRequest(http.MethodGet, "/api/v1/me/usage-dashboard"+suffix+"?invalid=1", nil)
@@ -106,11 +101,8 @@ func TestCreatorDashboardRouteContract(t *testing.T) {
 		s.detail.OfferingID != "" || s.detail.Kind != "points" || s.detail.End.Sub(s.detail.Start) != 24*time.Hour {
 		t.Fatalf("detail request: %d %s %#v", w.Code, w.Body.String(), s)
 	}
-	if w := get("/alerts"); w.Code != 200 || s.owner != dashboardTestOwner || !strings.Contains(w.Body.String(), `"destination":"task"`) {
-		t.Fatalf("alert request: %d %s", w.Code, w.Body.String())
-	}
 	s.owner = ""
-	for _, path := range []string{"?window=24h&window=7d", detail + "&limit=0", detail + "&limit=101", detail + "&offset=1", "/alerts?user_id=foreign", "/alerts?q=%XX", "/details?start=bad"} {
+	for _, path := range []string{"?window=24h&window=7d", detail + "&limit=0", detail + "&limit=101", detail + "&offset=1", "/details?start=bad"} {
 		if w := get(path); w.Code != 422 || s.owner != "" {
 			t.Fatalf("malformed %s reached service or wrong status: %d, %s", path, w.Code, w.Body.String())
 		}

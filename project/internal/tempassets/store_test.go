@@ -82,6 +82,14 @@ func TestPendingTerminalGraceAndHardExpiry(t *testing.T) {
 	if n, err := s.Sweep(ctx, state); n != 0 || err != nil {
 		t.Fatalf("%d %v", n, err)
 	}
+	status = "missing"
+	if n, err := s.Sweep(ctx, state); n != 0 || err != nil {
+		t.Fatalf("missing job prematurely removed assets: %d %v", n, err)
+	}
+	now = now.Add(2 * time.Minute)
+	if _, err = openAsset(s, files[0]); err != nil {
+		t.Fatal("an accepted probe without a generation job was treated as terminal")
+	}
 	status = "succeeded"
 	if _, err = s.Sweep(ctx, state); err != nil {
 		t.Fatal(err)

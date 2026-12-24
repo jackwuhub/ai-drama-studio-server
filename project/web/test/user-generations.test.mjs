@@ -4,6 +4,7 @@ import { test } from 'node:test'
 import ts from 'typescript'
 import { createRenderer, reactive } from 'vue'
 import { compileScript, parse } from 'vue/compiler-sfc'
+import { ApiError } from '../src/api/client.ts'
 import { generationStatusLabel, taskSettlementLabel } from '../src/modules/generations/status.ts'
 
 const url = new URL('../src/modules/user-generations/index.vue', import.meta.url)
@@ -94,8 +95,8 @@ test('task stage and result availability are independent; exact billing amounts 
     assert.equal(view.resultLabel({ ...video, status: 'settlement_pending' }), '可下载')
     const awaitingBill = { ...video, status: 'settlement_pending', settlement_status: 'awaiting_bill', delivery_status: 'delivered', actual_charged_points: null }
     assert.equal(view.resultLabel(awaitingBill), '可下载')
-    assert.equal(taskSettlementLabel(awaitingBill), '结算中')
-    assert.equal(taskSettlementLabel({ ...awaitingBill, settlement_status: 'awaiting_evidence' }), '结算中')
+    assert.equal(taskSettlementLabel(awaitingBill), '待结算')
+    assert.equal(taskSettlementLabel({ ...awaitingBill, settlement_status: 'awaiting_evidence' }), '待结算')
     const undelivered = { ...image, settlement_status: 'settled', actual_charged_points: '1.000000', delivery_status: 'unconfirmed', download_available: false, result_state: 'unavailable' }
     assert.equal(view.resultLabel(undelivered), '交付待确认')
     assert.equal(view.chargedWithoutDelivery(undelivered), true)

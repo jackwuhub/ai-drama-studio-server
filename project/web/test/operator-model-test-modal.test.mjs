@@ -234,7 +234,7 @@ test('test panel renders real receipt fields and provides only read-only ambiguo
   assert.match(source, /v-if="issue"[^>]*:message="issue\.message" :description="issue\.description \|\| undefined"/)
   assert.match(source, /\{\{ progress\.label \}\}/)
   assert.match(source, /<CapabilityFields[^>]*:capability="capability"/)
-  assert.match(source, /v-if="textMode"[^>]*>[\s\S]*?<a-switch[^>]*v-model:checked="stream"/)
+  assert.match(source, /v-if="textMode && nonStreamingOnly"[^>]*>[^<]*非流式[^<]*<\/p>[\s\S]*v-else-if="textMode"[^>]*>[\s\S]*?<a-switch[^>]*v-model:checked="stream"/)
   assert.match(source, /将测试的接口：<code>\{\{ selectedRoute.method \}\} \{\{ selectedRoute.path \}\}/)
   assert.match(source, /label="实际测试接口"><code>\{\{ test.route.method \}\} \{\{ test.route.path \}\}/)
   assert.doesNotMatch(source, /operator-model-test-scope|其他售价版本/)

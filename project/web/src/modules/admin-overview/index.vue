@@ -8,7 +8,7 @@ import GenerationFlow from '../admin-generations/GenerationFlow.vue'
 import type { WorkspaceState } from '../../workspace/use-workspace'
 import { formatBusinessTime as time } from '../../shared/business-time.ts'
 import { activityChart, aiPressureChart, businessQueueChart, capabilityCount, capabilityKeys, capabilityName, dollarsChart, pointsChart, rankChart, rankSwatch } from './charts'
-import { availableHistory, count, decimal, gib, lastCoveredDay, percent, percentValue, pressureLatency, pressureTimeoutRate, queueStages, ratioPercent, totalCalls, validCount } from './presentation'
+import { availableHistory, count, decimal, gib, lastCoveredDay, percent, percentValue, pressureLatency, pressureTimeoutRate, queueStages, ratioPercent, totalCalls, validCount, workerExecutionCounts } from './presentation'
 
 const props = defineProps<{ state: WorkspaceState }>()
 const options = [1, 7, 30] as const
@@ -29,7 +29,6 @@ const historyError = ref('')
 let request: AbortController | undefined
 let historyRequest: AbortController | undefined
 let timer: number | undefined
-let overviewRefreshQueued = false
 
 const pressure = shallowRef<AdminOverviewAiPressure | null>(null)
 const pressureLoading = ref(false)
@@ -38,33 +37,23 @@ const pressureOption = computed(() => aiPressureChart(pressure.value))
 let pressureRequest: AbortController | undefined
 
 const queue = computed(() => live.value?.queue)
+const queueStale = computed(() => !!queue.value && (live.value?.queue_snapshot?.stale === true || !!error.value))
+const queueSampledAt = computed(() => live.value?.queue_snapshot?.sampled_at ?? null)
 const queueOption = computed(() => businessQueueChart(queue.value))
-const queueLabel = computed(() => `实时业务队列：${queueStages.map(({ key, label }) => `${label} ${count(queue.value?.[key])}`).join('，')}`)
+const queueLabel = computed(() => `实时生成任务：${queueStages.map(({ key, label }) => `${label} ${count(queue.value?.[key])}`).join('，')}`)
 const settlementDetails = [
   { key: 'billing_awaiting_bill', label: '等上游账单' },
   { key: 'billing_awaiting_evidence', label: '等计费凭证' },
   { key: 'flow_billing_ready', label: '待核算' },
   { key: 'billing_pending', label: '待入账' },
 ] as const
-const queueHelp = '文本流首次向下游成功转发后就计入处理中；异步任务从上游受理起计入，包含上游排队。待核算指响应计费数据已齐、尚未完成后台核算；待入账指应扣金额已确认、尚未入账。等账单超时和账单金额不一致可能是同一批任务，不能相加。0 表示没有任务，— 表示未取得该项数据。'
+const workerCounts = computed(() => workerExecutionCounts(live.value?.runtime?.worker))
+const queueHelp = '实时任务仅统计笑笑渠道。请求处理中包括正在提交或等待同步结果的任务；已受理包括开始回传的文本流和待交付的视频任务。待结算包含等待账单、计费凭证或入账的任务，交付失败后仍需核对的任务也计入。结算执行中显示本节点正在处理的工作数量，可能与待结算任务数不同。0 表示没有任务，— 表示未取得数据。'
 const pressureHelp = '仅统计当前 API 进程。下游是用户侧业务和模型网关请求，不含运营端和健康检查；上游是本进程向模型供应商发出的 HTTP 请求，包括后台轮询、对账和目录请求。每 5 秒按请求开始时间计数，快速完成的请求也会计入。P95 至少需要 5 个完成样本；超时率按已完成请求计算。'
 const pressureDirections = computed(() => [
   { label: '下游', sample: pressure.value?.downstream },
   { label: '上游', sample: pressure.value?.upstream },
 ])
-const worker = computed(() => live.value?.runtime?.worker)
-const workerStates = { idle: '空闲', busy: '执行中', stale: '心跳已超时', restarting: '重启中', not_configured: '未启用' }
-const workerErrorLabels: Record<string, string> = {
-  reconciliation_scan_failed: '读取待对账任务失败',
-  submission_timeout_scan_failed: '扫描提交超时任务失败',
-  submission_timeout_finalize_failed: '处理提交超时任务失败',
-  upstream_scope_unavailable: '上游凭证或服务范围不可用',
-  ledger_http_status: '上游账单接口返回异常状态',
-  reconciliation_pending: '账单核对暂未完成',
-}
-const workerActionPending = ref(false)
-const workerActionMessage = ref('')
-const workerActionError = ref('')
 const host = computed(() => live.value?.host)
 const hasHostSample = computed(() => percentValue(host.value?.cpu_percent) || percentValue(host.value?.memory_percent) || percentValue(host.value?.disk_percent) || validCount(host.value?.memory_total_bytes) || validCount(host.value?.memory_used_bytes))
 const history = computed(() => availableHistory(historyData.value))
@@ -157,10 +146,6 @@ async function load() {
     if (request === controller) {
       request = undefined
       loading.value = false
-      if (overviewRefreshQueued) {
-        overviewRefreshQueued = false
-        void load()
-      }
     }
   }
 }
@@ -219,27 +204,6 @@ async function loadPressure() {
     }
   }
 }
-function refreshAfterWorkerAction() {
-  if (request) overviewRefreshQueued = true
-  else void load()
-}
-async function controlWorker(action: 'run' | 'restart') {
-  if (workerActionPending.value || !worker.value?.control_available) return
-  workerActionPending.value = true
-  workerActionMessage.value = ''
-  workerActionError.value = ''
-  try {
-    if (action === 'run') await props.state.api.triggerAdminWorker()
-    else await props.state.api.restartAdminWorker()
-    workerActionMessage.value = action === 'run' ? '已提交立即执行请求' : '重启请求已受理'
-    refreshAfterWorkerAction()
-  } catch (cause) {
-    workerActionError.value = cause instanceof Error ? cause.message : 'Worker 操作失败'
-    refreshAfterWorkerAction()
-  } finally {
-    workerActionPending.value = false
-  }
-}
 function chooseDays(next: Days) {
   if (days.value === next) return
   historyRequest?.abort()
@@ -290,13 +254,13 @@ onBeforeUnmount(() => {
       <div>
         <div class="page-eyebrow">OPERATIONS / 工作空间</div>
         <h1>运营总览</h1>
-        <p class="muted">查看实时任务队列、API 压力与节点资源，按日追踪模型调用及已核实的消耗差额。</p>
+        <p class="muted">查看实时生成任务、API 压力与节点资源，按日追踪模型调用及已核实的消耗差额。</p>
       </div>
     </header>
 
     <section class="ops-group live-section" aria-labelledby="ops-live">
     <header class="section-heading group-heading">
-      <div><h2 id="ops-live">实时监控</h2><p class="muted">页面可见时每 5 秒刷新 · 不受历史日期范围影响</p></div>
+      <div><h2 id="ops-live">实时监控</h2><p class="muted">生成任务仅统计笑笑渠道 · 页面可见时每 5 秒刷新 · 不受历史日期范围影响</p></div>
       <div class="live-clock">
         <span>{{ refreshSeconds === null ? '自动刷新已暂停' : loading || pressureLoading ? '正在刷新…' : `${refreshSeconds} 秒后刷新` }}</span>
         <span class="muted" title="最近一次成功读取实时快照的时间">数据时刻 <time v-if="liveReceivedAt" :datetime="liveReceivedAt">{{ time(liveReceivedAt) }}</time><template v-else>—</template></span>
@@ -308,26 +272,25 @@ onBeforeUnmount(() => {
       <section class="ops-block queue-block" aria-labelledby="ops-queue">
         <header class="section-heading" data-workspace-reveal="content">
           <div class="live-title">
-            <h3 id="ops-queue">实时任务队列</h3>
+            <h3 id="ops-queue">实时生成任务</h3>
             <a-tooltip :title="queueHelp" :trigger="['hover', 'focus']">
-              <button type="button" class="live-help" aria-label="实时业务队列统计说明" aria-describedby="ops-queue-help">?</button>
+              <button type="button" class="live-help" aria-label="实时生成任务统计说明" aria-describedby="ops-queue-help">?</button>
             </a-tooltip>
             <span id="ops-queue-help" hidden>{{ queueHelp }}</span>
           </div>
-          <a-tag :color="queue && !error ? 'processing' : 'default'">{{ error && queue ? '上次读取' : queue ? '实时快照' : '快照不可用' }}</a-tag>
+          <a-tag :color="queueOption && !queueStale ? 'processing' : 'default'">{{ queueStale && queueOption ? '上次读取' : queueOption ? '实时快照' : loading && !live ? '正在读取' : '快照不可用' }}</a-tag>
         </header>
+        <p v-if="queueSampledAt" class="muted">任务快照时刻 <time :datetime="queueSampledAt">{{ time(queueSampledAt) }}</time><template v-if="queueStale"> · 刷新暂不可用</template></p>
         <div class="live-chart-slot queue-chart-slot" data-workspace-reveal="content">
           <EChart v-if="queueOption" class="chart-stage" :option="queueOption" :label="queueLabel" height="fill" />
-          <p v-else class="live-chart-placeholder muted">{{ loading && !live ? '正在读取队列…' : queue ? 'API 未返回当前版本的任务状态计数。' : '未取得任务队列快照，不能视为 0 单。' }}</p>
+          <p v-else class="live-chart-placeholder muted">{{ loading && !live ? '正在读取生成任务…' : queue ? 'API 未返回当前版本的任务状态计数。' : '未取得生成任务快照，不能视为 0 单。' }}</p>
         </div>
         <dl v-if="queue" class="queue-settlement" aria-label="结算明细" data-workspace-reveal="content">
           <div v-for="{ key, label } in settlementDetails" :key="key"><dt>{{ label }}</dt><dd>{{ count(queue[key]) }}</dd></div>
         </dl>
-        <dl class="queue-timeouts" aria-label="异常监控" data-workspace-reveal="content">
-          <div><dt>提交待确认超 15 分钟</dt><dd>{{ count(queue?.submit_unknown_stale) }}</dd></div>
-          <div><dt>待入账超 30 分钟</dt><dd>{{ count(queue?.settlement_pending_stale) }}</dd></div>
-          <div><dt>等上游账单超 30 分钟</dt><dd>{{ count(queue?.billing_awaiting_bill_stale) }}</dd></div>
-          <div><dt>账单金额不一致</dt><dd>{{ count(queue?.billing_mismatch) }}</dd></div>
+        <p class="queue-worker-heading muted">本节点 Worker · 正在执行</p>
+        <dl class="queue-workers" aria-label="本节点 Worker 当前执行数" data-workspace-reveal="content">
+          <div v-for="{ label, value } in workerCounts" :key="label"><dt>{{ label }}</dt><dd>{{ count(value) }}</dd></div>
         </dl>
       </section>
 
@@ -378,16 +341,24 @@ onBeforeUnmount(() => {
           </div>
         </header>
         <dl class="resource-list" data-workspace-reveal="content">
-          <div class="resource-metric">
-            <dt>CPU 使用率</dt><dd>{{ percent(host?.cpu_percent) }}</dd>
-            <meter v-if="percentValue(host?.cpu_percent)" min="0" max="100" :value="host.cpu_percent" aria-label="CPU 使用率" />
-          </div>
-          <div class="resource-metric">
-            <dt>内存使用率</dt><dd>{{ percent(host?.memory_percent) }}</dd>
-            <meter v-if="percentValue(host?.memory_percent)" min="0" max="100" :value="host.memory_percent" aria-label="内存使用率" />
-             <dd class="resource-capacity muted"><span>已用 {{ gib(host?.memory_used_bytes) }}</span><span>总量 {{ gib(host?.memory_total_bytes) }}</span></dd>
-          </div>
-          <div class="resource-metric">
+           <div class="resource-metric resource-ring-metric">
+             <dt>CPU 使用率</dt><dd class="resource-value">{{ percent(host?.cpu_percent) }}</dd>
+             <meter v-if="percentValue(host?.cpu_percent)" min="0" max="100" :value="host.cpu_percent" aria-label="CPU 使用率" />
+             <svg v-if="percentValue(host?.cpu_percent)" class="resource-ring" viewBox="0 0 100 100" aria-hidden="true">
+               <circle cx="50" cy="50" r="44" />
+               <circle class="resource-ring-fill" cx="50" cy="50" r="44" pathLength="100" :stroke-dasharray="`${host.cpu_percent} 100`" />
+             </svg>
+           </div>
+           <div class="resource-metric resource-ring-metric">
+             <dt>内存使用率</dt><dd class="resource-value">{{ percent(host?.memory_percent) }}</dd>
+             <meter v-if="percentValue(host?.memory_percent)" min="0" max="100" :value="host.memory_percent" aria-label="内存使用率" />
+             <svg v-if="percentValue(host?.memory_percent)" class="resource-ring" viewBox="0 0 100 100" aria-hidden="true">
+               <circle cx="50" cy="50" r="44" />
+               <circle class="resource-ring-fill" cx="50" cy="50" r="44" pathLength="100" :stroke-dasharray="`${host.memory_percent} 100`" />
+             </svg>
+              <dd class="resource-capacity muted"><span>已用 {{ gib(host?.memory_used_bytes) }}</span><span>总量 {{ gib(host?.memory_total_bytes) }}</span></dd>
+           </div>
+           <div class="resource-metric resource-disk">
             <dt>磁盘使用率</dt><dd>{{ percent(host?.disk_percent) }}</dd>
             <meter v-if="percentValue(host?.disk_percent)" min="0" max="100" :value="host.disk_percent" aria-label="磁盘使用率" />
              <dd class="resource-capacity muted"><span>已用 {{ gib(host?.disk_used_bytes) }}</span><span>总量 {{ gib(host?.disk_total_bytes) }}</span></dd>
@@ -399,31 +370,8 @@ onBeforeUnmount(() => {
            <span v-if="!percentValue(host?.cpu_percent) || !percentValue(host?.memory_percent) || !percentValue(host?.disk_percent)">缺失指标显示为 —</span>
          </p>
       </section>
-        <GenerationFlow class="live-flow" :queue="queue" />
+        <GenerationFlow class="live-flow" :queue="queue" :stale="queueStale" />
     </div>
-
-    <section class="ops-block worker-status" aria-labelledby="ops-worker">
-        <header class="worker-header">
-           <h3 id="ops-worker">本 API 节点后台执行</h3>
-          <div class="worker-controls"><a-space wrap>
-              <a-button size="small" :loading="workerActionPending" :disabled="!worker?.control_available || worker?.restarting" @click="controlWorker('run')">立即执行</a-button>
-              <a-popconfirm title="确认重启本 API 节点的对账 Worker？" description="当前处理中任务会先收到取消信号，等待任务退出后再启动 Worker。" ok-text="确认重启" cancel-text="取消" @confirm="controlWorker('restart')">
-                <a-button size="small" :loading="workerActionPending || worker?.restarting" :disabled="!worker?.control_available">重启 Worker</a-button>
-              </a-popconfirm>
-            </a-space><span v-if="!worker?.control_available" class="muted footnote">当前实例未启用可控 Worker。</span>
-          </div>
-        </header>
-        <div class="worker-metadata" data-workspace-reveal="content">
-          <p><a-tag :color="worker?.state === 'stale' ? 'orange' : worker?.state === 'busy' ? 'processing' : 'default'">{{ worker ? workerStates[worker.state] ?? '状态未知' : '暂无观测' }}</a-tag>
-            <template v-if="worker?.state === 'idle' || worker?.state === 'busy'">活跃对账循环 {{ count(worker.active) }} 个</template>
-          </p>
-           <p class="muted footnote">最近心跳：{{ time(worker?.heartbeat_at) }} · 仅显示此 API 进程内的后台执行状态。</p>
-           <p v-if="worker?.last_error" class="worker-last-error" :class="{ 'worker-error-recovered': worker.last_error.recovered_at }" role="status"><strong>{{ worker.last_error.recovered_at ? '历史扫描异常（已恢复）：' : '最近错误：' }}</strong>{{ workerErrorLabels[worker.last_error.code] ?? 'Worker 执行异常' }} · {{ time(worker.last_error.occurred_at) }}</p>
-          <p v-else class="muted footnote">最近错误：暂无记录</p>
-          <p v-if="workerActionMessage" class="muted footnote" role="status">{{ workerActionMessage }}，稍后刷新状态确认。</p>
-          <p v-if="workerActionError" class="worker-last-error" role="alert">{{ workerActionError }}</p>
-        </div>
-    </section>
 
     </section>
 
@@ -459,16 +407,16 @@ onBeforeUnmount(() => {
          <div class="analysis-controls" data-workspace-reveal="content">
            <a-segmented v-model:value="trendView" :options="panelViews" aria-label="每日使用趋势展示方式" />
         </div>
-         <div :key="trendView" class="analysis-viewport" data-workspace-reveal="content">
+          <div :key="trendView" class="analysis-viewport" data-workspace-reveal="content" :data-workspace-tab-content="trendView">
           <p v-if="!trend.length" class="empty-copy">{{ history ? '该范围内没有每日明细。' : '— 暂无可展示的历史数据' }}</p>
           <template v-else-if="trendView === 'chart'">
-            <EChart v-if="activityOption" :key="historyChartKey" class="chart-stage" :option="activityOption" label="每日分类调用堆叠图与调用总量，数值可切换列表查看" :height="300" />
+            <EChart v-if="activityOption" :key="historyChartKey" class="chart-stage" :option="activityOption" label="每日分类调用堆叠图与调用总量，数值可切换列表查看" :height="240" />
             <p v-else class="empty-copy">— 暂无可展示的历史数据</p>
           </template>
           <div v-else class="chart-scroll" data-local-table-scroll tabindex="0" role="region" aria-label="每日调用统计明细">
               <table>
                  <thead><tr><th scope="col">日期</th><th scope="col">调用总量</th><th v-for="key in shownCapabilities" :key="key" scope="col">{{ capabilityName(key) }}调用</th></tr></thead>
-                <tbody><tr v-for="day in trend" :key="day.date">
+                 <tbody><tr v-for="day in trend" :key="day.date" data-workspace-data-row>
                   <th scope="row">{{ day.date }}</th>
                    <template v-if="isCovered(day.date)"><td>{{ count(day.calls) }}</td><td v-for="key in shownCapabilities" :key="key">{{ count(capabilityCount(day, key)) }}</td></template>
                    <td v-else :colspan="1 + shownCapabilities.length">— 尚未覆盖</td>
@@ -486,7 +434,7 @@ onBeforeUnmount(() => {
          <div class="analysis-controls" data-workspace-reveal="content">
          <a-segmented v-model:value="rankingView" :options="panelViews" aria-label="模型排行展示方式" />
         </div>
-         <div :key="rankingView" class="analysis-viewport" data-workspace-reveal="content">
+          <div :key="rankingView" class="analysis-viewport" data-workspace-reveal="content" :data-workspace-tab-content="rankingView">
           <div v-if="rankingView === 'chart' && rankOption" class="rank-figure">
             <EChart :key="historyChartKey" class="chart-stage" :option="rankOption" label="按调用量排行，数值见明细" height="fill" />
             <ol class="rank-key" aria-label="排名前五的模型">
@@ -503,7 +451,7 @@ onBeforeUnmount(() => {
           <div v-else-if="rankingView === 'list' && ranking.length" class="chart-scroll" data-local-table-scroll tabindex="0" role="region" aria-label="模型排行明细">
               <table>
                  <thead><tr><th scope="col">名次</th><th scope="col">模型</th><th scope="col">分类</th><th scope="col">调用量（次）</th></tr></thead>
-                <tbody><tr v-for="(model, index) in ranking" :key="`${model.offering_id || model.model_id}:${model.capability}`">
+                 <tbody><tr v-for="(model, index) in ranking" :key="`${model.offering_id || model.model_id}:${model.capability}`" data-workspace-data-row>
                   <td>{{ count(index + 1) }}</td>
                   <th scope="row" :title="model.model_id">
                     <span class="model-identity"><ModelIcon :model-id="model.model_id || model.model_name" size="small" /><span>{{ model.model_name || model.model_id }}</span></span>
@@ -524,7 +472,7 @@ onBeforeUnmount(() => {
         <div><h3 id="ops-finance">消耗与利润</h3><p class="muted">利润仅统计能核对用量、退款和上游成本的任务；未知成本不按零计。</p></div>
         <a-segmented v-model:value="financeView" :options="panelViews" aria-label="消耗与利润展示方式" />
       </header>
-      <div :key="financeView" class="analysis-viewport" data-workspace-reveal="content">
+       <div :key="financeView" class="analysis-viewport" data-workspace-reveal="content" :data-workspace-tab-content="financeView">
       <div v-if="financeView === 'chart'" class="finance-charts">
         <div>
           <h4>积分收支</h4>
@@ -540,13 +488,14 @@ onBeforeUnmount(() => {
       <div v-else-if="coveredTrend.length" class="chart-scroll" data-local-table-scroll tabindex="0" role="region" aria-label="每日积分与利润明细">
           <table>
             <thead><tr><th scope="col">日期</th><th scope="col">实扣（积分）</th><th scope="col">退款（积分）</th><th scope="col">净额（积分）</th><th scope="col">折值（元）</th><th scope="col">净成本（元）</th><th scope="col">利润（元）</th><th scope="col">覆盖率</th></tr></thead>
-            <tbody><tr v-for="day in coveredTrend" :key="day.date"><th scope="row">{{ day.date }}</th><td>{{ decimal(day.charged_points) }}</td><td>{{ decimal(day.refunded_points) }}</td><td>{{ decimal(day.net_points) }}</td><td>{{ decimal(day.matched_points_usd) }}</td><td>{{ decimal(day.matched_upstream_usd) }}</td><td>{{ decimal(day.verified_difference_usd) }}</td><td>{{ ratioPercent(day.coverage_ratio) }}</td></tr></tbody>
+             <tbody><tr v-for="day in coveredTrend" :key="day.date" data-workspace-data-row><th scope="row">{{ day.date }}</th><td>{{ decimal(day.charged_points) }}</td><td>{{ decimal(day.refunded_points) }}</td><td>{{ decimal(day.net_points) }}</td><td>{{ decimal(day.matched_points_usd) }}</td><td>{{ decimal(day.matched_upstream_usd) }}</td><td>{{ decimal(day.verified_difference_usd) }}</td><td>{{ ratioPercent(day.coverage_ratio) }}</td></tr></tbody>
           </table>
       </div>
       <p v-else class="empty-copy">— 暂无可展示的每日积分与利润明细</p>
       </div>
       <p v-if="incompletePoints" class="muted footnote">历史服务尚未提供完整的实扣和退款数据。</p>
     </section>
+
 
     </section>
 
@@ -632,6 +581,7 @@ onBeforeUnmount(() => {
   .live-flow { grid-column: 1 / -1; }
 }
 .queue-block, .pressure-card { display: flex; flex-direction: column; }
+.queue-block { container: overview-queue / inline-size; }
 .host-card { display: flex; flex-direction: column; }
 .host-card > .host-sample { margin-block-start: auto; padding-block-start: 9px; }
 .live-chart-slot { position: relative; flex: 1 0 auto; min-width: 0; margin-top: 6px; }
@@ -641,10 +591,14 @@ onBeforeUnmount(() => {
 .queue-settlement > div { padding: 4px; border-radius: 6px; background: var(--pro-subtle); text-align: center; }
 .queue-settlement dt { color: var(--pro-muted); font-size: 11px; }
 .queue-settlement dd { margin: 0; font-weight: 650; font-variant-numeric: tabular-nums; }
-.queue-timeouts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 10px 0 0; }
-.queue-timeouts > div { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 8px; border: 1px solid var(--pro-line); border-radius: 12px; background: var(--pro-subtle); }
-.queue-timeouts dt { color: var(--pro-muted); font-size: 11px; }
-.queue-timeouts dd { margin: 0; color: var(--pro-warning-text); font-size: 16px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.queue-worker-heading { margin: 10px 0 0; font-size: 12px; }
+.queue-workers { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 6px 0 0; }
+@container overview-queue (width < 12rem) {
+  .queue-workers { grid-template-columns: minmax(0, 1fr); }
+}
+.queue-workers > div { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px; padding: 8px; border: 1px solid var(--pro-line); border-radius: 12px; background: var(--pro-subtle); }
+.queue-workers dt { color: var(--pro-muted); font-size: 11px; overflow-wrap: anywhere; }
+.queue-workers dd { margin: 0; font-size: 16px; font-weight: 650; font-variant-numeric: tabular-nums; text-align: end; white-space: nowrap; }
 .pressure-chart-slot { min-height: 112px; }
 .live-title { display: flex; align-items: center; gap: 6px; }
 .live-help { display: inline-grid; place-items: center; flex: none; width: 22px; height: 22px; padding: 0; border: 1px solid var(--pro-line); border-radius: 50%; color: var(--pro-muted); background: var(--pro-subtle); font: inherit; font-size: 12px; font-weight: 600; cursor: help; }
@@ -663,7 +617,7 @@ onBeforeUnmount(() => {
 .pressure-trend h4, .pressure-trend p { margin: 0; color: var(--pro-muted); font-size: 12px; }
 .pressure-trend strong { color: var(--pro-text); font-variant-numeric: tabular-nums; }
 .live-chart-placeholder { position: absolute; inset: 0; display: grid; place-content: center; margin: 0; padding: 8px; text-align: center; font-size: 12px; }
-.resource-list { display: grid; gap: 10px; margin: 12px 0 0; }
+.resource-list { display: grid; flex: 1 0 auto; gap: 10px; margin: 12px 0 0; }
 .resource-metric { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 6px 8px; padding: 9px 10px; background: var(--pro-subtle); border-radius: 8px; }
 .resource-metric dt { overflow-wrap: anywhere; }
 .resource-metric dd { margin: 0; font-variant-numeric: tabular-nums; }
@@ -671,17 +625,23 @@ onBeforeUnmount(() => {
 .resource-metric meter, .resource-capacity { grid-column: 1 / -1; }
 .resource-metric meter { display: block; width: 100%; height: 10px; accent-color: var(--pro-primary); }
 .resource-list meter::-webkit-meter-optimum-value { background: var(--pro-primary); }
+.resource-ring { display: none; }
+@container overview-live (640px <= width < 940px) {
+  .resource-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .resource-ring-metric { grid-row: 1; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(min-content, 1fr) auto; align-items: center; text-align: center; }
+  .resource-ring-metric + .resource-ring-metric { grid-column: 2; }
+  .resource-ring-metric dt { grid-area: 1 / 1; }
+  .resource-ring-metric .resource-value { grid-area: 2 / 1; justify-self: center; z-index: 1; font-size: clamp(12px, 3cqw, 19px); }
+  .resource-ring-metric meter { display: none; }
+  .resource-ring { display: block; grid-area: 2 / 1; justify-self: center; inline-size: min(100%, 134px); block-size: auto; aspect-ratio: 1; fill: none; stroke: var(--pro-control-line); stroke-width: 7; }
+  .resource-ring-fill { stroke: var(--pro-primary); transform: rotate(-90deg); transform-origin: center; }
+  .resource-ring-metric .resource-capacity { grid-area: 3 / 1; justify-content: center; }
+  .resource-disk { grid-row: 2; grid-column: 1 / 3; align-content: center; }
+}
 .resource-capacity, .sample-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; font-variant-numeric: tabular-nums; }
 .resource-capacity { font-size: 12px; }
 .resource-capacity > span, .sample-time time { white-space: nowrap; }
-.worker-header, .worker-controls, .worker-metadata { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; }
-.worker-header { justify-content: space-between; }
 .finance-charts h4 { margin: 0; color: var(--pro-text); font-size: 14px; }
-.worker-status { margin-block-start: 12px; padding-block: 12px; }
-.worker-metadata { margin-top: 7px; gap: 5px 12px; }
-.worker-metadata p, .worker-controls .footnote { margin: 0; }
-.worker-last-error { flex: 0 0 100%; padding-inline-start: 8px; border-inline-start: 2px solid var(--pro-warning-line); color: var(--pro-warning-text); font-size: 12px; overflow-wrap: anywhere; }
-.worker-error-recovered { border-color: var(--pro-line); color: var(--pro-muted); }
 .footnote { margin: 9px 0 0; font-size: 12px; }
 .model-identity { display: inline-flex; min-width: 0; align-items: center; gap: 5px; }
 .analysis-grid { grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr); align-items: stretch; }
@@ -690,7 +650,7 @@ onBeforeUnmount(() => {
 .analysis-controls > :deep(.ant-segmented) { margin-inline-start: auto; }
 .analysis-viewport { margin-top: 10px; min-width: 0; }
 .chart-scroll { max-height: min(320px, 55vh); overflow: auto; scrollbar-width: thin; }
-.analysis-grid .analysis-viewport { block-size: 300px; flex-shrink: 0; }
+.analysis-grid .analysis-viewport { block-size: 240px; flex-shrink: 0; }
 .analysis-grid .chart-scroll { max-height: 100%; }
 .analysis-grid .analysis-note { margin-block-start: auto; padding-block-start: 9px; font-size: 12px; line-height: 1.5; }
 .chart-scroll thead th { position: sticky; top: 0; z-index: 1; background: var(--pro-subtle); }

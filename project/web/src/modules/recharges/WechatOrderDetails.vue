@@ -20,7 +20,7 @@ const staleOrder = ref(false)
 const refundable = computed(() => order.value?.refundableFen ?? 0)
 const amountFen = computed(() => parseHundredths(refundAmount.value))
 const pending = computed(() => props.state.pendingRefundAmounts.get(props.orderId))
-const canOpenRefund = computed(() => !!order.value && !staleOrder.value && (pending.value != null || (refundable.value > 0 && order.value.canRefund)))
+const canOpenRefund = computed(() => props.state.paymentEnabled && !!order.value && !staleOrder.value && (pending.value != null || (refundable.value > 0 && order.value.canRefund)))
 let active = true
 onScopeDispose(() => { active = false })
 
@@ -128,8 +128,8 @@ async function confirmAction() {
     <a-alert v-if="feedback" class="wechat-feedback" :type="feedback.type" :message="feedback.text" show-icon />
     <template #footer>
       <a-button :disabled="busy" @click="emit('close')">关闭</a-button>
-      <a-button v-if="order" :disabled="busy" @click="action = 'query'">微信查单</a-button>
-      <a-button v-else :loading="loading" @click="loadOrder">重新加载</a-button>
+      <a-button v-if="order && state.paymentEnabled" :disabled="busy" @click="action = 'query'">微信查单</a-button>
+      <a-button v-else-if="!order" :loading="loading" @click="loadOrder">重新加载</a-button>
       <a-button v-if="canOpenRefund" type="primary" danger :disabled="busy" @click="openRefund">{{ pending != null ? '重试同一退款' : '退款' }}</a-button>
     </template>
   </a-modal>

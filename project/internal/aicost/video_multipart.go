@@ -20,20 +20,10 @@ import (
 const (
 	maxVideoUploadBytes        = 24 << 20
 	maxVideoMultipartBytes     = requestlimit.GenerationBytes
-	MaxVideoMultipartParts     = 256 // Total form parts, including scalar fields and files.
 	maxVideoPartAttributeBytes = 256
 	// Covers the boundary, fixed headers, and the escaped name and filename.
 	maxVideoPartOverhead = 1536
 )
-
-// VideoUpload defines an in-memory file part for video creation. Field is the
-// exact upstream form field name and may also be used for text parts.
-type VideoUpload struct {
-	Field       string
-	Filename    string
-	ContentType string
-	Data        []byte
-}
 
 // CreateVideoMultipartTracked submits video metadata and files in a single
 // multipart POST. Payload must be a JSON object with string, number, boolean,

@@ -73,6 +73,15 @@ test('media requests match valid paired settings and upload required local files
 const show = (capability, api, parameters = {}) => guideModel({ capability, api, parameters }, value => value)
 const route = (protocol, endpoint, details = {}) => ({ protocol, endpoint, mode: 'native', streaming: false, async: false, ...details })
 
+test('one configured image offering documents both routes with the saved upload limit', () => {
+  const upload = { name: 'image', required: true, max_count: 1, max_bytes: 8 << 20, mime_types: ['image/webp'] }
+  const { routes } = show('image_generation', [route('openai_images', '/v1/images/generations'),
+    route('openai_images', '/v1/images/edits', { media_inputs: { image: 1 }, image_upload: upload })])
+  assert.equal(routes.length, 2)
+  assert.deepEqual(routes[0].files, [])
+  assert.deepEqual(routes[1].files, [{ field: 'image', filename: 'input.webp', required: true }])
+})
+
 test('text instructions respect the published protocols and streaming flags', () => {
   const result = show('text', [
     route('anthropic_messages', '/v1/messages'),
@@ -133,6 +142,26 @@ test('upscale instructions advertise only local video, fixed resolution and FPS'
 
 const field = (route, key) => route.fields.find(field => field.key === key)
 const slot = (name, mime_types, max_count, max_bytes, required = false) => ({ name, mime_types, max_count, max_bytes, required })
+
+test('video guide copies the enabled audio toggle as an actual boolean', () => {
+  const api = [route('openai_videos', '/v1/videos')]
+  for (const [spec, expected] of [[{type:'boolean', default:false}, false], [{type:'boolean', required:true}, true], [{type:'boolean'}, undefined], ['audio-reference', undefined]]) {
+    const { routes: [video] } = show('video_generation', api, { audio:spec })
+    assert.equal(JSON.parse(guideConnection(video, 'video-fixture', PUBLIC_GATEWAY).json).audio, expected)
+  }
+})
+
+test('guide shows configured Gemini options and OpenAI reference image arrays', () => {
+  const [{ routes: [native] }, { routes: [edit] }] = [
+    show('image_generation', [route('gemini_generate_content', '/v1beta/models/{id}:generateContent', { mode:'adapted' })],
+      { size:{ values:['2K'], default:'2K' }, aspect_ratio:{ values:['16:9'], default:'16:9' } }),
+    show('image_edit', [route('openai_images', '/v1/images/edits', { image_upload:slot('image', ['image/png'], 3, 100_000, true) })]),
+  ]
+  const example = guideConnection(native, 'gemini-fixture', PUBLIC_GATEWAY)
+  assert.deepEqual(JSON.parse(example.json).generationConfig.imageConfig, { imageSize:'2K', aspectRatio:'16:9' })
+  assert.ok(edit.fields.some(field => field.key === 'image[]'))
+  assert.equal(guideConnection(edit, 'openai-fixture', PUBLIC_GATEWAY).requiredFiles[0].field, 'image[]')
+})
 
 test('published text routes ignore legacy image options but keep token defaults', () => {
   const text = guideModel({ capability: 'text', max_output_tokens: 256,

@@ -6,10 +6,9 @@ import (
 	"testing"
 	"time"
 
-	"ai-drama-studio-server/internal/aicost"
 	"ai-drama-studio-server/internal/models"
 	"ai-drama-studio-server/internal/pricing"
-	"ai-drama-studio-server/internal/wallet"
+	"ai-drama-studio-server/internal/upstreammedia"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
@@ -25,55 +24,27 @@ func upscaleRequest(t *testing.T) PostpayRequest {
 	t.Helper()
 	_, req, err := prepareGeneration(SubmitRequest{UserID: testUser, KeyID: testKey, ModelID: upscaleModelFixture,
 		Capability: "video_generation", IdempotencyKey: "upscale-1", Body: json.RawMessage(upscaleParamsFixture),
-		rawMedia: RawVideo, autoQuote: true, videoFiles: []aicost.VideoUpload{{Field: "videos", ContentType: "video/mp4", Data: []byte{1, 2, 3}}}})
+		rawMedia: RawVideo, autoQuote: true, videoFiles: []upstreammedia.VideoUpload{{Field: "videos", ContentType: "video/mp4", Data: []byte{1, 2, 3}}}})
 	if err != nil || req.autoQuote || req.videoUpscale != "720p" || string(req.RequestParameters) != upscaleParamsFixture {
 		t.Fatalf("unexpected admission %+v: %v", req, err)
 	}
 	return req
 }
 
-func TestUpscaleAdmitsWithoutQuoteOrHoldAndEnforcesFunding(t *testing.T) {
-	for _, tc := range []struct {
-		name        string
-		constraints string
-		balance     string
-		wantErr     error
-	}{
-		{"upscale", upscaleConstraintsFixture, "0.000001", nil},
-		{"nonpositive balance", upscaleConstraintsFixture, "0", wallet.ErrInsufficientPoints},
-		{"no frozen marker", `{}`, "0.000001", ErrAdmission},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+func TestUpscaleRejectsNewSubmissionWithoutProvableSourceDuration(t *testing.T) {
+	for name, constraints := range map[string]string{"unbounded source": upscaleConstraintsFixture, "no frozen marker": `{}`} {
+		t.Run(name, func(t *testing.T) {
 			req := upscaleRequest(t)
 			now := time.Now().UTC()
-			activation := activationStep(now, req.Capability, req.Endpoint, "", []byte(tc.constraints), []byte(videoBillingRule))
+			activation := activationStep(now, req.Capability, req.Endpoint, "", []byte(constraints), []byte(videoBillingRule))
 			activation.row.values[3] = upscaleScopeFixture
 			activation.row.values[4] = upscaleModelFixture
 			activation.row.values[7] = []byte(upscaleCatalogFixture)
-			steps := append(initialStoreSteps(), rowStep("public.schema_migrations", true), rowStep("public.model_offerings", testOffering),
-				admissionTimeStep(req.KeyID, now), activationSchemaStep(true), activation)
-			if tc.constraints == upscaleConstraintsFixture {
-				key := rowStep("ELSE COALESCE(q.max_points,r.max_points,ac.max_points", true)
-				key.queryArgs = func(args []any) {
-					if args[0] != testKey || args[2] != testOffering || args[3] != "" {
-						t.Fatalf("Key gate invented a ceiling or widened scope: %v", args)
-					}
-				}
-				steps = append(steps, activationSchemaStep(true), lockKeyForAdmissionStep(), key, walletFundingStep(t, "0", tc.balance))
-			}
-			if tc.wantErr == nil {
-				intent := rowStep("INSERT INTO public.generation_jobs", testJob)
-				intent.queryArgs = func(args []any) {
-					if args[2] != "" || args[9] != "0" || args[10] != "0.000000" || string(args[8].(json.RawMessage)) != upscaleParamsFixture {
-						t.Fatalf("unexpected persisted quote, hold, or request data: %v", args)
-					}
-				}
-				steps = append(steps, intent, rowStep("dispatch_activation_id", testCall))
-			}
+			steps := append(initialStoreSteps(), admissionSchemaStep(true, false, true), rowStep("public.model_offerings", testOffering),
+				admissionTimeStep(req.KeyID, now), activation)
 			tx := &storeTx{t: t, steps: steps}
 			job, err := (Store{}).AdmitPostpayTx(t.Context(), tx, req)
-			if !errors.Is(err, tc.wantErr) || len(tx.steps) != 0 || tc.wantErr == nil &&
-				(job.CallID != testCall || job.activationID != testActivation || job.Price.Rule.Unit != pricing.Second || string(job.rawParameters) != upscaleParamsFixture) {
+			if !errors.Is(err, ErrAdmission) || len(tx.steps) != 0 || job.CallID != "" {
 				t.Fatalf("job=%+v err=%v remaining=%d", job, err, len(tx.steps))
 			}
 		})

@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"time"
 
-	"ai-drama-studio-server/internal/aicost"
 	"ai-drama-studio-server/internal/apikey"
 	"ai-drama-studio-server/internal/generation"
 	"ai-drama-studio-server/internal/jobs"
@@ -18,6 +17,7 @@ import (
 	"ai-drama-studio-server/internal/skills"
 	"ai-drama-studio-server/internal/tempassets"
 	"ai-drama-studio-server/internal/textstream"
+	"ai-drama-studio-server/internal/upstreammedia"
 	"ai-drama-studio-server/internal/wallet"
 	"github.com/gin-gonic/gin"
 )
@@ -152,12 +152,12 @@ func submitGenerationFor(c *gin.Context, service GenerationService, userID, keyI
 		return
 	}
 	var input struct {
-		ModelID    string                   `json:"model_id"`
-		Capability string                   `json:"capability"`
-		QuoteID    string                   `json:"quote_id"`
-		Body       json.RawMessage          `json:"body"`
-		Skill      *generation.SkillContext `json:"skill"`
-		SkillID    string                   `json:"validation_skill_id"`
+		ModelID    string          `json:"model_id"`
+		Capability string          `json:"capability"`
+		QuoteID    string          `json:"quote_id"`
+		Body       json.RawMessage `json:"body"`
+		Skill      json.RawMessage `json:"skill"`
+		SkillID    string          `json:"validation_skill_id"`
 	}
 	body, err := limitGenerationBody(c)
 	if err == nil {
@@ -182,6 +182,10 @@ func submitGenerationFor(c *gin.Context, service GenerationService, userID, keyI
 		authError(c, http.StatusUnprocessableEntity, "INVALID_INPUT", "需要模型、生成类型和请求参数")
 		return
 	}
+	if len(input.Skill) != 0 {
+		authError(c, http.StatusUnprocessableEntity, "INVALID_INPUT", "Skill 调用请使用 POST /v1/chat/completions")
+		return
+	}
 	var emit func([]byte) error
 	switch input.Capability {
 	case "text":
@@ -201,7 +205,7 @@ func submitGenerationFor(c *gin.Context, service GenerationService, userID, keyI
 		authError(c, http.StatusUnprocessableEntity, "INVALID_INPUT", "无效生成类型")
 		return
 	}
-	if (!operatorValidation && input.SkillID != "") || (operatorValidation && input.Skill != nil) {
+	if !operatorValidation && input.SkillID != "" {
 		generationError(c, generation.ErrStoreInput)
 		return
 	}
@@ -212,7 +216,7 @@ func submitGenerationFor(c *gin.Context, service GenerationService, userID, keyI
 	}
 	request := generation.SubmitRequest{
 		UserID: userID, KeyID: keyID, ModelID: model.LegacyID, AcceptedModel: model, Capability: input.Capability,
-		QuoteID: input.QuoteID, IdempotencyKey: key, Body: input.Body, Skill: input.Skill,
+		QuoteID: input.QuoteID, IdempotencyKey: key, Body: input.Body,
 	}
 	if input.SkillID != "" {
 		if !requiredID(c, input.SkillID) {
@@ -241,6 +245,11 @@ func writeGenerationResponse(c *gin.Context, result generation.SubmitResult, err
 	if err != nil {
 		if !c.Writer.Written() {
 			if result.JobID != "" {
+				if result.UpstreamHTTPStatus != 0 && len(result.UpstreamErrorBody) > 0 {
+					status, code, message, _ := publicUpstreamTextError(result.UpstreamHTTPStatus, result.UpstreamErrorBody)
+					c.JSON(status, gin.H{"error": gin.H{"code": code, "message": message}, "job_id": result.JobID, "status": result.Status})
+					return
+				}
 				status, code, message := generationErrorDetails(err)
 				c.JSON(status, gin.H{"error": gin.H{"code": code, "message": message}, "job_id": result.JobID, "status": result.Status})
 				return
@@ -281,7 +290,7 @@ func generationErrorDetails(err error) (int, string, string) {
 	case errors.Is(err, tempassets.ErrQuota):
 		return http.StatusTooManyRequests, "INPUT_STORAGE_QUOTA", "临时素材空间已达限额，请稍后重试"
 	case errors.Is(err, generation.ErrStoreInput), errors.Is(err, jobs.ErrInvalid), errors.Is(err, models.ErrCatalogInput),
-		errors.Is(err, aicost.ErrVideoInput), errors.Is(err, aicost.ErrImageInput), errors.Is(err, textstream.ErrRequest):
+		errors.Is(err, upstreammedia.ErrVideoInput), errors.Is(err, upstreammedia.ErrImageInput), errors.Is(err, textstream.ErrRequest):
 		return http.StatusUnprocessableEntity, "INVALID_INPUT", "输入不符合要求"
 	case errors.Is(err, generation.ErrValidationSkill):
 		return http.StatusUnprocessableEntity, "VALIDATION_SKILL_UNAVAILABLE", "所选 Skill 未发布或不适用于当前模型能力"
@@ -304,10 +313,10 @@ func generationErrorDetails(err error) (int, string, string) {
 		return http.StatusConflict, "CONFLICT", "任务状态不支持此操作"
 	case errors.Is(err, generation.ErrReconciliation):
 		return http.StatusBadGateway, "RECONCILIATION_REQUIRED", "生成结果待核对，请查询任务状态"
-	case errors.Is(err, generation.ErrServiceUnavailable), errors.Is(err, aicost.ErrCredential), errors.Is(err, textstream.ErrCredential), errors.Is(err, models.ErrCatalogStorage):
+	case errors.Is(err, generation.ErrServiceUnavailable), errors.Is(err, upstreammedia.ErrCredential), errors.Is(err, textstream.ErrCredential), errors.Is(err, models.ErrCatalogStorage):
 		return http.StatusServiceUnavailable, "GENERATION_UNAVAILABLE", "生成服务暂不可用"
-	case errors.Is(err, generation.ErrEvidence), errors.Is(err, aicost.ErrTransport), errors.Is(err, aicost.ErrResponse),
-		errors.Is(err, aicost.ErrStatus), errors.Is(err, textstream.ErrTransport):
+	case errors.Is(err, generation.ErrEvidence), errors.Is(err, upstreammedia.ErrTransport), errors.Is(err, upstreammedia.ErrResponse),
+		errors.Is(err, upstreammedia.ErrStatus), errors.Is(err, textstream.ErrTransport):
 		return http.StatusBadGateway, "UPSTREAM_ERROR", "生成服务未能确认结果，请查询任务状态"
 	default:
 		return http.StatusInternalServerError, "INTERNAL_ERROR", "服务暂时不可用"

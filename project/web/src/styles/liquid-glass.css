@@ -4,11 +4,13 @@
   --material-inset-radius: 14px;
   --material-edge: #15283922;
   --material-highlight: #ffffffa6;
+  --material-reading-highlight: #ffffff60;
   --material-depth: #15283917;
   --material-float-depth: #1528392e;
-  --material-shadow: inset 0 1px var(--material-highlight), 0 6px 22px var(--material-depth);
+  --material-shadow: inset 0 1px var(--material-reading-highlight), 0 6px 22px var(--material-depth);
   --material-float-shadow: inset 0 1px var(--material-highlight), 0 12px 36px var(--material-float-depth);
-  --material-surface: var(--pro-surface);
+  --material-reading-color: #e8ecf1;
+  --material-surface: var(--material-reading-color);
   --material-inset: var(--pro-subtle);
   --material-float: var(--pro-elevated);
   --material-drawer: var(--pro-elevated);
@@ -16,10 +18,11 @@
   --material-popup-opacity: 46%;
   --material-popup-filter: none;
   --material-mask: #101c303d;
-  --material-reading-opacity: 0%;
+  --material-reading-opacity: 84%;
   --material-float-opacity: 78%;
   --material-drawer-opacity: 59%;
   --material-sheen: linear-gradient(155deg, #ffffff26, transparent 42%, #ffffff0a);
+  --material-reading-sheen: linear-gradient(155deg, #ffffff12, transparent 42%, #ffffff05);
   --material-control-fill: var(--pro-subtle);
   --material-control-hover: var(--pro-tint);
   --material-control-pressed: var(--pro-raised);
@@ -32,8 +35,11 @@
   --material-option-shadow: inset 0 0 0 1px var(--material-option-edge), inset 0 1px var(--material-control-edge), 0 1px 3px var(--material-depth);
 }
 :root[data-workspace-glass][data-theme='dark'] {
+  --material-reading-color: var(--pro-surface);
+  --material-reading-opacity: 0%;
   --material-edge: #ffffff1f;
   --material-highlight: #ffffff12;
+  --material-reading-highlight: var(--material-highlight);
   --material-depth: #00000029;
   --material-float-depth: #00000055;
   --material-mask: #02071165;
@@ -42,6 +48,7 @@
   --material-popup-opacity: 62%;
   --material-control-edge: #ffffff14;
   --material-sheen: linear-gradient(155deg, #ffffff12, transparent 42%, #ffffff05);
+  --material-reading-sheen: var(--material-sheen);
 }
 
 /* Reading surfaces use a translucent shell; nested tiles and data stay solid. */
@@ -51,7 +58,7 @@
   border-color: var(--material-edge);
   border-radius: var(--material-radius);
   background: var(--material-surface);
-  background-image: var(--material-sheen);
+  background-image: var(--material-reading-sheen);
   box-shadow: var(--material-shadow);
 }
 :root[data-workspace-glass] .pro-content .overview-heading { color: var(--pro-text); }
@@ -286,7 +293,7 @@
   }
   @supports (background: color-mix(in srgb, white 90%, transparent)) {
     :root[data-workspace-glass] {
-      --material-surface: color-mix(in srgb, var(--pro-surface) var(--material-reading-opacity), transparent);
+      --material-surface: color-mix(in srgb, var(--material-reading-color) var(--material-reading-opacity), transparent);
       --material-float: color-mix(in srgb, var(--pro-elevated) var(--material-float-opacity), transparent);
       --material-drawer: color-mix(in srgb, var(--pro-elevated) var(--material-drawer-opacity), transparent);
       --material-popup: color-mix(in srgb, var(--pro-elevated) var(--material-popup-opacity), transparent);
@@ -312,7 +319,7 @@
 @keyframes glass-popup-in { from { translate: 0 3px; } to { translate: none; } }
 @media (prefers-reduced-transparency: reduce), (forced-colors: active) {
   :root[data-workspace-glass] {
-    --material-surface: var(--pro-surface);
+    --material-surface: var(--material-reading-color);
     --material-float: var(--pro-elevated);
     --material-drawer: var(--pro-elevated);
     --material-popup: var(--pro-elevated);
@@ -321,6 +328,7 @@
     --material-shadow: none;
     --material-float-shadow: none;
     --material-sheen: linear-gradient(transparent, transparent);
+    --material-reading-sheen: var(--material-sheen);
     --material-control-fill: var(--pro-subtle);
     --material-control-hover: var(--pro-tint);
     --material-control-pressed: var(--pro-raised);

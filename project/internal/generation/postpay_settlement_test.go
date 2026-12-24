@@ -188,7 +188,7 @@ func TestLegacyFixedFeeSettlementConsumesHoldAndReplays(t *testing.T) {
 
 func TestDefinitiveFailureReleasesPostpayHoldOnce(t *testing.T) {
 	locks := []storeStep{rowStep("FOR NO KEY UPDATE OF u", testUser), rowStep("FOR UPDATE", "2.000000")}
-	steps := append(locks, writeStep("UPDATE public.upstream_calls"))
+	steps := append(locks, writeStep("UPDATE public.upstream_calls"), rowStep("SELECT xiaoxiao_statement_quota_per_cny", false))
 	steps = append(steps, postpayWalletSteps("-1.000000")...)
 	steps = append(steps, writeStep("UPDATE public.wallets"), storeStep{sql: "INSERT INTO public.wallet_ledger", exec: func(args []any) (pgconn.CommandTag, error) {
 		if args[2] != "generation_release" || args[3] != testJob || args[4] != "2.000000" || args[5] != "-2.000000" || args[6] != "1.000000" || args[7] != "7.000000" {

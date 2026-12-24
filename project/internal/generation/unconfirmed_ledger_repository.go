@@ -7,8 +7,9 @@ import (
 	"math/big"
 	"time"
 
-	"ai-drama-studio-server/internal/aicosttest"
 	"ai-drama-studio-server/internal/models"
+	"ai-drama-studio-server/internal/upstream"
+	"ai-drama-studio-server/internal/workermetrics"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -23,14 +24,14 @@ const claimUnconfirmedLedgerSQL = `WITH candidate AS (
   FROM public.generation_jobs j JOIN public.upstream_calls c ON c.job_id=j.id AND c.sequence_no=1
   LEFT JOIN public.price_versions p ON ` + dispatchPriceJoinSQL + `
   LEFT JOIN public.unconfirmed_submission_checks a ON a.call_id=c.id
-   WHERE j.reservation_id IS NULL AND ` + dispatchProvenanceSQL + `
+   WHERE j.reservation_id IS NULL AND ` + dispatchProvenanceSQL + ` AND NOT (` + dispatchStatementPricedSQL + `)
      AND ((` + ledgerRecoverableMediaSQL + ` AND c.submitted_at <= statement_timestamp()-interval '5 minutes')
        OR (` + mediaNoChargeTerminalSQL + ` AND GREATEST(j.updated_at,j.completed_at) >= statement_timestamp()-interval '24 hours'
            AND (a.call_id IS NULL OR a.checked_at <= statement_timestamp()-interval '30 minutes'))
        OR (` + ledgerDeadlineMediaSQL + ` AND j.completed_at >= statement_timestamp()-interval '24 hours')
-       OR (NOT (` + dispatchResponsePricedSQL + `)
-     AND ((j.status='submit_unknown' AND c.status='unknown' AND c.submitted_at <= statement_timestamp()-interval '10 minutes')
-        OR (j.status='running' AND to_jsonb(c)->>'observed_result' IS NULL AND c.submitted_at <= statement_timestamp()-interval '5 minutes')
+     OR ((j.status='submit_unknown' AND c.status='unknown' AND c.submitted_at <= statement_timestamp()-interval '10 minutes')
+         OR (j.status='running' AND to_jsonb(c)->>'observed_result' IS NULL AND c.submitted_at <= statement_timestamp()-interval '5 minutes'
+             AND NOT (j.capability='text' AND c.status='running' AND j.updated_at > statement_timestamp()-interval '5 minutes'))
         OR (j.status='settlement_pending' AND c.status='succeeded')
          OR (j.status='failed' AND to_jsonb(j)->>'error_code'='DELIVERY_DEADLINE_EXCEEDED' AND NOT (` + ledgerMediaCapabilitySQL + `)))
      AND NOT EXISTS (SELECT 1 FROM public.wallet_ledger l WHERE l.entry_type='generation_charge' AND l.source_id=j.id AND l.user_id=j.user_id)))
@@ -51,7 +52,16 @@ const saveUnconfirmedLedgerSQL = `UPDATE public.unconfirmed_submission_checks a 
  FROM public.upstream_calls c
  WHERE a.call_id=$1 AND a.call_id=c.id AND c.upstream_request_id=$4`
 
-func (s *Service) checkOutstandingLedger(ctx context.Context, logger *slog.Logger) {
+func (s *Service) checkOutstandingLedger(ctx context.Context, logger *slog.Logger, monitors ...*workermetrics.Reconciliation) {
+	var monitor *workermetrics.Reconciliation
+	if len(monitors) > 0 {
+		monitor = monitors[0]
+	}
+	failed := func(code workermetrics.ErrorCode) {
+		if !errors.Is(ctx.Err(), context.Canceled) {
+			monitor.RecordError(code, time.Now())
+		}
+	}
 	var call unconfirmedLedgerCall
 	err := s.updateDispatch(ctx, func(r repository) error {
 		var installed bool
@@ -65,33 +75,45 @@ func (s *Service) checkOutstandingLedger(ctx context.Context, logger *slog.Logge
 		return err
 	})
 	if err != nil {
+		failed(workermetrics.ErrorScanFailed)
 		logger.Warn("outstanding generation ledger scan failed")
 		return
 	}
+	monitor.ScanRecovered(workermetrics.ErrorScanFailed, time.Now())
 	if call.call == "" {
 		return
 	}
+	monitor.StartTask(time.Now())
+	defer func() { monitor.FinishTask(time.Now()) }()
 	d, err := s.lookup(ctx, call.owner, "", call.job, false)
 	if err != nil || d.CallID != call.call || d.RequestID != call.request {
+		if err != nil {
+			failed(workermetrics.ErrorWorkerTaskFailed)
+		}
 		return
 	}
 	contract, price, err := readContract(d)
 	if err != nil {
+		failed(workermetrics.ErrorWorkerTaskFailed)
 		return
 	}
 	responsePriced := contract.BillingMode == models.BillingResponseUsage
 	usage, err := s.readOriginalLedger(ctx, d)
 	if err != nil {
 		if errors.Is(err, ErrServiceUnavailable) {
+			failed(workermetrics.ErrorUpstreamScopeUnavailable)
 			logger.Warn("outstanding generation ledger unavailable", "job_id", call.job)
 			return
 		}
-		if !responsePriced && errors.Is(err, aicosttest.ErrUsageConflict) {
+		if !responsePriced && errors.Is(err, upstream.ErrUsageConflict) {
 			s.recordLedgerConflict(ctx, logger, call)
 			return
 		}
+		if errors.Is(err, upstream.ErrUsageStatus) {
+			failed(workermetrics.ErrorLedgerHTTPStatus)
+		}
 		logger.Debug("outstanding generation ledger not confirmed", "job_id", call.job,
-			"rate_limited", errors.Is(err, aicosttest.ErrUsageRateLimited))
+			"rate_limited", errors.Is(err, upstream.ErrUsageRateLimited))
 		return
 	}
 	consume, refund, ok := verifiedLedgerBill(usage, contract.Billing.QuotaPerUSD)
@@ -102,6 +124,7 @@ func (s *Service) checkOutstandingLedger(ctx context.Context, logger *slog.Logge
 		return
 	}
 	if _, err := s.recoverLedgerTask(ctx, call, d, usage); err != nil {
+		failed(workermetrics.ErrorWorkerTaskFailed)
 		logger.Warn("generation ledger task recovery deferred", "job_id", call.job)
 	}
 	if d.Status == string(Failed) && isGeneratedMedia(d.Capability) {
@@ -112,6 +135,7 @@ func (s *Service) checkOutstandingLedger(ctx context.Context, logger *slog.Logge
 			return err
 		})
 		if err != nil {
+			failed(workermetrics.ErrorWorkerTaskFailed)
 			logger.Warn("late media bill audit deferred", "job_id", call.job)
 		} else if auditOnly && usage.ConsumeUSD.Cmp(usage.RefundUSD) > 0 {
 			logger.Info("undelivered media has verified upstream cost", "job_id", call.job)
@@ -122,19 +146,11 @@ func (s *Service) checkOutstandingLedger(ctx context.Context, logger *slog.Logge
 		return
 	}
 	evidence := PostpayEvidence{Source: "upstream_log", UpstreamEventID: call.request, ConsumeRaw: consume, RefundRaw: refund}
-	if isGeneratedMedia(d.Capability) && (d.Status == string(SubmitUnknown) || d.Status == string(Running)) {
-		if err := s.updateDispatch(ctx, func(r repository) error { return r.auditActiveMediaBill(ctx, call, evidence) }); err != nil {
-			logger.Warn("active media bill audit deferred", "job_id", call.job)
-		}
-		return
-	}
-	if responsePriced {
-		return
-	}
 	err = s.updateDispatch(ctx, func(r repository) error {
 		return r.applyWorkerBill(ctx, call, d, price, evidence)
 	})
 	if err != nil {
+		failed(workermetrics.ErrorWorkerTaskFailed)
 		logger.Warn("generation ledger settlement deferred", "job_id", call.job)
 	}
 }
@@ -154,14 +170,14 @@ func (s *Service) recordLedgerConflict(ctx context.Context, logger *slog.Logger,
 	}
 }
 
-func verifiedLedgerBill(usage aicosttest.UsageSummary, quota uint64) (string, string, bool) {
+func verifiedLedgerBill(usage upstream.UsageSummary, quota uint64) (string, string, bool) {
 	if quota == 0 || usage.QuotaPerUSD == nil || usage.QuotaPerUSD.Cmp(new(big.Int).SetUint64(quota)) != 0 {
 		return "", "", false
 	}
 	return unconfirmedLedgerAmounts(usage)
 }
 
-func unconfirmedLedgerAmounts(usage aicosttest.UsageSummary) (string, string, bool) {
+func unconfirmedLedgerAmounts(usage upstream.UsageSummary) (string, string, bool) {
 	if usage.LogCount <= 0 || usage.ConsumeUSD == nil || usage.RefundUSD == nil ||
 		usage.RefundUSD.Sign() < 0 || usage.ConsumeUSD.Cmp(usage.RefundUSD) < 0 {
 		return "", "", false
@@ -173,7 +189,9 @@ func unconfirmedLedgerAmounts(usage aicosttest.UsageSummary) (string, string, bo
 		c.Cmp(usage.ConsumeUSD) == 0 && r.Cmp(usage.RefundUSD) == 0
 }
 
-func (s *Service) runOutstandingLedgerChecks(ctx context.Context, logger *slog.Logger, manual <-chan struct{}) {
+func (s *Service) runOutstandingLedgerChecks(ctx context.Context, logger *slog.Logger, manual <-chan struct{}, monitor *workermetrics.Reconciliation) {
+	defer monitor.Stop()
+	monitor.Heartbeat(time.Now())
 	ticker := time.NewTicker(30 * time.Second)
 	defer ticker.Stop()
 	for {
@@ -183,8 +201,9 @@ func (s *Service) runOutstandingLedgerChecks(ctx context.Context, logger *slog.L
 		case <-ticker.C:
 		case <-manual:
 		}
+		monitor.Heartbeat(time.Now())
 		work, cancel := context.WithTimeout(ctx, 15*time.Second)
-		s.checkOutstandingLedger(work, logger)
+		s.checkOutstandingLedger(work, logger, monitor)
 		cancel()
 	}
 }

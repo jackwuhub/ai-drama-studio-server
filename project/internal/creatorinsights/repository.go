@@ -56,20 +56,22 @@ ORDER BY j.created_at DESC,j.id DESC LIMIT $8`
 // to the unfiltered series and are never guessed into a job, key or model.
 const pointDetailsSQL = `SELECT l.id::text,l.occurred_at,COALESCE(legacy.id,j.id)::text,COALESCE(legacy.offering_id,j.offering_id)::text,
   k.alias,COALESCE(legacy.capability,j.capability),COALESCE(legacy.status,j.status),
-  CASE l.entry_type WHEN 'generation_charge' THEN 'charge' ELSE 'refund' END,
+  CASE WHEN l.entry_type='generation_charge' OR (l.entry_type='generation_statement_adjustment' AND l.delta_available+l.delta_reserved<0) THEN 'charge' ELSE 'refund' END,
   (-(l.delta_available+l.delta_reserved))::text
 FROM public.wallet_ledger l
 LEFT JOIN public.audit_events a ON l.entry_type='generation_refund' AND a.id=l.source_id
   AND a.action='generation.refunded' AND a.resource_type='generation_job' AND a.outcome='succeeded'
 LEFT JOIN public.generation_jobs legacy ON l.entry_type='generation_charge' AND legacy.reservation_id=l.source_id AND legacy.user_id=l.user_id
+LEFT JOIN public.xiaoxiao_billing_adjustments x ON l.entry_type='generation_statement_adjustment' AND x.id=l.source_id
 LEFT JOIN public.generation_jobs j ON legacy.id IS NULL AND j.user_id=l.user_id
-  AND j.id=CASE WHEN l.entry_type='generation_charge' THEN l.source_id ELSE a.resource_id END
-  AND (l.entry_type='generation_refund' OR j.reservation_id IS NULL)
+  AND j.id=CASE WHEN l.entry_type='generation_charge' THEN l.source_id WHEN l.entry_type='generation_statement_adjustment' THEN x.job_id ELSE a.resource_id END
+  AND (l.entry_type IN ('generation_refund','generation_statement_adjustment') OR j.reservation_id IS NULL)
 LEFT JOIN public.api_keys k ON k.id=COALESCE(legacy.api_key_id,j.api_key_id) AND k.user_id=l.user_id
 WHERE l.user_id=$1::uuid AND l.occurred_at >= $2::timestamptz AND l.occurred_at < $3::timestamptz
   AND l.occurred_at < statement_timestamp()
   AND ((l.entry_type='generation_charge' AND l.delta_available+l.delta_reserved<0)
-    OR (l.entry_type='generation_refund' AND l.delta_available+l.delta_reserved>0
+    OR (l.entry_type='generation_statement_adjustment' AND l.delta_available+l.delta_reserved<0)
+    OR (l.entry_type IN ('generation_refund','generation_statement_adjustment') AND l.delta_available+l.delta_reserved>0
       AND l.delta_available+l.delta_reserved<'NaN'::numeric))
    AND ($4::uuid IS NULL OR COALESCE(legacy.offering_id,j.offering_id)=$4)
   AND ($5::uuid IS NULL OR k.id=$5)
@@ -118,72 +120,4 @@ func deref(p *string) string {
 		return ""
 	}
 	return *p
-}
-
-// Expiring results must agree with the verified dispatch observation, not just
-// a result_reference value placed on a job. saveObservation persists Expires as
-// a Go UTC JSON timestamp at microsecond precision. Compare its serialized
-// form to the job expiry without casting potentially malformed JSON.
-// Notification is best effort: retrieval still requires owner authorization,
-// revalidates the download and can fail if upstream content disappears early.
-// The configured three-day platform window does not guarantee AICost retention.
-const alertsSQL = `WITH pending AS (
-  SELECT j.id FROM public.generation_jobs j
-  WHERE j.user_id=$1::uuid AND j.status='settlement_pending'
-  ORDER BY j.updated_at,j.id LIMIT $2
-), media AS (
-  SELECT j.id,j.result_expires_at FROM public.generation_jobs j
-  JOIN public.upstream_calls c ON c.job_id=j.id AND c.sequence_no=1
-  LEFT JOIN public.price_versions p ON p.id=j.price_version_id AND p.offering_id=j.offering_id
-  WHERE j.user_id=$1::uuid AND j.capability IN ('image_generation','image_edit','video_generation')
-    AND j.status IN ('succeeded','settlement_pending')
-    AND j.result_expires_at > statement_timestamp()
-    AND j.result_expires_at <= statement_timestamp() + interval '1 day'
-    AND btrim(j.result_reference) <> ''
-    AND (to_jsonb(j)->>'model_billing_snapshot' IS NOT NULL OR (p.id IS NOT NULL
-         AND (c.dispatch_review_id IS NOT NULL OR to_jsonb(c)->>'dispatch_activation_id' IS NOT NULL)))
-    AND c.observed_result->>'Reference'=j.result_reference
-    AND c.observed_result->>'Expires'=(to_jsonb(j.result_expires_at AT TIME ZONE 'UTC') #>> '{}') || 'Z'
-    AND CASE WHEN j.capability='video_generation' THEN NULLIF(c.upstream_task_id,'') IS NOT NULL
-         AND j.result_reference='aicost-video:' || c.upstream_task_id
-      ELSE ((j.result_reference='inline-image' AND octet_length(c.inline_result)>0) OR j.result_reference LIKE 'https://%') END
-  ORDER BY j.result_expires_at,j.id LIMIT $2
-), keys AS (
-  SELECT k.id,k.alias,k.expires_at,k.points_limit,GREATEST(k.points_limit-k.consumed_points-k.reserved_points,0.000000) AS remaining
-  FROM public.api_keys k
-  WHERE k.user_id=$1::uuid AND k.status='active' AND (k.expires_at IS NULL OR k.expires_at>statement_timestamp())
-    AND k.points_limit IS NOT NULL AND k.points_limit<'NaN'::numeric
-    AND k.points_limit-k.consumed_points-k.reserved_points <= k.points_limit / 10
-  ORDER BY (k.points_limit-k.consumed_points-k.reserved_points)/NULLIF(k.points_limit,0) NULLS FIRST,k.id LIMIT $2
-)
-SELECT 'settlement_pending'::text,'task'::text,id::text,NULL::text,NULL::text,NULL::timestamptz,NULL::text,NULL::text FROM pending
-UNION ALL SELECT 'media_expiring','download',id::text,NULL,NULL,result_expires_at,NULL,NULL FROM media
-UNION ALL SELECT 'key_low_quota','api_keys',NULL,id::text,alias,expires_at,remaining::text,points_limit::text FROM keys`
-
-func (r repository) alerts(ctx context.Context, owner string) (AlertList, error) {
-	rows, err := r.q.Query(ctx, alertsSQL, owner, alertLimit+1)
-	if err != nil {
-		return AlertList{}, err
-	}
-	defer rows.Close()
-	list := AlertList{Items: make([]Alert, 0)}
-	count := make(map[string]int, 3)
-	for rows.Next() {
-		var item Alert
-		if err := rows.Scan(&item.Kind, &item.Destination, &item.JobID, &item.KeyID, &item.KeyAlias, &item.ExpiresAt,
-			&item.RemainingPoints, &item.PointsLimit); err != nil {
-			return AlertList{}, err
-		}
-		count[item.Kind]++
-		if count[item.Kind] > alertLimit {
-			list.Truncated = true
-			continue
-		}
-		if item.ExpiresAt != nil {
-			utc := item.ExpiresAt.UTC()
-			item.ExpiresAt = &utc
-		}
-		list.Items = append(list.Items, item)
-	}
-	return list, rows.Err()
 }

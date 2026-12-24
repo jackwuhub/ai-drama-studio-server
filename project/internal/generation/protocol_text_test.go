@@ -8,6 +8,33 @@ import (
 	"ai-drama-studio-server/internal/textstream"
 )
 
+func TestXiaoxiaoProductionChatStreamingAdmission(t *testing.T) {
+	for _, tc := range []struct {
+		model, stream, extra string
+		statement            bool
+		want                 error
+	}{
+		{"gpt-6.2-sol", "true", "", true, nil},
+		{"gpt-6.2-sol", "false", "", true, nil},
+		{"gpt-6.2-sol", "true", "", false, ErrModelStreamingUnavailable},
+		{"other", "true", "", true, ErrModelStreamingUnavailable},
+		{"gpt-6.2-sol", "true", `,"tools":[],"store":false,"future_option":true`, true, nil},
+		{"gpt-6.2-sol", "true", `,"store":true`, true, ErrStoreInput},
+	} {
+		var body map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(`{"model":"`+tc.model+`","stream":`+tc.stream+`,"messages":[{"role":"user","content":"hi"}]`+tc.extra+`}`), &body); err != nil {
+			t.Fatal(err)
+		}
+		wire, body, err := prepareTextProtocol(TextOpenAI, "", body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := validateXiaoxiaoProductionChat(tc.model, TextOpenAI, wire, tc.statement, body); !errors.Is(err, tc.want) {
+			t.Fatalf("%+v: %v", tc, err)
+		}
+	}
+}
+
 func TestCanonicalTextDispatchPrefersNativeWireWithoutWideningSupport(t *testing.T) {
 	for _, tt := range []struct {
 		wires    []string

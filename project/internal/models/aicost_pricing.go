@@ -579,7 +579,7 @@ func validateListingRule(rule pricing.Rule) error {
 	}
 	// This local copy exists only to validate the shape and known rates. The
 	// saved rule retains omitted fields; charging still validates it strictly.
-	if rule.Unit == pricing.Token {
+	if rule.Unit == pricing.Token && rule.Per1000000Input == "" && rule.Per1000000Output == "" {
 		if rule.Per1000CacheRead == "" {
 			rule.Per1000CacheRead = "0"
 		}

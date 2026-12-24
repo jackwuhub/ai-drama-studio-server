@@ -78,6 +78,11 @@ func (overviewReaderFunc) ReadQueue(context.Context) (opsstats.Queue, error) {
 	return opsstats.Queue{Running: 4}, nil
 }
 
+func (overviewReaderFunc) LiveQueue() opsstats.QueueSnapshot {
+	stamp := time.Now()
+	return opsstats.QueueSnapshot{Queue: &opsstats.Queue{Running: 4}, SampledAt: &stamp}
+}
+
 func TestAdminOverviewLiveAndHistoryAreIndependent(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	protected := gin.New()
@@ -100,6 +105,9 @@ func TestAdminOverviewLiveAndHistoryAreIndependent(t *testing.T) {
 	}
 	if w := request(router, "/live"); w.Code != 200 || w.Header().Get("Cache-Control") != "no-store" || historyReads != 0 || !strings.Contains(w.Body.String(), `"running":4`) || strings.Contains(w.Body.String(), `"stats"`) {
 		t.Fatalf("live response should not read history: %d %s", w.Code, w.Body)
+	}
+	if w := request(router, "/live"); strings.Contains(w.Body.String(), `"realtime_text_dispatch"`) {
+		t.Fatalf("obsolete dispatch metrics included: %s", w.Body)
 	}
 	if w := request(router, "/history?days=30"); w.Code != 200 || w.Header().Get("Cache-Control") != "no-store" || historyReads != 1 || !strings.Contains(w.Body.String(), `"days":30`) || strings.Contains(w.Body.String(), `"running"`) || strings.Contains(w.Body.String(), `"host"`) {
 		t.Fatalf("history response should not contain live data: %d %s", w.Code, w.Body)
@@ -139,6 +147,66 @@ func TestAdminOverviewRequiresOperatorAndScopesFailures(t *testing.T) {
 	body := w.Body.String()
 	if w.Code != 200 || calls != 1 || !strings.Contains(body, `"stats_unavailable":true`) || !strings.Contains(body, `"scope":"local_host"`) || !strings.Contains(body, `"running":4`) || strings.Contains(body, "private database") || strings.Contains(body, "cpu_percent") {
 		t.Fatalf("bad degraded result: %d %s", w.Code, body)
+	}
+}
+
+type unavailableLiveQueue struct{ overviewReaderFunc }
+
+type staleLiveQueue struct{ overviewReaderFunc }
+
+func (staleLiveQueue) LiveQueue() opsstats.QueueSnapshot {
+	stamp := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	return opsstats.QueueSnapshot{Queue: &opsstats.Queue{Running: 7}, SampledAt: &stamp, Stale: true}
+}
+
+func TestOverviewLiveReturnsStaleSnapshotWithOriginalTime(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	registerOverviewRoutes(router.Group("/api/v1/admin"), staleLiveQueue{}, nil, nil, nil, nil)
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest("GET", "/api/v1/admin/overview/live", nil))
+	for _, want := range []string{`"running":7`, `"sampled_at":"2026-12-24T12:00:00Z"`, `"stale":true`} {
+		if w.Code != 200 || !strings.Contains(w.Body.String(), want) {
+			t.Fatalf("missing %s in %d response", want, w.Code)
+		}
+	}
+}
+
+func (unavailableLiveQueue) ReadQueue(context.Context) (opsstats.Queue, error) {
+	return opsstats.Queue{Running: 7}, errors.New("private database details")
+}
+
+func (unavailableLiveQueue) LiveQueue() opsstats.QueueSnapshot {
+	return opsstats.QueueSnapshot{Stale: true}
+}
+
+func TestOverviewLiveQueueFailureIsNullAndKeepsOtherSamples(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	registerOverviewRoutes(router.Group("/api/v1/admin"), unavailableLiveQueue{}, nil, nil, nil, nil)
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest("GET", "/api/v1/admin/overview/live", nil))
+	got := w.Body.String()
+	if w.Code != http.StatusOK || !strings.Contains(got, `"queue":null`) || !strings.Contains(got, `"worker"`) ||
+		!strings.Contains(got, `"scope":"local_host"`) || strings.Contains(got, `"running"`) || strings.Contains(got, "private database") {
+		t.Fatalf("invalid partial live response: %d %s", w.Code, got)
+	}
+}
+
+func TestOverviewWorkerLanesExposeLiveLocalCountsAndIndependentErrors(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	worker := new(workermetrics.Reconciliation)
+	now := time.Now()
+	worker.Lane(workermetrics.LaneDispatch).StartTask(now)
+	worker.Lane(workermetrics.LaneAudit).RecordError(workermetrics.ErrorLedgerHTTPStatus, now)
+	w := httptest.NewRecorder()
+	router := gin.New()
+	registerOverviewRoutes(router.Group("/api/v1/admin"), nil, nil, nil, worker, nil)
+	router.ServeHTTP(w, httptest.NewRequest("GET", "/api/v1/admin/overview/live", nil))
+	got := w.Body.String()
+	if w.Code != 200 || !strings.Contains(got, `"lanes":[`) || !strings.Contains(got, `"kind":"generation_dispatch","state":"busy"`) ||
+		!strings.Contains(got, `"kind":"ledger_audit","state":"not_configured","active":0,"control_available":false,"restarting":false,"last_error":{"code":"ledger_http_status"`) {
+		t.Fatalf("worker response: %d %s", w.Code, got)
 	}
 }
 

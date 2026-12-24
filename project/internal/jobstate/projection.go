@@ -1,6 +1,10 @@
 // Package jobstate defines the operational projection shared by task lists and counters.
 package jobstate
 
+// The job remains a delivery failure. This distinct reason terminates only
+// the outstanding settlement; it is not evidence of zero upstream cost.
+const SettlementAbortedCode = "DELIVERY_TIMEOUT_SETTLEMENT_ABORTED"
+
 // TextLedgerDelivery accepts a verified positive net charge on the original
 // synchronous text request. An acceptance ID, unmatched bill or fully refunded
 // bill is not enough, and asynchronous tasks still require a result.
@@ -29,26 +33,37 @@ const Join = `
   SELECT 1 FROM public.wallet_ledger state_ledger
   WHERE state_ledger.entry_type='generation_charge' AND state_ledger.user_id=j.user_id
     AND state_ledger.source_id=COALESCE(j.reservation_id,j.id)
-    AND -(state_ledger.delta_available+state_ledger.delta_reserved)=j.charged_points
+    AND -(state_ledger.delta_available+state_ledger.delta_reserved)+COALESCE((
+      SELECT sum(greatest(-(a.delta_available+a.delta_reserved),0))
+      FROM public.xiaoxiao_billing_adjustments x JOIN public.wallet_ledger a
+        ON a.source_id=x.id AND a.entry_type='generation_statement_adjustment' AND a.user_id=j.user_id
+      WHERE x.job_id=j.id
+    ),0)=j.charged_points
  ) AS posted,
  (jsonb_typeof(state_call.observed_result)='object'
    AND state_call.observed_result->>'operator_confirmed' IS DISTINCT FROM 'true') AS observed,
   COALESCE(state_call.submitted_at,j.created_at) AS submitted_at,
   COALESCE(to_jsonb(state_price)->('upstream_'||'reference'),to_jsonb(j)->'model_billing_snapshot'->('upstream_'||'reference'))->>'billing_mode'='response_usage' AS response_billing,
   COALESCE(to_jsonb(state_price)->>'billing_unit',to_jsonb(j)->'model_billing_snapshot'->>'billing_unit') AS billing_unit,
-  NULLIF(to_jsonb(state_call)->>('upstream_'||'request_id'),'') IS NOT NULL AS has_request) state_evidence
+   NULLIF(to_jsonb(state_call)->>('upstream_'||'request_id'),'') IS NOT NULL AS has_request,
+   to_jsonb(state_call)->>'xiaoxiao_statement_quota_per_cny' IS NOT NULL AS statement_billing) state_evidence
  CROSS JOIN LATERAL (SELECT
   CASE WHEN ` + TextLedgerDelivery + ` THEN 'delivered'
        WHEN j.status='expired' THEN 'closed' WHEN j.status='failed' THEN 'failed'
        WHEN to_jsonb(j)->>'task_completed_at' IS NOT NULL OR state_evidence.observed OR (j.status='succeeded' AND state_call.observed_result->>'operator_confirmed' IS DISTINCT FROM 'true') THEN 'delivered'
       WHEN j.status IN ('submit_unknown','succeeded') THEN 'unconfirmed' ELSE 'pending' END AS delivery_status,
- CASE WHEN state_evidence.posted OR (j.status='succeeded' AND j.charged_points=0) THEN 'settled'
-      WHEN j.due_points IS NOT NULL THEN 'pending'
+  CASE WHEN to_jsonb(j)->>'error_code'='` + SettlementAbortedCode + `' THEN 'failed'
+       WHEN state_evidence.posted OR (j.status='succeeded' AND j.charged_points=0) THEN 'settled'
+	        WHEN j.due_points IS NOT NULL THEN 'pending'
+	        WHEN state_evidence.observed AND state_evidence.statement_billing THEN
+	          CASE WHEN state_evidence.has_request THEN 'awaiting_bill' ELSE 'awaiting_evidence' END
        WHEN state_evidence.observed AND state_evidence.response_billing AND state_evidence.billing_unit='token' AND
          (state_call.observed_result->>'usage_unavailable'='true' OR state_call.observed_result->>'input_tokens' IS NULL OR state_call.observed_result->>'output_tokens' IS NULL) THEN 'awaiting_evidence'
        WHEN state_evidence.observed AND state_evidence.response_billing THEN 'processing'
        WHEN j.status='failed' AND to_jsonb(j)->>'error_code'='DELIVERY_DEADLINE_EXCEEDED' THEN
          CASE WHEN state_evidence.response_billing OR NOT state_evidence.has_request THEN 'awaiting_evidence' ELSE 'awaiting_bill' END
+       WHEN j.status='failed' AND state_evidence.statement_billing AND state_evidence.has_request
+         AND state_call.status='failed' THEN 'awaiting_bill'
        WHEN state_evidence.observed THEN CASE WHEN state_evidence.has_request THEN 'awaiting_bill' ELSE 'awaiting_evidence' END
        WHEN j.status IN ('failed','expired') THEN 'not_applicable' ELSE 'processing' END AS settlement_status
  ) job_state

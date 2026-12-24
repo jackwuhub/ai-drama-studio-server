@@ -66,10 +66,7 @@ const closeWithoutChargeSQL = `(j.due_points IS NULL AND j.charged_points=0 AND 
 
 // Closing a verified, charged but undeliverable request changes delivery
 // only. Unknown or unpaid liabilities require reconciliation instead.
-const closeWithPostedChargeSQL = `(j.due_points=j.charged_points AND EXISTS (
- SELECT 1 FROM public.wallet_ledger l WHERE l.user_id=j.user_id AND l.source_id=j.id
- AND l.entry_type='generation_charge' AND -(l.delta_available+l.delta_reserved)=j.charged_points
- ) AND EXISTS (
+const closeWithPostedChargeSQL = `(j.due_points=j.charged_points-j.refunded_points AND ` + postedChargeSQL + ` AND EXISTS (
  SELECT 1 FROM public.upstream_calls c WHERE c.job_id=j.id AND c.sequence_no=1
  AND c.status='unknown' AND c.reconciliation_status='matched' AND NULLIF(c.upstream_request_id,'') IS NOT NULL
  AND COALESCE(c.submitted_at,j.created_at) <= statement_timestamp()-interval '15 minutes'

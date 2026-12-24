@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"ai-drama-studio-server/internal/pricing"
 )
@@ -276,6 +277,94 @@ type aicostCatalogData struct {
 	Endpoints      map[string]catalogEndpoint `json:"supported_endpoint"`
 }
 
+// XiaoxiaoCatalogScope identifies the independently operated directory. Its
+// public prices are evidence only; platform pricing is entered by operations.
+const XiaoxiaoCatalogScope = "channel:xiaoxiao"
+
+// importXiaoxiaoCatalog converts the public directory envelope into the
+// internal, deliberately unpriced catalog shape. This keeps the existing
+// snapshot/store, change review and explicit protocol flows reusable while
+// preventing supplier prices from becoming platform prices by inference.
+func importXiaoxiaoCatalog(payload []byte, scope string, fetchedAt time.Time) (Snapshot, error) {
+	var root struct {
+		CatalogVersion string `json:"catalog_version"`
+		Currency       string `json:"currency"`
+		Count          int    `json:"count"`
+		Data           []struct {
+			ID          string          `json:"id"`
+			Category    string          `json:"category"`
+			Description json.RawMessage `json:"description"`
+			Endpoint    json.RawMessage `json:"endpoint"`
+			Parameters  json.RawMessage `json:"parameters"`
+			BillingMode json.RawMessage `json:"billing_mode"`
+			Price       json.RawMessage `json:"pricing_cny"`
+			Currency    json.RawMessage `json:"currency"`
+		} `json:"data"`
+	}
+	if len(payload) > MaxCatalogBytes || scope != XiaoxiaoCatalogScope || fetchedAt.IsZero() || !utf8.Valid(payload) ||
+		hasDuplicateJSONKeys(payload) || strictJSON(payload, &root) != nil ||
+		root.Currency != "CNY" || root.Count != len(root.Data) || len(root.Data) == 0 || len(root.Data) > 10000 {
+		return Snapshot{}, ErrCatalogStorage
+	}
+	if root.CatalogVersion == "" {
+		root.CatalogVersion = "xiaoxiao-public-v1"
+	}
+	models := make([]json.RawMessage, 0, len(root.Data))
+	seen := map[string]bool{}
+	for _, item := range root.Data {
+		if strings.TrimSpace(item.ID) == "" || seen[item.ID] {
+			return Snapshot{}, ErrCatalogStorage
+		}
+		seen[item.ID] = true
+		if !validXiaoxiaoCatalogName(item.ID) {
+			return Snapshot{}, ErrCatalogStorage
+		}
+		typ, endpoint := "language", "openai"
+		switch item.Category {
+		case "image":
+			typ, endpoint = "image", "image-generation"
+		case "video":
+			typ, endpoint = "video", "openai-video"
+		case "chat":
+		default:
+			typ, endpoint = "other", ""
+		}
+		description := xiaoxiaoEvidenceString(item.Description)
+		row := map[string]any{
+			"model_name": item.ID, "model_type": typ, "supported_endpoint_types": []string{endpoint},
+			"enable_groups": []string{"operator"}, "quota_type": 0, "billing_mode": "tiered_expr",
+			"billing_expr": "operator-unpriced-media", "billing_source": "operator-unpriced-media",
+			"catalog_provider": "xiaoxiao", "catalog_category": item.Category,
+			"parameter_evidence": parseXiaoxiaoParameterEvidence(item.Category, item.Endpoint, description, item.Parameters),
+		}
+		if len(item.Endpoint) != 0 {
+			row["endpoint"] = item.Endpoint
+		}
+		if basis := xiaoxiaoCatalogExecutionBasis(item.ID, item.Category, item.Endpoint, item.BillingMode, item.Price, item.Currency, item.Parameters, description); basis != "" {
+			row["xiaoxiao_execution_basis"] = basis
+		}
+		if len(item.Description) != 0 {
+			row["description"] = item.Description
+		}
+		if len(item.Parameters) != 0 {
+			row["parameters"] = item.Parameters
+		}
+		raw, _ := json.Marshal(row)
+		models = append(models, raw)
+	}
+	if len(models) == 0 {
+		return Snapshot{}, ErrCatalogStorage
+	}
+	canonical, _ := json.Marshal(map[string]any{"success": true, "data": map[string]any{"catalog_version": root.CatalogVersion, "models": models}})
+	return ImportAICostSnapshot(canonical, scope, fetchedAt)
+}
+
+// ImportXiaoxiaoSnapshot imports the independent public directory without
+// treating its advertised supplier rates as platform pricing.
+func ImportXiaoxiaoSnapshot(payload []byte, scope string, fetchedAt time.Time) (Snapshot, error) {
+	return importXiaoxiaoCatalog(payload, scope, fetchedAt)
+}
+
 func decodeAICostCatalogData(payload []byte) (aicostCatalogData, error) {
 	var envelope struct {
 		Data *aicostCatalogData `json:"data"`
@@ -307,6 +396,12 @@ func groupAICostModelsWithBilling(snapshotID string, data aicostCatalogData, quo
 	out := AICostModelGroups{SnapshotID: snapshotID, CatalogVersion: data.CatalogVersion,
 		Text: []AICostModel{}, Video: []AICostModel{}, Image: []AICostModel{}, Other: []AICostModel{}}
 	index, _ := indexAICostModels(data.Models)
+	var first struct {
+		Provider string `json:"catalog_provider"`
+	}
+	if len(data.Models) > 0 && json.Unmarshal(data.Models[0], &first) == nil && first.Provider == "xiaoxiao" {
+		index = nil // Legacy AICost associations are not a capability contract for Xiaoxiao.
+	}
 	payload, _ := json.Marshal(struct {
 		Data aicostCatalogData `json:"data"`
 	}{data})
@@ -321,7 +416,7 @@ func groupAICostModelsWithBilling(snapshotID string, data aicostCatalogData, quo
 		err := json.Unmarshal(raw, &spec)
 		catalogType := spec.catalogType()
 		item := AICostModel{ID: spec.ID, Capability: spec.capability(), CatalogCategoryOverride: catalogType != spec.declaredCatalogType() && !spec.documentedOpenAIImage() && !spec.documentedGeminiImage() && !(spec.verifiedImageWire() && spec.billingUnit() == pricing.Request) && !spec.verifiedVideoWire(),
-			Upstream: raw, ChannelPrices: []AICostChannelPrice{}}
+			Upstream: projectXiaoxiaoParameterEvidence(raw), ChannelPrices: []AICostChannelPrice{}}
 		if association, ok := associations[spec.ID]; ok {
 			item.RequestAssociation = &association
 		}
@@ -388,7 +483,7 @@ func ImportAICostSnapshot(payload []byte, sourceScope string, fetchedAt time.Tim
 	if err := json.Unmarshal(payload, &root); err != nil || containsCredential(root) {
 		return Snapshot{}, errors.New("catalog contains credential-like data")
 	}
-	models, err := indexAICostModels(envelope.Data.Models)
+	models, err := indexProviderCatalogModels(envelope.Data.Models, sourceScope == XiaoxiaoCatalogScope)
 	if err != nil {
 		return Snapshot{}, err
 	}
@@ -400,6 +495,9 @@ func ImportAICostSnapshot(payload []byte, sourceScope string, fetchedAt time.Tim
 	snapshot := Snapshot{CatalogVersion: envelope.Data.CatalogVersion, SourceScope: sourceScope,
 		Payload: append(json.RawMessage(nil), canonical.Bytes()...), SHA256: hex.EncodeToString(sum[:]),
 		FetchedAt: fetchedAt.UTC(), Models: models}
+	if sourceScope == XiaoxiaoCatalogScope {
+		return snapshot, nil
+	}
 	snapshot.RequestAssociations, err = ParseAICostRequestAssociations(snapshot)
 	if err != nil {
 		return Snapshot{}, err
@@ -408,6 +506,14 @@ func ImportAICostSnapshot(payload []byte, sourceScope string, fetchedAt time.Tim
 }
 
 func indexAICostModels(items []json.RawMessage) (map[string]json.RawMessage, error) {
+	return indexProviderCatalogModels(items, false)
+}
+
+func validXiaoxiaoCatalogName(id string) bool {
+	return id != "" && len(id) <= 200 && strings.TrimSpace(id) == id && validIdentifier(strings.ReplaceAll(id, " ", "_"), 200)
+}
+
+func indexProviderCatalogModels(items []json.RawMessage, xiaoxiao bool) (map[string]json.RawMessage, error) {
 	if len(items) == 0 || len(items) > 10000 {
 		return nil, errors.New("invalid catalog model count")
 	}
@@ -419,7 +525,7 @@ func indexAICostModels(items []json.RawMessage) (map[string]json.RawMessage, err
 		var item struct {
 			ModelName string `json:"model_name"`
 		}
-		if err := json.Unmarshal(raw, &item); err != nil || !validIdentifier(item.ModelName, 200) {
+		if err := json.Unmarshal(raw, &item); err != nil || !(validIdentifier(item.ModelName, 200) || xiaoxiao && validXiaoxiaoCatalogName(item.ModelName)) {
 			return nil, errors.New("catalog model lacks a valid model_name")
 		}
 		if _, exists := models[item.ModelName]; exists {

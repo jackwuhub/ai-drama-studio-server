@@ -44,10 +44,14 @@ func (c *Client) doText(req *http.Request, stream bool) (*http.Response, string,
 }
 
 func (c *Client) doTextAttempt(req *http.Request) (*http.Response, bool, error) {
-	if req.Context().Err() != nil {
+	ctx := req.Context()
+	closeBody := func() {
 		if req.Body != nil {
 			_ = req.Body.Close()
 		}
+	}
+	if ctx.Err() != nil {
+		closeBody()
 		return nil, false, ErrNotSent
 	}
 	var gotConn, startedAcquiring atomic.Bool
@@ -55,7 +59,7 @@ func (c *Client) doTextAttempt(req *http.Request) (*http.Response, bool, error) 
 		GetConn: func(string) { startedAcquiring.Store(true) },
 		GotConn: func(httptrace.GotConnInfo) { gotConn.Store(true) },
 	}
-	resp, err := c.http.Do(req.WithContext(httptrace.WithClientTrace(req.Context(), trace)))
+	resp, err := c.http.Do(req.WithContext(httptrace.WithClientTrace(ctx, trace)))
 	var op *net.OpError
 	if resp == nil && errors.As(err, &op) && op.Op == "dial" && startedAcquiring.Load() && !gotConn.Load() {
 		return nil, true, ErrNotSent

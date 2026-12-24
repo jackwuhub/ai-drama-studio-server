@@ -9,12 +9,12 @@ import (
 	"strconv"
 	"strings"
 
-	"ai-drama-studio-server/internal/aicost"
 	"ai-drama-studio-server/internal/media"
 	"ai-drama-studio-server/internal/models"
 	"ai-drama-studio-server/internal/modeltemplate"
 	"ai-drama-studio-server/internal/requestlimit"
 	"ai-drama-studio-server/internal/textstream"
+	"ai-drama-studio-server/internal/upstreammedia"
 )
 
 var (
@@ -36,7 +36,7 @@ type ConfiguredProbeInput struct {
 	CandidateChannel string // optional server-configured channel ID; model is the exact upstream ID when set
 	Parameters       map[string]json.RawMessage
 	Files            map[string][][]byte
-	Stream           *bool // text only; a nil value preserves the streaming default
+	Stream           *bool // text only; nil selects the bound provider's default
 	Skill            *OperatorProbeSkill
 }
 
@@ -50,11 +50,12 @@ func IsConfiguredTextProbeMode(mode string) bool {
 }
 
 type configuredProbeChoice struct {
-	capability modeltemplate.Capability
-	templateID string
-	config     operatorProbeConfig
-	mode, wire string
-	route      modeltemplate.Route
+	capability    modeltemplate.Capability
+	templateID    string
+	config        operatorProbeConfig
+	mode, wire    string
+	route         modeltemplate.Route
+	xiaoxiaoProbe xiaoxiaoConfiguredProbe
 }
 
 type savedProbeRevision struct {
@@ -75,15 +76,35 @@ func (s *Service) configuredProbeChoices(ctx context.Context, model, price strin
 	}
 	defer tx.Rollback(context.WithoutCancel(ctx))
 	draft, err := modeltemplate.ReadSavedProbeConfiguration(ctx, tx, model, s.DisableModelImports)
+	var target dispatchRecord
+	var schemaProblem *modeltemplate.Problem
+	if errors.As(err, &schemaProblem) {
+		if bound, bindErr := configuredProbeIdentity(ctx, tx, model); bindErr == nil && bound.Scope == models.XiaoxiaoCatalogScope {
+			target = bound
+			draft, err = modeltemplate.ReadSavedProbeConfiguration(ctx, tx, model, s.DisableModelImports, true)
+		}
+	}
 	if err != nil {
 		return draft, nil, err
 	}
 	if draft.Version < 1 || wantVersion != 0 && wantVersion != draft.Version || len(draft.Template.Capabilities) == 0 {
 		return draft, nil, ErrOperatorProbeTemplate
 	}
-	draft.Template = draft.Template.WithoutTextImageInputs()
-	target, err := configuredProbeIdentity(ctx, tx, model)
-	if err != nil {
+	if target.Scope == "" {
+		target, err = configuredProbeIdentity(ctx, tx, model)
+		if err != nil {
+			return draft, nil, err
+		}
+	}
+	if target.Scope != models.XiaoxiaoCatalogScope {
+		draft.Template = draft.Template.WithoutTextImageInputs()
+	}
+	if hasConfiguredProbeImageQuality(draft.Template) {
+		if err := bindConfiguredProbeImageCatalog(ctx, tx, model, &target); err != nil {
+			return draft, nil, err
+		}
+	}
+	if err := bindConfiguredProbeVideoCatalog(ctx, tx, model, &target); err != nil {
 		return draft, nil, err
 	}
 	var choices []configuredProbeChoice
@@ -203,7 +224,7 @@ func (s *Service) PlanConfiguredProbe(ctx context.Context, model, price, mode st
 
 func (s *Service) planUnsavedProbe(ctx context.Context, model, mode string, input ConfiguredProbeInput) (OperatorProbePlan, error) {
 	t := *input.Template
-	if err := modeltemplate.Validate(t); err != nil {
+	if err := modeltemplate.ValidateOperatorFields(t); err != nil {
 		return OperatorProbePlan{}, err
 	}
 	if s == nil || s.DB == nil {
@@ -221,6 +242,11 @@ func (s *Service) planUnsavedProbe(ctx context.Context, model, mode string, inpu
 	if target.Status == "" {
 		return OperatorProbePlan{}, ErrOperatorProbeMode
 	} // Never trust an unbound request model.
+	if target.Scope != models.XiaoxiaoCatalogScope {
+		if err := modeltemplate.Validate(t); err != nil {
+			return OperatorProbePlan{}, err
+		}
+	}
 	modelType := map[string]string{"text": "text", "image_generation": "image", "image_edit": "image", "video_generation": "video"}[target.Capability]
 	if modelType == "" {
 		return OperatorProbePlan{}, ErrOperatorProbeMode
@@ -228,11 +254,27 @@ func (s *Service) planUnsavedProbe(ctx context.Context, model, mode string, inpu
 	if err := modeltemplate.ValidateModelType(t, modelType); err != nil {
 		return OperatorProbePlan{}, err
 	}
+	if mode == "image_generation" && hasConfiguredProbeImageQuality(t) {
+		if err := bindConfiguredProbeImageCatalog(ctx, tx, model, &target); err != nil {
+			return OperatorProbePlan{}, err
+		}
+	}
+	if err := bindConfiguredProbeVideoCatalog(ctx, tx, model, &target); err != nil {
+		return OperatorProbePlan{}, err
+	}
 	return s.planDraftProbe(ctx, t, mode, target, input)
 }
 
+func hasConfiguredProbeImageQuality(t modeltemplate.Template) bool {
+	return slices.ContainsFunc(t.Capabilities, func(c modeltemplate.Capability) bool {
+		return c.ID == "image_generation" && slices.ContainsFunc(c.Parameters, func(f modeltemplate.Field) bool { return f.Name == "quality" })
+	})
+}
+
 func (s *Service) planDraftProbe(ctx context.Context, t modeltemplate.Template, mode string, target dispatchRecord, input ConfiguredProbeInput) (OperatorProbePlan, error) {
-	t = t.WithoutTextImageInputs()
+	if target.Scope != models.XiaoxiaoCatalogScope {
+		t = t.WithoutTextImageInputs()
+	}
 	hasLegacyEdit := slices.ContainsFunc(t.Capabilities, func(c modeltemplate.Capability) bool { return c.ID == "image_edit" })
 	for _, capability := range t.Capabilities {
 		for _, form := range configuredProbeForms(capability, hasLegacyEdit) {
@@ -348,14 +390,58 @@ func (s *Service) configuredProbeChoice(publicID string, target dispatchRecord, 
 		capability == "video_generation" && (choice.mode == ProbeVideoUpscale) != (models.VideoUpscaleResolution(model) != "") {
 		return choice, ErrOperatorProbeMode
 	}
+	isXiaoxiao := target.Scope == models.XiaoxiaoCatalogScope
+	if isXiaoxiao && (choice.mode == ProbeVideoUpscale || choice.wire != wireOpenAIChat && choice.wire != "openai_images" && choice.wire != "openai_videos") {
+		return choice, ErrOperatorProbeMode
+	}
 	clients, ok := s.upstreamClients(target.Scope)
 	if !ok || capability == "text" && clients.Text == nil || capability != "text" && clients.Media == nil {
 		return choice, ErrServiceUnavailable
 	}
-	config := operatorProbeConfig{target: dispatchRecord{Capability: capability, Model: model, Scope: target.Scope},
-		contract: dispatchContract{MaxOutputTokens: 4096, ResultHosts: []string{"aicost.me"}}, clients: probeClients(clients), text: clients.Text}
-	config.contract.Billing.QuotaPerUSD = s.OperatorProbeQuotaPerUSD
+	if isXiaoxiao {
+		choice.xiaoxiaoProbe, _ = clients.Media.(xiaoxiaoConfiguredProbe)
+		if choice.xiaoxiaoProbe == nil && (!supportedXiaoxiaoProbe(model, choice.mode, choice.wire, target.Catalog) ||
+			slices.ContainsFunc(c.Inputs, func(in modeltemplate.MediaInput) bool { return in.Required })) {
+			return choice, ErrOperatorProbeMode
+		}
+	}
+	config := operatorProbeConfig{target: dispatchRecord{Capability: capability, Model: model, Scope: target.Scope, Catalog: target.Catalog, xiaoxiaoProbeCatalog: target.xiaoxiaoProbeCatalog},
+		contract: dispatchContract{MaxOutputTokens: 4096}, clients: probeClients(clients), text: clients.Text}
+	if isXiaoxiao {
+		config.clients.ledger = nil
+		if choice.mode == ProbeTextToVideo && !slices.ContainsFunc(c.Inputs, func(in modeltemplate.MediaInput) bool { return in.Required }) {
+			catalog := target.Catalog
+			if target.xiaoxiaoProbeCatalog != nil {
+				catalog = target.xiaoxiaoProbeCatalog
+			}
+			if spec, confirmed := models.XiaoxiaoVideoExecutionContract(model, catalog); confirmed {
+				if _, ok := clients.Media.(xiaoxiaoContractVideoUpstream); !ok {
+					return choice, ErrServiceUnavailable
+				}
+				config.contract.XiaoxiaoVideo = &spec
+			}
+		}
+		if capability != "text" {
+			config.contract.ResultHosts, err = models.XiaoxiaoResultHosts()
+			if err != nil {
+				return choice, err
+			}
+			if !validXiaoxiaoProbeHosts(config.contract.ResultHosts) {
+				return choice, models.ErrActivationConfiguration
+			}
+		}
+	} else {
+		config.contract.ResultHosts = []string{"aicost.me"}
+		config.contract.Billing.QuotaPerUSD = s.OperatorProbeQuotaPerUSD
+	}
 	config.contract.MediaInputTransport = c.MediaInputTransport
+	if choice.xiaoxiaoProbe != nil {
+		if capability == "video_generation" {
+			config.contract.MediaInputTransport = "url"
+		} else {
+			config.contract.MediaInputTransport = ""
+		}
+	}
 	switch choice.mode {
 	case ProbeTextToImage, ProbeImageToImage:
 		if adapter == "gemini_image" {
@@ -366,11 +452,9 @@ func (s *Service) configuredProbeChoice(publicID string, target dispatchRecord, 
 		config.contract.RawVideoSources = make(map[string]int)
 		config.contract.PlatformVideoUploads = make(map[string]models.VideoUploadInput)
 		for _, in := range c.Inputs {
-			name := in.Name
-			if name == "images" && model == "minimax-h3-768p-930-8-22" {
-				name = "reference_images" // Wire spelling only, not a capability cap.
-			}
-			config.contract.RawVideoSources[name] = in.MaxCount
+			// The explicit operator slot is already a provider wire name. Do
+			// not choose a different role based on the bound model name.
+			config.contract.RawVideoSources[in.Name] = in.MaxCount
 		}
 	case ProbeVideoUpscale:
 		config.contract.VideoUpscale = models.VideoUpscaleResolution(model)
@@ -430,14 +514,37 @@ func (s *Service) buildConfiguredProbeWithContext(ctx context.Context, t modelte
 		return OperatorProbePlan{}, ErrOperatorProbeInput
 	}
 	nonStreamingText := input.Stream != nil && !*input.Stream
+	diagnostic := choice.xiaoxiaoProbe
+	if config.target.Scope == models.XiaoxiaoCatalogScope {
+		nonStreamingText = input.Stream == nil || !*input.Stream
+		if diagnostic == nil {
+			if choice.mode == ProbeText && !nonStreamingText {
+				return OperatorProbePlan{}, probeProblem("stream", "此测试传输不支持流式响应")
+			}
+			for role, files := range input.Files {
+				if len(files) > 0 {
+					return OperatorProbePlan{}, probeProblem(role, "此测试传输不支持参考素材")
+				}
+			}
+		}
+	}
 	values := modeltemplate.Values{Capability: choice.savedID(), Parameters: input.Parameters}
-	var files []aicost.VideoUpload
-	var textImages []aicost.VideoUpload
+	var files []upstreammedia.VideoUpload
+	var textImages []upstreammedia.VideoUpload
 	var reference []byte
+	var imageReferences []upstreammedia.ImageEditReference
 	var extension string
 	for role := range input.Files {
 		if !slices.ContainsFunc(c.Inputs, func(in modeltemplate.MediaInput) bool { return in.Name == role }) {
 			return OperatorProbePlan{}, probeProblem(role, "能力配置没有此素材项")
+		}
+		if config.contract.XiaoxiaoVideo != nil && len(input.Files[role]) != 0 {
+			// Explicit operator connectivity tests for source-media wire mappings
+			// remain separate from the reviewed prompt-only execution contract.
+			if diagnostic == nil {
+				return OperatorProbePlan{}, probeProblem(role, "此测试传输不支持参考素材")
+			}
+			config.contract.XiaoxiaoVideo = nil
 		}
 	}
 	plan := OperatorProbePlan{Mode: c.ID}
@@ -454,7 +561,8 @@ func (s *Service) buildConfiguredProbeWithContext(ctx context.Context, t modelte
 		if in.Required && len(group) == 0 {
 			return OperatorProbePlan{}, probeProblem(in.Name, "缺少必填素材")
 		}
-		if len(group) > in.MaxCount || choice.mode == ProbeImageToImage && len(group) > 1 {
+		if len(group) > in.MaxCount || diagnostic == nil && choice.mode == ProbeImageToImage && len(group) > 1 &&
+			(len(group) > upstreammedia.MaxImageEditReferences || choice.wire != "openai_images" || config.contract.MediaInputTransport == "url") {
 			return OperatorProbePlan{}, probeProblem(in.Name, "素材数量超出配置或请求适配器限制")
 		}
 		for _, data := range group {
@@ -464,7 +572,8 @@ func (s *Service) buildConfiguredProbeWithContext(ctx context.Context, t modelte
 			var mime string
 			var err error
 			suffix := ""
-			if in.Name == "videos" {
+			kind, _ := models.VideoMaterialSlot(in.Name)
+			if kind == "video" {
 				mime, err = media.ValidateVideoSource(data)
 				switch mime {
 				case "video/mp4":
@@ -475,7 +584,7 @@ func (s *Service) buildConfiguredProbeWithContext(ctx context.Context, t modelte
 					}
 				}
 				plan.ReferenceVideo = true
-			} else if in.Name == "audios" || in.Name == "audio_reference" {
+			} else if kind == "audio" {
 				if validUploadedWAV(data) {
 					mime, suffix = "audio/wav", "wav"
 				} else if validUploadedMP3(data) {
@@ -495,18 +604,35 @@ func (s *Service) buildConfiguredProbeWithContext(ctx context.Context, t modelte
 			values.Files = append(values.Files, modeltemplate.File{Field: in.Name, MIME: mime, Bytes: int64(len(data))})
 			if choice.mode == ProbeImageToImage {
 				reference, extension = data, suffix
+				imageReferences = append(imageReferences, upstreammedia.ImageEditReference{Data: data, Extension: suffix})
 			} else if choice.mode == ProbeText {
 				if in.Name != "images" || choice.wire != wireOpenAIChat && choice.wire != wireOpenAIResponses {
 					return OperatorProbePlan{}, probeProblem(in.Name, "此文本协议不支持内联图片测试")
 				}
-				textImages = append(textImages, aicost.VideoUpload{Field: in.Name, ContentType: mime, Data: data})
+				textImages = append(textImages, upstreammedia.VideoUpload{Field: in.Name, ContentType: mime, Data: data})
 			} else {
 				field := videoProbeInputField(config.contract, in.Name)
-				files = append(files, aicost.VideoUpload{Field: field, ContentType: mime, Filename: "reference." + suffix, Data: data})
+				if diagnostic != nil {
+					switch in.Name {
+					case "reference_images":
+						field = "images"
+					case "reference_videos":
+						field = "videos"
+					case "reference_audios":
+						field = "audios"
+					default:
+						field = in.Name
+					}
+				}
+				files = append(files, upstreammedia.VideoUpload{Field: field, ContentType: mime, Filename: "reference." + suffix, Data: data})
 			}
 		}
 	}
-	checked, err := modeltemplate.Check(t, values)
+	check := modeltemplate.Check
+	if diagnostic != nil {
+		check = modeltemplate.CheckDiagnostic
+	}
+	checked, err := check(t, values)
 	if err != nil {
 		return OperatorProbePlan{}, err
 	}
@@ -518,7 +644,7 @@ func (s *Service) buildConfiguredProbeWithContext(ctx context.Context, t modelte
 		return OperatorProbePlan{}, ErrOperatorProbeInput
 	}
 	mode := choice.mode
-	if c.ID == "video_generation" {
+	if c.ID == "video_generation" && diagnostic == nil {
 		if plan.ReferenceVideo {
 			mode = "video_to_video"
 		} else if plan.ReferenceImage {
@@ -527,7 +653,7 @@ func (s *Service) buildConfiguredProbeWithContext(ctx context.Context, t modelte
 	}
 	prepared := &operatorProbePrepared{owner: s, mode: mode, target: config.target, contract: config.contract,
 		upstream: config.clients, reference: reference, extension: extension, videoFile: files, textImages: textImages,
-		nonStreamingText: nonStreamingText}
+		imageReferences: imageReferences, nonStreamingText: nonStreamingText, xiaoxiaoProbe: diagnostic}
 	var composed string
 	if input.Skill != nil {
 		if s.Manuals == nil || s.Manuals.DB == nil {
@@ -563,6 +689,33 @@ func (p *operatorProbePrepared) prepareConfiguredPayload(choice configuredProbeC
 	if strings.TrimSpace(prompt) == "" && (p.mode == ProbeTextToImage || p.mode == ProbeText && len(p.textImages) == 0) {
 		return probeProblem("prompt", "此测试没有文字或参考素材。请填写提示词，或在模型配置中添加可用的输入字段")
 	}
+	if p.xiaoxiaoProbe != nil {
+		if p.mode == ProbeImageToImage && len(p.imageReferences) == 0 {
+			return probeProblem("images", "图生图测试需要至少一张有效源图")
+		}
+		if p.mode != ProbeText && strings.TrimSpace(prompt) == "" {
+			return probeProblem("prompt", "笑笑媒体测试需要填写提示词")
+		}
+		if err := p.prepareXiaoxiaoConfigured(fields, prompt, system); err != nil {
+			return err
+		}
+		p.body["model"], _ = json.Marshal(p.target.Model)
+		if p.contract.XiaoxiaoVideo != nil {
+			if err := p.prepareBoundXiaoxiaoVideo(); err != nil {
+				return err
+			}
+		}
+		payload, err := json.Marshal(p.body)
+		wireSize := len(payload) + 4096
+		for _, image := range p.imageReferences {
+			wireSize += len(image.Data)
+		}
+		if err != nil || wireSize > requestlimit.GenerationBytes {
+			return ErrOperatorProbeInput
+		}
+		p.payload = payload
+		return nil
+	}
 	var err error
 	if p.mode == ProbeText {
 		err = p.prepareConfiguredText(choice, fields, prompt, system)
@@ -572,25 +725,80 @@ func (p *operatorProbePrepared) prepareConfiguredPayload(choice configuredProbeC
 	if err != nil {
 		return err
 	}
+	if p.target.Scope == models.XiaoxiaoCatalogScope && p.mode != ProbeText {
+		for _, candidate := range choice.capability.Parameters {
+			if candidate.Name != "size" && candidate.Name != "aspect_ratio" || p.body[candidate.Name] != nil {
+				continue
+			}
+			if len(candidate.Options) != 1 {
+				return probeProblem(candidate.Name, "请选择启用的参数值，或在配置中设置默认值")
+			}
+			p.body[candidate.Name], _ = json.Marshal(candidate.Options[0])
+		}
+		if err := p.prepareXiaoxiaoProbeMedia(); err != nil {
+			return err
+		}
+	}
 	p.body["model"], _ = json.Marshal(p.target.Model)
+	if p.target.Scope == models.XiaoxiaoCatalogScope && !validBoundXiaoxiaoProbe(p) {
+		return ErrOperatorProbeInput
+	}
 	p.payload, err = json.Marshal(p.body)
 	if err != nil || len(p.payload) > requestlimit.GenerationBytes {
 		return ErrOperatorProbeInput
 	}
 	if p.mode == ProbeImageToImage && p.contract.MediaInputTransport != "url" {
 		wireSize := len(p.reference)
+		if len(p.imageReferences) > 1 {
+			if _, ok := p.upstream.media.(multiImageEditUpstream); !ok {
+				return ErrOperatorProbeMode
+			}
+			wireSize = 0
+			for _, image := range p.imageReferences {
+				wireSize += len(image.Data)
+			}
+		}
 		if p.contract.ImageWireProtocol != "" {
 			wireSize = base64.StdEncoding.EncodedLen(wireSize)
 		}
 		if wireSize+len(p.payload)+4096 > requestlimit.GenerationBytes {
-			return probeProblem("images", aicost.ImageRequestTooLargeMessage)
+			return probeProblem("images", upstreammedia.ImageRequestTooLargeMessage)
+		}
+	}
+	if p.contract.ImageWireProtocol == "gemini_generate_content" && geminiImageHasNonDefaultOptions(p.body) {
+		if _, ok := p.upstream.media.(geminiImageNativeUpstream); !ok {
+			return ErrOperatorProbeMode
+		}
+		p.geminiImagePayload, err = configuredGeminiImagePayload(p.body, p.reference)
+		if err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
 func (p *operatorProbePrepared) prepareConfiguredText(choice configuredProbeChoice, fields map[string]json.RawMessage, prompt, system string) error {
+	if p.target.Scope == models.XiaoxiaoCatalogScope {
+		for name := range fields {
+			switch name {
+			case "prompt", "max_output_tokens", "temperature":
+			default:
+				return probeProblem(name, "笑笑文本测试不支持此参数")
+			}
+		}
+	}
 	limit := p.contract.MaxOutputTokens
+	if p.target.Scope == models.XiaoxiaoCatalogScope {
+		for _, field := range choice.capability.Parameters {
+			if field.Name == "max_output_tokens" && field.Maximum != nil {
+				if ceiling := *field.Maximum; ceiling < 1 || ceiling > float64(limit) || float64(uint64(ceiling)) != ceiling {
+					return probeProblem(field.Name, "输出 Token 上限必须在平台安全范围内")
+				} else {
+					limit = uint64(ceiling)
+				}
+			}
+		}
+	}
 	if limit == 0 {
 		return models.ErrActivationConfiguration
 	}
@@ -723,19 +931,22 @@ func (p *operatorProbePrepared) prepareConfiguredMedia(fields map[string]json.Ra
 			allowed = name == "resolution" || name == "fps"
 		case p.target.Capability == "video_generation":
 			switch name {
-			case "prompt", "resolution", "aspect_ratio", "size":
+			case "prompt", "resolution", "aspect_ratio", "size", "quality", "reference_mode":
 				allowed = true
+			case "audio":
+				allowed = string(raw) == "true" || string(raw) == "false"
 			case "duration_seconds":
 				allowed, key = true, "count" // Validate the frozen pricing dimension before binding the wire.
 			}
 		case p.contract.ImageWireProtocol == "gemini_generate_content":
-			// This native adapter only sends 1K / 1:1. Reject any other
-			// configured value instead of silently changing the operator's input.
 			switch name {
 			case "size", "resolution":
-				allowed = rawStringIn(raw, aicost.GeminiImageSize, "1024x1024")
+				allowed, key = validGeminiImageChoice(raw), "size"
+				if rawStringIn(raw, "1024x1024") {
+					raw = json.RawMessage(`"1K"`)
+				}
 			case "aspect_ratio":
-				allowed = rawStringIn(raw, aicost.GeminiImageAspectRatio)
+				allowed = validGeminiImageChoice(raw)
 			case "count":
 				allowed, key = string(raw) == "1", "n"
 			case "prompt":
@@ -752,11 +963,14 @@ func (p *operatorProbePrepared) prepareConfiguredMedia(fields map[string]json.Ra
 		if !allowed {
 			return probeProblem(name, "当前请求适配器不支持此参数或选项，不会替换输入后提交")
 		}
-		if key != "count" && key != "n" && key != "fps" {
+		if key != "count" && key != "n" && key != "fps" && key != "audio" {
 			var value string
 			if json.Unmarshal(raw, &value) != nil || strings.TrimSpace(value) == "" || key != "prompt" && len(value) > 160 {
 				return probeProblem(name, "此参数需要有效的字符串")
 			}
+		}
+		if p.body[key] != nil {
+			return probeProblem(name, "此字段与另一个已填写的参数使用同一个请求字段")
 		}
 		p.body[key] = raw
 	}
@@ -785,6 +999,9 @@ func (p *operatorProbePrepared) prepareConfiguredMedia(fields map[string]json.Ra
 		}
 	}
 	if p.target.Capability == "video_generation" {
+		if err := validateVideoSettings(p.body); err != nil {
+			return probeProblem("parameters", "视频参数格式无效")
+		}
 		if raw := p.body["count"]; raw != nil {
 			var seconds int
 			if json.Unmarshal(raw, &seconds) != nil || seconds < 1 {

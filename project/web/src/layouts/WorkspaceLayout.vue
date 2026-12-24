@@ -82,7 +82,7 @@ watch(activePage, () => {
 }, { flush: 'sync' })
 const sectionLabel = computed(() => state.admin ? '运营工作台' : '创作工作台')
 const pageDescription = computed(() => {
-  if (state.currentTab === '模型配置') return '查看 AICost 模型、上游价格和说明，配置平台售价及上下架。'
+  if (state.currentTab === '模型配置') return '查看渠道模型、上游价格和说明，配置平台售价及上下架。'
   if (state.currentTab === 'Skill 工作台') return '浏览 Skill 分类、适用功能与推荐使用场景，或查看实际调用与手册引用记录。'
   if (state.currentTab === '模型目录') return '按能力查看已上架模型、公开说明和参考积分售价。'
   if (state.currentTab === '积分钱包') return '查看可用余额、任务预占和积分消耗记录。'

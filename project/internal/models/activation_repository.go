@@ -117,20 +117,32 @@ func ReadActivationByOffering(ctx context.Context, db quoteReader, offeringID st
 }
 
 func readActivation(ctx context.Context, db quoteReader, modelID string, now time.Time, byOffering bool) (Activation, error) {
+	return readActivationWithSchema(ctx, db, modelID, now, byOffering, nil)
+}
+
+func readActivationWithSchema(ctx context.Context, db quoteReader, modelID string, now time.Time, byOffering bool, schema *AdmissionSchema) (Activation, error) {
 	var a Activation
 	if !validIdentifier(modelID, 160) || now.IsZero() || (byOffering && !validCatalogUUID(modelID)) {
 		return a, ErrReviewUnavailable
 	}
-	available, err := activationAvailable(ctx, db)
-	if err != nil {
-		return a, ErrCatalogStorage
+	var available, current bool
+	var err error
+	if schema != nil {
+		available, current = schema.Activation, schema.Current
+	} else {
+		available, err = activationAvailable(ctx, db)
+		if err != nil {
+			return a, ErrCatalogStorage
+		}
+		if available {
+			current, err = currentConfigurationAvailable(ctx, db)
+			if err != nil {
+				return a, ErrCatalogStorage
+			}
+		}
 	}
 	if !available {
 		return a, ErrReviewUnavailable
-	}
-	current, err := currentConfigurationAvailable(ctx, db)
-	if err != nil {
-		return a, ErrCatalogStorage
 	}
 	if current {
 		cfg, err := readCurrentActivationForIdentity(ctx, db, modelID, now, byOffering)
@@ -344,6 +356,9 @@ func setOfferingActivatedTx(ctx context.Context, tx pgx.Tx, operatorID, offering
 	if err != nil {
 		return err
 	}
+	if candidate.Scope == XiaoxiaoCatalogScope {
+		return ErrActivationMigrationRequired
+	}
 	prepared, err := candidate.preparePublication()
 	if err != nil {
 		return err
@@ -426,7 +441,9 @@ func activationConfigurationForOperator(capability, scope string, source PriceSo
 	}
 	decoded, err := DecodeAICostDispatchPricing(source.Specification, group, b.QuotaPerUSD, source.LedgerOnly)
 	var spec aicostModelSpec
-	if err != nil || decoded.Unit() != rule.Unit || json.Unmarshal(source.Specification, &spec) != nil || (!source.LedgerOnly && !spec.allowsDraft(capability, group, rule.Unit)) {
+	if err != nil || decoded.Unit() != rule.Unit || json.Unmarshal(source.Specification, &spec) != nil || operatorAdapter != "" && spec.ID != source.ModelID ||
+		!source.LedgerOnly && operatorAdapter == "" && !spec.allowsDraft(capability, group, rule.Unit) ||
+		spec.BillingSource == "operator-unpriced-media" && !spec.allowsDraft(capability, group, rule.Unit) {
 		return invalid()
 	}
 	contract := map[string]any{"aicost_billing": map[string]any{"group": group, "quota_per_usd": b.QuotaPerUSD}}

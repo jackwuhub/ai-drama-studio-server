@@ -65,7 +65,7 @@ func TestCreateVideoMultipartTracked(t *testing.T) {
 		{Field: "images[]", Filename: `图 "1".png`, ContentType: "image/png", Data: []byte("\x00\xffpng")},
 		{Field: "images[]", Filename: "ref.jpg", ContentType: "image/jpeg", Data: []byte("jpeg")},
 	})
-	if err != nil || result != (VideoResult{RequestID: "request_1", TaskID: "task_1", Status: "queued"}) {
+	if err != nil || !reflect.DeepEqual(result, VideoResult{RequestID: "request_1", TaskID: "task_1", Status: "queued"}) {
 		t.Fatalf("result: %+v, %v", result, err)
 	}
 }
@@ -128,7 +128,7 @@ func TestCreateVideoMultipartResponseGuards(t *testing.T) {
 				fmt.Fprint(w, tc.body)
 			})
 			got, err := c.CreateVideoMultipartTracked(context.Background(), []byte(`{"model":"video"}`), nil)
-			if got != tc.want || !errors.Is(err, tc.wantErr) {
+			if !reflect.DeepEqual(got, tc.want) || !errors.Is(err, tc.wantErr) {
 				t.Errorf("got %+v, %v; want %+v, %v", got, err, tc.want, tc.wantErr)
 			}
 			if tc.wantErr == ErrStatus {

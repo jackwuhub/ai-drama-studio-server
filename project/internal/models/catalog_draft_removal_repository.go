@@ -28,7 +28,27 @@ func (s CatalogStore) RemoveOperatorDraft(ctx context.Context, operator, offerin
 }
 
 func (r pgCatalogRepository) removeDraft(ctx context.Context, operator, offering string) error {
+	return r.removeDraftForScope(ctx, operator, offering, false)
+}
+
+func (s CatalogStore) RemoveOperatorXiaoxiaoDraft(ctx context.Context, operator, offering string) error {
+	if !validCatalogUUID(offering) {
+		return ErrCatalogInput
+	}
+	r, err := s.xiaoxiaoOperator(ctx, operator)
+	if err != nil {
+		return err
+	}
+	return r.removeDraftForScope(ctx, operator, offering, true)
+}
+
+func (r pgCatalogRepository) removeDraftForScope(ctx context.Context, operator, offering string, xiaoxiaoOnly bool) error {
 	err := pgx.BeginTxFunc(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		if xiaoxiaoOnly {
+			if err := lockXiaoxiaoOffering(ctx, tx, offering); err != nil {
+				return err
+			}
+		}
 		if err := removeUnlistedOfferingTx(ctx, tx, operator, offering); err != nil {
 			return err
 		}

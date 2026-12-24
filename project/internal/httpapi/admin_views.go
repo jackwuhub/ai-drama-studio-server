@@ -39,6 +39,26 @@ func RegisterAdminViewRoutes(admin *gin.RouterGroup, views *adminview.Service, c
 		}
 		c.JSON(200, v)
 	})
+	admin.GET("/recharge-summary", func(c *gin.Context) {
+		f := adminview.RechargeSummaryFilter{Username: c.Query("username"), Source: c.Query("source"),
+			Status: c.Query("status"), OrderNo: c.Query("order_no")}
+		for key, dest := range map[string]**time.Time{"from": &f.From, "to": &f.To} {
+			if raw := c.Query(key); raw != "" {
+				value, err := time.Parse(time.RFC3339, raw)
+				if err != nil {
+					adminViewError(c, adminview.ErrInvalid)
+					return
+				}
+				*dest = &value
+			}
+		}
+		result, err := views.RechargeSummary(c.Request.Context(), f)
+		if err != nil {
+			adminViewError(c, err)
+			return
+		}
+		c.JSON(200, result)
+	})
 	admin.GET("/recharges", func(c *gin.Context) {
 		cursor, limit, ok := adminPage(c)
 		if !ok {
@@ -46,6 +66,7 @@ func RegisterAdminViewRoutes(admin *gin.RouterGroup, views *adminview.Service, c
 		}
 		var f adminview.RechargeFilter
 		f.Username, f.Source = c.Query("username"), c.Query("source")
+		f.OrderNo, f.Status = c.Query("order_no"), c.Query("status")
 		f.AmountMin, f.AmountMax = c.Query("amount_min"), c.Query("amount_max")
 		for _, field := range []struct {
 			raw  string

@@ -14,8 +14,9 @@ test('task type choices omit text while wallet consumption still offers it', () 
 
 test('wallet uses one consumption row layout for text, image and video', () => {
   const wallet = readModule('wallet/index')
-  assert.match(wallet, /\{\{ taskTypes\[record\.type\] \?\? record\.type \}\}/)
-  assert.match(wallet, /\{\{ formatActualCharge\(record\) \}\}/)
+  assert.match(wallet, /title="请求方式"[\s\S]*requestMode\(record\)/)
+  assert.match(wallet, /title="用量"[\s\S]*usageSummary\(record\)/)
+  assert.match(wallet, /\{\{ charge\(record\) \}\}/)
   assert.doesNotMatch(wallet, /文本用量详情|用量详情|openTextDetail|GenerationParameters/)
 })
 
@@ -47,5 +48,12 @@ test('public model cards and detail show the platform reference sale price from 
   const catalog = readModule('public-models/index')
   assert.match(readModule('public-models/PublicModelCard'), /<ModelPrice :price="model\.price"[^>]*\/>/)
   assert.match(catalog, /<ModelPrice :price="selectedModel\.price" \/>/)
-  assert.match(readModule('public-models/ModelPrice'), /<strong>平台参考售价<\/strong>/)
+  const price = readModule('public-models/ModelPrice')
+  assert.match(price, /props\.price\?\.provisional === true \|\| hasStartingPrice\(props\.price\) \? '起步参考价' : '平台参考售价'/)
+  assert.match(price, /:aria-label="title"[\s\S]*<strong>\{\{ title \}\}<\/strong>/)
+})
+
+test('public model card pricing fills spare height rather than leaving a gap above it', () => {
+  const card = readModule('public-models/PublicModelCard')
+  assert.match(card, /\.catalog-card :deep\(\.price-panel\)\s*\{\s*flex:\s*1 0 auto;\s*\}/)
 })

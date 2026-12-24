@@ -2,7 +2,7 @@ import type { EChartsCoreOption } from 'echarts/core'
 import type { AdminOverviewAiPressure, AdminOverviewDay, AdminOverviewModel, AdminOverviewQueue, AdminOverviewRankMetric } from '../../api/types'
 import { formatBusinessNumber } from '../../shared/business-number.ts'
 import { toBusinessWallTime } from '../../shared/business-time.ts'
-import { percent, percentValue, queueStages, ratioPercent, validCount } from './presentation.ts'
+import { queueStages, percent, percentValue, ratioPercent, validCount } from './presentation.ts'
 
 export const rankMetrics = [
   { key: 'calls', label: '调用量', unit: '次' },
@@ -158,17 +158,18 @@ export function rankChart(models: AdminOverviewModel[], metric: AdminOverviewRan
 
 export function businessQueueChart(queue?: AdminOverviewQueue | null): EChartsCoreOption | null {
   if (!queue) return null
-  const data = queueStages.map(({ key }) => int(queue[key]))
+  const stages = queueStages
+  const data = stages.map(({ key }) => int(queue[key]))
   if (!data.some(value => value !== null)) return null
   return {
     ...base,
     tooltip: { ...tooltip, axisPointer: { ...tooltip.axisPointer, axis: 'y' } },
-    grid: { top: 5, left: 56, right: 16, bottom: 5 },
+    grid: { top: 5, left: 76, right: 16, bottom: 5 },
     xAxis: { ...countAxis, show: false, max: data.every(value => value == null || value === 0) ? 1 : null },
-    yAxis: { ...categoryAxis, inverse: true, data: queueStages.map(stage => stage.label), axisTick: { show: false } },
-    series: [{ id: 'business-queue', name: '业务任务数', type: 'bar', barMaxWidth: 12, showBackground: false,
+    yAxis: { ...categoryAxis, inverse: true, data: stages.map(stage => stage.label), axisTick: { show: false } },
+    series: [{ id: 'business-queue', name: '生成任务数', type: 'bar', barMaxWidth: 12, showBackground: false,
       label: { show: false },
-      data: data.map((value, index) => ({ value, itemStyle: { color: coloredFill(queueStages[index].key === 'flow_submit_unknown' ? amber : cyan, 1, 0), borderRadius: 3 } })) }],
+      data: data.map((value, index) => ({ value, itemStyle: { color: coloredFill(stages[index].key === 'flow_submit_unknown' ? amber : cyan, 1, 0), borderRadius: 3 } })) }],
   }
 }
 

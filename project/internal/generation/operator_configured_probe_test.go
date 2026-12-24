@@ -19,6 +19,7 @@ import (
 	"ai-drama-studio-server/internal/models"
 	"ai-drama-studio-server/internal/modeltemplate"
 	"ai-drama-studio-server/internal/textstream"
+	"ai-drama-studio-server/internal/upstreammedia"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -128,12 +129,12 @@ func TestConfiguredProbeDispatchUsesFilledImageEditAndRealSource(t *testing.T) {
 	const prompt = `"把参考图里的红色改成蓝色"`
 	var posts int
 	config := operatorProbeConfig{target: dispatchRecord{Capability: "image_edit", Model: tmpl.ModelID}, clients: operatorProbeClients{media: mockProbeMedia{
-		imageEdit: func(_ context.Context, body map[string]json.RawMessage, got []byte, ext string) (aicost.ImageResult, error) {
+		imageEdit: func(_ context.Context, body map[string]json.RawMessage, got []byte, ext string) (upstreammedia.ImageResult, error) {
 			posts++
 			if !bytes.Equal(got, data) || ext != "png" || string(body["prompt"]) != prompt || string(body["size"]) != `"1024x1024"` || string(body["output_format"]) != `"webp"` || body["image"] != nil {
 				t.Fatalf("wrong dispatch: %s, %s, %d", body, ext, len(got))
 			}
-			return aicost.ImageResult{}, aicost.ErrTransport
+			return upstreammedia.ImageResult{}, upstreammedia.ErrTransport
 		},
 	}}}
 	choice := configuredProbeChoice{capability: c, config: config, mode: ProbeImageToImage}
@@ -155,6 +156,60 @@ func TestConfiguredProbeDispatchUsesFilledImageEditAndRealSource(t *testing.T) {
 	delete(input.Files, "images")
 	if _, err := s.buildConfiguredProbe(tmpl, choice, input); !errors.Is(err, modeltemplate.ErrInvalid) {
 		t.Fatalf("required image not rejected: %v", err)
+	}
+}
+
+type configuredImageUnionProbe struct {
+	mockProbeMedia
+	edit   func([]upstreammedia.ImageEditReference)
+	native func(json.RawMessage)
+}
+
+func (m configuredImageUnionProbe) EditImageReferences(_ context.Context, _ map[string]json.RawMessage, refs []upstreammedia.ImageEditReference) (upstreammedia.ImageResult, error) {
+	m.edit(refs)
+	return upstreammedia.ImageResult{}, upstreammedia.ErrTransport
+}
+
+func (m configuredImageUnionProbe) CreateGeminiImageNative(_ context.Context, _ string, payload json.RawMessage, _ bool) (upstreammedia.ImageResult, error) {
+	m.native(payload)
+	return upstreammedia.ImageResult{}, upstreammedia.ErrTransport
+}
+
+func TestConfiguredImageUnionProbeForwardsMultipleFilesAndNativeOptions(t *testing.T) {
+	s := &Service{}
+	data := configuredProbePNG(t)
+	image := configuredProbePreset("image_edit")
+	image.Inputs[0].MaxCount = 2
+	posts := 0
+	transport := configuredImageUnionProbe{edit: func(refs []upstreammedia.ImageEditReference) {
+		posts++
+		if len(refs) != 2 || !bytes.Equal(refs[0].Data, data) || !bytes.Equal(refs[1].Data, data) {
+			t.Fatal("missing reference files")
+		}
+	}, native: func(payload json.RawMessage) {
+		posts++
+		if !bytes.Contains(payload, []byte(`"imageSize":"2K"`)) || !bytes.Contains(payload, []byte(`"aspectRatio":"16:9"`)) {
+			t.Fatalf("wrong native options: %s", payload)
+		}
+	}}
+	cfg := operatorProbeConfig{target: dispatchRecord{Capability: "image_edit", Model: "gpt-image-2"}, clients: operatorProbeClients{media: transport}}
+	choice := configuredProbeChoice{capability: image, config: cfg, mode: ProbeImageToImage, wire: "openai_images"}
+	input := ConfiguredProbeInput{Parameters: map[string]json.RawMessage{"prompt": []byte(`"fixture"`), "size": []byte(`"1024x1024"`)}, Files: map[string][][]byte{"images": {data, data}}}
+	plan, err := s.buildConfiguredProbe(configuredProbeTemplate("gpt-image-2", image), choice, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.RunOperatorProbe(t.Context(), plan, func(OperatorProbeUpdate) {})
+	if posts != 1 {
+		t.Fatalf("expected one multipart request, got %d", posts)
+	}
+	p := &operatorProbePrepared{owner: s, mode: ProbeTextToImage, target: dispatchRecord{Capability: "image_generation", Model: "gemini-3-pro-image-preview"}, contract: dispatchContract{ImageWireProtocol: "gemini_generate_content"}, upstream: operatorProbeClients{media: transport}}
+	if err := p.prepareConfiguredPayload(configuredProbeChoice{}, rawMediaObject(t, `{"prompt":"fixture","resolution":"2K","aspect_ratio":"16:9"}`), ""); err != nil {
+		t.Fatal(err)
+	}
+	s.RunOperatorProbe(t.Context(), OperatorProbePlan{prepared: p}, func(OperatorProbeUpdate) {})
+	if posts != 2 {
+		t.Fatalf("expected one native request, got %d total", posts)
 	}
 }
 
@@ -256,7 +311,7 @@ func TestConfiguredProbeVideoUsesConfiguredFilesAndDuration(t *testing.T) {
 	input := ConfiguredProbeInput{Parameters: map[string]json.RawMessage{"prompt": json.RawMessage(`"operator motion"`), "duration_seconds": json.RawMessage(`11`)},
 		Files: map[string][][]byte{"start_frame": {data}, "end_frame": {data}}}
 	plan, err := s.buildConfiguredProbe(tmpl, choice, input)
-	if err != nil || !plan.ReferenceImage || plan.Mode != "video_generation" || plan.prepared.mode != ProbeImageToVideo || !slices.EqualFunc(plan.prepared.videoFile, []string{"start_frame", "end_frame"}, func(upload aicost.VideoUpload, field string) bool {
+	if err != nil || !plan.ReferenceImage || plan.Mode != "video_generation" || plan.prepared.mode != ProbeImageToVideo || !slices.EqualFunc(plan.prepared.videoFile, []string{"start_frame", "end_frame"}, func(upload upstreammedia.VideoUpload, field string) bool {
 		return field == upload.Field && upload.ContentType == "image/png" && bytes.Equal(data, upload.Data)
 	}) || string(plan.prepared.body["duration"]) != "11" || plan.prepared.body["count"] != nil {
 		t.Fatalf("incorrect frame or duration binding: %+v %v", plan, err)
@@ -316,6 +371,36 @@ func TestConfiguredProbeProjectsImageRoutesFromOneSavedCapability(t *testing.T) 
 	c.Inputs[0].Required = true
 	if forms := configuredProbeForms(c, false); len(forms) != 1 || forms[0].ID != "image_edit" {
 		t.Fatalf("required image exposed prompt-only probe: %+v", forms)
+	}
+}
+
+func TestConfiguredVideoProbeKeepsExplicitReferenceWireNames(t *testing.T) {
+	s := &Service{}
+	c := configuredProbePreset("video_generation")
+	c.Inputs = []modeltemplate.MediaInput{
+		{Name: "images", Label: "通用参考", MaxCount: 1, MaxBytes: 1024, MIMETypes: []string{"image/png"}},
+		{Name: "style_references", Label: "风格参考", MaxCount: 2, MaxBytes: 1024, MIMETypes: []string{"image/png"}},
+	}
+	c.Parameters = append(c.Parameters,
+		modeltemplate.Field{Name: "quality", Label: "质量", Type: "enum", Options: []string{"channel-tier"}},
+		modeltemplate.Field{Name: "audio", Label: "生成音轨", Type: "boolean", Default: json.RawMessage(`false`)})
+	tmpl := configuredProbeTemplate("minimax-h3-768p-930-8-22", c)
+	choice := configuredProbeChoice{mode: ProbeTextToVideo, wire: "openai_videos", capability: c, config: operatorProbeConfig{
+		target:   dispatchRecord{Capability: "video_generation", Model: tmpl.ModelID},
+		contract: dispatchContract{RawVideoSources: map[string]int{"images": 1, "style_references": 2}, PlatformVideoUploads: map[string]models.VideoUploadInput{}, VideoDurationAs: "duration"},
+	}}
+	data := configuredProbePNG(t)
+	plan, err := s.buildConfiguredProbe(tmpl, choice, ConfiguredProbeInput{
+		Parameters: rawMediaObject(t, `{"prompt":"fixture","duration_seconds":11,"quality":"channel-tier"}`),
+		Files:      map[string][][]byte{"images": {data}, "style_references": {data, data}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := plan.prepared
+	if !slices.EqualFunc(p.videoFile, []string{"images", "style_references", "style_references"}, func(f upstreammedia.VideoUpload, want string) bool { return f.Field == want }) ||
+		string(p.body["audio"]) != "false" || string(p.body["quality"]) != `"channel-tier"` || string(p.body["duration"]) != "11" {
+		t.Fatalf("operator settings were not preserved: files=%d settings=%s", len(p.videoFile), p.payload)
 	}
 }
 

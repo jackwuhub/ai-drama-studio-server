@@ -239,7 +239,11 @@ func validateTemplate(t Template, editor bool) error {
 			return invalid("capabilities", "能力重复或名称无效")
 		}
 		ids[c.ID] = true
-		if len(c.Parameters) > 24 || len(c.Inputs) > 8 || len(c.Rules) > 16 {
+		maxInputs := 8
+		if c.ID == "video_generation" {
+			maxInputs = 32
+		}
+		if len(c.Parameters) > 24 || len(c.Inputs) > maxInputs || len(c.Rules) > 16 {
 			return invalid(c.ID, "配置项过多")
 		}
 		if transport := c.MediaInputTransport; transport != "" {
@@ -275,8 +279,8 @@ func validateTemplate(t Template, editor bool) error {
 			if !editor && c.ID == "video_upscale" && (in.Name != "videos" || in.MaxCount != 1) {
 				return invalid(in.Name, "视频超分需要单个源视频")
 			}
-			if !editor && (in.Name == "start_frame" || in.Name == "end_frame") && in.MaxCount != 1 {
-				return invalid(in.Name, "首尾帧各只能一张")
+			if maxCount := models.ConfiguredVideoSlotCount(in.Name); maxCount == 1 && in.MaxCount != 1 {
+				return invalid(in.Name, "此单值素材字段只能上传一个文件")
 			}
 			names[in.Name] = true
 			seen := map[string]bool{}
@@ -364,7 +368,7 @@ func allowsCapabilityInput(capability, input string) bool {
 	case "image_generation", "image_edit":
 		return input == "images"
 	case "video_generation":
-		return input == "images" || input == "start_frame" || input == "end_frame" || input == "videos" || input == "audios" || input == "audio_reference"
+		return models.IsVideoMaterial(input)
 	case "video_image_to_video":
 		return input == "images" || input == "start_frame" || input == "end_frame"
 	case "video_to_video", "video_upscale":
@@ -381,6 +385,9 @@ func allowedParameter(capability, s string) bool {
 	if s == "moderation" {
 		return capability == "image_generation" || capability == "image_edit"
 	}
+	if s == "reference_mode" || s == "audio" {
+		return capability == "video_generation" || capability == "video_image_to_video" || capability == "video_to_video"
+	}
 	switch s {
 	case "prompt", "duration_seconds", "resolution", "aspect_ratio", "size", "count", "quality", "output_format", "fps":
 		return true
@@ -388,19 +395,16 @@ func allowedParameter(capability, s string) bool {
 	return false
 }
 func allowedInput(s string) bool {
-	switch s {
-	case "images", "videos", "audios", "audio_reference", "start_frame", "end_frame":
-		return true
-	}
-	return false
+	return models.IsVideoMaterial(s)
 }
 func allowedMIME(name, mime string) bool {
-	switch name {
-	case "images", "start_frame", "end_frame":
+	kind, _ := models.VideoMaterialSlot(name)
+	switch kind {
+	case "image":
 		return mime == "image/png" || mime == "image/jpeg" || mime == "image/webp"
-	case "videos":
+	case "video":
 		return mime == "video/mp4" || mime == "video/quicktime" || mime == "video/webm"
-	case "audios", "audio_reference":
+	case "audio":
 		return mime == "audio/mpeg" || mime == "audio/wav" || mime == "audio/x-wav" || mime == "audio/mp4" || mime == "audio/ogg"
 	}
 	return false
@@ -549,7 +553,17 @@ type Validation struct {
 }
 
 func Check(t Template, values Values) (Validation, error) {
-	if err := Validate(t); err != nil {
+	return checkTemplateValues(t, values, Validate)
+}
+
+// CheckDiagnostic permits configured provider-specific fields only for a
+// connectivity probe. Value, file and rule checks remain in effect.
+func CheckDiagnostic(t Template, values Values) (Validation, error) {
+	return checkTemplateValues(t, values, ValidateOperatorFields)
+}
+
+func checkTemplateValues(t Template, values Values, validate func(Template) error) (Validation, error) {
+	if err := validate(t); err != nil {
 		return Validation{}, err
 	}
 	for _, c := range t.Capabilities {

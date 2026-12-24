@@ -16,6 +16,14 @@ test('package form reserves space between conditional validation feedback and ac
   assert.match(dialog, /\.package-form-ending\s*\{[^}]*display:\s*grid;[^}]*gap:\s*14px/)
 })
 
+test('model pricing keeps long validation feedback separated from wrapped save actions', () => {
+  const modal = read('../src/modules/model-diagnostics/ModelOperationsModal.vue')
+  assert.match(modal, /<footer class="operations-footer">[\s\S]*!markupValid[\s\S]*class="operations-save-actions" wrap/)
+  assert.match(modal, /\.operations-footer\s*\{[^}]*display:\s*grid;[^}]*gap:\s*14px/)
+  assert.match(modal, /\.save-status\s*\{[^}]*overflow-wrap:\s*anywhere/)
+  assert.match(modal, /\.xiaoxiao-pricing, \.xiaoxiao-price-form\s*\{[^}]*gap:\s*14px[^}]*overflow-wrap:\s*anywhere/)
+})
+
 test('shared overlay spacing covers both alert-to-text and text-to-alert boundaries', () => {
   const css = read('../src/styles/liquid-glass.css')
   const rule = css.match(/:where\(\.ant-modal-body, \.ant-drawer-body\) > :where\(([^)]+)\) \+ :where\(([^)]+)\)\s*\{([^}]+)\}/)
@@ -26,4 +34,14 @@ test('shared overlay spacing covers both alert-to-text and text-to-alert boundar
     assert.ok(selectors.includes('p'))
   }
   assert.match(rule[3], /margin-block-start:\s*14px/)
+})
+
+test('modal content stays within the viewport and its body scrolls', () => {
+  const css = read('../src/styles/modal-viewport.css')
+  const entry = read('../src/main.ts')
+  assert.match(entry, /styles\/modal-viewport\.css/)
+  assert.match(css, /\.ant-modal-wrap\s*\{[^}]*overflow:\s*hidden/)
+  assert.match(css, /\.ant-modal-wrap \.ant-modal\s*\{[^}]*max-height:\s*calc\(100dvh - 32px\)/)
+  assert.match(css, /\.ant-modal-wrap \.ant-modal-content\s*\{[^}]*max-height:\s*calc\(100dvh - 32px\)/)
+  assert.match(css, /\.ant-modal-wrap \.ant-modal-body\s*\{[^}]*min-height:\s*0;[^}]*overflow-y:\s*auto/)
 })

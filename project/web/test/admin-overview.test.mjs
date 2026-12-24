@@ -8,7 +8,13 @@ import { ApiClient } from '../src/api/client.ts'
 import { createMockApi } from './fixtures/mock.ts'
 import { chartColors } from '../src/components/chart-colors.ts'
 import { activityChart, aiPressureChart, businessQueueChart, dollarsChart, pointsChart, rankChart, rankSwatch } from '../src/modules/admin-overview/charts.ts'
-import { availableHistory, count, decimal, generationSuccessRate, gib, lastCoveredDay, percent, pressureLatency, pressureTimeoutRate, taskSuccessRate, totalCalls } from '../src/modules/admin-overview/presentation.ts'
+import { availableHistory, count, decimal, generationSuccessRate, gib, lastCoveredDay, percent, pressureLatency, pressureTimeoutRate, taskSuccessRate, totalCalls, workerExecutionCounts } from '../src/modules/admin-overview/presentation.ts'
+
+test('worker counts distinguish unavailable and idle without the old dispatch lane', () => {
+  const billing = state => workerExecutionCounts({ lanes: [{ kind: 'regular_settlement', state, active: 0 }] })[1].value
+  assert.equal(count(billing('not_configured')), '—')
+  assert.equal(count(billing('idle')), '0')
+})
 
 test('live queue and pressure charts fill the spare height of their cards', () => {
   const view = readFileSync(new URL('../src/modules/admin-overview/index.vue', import.meta.url), 'utf8')
@@ -24,6 +30,36 @@ test('live queue and pressure charts fill the spare height of their cards', () =
   assert.match(view, /\.resource-capacity > span, \.sample-time time \{ white-space: nowrap;/)
 })
 
+test('live tasks retain worker visibility without the outdated realtime text gate', () => {
+  const view = readFileSync(new URL('../src/modules/admin-overview/index.vue', import.meta.url), 'utf8')
+  assert.match(view, /本节点 Worker · 正在执行/)
+  assert.doesNotMatch(view, /realtime_text_dispatch|实时文本派发|等待出站|平台限流|分钟放行/)
+})
+
+test('server resources use rings only in two columns and bars everywhere else', () => {
+  const view = readFileSync(new URL('../src/modules/admin-overview/index.vue', import.meta.url), 'utf8')
+  assert.match(view, /\.resource-list \{[^}]*flex: 1 0 auto;/)
+  assert.match(view, /@container overview-live \(min-width: 640px\) \{\s*\.live-grid \{ grid-template-columns: repeat\(2, minmax\(0, 1fr\)\);/)
+  assert.match(view, /@container overview-live \(min-width: 940px\) \{\s*\.live-grid \{ grid-template-columns: minmax\(0, 1\.1fr\) repeat\(2, minmax\(0, 1fr\)\);/)
+  assert.match(view, /\.resource-metric meter \{ display: block;/)
+  assert.match(view, /\.resource-ring \{ display: none; \}/)
+  const ringLayout = view.match(/@container overview-live \(640px <= width < 940px\) \{([\s\S]*?)\n\}/)?.[1]
+  assert.ok(ringLayout)
+  assert.match(ringLayout, /\.resource-ring-metric meter \{ display: none; \}/)
+  assert.match(ringLayout, /\.resource-ring \{ display: block;[^}]*aspect-ratio: 1;/)
+  assert.match(ringLayout, /\.resource-disk \{ grid-row: 2; grid-column: 1 \/ 3;/)
+  assert.equal((view.match(/class="resource-ring-fill"/g) ?? []).length, 2)
+})
+
+test('worker tiles stay in two columns unless the queue card is exceptionally narrow', () => {
+  const view = readFileSync(new URL('../src/modules/admin-overview/index.vue', import.meta.url), 'utf8')
+  assert.match(view, /\.queue-block \{ container: overview-queue \/ inline-size;/)
+  assert.match(view, /\.queue-workers \{[^}]*grid-template-columns: repeat\(2, minmax\(0, 1fr\)\);/)
+  assert.match(view, /@container overview-queue \(width < 12rem\)\s*\{[^]*?\.queue-workers \{ grid-template-columns: minmax\(0, 1fr\);/)
+  assert.match(view, /\.queue-workers > div \{[^}]*grid-template-columns: minmax\(0, 1fr\) auto;/)
+  assert.match(view, /\.queue-workers dd \{[^}]*text-align: end; white-space: nowrap;/)
+})
+
 test('analysis panels align and keep the same height across chart/list swaps', () => {
   const view = readFileSync(new URL('../src/modules/admin-overview/index.vue', import.meta.url), 'utf8')
   for (const [id, mode] of [['trend', 'trendView'], ['ranking', 'rankingView'], ['finance', 'financeView']]) {
@@ -34,7 +70,7 @@ test('analysis panels align and keep the same height across chart/list swaps', (
     assert.doesNotMatch(section, /<details/)
   }
   assert.match(view, /\.analysis-grid \{[^}]*align-items: stretch;/)
-  assert.match(view, /\.analysis-grid \.analysis-viewport \{ block-size: 300px; flex-shrink: 0;/)
+  assert.match(view, /\.analysis-grid \.analysis-viewport \{ block-size: 240px; flex-shrink: 0;/)
   assert.equal((view.match(/<footer[^>]+class="muted analysis-note"/g) ?? []).length, 2)
   assert.match(view, /\.analysis-grid \.analysis-note \{ margin-block-start: auto; padding-block-start: 9px;/)
   assert.match(view, /\.analysis-grid \.chart-scroll \{ max-height: 100%;/)
@@ -277,7 +313,7 @@ test('chart presentation plots only covered data and keeps unknown separate from
   assert.equal(pie.label.show, false)
   assert.deepEqual(pie.data.map(item => item.value), [4, 1])
   const queue = businessQueueChart({ flow_submitting: 0, flow_running: 8, flow_billing_ready: 2, flow_settling: 4, billing_pending: 3 })
-  assert.deepEqual(queue.yAxis.data, ['提交中', '处理中', '待确认', '结算中'])
+  assert.deepEqual(queue.yAxis.data, ['请求处理中', '已受理', '待确认', '待结算'])
   assert.equal(queue.yAxis.axisLabel.formatter, undefined, 'show only the stage names beside the bars')
   assert.equal(queue.series[0].barMaxWidth, 12)
   assert.equal(queue.tooltip.trigger, 'axis')
@@ -416,6 +452,7 @@ test('operator view renders independent live data and clears a replaced date ran
   mountedApp = app
   const collect = node => [node, ...node.children.flatMap(collect)]
   const text = () => collect(root).map(node => node.text).filter(Boolean).join(' ')
+  const workerSection = () => collect(root).find(node => node.props['aria-labelledby'] === 'ops-worker')
   const flow = () => collect(root).find(node => node.type === 'flow-stub').props
   const iconIds = () => collect(root).filter(node => node.type === 'model-icon').map(node => node.props.modelId)
   const flush = async () => { await Promise.resolve(); await nextTick() }
@@ -424,6 +461,7 @@ test('operator view renders independent live data and clears a replaced date ran
   assert.equal(histories[0].days, 7)
   await flush()
   assert.equal(flow().queue ?? null, null)
+  assert.equal(workerSection(), undefined)
   assert.equal(pressureReads.length, 1)
   assert.doesNotMatch(text(), /查看全部任务|刷新数据/)
   assert.match(text(), /正在刷新….*数据时刻.*—/)
@@ -449,17 +487,17 @@ test('operator view renders independent live data and clears a replaced date ran
   assert.equal(sampleTime('ops-host').props.datetime, '2026-12-19T00:00:00Z')
   assert.equal(sampleTime('ops-pressure').props.datetime, pressureSample.sampled_at)
   assert.doesNotMatch(text(), /最近任务/)
-  const queueChart = () => collect(root).find(node => node.type === 'chart-stub' && node.props.label.startsWith('实时业务队列'))
-  assert.equal(queueChart().props.label, '实时业务队列：提交中 —，处理中 —，待确认 2，结算中 —')
+   const queueChart = () => collect(root).find(node => node.type === 'chart-stub' && node.props.label.startsWith('实时生成任务'))
+   assert.equal(queueChart().props.label, '实时生成任务：请求处理中 —，已受理 —，待确认 2，待结算 —')
   assert.match(text(), /等上游账单\s+0\s+等计费凭证\s+8\s+待核算\s+—\s+待入账\s+4/)
-  assert.match(text(), /提交待确认超 15 分钟\s+1\s+待入账超 30 分钟\s+2/)
-  assert.match(text(), /等上游账单超 30 分钟\s+—\s+账单金额不一致\s+—/)
+   assert.match(text(), /本节点 Worker · 正在执行\s+交付处理 — 结算执行中 —/)
+   assert.doesNotMatch(text(), /异常补查/)
+  assert.doesNotMatch(text(), /异常待办|提交待确认超 15 分钟|待入账超 30 分钟|等上游账单超 30 分钟|账单金额不一致|查看等上游账单任务/)
   assert.doesNotMatch(text(), /未结束任务|预占阶段|待复核交付/)
   assert.doesNotMatch(text(), /提交超时结束/)
-  assert.match(text(), /活跃对账循环\s+1\s+个/)
-  assert.match(text(), /最近错误：.*上游账单接口返回异常状态/)
+  assert.equal(workerSection(), undefined)
   assert.match(text(), /2026-12-19 08:00:00/)
-  assert.ok(collect(root).some(node => node.type === 'button' && collect(node).some(child => child.text === '立即执行') && node.props.disabled !== true))
+  assert.doesNotMatch(text(), /本 API 节点后台执行|立即执行|重启 Worker/)
   assert.doesNotMatch(text(), /当前可用|当前预占|已有结果待核账|预占占钱包总额/)
   assert.ok(!collect(root).some(node => node.props.class === 'wallet-reservation-meter'))
   assert.doesNotMatch(text(), /项待结算|创建至提交 P95/)
@@ -510,13 +548,22 @@ test('operator view renders independent live data and clears a replaced date ran
   refreshInterval()
   assert.equal(histories.length, 2, 'live refresh does not reload history')
   pressureReads[2].resolve({ ...pressureLegacy, downstream: { ...pressureLegacy, p95_ms: 2480, timeout_rate: 0, trend: [] } })
-  reads[1].resolve({ queue: { flow_submitting: 0, flow_running: 9, flow_submit_unknown: 0, flow_billing_ready: 0, flow_settling: 77, billing_awaiting_bill: 70, billing_awaiting_bill_stale: 15, billing_awaiting_evidence: 5, billing_pending: 2, billing_mismatch: 0, flow_failed: 3, completed_unsettled: 3 }, host: null })
+  reads[1].resolve({ queue: { flow_submitting: 0, flow_running: 9, flow_submit_unknown: 0, flow_billing_ready: 0, flow_settling: 77, billing_awaiting_bill: 70, billing_awaiting_bill_stale: 15, billing_awaiting_evidence: 5, billing_pending: 2, billing_mismatch: 0, flow_failed: 3, completed_unsettled: 3 }, host: null, runtime: { worker: { state: 'busy', active: 2, lanes: [
+    { kind: 'generation_dispatch', state: 'busy', active: 3, heartbeat_at: '2026-12-19T00:00:00Z' },
+    { kind: 'delivery_query', state: 'busy', active: 2 },
+    { kind: 'delivery_deadline', state: 'busy', active: 1 },
+    { kind: 'regular_settlement', state: 'idle', active: 0, last_error: { code: 'worker_task_failed', occurred_at: '2026-12-19T00:00:00Z' } },
+    { kind: 'ledger_audit', state: 'busy', active: 5 },
+  ] } } })
   await flush()
+  assert.equal(workerSection(), undefined)
   assert.match(text(), /暂无上下游请求趋势.*下游 P95 2\.48 s 下游超时率 0%/)
   assert.doesNotMatch(text(), /上次读取/)
-  assert.equal(queueChart().props.label, '实时业务队列：提交中 0，处理中 9，待确认 0，结算中 77')
+   assert.equal(queueChart().props.label, '实时生成任务：请求处理中 0，已受理 9，待确认 0，待结算 77')
   assert.match(text(), /等上游账单\s+70\s+等计费凭证\s+5\s+待核算\s+0\s+待入账\s+2/)
-  assert.match(text(), /等上游账单超 30 分钟\s+15\s+账单金额不一致\s+0/)
+   assert.match(text(), /交付处理 3 结算执行中 0/)
+   assert.doesNotMatch(text(), /异常补查/)
+  assert.doesNotMatch(text(), /异常待办|超 30 分钟|账单金额不一致|查看等上游账单任务/)
   assert.equal(flow().queue.flow_running, 9, 'the refreshed active count feeds the diagram')
   assert.equal(flow().queue.flow_failed, 3)
   assert.equal(flow().class, 'live-flow')
@@ -553,10 +600,23 @@ test('operator view renders independent live data and clears a replaced date ran
   refreshInterval()
   reads.at(-1).reject(new Error('live unavailable'))
   await flush()
-  assert.equal(lastLiveTime(), updatedAt, 'refresh errors do not advance the displayed data time')
-  assert.equal(flow().queue.flow_failed, 3, 'a transport error does not replace the last snapshot')
-  refreshInterval()
-  reads.at(-1).resolve({ queue: { flow_running: 0, flow_failed: 0 }, host: null })
+   assert.equal(lastLiveTime(), updatedAt, 'refresh errors do not advance the displayed data time')
+   assert.equal(flow().queue.flow_failed, 3, 'a transport error does not replace the last snapshot')
+   refreshInterval()
+   reads.at(-1).resolve({ queue: { flow_running: 9, flow_failed: 3 }, host: null,
+     queue_snapshot: { sampled_at: '2026-12-19T00:00:00Z', stale: true } })
+   await flush()
+   assert.match(text(), /上次读取.*任务快照时刻.*刷新暂不可用/)
+   assert.equal(flow().stale, true, 'the flow diagram marks stale counts')
+   assert.equal(flow().queue.flow_running, 9)
+   refreshInterval()
+   reads.at(-1).resolve({ queue: null, host: null })
+   await flush()
+   assert.equal(flow().queue, null)
+   assert.equal(queueChart(), undefined)
+   assert.match(text(), /快照不可用.*未取得生成任务快照，不能视为 0 单/)
+   refreshInterval()
+   reads.at(-1).resolve({ queue: { flow_running: 0, flow_failed: 0 }, host: null })
   await flush()
   assert.equal(flow().queue.flow_failed, 0, 'a new zero snapshot replaces the previous failure count')
   assert.equal(flow().class, 'live-flow')

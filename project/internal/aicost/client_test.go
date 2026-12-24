@@ -56,8 +56,7 @@ func TestFetchDiscovery(t *testing.T) {
 }
 
 func TestFetchCatalogUsesConfiguredPrefixedToken(t *testing.T) {
-	t.Setenv("AICOST_TOKEN", "sk-test-secret")
-	c, err := NewFromEnv("AICOST_TOKEN")
+	c, err := NewClient("sk-test-secret")
 	if err != nil {
 		t.Fatal(err)
 	}

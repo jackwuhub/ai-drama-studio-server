@@ -84,6 +84,75 @@ func TestWailsStoryboardRecognitionAndOverrideTrace(t *testing.T) {
 	}
 }
 
+func TestWailsPhotographyUsesSharedBooksAndOnlyScopedCameraGuidance(t *testing.T) {
+	rows := [][]any{{"core/47_camera_essentials", "## 前文\nUNSCOPED\n## 已定演出的摄影\nSCOPED_CAMERA\n## 后文\nUNSCOPED", "builtin", int64(1)}}
+	for _, name := range []string{"_base", "_nature", "_taxonomy", "_vocabulary", "ozu-low-angle/camera"} {
+		rows = append(rows, []any{"library/cinema/" + name, "BODY_" + name, "builtin", int64(1)})
+	}
+	store := ManualStore{DB: &fakeManualDB{resultRows: rows}}
+	var trace SkillTrace
+	out, err := store.AssembleTextSystem(context.Background(), StageRequest{Stage: "storyboard", Phase: WailsPhotographyPhase, OptionIDs: []string{"cinema.ozu-low-angle"}, Trace: &trace})
+	if err != nil || strings.Contains(out, "UNSCOPED") || !strings.Contains(out, "SCOPED_CAMERA") || len(trace.Manuals) != 6 || trace.Manuals[0].Part != "已定演出的摄影" {
+		t.Fatalf("unexpected photography selection: %+v, %v", trace, err)
+	}
+	for _, row := range rows[1:] {
+		if !strings.Contains(out, row[1].(string)) {
+			t.Fatalf("missing camera manual %s", row[0])
+		}
+	}
+}
+
+func TestWailsSceneAssetSelectsSpecificOrSharedAndAppendixOnly(t *testing.T) {
+	for _, specific := range []bool{false, true} {
+		rows := [][]any{
+			{"core/50_asset_prompt_adapter", "asset base", "builtin", int64(1)},
+			{"library/art/ghibli/style", "art medium", "builtin", int64(1)},
+			{"library/art/_shared/art_prompt/art_scene.md", "SHARED_SCENE", "builtin", int64(1)},
+			{"library/cinema/ozu-low-angle/camera", "SELECTED_CAMERA", "builtin", int64(1)},
+			{"library/cinema/_base", "UNSCOPED\n## 附录 C\nSCENE_TEXTURE", "builtin", int64(2)},
+		}
+		if specific {
+			rows = append(rows, []any{"library/art/ghibli/art_prompt/art_scene", "PACK_SCENE", "builtin", int64(1)})
+		}
+		store := ManualStore{DB: &fakeManualDB{resultRows: rows}}
+		var trace SkillTrace
+		out, err := store.AssembleTextSystem(context.Background(), StageRequest{Stage: "asset_prompt", AssetKind: "scene", OptionIDs: []string{"art.ghibli", "cinema.ozu-low-angle"}, Trace: &trace})
+		if err != nil || strings.Contains(out, "UNSCOPED") || !strings.Contains(out, "SCENE_TEXTURE") || !strings.Contains(out, "SELECTED_CAMERA") || strings.Contains(out, "PACK_SCENE") != specific || strings.Contains(out, "SHARED_SCENE") == specific {
+			t.Fatalf("scene projection/fallback invalid: %+v, %v", trace, err)
+		}
+		if trace.Manuals[len(trace.Manuals)-1].Part != "appendix_c" {
+			t.Fatal("scene trace did not record selected appendix")
+		}
+		if _, err := store.AssembleTextSystem(context.Background(), StageRequest{Stage: "asset_prompt", AssetKind: "character", OptionIDs: []string{"cinema.ozu-low-angle"}}); !errors.Is(err, ErrInvalidManual) {
+			t.Fatalf("camera leaked to character options: %v", err)
+		}
+	}
+}
+
+func TestWailsLockedRefinementUsesOnlyEditorialSections(t *testing.T) {
+	rows := [][]any{}
+	for _, key := range []string{"library/combat/action-staging", "vprompt/seedance", "vprompt/performance"} {
+		rows = append(rows, []any{key, "## 其他\nUNSCOPED\n## 定稿提示词精修\nSCOPED_" + key, "builtin", int64(1)})
+	}
+	var trace SkillTrace
+	store := ManualStore{DB: &fakeManualDB{resultRows: rows}}
+	out, err := store.AssembleTextSystem(context.Background(), StageRequest{Stage: "video_prompt", Phase: WailsLockedVideoPhase, OptionIDs: []string{"video_profile.seedance"}, Trace: &trace})
+	if err != nil || strings.Contains(out, "UNSCOPED") || !strings.Contains(out, "SCOPED_vprompt/seedance") || len(trace.Manuals) != 3 {
+		t.Fatalf("unexpected locked refinement: %+v %v", trace, err)
+	}
+}
+
+func TestWailsCharacterUsesRenderingWithoutFixedPalette(t *testing.T) {
+	store := ManualStore{DB: &fakeManualDB{resultRows: [][]any{
+		{"core/50_asset_prompt_adapter", "asset", "builtin", int64(1)},
+		{"library/art/ghibli/style", "---\nasset_medium: cel\n---\n## 媒介呈现\nRENDER_RECIPE\n## 色盘\nFIXED_PALETTE\n## 光感\nLIGHT_RECIPE", "builtin", int64(1)},
+	}}}
+	out, err := store.AssembleTextSystem(context.Background(), StageRequest{Stage: "asset_prompt", AssetKind: "character", OptionIDs: []string{"art.ghibli"}})
+	if err != nil || strings.Contains(out, "FIXED_PALETTE") || !strings.Contains(out, "RENDER_RECIPE") {
+		t.Fatalf("unexpected character art projection: %v", err)
+	}
+}
+
 func TestWailsPreviewAllowlistAndValidation(t *testing.T) {
 	var buf bytes.Buffer
 	if err := png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 1, 1))); err != nil {

@@ -25,7 +25,7 @@ func (r *manualCatalogRepo) operatorPayload(context.Context, string) ([]byte, er
 func TestManualMarkupEditReusesSavedSpecification(t *testing.T) {
 	const scope = "channel:manual"
 	repo := &manualCatalogRepo{}
-	store := (CatalogStore{repository: repo}).WithAICostPriceMultiplier("1").WithAICostBillingDefaults("1", 500000, "1").WithAICostVisibility(func(context.Context, string, string) error { return nil })
+	store := (CatalogStore{repository: repo}).WithAICostPriceMultiplier("1").WithAICostBillingDefaults("1", 500000, "1").WithUpstreamVisibility(func(context.Context, string, string) error { return nil })
 	created, err := store.SaveManualAICostModel(t.Context(), testCatalogOperatorID, scope, ManualAICostModel{ModelID: "image", BillingGroup: "actual", Protocol: "openai_images", MarkupPercent: "0", UpstreamUSD: "1", BillingUnit: pricing.Request})
 	if err != nil {
 		t.Fatal(err)
@@ -48,7 +48,7 @@ func TestManualAICostModelUsesDeclaredWireAndLedgerOnly(t *testing.T) {
 	repo := &manualCatalogRepo{}
 	const scope, model = "channel:aicost-private", "vendor-private-2026"
 	checked := 0
-	store := (CatalogStore{repository: repo}).WithAICostPriceMultiplier("1").WithAICostBillingDefaults("1", 500000, "1").WithAICostVisibility(
+	store := (CatalogStore{repository: repo}).WithAICostPriceMultiplier("1").WithAICostBillingDefaults("1", 500000, "1").WithUpstreamVisibility(
 		func(_ context.Context, gotScope, gotModel string) error {
 			checked++
 			if gotScope != scope || gotModel != model {
@@ -88,7 +88,7 @@ func TestManualAICostRejectsUnconfiguredAndMislabeledInputs(t *testing.T) {
 	}
 	repo := &manualCatalogRepo{}
 	denied := errors.New("not visible")
-	store := (CatalogStore{repository: repo}).WithAICostVisibility(func(context.Context, string, string) error { return denied })
+	store := (CatalogStore{repository: repo}).WithUpstreamVisibility(func(context.Context, string, string) error { return denied })
 	if _, err := store.SaveManualAICostModel(t.Context(), testCatalogOperatorID, AICostPrimaryScope, ManualAICostModel{ModelID: "x", BillingGroup: "main", Protocol: "openai_chat", MarkupPercent: "0"}); !errors.Is(err, denied) || repo.insertID != "" {
 		t.Fatalf("invisible model stored: %v", err)
 	}
@@ -104,7 +104,7 @@ func TestManualMediaUsesExplicitPriceAndExecutableAdapter(t *testing.T) {
 	} {
 		t.Run(tc.protocol+"/"+string(tc.unit), func(t *testing.T) {
 			repo := &manualCatalogRepo{}
-			store := (CatalogStore{repository: repo}).WithAICostPriceMultiplier("1").WithAICostBillingDefaults("1", 500000, "1").WithAICostVisibility(func(context.Context, string, string) error { return nil })
+			store := (CatalogStore{repository: repo}).WithAICostPriceMultiplier("1").WithAICostBillingDefaults("1", 500000, "1").WithUpstreamVisibility(func(context.Context, string, string) error { return nil })
 			in := ManualAICostModel{ModelID: "private-media", BillingGroup: "actual", Protocol: tc.protocol, MarkupPercent: "0", UpstreamUSD: "0.25", BillingUnit: tc.unit}
 			saved, err := store.SaveManualAICostModel(t.Context(), testCatalogOperatorID, "channel:manual", in)
 			if err != nil || repo.savedInput.Capability != tc.capability || saved.Rule.Unit != tc.unit || saved.Source.LedgerOnly || saved.Source.Group != "actual" {
@@ -126,7 +126,7 @@ func TestUnpricedManualMediaCanBeListedWithoutDispatch(t *testing.T) {
 		t.Run(protocol, func(t *testing.T) {
 			const scope = "channel:manual"
 			repo := &manualCatalogRepo{}
-			store := (CatalogStore{repository: repo}).WithAICostPriceMultiplier("1").WithAICostBillingDefaults("1", 500000, "1").WithAICostVisibility(func(context.Context, string, string) error { return nil })
+			store := (CatalogStore{repository: repo}).WithAICostPriceMultiplier("1").WithAICostBillingDefaults("1", 500000, "1").WithUpstreamVisibility(func(context.Context, string, string) error { return nil })
 			in := ManualAICostModel{ModelID: "unpriced-media", BillingGroup: "actual", Protocol: protocol, MarkupPercent: "15"}
 			saved, err := store.SaveManualAICostModel(t.Context(), testCatalogOperatorID, scope, in)
 			if err != nil || repo.savedInput.Capability != capability || saved.Rule != (pricing.Rule{Unit: pricing.Tiered}) || saved.Source.AICostBilling.MarkupPercent != "15" {

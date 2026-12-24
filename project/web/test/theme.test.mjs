@@ -4,6 +4,29 @@ import { test } from 'node:test'
 import { runInNewContext } from 'node:vm'
 import { normalizeTheme, resolveTheme, themeKey, useAppearance } from '../src/shared/theme.ts'
 
+test('light cards use a quieter gray surface without changing dark or accessibility fallbacks', () => {
+  const css = readFileSync(new URL('../src/styles/liquid-glass.css', import.meta.url), 'utf8')
+  const base = css.match(/^:root\[data-workspace-glass\]\s*\{([\s\S]*?)^\}/m)?.[1]
+  const dark = css.match(/^:root\[data-workspace-glass\]\[data-theme='dark'\]\s*\{([\s\S]*?)^\}/m)?.[1]
+  assert.match(base, /--material-reading-color: #e8ecf1;/)
+  assert.match(base, /--material-reading-opacity: 84%;/)
+  assert.match(dark, /--material-reading-color: var\(--pro-surface\);/)
+  assert.match(dark, /--material-reading-opacity: 0%;/)
+  assert.match(css, /--material-surface: color-mix\(in srgb, var\(--material-reading-color\) var\(--material-reading-opacity\), transparent\)/)
+  assert.match(css, /@media \(prefers-reduced-transparency: reduce\), \(forced-colors: active\)/)
+  assert.match(css, /--material-surface: Canvas;/)
+  const luminance = hex => {
+    const channels = hex.match(/[\da-f]{2}/gi).map(value => {
+      const s = parseInt(value, 16) / 255
+      return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4
+    })
+    return channels.reduce((sum, value, i) => sum + [0.2126, 0.7152, 0.0722][i] * value, 0)
+  }
+  for (const foreground of ['16253c', '475a73']) {
+    assert.ok((luminance('e8ecf1') + 0.05) / (luminance(foreground) + 0.05) >= 4.5)
+  }
+})
+
 test('appearance follows system and persists explicit choices across both consoles', () => {
   assert.equal(normalizeTheme('unknown'), 'dark')
   assert.equal(resolveTheme('system', true), 'dark')

@@ -142,6 +142,10 @@ func walletFundingStep(t *testing.T, minimum, available string) storeStep {
 	return step
 }
 
+func admissionSchemaStep(activation, current, quotes bool) storeStep {
+	return rowStep("SELECT\n    to_regclass('public.quote_usage_evidence')", quotes, activation, current)
+}
+
 func activationSchemaStep(available bool) storeStep {
 	return rowStep("to_regclass('public.model_activation_contracts')", available)
 }
@@ -171,7 +175,7 @@ func initialStoreSteps() []storeStep {
 func TestBrowserGenerationStillRequiresActivation(t *testing.T) {
 	req := PostpayRequest{ReserveRequest: storeRequest(), ModelID: "public-text", Capability: "text", Endpoint: "chat"}
 	req.QuoteID = ""
-	tx := &storeTx{t: t, steps: append(initialStoreSteps(), rowStep("public.schema_migrations", true),
+	tx := &storeTx{t: t, steps: append(initialStoreSteps(), admissionSchemaStep(false, false, true),
 		rowStep("public.model_offerings", testOffering), storeStep{sql: "public.user_activation_entitlements", row: storeRow{err: pgx.ErrNoRows}})}
 	if _, err := (Store{}).AdmitPostpayTx(t.Context(), tx, req); !errors.Is(err, ErrAdmission) || len(tx.steps) != 0 {
 		t.Fatalf("browser admission: %v, remaining steps %d", err, len(tx.steps))
@@ -183,10 +187,9 @@ func TestPostpayRequestPricedTextHoldsOneRequest(t *testing.T) {
 	req.QuoteID = ""
 	for _, available := range []string{"2.000001", "2.000000"} {
 		steps := append(initialStoreSteps(),
-			rowStep("public.schema_migrations", true),
+			admissionSchemaStep(false, false, true),
 			rowStep("public.model_offerings", testOffering),
 			rowStep("public.user_activation_entitlements", time.Now()),
-			activationSchemaStep(false),
 			rowStep("FOR SHARE OF p,c,t", testPrice, testOffering, []byte(`{"unit":"request","per_request":"2.000001"}`), "scope"),
 			rowStep("WITH eligible AS", "upstream-text", testReview, "scope", []byte(`{}`), "99.000000", []byte(`{}`), models.PriceSource{PriceMultiplier: "2"}),
 			walletFundingStep(t, "2.000001", available),
@@ -224,10 +227,9 @@ func TestPostpayTokenTextDoesNotHoldWalletFunds(t *testing.T) {
 	req := PostpayRequest{ReserveRequest: storeRequest(), ModelID: "public-text", Capability: "text", Endpoint: "chat"}
 	req.QuoteID = ""
 	tx := &storeTx{t: t, steps: append(initialStoreSteps(),
-		rowStep("public.schema_migrations", true),
+		admissionSchemaStep(false, false, true),
 		rowStep("public.model_offerings", testOffering),
 		rowStep("public.user_activation_entitlements", time.Now()),
-		activationSchemaStep(false),
 		rowStep("FOR SHARE OF p,c,t", testPrice, testOffering, []byte(`{"unit":"token","per_1000_uncached_input":"1","per_1000_output":"2","per_1000_cache_read":"0","per_1000_cache_write":"0"}`), "scope"),
 		rowStep("WITH eligible AS", "upstream-text", testReview, "scope", []byte(`{}`), "99.000000", []byte(`{}`), models.PriceSource{PriceMultiplier: "2"}),
 		walletFundingStep(t, "0", "0.000001"),
@@ -261,8 +263,8 @@ func TestPostpayLegacyRequestPricedMediaMustCoverVerifiedQuote(t *testing.T) {
 	}{{quote, nil}, {"2.000000", wallet.ErrInsufficientPoints}} {
 		t.Run(tc.balance, func(t *testing.T) {
 			usage := []byte(`{"requests":1}`)
-			steps := append(initialStoreSteps(), rowStep("public.schema_migrations", true), rowStep("public.model_offerings", testOffering),
-				admissionTimeStep(req.KeyID, now), activationSchemaStep(false),
+			steps := append(initialStoreSteps(), admissionSchemaStep(false, false, true), rowStep("public.model_offerings", testOffering),
+				admissionTimeStep(req.KeyID, now),
 				rowStep("FROM public.quotes", testOffering, testPrice, quote, quote, now.Add(time.Minute), false), activationSchemaStep(false),
 				rowStep("FOR SHARE OF p", testOffering, modelID, "Legacy image", "", capability, []byte(`{"n":1}`),
 					"request", "points per request", quote, testReview, constraints, testPrice, 1, now.Add(-time.Minute), (*time.Time)(nil), rule),
@@ -300,15 +302,14 @@ func TestPostpayRejectsNonpositiveWalletBeforeDispatchIntent(t *testing.T) {
 		req := PostpayRequest{ReserveRequest: storeRequest(), ModelID: "public-text", Capability: "text", Endpoint: "chat"}
 		req.QuoteID, req.KeyID = "", key
 		steps := append(initialStoreSteps(),
-			rowStep("public.schema_migrations", true),
+			admissionSchemaStep(false, false, true),
 			rowStep("public.model_offerings", testOffering),
 			admissionTimeStep(key, time.Now()),
-			activationSchemaStep(false),
 			rowStep("FOR SHARE OF p,c,t", testPrice, testOffering, []byte(`{"unit":"token","per_1000_uncached_input":"1","per_1000_output":"2","per_1000_cache_read":"0","per_1000_cache_write":"0"}`), "scope"),
 			rowStep("WITH eligible AS", "upstream-text", testReview, "scope", []byte(`{}`), "99.000000", []byte(`{}`), models.PriceSource{PriceMultiplier: "2"}),
 		)
 		if key != "" {
-			steps = append(steps, activationSchemaStep(false), lockKeyForAdmissionStep(), rowStep("k.model_access_mode", true))
+			steps = append(steps, lockKeyForAdmissionStep(), rowStep("k.model_access_mode", true))
 		}
 		steps = append(steps, walletFundingStep(t, "0", tc.balance))
 		tx := &storeTx{t: t, steps: steps}

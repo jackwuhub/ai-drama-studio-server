@@ -2,11 +2,11 @@ package generation
 
 import (
 	"bytes"
-	"encoding/base64"
 	"encoding/json"
 	"slices"
 	"strings"
 
+	"ai-drama-studio-server/internal/media"
 	"ai-drama-studio-server/internal/models"
 )
 
@@ -216,6 +216,9 @@ func (p *nativeTextImagePolicy) imagePart(kind string, part map[string]json.RawM
 				return ErrStoreInput
 			}
 		}
+		if detail := bytes.TrimSpace(image["detail"]); len(detail) > 0 && !bytes.Equal(detail, []byte("null")) && detail[0] != '"' {
+			return ErrStoreInput
+		}
 		return p.dataURI(image["url"])
 	case "input_image": // OpenAI Responses
 		return p.dataURI(part["image_url"])
@@ -280,9 +283,8 @@ func (p *nativeTextImagePolicy) dataURI(raw json.RawMessage) error {
 	if json.Unmarshal(raw, &uri) != nil {
 		return ErrStoreInput
 	}
-	header, encoded, ok := strings.Cut(uri, ",")
-	mime := strings.TrimSuffix(strings.TrimPrefix(header, "data:"), ";base64")
-	if !ok || header != "data:"+mime+";base64" {
+	mime, encoded, ok := media.InlineImageDataURI(uri)
+	if !ok {
 		return ErrStoreInput
 	}
 	return p.inline(mime, encoded)
@@ -299,12 +301,7 @@ func (p *nativeTextImagePolicy) base64Fields(rawMIME, rawData json.RawMessage) e
 func (p *nativeTextImagePolicy) inline(mime, encoded string) error {
 	p.count++
 	if (p.slot.MaxCount != 0 && p.count > p.slot.MaxCount) || !slices.Contains(p.slot.MIMETypes, mime) ||
-		len(encoded) > base64.StdEncoding.EncodedLen(p.slot.MaxBytes) {
-		return ErrStoreInput
-	}
-	raw, _ := json.Marshal(encoded)
-	data, kind, err := decodeEditImage(raw)
-	if err != nil || "image/"+kind != mime || len(data) > p.slot.MaxBytes {
+		!media.ValidInlineImage(mime, encoded, p.slot.MaxBytes) {
 		return ErrStoreInput
 	}
 	return nil

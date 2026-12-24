@@ -280,12 +280,8 @@ func configuredInputDigest(input generation.ConfiguredProbeInput) (string, error
 		}
 		files[name] = hashes
 	}
-	// Explicit true and the historical omitted default identify the same
-	// request. Keep their digest compatible with existing persisted attempts.
-	stream := input.Stream
-	if stream != nil && *stream {
-		stream = nil
-	}
+	// Keep omitted, explicit false and explicit true distinct. Omitted uses
+	// the selected provider's default, which is not always streaming.
 	encoded, err := json.Marshal(struct {
 		Version          int64
 		Parameters       map[string]json.RawMessage
@@ -294,7 +290,7 @@ func configuredInputDigest(input generation.ConfiguredProbeInput) (string, error
 		Stream           *bool                          `json:",omitempty"`
 		Skill            *generation.OperatorProbeSkill `json:",omitempty"`
 		CandidateChannel string                         `json:",omitempty"`
-	}{input.TemplateVersion, input.Parameters, files, input.Template, stream, input.Skill, input.CandidateChannel})
+	}{input.TemplateVersion, input.Parameters, files, input.Template, input.Stream, input.Skill, input.CandidateChannel})
 	if err != nil {
 		return "", err
 	}
@@ -358,6 +354,9 @@ func (s *Service) start(ctx context.Context, operator, key, model, mode, digest 
 		j.SkillApplied = input.Skill != nil
 		if generation.IsConfiguredTextProbeMode(mode) {
 			stream := input.Stream == nil || *input.Stream
+			if configured, available := plan.TextStreaming(); available {
+				stream = configured
+			}
 			j.Stream = &stream
 		}
 		if plan.Route != nil {

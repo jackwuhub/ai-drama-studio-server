@@ -61,10 +61,22 @@ type adminPaymentOrder struct {
 
 func adminOrder(o storage.Order) adminPaymentOrder { return adminPaymentOrder{o, o.MerchantOrderNo} }
 
-func registerPaymentRoutes(r *gin.Engine, authn *auth.Service, service *payments.Service) {
+func registerPaymentRoutes(r *gin.Engine, authn *auth.Service, service *payments.Service, history *storage.Repository) {
 	noCache := func(c *gin.Context) { c.Header("Cache-Control", "no-store") }
-	r.GET("/api/v1/payments/status", noCache, func(c *gin.Context) { c.JSON(200, gin.H{"enabled": authn != nil && service != nil}) })
-	if authn == nil || service == nil {
+	if history == nil && service != nil {
+		history = service.Store
+	}
+	r.GET("/api/v1/payments/status", noCache, func(c *gin.Context) {
+		c.JSON(200, gin.H{"enabled": authn != nil && service != nil, "history_available": authn != nil && history != nil})
+	})
+	if authn == nil {
+		return
+	}
+	admin := r.Group("/api/v1/admin", noCache, RequireOperator(authn))
+	if history != nil {
+		registerAdminPaymentHistory(admin, history)
+	}
+	if service == nil {
 		return
 	}
 	store := service.Store
@@ -132,7 +144,6 @@ func registerPaymentRoutes(r *gin.Engine, authn *auth.Service, service *payments
 		}
 		sendPaymentPage(c, items, limit, offset)
 	})
-	admin := r.Group("/api/v1/admin", noCache, RequireOperator(authn))
 	admin.GET("/payment-packages", func(c *gin.Context) {
 		items, err := store.ListPackages(c.Request.Context(), false)
 		if err != nil {
@@ -162,34 +173,6 @@ func registerPaymentRoutes(r *gin.Engine, authn *auth.Service, service *payments
 		}
 		c.Status(http.StatusNoContent)
 	})
-	admin.GET("/payment-orders", func(c *gin.Context) {
-		limit, offset, ok := paymentPage(c)
-		if !ok {
-			return
-		}
-		filter, ok := paymentFilters(c)
-		if !ok {
-			return
-		}
-		orders, err := store.ListAdminOrders(c.Request.Context(), filter, limit+1, offset)
-		if err != nil {
-			paymentError(c, err)
-			return
-		}
-		items := make([]adminPaymentOrder, 0, len(orders))
-		for _, order := range orders {
-			items = append(items, adminOrder(order))
-		}
-		sendPaymentPage(c, items, limit, offset)
-	})
-	admin.GET("/payment-orders/:id", func(c *gin.Context) {
-		order, err := store.GetAdminOrder(c.Request.Context(), c.Param("id"))
-		if err != nil {
-			paymentError(c, err)
-			return
-		}
-		c.JSON(200, adminOrder(order))
-	})
 	admin.POST("/payment-orders/:id/refresh", func(c *gin.Context) {
 		order, err := service.RefreshOrder(c.Request.Context(), c.Param("id"))
 		if err != nil {
@@ -216,6 +199,37 @@ func registerPaymentRoutes(r *gin.Engine, authn *auth.Service, service *payments
 			return
 		}
 		c.JSON(201, refund)
+	})
+}
+
+func registerAdminPaymentHistory(admin *gin.RouterGroup, history *storage.Repository) {
+	admin.GET("/payment-orders", func(c *gin.Context) {
+		limit, offset, ok := paymentPage(c)
+		if !ok {
+			return
+		}
+		filter, ok := paymentFilters(c)
+		if !ok {
+			return
+		}
+		orders, err := history.ListAdminOrders(c.Request.Context(), filter, limit+1, offset)
+		if err != nil {
+			paymentError(c, err)
+			return
+		}
+		items := make([]adminPaymentOrder, 0, len(orders))
+		for _, order := range orders {
+			items = append(items, adminOrder(order))
+		}
+		sendPaymentPage(c, items, limit, offset)
+	})
+	admin.GET("/payment-orders/:id", func(c *gin.Context) {
+		order, err := history.GetAdminOrder(c.Request.Context(), c.Param("id"))
+		if err != nil {
+			paymentError(c, err)
+			return
+		}
+		c.JSON(200, adminOrder(order))
 	})
 }
 

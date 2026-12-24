@@ -8,6 +8,23 @@ import (
 	"ai-drama-studio-server/internal/pricing"
 )
 
+func TestPublishedXiaoxiaoChatStreamingIsExactAndStatementPriced(t *testing.T) {
+	const chat = `"platform_text_config_version":1,"platform_text_nonstream_only":true,"text_wire_protocols":["openai_chat"]`
+	for _, tc := range []struct {
+		model, flags string
+		stream       bool
+	}{
+		{"gpt-6.2-sol", `,"xiaoxiao_statement_billing":true`, true},
+		{"gpt-6.2-sol", "", false},
+		{"other", `,"xiaoxiao_statement_billing":true`, false},
+	} {
+		routes := publishedAPICapabilities("text", tc.model, []byte("{"+chat+tc.flags+"}"))
+		if len(routes) != 1 || routes[0].Streaming != tc.stream || routes[0].Endpoint != "/v1/chat/completions" {
+			t.Fatalf("%+v projected %+v", tc, routes)
+		}
+	}
+}
+
 func TestTextAPIProtocolProjectionRespectsFrozenWire(t *testing.T) {
 	api := apiCapabilities("text", []byte(`{"text_wire_protocol":"anthropic_messages","aicost_billing":{"group":"secret-group"}}`))
 	if len(api) != 2 || api[0].Mode != "text_subset" || api[1].Mode != "native" || !api[1].Streaming {

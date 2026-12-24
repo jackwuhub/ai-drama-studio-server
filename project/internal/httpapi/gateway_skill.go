@@ -6,11 +6,12 @@ import (
 	"strings"
 
 	"ai-drama-studio-server/internal/generation"
+	"ai-drama-studio-server/internal/skills"
 )
 
 // Extract platform metadata before a protocol validator or upstream sees it.
 func takeGatewaySkill(body map[string]json.RawMessage) (*generation.SkillContext, error) {
-	invalid := errors.New("skill must be an object with a stage and valid optional option_ids, asset_kind and source_mode fields.")
+	invalid := errors.New("skill must contain a stage and valid phase, profile, episode, option_ids, asset_kind and source_mode fields.")
 	for key := range body {
 		if key != "skill" && strings.EqualFold(key, "skill") {
 			return nil, invalid
@@ -30,6 +31,15 @@ func takeGatewaySkill(body map[string]json.RawMessage) (*generation.SkillContext
 		switch key {
 		case "stage":
 			target = &skill.Stage
+		case "phase":
+			target = &skill.Phase
+		case "profile":
+			target = &skill.Profile
+		case "episode":
+			if json.Unmarshal(value, &skill.Episode) != nil || skill.Episode < 1 || skill.Episode > 10000 {
+				return nil, invalid
+			}
+			continue
 		case "asset_kind":
 			target = &skill.AssetKind
 		case "source_mode":
@@ -53,9 +63,21 @@ func takeGatewaySkill(body map[string]json.RawMessage) (*generation.SkillContext
 		}
 		*target = *text
 	}
-	if skill.Stage == "" || skill.SourceMode != "" && (skill.Stage != "script" || skill.SourceMode != "script") {
+	if skill.Profile == "" {
+		skill.Profile = skills.WailsRemoteProfile
+	}
+	if skill.Profile != skills.WailsRemoteProfile || !skills.ValidSkillInvocation(skill.Profile, skill.Stage, skill.Phase, skill.SourceMode, skill.Episode) {
 		return nil, invalid
 	}
 	delete(body, "skill")
 	return &skill, nil
+}
+
+func rejectSkillOutsideChat(body map[string]json.RawMessage) error {
+	for key := range body {
+		if strings.EqualFold(key, "skill") {
+			return errors.New("Skill requests must use POST /v1/chat/completions; send the compiled prompt alone to media endpoints.")
+		}
+	}
+	return nil
 }

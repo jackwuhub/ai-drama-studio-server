@@ -3,15 +3,16 @@ package generation
 import (
 	"encoding/json"
 
-	"ai-drama-studio-server/internal/aicost"
 	"ai-drama-studio-server/internal/jobs"
+	"ai-drama-studio-server/internal/models"
+	"ai-drama-studio-server/internal/upstreammedia"
 )
 
 // Read only known settings from the contract-bound request, not the quote:
 // a billing alias can be absent, materialized, or semantically different.
 // Count reference inputs before transient URLs are created; never copy the
 // reference contents, filenames, or locations into the snapshot.
-func mediaRequestSettings(capability string, body map[string]json.RawMessage, contract dispatchContract, hasDecodedReference, rawVideo bool, files []aicost.VideoUpload) jobs.MediaRequestSettings {
+func mediaRequestSettings(capability string, body map[string]json.RawMessage, contract dispatchContract, hasDecodedReference, rawVideo bool, files []upstreammedia.VideoUpload) jobs.MediaRequestSettings {
 	str := func(field string) string {
 		var s string
 		if len(body[field]) <= 32 {
@@ -30,9 +31,13 @@ func mediaRequestSettings(capability string, body map[string]json.RawMessage, co
 			settings.ReferenceImageCount = 1
 		}
 		if contract.ImageWireProtocol == "gemini_generate_content" {
-			// The wire adapter actually sends these fixed settings; it does not
-			// send the quote's n or anything supplied as OpenAI quality/format.
-			settings.RequestedImageSize, settings.RequestedAspectRatio = aicost.GeminiImageSize, aicost.GeminiImageAspectRatio
+			settings.RequestedImageSize, settings.RequestedAspectRatio = upstreammedia.DefaultGeminiImageSize, upstreammedia.DefaultGeminiImageAspectRatio
+			if size := str("size"); size != "" {
+				settings.RequestedImageSize = size
+			}
+			if ratio := str("aspect_ratio"); ratio != "" {
+				settings.RequestedAspectRatio = ratio
+			}
 			return settings.Sanitized(capability)
 		}
 		settings.RequestedImageSize, settings.RequestedQuality = str("size"), str("quality")
@@ -63,23 +68,24 @@ func mediaRequestSettings(capability string, body map[string]json.RawMessage, co
 		return settings.Sanitized(capability)
 	}
 	add := func(field string, n uint64) {
-		switch field {
-		case "image", "images", "reference_images", "start_frame", "end_frame":
+		kind, _ := models.VideoMaterialSlot(field)
+		switch kind {
+		case "image":
 			settings.ReferenceImageCount += n
-		case "videos":
+		case "video":
 			settings.ReferenceVideoCount += n
-		case "audios", "audio_reference":
+		case "audio":
 			settings.ReferenceAudioCount += n
 		}
 	}
-	for field := range rawVideoSourceMaximum {
-		if body[field] == nil {
+	for field := range body {
+		kind, list := models.VideoMaterialSlot(field)
+		if kind == "" {
 			continue
 		}
-		switch field {
-		case "image", "start_frame", "end_frame":
+		if !list {
 			add(field, 1) // these fields were already validated as nonempty single sources
-		default:
+		} else {
 			var values []json.RawMessage
 			if json.Unmarshal(body[field], &values) == nil {
 				add(field, uint64(len(values)))

@@ -117,13 +117,14 @@ const adminMediaDetailSQL = `SELECT j.id::text,j.capability` + mediaDetailColumn
 
 const adminUpstreamDetailSQL = `SELECT j.id::text,j.capability,
  COALESCE(NULLIF(d.upstream_request_id,''),j.upstream_request_id,''),
- COALESCE(j.status IN ('running','submit_unknown','settlement_pending') AND j.reservation_id IS NULL
+	  COALESCE(j.status IN ('running','submit_unknown','settlement_pending') AND j.reservation_id IS NULL
+	    AND to_jsonb(d)->>'xiaoxiao_statement_quota_per_cny' IS NULL
    AND NULLIF(d.upstream_request_id,'') IS NOT NULL
    AND (jsonb_typeof(d.observed_result)='object' OR (j.status='submit_unknown' AND d.observed_result IS NULL AND
       j.capability='text' AND COALESCE(COALESCE(p.upstream_reference,to_jsonb(j)->'model_billing_snapshot'->'upstream_reference')->>'price_multiplier','') <> ''))
     AND NOT EXISTS (
       SELECT 1 FROM public.wallet_ledger l WHERE l.user_id=j.user_id AND l.source_id=j.id AND l.entry_type='generation_charge'),false), (` + closeEligibleSQL + ` AND job_state.delivery_status<>'delivered'),
- ` + jobstate.TaskStatus + `,job_state.delivery_status,` + adminStatusReasonSQL + `,job_review.review_reason
+  ` + jobstate.TaskStatus + `,job_state.delivery_status,` + adminStatusReasonSQL + `,job_review.review_reason` + adminBillingColumns + `
  FROM public.generation_jobs j LEFT JOIN public.upstream_calls d ON d.job_id=j.id AND d.sequence_no=1
  LEFT JOIN public.price_versions p ON p.id=j.price_version_id AND p.offering_id=j.offering_id` + jobstate.Join + `
  WHERE j.id=$1::uuid`
@@ -147,7 +148,8 @@ const adminStatusReasonSQL = `CASE WHEN job_state.delivery_status='delivered' TH
          WHEN j.status='failed' AND j.error_code='MEDIA_SUBMIT_TIMEOUT_NO_CHARGE' THEN 'media_submit_timeout_no_charge'
           WHEN j.status='failed' AND j.error_code='MEDIA_DELIVERY_TIMEOUT_NO_CHARGE' THEN 'media_delivery_timeout_no_charge'
           WHEN j.status='failed' AND j.error_code='MEDIA_DELIVERY_TIMEOUT_COST_ABSORBED' THEN 'media_delivery_timeout_cost_absorbed'
-         WHEN j.status='failed' AND j.error_code='DELIVERY_DEADLINE_EXCEEDED' THEN 'delivery_deadline_exceeded'
+          WHEN j.status='failed' AND j.error_code='DELIVERY_DEADLINE_EXCEEDED' THEN 'delivery_deadline_exceeded'
+          WHEN j.status='failed' AND j.error_code='` + jobstate.SettlementAbortedCode + `' THEN 'delivery_deadline_exceeded'
          WHEN j.status='expired' AND j.error_code='OPERATOR_CLOSED' THEN 'operator_closed'
         WHEN j.status='expired' AND j.error_code='SUBMIT_TIMEOUT_UNCONFIRMED' THEN 'submit_timeout_unconfirmed'
         WHEN j.status='expired' THEN 'legacy_expired'
@@ -158,8 +160,8 @@ const adminStatusReasonSQL = `CASE WHEN job_state.delivery_status='delivered' TH
          WHEN j.status='submit_unknown' AND j.error_code='UPSTREAM_RESPONSE_INCOMPLETE' THEN 'response_incomplete'
           WHEN j.status='submit_unknown' AND j.error_code='UPSTREAM_RESULT_UNTRACEABLE' THEN 'result_unverified' ELSE '' END`
 
-const adminListSQL = `SELECT j.id::text,u.account,j.capability,o.display_name,` + adminDisplayStatusSQL + `,j.charged_points::text,j.created_at` + billingColumns + `,
-  (j.refunded_points<j.charged_points AND ` + postedChargeSQL + `),upstream.consume_raw,upstream.refund_raw,upstream.net_usd` + modelIdentityColumns + `,o.upstream_model_id,` +
+const adminListBodySQL = `SELECT j.id::text,u.account,j.capability,o.display_name,` + adminDisplayStatusSQL + `,j.charged_points::text,j.created_at` + billingColumns + `,
+  (j.refunded_points<j.charged_points AND ` + verifiedPostedChargeSQL + `),upstream.consume_raw,upstream.refund_raw,upstream.net_usd` + modelIdentityColumns + `,o.upstream_model_id,` +
 	adminStatusReasonSQL + `,job_state.delivery_status,job_state.settlement_status,job_review.review_reason
 ` + adminJobsFromSQL + `
 LEFT JOIN LATERAL (
@@ -175,10 +177,11 @@ LEFT JOIN LATERAL (
   WHERE c.job_id=j.id
  ) upstream ON true` + adminListScopeSQL + `
     AND ($7='' OR ` + adminTaskFilterStatusSQL + `=$7 OR ($7 IN ('expired','settlement_pending','queued','reserved') AND j.status=$7))
-   AND ($11='' OR job_state.settlement_status=$11 OR ($11='processing' AND job_state.settlement_status IN ('awaiting_evidence','awaiting_bill','pending'))
-        OR ($11='settled' AND job_state.settlement_status='not_applicable')) AND (NOT $12::boolean OR ` + jobstate.DeliveryReview + `)
-  AND ($9::timestamptz IS NULL OR (j.created_at,j.id)<($9::timestamptz,$10::uuid))
-  ORDER BY j.created_at DESC,j.id DESC LIMIT $8`
+   AND ($11='' OR job_state.settlement_status=$11 OR ($11='processing' AND job_state.settlement_status IN ('awaiting_evidence','awaiting_bill','pending')))
+   AND (NOT $12::boolean OR ` + jobstate.DeliveryReview + `)
+   AND ($9::timestamptz IS NULL OR (j.created_at,j.id)<($9::timestamptz,$10::uuid))`
+
+const adminListSQL = adminListBodySQL + ` ORDER BY j.created_at DESC,j.id DESC LIMIT $8`
 
 const userStatusCountsSQL = `SELECT j.status,count(*)` + userJobsFromSQL + userListScopeSQL + ` GROUP BY j.status`
 const userKeyStatusCountsSQL = `SELECT j.status,count(*)` + userJobsFromSQL + userListScopeSQL +
@@ -187,8 +190,8 @@ const userGenerationSummarySQL = `SELECT count(*),count(*) FILTER (WHERE ` + run
 	`),count(*) FILTER (WHERE ` + unfinishedMediaSQL + `)` + userJobsFromSQL + userTypeScopeSQL +
 	` AND (CASE WHEN $3::text='' THEN true WHEN $3::text='none' THEN j.api_key_id IS NULL ELSE j.api_key_id=($3::text)::uuid END)`
 const adminStatusCountsSQL = `SELECT ` + adminTaskFilterStatusSQL + `,count(*)` + adminJobsFromSQL + adminListScopeSQL + `
-  AND ($7='' OR job_state.settlement_status=$7 OR ($7='processing' AND job_state.settlement_status IN ('awaiting_evidence','awaiting_bill','pending'))
-       OR ($7='settled' AND job_state.settlement_status='not_applicable')) AND (NOT $8::boolean OR ` + jobstate.DeliveryReview + `) GROUP BY ` + adminTaskFilterStatusSQL
+  AND ($7='' OR job_state.settlement_status=$7 OR ($7='processing' AND job_state.settlement_status IN ('awaiting_evidence','awaiting_bill','pending')))
+  AND (NOT $8::boolean OR ` + jobstate.DeliveryReview + `) GROUP BY ` + adminTaskFilterStatusSQL
 
 // readRepository owns only the SQL projections and scans. Validation, public
 // capability mapping, error translation and pagination remain Service policy.
@@ -233,13 +236,16 @@ func (r readRepository) userList(ctx context.Context, owner string, f UserFilter
 
 func (r readRepository) generationSummary(ctx context.Context, owner string, f UserFilter) (GenerationSummary, error) {
 	var v GenerationSummary
-	err := r.q.QueryRow(ctx, userGenerationSummarySQL, owner, f.Type, f.APIKeyID).Scan(&v.All, &v.InProgress, &v.DownloadAvailable, &v.Unfinished)
+	query := userGenerationSummarySQL
+	targets := []any{&v.All, &v.InProgress, &v.DownloadAvailable, &v.Unfinished}
+	err := r.q.QueryRow(ctx, query, owner, f.Type, f.APIKeyID).Scan(targets...)
 	return v, err
 }
 
 func (r readRepository) userDetail(ctx context.Context, owner, id string) (Generation, error) {
 	var evidence detailEvidence
-	j, err := scanGeneration(r.q.QueryRow(ctx, userDetailSQL, id, owner), evidence.scanTargets()...)
+	query := userDetailSQL
+	j, err := scanGeneration(r.q.QueryRow(ctx, query, id, owner), evidence.scanTargets()...)
 	if err == nil {
 		j.Details = generationDetails(j.Type, evidence)
 	}
@@ -247,7 +253,8 @@ func (r readRepository) userDetail(ctx context.Context, owner, id string) (Gener
 }
 
 func (r readRepository) keyDetail(ctx context.Context, owner, key, id string) (Generation, error) {
-	return scanGeneration(r.q.QueryRow(ctx, keyDetailSQL, id, owner, key))
+	query := keyDetailSQL
+	return scanGeneration(r.q.QueryRow(ctx, query, id, owner, key))
 }
 
 func (r readRepository) adminMediaDetail(ctx context.Context, id string) (AdminMediaDetail, error) {
@@ -262,14 +269,20 @@ func (r readRepository) adminMediaDetail(ctx context.Context, id string) (AdminM
 
 func (r readRepository) adminUpstreamDetail(ctx context.Context, id string) (AdminMediaDetail, error) {
 	var j AdminMediaDetail
-	err := r.q.QueryRow(ctx, adminUpstreamDetailSQL, id).Scan(&j.ID, &j.Type, &j.UpstreamRequestID, &j.CanManuallySettle, &j.CanClose,
-		&j.Status, &j.DeliveryStatus, &j.StatusReason, &j.ReviewReason)
+	var evidence adminBillingEvidence
+	query, targets := adminUpstreamDetailSQL, []any{&j.ID, &j.Type, &j.UpstreamRequestID, &j.CanManuallySettle, &j.CanClose,
+		&j.Status, &j.DeliveryStatus, &j.StatusReason, &j.ReviewReason}
+	err := r.q.QueryRow(ctx, query, id).Scan(append(targets, evidence.scanTargets()...)...)
+	if err == nil {
+		err = r.projectAdminBilling(ctx, &j, evidence)
+	}
 	return j, err
 }
 
 func (r readRepository) adminList(ctx context.Context, f AdminFilter, anchor *pageAnchor, fetchLimit int) ([]AdminJob, error) {
 	afterTime, afterID := anchorArgs(anchor)
-	rows, err := r.q.Query(ctx, adminListSQL, f.Username, f.Type, f.From, f.To, f.ModelID, f.OfferingID, f.Status, fetchLimit, afterTime, afterID, f.SettlementStatus, f.NeedsReview)
+	query := adminListSQL
+	rows, err := r.q.Query(ctx, query, f.Username, f.Type, f.From, f.To, f.ModelID, f.OfferingID, f.Status, fetchLimit, afterTime, afterID, f.SettlementStatus, f.NeedsReview)
 	if err != nil {
 		return nil, err
 	}
@@ -278,10 +291,11 @@ func (r readRepository) adminList(ctx context.Context, f AdminFilter, anchor *pa
 	for rows.Next() {
 		var j AdminJob
 		var upstreamModel string
-		if err := rows.Scan(&j.ID, &j.Username, &j.Type, &j.Model, &j.Status, &j.ChargedPoints, &j.CreatedAt,
+		targets := []any{&j.ID, &j.Username, &j.Type, &j.Model, &j.Status, &j.ChargedPoints, &j.CreatedAt,
 			&j.ActualChargedPoints, &j.ReservedPoints, &j.DuePoints, &j.RefundedPoints, &j.Refundable,
 			&j.UpstreamConsumeRaw, &j.UpstreamRefundRaw, &j.UpstreamNetUSD, &j.ModelID, &j.Icon, &upstreamModel, &j.StatusReason,
-			&j.DeliveryStatus, &j.SettlementStatus, &j.ReviewReason); err != nil {
+			&j.DeliveryStatus, &j.SettlementStatus, &j.ReviewReason}
+		if err := rows.Scan(targets...); err != nil {
 			return nil, err
 		}
 		// Platform IDs are opaque. Use the upstream name only to choose a known icon.

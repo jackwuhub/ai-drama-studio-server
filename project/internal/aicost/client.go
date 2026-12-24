@@ -6,35 +6,18 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
-	"os"
-	"strconv"
 	"strings"
 	"time"
 )
 
 const (
-	DefaultTokenEnv  = "AICOST_API_KEY"
 	maxResponseBytes = 2 << 20
 	requestTimeout   = 10 * time.Second
 	trustedOrigin    = "https://www.aicost.me"
 	distributorPath  = "/api/distributor/models"
 )
-
-var (
-	ErrCredential = errors.New("aicost credential unavailable or invalid")
-	ErrTransport  = errors.New("aicost request failed")
-	ErrStatus     = errors.New("aicost returned an unsuccessful status")
-	ErrResponse   = errors.New("aicost response invalid or too large")
-)
-
-// HTTPStatusError carries only the numeric status, never headers or bodies.
-type HTTPStatusError int
-
-func (e HTTPStatusError) Error() string { return ErrStatus.Error() + ": HTTP " + strconv.Itoa(int(e)) }
-func (e HTTPStatusError) Unwrap() error { return ErrStatus }
 
 // Client keeps its bearer credential private and uses fixed upstream paths.
 type Client struct {
@@ -47,16 +30,6 @@ type Client struct {
 // private fields (including the bearer token).
 func (c *Client) String() string   { return "aicost.Client(redacted)" }
 func (c *Client) GoString() string { return c.String() }
-
-// NewFromEnv reads the token from a server-side environment variable. The
-// origin is intentionally not configurable by environment or caller input.
-// Pass an empty name to use AICOST_API_KEY.
-func NewFromEnv(name string) (*Client, error) {
-	if name == "" {
-		name = DefaultTokenEnv
-	}
-	return NewClient(os.Getenv(name))
-}
 
 // NewClient uses a server-configured token with the fixed production origin.
 func NewClient(token string, wrap ...func(http.RoundTripper) http.RoundTripper) (*Client, error) {

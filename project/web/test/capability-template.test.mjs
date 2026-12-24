@@ -66,12 +66,12 @@ test('operator model configuration uses versioned GET/PUT and a separate first-s
   await api.modelConfiguration('model#1')
   await api.saveModelConfiguration('model#1', update)
   await api.createModelConfiguration(create, 'custom + image')
-  await api.createModelConfiguration(create, 'aicost')
+  await api.createModelConfiguration(create, 'xiaoxiao')
   assert.deepEqual(calls, [
     ['/api/v1/admin/model-configurations/model%231', 'GET', undefined],
     ['/api/v1/admin/model-configurations/model%231', 'PUT', update],
     ['/api/v1/admin/upstream/models/configurations?exit=custom+%2B+image', 'POST', create],
-    ['/api/v1/admin/upstream/models/configurations', 'POST', create],
+    ['/api/v1/admin/upstream/models/configurations?exit=xiaoxiao', 'POST', create],
   ])
 })
 
@@ -102,8 +102,8 @@ const settle = async () => { await new Promise(resolve => setImmediate(resolve))
 const modalSource = readFileSync(new URL('../src/modules/model-diagnostics/CapabilityTemplateModal.vue', import.meta.url), 'utf8')
 async function loadComponent(source, filename, inlineTemplate = false) {
   const compiled = compileScript(parse(source, { filename }).descriptor, { id:filename, inlineTemplate })
-  const linked = compiled.content.replace(/from ['"](vue|\.\/text-model-fields|\.\.\/\.\.\/shared\/business-number)['"]/g, (_, name) =>
-    'from ' + JSON.stringify(name === 'vue' ? import.meta.resolve(name) : new URL(`../src/modules/model-diagnostics/${name}.ts`, import.meta.url).href))
+  const linked = compiled.content.replace(/from ['"](vue|\.\/(?:text-model-fields|xiaoxiao-pilot|xiaoxiao-catalog)|\.\.\/\.\.\/shared\/(?:business-number|video-reference-fields\.ts))['"]/g, (_, name) =>
+    'from ' + JSON.stringify(name === 'vue' ? import.meta.resolve(name) : new URL(`../src/modules/model-diagnostics/${name.endsWith('.ts') ? name : `${name}.ts`}`, import.meta.url).href))
   const js = ts.transpileModule(linked, { compilerOptions:{ module:ts.ModuleKind.ESNext, target:ts.ScriptTarget.ES2022 } }).outputText
   return (await import('data:text/javascript,' + encodeURIComponent(js))).default
 }
@@ -203,6 +203,282 @@ test('first-save capability suggestions are transient; a failed POST preserves t
   } finally { app.unmount() }
 })
 
+test('Xiaoxiao video renders the reusable editor, edits valid values, and excludes unsupported media', async () => {
+  const requests = []
+  const { renderer, root, nodes } = makeRenderer()
+  const app = renderer.createApp(await renderedModal, {
+    modelId: 'h3-video', modelType: 'video', xiaoxiaoModelId: 'h3-video', snapshotId, initialProtocol: 'openai_videos',
+    api: { capabilityPresets: async () => ({ items: allPresets }), capabilitySuggestion: () => assert.fail('fixed pilot does not import legacy suggestions') },
+    createConfiguration: async template => { requests.push(template); return { status: 'unpublished' } },
+  })
+  addControlStubs(app, ['a-config-provider', 'a-tag', 'a-button', 'a-empty', 'a-alert', 'a-popconfirm', 'a-switch', 'a-select', 'a-input-number', 'a-input', 'a-form-item', 'a-form', 'a-space'])
+  const editor = app.mount(root)
+  try {
+    await settle()
+    assert.ok(nodes().some(node => node.type === 'p' && /480p，时长为 4–30/.test(nodeText(node))))
+    assert.ok(nodes().some(node => node.props['aria-label'] === '生成参数'))
+    assert.equal(nodes().some(node => node.props['aria-label'] === '上传素材'), false)
+    assert.equal(nodes().some(node => node.type === 'a-button' && nodeText(node) === '添加组合规则'), false)
+    assert.equal(nodes().some(node => node.type === 'a-button' && /720p|1080p/.test(nodeText(node))), false)
+    nodes().find(node => node.type === 'a-button' && nodeText(node) === '＋ 9:16').props.onClick()
+    nodes().find(node => node.props['aria-label'] === '时长（秒）最大值').props.onChange(20)
+    nodes().find(node => node.type === 'a-button' && nodeText(node) === '＋ 10 秒').props.onClick()
+    await nextTick()
+    assert.equal(nodes().some(node => /默认值|必填设置/.test(node.props['aria-label'] ?? '')), false)
+    await editor.save()
+    assert.equal(requests.length, 1)
+    const [capability] = requests[0].capabilities
+    assert.equal(requests[0].capabilities.length, 1)
+    assert.equal(capability.id, 'video_generation')
+    assert.equal(capability.adapter, 'aicost_video')
+    assert.deepEqual(capability.inputs, [])
+    assert.deepEqual(capability.rules, [])
+    assert.deepEqual(capability.parameters.map(({ name, type, options, minimum, maximum, step }) => [name, type, options, minimum, maximum, step]), [
+      ['prompt', 'text', undefined, undefined, undefined, undefined], ['duration_seconds', 'integer', undefined, 4, 20, 1],
+      ['resolution', 'enum', ['480p'], undefined, undefined, undefined], ['aspect_ratio', 'enum', ['16:9', '9:16'], undefined, undefined, undefined],
+    ])
+    assert.deepEqual(capability.parameters[1].allowed_values, [10])
+    assert.equal(capability.parameters[1].default, undefined)
+    assert.equal(capability.parameters[1].required, true, 'duration is required by the fixed video contract')
+    assert.equal(capability.parameters[3].required, false, 'an editable option stays optional without a configured default')
+  } finally { app.unmount() }
+})
+
+const videoEvidence = (id, media, description = '') => ({ model_id:id, upstream_spec:{ description,
+  parameter_evidence:{ version:2, endpoints:[{ method:'POST', path:'/v1/videos' }, { method:'GET', path:'/v1/videos/{id}' }], media },
+} })
+const flexMedia = [['image', 9], ['video', 3], ['audio', 3]].map(([kind, max_count]) => ({ kind, role:'reference', max_count }))
+const flexEvidence = videoEvidence('h3-video-flex', flexMedia)
+const omniId = 'Gemini Omni 1.2 Flash'
+const omniContract = { model:omniId, billing_unit:'second', resolutions:{ '360p':{minimum:3,maximum:15},
+  '720p':{minimum:3,maximum:15}, '1080p':{minimum:3,maximum:11} }, aspect_ratios:['16:9','9:16'],
+  default_resolution:'720p', default_seconds:5, prompt_max_runes:25000 }
+async function mountXiaoxiaoVideo(id, catalogModel, config) {
+  const { renderer, root, nodes } = makeRenderer()
+  const writes = []
+  const save = async template => {
+    writes.push(template)
+    return { status:config?.status ?? 'unpublished', request_protocol:'openai_videos', model_type:'video', template }
+  }
+  const app = renderer.createApp(await renderedModal, {
+    modelId:id, xiaoxiaoModelId:id, modelType:'video', catalogModel,
+    api:{ capabilityPresets:async () => ({ items:allPresets }) },
+    ...(config ? { loadConfiguration:async () => ({ ...config, request_protocol:'openai_videos', model_type:'video' }), saveConfiguration:save }
+      : { initialProtocol:'openai_videos', createConfiguration:save }),
+  })
+  addControlStubs(app, ['a-config-provider', 'a-tag', 'a-button', 'a-empty', 'a-alert', 'a-switch', 'a-select', 'a-input-number', 'a-input', 'a-form-item', 'a-form', 'a-space', 'a-popconfirm'])
+  const editor = app.mount(root)
+  await settle()
+  const section = () => nodes().find(node => node.props['aria-label'] === '上传素材')
+  const switches = () => section()?.children.flatMap(row => row.children.filter(node => node.type === 'a-switch')) ?? []
+  return { app, nodes, writes, editor, switches, control:label => nodes().find(node => node.props['aria-label'] === label) }
+}
+
+test('Xiaoxiao exposes only exact model media roles and saves canonical fields in a new draft', async () => {
+  const flex = await mountXiaoxiaoVideo('h3-video-flex', flexEvidence)
+  try {
+    assert.deepEqual(flex.switches().map(node => node.props['aria-label']), ['启用参考图片','启用参考视频','启用参考音频'])
+    assert.ok(flex.switches().every(node => !node.props.checked))
+    for (const toggle of flex.switches()) toggle.props.onChange(true)
+    await nextTick()
+    assert.equal(flex.nodes().some(node => node.type === 'a-tag' && nodeText(node) === '视频生视频'), false)
+    await flex.editor.save()
+    assert.deepEqual(flex.writes[0].capabilities[0].inputs.map(i => [i.name,i.max_count]), [['reference_images',9],['reference_videos',3],['reference_audios',3]])
+  } finally { flex.app.unmount() }
+
+  for (const [id, evidence, labels] of [
+    [omniId, videoEvidence(omniId, [flexMedia[0]], '• 支持模式：文生视频（0 图）、首帧图生（1 图）、首尾帧过渡（2 图）与多图参考；不支持参考视频与参考音频。'), ['启用参考图片','启用首帧','启用尾帧']],
+    ['explicit-source', videoEvidence('explicit-source', [{ kind:'video', role:'source', max_count:1 }]), ['启用源视频']],
+    ['text-only', videoEvidence('text-only', [], '• 支持模式：文生视频，自带同步音轨；不支持首尾帧过渡。'), []],
+    ['different-model', flexEvidence, []],
+  ]) {
+    const mounted = await mountXiaoxiaoVideo(id, evidence)
+    try { assert.deepEqual(mounted.switches().map(node => node.props['aria-label']), labels) }
+    finally { mounted.app.unmount() }
+  }
+})
+
+test('Xiaoxiao exact video contracts seed runnable prompt-only fields and permit tariff-safe narrowing', async () => {
+  const catalog = videoEvidence(omniId, [flexMedia[0]], '• 支持模式：文生视频、首帧图生、首尾帧过渡与多图参考。')
+  catalog.upstream_spec.xiaoxiao_video_contract = omniContract
+  const mounted = await mountXiaoxiaoVideo(omniId, catalog)
+  try {
+    assert.deepEqual(mounted.switches(), [], 'prose cannot enable references on a prompt-only contract')
+    assert.equal(mounted.control('启用生成音轨'), undefined)
+    assert.ok(mounted.nodes().some(node => node.type === 'p' && nodeText(node).includes('1080p：3–11 秒')))
+    assert.equal(mounted.editor.canTest, true)
+    for (const resolution of ['720p', '360p']) {
+      mounted.nodes().find(node => node.type === 'a-tag' && node.props.closable && nodeText(node) === resolution).props.onClose({ preventDefault() {} })
+      await nextTick()
+    }
+    await mounted.editor.save()
+    const [capability] = mounted.writes[0].capabilities
+    assert.equal(capability.adapter, 'aicost_video')
+    assert.deepEqual(capability.inputs, [])
+    assert.deepEqual(capability.rules, [], 'the backend generates the resolution/duration combinations')
+    assert.deepEqual(capability.parameters.map(({ name, default: preset, minimum, maximum, options }) => [name,preset,minimum,maximum,options]), [
+      ['prompt',undefined,undefined,undefined,undefined], ['duration_seconds',5,3,15,undefined],
+      ['resolution','1080p',undefined,undefined,['1080p']], ['aspect_ratio',undefined,undefined,undefined,['16:9','9:16']],
+    ])
+  } finally { mounted.app.unmount() }
+
+  const museId = 'Muse Video 2.0'
+  const muse = { model_id:museId, upstream_spec:{ xiaoxiao_video_contract:{ model:museId, billing_unit:'request',
+    resolutions:{ '540p':{minimum:8,maximum:8} }, aspect_ratios:['9:16'], prompt_max_runes:1000 } } }
+  const ordinary = await mountXiaoxiaoVideo(museId, muse)
+  try {
+    await ordinary.editor.save()
+    const parameters = ordinary.writes[0].capabilities[0].parameters
+    assert.deepEqual(parameters.find(field => field.name === 'resolution').options, ['540p'])
+    assert.deepEqual(parameters.find(field => field.name === 'duration_seconds'), { name:'duration_seconds', label:'时长（秒）', type:'integer', minimum:8, maximum:8, step:1, required:true })
+  } finally { ordinary.app.unmount() }
+})
+
+test('Xiaoxiao saved aliases stay distinct and names, rules, and order survive an unchanged save', async () => {
+  const inputs = [
+    { ...imageInput, name:'image_urls', label:'旧参考一', max_count:3 },
+    { ...imageInput, name:'style_references', label:'旧参考二', max_count:2 },
+    { ...videoInput, name:'video_urls', label:'旧视频', max_count:4 },
+    { ...videoInput, name:'input_video', label:'历史源视频' },
+  ]
+  const capability = { ...video, inputs, field_order:['image_urls','prompt','style_references','video_urls','input_video'],
+    rules:[{ type:'requires', fields:['image_urls','prompt'] }] }
+  for (const catalog of [flexEvidence, undefined]) {
+    const saved = await mountXiaoxiaoVideo('h3-video-flex', catalog, { status:'unpublished', template:setupTemplate([capability]) })
+    try {
+      if (catalog) {
+        assert.equal(saved.control('启用参考图片').props.disabled, true, 'multiple saved fields cannot be silently removed together')
+        assert.equal(saved.control('移除 image_urls').props.disabled, true, 'removal cannot silently delete dependent rules')
+        assert.equal(saved.control('启用源视频'), undefined, 'historical source is not an evidence-backed switch')
+        assert.equal(saved.control('参考视频最多数量').props.value, 4)
+        saved.control('启用参考视频').props.onChange(false)
+        await nextTick()
+        saved.control('启用参考视频').props.onChange(true)
+      } else {
+        assert.deepEqual(saved.switches(), [], 'missing evidence never exposes alias switches')
+        assert.ok(saved.control('image_urls最多数量'), 'saved fields remain available in folded historical details')
+      }
+      await saved.editor.save()
+      assert.deepEqual(saved.writes[0].capabilities[0].inputs.map(i => [i.name,i.label,i.max_count]), inputs.map(i => [i.name,i.label,i.max_count]))
+      assert.deepEqual(saved.writes[0].capabilities[0].rules, capability.rules)
+      if (!catalog) assert.deepEqual(saved.writes[0].capabilities[0], capability)
+    } finally { saved.app.unmount() }
+  }
+  const live = await mountXiaoxiaoVideo('h3-video-flex', flexEvidence, { status:'published', template:setupTemplate([capability]) })
+  try { assert.deepEqual(live.switches().map(node => node.props['aria-label']), ['启用参考图片','启用参考视频']) }
+  finally { live.app.unmount() }
+})
+
+test('Xiaoxiao text and image editors expose only runnable fields and keep initial contracts narrow', async () => {
+  for (const [modelId, modelType] of [['glm-5.3-flash', 'text'], ['gpt-image-2.6', 'image']]) {
+    const { renderer, root } = makeRenderer()
+    const app = renderer.createApp({ ...(await modalComponent), render: () => null }, {
+      modelId, modelType, xiaoxiaoModelId: modelId, api: { capabilityPresets: async () => ({ items: allPresets }) },
+      createConfiguration: async () => ({ status: 'unpublished' }),
+    })
+    const editor = app.mount(root).$.setupState
+    try {
+      await settle()
+      assert.deepEqual(editor.commonInputs, modelType === 'image' ? ['images'] : [])
+      if (modelType === 'text') {
+        assert.deepEqual(editor.editorPresets.map(item => item.id), ['text_chat'])
+        assert.deepEqual(editor.commonParameters.map(item => item.name), ['prompt', 'max_output_tokens', 'temperature'])
+        assert.equal(editor.activeField('max_output_tokens'), undefined)
+        editor.addField('max_output_tokens')
+        assert.equal(editor.activeField('max_output_tokens').maximum, 4096)
+        editor.setPilotNumericBound(editor.activeField('max_output_tokens'), 'maximum', 1024)
+        editor.setCommonDefault(editor.activeField('max_output_tokens'), 2048)
+        assert.equal(editor.canSave, false)
+        editor.setCommonDefault(editor.activeField('max_output_tokens'), 512)
+      } else {
+        assert.deepEqual(editor.adapterOptions.map(item => item.value), ['openai_image'])
+        assert.deepEqual(editor.commonParameters.map(item => item.name), ['prompt', 'size'])
+        const size = editor.activeField('size')
+        assert.deepEqual(editor.commonSuggestions(size), ['1536x1024', '2048x2048'])
+        editor.addSuggestion(size, '1920x1080')
+        assert.deepEqual(size.options, ['1024x1024'])
+        editor.addSuggestion(size, '2048x2048')
+        assert.deepEqual(size.options, ['1024x1024', '2048x2048'])
+      }
+      assert.equal(editor.canSave, true)
+    } finally { app.unmount() }
+  }
+})
+
+test('reopening an existing Xiaoxiao draft does not replace stored values with new catalog evidence', async () => {
+  const capability = { ...image, parameters:[prompt, { name:'size', label:'原尺寸', type:'enum', options:['1024x1024'], default:'1024x1024', required:true }] }
+  const savedTemplate = setupTemplate([capability], 'gpt-image-2')
+  const submitted = []
+  const { renderer, root, nodes } = makeRenderer()
+  const app = renderer.createApp(await renderedModal, {
+    api:{ capabilityPresets:async () => ({ items:allPresets }) }, modelId:'gpt-image-2', xiaoxiaoModelId:'gpt-image-2', modelType:'image', initialProtocol:'openai_images',
+    catalogModel:{ model_id:'gpt-image-2', upstream_spec:{ parameter_evidence:{ version:1, endpoints:[{ method:'POST', path:'/v1/images/generations' }],
+      parameters:[{ name:'size', type:'enum', options:['2048x2048'] }, { name:'quality', type:'enum', options:['standard'] }] } } },
+    loadConfiguration:async () => ({ template:savedTemplate, request_protocol:'openai_images', model_type:'image', status:'unpublished' }),
+    createConfiguration:async template => { submitted.push(template); return { status:'unpublished' } },
+  })
+  addControlStubs(app, ['a-config-provider', 'a-tag', 'a-button', 'a-empty', 'a-alert', 'a-switch', 'a-select', 'a-input-number', 'a-input'])
+  const editor = app.mount(root)
+  try {
+    await settle()
+    assert.equal(submitted.length, 0)
+    assert.equal(nodes().find(node => node.props['aria-label'] === '启用质量').props.checked, false)
+    assert.equal(nodes().some(node => node.props['aria-label'] === '启用输出格式'), false)
+    assert.equal(nodes().some(node => /默认值|必填设置/.test(node.props['aria-label'] ?? '')), false)
+    await editor.save()
+    assert.deepEqual(submitted[0].capabilities, [capability])
+  } finally { app.unmount() }
+})
+
+test('Xiaoxiao directory sizes and quality remain editable with custom options', async () => {
+  const { renderer, root, nodes } = makeRenderer()
+  const app = renderer.createApp(await renderedModal, {
+    api: { capabilityPresets: async () => ({ items: allPresets }) },
+    modelId: 'gpt-image-2', xiaoxiaoModelId: 'gpt-image-2', modelType: 'image', initialProtocol: 'openai_images',
+    catalogModel: { model_id: 'gpt-image-2', upstream_spec: { parameter_evidence: { version: 1,
+      endpoints: [{ method: 'POST', path: '/v1/images/generations' }],
+      parameters: [{ name: 'size', type: 'enum', options: ['1024x1024'] }, { name: 'quality', type: 'enum', options: ['standard'] }],
+    } } },
+    createConfiguration: async () => ({ status: 'unpublished' }),
+  })
+  addControlStubs(app, ['a-config-provider','a-tag','a-button','a-empty','a-alert','a-switch','a-select','a-input-number','a-input'])
+  app.mount(root)
+  try {
+    await settle()
+    for (const [label, value, initial] of [['尺寸', '1024x1536', '1024x1024'], ['质量', 'custom-tier', 'standard']]) {
+      const input = nodes().find(node => node.props['aria-label'] === `${label}的新选项`)
+      assert.ok(input, `missing custom ${label} input`)
+      input.props['onUpdate:value'](value)
+      input.props.onPressEnter({ preventDefault() {} })
+      await nextTick()
+      const tags = nodes().filter(node => node.type === 'a-tag').map(nodeText)
+      assert.ok(tags.includes(initial) && tags.includes(value))
+    }
+  } finally { app.unmount() }
+})
+
+test('a deliberately selected Xiaoxiao edit route reuses stored fields and requires one reference image', async () => {
+  const { renderer, root } = makeRenderer()
+  const app = renderer.createApp({ ...(await modalComponent), render: () => null }, {
+    api:{ capabilityPresets:async () => ({ items:allPresets }) }, modelId:'gpt-image-2', xiaoxiaoModelId:'gpt-image-2', modelType:'image', initialProtocol:'openai_image_edit',
+    loadConfiguration:async () => ({ template:setupTemplate([image]), request_protocol:'openai_images', model_type:'image', status:'unpublished' }),
+    createConfiguration:() => assert.fail('opening a draft must not submit it'),
+  })
+  const editor = app.mount(root).$.setupState
+  try {
+    await settle()
+    assert.deepEqual(editor.current.parameters, [prompt])
+    assert.deepEqual(editor.routes, [{ path:'/v1/images/edits' }])
+    assert.equal(editor.activeInput('images').required, true)
+    assert.equal(editor.activeInput('images').max_count, 1)
+    assert.equal(editor.lockedField('images'), false)
+    editor.activeInput('images').required = false
+    assert.deepEqual(editor.routes.map(route => route.path), ['/v1/images/generations', '/v1/images/edits'])
+    editor.removeField('images')
+    assert.deepEqual(editor.routes, [{ path:'/v1/images/generations' }])
+  } finally { app.unmount() }
+})
+
 test('unified editor only offers presets and input controls for the model type', async () => {
   for (const [type, initial, foreign, parameter, foreignParameter] of [
     ['text', chat, videoPreset, '最大输出 Token 数', '时长（秒）'],
@@ -224,7 +500,7 @@ test('unified editor only offers presets and input controls for the model type',
       assert.equal(nodes().some(node => node.props['aria-label'] === `启用${foreignParameter}`), false)
       assert.ok(nodes().some(node => node.type === 'summary' && /历史配置/.test(nodeText(node))))
       assert.equal(nodes().some(node => node.props['aria-label'] === '文本协议'), type === 'text')
-      assert.equal(nodes().some(node => node.type === 'a-button' && nodeText(node) === '移除此协议'), type === 'text')
+      assert.equal(nodes().some(node => node.type === 'a-button' && nodeText(node) === '移除此协议'), false)
     } finally { app.unmount() }
   }
 })
@@ -297,10 +573,10 @@ test('new videos default to optional image upload, and other media fields enable
     assert.equal(editor.unsaved, false)
     assert.equal(editor.capsules.some(item => item.name === 'fps'), false)
     assert.equal(editor.capsules.some(item => item.name === 'duration_seconds'), type === 'video')
-    assert.equal(editor.capsules.some(item => item.name === 'quality'), type === 'image')
+    assert.equal(editor.capsules.some(item => item.name === 'quality'), true)
       if (type === 'image') editor.addField('images')
       assert.equal(editor.activeInput('images').required, false)
-      assert.deepEqual(editor.capabilityModes(editor.current), [mediaLabel])
+      assert.deepEqual(editor.capabilityModes(editor.current), type === 'image' ? [textLabel, mediaLabel] : [mediaLabel])
       editor.addField('prompt', 0)
       assert.equal(editor.activeField('prompt').required, false)
       assert.deepEqual(editor.capabilityModes(editor.current), [textLabel, mediaLabel])
@@ -312,7 +588,7 @@ test('new videos default to optional image upload, and other media fields enable
       assert.equal(saves[0].expected, 0)
       assert.deepEqual(saves[0].submitted.capabilities.map(c => [c.id, c.parameters, c.inputs.map(i => i.name)]), [[config.id, [], ['images']]])
       editor.removeField('images')
-      assert.deepEqual(editor.capabilityModes(editor.current), [])
+      assert.deepEqual(editor.capabilityModes(editor.current), type === 'image' ? [textLabel] : [])
     } finally { app.unmount() }
   }
 })
@@ -377,11 +653,59 @@ test('single view changes upload count and options inline and saves without a cu
   } finally { app.unmount() }
 })
 
+test('rendered Xiaoxiao pilot image editor accepts typed sizes within the execution contract', async () => {
+  const { renderer, root, nodes } = makeRenderer()
+  const app = renderer.createApp(await renderedModal, {
+    modelId:'gpt-image-2.6', modelType:'image', xiaoxiaoModelId:'gpt-image-2.6', initialProtocol:'openai_images',
+    api:{ capabilityPresets:async () => ({ items:allPresets }) }, createConfiguration:async () => ({ status:'unpublished' }),
+  })
+  addControlStubs(app, ['a-config-provider','a-tag','a-button','a-empty','a-alert','a-switch','a-select','a-input-number','a-input','a-popconfirm','a-form-item','a-space','a-form'])
+  app.mount(root)
+  const control = () => nodes().find(node => node.props['aria-label'] === '尺寸的新选项')
+  const tags = () => nodes().filter(node => node.type === 'a-tag').map(nodeText)
+  const warning = () => nodes().find(node => node.props.role === 'status' && /此选项/.test(nodeText(node)))
+  try {
+    await settle()
+    assert.ok(control())
+    control().props['onUpdate:value']('1920x1080')
+    control().props.onPressEnter({ preventDefault() {} })
+    await nextTick()
+    assert.ok(!tags().includes('1920x1080'))
+    assert.match(nodeText(warning()), /不在当前接口支持的范围/)
+    control().props['onUpdate:value']('2048x2048')
+    control().props.onPressEnter({ preventDefault() {} })
+    await nextTick()
+    assert.ok(tags().includes('1024x1024') && tags().includes('2048x2048'))
+    assert.equal(warning(), undefined)
+  } finally { app.unmount() }
+})
+
+test('rendered image editor shows disabled fields and saves an operator-selected quality', async () => {
+  const { app, nodes, saves } = await mountModal({ type:'image', current:saved(2, [image], 'image'), render:true })
+  const control = label => nodes().find(node => node.props['aria-label'] === label)
+  try {
+    for (const label of ['启用质量', '启用输出格式', '启用内容审核', '启用生成数量']) {
+      assert.ok(control(label), `${label} should be visible before it is configured`)
+    }
+    const quality = control('启用质量')
+    assert.equal(quality.props.checked, false)
+    quality.props.onChange(true)
+    await nextTick()
+    assert.equal(control('启用质量').props.checked, true)
+    const option = control('质量的新选项')
+    option.props['onUpdate:value']('custom-provider-tier')
+    option.props.onPressEnter({ preventDefault() {} })
+    await nextTick()
+    await nodes().find(node => node.type === 'a-button' && nodeText(node) === '保存').props.onClick()
+    assert.deepEqual(saves[0].submitted.capabilities[0].parameters.find(field => field.name === 'quality').options, ['custom-provider-tier'])
+  } finally { app.unmount() }
+})
+
 test('published editor warns inline and saves immediately while optional tests remain separate', async () => {
   const { app, nodes, saves, events } = await mountModal({ current:saved(7, [chat], 'text'), render:true, published:true, resultStatus:'published' })
   const control = (name, value) => nodes().find(node => node.type === name && (node.props.message === value || nodeText(node) === value))
   try {
-    assert.ok(control('a-alert', '此模型已上架。可直接保存配置，无需先测试或下架。'))
+    assert.ok(control('a-alert', '此模型已上架。可直接保存不改变请求接口的配置；更换接口请先下架，再从添加模型重新配置。'))
     assert.equal(control('a-button', '测试当前配置'), undefined)
     assert.equal(saves.length, 0)
     await control('a-button', '保存模板').props.onClick()
@@ -389,6 +713,22 @@ test('published editor warns inline and saves immediately while optional tests r
     assert.deepEqual(saves.map(({ expected, expectedStatus }) => [expected, expectedStatus]), [[7, 'published']])
     assert.deepEqual(events, [['saved', 'published']])
     assert.ok(control('p', '模板已保存，模型保持上架。兼容的配置会用于新请求。'))
+  } finally { app.unmount() }
+})
+
+test('published image editor presents reference-image mode changes as a live save', async () => {
+  const { app, nodes, saves } = await mountModal({ current: saved(7, [{ ...image, inputs: [{ ...imageInput, required: false }] }], 'image'), type: 'image', render: true, published: true, resultStatus: 'published' })
+  const find = (type, label) => nodes().find(node => node.type === type && (node.props['aria-label'] === label || nodeText(node) === label))
+  try {
+    const notice = nodes().find(node => node.type === 'a-alert' && node.props.message?.includes('此模型已上架'))
+    assert.match(notice.props.message, /自动按参考图片设置.*无需下架/)
+    find('a-select', '参考图片必填设置').props.onChange('required')
+    await nextTick()
+    assert.equal(find('a-tag', '文生图'), undefined)
+    assert.ok(find('a-tag', '图生图'))
+    await find('a-button', '保存模板').props.onClick()
+    assert.equal(saves[0].expectedStatus, 'published')
+    assert.equal(saves[0].submitted.capabilities[0].inputs[0].required, true)
   } finally { app.unmount() }
 })
 
@@ -425,6 +765,36 @@ test('numeric and enum rows reject duplicate options; removed fields retain thei
     assert.equal(editor.activeField('prompt'), undefined)
     assert.deepEqual(editor.current.field_order, ['duration_seconds','resolution'])
   } finally { app.unmount() }
+})
+
+test('image and video options are selectable even when absent from the saved model', async () => {
+  const imageModal = await mountModal({ current:saved(2, [image], 'image') })
+  try {
+    const { editor } = imageModal
+    const rows = Object.fromEntries(editor.commonParameters.map(row => [row.name, row.field ?? null]))
+    for (const name of ['quality', 'output_format', 'moderation', 'count']) assert.ok(Object.hasOwn(rows, name))
+    assert.equal(rows.quality, null)
+    assert.equal(Object.hasOwn(rows, 'resolution'), false, 'OpenAI size is not a Gemini resolution tier')
+    editor.commonToggle('quality', true)
+    editor.optionEntry.quality = 'custom-provider-tier'
+    editor.addCommonOption(editor.activeField('quality'))
+    assert.deepEqual(editor.activeField('quality').options, ['custom-provider-tier'])
+  } finally { imageModal.app.unmount() }
+  const videoModal = await mountModal({ type:'video', current:saved(2, [video], 'video') })
+  try {
+    const { editor } = videoModal
+    for (const field of ['quality', 'audio', 'reference_mode']) assert.ok(editor.commonParameters.some(row => row.name === field))
+    for (const field of ['audio_url', 'style_references', 'input_video']) assert.ok(editor.commonInputs.includes(field))
+    editor.commonToggle('audio', true)
+    editor.commonToggle('audio_url', true)
+    assert.equal(editor.activeField('audio').type, 'boolean')
+    assert.deepEqual(editor.activeInput('audio_url').mime_types, ['audio/wav', 'audio/mpeg'])
+    assert.equal(editor.fileCountLimit('audio_url'), 1)
+    editor.addVideoRule()
+    assert.deepEqual(editor.current.rules.at(-1), { type:'requires', fields:['',''] })
+    editor.current.rules.at(-1).fields = ['audio_url', 'prompt']
+    assert.ok(editor.fieldOptions.some(option => option.value === 'audio_url'))
+  } finally { videoModal.app.unmount() }
 })
 
 test('advanced media settings keep transport, image routes, and special upscale source contract', async () => {

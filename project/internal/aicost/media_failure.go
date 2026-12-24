@@ -24,13 +24,3 @@ func mediaFailureCode(raw json.RawMessage) string {
 	}
 	return SafeMediaFailureCode(detail.Code)
 }
-
-// SafeMediaFailureCode validates codes again at the diagnostics boundary.
-func SafeMediaFailureCode(code string) string {
-	switch code {
-	case "content_policy_violation", "content_filter", "invalid_request_error", "invalid_parameter",
-		"model_not_found", "insufficient_quota", "rate_limit_exceeded", "server_error":
-		return code
-	}
-	return ""
-}

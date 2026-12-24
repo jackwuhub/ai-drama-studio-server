@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import TableAction from '../../components/TableAction.vue'
+import RechargeSource from '../../components/RechargeSource.vue'
 import { AlipayCircleOutlined, CheckCircleOutlined, WechatOutlined } from '@ant-design/icons-vue'
 import { computed, onScopeDispose, ref, watch } from 'vue'
 import { ApiError } from '../../api'
@@ -14,6 +15,7 @@ const recordsPage = computed(() => props.state.currentTab === '我的充值记�
 const historyRequest = new AbortController()
 const packages = ref<PaymentPackage[]>([])
 const history = ref<RechargeHistoryItem[]>([])
+const hasHistoryActions = computed(() => props.state.paymentEnabled && history.value.some(record => record.source === 'wechat'))
 const openingOrder = ref(false)
 const cursor = ref('')
 const loading = ref(false)
@@ -173,14 +175,14 @@ onScopeDispose(() => { disposed = true; window.clearInterval(clock); document.re
     <a-table :loading="loading" :data-source="history" :row-key="(record: RechargeHistoryItem) => `${record.source}:${record.id}`" :pagination="false" :scroll="history.length ? { x: 760 } : undefined">
       <template #emptyText>{{ loading ? '正在读取…' : pageError ? '充值记录暂不可用' : '暂无充值记录' }}</template>
       <a-table-column key="createdAt" title="充值时间"><template #default="{ record }">{{ formatBusinessTime(record.created_at) }}</template></a-table-column>
-      <a-table-column key="source" title="充值类型"><template #default="{ record }">{{ record.source === 'manual' ? '人工充值' : '微信支付' }}</template></a-table-column>
+      <a-table-column key="source" title="充值类型"><template #default="{ record }"><RechargeSource :source="record.source" /></template></a-table-column>
       <a-table-column key="packageName" title="套餐"><template #default="{ record }">{{ record.package_name ?? '—' }}</template></a-table-column>
       <a-table-column key="points" title="积分" align="right"><template #default="{ record }">{{ state.formatPoints(record.points) }}</template></a-table-column>
       <a-table-column key="paidAmount" title="实付金额" align="right"><template #default="{ record }">{{ record.paid_fen == null ? '—' : money(record.paid_fen) }}</template></a-table-column>
       <a-table-column key="status" title="状态">
         <template #default="{ record }"><a-tag :color="historyStatus(record).color">{{ historyStatus(record).label }}</a-tag><div v-if="record.recovered_points != null" class="muted">扣回 {{ state.formatPoints(record.recovered_points) }}</div></template>
       </a-table-column>
-       <a-table-column key="actions" title="操作" fixed="right" :width="104"><template #default="{ record }">
+       <a-table-column v-if="hasHistoryActions" key="actions" title="操作" fixed="right" :width="104"><template #default="{ record }">
         <template v-if="record.source === 'wechat' && state.paymentEnabled">
           <TableAction v-if="record.status === 'pending' && Date.parse(record.expires_at) > Date.now()" label="继续支付" tone="primary" :disabled="openingOrder" @click="openHistoryOrder(record.id)" />
           <TableAction v-else label="查看订单详情" text="详情" tone="view" :disabled="openingOrder" @click="openHistoryOrder(record.id)" />

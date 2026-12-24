@@ -23,9 +23,9 @@ func isGeneratedMedia(capability string) bool {
 const mediaDeadlineCandidateSQL = `(` + mediaCapabilitySQL + `) AND j.reservation_id IS NULL AND ` + dispatchProvenanceSQL + `
  AND j.result_reference IS NULL AND c.observed_result IS NULL AND c.inline_result IS NULL AND c.completed_at IS NULL
  AND ( (j.status IN ('running','submit_unknown') AND j.completed_at IS NULL AND c.status IN ('accepted','running','unknown')
-         AND (j.error_code IS DISTINCT FROM '` + mediaDeliveryReviewCode + `' OR j.updated_at <= statement_timestamp()-interval '5 minutes')
-         AND COALESCE(c.submitted_at,j.created_at) <= statement_timestamp()-CASE WHEN ` + mediaTaskIDSQL + ` IS NULL
-              THEN interval '15 minutes' ELSE interval '60 minutes' END)
+          AND ` + mediaTaskIDSQL + ` IS NULL
+          AND (j.error_code IS DISTINCT FROM '` + mediaDeliveryReviewCode + `' OR j.updated_at <= statement_timestamp()-interval '5 minutes')
+          AND COALESCE(c.submitted_at,j.created_at) <= statement_timestamp()-interval '15 minutes')
        OR (j.status='failed' AND j.error_code='DELIVERY_DEADLINE_EXCEEDED' AND ` + mediaNoCustomerBillSQL + `))`
 
 // Never release through this path once a customer bill is prepared or posted.

@@ -35,6 +35,9 @@ func (s *Service) ManuallySettle(ctx context.Context, actor auth.Principal, id, 
 		if err != nil {
 			return err
 		}
+		if d.XiaoxiaoTerms != nil {
+			return ErrEvidence
+		}
 		req := PostpaySettlementRequest{UserID: owner, JobID: id, CallID: d.CallID, Evidence: &e}
 		locked, err := r.lockPostpayJob(ctx, req)
 		if err != nil {

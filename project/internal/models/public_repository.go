@@ -38,7 +38,10 @@ type publicReadDB interface {
 	Query(context.Context, string, ...any) (pgx.Rows, error)
 }
 
-type readRepository struct{ db publicReadDB }
+type readRepository struct {
+	db           publicReadDB
+	xiaoxiaoOnly bool
+}
 
 const publicCallNamesAvailableSQL = `SELECT to_regprocedure('public.model_public_call_name(text)') IS NOT NULL AND to_regprocedure('public.resolve_model_public_call_name(text)') IS NOT NULL`
 
@@ -132,7 +135,11 @@ const legacyPublicModelIDFilter = ` AND o.id=public.offering_id_for_legacy_model
 const publicCallNameFilter = ` AND o.id=(SELECT n.offering_id FROM public.model_public_call_names n WHERE n.call_name=$2)`
 
 func (r readRepository) listPublic(ctx context.Context, now time.Time, filter, input string) ([]publicModelRow, error) {
-	query, err := publicCatalogQueryFiltered(ctx, r.db, true, filter)
+	predicate := filter
+	if r.xiaoxiaoOnly {
+		predicate += ` AND o.channel_scope='channel:xiaoxiao'`
+	}
+	query, err := publicCatalogQueryFiltered(ctx, r.db, true, predicate)
 	if err != nil {
 		return nil, err
 	}

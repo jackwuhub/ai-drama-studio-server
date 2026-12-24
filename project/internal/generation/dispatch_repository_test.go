@@ -36,7 +36,7 @@ func TestDispatchAndSettlementSelectFrozenBilling(t *testing.T) {
 		`COALESCE(` + source + `->>'price_multiplier','') <> ''`,
 	}
 	call := rowStep(`c.dispatch_pricing,CASE WHEN`, testCall, "video_generation", "upstream", "running", "request", "task", "scope",
-		json.RawMessage(`{}`), json.RawMessage(`{}`), json.RawMessage(`{}`), json.RawMessage(nil), []byte(nil), "0", "0", false, true, false, false)
+		json.RawMessage(`{}`), json.RawMessage(`{}`), json.RawMessage(`{}`), json.RawMessage(nil), []byte(nil), "0", "0", false, true, false, false, (*xiaoxiaoStatementTerms)(nil), false)
 	tx := &storeTx{t: t, steps: []storeStep{call}}
 	dispatch, err := (repository{tx: billingReadTx{tx, legacyFallback}}).readDispatch(t.Context(), testUser, testKey, testJob, false)
 	if err != nil || dispatch.CallID != testCall || !dispatch.LedgerPriced || len(tx.steps) != 0 {
@@ -82,7 +82,12 @@ func TestRecordObservationPersistsMetadataWithoutMediaBytes(t *testing.T) {
 			}
 			return pgconn.NewCommandTag("UPDATE 1"), nil
 		},
-	}}}
+	}, {sql: "UPDATE public.upstream_calls c SET status='succeeded'", exec: func(args []any) (pgconn.CommandTag, error) {
+		if len(args) != 1 || args[0] != testCall {
+			t.Fatalf("unexpected call completion arguments: %v", args)
+		}
+		return pgconn.NewCommandTag("UPDATE 0"), nil
+	}}}}
 	if err := (repository{tx: tx}).recordObservation(context.Background(), dispatchRecord{CallID: testCall}, metadata); err != nil {
 		t.Fatal(err)
 	}

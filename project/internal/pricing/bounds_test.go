@@ -153,3 +153,76 @@ func TestBoundsFingerprintInvalidatesChangedReviewOrTariff(t *testing.T) {
 		}
 	}
 }
+
+func TestMediaReservationUsesMatchOrSafeUpperBound(t *testing.T) {
+	for _, tc := range []struct {
+		name, body, want string
+		change           func(*Contract, *Version)
+	}{
+		{"exact tier", `{"resolution":"480p","count":3}`, "3.300000", nil},
+		{"omitted tier", `{"count":3}`, "6.600000", nil},
+		{"both omitted", `{}`, "8.800000", nil},
+		{"omitted duration known tier", `{"resolution":"480p"}`, "4.400000", nil},
+		{"unbound default tier", `{"count":3}`, "6.600000", func(c *Contract, _ *Version) {
+			spec := c.AllowedParameters["resolution"]
+			spec.Default = "480p"
+			c.AllowedParameters["resolution"] = spec
+		}},
+		{"unknown explicit tier", `{"resolution":"4k","count":3}`, "", nil},
+		{"invalid duration", `{"resolution":"480p","count":7}`, "", nil},
+		{"missing tariff row", `{"count":3}`, "", func(c *Contract, _ *Version) {
+			delete(c.CatalogVideoQuoteRates, "1080p")
+		}},
+		{"highest row exceeds reserve", `{"resolution":"480p","count":3}`, "", func(c *Contract, _ *Version) {
+			c.CatalogVideoQuoteRates["1080p"] = "3"
+		}},
+		{"missing duration bound", `{}`, "", func(c *Contract, _ *Version) {
+			c.FixedMaximum = 0
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, v := boundedFixture(Second)
+			c.Configured, c.StatementOnly, c.RequestSeconds, c.OptionalSeconds = true, true, true, true
+			c.AllowedParameters = map[string]ParameterSpec{
+				"count": {Maximum: 4, Optional: true}, "resolution": {Values: []string{"480p", "1080p"}, Optional: true},
+			}
+			c.ReviewMaxPoints = "8.8"
+			c.CatalogVideoQuoteRates = map[string]string{"480p": "1", "1080p": "2"}
+			c.CatalogQuoteMarkup, v.Rule.PerSecond = "10", "2.2"
+			if tc.change != nil {
+				tc.change(&c, &v)
+			}
+			bounds, err := DeriveBounds(c, v, []byte(tc.body))
+			if err != nil {
+				if tc.want != "" || !errors.Is(err, ErrBounds) {
+					t.Fatal(err)
+				}
+				return
+			}
+			got, err := MediaReservation(c, v, []byte(tc.body), bounds.Expected, bounds.Maximum)
+			if tc.want == "" && !errors.Is(err, ErrBounds) || tc.want != "" && (err != nil || got.String() != tc.want) {
+				t.Fatalf("got %v err %v, want %q", got, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestMediaReservationDoesNotUseZeroPricesOrTextBounds(t *testing.T) {
+	c, v := boundedFixture(Request)
+	p := []byte(`{"size":"small"}`)
+	b, err := DeriveBounds(c, v, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fee, err := MediaReservation(c, v, p, b.Expected, b.Maximum); err != nil || fee.String() != "2.000000" {
+		t.Fatalf("fixed image fee %s err %v", fee.String(), err)
+	}
+	v.Rule.PerRequest = "0"
+	if _, err := MediaReservation(c, v, p, b.Expected, b.Maximum); !errors.Is(err, ErrBounds) {
+		t.Fatalf("zero fee: %v", err)
+	}
+	c.Unit, v.Rule = Token, Rule{Unit: Token}
+	if _, err := MediaReservation(c, v, p, b.Expected, b.Maximum); !errors.Is(err, ErrBounds) {
+		t.Fatalf("token unit: %v", err)
+	}
+}

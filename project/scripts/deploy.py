@@ -192,8 +192,8 @@ def load_release_env(config_dir, api_port):
         if not sep or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key) or key in settings:
             raise ValueError(f"{APP_ENV_FILE} 必须每行只有一个不重复的 KEY=VALUE 配置")
         settings[key] = value
-        # Production channel credentials are managed independently by systemd.
-        if key not in {"DB_HOST", "DB_HOST_PRIVATE", "AICOST_TOKEN", "AICOST_BASE_URL"}:
+        # Retired AICost settings must not be carried from a local env forward.
+        if key not in {"DB_HOST", "DB_HOST_PRIVATE"} and not key.startswith(("AICOST_", "APP_AICOST_")):
             release_lines.append(line.strip())
     if settings.get("HTTP_ADDR") != expected.partition("=")[2]:
         raise ValueError(f"{APP_ENV_FILE} 必须含 {expected}")

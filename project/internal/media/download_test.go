@@ -161,6 +161,13 @@ func TestVideoSeconds(t *testing.T) {
 			if got != tc.want || tc.want == 0 && err != ErrDenied || tc.want != 0 && err != nil {
 				t.Fatalf("duration = %d, %v; want %d", got, err, tc.want)
 			}
+			ceiling := tc.want
+			if tc.name == "fractional" {
+				ceiling = 5
+			}
+			if got, err := VideoDurationCeiling(data); got != ceiling || (err != nil) != (ceiling == 0) {
+				t.Fatalf("duration ceiling = %d, %v; want %d", got, err, ceiling)
+			}
 			if tc.want > 0 {
 				if _, err := VideoSeconds(data[:len(data)-1]); err != ErrDenied {
 					t.Fatalf("accepted truncated mdat: %v", err)

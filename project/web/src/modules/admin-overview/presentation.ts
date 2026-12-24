@@ -1,13 +1,11 @@
-import type { AdminOverviewDay, AdminOverviewHistory } from '../../api/types'
+import type { AdminOverviewDay, AdminOverviewHistory, AdminOverviewRuntime, AdminOverviewWorkerLaneKind } from '../../api/types'
 import { formatBusinessNumber, formatBusinessPercent } from '../../shared/business-number.ts'
 import { toBusinessWallTime } from '../../shared/business-time.ts'
-import { generationStatusLabel } from '../generations/status.ts'
-
 export const queueStages = [
-  { key: 'flow_submitting', label: generationStatusLabel('submitting') },
-  { key: 'flow_running', label: generationStatusLabel('running') },
+  { key: 'flow_submitting', label: '请求处理中' },
+  { key: 'flow_running', label: '已受理' },
   { key: 'flow_submit_unknown', label: '待确认' },
-  { key: 'flow_settling', label: '结算中' },
+  { key: 'flow_settling', label: '待结算' },
 ] as const
 
 export function validCount(value: unknown): value is number {
@@ -16,6 +14,18 @@ export function validCount(value: unknown): value is number {
 
 export function count(value: unknown) {
   return formatBusinessNumber(validCount(value) ? value : null)
+}
+
+export function workerExecutionCounts(worker: AdminOverviewRuntime['worker']) {
+  const active = (kind: AdminOverviewWorkerLaneKind) => {
+    const lane = worker?.lanes?.find(item => item.kind === kind)
+    return lane && (lane.state === 'idle' || lane.state === 'busy') && validCount(lane.active) ? lane.active : undefined
+  }
+  const query = active('delivery_query'), deadline = active('delivery_deadline')
+  return [
+    { label: '交付处理', value: query !== undefined && deadline !== undefined ? query + deadline : undefined },
+    { label: '结算执行中', value: active('regular_settlement') },
+  ]
 }
 
 export function decimal(value?: string | null) {

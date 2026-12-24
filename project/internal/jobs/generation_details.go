@@ -3,6 +3,8 @@ package jobs
 import (
 	"strconv"
 	"strings"
+
+	"ai-drama-studio-server/internal/requestlimit"
 )
 
 // GenerationDetails is a closed, user-safe projection. Request settings and
@@ -100,7 +102,7 @@ func (v MediaRequestSettings) Sanitized(capability string) MediaRequestSettings 
 		if v.RequestedImageCount <= 30 {
 			out.RequestedImageCount = v.RequestedImageCount
 		}
-		if capability == "image_edit" && v.ReferenceImageCount == 1 {
+		if capability == "image_edit" && v.ReferenceImageCount <= requestlimit.ImageEditReferences {
 			out.ReferenceImageCount = v.ReferenceImageCount
 		}
 	case "video_generation":

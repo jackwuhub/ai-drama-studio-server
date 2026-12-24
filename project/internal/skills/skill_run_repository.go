@@ -16,6 +16,7 @@ type SkillManualRef struct {
 	Path     string `json:"path"`
 	Source   string `json:"source"`
 	Revision int64  `json:"revision"`
+	Part     string `json:"part,omitempty"`
 }
 
 type SkillTrace struct {
@@ -25,7 +26,7 @@ type SkillTrace struct {
 
 func (trace *SkillTrace) add(m Manual) {
 	if trace != nil {
-		trace.Manuals = append(trace.Manuals, SkillManualRef{Path: m.Path, Source: m.Source, Revision: m.Revision})
+		trace.Manuals = append(trace.Manuals, SkillManualRef{Path: m.Path, Source: m.Source, Revision: m.Revision, Part: m.Part})
 	}
 }
 

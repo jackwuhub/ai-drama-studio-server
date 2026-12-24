@@ -130,6 +130,28 @@ func TestFilesUseTheSameTemplateLimitsAsPublicForm(t *testing.T) {
 		t.Fatal("public schema leaked upstream wiring")
 	}
 }
+
+func TestOptionalImageReferenceSwitchesRoutesAfterValidation(t *testing.T) {
+	c := imageTemplate(false)
+	tmpl := templateWith(c)
+	values := Values{Capability: c.ID, Parameters: map[string]json.RawMessage{"prompt": json.RawMessage(`"scene"`)}}
+	for _, tc := range []struct {
+		files []File
+		path  string
+	}{
+		{nil, "/v1/images/generations"},
+		{[]File{{Field: "images", MIME: "image/png", Bytes: 32}}, "/v1/images/edits"},
+		{[]File{{Field: "images", MIME: "image/svg+xml", Bytes: 32}}, ""},
+		{nil, "/v1/images/generations"},
+	} {
+		values.Files = tc.files
+		result, err := Check(tmpl, values)
+		if (err != nil) != (tc.path == "") || result.Route.Path != tc.path {
+			t.Fatalf("route = %+v, err = %v; want %q", result.Route, err, tc.path)
+		}
+	}
+}
+
 func TestMediaCombinationRules(t *testing.T) {
 	c := Presets()[1]
 	// Use a required tail frame plus an optional first frame to exercise the

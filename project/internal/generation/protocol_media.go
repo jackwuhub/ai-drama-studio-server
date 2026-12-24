@@ -13,12 +13,12 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"ai-drama-studio-server/internal/aicost"
 	"ai-drama-studio-server/internal/jobs"
 	"ai-drama-studio-server/internal/media"
 	"ai-drama-studio-server/internal/models"
 	"ai-drama-studio-server/internal/pricing"
 	"ai-drama-studio-server/internal/requestlimit"
+	"ai-drama-studio-server/internal/upstreammedia"
 	"ai-drama-studio-server/internal/videoduration"
 )
 
@@ -36,7 +36,7 @@ type RawMediaRequest struct {
 	AcceptedModel                          models.AcceptedModel `json:"-"`
 	Protocol                               RawMediaProtocol
 	Body                                   json.RawMessage
-	VideoFiles                             []aicost.VideoUpload
+	VideoFiles                             []upstreammedia.VideoUpload
 	VideoMultipart                         bool
 	Skill                                  *SkillContext
 }
@@ -69,7 +69,7 @@ func (s *Service) SubmitRawMedia(ctx context.Context, in RawMediaRequest) (Submi
 		// original fingerprint and adapter for unextended historical calls.
 		config, _ := DecodeRawMediaObject(body["generationConfig"])
 		imageConfig, _ := DecodeRawMediaObject(config["imageConfig"])
-		if len(body) > 2 || len(config) > 2 || len(imageConfig) > 2 {
+		if len(body) > 2 || len(config) > 2 || len(imageConfig) > 2 || fields["size"] != nil || fields["aspect_ratio"] != nil {
 			geminiImageBody, _ = json.Marshal(body)
 		}
 		body, modelID = fields, in.ModelID
@@ -107,7 +107,10 @@ func (s *Service) SubmitRawMedia(ctx context.Context, in RawMediaRequest) (Submi
 				if err := validateVideoUploads(in.VideoFiles); err != nil {
 					return SubmitResult{}, err
 				}
-				if err := validateVideoWithFiles(body, in.VideoFiles, dispatchContract{RawVideoSources: configuredVideoSourceMaximum(), PlatformVideoUploads: map[string]models.VideoUploadInput{}}); err != nil {
+				if err := validateVideoSettings(body); err != nil {
+					return SubmitResult{}, err
+				}
+				if err := validateVideoWithFiles(body, in.VideoFiles, dispatchContract{PlatformVideoUploads: map[string]models.VideoUploadInput{}, videoValidateSyntaxOnly: true}); err != nil {
 					return SubmitResult{}, err
 				}
 			}
@@ -170,7 +173,8 @@ func rawStringIn(raw json.RawMessage, choices ...string) bool {
 }
 
 // The frozen Gemini image contract permits the documented single user
-// message, one optional inline reference and 1K/1:1 TEXT+IMAGE output.
+// message, one optional inline reference and TEXT+IMAGE output. Saved choices
+// are checked against the native options before any intent commits.
 // Do not silently rewrite caller-selected modalities, size, or extra parts.
 func geminiRawMedia(input map[string]json.RawMessage) (string, map[string]json.RawMessage, error) {
 	invalid := func() (string, map[string]json.RawMessage, error) { return "", nil, ErrStoreInput }
@@ -187,7 +191,7 @@ func geminiRawMedia(input map[string]json.RawMessage) (string, map[string]json.R
 		return invalid()
 	}
 	imageConfig, err := DecodeRawMediaObject(config["imageConfig"])
-	if err != nil || !validRawMediaExtensions(imageConfig, "imageSize", "aspectRatio") || !rawStringIn(imageConfig["imageSize"], aicost.GeminiImageSize) || !rawStringIn(imageConfig["aspectRatio"], aicost.GeminiImageAspectRatio) {
+	if err != nil || !validRawMediaExtensions(imageConfig, "imageSize", "aspectRatio") || !validGeminiImageChoice(imageConfig["imageSize"]) || !validGeminiImageChoice(imageConfig["aspectRatio"]) {
 		return invalid()
 	}
 	for name := range imageConfig {
@@ -212,6 +216,12 @@ func geminiRawMedia(input map[string]json.RawMessage) (string, map[string]json.R
 		return invalid()
 	}
 	body := map[string]json.RawMessage{"prompt": first["text"]}
+	if !rawStringIn(imageConfig["imageSize"], upstreammedia.DefaultGeminiImageSize) {
+		body["size"] = imageConfig["imageSize"]
+	}
+	if !rawStringIn(imageConfig["aspectRatio"], upstreammedia.DefaultGeminiImageAspectRatio) {
+		body["aspect_ratio"] = imageConfig["aspectRatio"]
+	}
 	if len(parts) == 1 {
 		return "image_generation", body, nil
 	}
@@ -231,10 +241,25 @@ func geminiRawMedia(input map[string]json.RawMessage) (string, map[string]json.R
 	return "image_edit", body, nil
 }
 
+func validGeminiImageChoice(raw json.RawMessage) bool {
+	var value string
+	return json.Unmarshal(raw, &value) == nil && len(value) <= 64 && strings.TrimSpace(value) == value && value != "" && validMediaExtensionValue(raw, 0)
+}
+
 func normalizeRawVideoAliases(body map[string]json.RawMessage) error {
-	// Never accept the platform's reservation-only alias on the raw wire.
-	if body["count"] != nil || body["seconds"] != nil && body["duration"] != nil {
+	// The public catalog can expose the legacy pricing name "count" for
+	// seconds. It is a duration here, never a number of output videos.
+	if body["count"] != nil && (body["seconds"] != nil || body["duration"] != nil) ||
+		body["seconds"] != nil && body["duration"] != nil {
 		return ErrStoreInput
+	}
+	if count := body["count"]; count != nil {
+		var seconds uint64
+		if json.Unmarshal(count, &seconds) != nil || seconds == 0 {
+			return ErrStoreInput
+		}
+		body["seconds"] = count
+		delete(body, "count")
 	}
 	return nil
 }
@@ -271,17 +296,27 @@ var rawVideoSourceMaximum = map[string]int{
 	"videos": 10, "audios": 10, "audio_reference": 3,
 }
 
-func configuredVideoSourceMaximum() map[string]int {
-	result := make(map[string]int, len(rawVideoSourceMaximum))
-	for field := range rawVideoSourceMaximum {
-		result[field] = models.ConfiguredVideoSlotCount(field)
+func validateVideoSettings(body map[string]json.RawMessage) error {
+	for _, name := range []string{"quality", "reference_mode"} {
+		if raw := body[name]; raw != nil {
+			var value string
+			if json.Unmarshal(raw, &value) != nil || strings.TrimSpace(value) == "" || len(value) > 160 || !validRawMediaExtension(name, raw) {
+				return ErrStoreInput
+			}
+		}
 	}
-	return result
+	if raw := body["audio"]; raw != nil && !bytes.Equal(raw, []byte("true")) && !bytes.Equal(raw, []byte("false")) {
+		return ErrStoreInput
+	}
+	return nil
 }
 
 func rawMediaNonQuoteField(protocol RawMediaProtocol, field string) bool {
 	if protocol == RawVideo {
-		return rawVideoSourceMaximum[field] != 0
+		return models.IsVideoMaterial(field)
+	}
+	if protocol == RawImageEdit && field == "images" {
+		return true
 	}
 	return field == "response_format"
 }
@@ -319,7 +354,7 @@ func normalizeRawMediaQuoteParameters(capability string, raw json.RawMessage, al
 		if _, ok := allowed[name]; ok {
 			continue
 		}
-		if configuredKeys[mediaExtensionKey(name)] != "" || !validRawMediaExtension(name, value) {
+		if configuredKeys[mediaExtensionKey(name)] != "" || !(capability == "video_generation" && name == "audio" && validateVideoSettings(requested) == nil) && !validRawMediaExtension(name, value) {
 			return nil, ErrStoreInput
 		}
 		// Keep extensions in the fingerprinted dispatch body, not the quote.
@@ -335,7 +370,12 @@ func normalizeRawMediaQuoteParameters(capability string, raw json.RawMessage, al
 			continue
 		}
 		if spec.Default != "" {
-			if spec.Maximum > 0 {
+			if spec.Boolean {
+				if spec.Default != "true" && spec.Default != "false" {
+					return nil, ErrAdmission
+				}
+				requested[name] = json.RawMessage(spec.Default)
+			} else if spec.Maximum > 0 {
 				n, err := strconv.ParseUint(spec.Default, 10, 64)
 				if err != nil || !spec.AcceptsNumber(n) {
 					return nil, ErrAdmission
@@ -390,6 +430,23 @@ func bindRawMediaContract(ctx context.Context, req SubmitRequest, body map[strin
 	if json.Unmarshal(params, &frozen) != nil || frozen == nil {
 		return ErrAdmission
 	}
+	if req.rawMedia == RawGeminiImage {
+		for name, legacy := range geminiImageDefaultOptions {
+			var requested string
+			if body[name] == nil {
+				requested = legacy
+			} else if json.Unmarshal(body[name], &requested) != nil {
+				return ErrStoreInput
+			}
+			value := frozen[name]
+			if name == "size" && value == nil {
+				value = frozen["resolution"]
+			}
+			if value == nil && requested != legacy || value != nil && !rawStringIn(value, requested) {
+				return ErrAdmission
+			}
+		}
+	}
 	if resolution := req.AcceptedModel.VideoUpscale(req.ModelID); resolution != "" || contract.VideoUpscale != "" {
 		if resolution == "" || contract.VideoUpscale != resolution || contract.MediaInputTransport != "url" || req.rawMedia != RawVideo || req.Capability != "video_generation" {
 			return ErrAdmission
@@ -429,7 +486,17 @@ func bindRawMediaContract(ctx context.Context, req SubmitRequest, body map[strin
 		}
 		return nil
 	}
-	if contract.PlatformVideoPrompt == "" && len(frozen["count"]) != 0 && body["seconds"] == nil && body["duration"] == nil {
+	if contract.XiaoxiaoVideo != nil {
+		if len(req.videoFiles) != 0 || req.rawVideoFormExtensions {
+			return ErrAdmission
+		}
+		for name := range body {
+			if models.IsVideoMaterial(name) {
+				return ErrAdmission // Do not inspect caller destinations for unsupported material.
+			}
+		}
+	}
+	if contract.XiaoxiaoVideo == nil && contract.PlatformVideoPrompt == "" && len(frozen["count"]) != 0 && body["seconds"] == nil && body["duration"] == nil {
 		return ErrStoreInput
 	}
 	if contract.VideoDurationAs == "duration" {
@@ -444,7 +511,7 @@ func bindRawMediaContract(ctx context.Context, req SubmitRequest, body map[strin
 			body["duration"] = count
 		}
 		delete(body, "seconds")
-	} else if contract.PlatformVideoPrompt != "" && frozen["count"] != nil && body["duration"] == nil {
+	} else if (contract.PlatformVideoPrompt != "" || contract.XiaoxiaoVideo != nil) && frozen["count"] != nil && body["duration"] == nil {
 		body["seconds"] = frozen["count"]
 	}
 	if contract.MediaInputTransport == "url" && (req.rawVideoFormExtensions || len(req.videoFiles) > 0) {
@@ -457,6 +524,9 @@ func bindRawMediaContract(ctx context.Context, req SubmitRequest, body map[strin
 	if err := validatePublishedVideoUploads(body, req.videoFiles, contract); err != nil {
 		return err
 	}
+	if err := validateVideoPresenceRules(body, req.videoFiles, contract.PlatformVideoPresence); err != nil {
+		return err
+	}
 	if err := validateVideoWithFiles(body, req.videoFiles, contract); err != nil {
 		return err
 	}
@@ -467,10 +537,10 @@ func bindRawMediaContract(ctx context.Context, req SubmitRequest, body map[strin
 
 func videoHasJSONMapping(name string) bool {
 	switch name {
-	case "prompt", "seconds", "duration", "response_format", "size", "aspect_ratio", "resolution":
+	case "prompt", "seconds", "duration", "response_format", "size", "aspect_ratio", "resolution", "quality", "reference_mode", "audio":
 		return true
 	default:
-		return rawVideoSourceMaximum[name] != 0
+		return models.IsVideoMaterial(name)
 	}
 }
 
@@ -500,48 +570,90 @@ func nativeGeminiImagePayload(raw, prompt json.RawMessage) (json.RawMessage, err
 		return nil, ErrStoreInput
 	}
 	if len(payload) > requestlimit.GenerationBytes {
-		return nil, aicost.ErrImageRequestTooLarge
+		return nil, upstreammedia.ErrImageRequestTooLarge
 	}
 	return payload, nil
 }
 
 type geminiImageNativeUpstream interface {
-	CreateGeminiImageNative(context.Context, string, json.RawMessage, bool) (aicost.ImageResult, error)
+	CreateGeminiImageNative(context.Context, string, json.RawMessage, bool) (upstreammedia.ImageResult, error)
+}
+
+type geminiImageNativeAdmissionUpstream interface {
+	geminiImageNativeUpstream
+	// SupportsGeminiImage must check provider compatibility without making a request.
+	SupportsGeminiImage(model string, hasReference bool) bool
+}
+
+var geminiImageDefaultOptions = map[string]string{"size": upstreammedia.DefaultGeminiImageSize, "aspect_ratio": upstreammedia.DefaultGeminiImageAspectRatio}
+
+func geminiImageHasNonDefaultOptions(body map[string]json.RawMessage) bool {
+	if raw := body["resolution"]; raw != nil && !rawStringIn(raw, upstreammedia.DefaultGeminiImageSize) {
+		return true
+	}
+	for name, fallback := range geminiImageDefaultOptions {
+		if body[name] != nil && !rawStringIn(body[name], fallback) {
+			return true
+		}
+	}
+	return false
+}
+
+func configuredGeminiImagePayload(body map[string]json.RawMessage, reference []byte) (json.RawMessage, error) {
+	var prompt string
+	_ = json.Unmarshal(body["prompt"], &prompt)
+	options := map[string]string{}
+	for name, fallback := range geminiImageDefaultOptions {
+		options[name] = fallback
+		raw := body[name]
+		if name == "size" && body["resolution"] != nil {
+			if raw != nil {
+				return nil, ErrStoreInput
+			}
+			raw = body["resolution"]
+		}
+		if raw != nil {
+			if !validGeminiImageChoice(raw) {
+				return nil, ErrStoreInput
+			}
+			var value string
+			_ = json.Unmarshal(raw, &value)
+			options[name] = value
+		}
+	}
+	return upstreammedia.GeminiImagePayload(prompt, reference, options["size"], options["aspect_ratio"])
 }
 
 func validateRawVideoSources(body map[string]json.RawMessage, contract dispatchContract) error {
 	used := map[string]bool{}
 	counts := map[string]int{}
-	for field, max := range rawVideoSourceMaximum {
-		raw, ok := body[field]
-		if !ok {
+	for field, raw := range body {
+		kind, list := models.VideoMaterialSlot(field)
+		if kind == "" {
 			continue
 		}
+		maximum := rawVideoSourceMaximum[field]
 		limit := contract.RawVideoSources[field]
 		if contract.PlatformVideoUploads != nil {
-			max = models.ConfiguredVideoSlotCount(field)
+			maximum = models.ConfiguredVideoSlotCount(field)
+		}
+		if contract.videoValidateSyntaxOnly {
+			limit = maximum
 		}
 		if contract.VideoReferenceImage && limit == 0 && (field == "image" || field == "images") {
 			limit = 1
 		}
-		if limit < 1 || limit > max {
+		if limit < 1 || limit > maximum {
 			return ErrAdmission
 		}
-		kind := "image"
-		if field == "videos" {
-			kind = "video"
-		} else if field == "audios" || field == "audio_reference" {
-			kind = "audio"
-		}
 		var values []string
-		switch field {
-		case "image", "start_frame", "end_frame":
+		if !list {
 			var value string
 			if json.Unmarshal(raw, &value) != nil {
 				return ErrStoreInput
 			}
 			values = []string{value}
-		default:
+		} else {
 			if json.Unmarshal(raw, &values) != nil {
 				return ErrStoreInput
 			}
@@ -566,10 +678,9 @@ func validateRawVideoSources(body map[string]json.RawMessage, contract dispatchC
 			}
 		}
 		if changed {
-			switch field {
-			case "image", "start_frame", "end_frame":
+			if !list {
 				body[field], _ = json.Marshal(values[0])
-			default:
+			} else {
 				body[field], _ = json.Marshal(values)
 			}
 		}
@@ -630,8 +741,8 @@ func checkRawSourceDNS(ctx context.Context, body map[string]json.RawMessage, res
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	hosts := map[string]bool{}
-	for field := range rawVideoSourceMaximum {
-		if body[field] == nil {
+	for field := range body {
+		if !models.IsVideoMaterial(field) {
 			continue
 		}
 		var values []string
@@ -668,11 +779,16 @@ func checkRawSourceDNS(ctx context.Context, body map[string]json.RawMessage, res
 }
 
 // ReadRawMedia returns the stored state for the account and originating Key.
-// Only the worker polls upstream status and reconciles billing.
+// Workers poll upstream and reconcile billing independently of this response.
 func (s *Service) ReadRawMedia(ctx context.Context, userID, keyID, jobID string, protocol RawMediaProtocol) (SubmitResult, error) {
 	d, err := s.lookupRawMedia(ctx, userID, keyID, jobID, protocol)
 	if err != nil {
 		return SubmitResult{}, err
+	}
+	// A previously persisted receipt may predate the current worker or have
+	// missed a notification. Wake billing without waiting for delivery.
+	if d.XiaoxiaoTerms != nil && (d.RequestID != "" || d.TaskID != "") && (!d.StatementConfirmed || !d.BillPosted) {
+		s.queueXiaoxiaoBilling(userID, d.JobID)
 	}
 	return d.result(false), nil
 }

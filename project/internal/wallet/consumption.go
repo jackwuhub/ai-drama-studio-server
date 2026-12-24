@@ -11,22 +11,40 @@ import (
 // Consumption is a user-facing task summary. It intentionally excludes
 // private prompts, upstream costs and per-ledger balance snapshots.
 type Consumption struct {
-	JobID               string    `json:"job_id"`
-	OfferingID          string    `json:"-"`
-	Model               string    `json:"model"`
-	Icon                string    `json:"icon,omitempty"`
-	Type                string    `json:"type"`
-	Status              string    `json:"status"`
-	DeliveryStatus      string    `json:"delivery_status"`
-	SettlementStatus    string    `json:"settlement_status"`
-	CalledAt            time.Time `json:"called_at"`
-	ChargedPoints       string    `json:"charged_points"`
-	RefundedPoints      string    `json:"refunded_points"`
-	ActualChargedPoints *string   `json:"actual_charged_points"`
-	ReservedPoints      string    `json:"reserved_points"`
-	DuePoints           *string   `json:"due_points"`
-	BillingUnit         string    `json:"billing_unit"`
-	PrepaidPoints       string    `json:"prepaid_points"`
+	JobID               string              `json:"job_id"`
+	OfferingID          string              `json:"-"`
+	Model               string              `json:"model"`
+	Icon                string              `json:"icon,omitempty"`
+	Type                string              `json:"type"`
+	Status              string              `json:"status"`
+	DeliveryStatus      string              `json:"delivery_status"`
+	SettlementStatus    string              `json:"settlement_status"`
+	CalledAt            time.Time           `json:"called_at"`
+	ChargedPoints       string              `json:"charged_points"`
+	RefundedPoints      string              `json:"refunded_points"`
+	ActualChargedPoints *string             `json:"actual_charged_points"`
+	ReservedPoints      string              `json:"reserved_points"`
+	DuePoints           *string             `json:"due_points"`
+	BillingUnit         string              `json:"billing_unit"`
+	PrepaidPoints       string              `json:"prepaid_points"`
+	KeyAlias            string              `json:"key_alias"`
+	Stream              *bool               `json:"stream"`
+	InputTokens         *uint64             `json:"input_tokens"`
+	OutputTokens        *uint64             `json:"output_tokens"`
+	CacheRead           *uint64             `json:"cache_read"`
+	TaskSeconds         *float64            `json:"task_seconds"`
+	RequestMode         string              `json:"request_mode,omitempty"`
+	MediaUsage          *MediaUsage         `json:"media_usage,omitempty"`
+	BillingEvidence     *BillingEvidence    `json:"-"`
+	BillingDetails      *ConsumptionBilling `json:"billing_details,omitempty"`
+}
+
+// MediaUsage contains only recorded output quantities, never input URLs.
+type MediaUsage struct {
+	Images          *uint64  `json:"images,omitempty"`
+	BillableSeconds *uint64  `json:"billable_seconds,omitempty"`
+	VideoSeconds    *float64 `json:"video_seconds,omitempty"`
+	Resolution      string   `json:"resolution,omitempty"`
 }
 
 type ConsumptionPage struct {

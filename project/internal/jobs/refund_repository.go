@@ -3,6 +3,7 @@ package jobs
 import (
 	"context"
 
+	"ai-drama-studio-server/internal/jobstate"
 	"ai-drama-studio-server/internal/wallet"
 	"github.com/jackc/pgx/v5"
 )
@@ -13,7 +14,17 @@ import (
 const postedChargeSQL = `(j.charged_points>0 AND EXISTS (
 	SELECT 1 FROM public.wallet_ledger l WHERE l.entry_type='generation_charge'
 	AND l.source_id=COALESCE(j.reservation_id,j.id) AND l.user_id=j.user_id
-	AND -(l.delta_available+l.delta_reserved)=j.charged_points))`
+	AND -(l.delta_available+l.delta_reserved)+COALESCE((
+	  SELECT sum(greatest(-(a.delta_available+a.delta_reserved),0))
+	  FROM public.xiaoxiao_billing_adjustments x JOIN public.wallet_ledger a
+	    ON a.source_id=x.id AND a.entry_type='generation_statement_adjustment' AND a.user_id=j.user_id
+	  WHERE x.job_id=j.id
+	),0)=j.charged_points))`
+
+// A posted charge is the platform's verified billing evidence. Operator
+// refunds do not require a separate upstream refund.
+const verifiedPostedChargeSQL = `(` + postedChargeSQL + ` AND
+    (to_jsonb(j)->>'error_code') IS DISTINCT FROM '` + jobstate.SettlementAbortedCode + `')`
 
 type refundRepository struct{ tx pgx.Tx }
 
@@ -31,7 +42,7 @@ func (r refundRepository) lockJob(ctx context.Context, id string) (refundableJob
 	if err != nil {
 		return j, err
 	}
-	err = r.tx.QueryRow(ctx, `SELECT COALESCE(j.api_key_id::text,''),j.charged_points::text,j.refunded_points::text,`+postedChargeSQL+`
+	err = r.tx.QueryRow(ctx, `SELECT COALESCE(j.api_key_id::text,''),j.charged_points::text,j.refunded_points::text,`+verifiedPostedChargeSQL+`
 		FROM public.generation_jobs j WHERE j.id=$1 AND j.user_id=$2 FOR UPDATE OF j`, id, j.userID).
 		Scan(&j.keyID, &j.charged, &j.refunded, &j.hasPostedCharge)
 	return j, err

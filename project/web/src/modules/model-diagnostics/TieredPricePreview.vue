@@ -54,11 +54,11 @@ function serviceName(value: string) {
       <table class="tiered-table">
         <thead><tr><th>分组</th><th>示例参考（元）</th><th v-if="markup != null">加价后参考（积分）</th></tr></thead>
         <tbody>
-          <tr v-for="row in preview.rows" :key="row.group">
+          <tr v-for="row in preview.rows" :key="row.group" data-workspace-data-row>
             <th scope="row">{{ row.group }}</th><td>{{ formatPriceEstimate(row.example.total) }}</td>
             <td v-if="markup != null">{{ factor === undefined ? '—' : formatPriceEstimate(row.example.total * factor) }}</td>
           </tr>
-          <tr v-for="group in groups.filter(item => !item.known)" :key="group.name">
+          <tr v-for="group in groups.filter(item => !item.known)" :key="group.name" data-workspace-data-row>
             <th scope="row">{{ group.name }}</th><td :colspan="markup == null ? 1 : 2" class="muted">缺少分组倍率</td>
           </tr>
         </tbody>
@@ -67,7 +67,7 @@ function serviceName(value: string) {
         <summary>查看各用量维度的每百万参考值</summary>
         <table class="tiered-table">
           <thead><tr><th>分组</th><th>输入</th><th>输出</th><th>缓存读</th><th>缓存写</th></tr></thead>
-          <tbody><tr v-for="row in preview.rows" :key="row.group">
+          <tbody><tr v-for="row in preview.rows" :key="row.group" data-workspace-data-row>
             <th scope="row">{{ row.group }}</th>
             <td>{{ amount(row[branch].input) }}</td><td>{{ amount(row[branch].output) }}</td>
             <td>{{ amount(row[branch].cacheRead) }}</td><td>{{ amount(row[branch].cacheWrite) }}</td>

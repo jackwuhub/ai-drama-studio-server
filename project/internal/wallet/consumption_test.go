@@ -143,8 +143,8 @@ func TestReadRepositoryOwnerAndSafeFields(t *testing.T) {
 	charge, due := "0.000000", "1.000001"
 	const pendingJob = "00000000-0000-4000-8000-000000000003"
 	m.rows = &readRows{values: [][]any{
-		{cursor, offering, "image_edit", "succeeded", now, charge, "0.000000", &charge, "0.000000", &charge, "request", "0.500000", "openai", "delivered", "settled"},
-		{pendingJob, offering, "image_edit", "settlement_pending", now, "0.000000", "0.000000", (*string)(nil), "0.500000", &due, "request", "0.500000", "https://invalid.example/icon.jpg", "delivered", "pending"},
+		{cursor, offering, "image_edit", "succeeded", now, charge, "0.000000", &charge, "0.000000", &charge, "request", "0.500000", "openai", "delivered", "settled", "test key", []byte(`{"stream":false}`), []byte(nil), (*float64)(nil), []byte(nil), []byte(nil), ""},
+		{pendingJob, offering, "image_edit", "settlement_pending", now, "0.000000", "0.000000", (*string)(nil), "0.500000", &due, "request", "0.500000", "https://invalid.example/icon.jpg", "delivered", "pending", "", []byte(nil), []byte(nil), (*float64)(nil), []byte(nil), []byte(nil), ""},
 	}}
 	items, err := repo.jobs(t.Context(), user, filter, &now, cursor, 21)
 	if err != nil || len(items) != 2 || !m.rows.closed {
@@ -152,6 +152,9 @@ func TestReadRepositoryOwnerAndSafeFields(t *testing.T) {
 	}
 	if items[0].Icon != "openai" || items[1].Icon != "" {
 		t.Fatal("unsafe or missing public icon")
+	}
+	if items[0].KeyAlias != "test key" || items[0].Stream == nil || *items[0].Stream || items[1].Stream != nil {
+		t.Fatal("recorded and missing request modes must remain distinct")
 	}
 	if settled := items[0]; settled.JobID != cursor || settled.ActualChargedPoints == nil || *settled.ActualChargedPoints != charge || settled.PrepaidPoints != "0.500000" || settled.BillingUnit != "request" {
 		t.Fatalf("settled zero charge: %+v", settled)

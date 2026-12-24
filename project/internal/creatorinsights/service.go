@@ -1,4 +1,4 @@
-// Package creatorinsights provides owner-scoped dashboard drill-down and alerts.
+// Package creatorinsights provides owner-scoped dashboard drill-down.
 package creatorinsights
 
 import (
@@ -23,10 +23,7 @@ var (
 	filterPattern  = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
-const (
-	queryTimeout = 4 * time.Second
-	alertLimit   = 10 // Per category, so one noisy category cannot hide the others.
-)
+const queryTimeout = 4 * time.Second
 
 type Service struct{ q querier }
 
@@ -64,22 +61,6 @@ type Detail struct {
 type DetailPage struct {
 	Items      []Detail `json:"items"`
 	NextCursor string   `json:"next_cursor,omitempty"`
-}
-
-type Alert struct {
-	Kind            string     `json:"kind"`
-	Destination     string     `json:"destination"`
-	JobID           *string    `json:"job_id,omitempty"`
-	KeyID           *string    `json:"key_id,omitempty"` // owned management resource ID, not credential data
-	KeyAlias        *string    `json:"key_alias,omitempty"`
-	ExpiresAt       *time.Time `json:"expires_at,omitempty"`
-	RemainingPoints *string    `json:"remaining_points,omitempty"`
-	PointsLimit     *string    `json:"points_limit,omitempty"`
-}
-
-type AlertList struct {
-	Items     []Alert `json:"items"`
-	Truncated bool    `json:"truncated"`
 }
 
 func (s *Service) Details(ctx context.Context, owner string, q DetailQuery) (DetailPage, error) {
@@ -132,15 +113,6 @@ func (s *Service) Details(ctx context.Context, owner string, q DetailQuery) (Det
 		result.Items = append(result.Items, item.Detail)
 	}
 	return result, nil
-}
-
-func (s *Service) Alerts(ctx context.Context, owner string) (AlertList, error) {
-	if s == nil || s.q == nil || !uuidPattern.MatchString(owner) {
-		return AlertList{}, ErrInvalid
-	}
-	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
-	defer cancel()
-	return (repository{s.q}).alerts(ctx, owner)
 }
 
 func validDetailQuery(q DetailQuery) bool {

@@ -21,7 +21,6 @@ type creatorDashboardChart interface {
 
 type creatorDashboardDetails interface {
 	Details(context.Context, string, creatorinsights.DetailQuery) (creatorinsights.DetailPage, error)
-	Alerts(context.Context, string) (creatorinsights.AlertList, error)
 }
 
 type dashboardModelCatalog interface {
@@ -121,17 +120,7 @@ func registerCreatorDashboardRoutes(g *gin.RouterGroup, chart creatorDashboardCh
 		}
 		c.JSON(http.StatusOK, v)
 	})
-	g.GET("/alerts", func(c *gin.Context) {
-		if _, ok := dashboardQuery(c); !ok {
-			return
-		}
-		v, err := detail.Alerts(c.Request.Context(), UserID(c))
-		if err != nil {
-			dashboardError(c, err)
-			return
-		}
-		c.JSON(http.StatusOK, v)
-	})
+
 }
 
 func projectDashboardDetails(ctx context.Context, catalog dashboardModelCatalog, items []creatorinsights.Detail) error {

@@ -7,6 +7,28 @@ import (
 	"ai-drama-studio-server/internal/pricing"
 )
 
+func configuredImageModes(raw []byte) []string {
+	var c struct {
+		Modes []string `json:"platform_image_modes"`
+	}
+	if json.Unmarshal(raw, &c) != nil {
+		return nil
+	}
+	return c.Modes
+}
+
+// Image modes may share one offering. The immutable offering category is not
+// itself a route restriction once the operator has explicitly saved modes.
+func (a Activation) SupportsDispatchRoute(capability, endpoint string) bool {
+	if a.CurrentConfiguration && (a.Capability == "image_generation" || a.Capability == "image_edit") &&
+		(capability == "image_generation" || capability == "image_edit") && endpoint == capability {
+		if modes := configuredImageModes(a.Constraints); modes != nil {
+			return slices.Contains(modes, capability)
+		}
+	}
+	return a.Capability == capability && a.Endpoint == endpoint
+}
+
 // Only narrow fields already recognized by the adapter and quote engine. Do
 // not infer new billable combinations or rewrite the reservation ceiling.
 func freezeMediaConfiguration(p *preparedActivation, version int64, raw []byte) error {
@@ -44,6 +66,8 @@ func freezeMediaConfigurationWithOperatorOptions(p *preparedActivation, version 
 		return block
 	}
 	c := saved.Capabilities[0]
+	configuredImage := operatorOptions && (p.Activation.Capability == "image_generation" || p.Activation.Capability == "image_edit") &&
+		(c.ID == "image_generation" || c.ID == "image_edit")
 	if len(frozen["video_upscale"]) > 0 {
 		// Existing upscale routes only: this is not evidence that ordinary
 		// video adapters support a user-selectable frame rate.
@@ -66,11 +90,37 @@ func freezeMediaConfigurationWithOperatorOptions(p *preparedActivation, version 
 		adapter = "gemini_image"
 	}
 	imageEdit := p.Activation.Capability == "image_edit" && (c.ID == "image_edit" || c.ID == "image_generation" && len(c.Inputs) > 0)
-	if c.ID != p.Activation.Capability && !imageEdit || c.Adapter != adapter || len(c.Rules) > 8 ||
-		c.ID != "video_generation" && !imageEdit && (len(c.Inputs) > 0 || c.Transport != "") {
+	if c.ID != p.Activation.Capability && !imageEdit && !configuredImage || c.Adapter != adapter || len(c.Rules) > 8 ||
+		c.ID != "video_generation" && !imageEdit && !configuredImage && (len(c.Inputs) > 0 || c.Transport != "") {
 		return block
 	}
-	if imageEdit && (len(c.Inputs) > 0 || c.Transport != "") {
+	if configuredImage {
+		var modes []string
+		if len(c.Inputs) > 1 {
+			return block
+		}
+		delete(frozen, "media_input_transport")
+		delete(frozen, "platform_image_upload")
+		if len(c.Inputs) == 0 || c.ID == "image_generation" && !c.Inputs[0].Required {
+			modes = append(modes, "image_generation")
+		}
+		if len(c.Inputs) == 1 {
+			input := c.Inputs[0]
+			if input.Name != "images" {
+				return block
+			}
+			modes = append(modes, "image_edit")
+			input.Name, input.Required = "image", true // Required only on the edit route.
+			if !ValidImageEditSlot(&input, true, adapter == "openai_image" && c.Transport != "url") {
+				return block
+			}
+			frozen["platform_image_upload"], _ = json.Marshal(input)
+			if adapter == "openai_image" && c.Transport == "url" {
+				frozen["media_input_transport"] = json.RawMessage(`"url"`)
+			}
+		}
+		frozen["platform_image_modes"], _ = json.Marshal(modes)
+	} else if imageEdit && (len(c.Inputs) > 0 || c.Transport != "") {
 		if len(c.Inputs) != 1 {
 			return block
 		}
@@ -85,9 +135,6 @@ func freezeMediaConfigurationWithOperatorOptions(p *preparedActivation, version 
 		if c.Transport != "" && (adapter == "gemini_image" && c.Transport != "multipart" ||
 			!operatorOptions && (adapter == "gemini_image" || c.Transport != originalTransport && !(originalTransport == "" && c.Transport == "multipart"))) {
 			return block
-		}
-		if operatorOptions && c.Transport == "url" {
-			frozen["media_input_transport"] = json.RawMessage(`"url"`)
 		}
 		input.Name, input.Required = "image", true // The image-edit endpoint always requires one source.
 		frozen["platform_image_upload"], _ = json.Marshal(input)
@@ -118,9 +165,6 @@ func freezeMediaConfigurationWithOperatorOptions(p *preparedActivation, version 
 			}
 			continue
 		}
-		if len(field.Minimum)+len(field.Maximum) > 0 {
-			return block
-		}
 		if field.Name == "prompt" && field.Type == "text" && len(field.Default) == 0 && len(field.Options) == 0 {
 			continue
 		}
@@ -131,6 +175,19 @@ func freezeMediaConfigurationWithOperatorOptions(p *preparedActivation, version 
 				return block
 			}
 			continue
+		}
+		if len(field.Minimum)+len(field.Maximum) > 0 {
+			return block
+		}
+		// Native Gemini uses an imageSize tier and aspectRatio, not OpenAI's
+		// quality/output codec or moderation fields. Validate the wire shape,
+		// not which values a particular upstream model accepts.
+		if configuredImage && adapter == "gemini_image" && field.Name != "size" && field.Name != "resolution" && field.Name != "aspect_ratio" {
+			return block
+		}
+		if configuredImage && adapter == "gemini_image" && field.Name == "resolution" && seen["size"] ||
+			configuredImage && adapter == "gemini_image" && field.Name == "size" && seen["resolution"] {
+			return &ActivationBlocker{Reason: "Gemini 图片的分辨率与旧尺寸字段映射到同一请求参数，请保留一项。"}
 		}
 		switch field.Name {
 		case "size", "aspect_ratio", "resolution", "quality", "output_format":

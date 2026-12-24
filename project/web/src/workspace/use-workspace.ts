@@ -2,11 +2,11 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { openDetailTab, readDetailTab } from './detail-tab.ts'
 import type { UnwrapNestedRefs } from 'vue'
 import { ACCOUNT_REQUIREMENTS, ApiClient, ApiError, validAccount, validExistingAccount, validPassword, validPoints, formatPoints } from '../api'
-import { AICOST_PRIMARY_SCOPE, SKILL_CUSTOM_KINDS, SKILL_RUN_PAGE_SIZE } from '../api/types'
+import { SKILL_CUSTOM_KINDS, SKILL_RUN_PAGE_SIZE, XIAOXIAO_SCOPE, type SkillRunPage } from '../api/types'
 import { formatBusinessTime as formatTime, parseBusinessWallTime, toBusinessWallTime as businessWallTime } from '../shared/business-time.ts'
 import { SensitiveAttempt } from '../shared/sensitive-attempt'
 import { canonicalPoints } from '../shared/points.ts'
-import type { Domain, Profile, InviteCode, Referral, AdminReferral, AdminReferralFilters, Wallet, Consumption, ConsumptionPage, OperatorCode, KeySummary, Model, PublicModel, ModelUsage, AdminUser, AdminRecharge, AdminRedemption, RechargeFilters, SkillCatalog, SkillRunPage, Generation, AdminGeneration, AdminGenerationFilters, PriceDraftInput, PriceDraftResult, UpstreamCatalog, UpstreamModelSnapshot, UpstreamModelStatistics, UpstreamOffering, UpstreamSyncExit } from '../api'
+import type { Domain, Profile, InviteCode, Referral, AdminReferral, AdminReferralFilters, Wallet, Consumption, ConsumptionPage, OperatorCode, KeySummary, Model, PublicModel, ModelUsage, AdminUser, AdminRecharge, AdminRedemption, RechargeFilters, SkillCatalog, Generation, AdminGeneration, AdminGenerationFilters, PriceDraftInput, PriceDraftResult, UpstreamCatalog, UpstreamModelSnapshot, UpstreamOffering, UpstreamSyncExit } from '../api'
 import type { AdminUserDetail, CreatedInviteCode, CreatedKey, GenerationSummary, SkillCatalogUpdate, SkillCatalogUpload, SkillManualUpdate } from '../api/types'
 import type { PaymentApi, PaymentPackage } from '../api/payment-types.ts'
 
@@ -15,6 +15,7 @@ export function useWorkspace(domain: Domain) {
 const props = { domain }
 const api = new ApiClient(domain, fetch, import.meta.env.VITE_API_BASE_URL || '', undefined, false, true)
 const paymentEnabled = ref(false)
+const paymentHistoryAvailable = ref(true)
 function paymentApi(): Promise<PaymentApi> {
   return Promise.resolve(api)
 }
@@ -97,14 +98,14 @@ const userRechargeCursor = ref('')
 const userRechargeError = ref('')
  const rechargeFilters = ref<Pick<RechargeFilters, 'username' | 'from' | 'to' | 'source'>>({ username: '', from: '', to: '', source: '' })
 const rechargeSubmittedFilters = ref<RechargeFilters>({})
-const skillTab = ref<'catalog' | 'runs'>('catalog')
+const skillTab = ref<'catalog' | 'runs'>('runs')
 const skillCatalog = ref<SkillCatalog | null>(null)
 const skillCatalogError = ref('')
 const skillRunPage = ref<SkillRunPage | null>(null)
 const skillRunOffset = ref(0)
 const skillRunStage = ref('')
 function resetSkillWorkbench() {
-  skillTab.value = 'catalog'
+  skillTab.value = 'runs'
   skillCatalog.value = null
   skillCatalogError.value = ''
   skillRunPage.value = null
@@ -150,7 +151,7 @@ function closeKey() {
 }
 const generations = ref<Generation[]>([])
 const generationCursor = ref('')
- const generationType = ref<'image' | 'video' | ''>('')
+ const generationType = ref<'text' | 'image' | 'video' | ''>('')
  const generationStatus = ref('')
  const generationUnfinished = computed(() => generationStatus.value === 'unfinished')
  const generationLastChecked = ref('')
@@ -170,10 +171,9 @@ const submittedAdminGenerationFilters = ref(emptyAdminGenerationFilters())
 const upstreamSnapshot = ref<UpstreamModelSnapshot | null>(null)
 const upstreamSnapshots = ref<UpstreamModelSnapshot[]>([])
 const upstreamConfiguredExits = ref<UpstreamSyncExit[]>([])
-const upstreamHasPrimary = ref(true)
+const upstreamHasPrimary = ref<boolean | null>(null)
 const modelImportsDisabled = ref(false)
 const upstreamCatalog = ref<UpstreamCatalog | null>(null)
-const upstreamModelStatistics = ref<UpstreamModelStatistics | null>(null)
 const upstreamOfferings = ref<UpstreamOffering[] | null>(null)
 const modelCatalogWarnings = ref<string[]>([])
 const upstreamChanges = ref<Awaited<ReturnType<typeof api.upstreamModelChanges>> | null>(null)
@@ -186,13 +186,17 @@ const displayName = computed(() => String(profile.value?.account ?? profile.valu
 watch(() => profile.value?.id, async (owner, _, onCleanup) => {
   orderAttempt.clear(); pendingOrderPackage.value = undefined; orderRecoveryKeys.clear(); refundAttempts.clear(); pendingRefundAmounts.clear()
   paymentEnabled.value = false
+  paymentHistoryAvailable.value = true
   if (!owner) return
   let current = true
   onCleanup(() => { current = false })
   try {
     const result = await api.paymentStatus()
-    if (current) paymentEnabled.value = result.enabled === true
-  } catch { /* Older or unavailable deployments retain the existing manual experience. */ }
+    if (current) {
+      paymentEnabled.value = result.enabled === true
+      paymentHistoryAvailable.value = result.history_available ?? result.enabled === true
+    }
+  } catch { /* Still try read-only history if the status endpoint is unavailable. */ }
 }, { flush: 'sync' })
 
 function clearMessages() { alert.value = ''; success.value = '' }
@@ -303,6 +307,7 @@ async function authenticate() {
   await restoreDetailTab()
 }
 onMounted(async () => {
+  window.addEventListener('hashchange', onWorkspaceHashChange)
   if (!restoringSession.value) return
   try {
     profile.value = await api.me()
@@ -314,6 +319,12 @@ onMounted(async () => {
   }
   await restoreDetailTab()
 })
+function onWorkspaceHashChange() {
+  if (!admin && window.location.hash === '#wallet' && profile.value && currentTab.value !== '积分钱包') {
+    void restoreDetailTab()
+  }
+}
+onUnmounted(() => window.removeEventListener('hashchange', onWorkspaceHashChange))
 let browserSessionTimer: number | undefined
 async function maintainBrowserSession() {
   if (!profile.value || document.visibilityState !== 'visible') return
@@ -370,6 +381,18 @@ async function chooseTab(tab: string, taskFilter?: { status?: string; downloadab
   publicModels.value = []; publicModelsLoaded.value = false; publicModelsLoading.value = false; publicModelsError.value = ''
   closeKey()
   currentTab.value = tab
+  // Keep the user wallet open across reloads. Detail links retain their own
+  // hash so a focused API Key consumption view can still be restored.
+  if (!admin && typeof window !== 'undefined') {
+    const url = new URL(window.location.href)
+    if (tab === '积分钱包' && !useFocus && (!url.hash || url.hash === '#wallet')) {
+      url.hash = 'wallet'
+      window.history.replaceState(window.history.state, '', url)
+    } else if (tab !== '积分钱包' && url.hash === '#wallet') {
+      url.hash = ''
+      window.history.replaceState(window.history.state, '', url)
+    }
+  }
   clearMessages()
   inviteCodes.value = []; referrals.value = []; adminReferrals.value = []
   adminReferralCursor.value = ''; submittedReferralFilters.value = {}
@@ -613,10 +636,9 @@ function resetUpstreamCatalog() {
   upstreamSnapshot.value = null
   upstreamSnapshots.value = []
   upstreamConfiguredExits.value = []
-  upstreamHasPrimary.value = true
+  upstreamHasPrimary.value = null
   modelImportsDisabled.value = false
   upstreamCatalog.value = null
-  upstreamModelStatistics.value = null
   upstreamOfferings.value = null
   upstreamChanges.value = null
   modelCatalogWarnings.value = []
@@ -626,29 +648,30 @@ async function selectUpstreamSnapshot(id: string) {
 }
 async function loadUpstreamCatalog(snapshotID?: string) {
   const epoch = ++upstreamCatalogEpoch
-  const changesRequest = api.upstreamModelChanges()
-  const catalogRequest = Promise.all([api.upstreamModels(), changesRequest.catch(() => null)]).then(async ([page, changes]) => {
-    const candidates = page.items.filter(item => item.source_scope === AICOST_PRIMARY_SCOPE)
-    const snapshot = candidates.find(item => item.id === (snapshotID ?? changes?.current_snapshot_id)) ?? candidates[0] ?? null
-    const catalog = snapshot ? await api.upstreamModelCatalog(snapshot.id) : null
-    const exits = page.configured_exits?.filter(exit => exit === 'text' || exit === 'image' || exit === 'video') ?? []
-    return { snapshot, catalog, snapshots: page.items, exits, hasPrimary: page.has_primary ?? true, importsDisabled: page.imports_disabled === true }
+  const pageRequest = api.upstreamModels()
+  const provider = pageRequest.then(page => {
+    const exits = page.configured_exits?.filter(exit => exit === 'xiaoxiao') ?? []
+    return { exits, snapshots: page.items.filter(item => item.source_scope === XIAOXIAO_SCOPE), importsDisabled: page.imports_disabled === true }
   })
-  const [catalog, offerings, statistics, changes] = await Promise.allSettled([
-    catalogRequest, api.upstreamOfferings(), api.upstreamModelStatistics(), changesRequest,
+  const changesRequest = provider.then(({ importsDisabled }) => !importsDisabled ? api.upstreamModelChanges() : null, () => null)
+  const selection = provider.then(source => {
+    const snapshot = source.snapshots.find(item => item.id === snapshotID) ?? source.snapshots[0] ?? null
+    return { snapshot, ...source }
+  })
+  const [selected, catalog, offerings, changes] = await Promise.allSettled([
+    selection, selection.then(({ snapshot }) => snapshot ? api.upstreamModelCatalog(snapshot.id) : null), api.upstreamOfferings(),
+    changesRequest,
   ])
   if (epoch !== upstreamCatalogEpoch) return
-  upstreamSnapshot.value = catalog.status === 'fulfilled' ? catalog.value.snapshot : null
-  upstreamSnapshots.value = catalog.status === 'fulfilled' ? catalog.value.snapshots : []
-  upstreamConfiguredExits.value = catalog.status === 'fulfilled' ? catalog.value.exits : []
-  upstreamHasPrimary.value = catalog.status === 'fulfilled' ? catalog.value.hasPrimary : true
-  modelImportsDisabled.value = catalog.status === 'fulfilled' && catalog.value.importsDisabled
-  upstreamCatalog.value = catalog.status === 'fulfilled' ? catalog.value.catalog : null
+  upstreamSnapshot.value = selected.status === 'fulfilled' ? selected.value.snapshot : null
+  upstreamSnapshots.value = selected.status === 'fulfilled' ? selected.value.snapshots : []
+  upstreamConfiguredExits.value = selected.status === 'fulfilled' ? selected.value.exits : []
+  upstreamHasPrimary.value = false
+  modelImportsDisabled.value = selected.status === 'fulfilled' && selected.value.importsDisabled
+  upstreamCatalog.value = catalog.status === 'fulfilled' ? catalog.value : null
   upstreamOfferings.value = offerings.status === 'fulfilled' ? offerings.value.items : null
-  upstreamModelStatistics.value = statistics.status === 'fulfilled' ? statistics.value : null
   upstreamChanges.value = changes.status === 'fulfilled' ? changes.value : null
   const warnings: string[] = []
-  if (statistics.status === 'rejected') warnings.push('AICost 连通率加载失败，请刷新重试。')
   if (catalog.status === 'rejected') warnings.push(`上游目录加载失败（${explain(catalog.reason)}）`)
   if (offerings.status === 'rejected') warnings.push(`平台售价与上下架状态加载失败（${explain(offerings.reason)}）`)
   if (epoch === upstreamCatalogEpoch) modelCatalogWarnings.value = warnings
@@ -739,7 +762,9 @@ async function clearConsumptionFocus() {
 async function loadGenerationPage(status = generationStatus.value, type = generationType.value, downloadable = generationDownloadable.value, append = false) {
   stopGenerationPoll()
   const owner = profile.value?.id
-  const page = await api.generations(type || 'media', append ? generationCursor.value : '', status, downloadable, undefined, undefined, { includeSummary: true })
+  const cursor = append ? generationCursor.value : ''
+  const taskType = type || 'media'
+  const page = await api.generations(taskType, cursor, status, downloadable, undefined, undefined, { includeSummary: true })
   if (profile.value?.id !== owner || currentTab.value !== '生成任务') return
   generationStatus.value = status; generationType.value = type; generationDownloadable.value = downloadable
   generationSummary.value = page.summary ?? null
@@ -765,7 +790,9 @@ async function readGenerationProgress(signal: AbortSignal, owner: string) {
   const stillCurrent = () => !signal.aborted && profile.value?.id === owner && currentTab.value === '生成任务' &&
     generationStatus.value === status && generationType.value === type && generationDownloadable.value === available
   // Preserve the current viewing depth and recompute the cursor for that slice.
-  const page = await api.generations(type || 'media', '', status, available, Math.min(100, Math.max(20, generations.value.length)), signal, { includeSummary: true })
+  const taskType = type || 'media'
+  const limit = Math.min(100, Math.max(20, generations.value.length))
+  const page = await api.generations(taskType, '', status, available, limit, signal, { includeSummary: true })
   if (!stillCurrent()) return
   if (generations.value.length <= 100) {
     generations.value = page.items
@@ -912,13 +939,13 @@ function openReferralUser(id: string) {
   if (!admin || !profile.value || busy.value) return
   openDetailTab({ kind: 'user', id }, admin)
 }
-function openOverviewKey(id: string) {
-  if (admin || !profile.value || busy.value) return
-  openDetailTab({ kind: 'key', id }, admin)
-}
 async function restoreDetailTab() {
   const owner = profile.value?.id
   if (!owner || busy.value || typeof window === 'undefined') return
+  if (!admin && window.location.hash === '#wallet') {
+    await chooseTab('积分钱包')
+    return
+  }
   const detail = readDetailTab(window.location?.hash ?? '', admin)
   if (!detail) return
   const current = () => profile.value?.id === owner
@@ -1095,12 +1122,17 @@ async function chooseSkillTab(tab: unknown) {
 async function loadSkillRuns(stage: string, offset = 0) {
   const operator = profile.value
   if (!admin || currentTab.value !== 'Skill 工作台' || !operator) return
+  const isCurrent = () => currentTab.value === 'Skill 工作台' && skillTab.value === 'runs' && profile.value === operator
   await run(async () => {
-    const page = await api.skillRuns(offset, stage)
-    if (currentTab.value !== 'Skill 工作台' || profile.value !== operator) return
-    skillRunPage.value = page
-    skillRunStage.value = stage
-    skillRunOffset.value = offset
+    const loadPage = async () => {
+      const page = await api.skillRuns(offset, stage)
+      if (!isCurrent()) return
+      skillRunPage.value = page
+      skillRunStage.value = stage
+      skillRunOffset.value = offset
+    }
+    const [page] = await Promise.allSettled([loadPage(), !skillCatalog.value && refreshSkillCatalog(isCurrent)])
+    if (page.status === 'rejected' && isCurrent()) throw page.reason
   })
 }
 async function turnSkillRunPage(direction: -1 | 1) {
@@ -1171,11 +1203,11 @@ async function viewKey(key: KeySummary) {
 }
 function modelId(model: Model) { return model.offering_id || '' }
 
-  return { adminReferralQueryRevision, readAdminReferralBranch, paymentEnabled, paymentApi, orderAttempt, pendingOrderPackage, orderRecoveryKeys, refundAttempt, pendingRefundAmounts, consumptionFocus, consumptionModel, openConfiguredModelConsumption, openKeyConsumption, clearConsumptionFocus, userRecharges, userRechargeCursor, userRechargeError, refreshUserRecharges, moreUserRecharges, closeUser, openReferralUser, openRecharge, closeRecharge,
-    generationCounts, generationSummary, generationStatus, generationDownloadable, generationUnfinished, generationLastChecked, selectGenerationStatus, selectGenerationType, selectGenerationDownloadable, selectGenerationUnfinished, refreshGenerationProgress, loadGenerationPage, openRecentGeneration, openOverviewKey, downloadGeneration,
+  return { adminReferralQueryRevision, readAdminReferralBranch, paymentEnabled, paymentHistoryAvailable, paymentApi, orderAttempt, pendingOrderPackage, orderRecoveryKeys, refundAttempt, pendingRefundAmounts, consumptionFocus, consumptionModel, openConfiguredModelConsumption, openKeyConsumption, clearConsumptionFocus, userRecharges, userRechargeCursor, userRechargeError, refreshUserRecharges, moreUserRecharges, closeUser, openReferralUser, openRecharge, closeRecharge,
+    generationCounts, generationSummary, generationStatus, generationDownloadable, generationUnfinished, generationLastChecked, selectGenerationStatus, selectGenerationType, selectGenerationDownloadable, selectGenerationUnfinished, refreshGenerationProgress, loadGenerationPage, openRecentGeneration, downloadGeneration,
     adminGenerationCounts, adminGenerationStatus, selectAdminGenerationStatus, refreshAdminGenerations, refundAdminGeneration, closeAdminGeneration, openModelFailureTasks, openQueueTasks,
   skillTab, skillCatalog, skillCatalogError, chooseSkillTab, viewSkillManuals, updateSkillManual, uploadSkillCatalogItem, updateSkillCatalogItem, removeSkillCatalogItem,
-  skillRunPage, skillRunOffset, skillRunStage, loadSkillRuns, turnSkillRunPage, upstreamSnapshots, upstreamConfiguredExits, upstreamHasPrimary, modelImportsDisabled, selectUpstreamSnapshot, refreshUpstreamOfferings, props, api, consumptionFrom, consumptionTo, rechargeSubmittedFilters, rechargeAttempt, activationAttempt, bindingAttempt, reversalAttempt, admin, title, account, password, inviteCode, confirmPassword, mode, profile, restoringSession, currentTab, busy, alert, success, currentPassword, newPassword, newPasswordAgain, newAccount, inviteCodes, inviteCursor, referralCursor, inviteNote, freshInvite, referrals, adminReferrals, adminReferralCursor, adminReferralFilters, submittedReferralFilters, wallet, consumption, consumptionItems, consumptionCursor, consumptionType, operatorCodes, operatorCodeOffset, operatorCodeCursor, operatorCodeHasMore, operatorCodeEpoch, activationDuration, freshActivation, userSearch, userSearchSubmitted, users, userCursor, selectedUser, userActivations, userActivationOffset, userActivationCursor, userActivationHasMore, userActivationDuration, boundActivationCode, rechargeOpen, rechargeRows, rechargeCursor, rechargeFilters, rechargePoints, rechargeReason, rechargeResult, reverseId, reverseReason, keys, models, modelCatalogLoaded, publicModels, publicModelsLoading, publicModelsLoaded, publicModelsError, publicModelsEpoch, publicParameterNames, visibleParameterNames, publicText, freshKey, keyAlias, keyLimit, keyExpiry, selectedModels, selectedKey, keyUsage, keyUsageLoaded, keyUsageError, keyDetailEpoch, closeKey, generations, generationCursor, generationType, selectedGeneration, adminGenerations, adminGenerationCursor, adminGenerationFilters, upstreamSnapshot, upstreamCatalog, upstreamModelStatistics, upstreamOfferings, upstreamChanges, modelCatalogWarnings, tabs, displayName, clearMessages, explain, run, clearSession, logout, checkAccount, checkPassword, authenticate, refreshProfile, changePassword, rename, chooseTab, loadPublicModels, loadTab, loadOperatorCodes, moreOperatorCodes, queryAdminReferrals, applyRechargeFilters, applyAdminGenerationFilters, loadUpstreamCatalog, saveUpstreamPriceDraft, setUpstreamOfferingEnabled, syncUpstream, nextInvites, nextConsumption, nextGenerations, viewGeneration, nextAdminGenerations, nextReferrals, nextAdminReferrals, makeInvite, makeActivation, nextUsers, nextRecharges, viewUser, moreUserActivations, bindUserActivation, recharge, reverse, makeKey, updateKey, viewKey, modelId, formatTime, formatPoints }
+  skillRunPage, skillRunOffset, skillRunStage, loadSkillRuns, turnSkillRunPage, upstreamSnapshots, upstreamConfiguredExits, upstreamHasPrimary, modelImportsDisabled, selectUpstreamSnapshot, refreshUpstreamOfferings, props, api, consumptionFrom, consumptionTo, rechargeSubmittedFilters, rechargeAttempt, activationAttempt, bindingAttempt, reversalAttempt, admin, title, account, password, inviteCode, confirmPassword, mode, profile, restoringSession, currentTab, busy, alert, success, currentPassword, newPassword, newPasswordAgain, newAccount, inviteCodes, inviteCursor, referralCursor, inviteNote, freshInvite, referrals, adminReferrals, adminReferralCursor, adminReferralFilters, submittedReferralFilters, wallet, consumption, consumptionItems, consumptionCursor, consumptionType, operatorCodes, operatorCodeOffset, operatorCodeCursor, operatorCodeHasMore, operatorCodeEpoch, activationDuration, freshActivation, userSearch, userSearchSubmitted, users, userCursor, selectedUser, userActivations, userActivationOffset, userActivationCursor, userActivationHasMore, userActivationDuration, boundActivationCode, rechargeOpen, rechargeRows, rechargeCursor, rechargeFilters, rechargePoints, rechargeReason, rechargeResult, reverseId, reverseReason, keys, models, modelCatalogLoaded, publicModels, publicModelsLoading, publicModelsLoaded, publicModelsError, publicModelsEpoch, publicParameterNames, visibleParameterNames, publicText, freshKey, keyAlias, keyLimit, keyExpiry, selectedModels, selectedKey, keyUsage, keyUsageLoaded, keyUsageError, keyDetailEpoch, closeKey, generations, generationCursor, generationType, selectedGeneration, adminGenerations, adminGenerationCursor, adminGenerationFilters, upstreamSnapshot, upstreamCatalog, upstreamOfferings, upstreamChanges, modelCatalogWarnings, tabs, displayName, clearMessages, explain, run, clearSession, logout, checkAccount, checkPassword, authenticate, refreshProfile, changePassword, rename, chooseTab, loadPublicModels, loadTab, loadOperatorCodes, moreOperatorCodes, queryAdminReferrals, applyRechargeFilters, applyAdminGenerationFilters, loadUpstreamCatalog, saveUpstreamPriceDraft, setUpstreamOfferingEnabled, syncUpstream, nextInvites, nextConsumption, nextGenerations, viewGeneration, nextAdminGenerations, nextReferrals, nextAdminReferrals, makeInvite, makeActivation, nextUsers, nextRecharges, viewUser, moreUserActivations, bindUserActivation, recharge, reverse, makeKey, updateKey, viewKey, modelId, formatTime, formatPoints }
 }
 
 export type WorkspaceState = UnwrapNestedRefs<ReturnType<typeof useWorkspace>>

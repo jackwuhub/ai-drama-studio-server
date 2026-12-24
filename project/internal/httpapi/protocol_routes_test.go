@@ -57,6 +57,17 @@ func protocolTestRequest(path, body string) *http.Request {
 const chatRequest = `{"model":"public-model","stream":true,"messages":[{"role":"user","content":"hi"}]}`
 const messagesRequest = `{"model":"public-model","max_tokens":16,"stream":true,"messages":[{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AA=="}}]}],"tools":[{"name":"lookup","input_schema":{"type":"object"}}]}`
 
+func TestUnavailableChatStreamingReturns400NotModelNotFound(t *testing.T) {
+	r := protocolTestRouter(t, func(context.Context, generation.SubmitRequest, func([]byte) error) (generation.SubmitResult, error) {
+		return generation.SubmitResult{}, generation.ErrModelStreamingUnavailable
+	})
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, protocolTestRequest("/v1/chat/completions", chatRequest))
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), `"code":"streaming_unavailable"`) || w.Header().Get("Request-Id") == "" {
+		t.Fatalf("unexpected error: %d %s", w.Code, w.Body)
+	}
+}
+
 func TestPendingUsageIsNotReportedAsQuotaExhaustion(t *testing.T) {
 	r := protocolTestRouter(t, func(_ context.Context, _ generation.SubmitRequest, _ func([]byte) error) (generation.SubmitResult, error) {
 		return generation.SubmitResult{}, generation.ErrPriorUsagePending
@@ -76,6 +87,27 @@ func TestChatAdapterReportsRejectedField(t *testing.T) {
 	r.ServeHTTP(w, protocolTestRequest("/v1/chat/completions", chatRequest))
 	if w.Code != 400 || !strings.Contains(w.Body.String(), `"param":"tools"`) || !strings.Contains(w.Body.String(), "Tool calling is not supported") {
 		t.Fatalf("got %d %s", w.Code, w.Body)
+	}
+}
+
+func TestChatReturnsSanitizedUpstreamErrorAndNeverLeaksCredentials(t *testing.T) {
+	r := protocolTestRouter(t, func(context.Context, generation.SubmitRequest, func([]byte) error) (generation.SubmitResult, error) {
+		return generation.SubmitResult{JobID: "job", Status: "submit_unknown", UpstreamHTTPStatus: http.StatusBadRequest,
+			UpstreamErrorBody: []byte(`{"error":{"code":"invalid_image","message":"Unsupported image detail value","param":"messages"},"debug":"private"}`)}, generation.ErrReconciliation
+	})
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, protocolTestRequest("/v1/chat/completions", chatRequest))
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), `"code":"invalid_image"`) ||
+		!strings.Contains(w.Body.String(), `"param":"messages"`) || strings.Contains(w.Body.String(), "private") {
+		t.Fatalf("upstream error was not safely projected: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestChatSanitizesUnsafeUpstreamErrorText(t *testing.T) {
+	status, code, message, param := publicUpstreamTextError(http.StatusBadRequest,
+		[]byte(`{"error":{"code":"bad","message":"bad token sk-supersecret","param":"Authorization: Bearer secret"}}`))
+	if status != http.StatusBadRequest || code != "bad" || message != "The upstream rejected this request." || param != "" {
+		t.Fatalf("unsafe error escaped sanitization: %d %q %q %q", status, code, message, param)
 	}
 }
 

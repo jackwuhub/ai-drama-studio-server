@@ -53,6 +53,7 @@ type Manual struct {
 	Body     string
 	Source   string
 	Revision int64
+	Part     string
 }
 
 type manualDB interface {
@@ -311,6 +312,9 @@ func (s ManualStore) Get(ctx context.Context, keys ...string) (map[string]Manual
 // StageRequest is a trusted text-generation request; StoryText is not inserted into the system prompt.
 type StageRequest struct {
 	Stage       string
+	Phase       string
+	Profile     string
+	Episode     int
 	SourceMode  string
 	StoryStyle  string
 	CinemaStyle string
@@ -325,6 +329,18 @@ type StageRequest struct {
 // AssembleTextSystem selects the Wails text-stage manual stacks supported here.
 func (s ManualStore) AssembleTextSystem(ctx context.Context, req StageRequest) (string, error) {
 	if len(req.StoryText) > maxAssembledBytes || len(req.BaseSystem) > maxManualBytes || len(req.HardRules) > maxManualBytes {
+		return "", ErrInvalidManual
+	}
+	if req.Profile != "" {
+		if req.Profile != WailsRemoteProfile {
+			return "", ErrInvalidManual
+		}
+		return s.assembleWailsRemote(ctx, req)
+	}
+	if req.Episode != 0 {
+		return "", ErrInvalidManual
+	}
+	if !ValidWailsSkillPhase(req.Stage, req.Phase) {
 		return "", ErrInvalidManual
 	}
 	mode := strings.TrimSpace(req.SourceMode)
@@ -349,8 +365,13 @@ func (s ManualStore) AssembleTextSystem(ctx context.Context, req StageRequest) (
 	case "derivatives":
 		keys = []string{"core/25_derivative_assets"}
 	case "video_prompt":
-		// The caller supplies the stage's task prompt. Shared contract, attached
-		// documents and legacy stage extras are resolved below.
+		if req.Phase == WailsLockedVideoPhase {
+			if len(req.OptionIDs) == 0 {
+				required = append(required, "vprompt/generic", "vprompt/performance")
+			}
+			keys = []string{"library/combat/action-staging"}
+			req.HardRules += "\n\n仅精修定稿镜内可编辑文字，保留既有摄影、切点、对白、时序和事实，不新增场面内容。"
+		}
 	case "asset_prompt":
 		req.HardRules += "\n\n本次只编写此资产类型的图像提示词：" + req.AssetKind + "。"
 	case "script":
@@ -364,6 +385,12 @@ func (s ManualStore) AssembleTextSystem(ctx context.Context, req StageRequest) (
 			keys = append(keys, "core/30_screenwriter")
 		}
 	case "storyboard":
+		if req.Phase == WailsPhotographyPhase {
+			keys = append([]string(nil), photographyFoundationKeys...)
+			required = append(keys, required...)
+			req.HardRules += "\n\n本阶段只为已经定稿的子镜交付摄影。保留切点、时长、表演、对白与既有声画事实；不新增天气、光源或动作，不混用摄影包。仅设计机位、构图、运镜、光色和成像。"
+			break
+		}
 		keys = []string{"core/40_storyboard_director", "core/47_camera_essentials", "vprompt/performance", "library/cinema/_nature"}
 		// Existing clients may still pass slugs instead of option_ids. Apply
 		// the same editor-defined phase limits to recognized built-in slugs.
@@ -396,7 +423,21 @@ func (s ManualStore) AssembleTextSystem(ctx context.Context, req StageRequest) (
 			keys = append(keys, key)
 		}
 	}
-	return s.assembleStageWithTrace(ctx, req.Stage, req.BaseSystem, req.HardRules, keys, required, req.Trace, combatHint)
+	if req.Stage == "asset_prompt" {
+		// The package and its kind-specific reference establish the medium before
+		// scene photography supplies lighting and rendering cues.
+		var beforeCamera, camera []string
+		for _, key := range keys {
+			if strings.HasPrefix(key, "library/cinema/") {
+				camera = append(camera, key)
+			} else {
+				beforeCamera = append(beforeCamera, key)
+			}
+		}
+		keys = append(beforeCamera, camera...)
+		req.HardRules += "\n媒介由画风决定，场景光色由摄影决定；摄影只在所选媒介内表现，不改变主体固有色。角色和道具设定图不沿用场景摄影光位。"
+	}
+	return s.assembleStagePhase(ctx, req.Stage, req.Phase, req.BaseSystem, req.HardRules, keys, required, req.Trace, combatHint)
 }
 
 var combatActionWords = []string{"刀", "剑", "枪", "矛", "戟", "棍", "棒", "锤", "斧", "鞭", "锏", "弓", "弩", "拳", "掌", "踢", "打斗", "厮杀", "出手", "招式", "招数", "格挡", "闪避", "劈", "砍", "刺", "斩", "挥刀", "掷出", "跃起", "翻滚", "轻功", "内力", "真气", "武功", "武学", "擒拿", "交锋", "过招", "拆招"}
@@ -472,12 +513,17 @@ func (s ManualStore) assembleStage(ctx context.Context, stage, base, hardRules s
 }
 
 func (s ManualStore) assembleStageWithTrace(ctx context.Context, stage, base, hardRules string, keys, required []string, trace *SkillTrace, combatHint bool) (string, error) {
+	return s.assembleStagePhase(ctx, stage, "", base, hardRules, keys, required, trace, combatHint)
+}
+
+func (s ManualStore) assembleStagePhase(ctx context.Context, stage, phase, base, hardRules string, keys, required []string, trace *SkillTrace, combatHint bool) (string, error) {
 	if !manualStages[stage] {
 		return "", ErrInvalidManual
 	}
 	var normalKeys []string
 	for _, key := range keys {
-		if (!validRuntimeManualPath(key) && !containsString(required, key) && !(stage == "storyboard" && key == actionEffectManual)) || strings.TrimSuffix(key, ".md") == projectContract || key == "library/combat" || strings.HasPrefix(key, "stage/") {
+		assetFallback := stage == "asset_prompt" && (key == "library/art/_shared/art_prompt/art_character.md" || key == "library/art/_shared/art_prompt/art_scene.md" || key == "library/art/_shared/art_prompt/art_prop.md")
+		if (!validRuntimeManualPath(key) && !assetFallback && !containsString(required, key) && !(stage == "storyboard" && key == actionEffectManual)) || strings.TrimSuffix(key, ".md") == projectContract || key == "library/combat" || strings.HasPrefix(key, "stage/") {
 			return "", ErrInvalidManual
 		}
 		if !isUploadedSkillKey(key) {
@@ -495,7 +541,7 @@ func (s ManualStore) assembleStageWithTrace(ctx context.Context, stage, base, ha
 	for i := range all {
 		all[i] = CanonicalManualKey(all[i])
 	}
-	if stage == "storyboard" {
+	if stage == "storyboard" && phase == "" {
 		all = append(all, "library/combat")
 	}
 	all = append(all, "stage/"+stage)
@@ -504,11 +550,46 @@ func (s ManualStore) assembleStageWithTrace(ctx context.Context, stage, base, ha
 		return "", err
 	}
 	for _, key := range required {
-		if strings.TrimSpace(manuals[key].Body) == "" {
+		if strings.TrimSpace(manuals[CanonicalManualKey(key)].Body) == "" {
 			return "", ErrWailsOptionUnavailable
 		}
 	}
-	assembled, err := assembleManualsWithTrace(stage, all[1:len(keys)+1], manuals, trace, attached...)
+	if stage == "asset_prompt" {
+		projectAssetManuals(keys, manuals)
+	}
+	if phase == remoteAssetsPhase {
+		projectManualSection(manuals, wailsAssetAdapter, wailsAssetAdapterSection, false)
+		for _, key := range keys {
+			if strings.HasSuffix(key, "/world.json") {
+				manuals[key] = projectWailsAssetWorld(manuals[key])
+			}
+		}
+	}
+	if phase == WailsPhotographyPhase || phase == remotePhotoPhase {
+		projectManualSection(manuals, "core/47_camera_essentials", "已定演出的摄影", true)
+	}
+	if phase == WailsLockedVideoPhase || phase == remoteVideoPhase {
+		for _, key := range keys {
+			projectManualSection(manuals, key, "定稿提示词精修", true)
+		}
+	}
+	if phase != "" {
+		for _, key := range required {
+			if strings.TrimSpace(manuals[CanonicalManualKey(key)].Body) == "" {
+				return "", ErrWailsOptionUnavailable
+			}
+		}
+	}
+	if phase != "" {
+		// An existing stage binding belongs to the legacy combined path, not
+		// to the independently invoked Wails photography or refinement phase.
+		delete(manuals, "stage/"+stage)
+		if phase == remotePhotoPhase || phase == remoteVideoPhase || phase == remoteAssetsPhase {
+			delete(manuals, projectContract)
+		}
+		attached = nil
+	}
+	assembled, err := assembleManualsWithTrace(stage, keys, manuals, trace, attached...)
 	if err != nil {
 		return "", err
 	}
@@ -519,6 +600,86 @@ func (s ManualStore) assembleStageWithTrace(ctx context.Context, stage, base, ha
 		trace.Recognition.CombatHint = combatHint
 	}
 	return base + assembled + hardRules, nil
+}
+
+func projectAssetManuals(keys []string, manuals map[string]Manual) {
+	const shared = "library/art/_shared/art_prompt/"
+	for _, key := range keys {
+		if !strings.HasPrefix(key, shared) {
+			continue
+		}
+		kind := strings.TrimSuffix(strings.TrimPrefix(key, shared), ".md")
+		for _, candidate := range keys {
+			if strings.HasPrefix(candidate, "library/art/") && strings.HasSuffix(candidate, "/art_prompt/"+kind) && strings.TrimSpace(manuals[candidate].Body) != "" {
+				delete(manuals, key)
+				break
+			}
+		}
+	}
+	if containsString(keys, shared+"art_character.md") {
+		for _, key := range keys {
+			if !strings.HasPrefix(key, "library/art/") || !strings.HasSuffix(key, "/style") {
+				continue
+			}
+			m := manuals[key]
+			lines := strings.Split(m.Body, "\n")
+			for i, line := range lines {
+				if strings.TrimSpace(line) != "## 色盘" {
+					continue
+				}
+				end := i + 1
+				for ; end < len(lines); end++ {
+					next := strings.TrimSpace(lines[end])
+					if strings.HasPrefix(next, "# ") || strings.HasPrefix(next, "## ") {
+						break
+					}
+				}
+				m.Body = strings.Join(lines[:i], "\n") + "\n## 固有配色设计\n颜色由主体的时代、文化、身份、场合和材质决定。沿用本包的媒介表现方法，不从固定样例选角色衣色、肤色或发色。\n" + strings.Join(lines[end:], "\n")
+				m.Part = "character_palette_projection"
+				manuals[key] = m
+				break
+			}
+		}
+	}
+	const base = "library/cinema/_base"
+	if containsString(keys, base) {
+		m := manuals[base]
+		if start := strings.Index(m.Body, "## 附录 C"); start >= 0 {
+			m.Body = m.Body[start:]
+			m.Part = "appendix_c"
+			manuals[base] = m
+		} else {
+			delete(manuals, base)
+		}
+	}
+}
+
+func projectManualSection(manuals map[string]Manual, key, heading string, allowOverride bool) {
+	m := manuals[key]
+	if allowOverride && m.Source == "override" {
+		return
+	}
+	var section []string
+	selected := false
+	for _, line := range strings.Split(m.Body, "\n") {
+		title := strings.TrimSpace(line)
+		if strings.HasPrefix(title, "# ") || strings.HasPrefix(title, "## ") {
+			if selected {
+				break
+			}
+			selected = title == "## "+heading
+			continue
+		}
+		if selected {
+			section = append(section, line)
+		}
+	}
+	if body := strings.TrimSpace(strings.Join(section, "\n")); body != "" {
+		m.Body, m.Part = body, heading
+		manuals[key] = m
+	} else {
+		delete(manuals, key)
+	}
 }
 
 func (s ManualStore) getStage(ctx context.Context, keys []string, stage string) (map[string]Manual, []string, error) {

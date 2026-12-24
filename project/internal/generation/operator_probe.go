@@ -5,18 +5,20 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"math/big"
 	"strings"
 	"sync/atomic"
 	"time"
 
-	"ai-drama-studio-server/internal/aicost"
-	"ai-drama-studio-server/internal/aicosttest"
 	"ai-drama-studio-server/internal/media"
 	"ai-drama-studio-server/internal/models"
 	"ai-drama-studio-server/internal/modeltemplate"
+	"ai-drama-studio-server/internal/pricing"
 	"ai-drama-studio-server/internal/requestlimit"
 	"ai-drama-studio-server/internal/textstream"
+	"ai-drama-studio-server/internal/upstream"
+	"ai-drama-studio-server/internal/upstreammedia"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -57,6 +59,15 @@ type OperatorProbePlan struct {
 	prepared                       *operatorProbePrepared
 }
 
+// TextStreaming reports the resolved wire behavior of a text plan, including
+// a provider-specific default when the submitted stream choice was omitted.
+func (p OperatorProbePlan) TextStreaming() (stream, text bool) {
+	if p.prepared == nil || p.prepared.mode != ProbeText {
+		return false, false
+	}
+	return !p.prepared.nonStreamingText, true
+}
+
 // OperatorProbeUpdate is a full snapshot. Text is cumulative. Only verified
 // media and exactly matched ledger costs are returned; empty cost fields are
 // not zero costs. Upstream IDs are internal checkpoints, not public fields.
@@ -80,34 +91,41 @@ type operatorProbePrepared struct {
 	body                       map[string]json.RawMessage
 	payload                    json.RawMessage
 	reference                  []byte
+	imageReferences            []upstreammedia.ImageEditReference
+	geminiImagePayload         json.RawMessage
 	extension                  string
-	videoFile                  []aicost.VideoUpload
-	textImages                 []aicost.VideoUpload // validated inline parts; not persisted in receipts
+	videoFile                  []upstreammedia.VideoUpload
+	textImages                 []upstreammedia.VideoUpload // validated inline parts; not persisted in receipts
 	savedRevision              *savedProbeRevision
 	upstream                   operatorProbeClients
 	nativeClaude               bool
 	nonStreamingText           bool
 	sourceOwner, sourceReceipt string
 	expectedImageMIME          string
+	requestedImageSize         string
+	requestedVideoSeconds      uint64
+	requestedVideoAspect       string
+	requestedVideoResolution   string
+	xiaoxiaoProbe              xiaoxiaoConfiguredProbe
 }
 
 type operatorProbeMedia interface {
-	CreateImage(context.Context, json.RawMessage) (aicost.ImageResult, error)
-	EditImage(context.Context, map[string]json.RawMessage, []byte, string) (aicost.ImageResult, error)
-	GetImageResult(context.Context, string) (aicost.ImageResult, error)
-	CreateVideoTracked(context.Context, json.RawMessage) (aicost.VideoResult, error)
-	CreateVideoMultipartTracked(context.Context, json.RawMessage, []aicost.VideoUpload) (aicost.VideoResult, error)
-	GetVideoStatus(context.Context, string) (aicost.VideoStatus, error)
+	CreateImage(context.Context, json.RawMessage) (upstreammedia.ImageResult, error)
+	EditImage(context.Context, map[string]json.RawMessage, []byte, string) (upstreammedia.ImageResult, error)
+	GetImageResult(context.Context, string) (upstreammedia.ImageResult, error)
+	CreateVideoTracked(context.Context, json.RawMessage) (upstreammedia.VideoResult, error)
+	CreateVideoMultipartTracked(context.Context, json.RawMessage, []upstreammedia.VideoUpload) (upstreammedia.VideoResult, error)
+	GetVideoStatus(context.Context, string) (upstreammedia.VideoStatus, error)
 	GetVideoContent(context.Context, string) ([]byte, error)
 }
 
 type operatorProbeClients struct {
 	media           operatorProbeMedia
-	editByURL       func(context.Context, map[string]json.RawMessage) (aicost.ImageResult, error)
-	gemini          func(context.Context, string, string) (aicost.ImageResult, error)
-	geminiReference func(context.Context, string, string, []byte) (aicost.ImageResult, error)
+	editByURL       func(context.Context, map[string]json.RawMessage) (upstreammedia.ImageResult, error)
+	gemini          func(context.Context, string, string) (upstreammedia.ImageResult, error)
+	geminiReference func(context.Context, string, string, []byte) (upstreammedia.ImageResult, error)
 	stream          func(context.Context, []byte, func([]byte) error) (textstream.Result, error)
-	ledger          func(context.Context, string, string) (aicosttest.UsageSummary, error)
+	ledger          func(context.Context, string, string) (upstream.UsageSummary, error)
 }
 
 type operatorProbeConfig struct {
@@ -170,6 +188,12 @@ func (s *Service) operatorProbePlans(ctx context.Context, modelID, mode string) 
 	published, publishedErr := s.operatorPublishedProbeConfig(ctx, tx, modelID)
 	if publishedErr == nil {
 		add(published)
+		if published.target.Scope == models.XiaoxiaoCatalogScope {
+			if len(plans) == 0 {
+				return nil, models.ErrReviewUnavailable
+			}
+			return plans, nil // never supplement a bound Xiaoxiao offering with AICost catalog modes
+		}
 		if len(plans) > 0 && (published.validation.Capability != "image_generation" && published.validation.Capability != "image_edit" || seen[mode]) {
 			return plans, nil
 		}
@@ -219,17 +243,29 @@ func (s *Service) operatorPublishedProbeConfig(ctx context.Context, tx pgx.Tx, m
 	if target.Capability != validation.Capability || endpoint != wantEndpoint || target.Model == "" || len(target.Model) > 200 {
 		return config, models.ErrReviewUnavailable
 	}
-	contract, _, err := readContract(target)
+	contract, _, err := readDiagnosticContract(target)
 	wire, wireErr := contract.textWire("")
 	if err != nil || wireErr != nil || contract.VideoReferenceImage != validation.VideoReferenceImage ||
 		(wire != "" && wire != wireAnthropic) {
 		return config, models.ErrReviewUnavailable
 	}
 	clients, ok := s.upstreamClients(target.Scope)
-	if !ok || clients.Ledger == nil || (target.Capability == "text" && clients.Text == nil) || (target.Capability != "text" && clients.Media == nil) {
+	isXiaoxiao := target.Scope == models.XiaoxiaoCatalogScope
+	if !ok || !isXiaoxiao && clients.Ledger == nil || (target.Capability == "text" && clients.Text == nil) || (target.Capability != "text" && clients.Media == nil) {
 		return config, ErrServiceUnavailable
 	}
 	upstream := probeClients(clients)
+	if isXiaoxiao {
+		if target.Capability != "text" && !validXiaoxiaoProbeHosts(contract.ResultHosts) {
+			return config, models.ErrReviewUnavailable
+		}
+		upstream.ledger, contract.Billing.QuotaPerUSD = nil, 0
+		if target.Capability == "text" && wire == "" {
+			upstream.stream = func(ctx context.Context, body []byte, emit func([]byte) error) (textstream.Result, error) {
+				return clients.Text.Native(ctx, body, false, false, emit)
+			}
+		}
+	}
 	contract.TextWireProtocol = wire // this internal probe only uses Chat-shaped requests
 	if wire == wireAnthropic && clients.Text != nil {
 		upstream.stream = clients.Text.StreamMessages
@@ -286,6 +322,27 @@ func newOperatorProbePlan(s *Service, config operatorProbeConfig, mode string) (
 		return empty, ErrOperatorProbeMode
 	}
 	validation.VideoReferenceImage = mode == ProbeImageToVideo
+	if config.target.Scope == models.XiaoxiaoCatalogScope && mode == ProbeTextToVideo && config.contract.XiaoxiaoVideo == nil {
+		// The legacy validation fixture uses the common 5–15 s default. H3
+		// configurations can explicitly choose any supported duration instead.
+		count := validation.Parameters["count"]
+		if len(count.Numbers) == 0 && count.AcceptsNumber(count.Minimum) {
+			count.Numbers = []uint64{count.Minimum}
+			parameters := make(map[string]pricing.ParameterSpec, len(validation.Parameters))
+			for name, spec := range validation.Parameters {
+				parameters[name] = spec
+			}
+			parameters["count"] = count
+			validation.Parameters = parameters
+		}
+	}
+	if quality := validation.Parameters["quality"]; config.target.Scope == models.XiaoxiaoCatalogScope && mode == ProbeTextToImage && quality.Default != "" {
+		// The fixed probe uses the operator's explicit default, not the first
+		// presentation option, when exercising published quality.
+		validation.Parameters = maps.Clone(validation.Parameters)
+		quality.Values = []string{quality.Default}
+		validation.Parameters["quality"] = quality
+	}
 	raw, err := validationBody(validation)
 	if err != nil {
 		return empty, err
@@ -296,6 +353,35 @@ func newOperatorProbePlan(s *Service, config operatorProbeConfig, mode string) (
 	}
 	plan := OperatorProbePlan{Mode: mode, ReferenceImage: mode == ProbeImageToImage || mode == ProbeImageToVideo}
 	p := &operatorProbePrepared{owner: s, mode: mode, target: config.target, contract: config.contract, body: body, upstream: config.clients}
+	if p.target.Scope == models.XiaoxiaoCatalogScope {
+		wire := p.contract.TextWireProtocol
+		if mode == ProbeTextToVideo {
+			wire = "openai_videos"
+		} else if mode == ProbeTextToImage {
+			wire = p.contract.ImageWireProtocol
+		}
+		if !supportedXiaoxiaoProbe(p.target.Model, mode, wire, p.target.Catalog) {
+			return empty, ErrOperatorProbeMode
+		}
+		if mode == ProbeText {
+			p.nonStreamingText = true
+			body["stream"] = json.RawMessage(`false`)
+			delete(body, "stream_options")
+			if t := p.contract.XiaoxiaoTemperatureDefault; t != nil {
+				body["temperature"], _ = json.Marshal(*t)
+			} else if t, ok := p.contract.PlatformTextTemperature[wireOpenAIChat]; ok && t.Required {
+				value := 1.0
+				if t.Minimum != nil {
+					value = *t.Minimum
+				} else if t.Maximum != nil {
+					value = min(value, *t.Maximum)
+				}
+				body["temperature"], _ = json.Marshal(value)
+			}
+		} else if err := p.prepareXiaoxiaoProbeMedia(); err != nil {
+			return empty, err
+		}
+	}
 	if plan.ReferenceImage {
 		if config.contract.MediaInputTransport == "url" {
 			return empty, ErrOperatorProbeSource
@@ -319,6 +405,9 @@ func newOperatorProbePlan(s *Service, config operatorProbeConfig, mode string) (
 		return empty, models.ErrReviewUnavailable
 	}
 	body["model"], _ = json.Marshal(config.target.Model)
+	if p.target.Scope == models.XiaoxiaoCatalogScope && !validBoundXiaoxiaoProbe(p) {
+		return empty, ErrOperatorProbeInput
+	}
 	p.payload, err = json.Marshal(p.body)
 	if err != nil || len(p.payload) > requestlimit.GenerationBytes {
 		return empty, models.ErrReviewUnavailable
@@ -334,7 +423,11 @@ func newOperatorProbePlan(s *Service, config operatorProbeConfig, mode string) (
 // durably claim its run before invoking this function and own the detached
 // context it supplies. Observe/refresh endpoints must never call this method.
 func (s *Service) RunOperatorProbe(ctx context.Context, plan OperatorProbePlan, report func(OperatorProbeUpdate)) {
-	s.runOperatorProbeWithObservation(ctx, plan, probeGenerationTimeout, probeObservationTimeout, probeBillingTimeout, probePollingInterval, report)
+	interval := probePollingInterval
+	if plan.prepared != nil && (plan.prepared.xiaoxiaoProbe != nil || plan.prepared.contract.XiaoxiaoVideo != nil) {
+		interval = xiaoxiaoProbePollingInterval
+	}
+	s.runOperatorProbeWithObservation(ctx, plan, probeGenerationTimeout, probeObservationTimeout, probeBillingTimeout, interval, report)
 }
 
 func (s *Service) runOperatorProbeWithObservation(ctx context.Context, plan OperatorProbePlan, generateFor, observeFor, reconcileFor, interval time.Duration, report func(OperatorProbeUpdate)) {
@@ -350,6 +443,9 @@ func (s *Service) runOperatorProbeWithObservation(ctx context.Context, plan Oper
 		return
 	}
 	update := OperatorProbeUpdate{Stage: "running", BillingStatus: "pending"}
+	if p.target.Scope == models.XiaoxiaoCatalogScope {
+		update.BillingStatus = "unavailable"
+	}
 	if p.mode != ProbeText {
 		update.MediaStage = "submitting"
 	}
@@ -364,11 +460,12 @@ func (s *Service) runOperatorProbeWithObservation(ctx context.Context, plan Oper
 			report(update)
 			return
 		}
-		// Once a POST may have been accepted, let asynchronous fetches finish.
-		// The temporary store's expiry worker handles failed/unknown attempts
-		// without replay; successful attempts can discard inputs immediately.
+		// A queued/running receipt only proves acceptance, not that every
+		// reference was fetched. Discard on verified completion or a reported
+		// terminal provider state. Unknown submissions use the hard TTL.
 		defer func() {
-			if update.Stage == "succeeded" {
+			if update.Stage == "succeeded" || update.Stage == "failed" &&
+				(failedUpstream(update.UpstreamStatus) || completedUpstream(update.UpstreamStatus)) {
 				cleanup, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 				defer stop()
 				_ = s.TemporaryAssets.Discard(cleanup, ids)
@@ -388,7 +485,7 @@ func (s *Service) runOperatorProbeWithObservation(ctx context.Context, plan Oper
 		update.BillingStatus = "unavailable"
 	}
 	update.Stage, update.Message = stage, message
-	if stage == "succeeded" {
+	if stage == "succeeded" && p.xiaoxiaoProbe == nil {
 		p.verified.Store(true)
 	}
 	report(update)
@@ -426,6 +523,9 @@ func (p *operatorProbePrepared) generate(ctx, submit context.Context, observeFor
 				err = submit.Err()
 			}
 			u.Diagnostic = probeRequestDiagnostic("submit", err, result.HTTPStatus)
+			if p.xiaoxiaoProbe != nil && result.HTTPStatus >= 400 && result.HTTPStatus < 500 && result.HTTPStatus != 408 {
+				return "failed", "笑笑拒绝了本次测试请求，未自动重试。"
+			}
 			if errors.Is(err, textstream.ErrProtocolConversion) {
 				u.UpstreamStatus = "protocol_conversion_not_implemented"
 				u.Diagnostic.Code = "PROTOCOL_CONVERSION_UNAVAILABLE"
@@ -453,9 +553,13 @@ func (p *operatorProbePrepared) generate(ctx, submit context.Context, observeFor
 		return "succeeded", "已收到完整文本。"
 	}
 	if p.mode == ProbeTextToImage || p.mode == ProbeImageToImage {
-		var img aicost.ImageResult
+		var img upstreammedia.ImageResult
 		var err error
-		if p.contract.ImageWireProtocol == "gemini_generate_content" {
+		if p.xiaoxiaoProbe != nil {
+			img, err = p.xiaoxiaoProbe.ProbeImage(submit, p.payload, p.imageReferences)
+		} else if len(p.geminiImagePayload) > 0 {
+			img, err = p.upstream.media.(geminiImageNativeUpstream).CreateGeminiImageNative(submit, p.target.Model, p.geminiImagePayload, len(p.reference) > 0)
+		} else if p.contract.ImageWireProtocol == "gemini_generate_content" {
 			var prompt string
 			_ = json.Unmarshal(p.body["prompt"], &prompt)
 			if p.mode == ProbeImageToImage {
@@ -466,12 +570,20 @@ func (p *operatorProbePrepared) generate(ctx, submit context.Context, observeFor
 		} else if p.mode == ProbeImageToImage && p.contract.MediaInputTransport == "url" {
 			img, err = p.upstream.editByURL(submit, p.body)
 		} else if p.mode == ProbeImageToImage {
-			img, err = p.upstream.media.EditImage(submit, p.body, p.reference, p.extension)
+			if len(p.imageReferences) > 1 {
+				img, err = p.upstream.media.(multiImageEditUpstream).EditImageReferences(submit, p.body, p.imageReferences)
+			} else {
+				img, err = p.upstream.media.EditImage(submit, p.body, p.reference, p.extension)
+			}
 		} else {
 			img, err = p.upstream.media.CreateImage(submit, p.payload)
 		}
 		p.releaseMediaInputs()
 		u.UpstreamRequestID, u.UpstreamTaskID = img.RequestID, img.TaskID
+		if p.target.Scope == models.XiaoxiaoCatalogScope && (img.TaskID != "" || err == nil && !completedUpstream(img.Status)) {
+			u.Diagnostic = probeDiagnostic("IMAGE_RESULT_UNVERIFIED")
+			return "failed", "未收到可验证的笑笑同步图片结果。"
+		}
 		if err == nil {
 			setProbeMediaProgress(u, img.Status, img.Progress)
 			if img.TaskID == "" {
@@ -481,12 +593,15 @@ func (p *operatorProbePrepared) generate(ctx, submit context.Context, observeFor
 		report(*u)
 		if err != nil && img.TaskID == "" {
 			u.Diagnostic = probeRequestDiagnostic("submit", err, 0)
+			if p.xiaoxiaoProbe != nil && u.Diagnostic.UpstreamHTTP >= 400 && u.Diagnostic.UpstreamHTTP < 500 && u.Diagnostic.UpstreamHTTP != 408 {
+				return "failed", "笑笑拒绝了本次测试请求，未自动重试。"
+			}
 			return "submit_unknown", unknown
 		}
 		if err != nil {
 			// A partial submit reply is not completion evidence. Re-observe the
 			// original task ID via the authenticated status endpoint only.
-			img = aicost.ImageResult{}
+			img = upstreammedia.ImageResult{}
 		}
 		if u.UpstreamTaskID == "" {
 			return p.readImage(submit, interval, img, u, report)
@@ -495,9 +610,17 @@ func (p *operatorProbePrepared) generate(ctx, submit context.Context, observeFor
 		defer stop()
 		return p.readImage(observe, interval, img, u, report)
 	}
-	var video aicost.VideoResult
+	var video upstreammedia.VideoResult
 	var err error
-	if len(p.videoFile) != 0 && p.contract.MediaInputTransport != "url" {
+	if p.contract.XiaoxiaoVideo != nil {
+		client, ok := p.upstream.media.(xiaoxiaoContractVideoUpstream)
+		if !ok {
+			return "failed", "原渠道测试传输不可用，未提交。"
+		}
+		video, err = client.CreateVideoWithContract(submit, *p.contract.XiaoxiaoVideo, p.payload)
+	} else if p.xiaoxiaoProbe != nil {
+		video, err = p.xiaoxiaoProbe.ProbeVideo(submit, p.payload)
+	} else if len(p.videoFile) != 0 && p.contract.MediaInputTransport != "url" {
 		video, err = p.upstream.media.CreateVideoMultipartTracked(submit, p.payload, p.videoFile)
 	} else {
 		video, err = p.upstream.media.CreateVideoTracked(submit, p.payload)
@@ -510,6 +633,9 @@ func (p *operatorProbePrepared) generate(ctx, submit context.Context, observeFor
 	report(*u)
 	if video.TaskID == "" {
 		u.Diagnostic = probeRequestDiagnostic("submit", err, 0)
+		if p.xiaoxiaoProbe != nil && u.Diagnostic.UpstreamHTTP >= 400 && u.Diagnostic.UpstreamHTTP < 500 && u.Diagnostic.UpstreamHTTP != 408 {
+			return "failed", "笑笑拒绝了本次测试请求，未自动重试。"
+		}
 		return "submit_unknown", unknown
 	}
 	if failedUpstream(u.UpstreamStatus) {
@@ -524,9 +650,10 @@ func (p *operatorProbePrepared) releaseMediaInputs() {
 	// A long observation holds a plan but doesn't need the input files,
 	// payload (which can contain base64 media), or signed input URLs anymore.
 	p.reference, p.videoFile, p.textImages, p.body, p.payload = nil, nil, nil, nil, nil
+	p.imageReferences, p.geminiImagePayload = nil, nil
 }
 
-func (p *operatorProbePrepared) readImage(ctx context.Context, interval time.Duration, img aicost.ImageResult, u *OperatorProbeUpdate, report func(OperatorProbeUpdate)) (string, string) {
+func (p *operatorProbePrepared) readImage(ctx context.Context, interval time.Duration, img upstreammedia.ImageResult, u *OperatorProbeUpdate, report func(OperatorProbeUpdate)) (string, string) {
 	var lastIssue *OperatorProbeDiagnostic
 	for {
 		if failedUpstream(u.UpstreamStatus) {
@@ -534,8 +661,22 @@ func (p *operatorProbePrepared) readImage(ctx context.Context, interval time.Dur
 		}
 		if completedUpstream(u.UpstreamStatus) || u.UpstreamTaskID == "" {
 			inline := img.ImageBytes()
-			data, mime, err := probeImageContent(ctx, p.target.Model, p.contract.ResultHosts, inline, img.ResultReference())
+			var provider any
+			if p.target.Scope == models.XiaoxiaoCatalogScope {
+				provider = p.upstream.media
+				if p.xiaoxiaoProbe != nil {
+					provider = p.xiaoxiaoProbe
+				}
+			}
+			data, mime, err := probeImageContent(ctx, p.target.Model, p.contract.ResultHosts, inline, img.ResultReference(), provider)
 			if err == nil {
+				if p.target.Scope == models.XiaoxiaoCatalogScope && p.xiaoxiaoProbe == nil {
+					width, height := media.ImageSize(data, mime)
+					if width == 0 || height == 0 {
+						u.Diagnostic = probeDiagnostic("IMAGE_RESULT_UNVERIFIED")
+						return "failed", "无法读取上游图片尺寸。"
+					}
+				}
 				if p.expectedImageMIME != "" && p.expectedImageMIME != mime {
 					u.Diagnostic = probeDiagnostic("IMAGE_FORMAT_MISMATCH")
 					return "failed", "上游已返回图片，但实际格式与本次请求不同。"
@@ -564,7 +705,7 @@ func (p *operatorProbePrepared) readImage(ctx context.Context, interval time.Dur
 	return probeObservationTimedOut(u, lastIssue)
 }
 
-func probeImageContent(ctx context.Context, model string, hosts []string, inline []byte, ref string) ([]byte, string, error) {
+func probeImageContent(ctx context.Context, model string, hosts []string, inline []byte, ref string, provider any) ([]byte, string, error) {
 	if len(inline) != 0 {
 		mime, err := media.ValidateImage(inline)
 		if err != nil {
@@ -573,19 +714,30 @@ func probeImageContent(ctx context.Context, model string, hosts []string, inline
 		return inline, mime, nil
 	}
 	if ref != "" {
-		return downloadImage(ctx, model, ref, hosts)
+		return downloadBoundImage(ctx, model, ref, hosts, provider)
 	}
 	return nil, "", ErrEvidence
 }
 
 func (p *operatorProbePrepared) readVideo(ctx context.Context, interval time.Duration, u *OperatorProbeUpdate, report func(OperatorProbeUpdate)) (string, string) {
 	var lastIssue *OperatorProbeDiagnostic
+	// A Xiaoxiao submit or recovered receipt alone is not evidence of the
+	// output dimensions; read the original task before downloading its media.
+	trustedCompletion := p.target.Scope != models.XiaoxiaoCatalogScope
+	getStatus, getContent, err := videoReaders(p.upstream.media, p.contract)
+	if err != nil {
+		u.Diagnostic = probeDiagnostic("ORIGINAL_CHANNEL_UNAVAILABLE")
+		return ProbeObservationPending, "原渠道测试传输不可用，未重新提交。"
+	}
+	if p.xiaoxiaoProbe != nil && p.contract.XiaoxiaoVideo == nil {
+		getContent, getStatus = p.xiaoxiaoProbe.ProbeVideoContent, p.xiaoxiaoProbe.ProbeVideoStatus
+	}
 	for u.UpstreamTaskID != "" {
 		if failedUpstream(u.UpstreamStatus) {
 			return probeMediaFailure(u, "")
 		}
-		if completedUpstream(u.UpstreamStatus) {
-			data, err := p.upstream.media.GetVideoContent(ctx, u.UpstreamTaskID)
+		if trustedCompletion && completedUpstream(u.UpstreamStatus) {
+			data, err := getContent(ctx, u.UpstreamTaskID)
 			if err == nil {
 				if media.ValidateVideo(data) == nil {
 					u.Media, u.MIME = data, "video/mp4"
@@ -601,8 +753,13 @@ func (p *operatorProbePrepared) readVideo(ctx context.Context, interval time.Dur
 		if !waitProbe(ctx, interval) {
 			break
 		}
-		next, err := p.upstream.media.GetVideoStatus(ctx, u.UpstreamTaskID)
+		next, err := getStatus(ctx, u.UpstreamTaskID)
 		if err == nil && next.TaskID == u.UpstreamTaskID {
+			if p.target.Scope == models.XiaoxiaoCatalogScope && completedUpstream(probeStatus(next.Status)) {
+				// The original task's completed output is checked on download.
+				// Providers may fix duration, aspect ratio or resolution.
+				trustedCompletion = true
+			}
 			publishProbeProgress(u, next.Status, next.Progress, report)
 			if failedUpstream(u.UpstreamStatus) {
 				return probeMediaFailure(u, next.FailureCode)
@@ -717,7 +874,7 @@ func (p *operatorProbePrepared) reconcile(ctx context.Context, interval time.Dur
 	}
 }
 
-func probeLedgerDecimals(usage aicosttest.UsageSummary) (consume, refund, net string, valid bool) {
+func probeLedgerDecimals(usage upstream.UsageSummary) (consume, refund, net string, valid bool) {
 	values := []*big.Rat{usage.ConsumeUSD, usage.RefundUSD, usage.USD}
 	var formatted [3]string
 	for i, value := range values {

@@ -4,6 +4,12 @@
 
 **公网 API 地址：`https://api.yuchuangworks.com`。** 下文路径都拼接到这个地址。只通过证书校验通过的 HTTPS 连接发送密码、Token 或 Key；不要改用 HTTP 或关闭证书校验。示例中的 `<…>` 要替换为实际值。
 
+运营会话调用 `GET /api/v1/admin/overview/live` 时，`queue` 为最近成功的任务快照，首次成功前为 `null`。附带的 `queue_snapshot.sampled_at` 是采样开始时间，`stale` 表示刷新失败或快照已超过 15 秒。后台每 5 秒刷新，失败时保留原快照。旧版服务可能不返回 `queue_snapshot`。
+
+`queue.flow_settling` 按任务统计等待账单、计费凭证或入账的数量，包含交付或失败后仍需结算的任务。Worker 的 `regular_settlement` 活跃数按当前 API 节点正在执行的工作统计，可能包含核查和重试。
+
+运营新增模型与目录同步仅使用笑笑；旧渠道直接导入、独立定价草稿和旧审核入口不开放。切换不要求迁移旧任务和旧模型。运营上架不校验价格或执行配置；只有可执行且可计费的模型才对客户端公开调用。
+
 客户端有两种独立凭证：**登录 Token** 用于账户、积分、激活、任务和 Skill 列表；**用户手动填写的平台 API Key** 用于获取模型、获取模型配置和发起生成。注册和创建 API Key 都在用户网页平台完成，客户端不做这两件事。
 
 登录态 `GET /api/v1/wallet/consumption` 可按 `api_key_id`、`offering_id`、类型和时间筛选明细；模型筛选选项取响应中的 `model_filters`（`offering_id` 用于请求，`model` 用于展示）。选项来自当前账号的历史任务，不随明细筛选改变；余额与积分分布也仍为整个账号。分页应沿用同样的筛选。
@@ -16,9 +22,51 @@
 
 管理接口（使用登录凭证）：`POST /api/v1/api-keys` 省略 `allowed_offering_ids` 或传 `[]` 表示全部；`PATCH /api/v1/api-keys/:id/models` 省略该字段则不改变授权，显式传 `[]` 才切换为全部，非空数组按模型商品 ID（`offering_id`，不是公开调用名）限定授权。不接受 `null`。Key 列表、创建响应和 `GET /api/v1/api-keys/:id/models` 返回 `model_access_mode`：`all` 或 `allowlist`。`allowed_models_count` 是显式配置的数量，不是 `all` 模式下实时可用的模型数量。
 
+文本请求通过标准协议同步提交，流式请求保持原连接。平台不提供文本批量排队接口；图片和视频的任务查询规则见下文。
+
 ## 1. 模型获取
 
+笑笑测试版沿用平台公开 API Key 和模型调用名，不向客户端分发上游生成或面板凭据。是否可调用及具体参数以当前 Key 的模型目录、模型详情和已发布价格为准。视频能力不按型号白名单开放：客户端使用已发布的参数和费率。视频提交返回任务 ID 不代表交付成功。笑笑任务受理后可按冻结且可确定的价格立即扣费，交付状态独立更新；核实原单账单后继续对账。
+
+运营端「模型配置 → 连通性测试」是独立的诊断功能。它按当前表单测试笑笑的请求参数，不改变上述公开接口和正式结算范围，也不自动保存或上架模型。
+
+目录参数证据可包含 `conditions` 和 `capability_claims`，用于展示描述中的条件和能力声明。价格证据可包含 `components`，其中记录计费数量、单位、费率及分辨率。它们仅供参考，不直接授权扣费。
+
+运营目录的 `upstream_spec.parameter_evidence` 是版本化预填参考，不是转发白名单。添加模型可搜索目录或直接输入型号，保存及上架不要求目录匹配或上游连通。运营保存的配置决定平台请求规则。笑笑原生 Chat、JSON 文生图、multipart 图生图的普通表单字段及 JSON 视频请求，默认保留未配置的普通生成参数，由上游判断是否支持。模型、鉴权、账务、托管资源和回调不是可透传的生成扩展；平台仍校验单输出、Token 上限、已发布的时长与分辨率等关键字段，并按可信用量或原单结算。未知字段透传不启用未适配的附件、音频输入、视频 multipart 或跨协议转换。
+
+采用原单账单合同的笑笑 `gpt-6.2-sol` 可在 `POST /v1/chat/completions` 使用 `stream: true`，返回 SSE；以模型详情 `api[].streaming` 为准。Chat 请求的 `tools`、`store: false`、`reasoning_effort` 等普通参数可转发；若上游返回工具调用或图文结果，网关保留相应 SSE／JSON 响应。内联 Base64 PNG、JPEG、WebP 图片沿用平台格式及单图 512 KiB 安全验证，不获取远程 URL 或上游 `file_id`；`store: true` 和不同档位等平台保留字段仍拒绝。上游的结构化 4xx 错误经字段筛选后返回下游；网络中断等结果不明的错误仍按原单核对流程，不重试付费生成。收到部分内容后断开应查看原任务，不换幂等键重新提交。
+
+笑笑运营可以在功能或目录费率未就绪时保存 `markup_percent`。目录同档同维度同单位报价冲突时，文本 Token 取最低值，图片和视频取最高值用于预占。实际扣费以核实的上游账单为准。政策 `waiting`／`held` 表示已保存比例但本次没有可生效的报价；`advertised_base_rule` 和 `resolution_rates` 用于运营报价计算，不等于可执行的 `pricing_rule`。
+
+笑笑目录的 `parameter_evidence` 提供运营填写建议。图片和视频优先读取参数表，合并描述中的明确选项与范围，参数表默认值优先。条件限制通过 `conditions` 单独保留。已保存的运营配置不受目录重新解析影响。
+
+价格证据不再返回 `state` 字段。文本 Token 档位、图片按张或按次、视频分辨率和参考视频费用分别按单位与条件解析。目录报价使用 `catalog_rates` 等字段展示，实际扣费以核实的上游账单为准。
+
+目录报价 `advertised_rates` 可带 `tier`、`dimension`、`unit`、`rate`、适用 `threshold` 或其他说明；`catalog_rates` 是按相同档位、维度和单位取明确报价最低值并通过计费口径检查的子集，`catalog_rate_estimates` 是已配置加价比例下各档位的每单位参考积分。三者不用于判定实扣。目录参数证据版本保留来源：报价条件与模型参数限制分开，声明不等于平台已支持。
+
+关闭参考图片只开放文生图；参考图片选填时，无素材走文生图，有合格素材走图生图；设为必填时，只开放图生图。无效素材不回退成文生图。直接调用 HTTP API 时需选对端点：JSON `/v1/images/generations` 不接收参考图，multipart `/v1/images/edits` 才上传图片。OpenAI 兼容图片响应默认返回平台内容 URL；显式要求 `b64_json` 可保留兼容格式，视频结果返回平台内容 URL。部分模型返回固定像素尺寸，实际宽高与请求不同仍可交付有效图片。
+
+笑笑同步单张文生图可在已发布模型公开 `quality` 时按公开选项传值；未配置该字段的型号不接受 `quality`。省略可选且无配置默认值的 `quality` 时，平台不补值。`response_format`（结果包装）与 `output_format`（图片编码）不能互换。
+
+模型价格可能在运营手动更新或启用跟价后更新。提交前使用平台最新价格；旧报价如果失效，应按平台返回重新报价。已成功接单的任务沿用接单时冻结的计费版本，不随目录变价重算。
+
+自动跟价不会扩大模型结果下载的域名范围；若现有域名仍符合服务器许可，保留原名单，继续按同口径更新价格。
+
+笑笑普通文本双费率以 `per_1000000_input` 和 `per_1000000_output` 表示每百万 Token 费率。原单查账合同下，`price.provisional=true` 表示页面展示参考费率；`quoted_points` 是报价估算，`reserve_points` 是预占额，`catalog_estimated_points`（若返回）是按所选分辨率的目录估算。三者都不是实扣或扣费上限。媒体先预占再提交。笑笑视频收到任务 ID 后按冻结的可信价格立即扣费，完整图片或文本响应具备可靠用量时也可立即扣费。Worker 以 `GET /api/log/self` 中精确匹配请求号和型号的原单消费记录核实费用，交付失败仍可按已核实账单入账。任务状态查询及任务表额度不作最终账单依据。面板日志 `id` 仅作为行证据，不保证跨请求唯一；不同原单即使复用编号，也按各自请求号及型号独立核验。结果可以先交付，账单缺失不按免费处理，也不重发生成。文本的原单结算流程不变。面板连通性可在 `project` 模块中运行 `go run ./cmd/xiaoxiao-billing-check` 只读核验；追加 `<原请求号> <上游模型名>` 则核验该原单钱包消费记录。凭据通过受保护环境提供；命令不打印记录原文，不验证退款，也不执行平台扣款。
+
+固定按次视频以 `pricing_rule.unit=request` 和 `per_request` 报价；例如目录固定 0.40 元/次、保存 10% 加价后，报价为 0.44 积分/次，不乘时长。按秒分辨率不同可使用不同明确费率；运营端 `resolution_rates` 为上游价格证据，最终应扣以核实账单为准。
+
+有完整生效分档费率的可调用按秒视频，列表和详情的最低参考价只取已启用档；明确或通过已发布默认值确定分辨率的报价，按该档估算并计算 `reserve_points`，不使用列表起价。参考视频秒数同价计入的目录证据不等于平台已接受该素材。
+
+显式申请视频报价时，按已发布配置填写 `count`（秒数）与 `resolution`。直接 `POST /v1/videos` 可使用模型已发布的默认值，也可用 `seconds`、`duration` 或 `count` 指定秒数，三者只能填写一个。视频请求中的 `count` 表示时长，服务端转换为 `seconds` 后转发。以 Gemini Omni 1.2 Flash 为例，目录默认 5 秒、720p；1080p 限 3–11 秒，360p／720p 限 3–15 秒。运营配置可收窄这些范围；参考图片等素材以模型的已发布接口为准。
+
+运营接口（仅运营会话）：笑笑模型配置提交 `markup_percent`（十进制字符串）和 `expected_catalog_sequence`，以当前可比上游价生成平台售价并启用跟价，不再接受新的固定定价。没有可用费率时可不提交百分比，只保存草稿。`GET/PUT /api/v1/admin/upstream/models/:offering_id/price-follow` 可独立读取／修改加价；写入需要当前 `expected_revision` 与 `expected_config_token`。`GET /api/v1/admin/upstream/models/snapshots/:snapshot_id/price-evidence` 返回当前快照的上游参考价证据与 `catalog_sequence`，不是平台报价。`GET /api/v1/admin/generations/:id/xiaoxiao-cost` 只读查询原单上游额度，不会写入用户账务。
+
+运营模型列表的媒体价格栏可显示当前已接受目录中应用已保存加价后的最低档起步参考价；目录同步失效时不显示该参考值。此显示不会激活售价、改变媒体预占或实扣；文本列表价格保持原规则。
+
 用户登录态模型目录及详情可能返回 `price.tiered_estimate`，是已上架动态文本模型在短上下文、默认服务档、无缓存的样例下，按当前上架价目计算的最低参考积分。`points` 对应 100 万 Token，`input_tokens_per_request`、`output_tokens_per_request` 和 `requests` 描述示例组成。缺少可信参考时不返回；这不是固定售价、应扣金额或最低消费，不用于客户端计算扣费。
+
+用户登录态的 `GET /api/v1/models` 和模型详情展示已上架模型；`callable: false` 表示配置或计费未就绪，不应生成。图片或视频的 `price.starting_points`（若返回）为最低可信档的单位参考积分，与 `price.unit` 一起解读，不是本单报价、预占或扣费。平台 Key 的模型列表及权限不由用户目录的展示状态决定。
 
 用户在客户端填入平台 API Key 后，用 **OpenAI 兼容模型列表**加载该 Key 能看到的模型。自家客户端只需拉这一个列表，不必按模型协议分别查询。
 
@@ -54,12 +102,14 @@ Authorization: Bearer <平台 API Key>
 
 ## 3. 模型使用教学
 
-**用平台 API Key 调第 2 节返回的标准端点。** 无论是否使用 Skill，都走同一个端点，不先调用报价接口。以下为最小请求示例；实际参数以型号配置为准。新生成请求建议加 `Idempotency-Key: <本次请求UUID>`；超时先查任务，不换键自动重发。
+**用平台 API Key 调第 2 节返回的标准端点，不先调用报价接口。** 以下是普通生成示例；使用远程 Skill 编排文字时统一走第 9 节的 Chat 入口。新生成请求建议加 `Idempotency-Key: <本次请求UUID>`；超时先查任务，不换键自动重发。
 
-- **放行与扣费：** 可用积分不大于零，或可信的单次费用超过可用余额，拒绝新任务。按次计费（含流文本）以及以冻结规则可计算额度的媒体请求会在提交前预占适用额度；预占不是实扣。按 Token／阶梯计价的文本不按理论最大输出预占，正余额且 Key、模型和参数检查通过即可开始生成；结束后按核实的账单和冻结价格结算。实际费用超出原可用积分时，已获准的流不中止，新请求待充值恢复为正后再放行。
+- **放行与扣费：** 可用积分不大于零，或应预占额度超过可用余额，拒绝新任务。媒体必须先预占；按次计费的文本继续按现有规则预占。预占不是实扣。按 Token／阶梯计价的文本不按理论最大输出预占，正余额且 Key、模型和参数检查通过即可开始生成；结束后按核实的账单和冻结价格结算。实际费用超出原可用积分时，已获准的流不中止，新请求待充值恢复为正后再放行。
 - **流文本断连：** 平台能确认首个上游连接在发送 HTTP 请求前失败时，会在同一个平台任务内最多再连一次，不再预占或创建第二单。若可能已经发出、已见上游响应或已输出部分文本，不盲目重发。同一幂等键复查原任务，不重播已结束的流；用户如明确另发一次新生成，用新键，第二次可能单独计费。
-- **按秒计费的视频：** 已启用可选时长计费规则的模型，在请求带有合法时长（或运营配置提供默认时长）时按该时长预占；未提供时长且无默认值时，不猜测时长、不预占，按核实后的原单上游账单结算。零预占不等于免费，仍需可用余额为正且符合 Key 授权与额度要求。
-- **交付和结算分开：** 收到生成结果不表示扣费已完成。后台补查原单不需要客户端重发生成；上游还没出账时，任务可继续显示为待结算。
+- **并发入库：** 无预占且使用不限额 Key 的文本支持并行入库，其他请求仍按用户排队。等待期间取消请求不会创建任务；若请求已提交或结果不明，仍应按原幂等键核对。 服务端已减少入库数据库往返，客户端超时后仍需保留原幂等键。
+- **笑笑实时文本：** 不进入旧渠道的共享出站等待队列。平台自身的鉴权、钱包与请求保护照常；不能把断连或未知提交当成可安全重发。
+- **图片和视频：** 先预占，后提交。有效参数命中可信档位时按对应档预占；档位不明确时用可覆盖本请求的最高可信档。按秒计费使用合法请求时长或已确认的默认时长；均无时使用可信最大计费时长。不能可靠预占、余额或 Key 额度不足时不提交。笑笑视频取得任务 ID 后按冻结的可信价格立即扣费，随后按原单核实；不使用起步价或预占额代替实扣。文本流不采用上述媒体预占规则。
+- **交付和结算分开：** 收到生成结果不表示扣费已完成。后台以笑笑原提交响应的账单请求号核对消费记录；文本响应 ID、图片结果内的 ID、视频任务 ID 和边缘追踪号不能替代账单请求号。已按可信价格扣费时，交付仍可处理中或失败。缺少原单关联或上游还没出账时，账单核实可继续等待；无法确定价格的任务保持待结算。上游没有核实退款时不退还下游积分，不重发生成。
 
 **生成参数不是配置字段白名单。** 走同协议时，未配置的普通生成扩展字段尽量保留，由上游判断是否支持；如原生 Chat 的 `reasoning_effort`。已配置约束的字段按约束校验。协议转换无法表达的字段、托管资源引用以及影响安全、计费或幂等性的保留字段不在透传范围内。新参数能发送不代表该型号一定支持，也不改变平台上传、输出、时长等硬限制。
 
@@ -76,7 +126,7 @@ OpenAI SDK 的 `baseURL` 为 `https://api.yuchuangworks.com/v1`；Claude、Gemin
 | 文生视频 | 动作描述 + 模型要求的视频参数 | `/v1/videos`，不传参考素材 |
 | 视频生视频 | 源视频 + 修改描述 | `/v1/videos`，选择支持 `videos` 输入的生成模型；不是超分 |
 
-以下六种场景共享第 9 节的 Skill 模块：默认不带 Skill，需要时附加同一个 `skill` 对象，不换端点。
+以下是普通生成场景。需要 Skill 的资产或视频，先按第 9 节编排提示词，再把结果送到对应媒体接口，不在媒体请求附加 `skill`。
 
 ### 文生文
 
@@ -135,7 +185,7 @@ Content-Type: application/json
 
 只传画面描述，不上传源图。下面是 OpenAI Images 格式；有即时图片结果可直接保存，异步任务按第 5 节查询。
 
-若上游同步返回图片字节、但没有可供后续读取的可信链接或任务 ID，平台在原始 `POST` 响应返回 `200` 和 `data[0].b64_json`（Gemini 使用 `inlineData`）。客户端应直接保存这些字节，即使请求了 `response_format: "url"`；这种结果不提供后续下载，幂等重放也不重传图片。收到 `202` 时才按异步任务处理。
+若上游同步返回图片字节、但没有可供后续读取的可信链接或任务 ID，平台校验上游 `b64_json` 的 Base64、图片格式和大小后，在原始 `POST` 响应返回 `200` 和 `data[0].b64_json`（Gemini 使用 `inlineData`）。客户端应直接保存这些字节，即使请求了 `response_format: "url"`；这种结果不提供后续下载，幂等重放也不重传图片。收到 `202` 时才按异步任务处理。
 
 ```http
 POST /v1/images/generations
@@ -148,6 +198,8 @@ Content-Type: application/json
 ### 图生图
 
 上传原图并描述要改什么。下面是 OpenAI Images 格式的 multipart 请求，不把本机文件路径写进 JSON。若模型公布的是 Gemini 图片端点，文生图和图生图都用 `:generateContent`，按其配置提交 `contents` 和 `generationConfig`；图生图在文本之后附加合规的 `inlineData` 源图，不调用 OpenAI 的编辑路径。
+
+同一个公开模型名可以同时有文生图和图生图。请以模型返回的 `modes` 和 `api` 为准，不用顶层 `capability` 推断所有图片调用方式。图生图需要原图；可用格式和单文件限制以对应接口公布的 `image_upload` 为准，同时受平台总请求体上限约束。
 
 ```bash
 curl 'https://api.yuchuangworks.com/v1/images/edits' \
@@ -240,7 +292,13 @@ Authorization: Bearer <access_token>
 
 `200` 返回 `items`、`next_cursor`、`status_counts`。`type` 区分 `text`、`image`、`video`；`status` 为任务流转状态，`delivery_status`（`pending`、`delivered`、`unconfirmed`、`failed`、`closed`）与 `settlement_status`（`awaiting_evidence`、`awaiting_bill`、`pending`、`settled`、`not_applicable`）分别说明交付和账务。`actual_charged_points` 或 `due_points` 为 `null` 代表该金额尚无依据，不是 0。存在 `progress` 时显示进度。翻页须沿用筛选条件及 `next_cursor`。
 
-运营端 `GET /api/v1/admin/generations` 的可选 `status_reason` 和 `review_reason` 是平台归类的原因代码，不是上游原始报错。例如 `submit_timeout_unconfirmed` 是平台未确认上游受理而结束；`charged_undelivered` 是已入账但交付未确认。用 `settlement_status` 查询财务待办，`needs_review=true` 查询与运营概览一致的交付待办；详情的 `can_close` / `can_manually_settle` 分别控制可用操作。
+已关联上游任务 ID 的图片和视频继续按原任务状态更新，平台不会因运行过久自动关单。临时查单超时不会使原任务终止；上游没有提供百分比时，只显示状态，不推算进度。
+
+运营端 `GET /api/v1/admin/generations` 的可选 `status_reason` 和 `review_reason` 是平台归类的原因代码，不是上游原始报错。例如 `submit_timeout_unconfirmed` 是平台未确认上游受理而结束；`charged_undelivered` 是已入账但交付未确认。用 `settlement_status` 查询财务待办；其中账务 `failed` 表示人工终止了未核实的结算，未扣款、上游费用仍未知，与任务交付状态独立。`needs_review=true` 查询与运营概览一致的交付待办；详情的 `can_close` / `can_manually_settle` 分别控制可用操作。
+
+运营任务详情 `GET /api/v1/admin/generations/:id` 可返回 `billing_details` 和 `settlement_reason`。`billing_details` 只投影接单时的计费方式和依据、已记录的输入／输出／总 Token、计数来源，以及精确核实原单后的 `statement_confirmed` 与 `matched_tier`。`usage_source: response` 表示生成回传，而非上游账单 Token；原单已核对也不改变计数来源。缺少证据的字段省略。`settlement_reason` 可为 `missing_request_id`、`awaiting_statement`、`awaiting_charge` 或 `awaiting_evidence`。图片、视频仍使用 `details` 中已记录的媒体参数；详情查询不写账、不拉取上游日志，也不回填历史。
+
+运营列表的 `refundable` 在任务计费已核实、钱包实际入账且仍有未退积分时为 `true`，无需上游退款证据。`POST /api/v1/admin/generations/:id/refund` 会在事务内再次检查同一条件；没有符合条件的实扣积分时返回 `409 GENERATION_NOT_REFUNDABLE`。退还会返还用户钱包及关联 API Key 的额度。运营测试用图片没有用户任务扣款，也不会产生下游退款。
 
 **点开某条任务**时，图片和视频共用详情路径。任务 ID 用列表的 `id` 或生成回执的 `task_id`；不是模型 ID 或上游任务号。
 
@@ -271,7 +329,7 @@ Authorization: Bearer <access_token>
 
 ### 网页购买积分（需启用微信支付）
 
-以下购买接口使用用户网页登录会话，不能使用平台 API Key。`GET /api/v1/payments/status` 返回 `{ "enabled": true }` 或 `{ "enabled": false }`，关闭时不开放购买接口。
+以下购买接口使用用户网页登录会话，不能使用平台 API Key。`GET /api/v1/payments/status` 返回 `enabled` 和 `history_available`。前者表示支付操作是否启用，后者表示运营历史订单查询是否可用。关闭支付时不开放购买和退款接口，运营仍可查询历史订单。
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
@@ -279,6 +337,8 @@ Authorization: Bearer <access_token>
 | POST | `/api/v1/me/payment-orders` | JSON `{ "packageId": "<UUID>" }`，须带 `Idempotency-Key`。返回订单，可能暂时没有 `codeUrl`。 |
 | GET | `/api/v1/me/payment-orders` | 当前用户的订单，格式 `{items: [...], next_cursor?: "..."}`。 |
 | GET | `/api/v1/me/payment-orders/:id` | 查本人订单。用于付款后轮询到账；不要以客户端扫码或微信页面跳转判定到账。 |
+
+运营会话可通过 `GET /api/v1/admin/payment-orders` 和 `GET /api/v1/admin/payment-orders/:id` 查询微信历史订单，查询支持用户名、订单号、状态、时间和游标筛选。支付关闭时仍可只读查询，查单和退款操作需要支付服务启用。
 
 金额字段 `basePriceFen`、`serviceFeeFen` 和 `priceFen` 分别是基础售价、平台手续费及合计，均为整数人民币分；订单按下单时的快照入账。`codeUrl` 仅在订单待付且有效时出现；请求结果不确定时，重用原幂等键，不能以新订单规避待确认状态。支付与退款回执由服务端验真，退款记录以订单详情为准。
 
@@ -305,40 +365,89 @@ Content-Type: application/json
 
 ## 8. Skill 获取
 
-登录后即可展示 Skill 选择器，不用填 API Key。先取阶段，再按选中的阶段获取列表：
+交给桌面开发 AI 的任务提示词及参数矩阵，见 [Wails 远程 Skill 接入提示词](Wails-Skill接入说明.md)。
 
-```http
-GET /api/v1/skills/stages
-Authorization: Bearer <access_token>
-```
+**目录统一用 `GET /api/v1/skills`，携带用户登录 Token。** 不带查询参数返回阶段 `items` 和场景 `scenes`；带 `stage` 及场景所需的 `phase`、`source_mode` 或 `asset_kind` 返回 `items:[{id,kind,label,preview_url?}]`；带 `preview=<选项ID>` 返回样图字节，不与阶段参数混用。存在 `preview_url` 时用同一登录 Token 自动加载，只供展示。旧的 `/skills/stages`、`/skills/options`、`/skills/previews/:id` 和 `/v1/skills` 目录不再提供。客户端不下载私有手册正文。
 
-```http
-GET /api/v1/skills/options?stage=script
-Authorization: Bearer <access_token>
-```
+## 9. Skill 调用：统一文字入口
 
-例如列表可返回 `{"items":[{"id":"story.wuxia","kind":"story","label":"武侠","preview_url":"/api/v1/skills/previews/story.wuxia"}]}`。界面显示 `label`、按 `kind` 分组。**有 `preview_url` 就随列表自动加载封面，不用用户再点一次。** JSON 返回的是图片地址，不包含图片数据；实际图片请求如下，同样用登录 Token：
-
-```http
-GET /api/v1/skills/previews/story.wuxia
-Authorization: Bearer <access_token>
-```
-
-无图就只展示文字。封面只供展示，不作为生成素材。**客户端接口不提供 Skill 正文、私有提示词或手册下载。**
-
-## 9. Skill 使用：六种创作共用的可选模块
-
-客户端先从第 8 节的目录读取 Skill 选择项，再把**阶段 ID、选项 ID 和适用的阶段配置**组装到一个 `skill` 对象。不需要为六种创作重复实现 Skill，也不需要请求或上传手册正文。没选时直接用第 3 节的请求；选了时**路径、API Key 和响应协议不变，仅加 `skill`**。例如：
+**所有远程 Skill 都使用 `POST /v1/chat/completions`。** 通过 JSON 顶层 `skill` 参数选择场景，不为不同场景切换请求地址。服务器默认按 Wails 规则装配；不带 `skill` 时按普通聊天处理。客户端继续提供原任务契约、材料和校验，不重复附上由服务器装配的手册。示例：
 
 ```http
 POST /v1/chat/completions
 Authorization: Bearer <平台 API Key>
 Content-Type: application/json
 
-{"model":"<模型ID>","messages":[{"role":"user","content":"根据下面的大纲写一场戏：……"}],"stream":false,"skill":{"stage":"script","option_ids":["story.wuxia"]}}
+{"model":"<公开文字模型ID>","messages":[{"role":"system","content":"<Wails 原任务契约，不含已迁移手册>"},{"role":"user","content":"<本集原文和项目事实>"}],"stream":false,"skill":{"stage":"script","source_mode":"novel","episode":1,"option_ids":["story.drama"]}}
 ```
 
-- `stage` 用阶段 ID，`option_ids` 只传该阶段列表里的选项 ID，每种 `kind` 最多选一项。没有选项可省略 `option_ids`。整理已有剧本可传 `source_mode:"script"`。
-- 文生文选适用的文字创作阶段；文生图、图生图用 `stage:"asset_prompt"` 并传阶段允许的 `asset_kind`（如 `scene`）；图生视频、文生视频和视频生视频都用 `stage:"video_prompt"`。纯视频超分不带 Skill。
-- multipart 请求加一个名为 `skill` 的**文本字段**，例如 `--form-string 'skill={"stage":"asset_prompt","asset_kind":"scene"}'`，不上传 Skill 文件或封面。
-- 手册由服务端按 ID 装配。选项不可用时刷新列表让用户重新选，不静默去掉 Skill 后重发。
+| 操作 | `skill` 参数 | 选项类型 |
+|---|---|---|
+| 大纲／编剧 | `stage: outline` 或 `script`；`source_mode` 可为 `novel`、`idea`、`poem`、`news`、`sequel`、`script`，默认 `novel`；编剧可传正整数 `episode`，仅 `1` 启用首集规则 | 大纲可选题材；编剧可选题材、时代、画风、摄影；成品剧本拆分／整理不接受风格选项 |
+| 实体／衍生 | `stage: entities` 或 `derivatives` | 实体可选题材、画风、时代；衍生无选项 |
+| 直接分镜初稿 | `stage: storyboard, phase: draft` | 无选项、不注入内置手册 |
+| 定切点摄影／组内摄影切镜 | `stage: storyboard`，分别使用 `phase: photography` 或 `direct_photography` | 可选一个摄影包 |
+| 资产图提示词 | `stage: asset_prompt`；`asset_kind` 为 `character`、`scene` 或 `prop` | 可选画风、时代、题材；仅场景可选摄影 |
+| 定稿视频提示词精修 | `stage: video_prompt, phase: locked_refinement` | 可选视频协议；省略时用通用协议 |
+
+`option_ids` 每类最多一个、最多四个，使用目录返回的稳定 ID；可省略。`profile` 可省略，若仍发送只接受 `wails-v1`，不再切换旧逻辑。`stream` 与普通 Chat 一致；建议每次逻辑调用发送稳定的 `Idempotency-Key`，超时后不要换键重发。非法组合返回参数错误；手册不可用时刷新目录，不要静默改用无 Skill 请求。
+
+同步文本请求没有平台应用层的固定首包或总时限；上游正常返回结束事件或关闭时结束。流式客户端应持续读取，不用短的总请求时限截断正常生成。代理或网络断开仍可能中止交付。客户端断开后，平台短暂读取原请求以保存计费证据；拿到 `X-Generation-Job-Id` 时可查原任务，不自动重发。
+
+仓库的公网 Nginx 配置默认允许 **600 秒**未读到后端响应数据；Chat Completions、Messages、Responses 和 Gemini 标准生成端点仍为 **24 小时**。这是代理读取空闲上限，不是请求总时限；代理超时也不代表上游生成被取消。线上生效值以实际部署配置为准。
+
+**最终出图、出视频只传编排后的提示词，不带 `skill`。** 旧的 `/generations`、Responses、Messages、Gemini、图片和视频端点不再接受 `skill`；它们的普通模型调用不受影响。桌面仍须在实际文字调用点接入，并保留原本的断点、结构校验和回填逻辑。
+
+工作台用于预览服务器的解析结果，不代表桌面所有实际调用点都已切换为远程。客户端只在已核对的生产调用点启用远程装配，失败不自动换路径重发。
+
+### 运营：查看手册与无费用复测
+
+运营会话可访问 `GET /api/v1/admin/skill-library` 查看索引，再传 `?path=<目录返回的路径>` 查看完整正文和生效修订。`POST /api/v1/admin/skill-rehearsal` 用同一套 `skill` 参数（字段直接放在 JSON 根对象）做无费用装配复测，返回手册路径、修订、使用片段 `part` 和字节数；不返回拼接提示词、不调用模型、不创建任务、不扣积分。
+
+运营场景选项使用 `GET /api/v1/admin/skill-options?stage=…`（可带 `phase`、`asset_kind`、`source_mode`），与用户目录共用选择规则，但使用运营 Token 和运营样图地址。工作台的上传、卡片编辑、手册保存和删除接口已下线；已有正文与历史不删除。真实调用记录仍由 `GET /api/v1/admin/skill-runs` 查看。
+
+人工结束未核实的文本结算后，`settlement_status=failed` 表示结算已终止。已交付结果仍可按原任务状态读取；结束操作不扣费、不退款，也不证明上游费用为零。
+
+笑笑账单可在 `other` 中返回 `billing_mode=tiered_expr`、`billing_unit=token`、`matched_tier` 和 `cache_tokens`。平台保留这些账单证据，最终积分以核实的 `quota` 换算并加价。
+
+笑笑视频账单的 `usage_facts.billable_seconds` 和 `seconds` 分别保留，分辨率来自 `usage_facts.resolution`。原单核账按请求号、型号及账单提供的任务号匹配，积分按实际 quota 换算。
+
+视频实际时长、分辨率或画幅与请求不同不会导致交付失败。完成状态及原任务身份核对后，视频文件仍须有效。快速计费优先使用响应中的实际用量，最终以原单消费账单为准。
+
+笑笑价格策略响应可返回 `video_base_pricing`（基础价、分辨率价格及按次固定费）和 `reference_video_pricing`（参考视频费率及未知时长回退策略）。字段缺失表示未解析出对应证据。
+
+运营模型列表的 `xiaoxiao_catalog_details` 包含目录协议、接口、参数、媒体限制及报价证据。该字段不表示已发布执行能力。视频报价可使用 `per_request` 或 `per_second`，两者不可直接比较。
+
+- 运营列表可使用 `xiaoxiao_catalog_rate_estimates` 展示按加价百分比计算的目录参考价。文本草稿参考价与已发布售价分别展示。
+
+### 媒体任务状态与计费
+
+笑笑图片生成与编辑分别使用其对应上游接口。平台验证结果图片后提供下载；账单已扣费不代表图片已交付。
+
+查询已有媒体任务状态也会唤醒尚未核账的原单补查。状态接口不等待账单，不会重新提交生成。
+
+`GET /v1/videos/{id}` 和 `GET /v1/videos/{id}/content` 中的 ID 使用平台返回的任务 ID。图片结果通过 `GET /v1/images/generations/{id}/content` 获取。任务状态和计费独立更新，任务完成后无需等待最终账单即可获取已验证的资源。上游明确错误会返回对应的可公开错误信息；存在上游标识时后台仍会继续核账。
+
+
+用户端积分记录的每项包含 `key_alias`、`stream`、`input_tokens`、`output_tokens`、`cache_read` 和 `task_seconds`。未记录的数值及请求模式为 `null`。接口仅返回当前用户的任务，积分仍以十进制字符串返回。
+
+运营端 `GET /api/v1/admin/recharge-summary` 接受 `username`、`from`、`to`、`source`、`status`、`order_no`，返回全量匹配的 `points` 与 `paid_amount` 十进制字符串。时间按创建时间，结束时间不包含边界。汇总采用原始发放和实付金额，包含后续冲正或退款的原记录。
+
+### 笑笑视频模型配置
+
+已配置并上架的视频模型通过 `POST /v1/videos` 请求。可用参数及其取值以平台模型详情为准。分辨率请使用模型公开配置中的值。任务状态和资源通过 `GET /v1/videos/{id}` 与 `GET /v1/videos/{id}/content` 获取。任务接受与最终账单确认分别更新。
+
+### 运营历史统计的账务字段
+
+`GET /api/v1/admin/overview/history` 的 `finance` 保留 `matched_upstream_usd`、`verified_difference_usd` 字段名，每日趋势另含 `matched_points_usd`。金额按人民币统计，折值按 1 积分 = 1 元计算。仅统计成功且全部调用账单和钱包记录匹配的任务。笑笑需有对应的账单确认记录，历史 AICost 需有冻结费率。无可比任务时金额为 `null`，每日覆盖率见 `coverage_ratio`。
+
+`GET /api/v1/wallet/consumption` 的记录可包含 `billing_details`，其字段为 `mode`、`matched_tier`、`usage` 和 `tiers`。阶梯包含 `label`、`matched` 和平台积分 `rates`（`label`、`points`、`unit`）。接口不返回供应商成本、加价比例或上游请求标识。
+
+积分消耗记录新增可选字段 `request_mode` 和 `media_usage`。前者为流式、非流式、同步或异步。后者可包含 `images`、`billable_seconds`、`video_seconds`、`resolution`。仅返回已记录且可公开的结果信息，历史缺失时省略。视频时长与计费秒数分别记录。
+
+任务接口的可选 `icon` 可返回 `hailuo` 或 `wan` 等本地图标标识，客户端可使用内置资源展示。
+
+笑笑任务原单核实且积分入账后，后台不再复查计费或自动退款。未核实或已核实但尚未入账的任务继续处理，任务交付状态独立更新。
+
+
+运营账务筛选的 processing 包含等待证据、账单及入账。settled 仅匹配已结算，not_applicable 可单独查询无需结算的任务。界面将内部账务状态归为待结算、已结算、已终止，未发生结算的任务显示横线。

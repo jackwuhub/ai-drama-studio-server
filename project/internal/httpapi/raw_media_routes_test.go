@@ -15,11 +15,11 @@ import (
 	"strings"
 	"testing"
 
-	"ai-drama-studio-server/internal/aicost"
 	"ai-drama-studio-server/internal/apikey"
 	"ai-drama-studio-server/internal/generation"
 	"ai-drama-studio-server/internal/jobs"
 	"ai-drama-studio-server/internal/requestlimit"
+	"ai-drama-studio-server/internal/upstreammedia"
 	"github.com/gin-gonic/gin"
 )
 
@@ -67,6 +67,20 @@ func TestRawMediaStatusPublishesVerifiedResultBeforeSettlement(t *testing.T) {
 	}
 }
 
+func TestRawImageDefaultsToAuthenticatedContentURL(t *testing.T) {
+	for _, protocol := range []generation.RawMediaProtocol{generation.RawImageGeneration, generation.RawImageEdit} {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", nil)
+		result := generation.SubmitResult{JobID: testRawMediaJob, Status: "settlement_pending", Output: []byte(`{"download_available":true}`)}
+		writeRawMedia(c, &rawMediaRoutesFake{}, "owner-user", "owner-key", protocol, result, nil, "")
+		want := `"url":"/v1/images/generations/` + testRawMediaJob + `/content"`
+		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), want) || strings.Contains(w.Body.String(), `"b64_json"`) {
+			t.Fatalf("%s did not default to the platform result URL: %d %s", protocol, w.Code, w.Body.String())
+		}
+	}
+}
+
 func TestRawImageInlineOnlyIsDeliveredOnPOST(t *testing.T) {
 	var pixels bytes.Buffer
 	if err := png.Encode(&pixels, image.NewRGBA(image.Rect(0, 0, 2, 3))); err != nil {
@@ -98,7 +112,7 @@ func TestRawImageInlineOnlyIsDeliveredOnPOST(t *testing.T) {
 	}
 }
 
-func TestRawImageSizeErrorsDistinguishFileAndRequestLimits(t *testing.T) {
+func TestRawImageParserLeavesSlotSizeToSavedConfiguration(t *testing.T) {
 	router := gin.New()
 	service := &rawMediaRoutesFake{}
 	RegisterKeyRawMediaRoutes(router.Group("/v1", func(c *gin.Context) {
@@ -116,12 +130,15 @@ func TestRawImageSizeErrorsDistinguishFileAndRequestLimits(t *testing.T) {
 	if err := w.Close(); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := readRawImageEdit(bytes.NewReader(form.Bytes()), w.Boundary()); err != nil {
+		t.Fatalf("multipart parser still rejects a file above the old 764 KiB limit: %v", err)
+	}
 	for _, tc := range []struct {
 		path, contentType, body, message string
 		length                           int64
 	}{
-		{"/v1/images/edits", w.FormDataContentType(), form.String(), "图片编辑单文件不能超过 764 KiB", int64(form.Len())},
-		{"/v1/images/generations", "application/json", "{}", aicost.ImageRequestTooLargeMessage, requestlimit.GenerationBytes + 1},
+		{"/v1/images/edits", w.FormDataContentType(), form.String(), upstreammedia.ImageRequestTooLargeMessage, requestlimit.GenerationBytes + 1},
+		{"/v1/images/generations", "application/json", "{}", upstreammedia.ImageRequestTooLargeMessage, requestlimit.GenerationBytes + 1},
 	} {
 		req := httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(tc.body))
 		req.ContentLength = tc.length
@@ -187,7 +204,7 @@ func TestRawMediaRoutesActorWireIdempotencyAndFixedPaths(t *testing.T) {
 	if w := call("POST", "/v1/videos", "owner-key", "multipart/form-data; boundary=test", "", nil); w.Code != 422 || len(service.submission) != 1 {
 		t.Fatalf("empty multipart body: %d %s", w.Code, w.Body)
 	}
-	if w := call("POST", "/v1/images/generations", "owner-key", "multipart/form-data; boundary=test", "", nil); w.Code != 415 || len(service.submission) != 1 {
+	if w := call("POST", "/v1/images/generations", "owner-key", "multipart/form-data; boundary=test", "", nil); w.Code != 415 || len(service.submission) != 1 || !strings.Contains(w.Body.String(), "/v1/images/edits") {
 		t.Fatalf("unexpected multipart protocol support: %d %s", w.Code, w.Body)
 	}
 	if w := call("POST", "/v1beta/models/model:streamGenerateContent", "owner-key", "application/json", `{}`, nil); w.Code != 404 {
@@ -233,6 +250,43 @@ func TestRawMediaMultipartUsesOneFileNoSilentLoss(t *testing.T) {
 	}
 }
 
+func TestRawImageMultipartPreservesAllReferencesInOrder(t *testing.T) {
+	for _, count := range []int{2, requestlimit.ImageEditReferences + 1} {
+		var body bytes.Buffer
+		w := multipart.NewWriter(&body)
+		writeVideoTestField(t, w, "model", "image-model")
+		writeVideoTestField(t, w, "n", "1")
+		writeVideoTestField(t, w, "output_format", "jpeg")
+		var expected []string
+		for i := 0; i < count; i++ {
+			data := strings.Repeat("image fixture", i+1)
+			writeVideoTestFile(t, w, "image[]", "fixture.png", "image/png", data)
+			expected = append(expected, base64.StdEncoding.EncodeToString([]byte(data)))
+		}
+		closeVideoTestForm(t, w)
+		raw, err := readRawImageEdit(&body, w.Boundary())
+		if count > requestlimit.ImageEditReferences {
+			if err == nil {
+				t.Fatal("oversized image count accepted")
+			}
+			continue
+		}
+		var fields struct {
+			Images []string `json:"images"`
+			N      int      `json:"n"`
+			Format string   `json:"output_format"`
+		}
+		if err != nil || json.Unmarshal(raw, &fields) != nil || len(fields.Images) != count || fields.N != 1 || fields.Format != "jpeg" {
+			t.Fatalf("missing or mistyped image fields: %s (%v)", raw, err)
+		}
+		for i, image := range fields.Images {
+			if image != expected[i] {
+				t.Fatalf("fixture %d out of order", i)
+			}
+		}
+	}
+}
+
 func TestRawVideoMultipartCarriesCanonicalFieldsAndPrivateFiles(t *testing.T) {
 	var body bytes.Buffer
 	w := multipart.NewWriter(&body)
@@ -267,6 +321,21 @@ func TestRawVideoMultipartCarriesCanonicalFieldsAndPrivateFiles(t *testing.T) {
 		if file.Field != "audio_reference" || file.Filename != want[0] || file.ContentType != "audio/wav" || string(file.Data) != want[1] {
 			t.Fatalf("wrong file at position %d", i)
 		}
+	}
+}
+
+func TestRawVideoMultipartKeepsTypedAudioSeparateFromAudioSource(t *testing.T) {
+	var body bytes.Buffer
+	w := multipart.NewWriter(&body)
+	writeVideoTestField(t, w, "model", "video-model")
+	writeVideoTestField(t, w, "audio", "false")
+	writeVideoTestField(t, w, "quality", "provider-tier")
+	writeVideoTestField(t, w, "reference_mode", "element")
+	writeVideoTestFile(t, w, "audio_url", "fixture.wav", "audio/wav", "fixture bytes")
+	closeVideoTestForm(t, w)
+	payload, files, err := readRawVideoMultipart(&body, w.Boundary(), func(name string) (string, error) { return name, nil })
+	if err != nil || string(payload) != `{"audio":false,"model":"video-model","quality":"provider-tier","reference_mode":"element"}` || len(files) != 1 || files[0].Field != "audio_url" {
+		t.Fatalf("mistyped settings or file routing: %s files=%d (%v)", payload, len(files), err)
 	}
 }
 
@@ -492,5 +561,18 @@ func closeVideoTestForm(t *testing.T, w *multipart.Writer) {
 	t.Helper()
 	if err := w.Close(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestRawMediaForwardsUpstreamError(t *testing.T) {
+	for _, status := range []int{422, 429, 500} {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", nil)
+		result := generation.SubmitResult{JobID: testRawMediaJob, Status: "failed", UpstreamHTTPStatus: status, UpstreamErrorBody: []byte(`{"error":{"code":"invalid_parameter","message":"Invalid resolution","param":"resolution"}}`)}
+		writeRawMedia(c, &rawMediaRoutesFake{}, "owner-user", "owner-key", generation.RawVideo, result, generation.ErrReconciliation, "")
+		if w.Code != status || !strings.Contains(w.Body.String(), "Invalid resolution") || !strings.Contains(w.Body.String(), "resolution") || c.Writer.Header().Get("X-Generation-Job-Id") != testRawMediaJob {
+			t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+		}
 	}
 }

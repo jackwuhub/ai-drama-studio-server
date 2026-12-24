@@ -93,6 +93,7 @@ type Generation struct {
 	ModelID             string              `json:"model_id,omitempty"`
 	Icon                string              `json:"icon,omitempty"`
 	Status              string              `json:"status"`
+	StatusReason        string              `json:"status_reason,omitempty"`
 	DeliveryStatus      string              `json:"delivery_status"`
 	SettlementStatus    string              `json:"settlement_status"`
 	ChargedPoints       string              `json:"charged_points"`
@@ -110,42 +111,48 @@ type Generation struct {
 }
 
 type AdminJob struct {
-	ID                  string    `json:"id"`
-	Username            string    `json:"username"`
-	Type                string    `json:"type"`
-	Model               string    `json:"model"`
-	ModelID             string    `json:"model_id,omitempty"`
-	Icon                string    `json:"icon,omitempty"`
-	Status              string    `json:"status"`
-	StatusReason        string    `json:"status_reason,omitempty"`
-	DeliveryStatus      string    `json:"delivery_status"`
-	ReviewReason        string    `json:"review_reason,omitempty"`
-	SettlementStatus    string    `json:"settlement_status"`
-	ChargedPoints       string    `json:"charged_points"`
-	ActualChargedPoints *string   `json:"actual_charged_points"`
-	RefundedPoints      string    `json:"refunded_points"`
-	Refundable          bool      `json:"refundable"`
-	ReservedPoints      string    `json:"reserved_points"`
-	DuePoints           *string   `json:"due_points"`
-	UpstreamConsumeRaw  *string   `json:"upstream_consume_raw"`
-	UpstreamRefundRaw   *string   `json:"upstream_refund_raw"`
-	UpstreamNetUSD      *string   `json:"upstream_net_usd"`
-	CreatedAt           time.Time `json:"created_at"`
+	ID                  string     `json:"id"`
+	Username            string     `json:"username"`
+	Type                string     `json:"type"`
+	Model               string     `json:"model"`
+	ModelID             string     `json:"model_id,omitempty"`
+	Icon                string     `json:"icon,omitempty"`
+	Status              string     `json:"status"`
+	StatusReason        string     `json:"status_reason,omitempty"`
+	DeliveryStatus      string     `json:"delivery_status"`
+	ReviewReason        string     `json:"review_reason,omitempty"`
+	SettlementStatus    string     `json:"settlement_status"`
+	ChargedPoints       string     `json:"charged_points"`
+	ActualChargedPoints *string    `json:"actual_charged_points"`
+	RefundedPoints      string     `json:"refunded_points"`
+	Refundable          bool       `json:"refundable"`
+	ReservedPoints      string     `json:"reserved_points"`
+	DuePoints           *string    `json:"due_points"`
+	UpstreamConsumeRaw  *string    `json:"upstream_consume_raw"`
+	UpstreamRefundRaw   *string    `json:"upstream_refund_raw"`
+	UpstreamNetUSD      *string    `json:"upstream_net_usd"`
+	CreatedAt           time.Time  `json:"created_at"`
+	ResultState         string     `json:"result_state,omitempty"`
+	ResultExpiresAt     *time.Time `json:"result_expires_at,omitempty"`
 }
 
 // AdminMediaDetail supplements the operator list without adding any result
 // retrieval information, user content, or extra billing data.
 type AdminMediaDetail struct {
-	ID                string             `json:"id"`
-	Type              string             `json:"type"`
-	Details           *GenerationDetails `json:"details,omitempty"`
-	UpstreamRequestID string             `json:"upstream_request_id,omitempty"`
-	CanManuallySettle bool               `json:"can_manually_settle,omitempty"`
-	CanClose          bool               `json:"can_close,omitempty"`
-	Status            string             `json:"status,omitempty"`
-	DeliveryStatus    string             `json:"delivery_status,omitempty"`
-	StatusReason      string             `json:"status_reason,omitempty"`
-	ReviewReason      string             `json:"review_reason,omitempty"`
+	ID                string               `json:"id"`
+	Type              string               `json:"type"`
+	Details           *GenerationDetails   `json:"details,omitempty"`
+	UpstreamRequestID string               `json:"upstream_request_id,omitempty"`
+	CanManuallySettle bool                 `json:"can_manually_settle,omitempty"`
+	CanClose          bool                 `json:"can_close,omitempty"`
+	Status            string               `json:"status,omitempty"`
+	DeliveryStatus    string               `json:"delivery_status,omitempty"`
+	StatusReason      string               `json:"status_reason,omitempty"`
+	ReviewReason      string               `json:"review_reason,omitempty"`
+	BillingDetails    *AdminBillingDetails `json:"billing_details,omitempty"`
+	SettlementReason  string               `json:"settlement_reason,omitempty"`
+	ResultState       string               `json:"result_state,omitempty"`
+	ResultExpiresAt   *time.Time           `json:"result_expires_at,omitempty"`
 }
 
 type UserFilter struct {
@@ -297,7 +304,7 @@ func validStatus(status string) bool {
 
 func validAdminFilter(f AdminFilter) bool {
 	switch f.SettlementStatus {
-	case "", "not_applicable", "processing", "awaiting_evidence", "awaiting_bill", "pending", "settled":
+	case "", "not_applicable", "processing", "awaiting_evidence", "awaiting_bill", "pending", "settled", "failed":
 	default:
 		return false
 	}
@@ -338,10 +345,11 @@ func (s *Service) UserList(ctx context.Context, owner string, f UserFilter, curs
 	}
 	r := readRepository{q: s.reader()}
 	var counts map[string]int64
+	countSQL, keyCountSQL := userStatusCountsSQL, userKeyStatusCountsSQL
 	if f.APIKeyID == "" {
-		counts, err = r.statusCounts(ctx, userStatusCountsSQL, owner, f.Type, f.DownloadAvailable)
+		counts, err = r.statusCounts(ctx, countSQL, owner, f.Type, f.DownloadAvailable)
 	} else {
-		counts, err = r.statusCounts(ctx, userKeyStatusCountsSQL, owner, f.Type, f.DownloadAvailable, f.APIKeyID)
+		counts, err = r.statusCounts(ctx, keyCountSQL, owner, f.Type, f.DownloadAvailable, f.APIKeyID)
 	}
 	if err != nil {
 		return Page[Generation]{}, err
@@ -373,7 +381,8 @@ func (s *Service) UserDetail(ctx context.Context, owner, id string) (Generation,
 	if !validID(owner) || !validID(id) || s == nil || s.pool == nil {
 		return Generation{}, ErrInvalid
 	}
-	j, err := (readRepository{q: s.reader()}).userDetail(ctx, owner, id)
+	r := readRepository{q: s.reader()}
+	j, err := r.userDetail(ctx, owner, id)
 	return publicDetail(j, err)
 }
 
@@ -381,7 +390,8 @@ func (s *Service) KeyDetail(ctx context.Context, owner, key, id string) (Generat
 	if !validID(owner) || !validID(key) || !validID(id) || !s.Available() {
 		return Generation{}, ErrInvalid
 	}
-	j, err := (readRepository{q: s.reader()}).keyDetail(ctx, owner, key, id)
+	r := readRepository{q: s.reader()}
+	j, err := r.keyDetail(ctx, owner, key, id)
 	return publicDetail(j, err)
 }
 
@@ -411,7 +421,8 @@ func (s *Service) AdminGenerationDetail(ctx context.Context, id string) (AdminMe
 	if !validID(id) || !s.Available() {
 		return AdminMediaDetail{}, ErrInvalid
 	}
-	j, err := (readRepository{q: s.reader()}).adminUpstreamDetail(ctx, id)
+	r := readRepository{q: s.reader()}
+	j, err := r.adminUpstreamDetail(ctx, id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return AdminMediaDetail{}, ErrNotFound
 	}
@@ -436,7 +447,8 @@ func (s *Service) AdminList(ctx context.Context, f AdminFilter, cursor string, l
 		return Page[AdminJob]{}, ErrInvalid
 	}
 	r := readRepository{q: s.reader()}
-	counts, err := r.statusCounts(ctx, adminStatusCountsSQL, f.Username, f.Type, f.From, f.To, f.ModelID, f.OfferingID, f.SettlementStatus, f.NeedsReview)
+	countSQL := adminStatusCountsSQL
+	counts, err := r.statusCounts(ctx, countSQL, f.Username, f.Type, f.From, f.To, f.ModelID, f.OfferingID, f.SettlementStatus, f.NeedsReview)
 	if err != nil {
 		return Page[AdminJob]{}, err
 	}

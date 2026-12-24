@@ -5,17 +5,65 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"image"
 	"image/png"
 	"io"
 	"net/http"
 	"testing"
+	"time"
 
 	"ai-drama-studio-server/internal/aicost"
 	"ai-drama-studio-server/internal/models"
 	"ai-drama-studio-server/internal/pricing"
 	"ai-drama-studio-server/internal/textstream"
+	"ai-drama-studio-server/internal/upstreammedia"
 )
+
+func TestXiaoxiaoSettlementRejectsInferredRequestCharge(t *testing.T) {
+	s := &Service{} // A wrong decision would try to access a missing DB.
+	expires := time.Now().Add(time.Hour)
+	for _, tc := range []struct {
+		capability, task string
+		unit             pricing.Unit
+		observation      observedGeneration
+	}{
+		{"text", "", pricing.Request, observedGeneration{}},
+		{"text", "", pricing.Token, observedGeneration{UsageUnavailable: true}},
+		{"image_generation", "", pricing.Request, observedGeneration{Reference: "https://api.xiaoxiao.lat/image.png", Expires: &expires}},
+		{"image_generation", "async-task", pricing.Request, observedGeneration{Reference: "https://api.xiaoxiao.lat/image.png", Expires: &expires, ResultWidth: 1024, ResultHeight: 1024}},
+		{"image_edit", "", pricing.Request, observedGeneration{InlineResponse: true}},
+	} {
+		d := dispatchRecord{Scope: models.XiaoxiaoCatalogScope, Capability: tc.capability, TaskID: tc.task}
+		contract := dispatchContract{BillingMode: models.BillingResponseUsage, ResponseUnit: tc.unit}
+		if _, err := s.reconcile(t.Context(), "", d, tc.observation, contract, models.AICostUSDPricing{}, nil, false); !errors.Is(err, ErrEvidence) {
+			t.Fatalf("accepted incomplete or unsupported %s charge: %v", tc.capability, err)
+		}
+	}
+}
+
+func TestXiaoxiaoGenerationContractDoesNotAuthorizeEditDispatch(t *testing.T) {
+	d := dispatchRecord{
+		Scope: models.XiaoxiaoCatalogScope, Model: "gpt-image-2.6", Capability: "image_generation", BillingMode: models.BillingResponseUsage,
+		Catalog:     json.RawMessage(`{"model_name":"gpt-image-2.6","catalog_provider":"xiaoxiao","catalog_category":"image","endpoint":"/v1/images/generations · /v1/images/edits","xiaoxiao_execution_basis":"image_sync_single:per_request"}`),
+		Constraints: json.RawMessage(`{"platform_image_modes":["image_generation","image_edit"]}`),
+	}
+	if _, _, err := readContract(d); err != nil {
+		t.Fatalf("generation fixture must be accepted: %v", err)
+	}
+	d.Capability = "image_edit"
+	if _, _, err := readContract(d); !errors.Is(err, ErrAdmission) {
+		t.Fatalf("edit without the saved upload rule was allowed: %v", err)
+	}
+	d.Constraints = json.RawMessage(`{"platform_image_modes":["image_generation","image_edit"],"platform_image_upload":{"name":"image","required":true,"max_count":1,"max_bytes":10000,"mime_types":["image/png"]}}`)
+	if _, _, err := readContract(d); err != nil {
+		t.Fatalf("configured edit with the exact catalog route was rejected: %v", err)
+	}
+	d.Catalog = bytes.Replace(d.Catalog, []byte(" · /v1/images/edits"), nil, 1)
+	if _, _, err := readContract(d); !errors.Is(err, ErrAdmission) {
+		t.Fatalf("catalog without an edit endpoint authorized an edit: %v", err)
+	}
+}
 
 func TestRequestedVideoSecondsRejectsMissingOrUntrustedValues(t *testing.T) {
 	for raw, want := range map[string]uint64{
@@ -35,10 +83,42 @@ func TestRequestedVideoSecondsRejectsMissingOrUntrustedValues(t *testing.T) {
 	}
 }
 
+func TestXiaoxiaoVideoSettlesFromCompletedOutputOnly(t *testing.T) {
+	d := dispatchRecord{Model: "h3-video", TaskID: "task_1", RequestParameters: json.RawMessage(`{"count":5}`)}
+	contract := dispatchContract{ResponseUnit: pricing.Second}
+	for _, tc := range []struct {
+		result upstreammedia.VideoStatus
+		ok     bool
+	}{
+		{upstreammedia.VideoStatus{TaskID: "task_1", Status: "completed", DurationSeconds: 4, Height: 480}, true},
+		{upstreammedia.VideoStatus{TaskID: "other", Status: "completed", DurationSeconds: 4, Height: 480}, false},
+		{upstreammedia.VideoStatus{TaskID: "task_1", Status: "failed", DurationSeconds: 4, Height: 480}, false},
+		{upstreammedia.VideoStatus{TaskID: "task_1", Status: "completed", DurationSeconds: 6, Height: 480}, true},
+		{upstreammedia.VideoStatus{TaskID: "task_1", Status: "completed", DurationSeconds: 4, Height: 720}, true},
+		{upstreammedia.VideoStatus{TaskID: "task_1", Status: "completed", Height: 480}, true},
+	} {
+		o, err := xiaoxiaoVideoObservation(d, contract, tc.result)
+		if tc.ok && (err != nil || o.RequestedSeconds != 5 || o.Usage.Seconds != tc.result.DurationSeconds ||
+			o.UsageUnavailable != (tc.result.DurationSeconds == 0) || o.Reference != "xiaoxiao-video:task_1") || !tc.ok && err != ErrEvidence {
+			t.Fatalf("result %+v: observation %+v, err %v", tc.result, o, err)
+		}
+	}
+	d.RequestParameters = json.RawMessage(`{"count":30,"resolution":"480p","aspect_ratio":"9:16"}`)
+	for _, tc := range []struct {
+		width, height int
+		ok            bool
+	}{{480, 854, true}, {854, 480, true}, {720, 1280, true}, {0, 854, true}, {480, 480, true}} {
+		o, err := xiaoxiaoVideoObservation(d, contract, upstreammedia.VideoStatus{TaskID: d.TaskID, Status: "completed", DurationSeconds: 29, Width: tc.width, Height: tc.height})
+		if tc.ok && (err != nil || o.RequestedSeconds != 30 || o.Usage.Seconds != 29) || !tc.ok && err != ErrEvidence {
+			t.Fatalf("portrait completion %dx%d: %+v %v", tc.width, tc.height, o, err)
+		}
+	}
+}
+
 func TestImageObservationRejectsMissingUpstreamReference(t *testing.T) {
 	d := dispatchRecord{Model: "image-model"}
 	contract := dispatchContract{ResultHosts: []string{"aicost.me"}}
-	image := aicost.ImageResult{}
+	image := upstreammedia.ImageResult{}
 	observation, err := imageObservation(d, contract, image)
 	if err == nil || observation.Reference != "" {
 		t.Fatalf("missing reference accepted: observation=%+v err=%v", observation, err)
@@ -87,7 +167,7 @@ func TestSynchronousImageDeliveryWithAndWithoutResultURL(t *testing.T) {
 			if tc.responseBilling {
 				contract.BillingMode = models.BillingResponseUsage
 			}
-			o, err := synchronousObservation(dispatchRecord{Model: "image-model", Capability: "image_generation"}, contract, pricing.Request, img, textstream.Result{}, tc.native)
+			o, err := synchronousObservation(dispatchRecord{Model: "image-model", Capability: "image_generation"}, contract, pricing.Rule{Unit: pricing.Request}, img, textstream.Result{}, tc.native)
 			if tc.wantError {
 				if err != ErrEvidence {
 					t.Fatalf("expected evidence error, got %v", err)
@@ -125,6 +205,20 @@ func TestVideoTaskReconciliationIsMetadataOnly(t *testing.T) {
 	observation := observedGeneration{Reference: "aicost-video:task_1", RequestedSeconds: seconds}
 	if observation.Usage.Seconds != 0 || observation.RequestedSeconds != 7 || observation.Reference == "" {
 		t.Fatalf("unexpected metadata observation: %+v", observation)
+	}
+}
+
+func TestConfiguredXiaoxiaoVideoAcceptsActualOutputParameters(t *testing.T) {
+	d := dispatchRecord{TaskID: "task_1", RequestParameters: json.RawMessage(`{"count":4,"resolution":"480P"}`)}
+	contract := dispatchContract{XiaoxiaoConfiguredVideo: true}
+	result := upstreammedia.VideoStatus{TaskID: "task_1", Status: "completed", DurationSeconds: 6, Resolution: "720p"}
+	observation, err := xiaoxiaoVideoObservation(d, contract, result)
+	if err != nil || observation.Usage.Seconds != 6 || observation.ResultResolution != "720p" || observation.RequestedSeconds != 4 {
+		t.Fatalf("actual output was not retained: %+v, %v", observation, err)
+	}
+	result.TaskID = "another_task"
+	if _, err := xiaoxiaoVideoObservation(d, contract, result); err == nil {
+		t.Fatal("accepted another task's output")
 	}
 }
 

@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { AICOST_PRIMARY_SCOPE } from '../../api/types'
+import { AICOST_PRIMARY_SCOPE, XIAOXIAO_SCOPE } from '../../api/types'
 import type { PricingUnit, UpstreamCatalogModel, UpstreamModelType, UpstreamOffering } from '../../api/types'
 import type { CapabilitySaveStatus, CreateOperatorModelResult, NewOperatorModelSelection } from '../../api/model-templates'
 import type { WorkspaceState } from '../../workspace/use-workspace'
-import { formatBusinessNumber, formatBusinessPercent } from '../../shared/business-number'
+import { formatBusinessNumber } from '../../shared/business-number'
 import { modelModeLabels as modeLabels, modeSummary, protocolLabels } from '../../shared/model-catalog'
-import { compareChannelPrices, displayPriceRate, listingPriceSummary, modelTestBlocker, priceFieldLabels, publicationBlocker } from './pricing'
+import { videoReferenceKind } from '../../shared/video-reference-fields.ts'
+import { compareChannelPrices, displayPriceRate, listingPriceSummary, modelTestBlocker, priceFieldLabels, publicationBlocker, textListingPrice } from './pricing'
 import ModelListingPrice from './ModelListingPrice.vue'
 import ModelOperationsModal from './ModelOperationsModal.vue'
 import AddChannelModelModal from './AddChannelModelModal.vue'
@@ -22,6 +23,9 @@ const addingChannelModel = ref(false)
 const listingTab = ref<'published' | 'unpublished'>('published')
 const isPrimaryOffering = (item: UpstreamOffering) => item.credential_scope === AICOST_PRIMARY_SCOPE || !item.credential_scope && item.public_model_id === item.model_id
 const channelNames = ref(new Map<string, string>())
+const xiaoxiaoMode = computed(() => props.state.upstreamConfiguredExits?.includes('xiaoxiao') ||
+  props.state.upstreamSnapshot?.source_scope === XIAOXIAO_SCOPE || channelNames.value.has(XIAOXIAO_SCOPE) ||
+  props.state.upstreamOfferings?.some(item => item.credential_scope === XIAOXIAO_SCOPE))
 onMounted(async () => {
   try {
     const { items } = await props.state.api.upstreamChannels()
@@ -30,8 +34,9 @@ onMounted(async () => {
 })
 function modelChannelName(offering?: UpstreamOffering) {
   if (!offering) return '未记录'
-  if (isPrimaryOffering(offering)) return 'AICost 主渠道'
+  if (isPrimaryOffering(offering)) return '历史渠道（已停用）'
   const scope = offering.credential_scope
+  if (scope === XIAOXIAO_SCOPE) return channelNames.value.get(scope) || '笑笑'
   return scope ? channelNames.value.get(scope) || scope.replace(/^channel:/, '') : '未记录'
 }
 const additionalOfferings = computed(() => (props.state.upstreamOfferings ?? []).filter(item => item.status === 'published' && !isPrimaryOffering(item)))
@@ -79,7 +84,18 @@ interface ModelRow {
 
 const changeLabels = { added: '新增', changed: '改动', removed: '移除' }
 const changeColors = { added: 'green', changed: 'blue', removed: 'volcano' }
+function changeLabel(change: { kind: keyof typeof changeLabels; source_scope?: string; fields?: { field: string }[] }) {
+  if (change.source_scope !== XIAOXIAO_SCOPE || change.kind !== 'changed') return changeLabels[change.kind]
+  const fields = new Set(change.fields?.map(item => item.field))
+  const price = fields.has('pricing_cny')
+  const parameters = fields.has('parameters') || fields.has('endpoint')
+  if (price && fields.size === 1) return '报价变更'
+  if (parameters && !price) return '参数变更'
+  return '信息变更'
+}
 const catalogFieldLabels: Record<string, string> = {
+  catalog_category: '模型分类', description: '模型说明', endpoint: '接口', parameters: '参数',
+  pricing_cny: '上游目录报价',
   quota_type: '计费类型', billing_mode: '计费方式', billing_expr: '计费表达式', video_billing_unit: '视频计费单位',
   model_price: '模型基础价格', model_ratio: '模型倍率', group_ratios: '渠道倍率', group_model_prices: '渠道固定价',
   enable_groups: '上游声明渠道', completion_ratio: '输出倍率', cache_ratio: '缓存读取倍率', create_cache_ratio: '缓存写入倍率',
@@ -90,6 +106,12 @@ function rawCatalogValue(value: unknown) {
 }
 function displayCatalogValue(field: string, value: unknown): string {
   if (value == null || typeof value === 'number') return formatBusinessNumber(value)
+  if (field === 'pricing_cny' && typeof value === 'object' && !Array.isArray(value)) {
+    const price = value as { raw_price?: string; rates?: { tier: string; dimension: string; unit: string; rate: string; threshold?: string }[] }
+    return [price.raw_price, ...(price.rates ?? []).map(rate =>
+      [rate.tier, rate.dimension, rate.threshold, `¥${rate.rate}/${rate.unit}`].filter(Boolean).join(' · ')
+    )].filter(Boolean).join('；') || '—'
+  }
   if (!numericCatalogFields.has(field)) return rawCatalogValue(value) ?? '—'
   if (typeof value === 'string') return formatBusinessNumber(value)
   if (typeof value === 'object' && !Array.isArray(value)) {
@@ -97,7 +119,7 @@ function displayCatalogValue(field: string, value: unknown): string {
   }
   return rawCatalogValue(value) ?? '—'
 }
-const operationsEditor = ref<{ modelId: string; modelType: UpstreamModelType; snapshotId?: string; importModelId?: string; icon?: unknown; preferredMode?: ImageMode; newModel?: NewOperatorModelSelection; initialTab?: 'configuration' | 'price' } | null>(null)
+const operationsEditor = ref<{ modelId: string; modelType: UpstreamModelType; snapshotId?: string; importModelId?: string; catalogModel?: UpstreamCatalogModel; icon?: unknown; preferredMode?: ImageMode; newModel?: NewOperatorModelSelection; initialTab?: 'configuration' | 'price' } | null>(null)
 const selectedOffering = ref<UpstreamOffering>()
 function publicDescriptionSaved(id: string, description: string) {
   const current = props.state.upstreamOfferings?.find(item => item.offering_id === id)
@@ -116,15 +138,16 @@ function openChannelOperations(item: UpstreamOffering) {
     snapshotId: item.manual_source ? undefined : item.source_snapshot_id,
     importModelId: item.manual_source ? undefined : item.model_id }
 }
-function configureAddedModel(item: UpstreamOffering | NewOperatorModelSelection) {
+function configureAddedModel(item: UpstreamOffering | NewOperatorModelSelection, catalogModel?: UpstreamCatalogModel, snapshotId?: string) {
   addingChannelModel.value = false
   if ('channel' in item) {
     props.state.clearMessages()
-    selectedOffering.value = undefined
+    selectedOffering.value = item.existingOffering
     operationsEditor.value = { modelId: item.modelId, modelType: item.modelType, snapshotId: item.snapshotId,
-      icon: item.icon, newModel: item, initialTab: 'price' }
+      icon: item.icon, newModel: item, initialTab: 'configuration' }
   } else {
     openChannelOperations(item)
+    if (operationsEditor.value && catalogModel) Object.assign(operationsEditor.value, { catalogModel, snapshotId, importModelId: item.model_id })
   }
 }
 async function createdOperatorModel(result: CreateOperatorModelResult) {
@@ -180,7 +203,7 @@ const filterSize = 'small' as const
 const typeFilter = ref<UpstreamModelType>('text')
 type ImageMode = 'text_to_image' | 'image_to_image'
 const imageModeFilter = ref<'all' | ImageMode>('all')
-type VideoMode = 'text_to_video' | 'image_to_video' | 'video_to_video'
+type VideoMode = 'text_to_video' | 'image_to_video' | 'video_to_video' | 'reference_to_video'
 const videoModeFilter = ref<'all' | VideoMode>('all')
 const tablePage = ref(1)
 let tablePageTimer: ReturnType<typeof setTimeout> | undefined
@@ -198,12 +221,12 @@ watch([search, typeFilter, imageModeFilter, videoModeFilter], resetTablePage)
 
 const primaryVisibility = ref<Set<string> | null>(null)
 const visibilityState = ref<'loading' | 'ready' | 'failed'>('loading')
-watch(() => [props.state.upstreamSnapshot?.id, props.state.upstreamSnapshot?.source_scope, props.state.modelImportsDisabled] as const, async ([, scope, disabled], _, onCleanup) => {
+watch(() => [props.state.upstreamSnapshot?.id, props.state.upstreamSnapshot?.source_scope, props.state.modelImportsDisabled, props.state.upstreamHasPrimary, xiaoxiaoMode.value] as const, async ([, scope, disabled, hasPrimary, xiaoxiao], _, onCleanup) => {
   let current = true
   onCleanup(() => { current = false })
   primaryVisibility.value = null
   visibilityState.value = 'loading'
-  if (disabled || scope && scope !== AICOST_PRIMARY_SCOPE) return
+  if (xiaoxiao || disabled || hasPrimary === false || hasPrimary === null || scope && scope !== AICOST_PRIMARY_SCOPE) { visibilityState.value = 'ready'; return }
   try {
     const result = await props.state.api.upstreamModelVisibility()
     if (!current) return
@@ -215,6 +238,7 @@ watch(() => [props.state.upstreamSnapshot?.id, props.state.upstreamSnapshot?.sou
 
 const modelMetadata = computed(() => {
   const metadata = new Map<string, { type: UpstreamModelType; catalog: UpstreamCatalogModel }>()
+  if (props.state.upstreamSnapshot?.source_scope === XIAOXIAO_SCOPE) return metadata
   for (const type of modelTypes) {
     for (const item of props.state.upstreamCatalog?.[type] ?? []) {
       metadata.set(item.model_id, { type, catalog: item })
@@ -282,9 +306,16 @@ function videoRouteModes(routes: UpstreamOffering['api'] = []) {
       modes.add(route.mode)
       continue
     }
-    modes.add('text_to_video')
-    if (['image', 'images', 'reference_images', 'start_frame', 'end_frame'].some(field => (route.media_inputs?.[field] ?? 0) > 0)) modes.add('image_to_video')
-    if (['videos', 'video', 'reference_videos'].some(field => (route.media_inputs?.[field] ?? 0) > 0)) modes.add('video_to_video')
+    const required = Object.values(route.video_uploads ?? {}).some(slot => slot.required)
+    if (route.video_prompt !== 'disabled' && !required) modes.add('text_to_video')
+    for (const [field, count] of Object.entries(route.media_inputs ?? {})) {
+      if (count <= 0) continue
+      switch (videoReferenceKind.get(field)) {
+        case 'image': modes.add('image_to_video'); break
+        case 'video': modes.add('video_to_video'); break
+        case 'audio': modes.add('reference_to_video'); break
+      }
+    }
   }
   return [...modes]
 }
@@ -294,8 +325,19 @@ const configuredModeSummary = (row: ModelRow) => modeSummary(row.type === 'video
 function rowModeSummary(row: ModelRow) {
   const published = officialOffering(row)
   const routes = published?.available ? published.api ?? [] : []
+  if (!routes.length && published?.xiaoxiao_catalog_details?.endpoints.length) {
+    const modes = published.xiaoxiao_catalog_details.endpoints.flatMap(endpoint => {
+      if (endpoint.method !== 'POST') return []
+      if (endpoint.path === '/v1/videos') return ['视频生成']
+      if (endpoint.path === '/v1/images/generations') return ['图片生成']
+      if (endpoint.path === '/v1/images/edits') return ['图片编辑']
+      if (['/v1/chat/completions', '/v1/messages', '/v1/responses'].includes(endpoint.path)) return ['文本生成']
+      return []
+    })
+    if (modes.length) return `上游支持：${[...new Set(modes)].join('、')}`
+  }
   if (!routes.length) return `可配置：${configuredModeSummary(row)}`
-  if (row.type === 'video' && published?.published_capability) {
+  if ((row.type === 'video' || row.type === 'image') && published?.published_capability) {
     return `已公开：${modeSummary(published.published_capability.modes, '待确认')}`
   }
   const modes = new Set<string>(videoRouteModes(routes))
@@ -314,6 +356,8 @@ function modelModeTags(row: ModelRow) {
     .map(mode => ({ mode, label: modeLabels[mode], configured: configured.has(mode) }))
 }
 function matchesImageMode(row: ModelRow, mode: ImageMode) {
+  const offering = officialOffering(row)
+  if (offering?.available && offering.published_capability) return offering.published_capability.modes.includes(mode)
   if (modelModeTags(row).some(tag => tag.mode === mode)) return true
   const capability = mode === 'text_to_image' ? 'image_generation' : 'image_edit'
   if (row.catalog?.advertised_modes?.length || row.catalog?.configured_modes?.length) return false
@@ -326,7 +370,15 @@ function matchesVideoMode(row: ModelRow, mode: VideoMode) {
   return modes
     .some(candidate => candidate === mode || (mode === 'video_to_video' && candidate === 'video_upscale'))
 }
-const listingRows = computed(() => modelRows.value.filter(row => officialOffering(row)?.status === 'published'))
+const xiaoxiaoPublishedRows = computed<ModelRow[]>(() => additionalOfferings.value
+  .filter(item => item.credential_scope === XIAOXIAO_SCOPE)
+  .map(item => ({
+    model_id: item.model_id, offeringId: item.offering_id, offerings: [item],
+    type: item.capability === 'text' ? 'text' : item.capability.startsWith('video_') ? 'video' : item.capability.startsWith('image_') ? 'image' : 'other',
+  })))
+const listingRows = computed(() => xiaoxiaoMode.value ? xiaoxiaoPublishedRows.value
+  : modelRows.value.filter(row => officialOffering(row)?.status === 'published'))
+const publishedCount = computed(() => listingRows.value.length + (xiaoxiaoMode.value ? 0 : additionalOfferings.value.length))
 const categoryCounts = computed(() => {
   const counts: Record<UpstreamModelType, number> = { text: 0, image: 0, video: 0, other: 0 }
   for (const row of listingRows.value) counts[row.type]++
@@ -350,25 +402,9 @@ const filteredRows = computed(() => {
   ))
   return matches.sort((a, b) => Number(b.model_id.toLowerCase() === term) - Number(a.model_id.toLowerCase() === term))
 })
+const filteredChannelOfferings = computed(() => xiaoxiaoMode.value
+  ? filteredRows.value.flatMap(row => row.offerings) : additionalOfferings.value)
 
-const statisticsByModel = computed(() => new Map(
-  props.state.upstreamModelStatistics?.models.map(item => [item.model_name, item]),
-))
-const connectivityTitle = computed(() => {
-  const minutes = props.state.upstreamModelStatistics?.window_minutes
-  if (!minutes) return '连通率'
-  const window = minutes % 60 === 0 ? `${formatBusinessNumber(minutes / 60)} 小时` : `${formatBusinessNumber(minutes)} 分钟`
-  return `连通率（${window}）`
-})
-function connectivity(offering?: UpstreamOffering) {
-  // The existing statistics describe the primary channel only.
-  if (!offering || !isPrimaryOffering(offering)) return undefined
-  const item = statisticsByModel.value.get(offering.model_id)
-  const rate = item?.success_rate
-  return item?.success_rate_available === true && typeof rate === 'number' && rate >= 0 && rate <= 100
-    ? rate : undefined
-}
-const connectivityColor = (rate: number) => rate >= 95 ? 'var(--pro-good)' : rate >= 75 ? 'var(--pro-warning-text)' : 'var(--pro-danger)'
 function upstreamDescription(catalog?: UpstreamCatalogModel, offering?: UpstreamOffering) {
   const value = catalog?.upstream_spec.description
   return typeof value === 'string' && value.trim() ? value : offering?.upstream_description ?? ''
@@ -380,7 +416,7 @@ function displayComparedPrice(value?: string) {
   return formatted === '—' ? formatted : `¥${formatted}`
 }
 const listingPrices = computed(() => new Map([...pendingRows.value, ...(props.state.upstreamOfferings ?? [])].map(item => [item.offering_id,
-  listingPriceSummary(item, isPrimaryOffering(item) && !item.manual_source ? modelMetadata.value.get(item.model_id)?.catalog : undefined),
+  { ...listingPriceSummary(item), textPrice: item.capability === 'text' ? textListingPrice(item) : undefined },
 ])))
 function offeringStatus(offering: UpstreamOffering) {
   if (offering.status === 'published') return '已上架'
@@ -388,7 +424,18 @@ function offeringStatus(offering: UpstreamOffering) {
   return '未上架'
 }
 const closedChanges = reactive(new Set<string>())
-const pendingChanges = computed(() => (props.state.upstreamChanges?.changes ?? []).filter(change => change.id && !closedChanges.has(change.id)))
+// Ignore legacy removal rows from an older API during rolling upgrades.
+const pendingChanges = computed(() => (props.state.upstreamChanges?.changes ?? []).filter(change =>
+  (xiaoxiaoMode.value ? change.source_scope === XIAOXIAO_SCOPE : change.source_scope !== XIAOXIAO_SCOPE) &&
+  change.kind !== 'removed' && change.id && !closedChanges.has(change.id)))
+const pendingSyncNotices = computed(() => (props.state.upstreamChanges?.sync_notices ?? []).filter(notice => !closedChanges.has(notice.id) && (!xiaoxiaoMode.value || notice.source_scope === XIAOXIAO_SCOPE)))
+const unreadCatalogNoticeCount = computed(() => pendingChanges.value.length + pendingSyncNotices.value.length)
+const showUpdates = computed(() => !xiaoxiaoMode.value && props.state.upstreamHasPrimary !== null || unreadCatalogNoticeCount.value > 0)
+const syncNoticeCopy = {
+  sync_failed: { label: '目录同步失败', detail: '已保留上次有效目录；模型配置、售价和上下架状态不变。', color: 'volcano' },
+  coverage_unverified: { label: '目录范围待核对', detail: '上游未能证明本次目录完整，已保留上次有效目录；未判定任何型号下架。', color: 'orange' },
+  sync_recovered: { label: '目录同步恢复', detail: '已重新取得可用目录；该提醒不表示任何模型自动上架。', color: 'green' },
+}
 const updatesOpen = ref(false)
 const changeSearch = ref('')
 const changeError = ref('')
@@ -400,7 +447,7 @@ const changeRows = computed(() => {
     const displayRates = (rates: typeof priceChanges) => rates.map(rate => ({ ...rate,
       before: displayPriceRate(rate.field, rate.before), after: displayPriceRate(rate.field, rate.after),
     }))
-    return { ...change, source: 'AICost', priceChanges: displayRates(priceChanges), latestPrices: displayRates(latestPrices), icon: modelMetadata.value.get(change.model_id)?.catalog.upstream_spec.icon }
+    return { ...change, source: change.source_scope === XIAOXIAO_SCOPE ? '笑笑' : 'AICost', priceChanges: displayRates(priceChanges), latestPrices: displayRates(latestPrices), icon: modelMetadata.value.get(change.model_id)?.catalog.upstream_spec.icon }
   })
 })
 const acknowledging = reactive(new Set<string>())
@@ -433,6 +480,22 @@ async function acknowledgeChange(id: string) {
     <a-alert v-for="warning in state.modelCatalogWarnings" :key="warning" type="warning" show-icon :message="warning" />
     <a-modal v-if="updatesOpen" open centered title="更新提醒" width="min(760px, calc(100vw - 24px))" :footer="null" @cancel="updatesOpen = false">
       <a-alert v-if="changeError" type="error" show-icon :message="changeError" />
+      <ul v-if="pendingSyncNotices.length" class="catalog-changes catalog-sync-notices" aria-label="目录同步提醒">
+        <li v-for="notice in pendingSyncNotices" :key="notice.id" class="catalog-change">
+          <div class="change-actions">
+            <a-button size="small" type="text" :aria-label="`标为已读：${syncNoticeCopy[notice.kind].label}`"
+              :loading="acknowledging.has(notice.id)" @click="acknowledgeChange(notice.id)">标为已读</a-button>
+          </div>
+          <div class="catalog-sync-body">
+            <div class="catalog-sync-summary">
+              <a-tag :color="syncNoticeCopy[notice.kind].color">{{ syncNoticeCopy[notice.kind].label }}</a-tag>
+              <strong>{{ notice.source_scope === AICOST_PRIMARY_SCOPE ? '历史渠道（已停用）' : channelNames.get(notice.source_scope) ?? notice.source_scope }}</strong>
+              <time :datetime="notice.observed_at" class="muted">{{ state.formatTime(notice.observed_at) }}</time>
+            </div>
+            <p class="muted catalog-sync-detail">{{ syncNoticeCopy[notice.kind].detail }}</p>
+          </div>
+        </li>
+      </ul>
       <a-input v-if="pendingChanges.length > 4 || changeSearch" v-model:value="changeSearch" allow-clear
         placeholder="搜索变更模型" aria-label="搜索变更模型" class="change-search" />
       <ul v-if="changeRows.length" class="catalog-changes">
@@ -444,7 +507,7 @@ async function acknowledgeChange(id: string) {
           <details class="change-details">
             <summary>
               <a-tag>{{ change.source }}</a-tag>
-              <a-tag :color="changeColors[change.kind]">{{ changeLabels[change.kind] }}</a-tag>
+              <a-tag :color="changeColors[change.kind]">{{ changeLabel(change) }}</a-tag>
               <strong class="model-identity change-model">
                 <ModelIcon :model-id="change.model_id" :upstream="change.icon" />
                 <span class="model-id">{{ change.model_id }}</span>
@@ -455,11 +518,11 @@ async function acknowledgeChange(id: string) {
               <table>
                 <thead><tr><th>比较项</th><th>变更前</th><th>变更后</th></tr></thead>
                 <tbody>
-                  <tr v-for="rate in change.priceChanges" :key="JSON.stringify([rate.group, rate.field])">
+                  <tr v-for="rate in change.priceChanges" :key="JSON.stringify([rate.group, rate.field])" data-workspace-data-row>
                     <td>{{ channelLabel(rate.group) }} · {{ priceFieldLabels[rate.field] }}</td>
                     <td :title="rate.before">{{ displayComparedPrice(rate.before) }}</td><td :title="rate.after">{{ displayComparedPrice(rate.after) }}</td>
                   </tr>
-                  <tr v-for="field in change.fields" :key="field.field">
+                  <tr v-for="field in change.fields" :key="field.field" data-workspace-data-row>
                     <td>{{ catalogFieldLabels[field.field] ?? field.field }}</td>
                     <td :title="rawCatalogValue(field.before)">{{ displayCatalogValue(field.field, field.before) }}</td><td :title="rawCatalogValue(field.after)">{{ displayCatalogValue(field.field, field.after) }}</td>
                   </tr>
@@ -470,7 +533,7 @@ async function acknowledgeChange(id: string) {
               <table>
                 <thead><tr><th>渠道价格</th><th>新增时</th><th>当前报价</th></tr></thead>
                 <tbody>
-                  <tr v-for="rate in change.latestPrices" :key="JSON.stringify([rate.group, rate.field])">
+                  <tr v-for="rate in change.latestPrices" :key="JSON.stringify([rate.group, rate.field])" data-workspace-data-row>
                     <td>{{ channelLabel(rate.group) }} · {{ priceFieldLabels[rate.field] }}</td>
                      <td :title="rate.before">{{ displayComparedPrice(rate.before) }}</td><td :title="rate.after">{{ displayComparedPrice(rate.after) }}</td>
                   </tr>
@@ -481,22 +544,25 @@ async function acknowledgeChange(id: string) {
           </details>
         </li>
       </ul>
-      <a-empty v-else :description="pendingChanges.length ? '没有匹配的模型变更' : state.upstreamChanges == null && !state.modelImportsDisabled ? '暂未读取到更新提醒' : '暂无更新提醒'" />
+      <a-empty v-else-if="!pendingSyncNotices.length || pendingChanges.length" :description="pendingChanges.length ? '没有匹配的模型变更' : state.upstreamChanges == null && !state.modelImportsDisabled ? '暂未读取到更新提醒' : '暂无更新提醒'" />
     </a-modal>
     <a-card title="模型列表" class="model-card">
       <template #extra>
         <div class="model-header-actions">
-          <a-button size="small" title="更新提醒" class="update-bell" :class="{ 'has-updates': pendingChanges.length > 0 }" :aria-label="pendingChanges.length ? `更新提醒，${formatBusinessNumber(pendingChanges.length)} 条未读` : '更新提醒'" @click="updatesOpen = true">
+           <a-button v-if="showUpdates" size="small" title="更新提醒" class="update-bell" :class="{ 'has-updates': unreadCatalogNoticeCount > 0 }" :aria-label="unreadCatalogNoticeCount ? `更新提醒，${formatBusinessNumber(unreadCatalogNoticeCount)} 条未读` : '更新提醒'" @click="updatesOpen = true">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4" /></svg>
-            <span v-if="pendingChanges.length" class="update-count" aria-hidden="true">{{ pendingChanges.length > 99 ? '99+' : formatBusinessNumber(pendingChanges.length) }}</span>
+             <span v-if="unreadCatalogNoticeCount" class="update-count" aria-hidden="true">{{ unreadCatalogNoticeCount > 99 ? '99+' : formatBusinessNumber(unreadCatalogNoticeCount) }}</span>
           </a-button>
+          <a-button v-if="!state.modelImportsDisabled && state.upstreamConfiguredExits?.includes('xiaoxiao')" :loading="state.busy"
+            @click="state.syncUpstream('xiaoxiao')">同步笑笑目录</a-button>
           <a-button type="primary" size="small" class="add-model-action" @click="addingChannelModel = true">添加模型</a-button>
         </div>
       </template>
       <a-tabs v-model:active-key="listingTab" aria-label="模型上架状态">
-        <a-tab-pane key="published" :tab="`已上架 (${formatBusinessNumber(listingRows.length + additionalOfferings.length)})`" />
+        <a-tab-pane key="published" :tab="`已上架 (${formatBusinessNumber(publishedCount)})`" />
         <a-tab-pane key="unpublished" :tab="`未上架 (${formatBusinessNumber(pendingRows.length)})`" />
       </a-tabs>
+      <div :data-workspace-tab-content="listingTab">
         <div v-if="listingTab === 'published'" class="model-filters" data-workspace-reveal="filters">
           <a-radio-group v-model:value="typeFilter" aria-label="模型类别" :size="filterSize">
             <a-radio-button v-for="type in categoryOptions" :key="type" :value="type">{{ typeLabels[type] }} ({{ formatBusinessNumber(categoryCounts[type]) }})</a-radio-button>
@@ -524,7 +590,7 @@ async function acknowledgeChange(id: string) {
                 <span class="model-id">{{ record.call_name || record.display_name || record.model_id }}</span>
               </div>
               <div class="model-overview">
-                <a-tag :color="!publicationBlocker(record) ? 'gold' : undefined">{{ !publicationBlocker(record) ? '可上架' : record.price_ready === false ? '售价未就绪' : '暂不可上架' }}</a-tag>
+                 <a-tag :color="!publicationBlocker(record) ? 'gold' : undefined">{{ !publicationBlocker(record) ? '可上架' : record.credential_scope !== XIAOXIAO_SCOPE && record.price_ready === false ? '售价未就绪' : '暂不可上架' }}</a-tag>
                 <a-popover v-if="publicationBlocker(record)" trigger="click" title="暂不可上架的原因">
                   <template #content><div class="pending-reason">{{ publicationBlocker(record) }}</div></template>
                   <TableAction label="查看原因" tone="view" />
@@ -534,17 +600,11 @@ async function acknowledgeChange(id: string) {
             </div>
           </template>
         </a-table-column>
-        <a-table-column key="connectivity" :title="connectivityTitle" :width="150"><template #default="{ record }">
-          <div class="model-connectivity-cell">
-            <div v-if="connectivity(record) !== undefined" class="model-connectivity">
-              <a-progress :percent="connectivity(record)" :stroke-color="connectivityColor(connectivity(record)!)" size="small" status="normal" :show-info="false" />
-              <span>{{ formatBusinessPercent(connectivity(record)) }}</span>
-            </div>
-            <span v-else class="muted">暂无统计</span>
-            <span class="model-channel">渠道：{{ modelChannelName(record) }}</span>
-          </div>
+        <a-table-column key="channel" title="渠道" :width="150"><template #default="{ record }">
+          <span class="model-channel">{{ modelChannelName(record) }}</span>
         </template></a-table-column>
-        <a-table-column key="price" title="价格" :width="175"><template #default="{ record }"><ModelListingPrice :price="listingPrices.get(record.offering_id)" /></template></a-table-column>
+         <a-table-column key="price" title="价格" :width="175"><template #default="{ record }"><ModelListingPrice :price="listingPrices.get(record.offering_id)"
+           :saved-markup="record.xiaoxiao_markup_percent" :provisional="record.xiaoxiao_provisional_price" /></template></a-table-column>
         <a-table-column key="actions" title="操作" fixed="right" :width="190"><template #default="{ record }">
           <ModelRowActions :model-name="record.display_name || record.model_id" :published="false" removable
             :publication-blocker="publicationBlocker(record)" :disabled="state.busy || removingOfferings.has(record.offering_id)"
@@ -552,7 +612,8 @@ async function acknowledgeChange(id: string) {
         </template></a-table-column>
       </a-table>
       <template v-else>
-        <a-table v-if="additionalOfferings.length" class="model-listing-table" :data-source="additionalOfferings" row-key="offering_id" size="small" table-layout="fixed" :scroll="{ x: 1040 }" :pagination="{ pageSize: 10, hideOnSinglePage: true }">
+         <a-table v-if="xiaoxiaoMode || additionalOfferings.length" class="model-listing-table" :data-source="filteredChannelOfferings" row-key="offering_id" :loading="state.busy" table-layout="fixed" :scroll="{ x: 1040 }" :pagination="{ current: tablePage, pageSize: 10, hideOnSinglePage: true, showSizeChanger: false, onChange: (page: number) => { tablePage = page } }">
+         <template #emptyText>{{ state.upstreamOfferings == null ? (state.busy ? '正在读取上架状态' : '未能读取上架状态，请刷新后重试') : '没有匹配的已上架模型' }}</template>
         <a-table-column key="channel-model" title="渠道模型"><template #default="{ record }">
           <div class="model-summary">
             <div class="model-name model-identity">
@@ -564,21 +625,19 @@ async function acknowledgeChange(id: string) {
           </div>
         </template></a-table-column>
         <a-table-column key="public-description" title="下游说明" :width="155"><template #default="{ record }"><ModelDescriptionPreview :text="record.public_description" empty="未填写" /></template></a-table-column>
-        <a-table-column key="connectivity" :title="connectivityTitle" :width="150"><template #default="{ record }">
-          <div class="model-connectivity-cell">
-            <span class="muted">暂无统计</span>
-            <span class="model-channel">渠道：{{ modelChannelName(record) }}</span>
-          </div>
+        <a-table-column key="channel" title="渠道" :width="150"><template #default="{ record }">
+          <span class="model-channel">{{ modelChannelName(record) }}</span>
         </template></a-table-column>
-        <a-table-column key="price" title="价格" :width="175"><template #default="{ record }"><ModelListingPrice :price="listingPrices.get(record.offering_id)" /></template></a-table-column>
-        <a-table-column key="channel-actions" title="操作" fixed="right" :width="144"><template #default="{ record }">
+         <a-table-column key="price" title="价格" :width="175"><template #default="{ record }"><ModelListingPrice :price="listingPrices.get(record.offering_id)"
+           :saved-markup="record.xiaoxiao_markup_percent" :provisional="record.xiaoxiao_provisional_price" /></template></a-table-column>
+         <a-table-column key="channel-actions" title="操作" fixed="right" :width="144"><template #default="{ record }">
           <ModelRowActions :model-name="record.display_name || record.model_id" published :disabled="state.busy"
             @toggle-listing="unpublishOffering(record)" @configure="openChannelOperations(record)" />
         </template></a-table-column>
       </a-table>
-      <a-alert v-if="visibilityState === 'failed'" type="error" show-icon message="当前无法读取 AICost 模型列表，请刷新后重试。未用历史目录补充型号。" />
-      <a-alert v-if="state.upstreamCatalog && cnyPerUSD !== 1" class="currency-warning" type="warning" show-icon message="当前服务未启用人民币 1:1 计费，暂不能保存新报价。" />
-        <a-table :data-source="filteredRows" :pagination="{ current: tablePage, pageSize: 10, showSizeChanger: false, onChange: (page: number) => { tablePage = page } }" :loading="state.busy" row-key="model_id" class="model-table model-listing-table" table-layout="fixed" :scroll="{ x: 989 }">
+      <a-alert v-if="!xiaoxiaoMode && visibilityState === 'failed'" type="error" show-icon message="当前无法读取主渠道模型列表，请刷新后重试。未用历史目录补充型号。" />
+      <a-alert v-if="!xiaoxiaoMode && state.upstreamCatalog && cnyPerUSD !== 1" class="currency-warning" type="warning" show-icon message="当前服务未启用人民币 1:1 计费，暂不能保存新报价。" />
+         <a-table v-if="!xiaoxiaoMode" :data-source="filteredRows" :pagination="{ current: tablePage, pageSize: 10, showSizeChanger: false, onChange: (page: number) => { tablePage = page } }" :loading="state.busy" row-key="model_id" class="model-table model-listing-table" table-layout="fixed" :scroll="{ x: 989 }">
         <template #emptyText>{{ state.upstreamOfferings == null ? (state.busy ? '正在读取上架状态' : '未能读取上架状态，请刷新后重试') : '没有匹配的已上架模型' }}</template>
         <a-table-column key="model" title="模型" fixed="left" width="var(--catalog-model-width)">
           <template #default="{ record }">
@@ -600,16 +659,9 @@ async function acknowledgeChange(id: string) {
             <ModelDescriptionPreview :text="officialOffering(record)?.public_description" empty="未填写" />
           </template>
         </a-table-column>
-        <a-table-column key="connectivity" :title="connectivityTitle" :width="150">
+        <a-table-column key="channel" title="渠道" :width="150">
           <template #default="{ record }">
-            <div class="model-connectivity-cell">
-              <div v-if="connectivity(officialOffering(record)) !== undefined" class="model-connectivity">
-                <a-progress :percent="connectivity(officialOffering(record))" :stroke-color="connectivityColor(connectivity(officialOffering(record))!)" size="small" status="normal" :show-info="false" />
-                <span>{{ formatBusinessPercent(connectivity(officialOffering(record))) }}</span>
-              </div>
-              <span v-else class="muted">暂无统计</span>
-              <span class="model-channel">渠道：{{ modelChannelName(officialOffering(record)) }}</span>
-            </div>
+            <span class="model-channel">{{ modelChannelName(officialOffering(record)) }}</span>
           </template>
         </a-table-column>
         <a-table-column key="cost" title="价格" :width="190">
@@ -625,6 +677,7 @@ async function acknowledgeChange(id: string) {
         </a-table-column>
       </a-table>
        </template>
+      </div>
     </a-card>
 
     <a-drawer :open="!!selectedRow" title="模型能力详情" width="min(760px, 100vw)" @close="closeDetails">
@@ -636,12 +689,11 @@ async function acknowledgeChange(id: string) {
         <a-descriptions v-if="officialOffering(selectedRow)" size="small" :column="1">
           <a-descriptions-item label="模型记录 ID"><code>{{ officialOffering(selectedRow)?.offering_id }}</code></a-descriptions-item>
           <a-descriptions-item label="上游模型 ID"><code>{{ officialOffering(selectedRow)?.model_id }}</code></a-descriptions-item>
-          <a-descriptions-item label="服务商">AICost</a-descriptions-item>
-          <a-descriptions-item label="渠道">{{ officialOffering(selectedRow)?.credential_scope === AICOST_PRIMARY_SCOPE ? 'AICost 主渠道' : officialOffering(selectedRow)?.credential_scope || '未记录' }}</a-descriptions-item>
+          <a-descriptions-item label="渠道">{{ modelChannelName(officialOffering(selectedRow)) }}</a-descriptions-item>
         </a-descriptions>
         <p class="muted">{{ rowModeSummary(selectedRow) }} · {{ rowState(selectedRow) }}<template v-if="selectedRow.catalog?.billing_unit"> · {{ units[selectedRow.catalog.billing_unit] }}</template></p>
         <h4>调用协议</h4>
-        <p class="muted">上游声明：{{ (selectedRow.catalog?.advertised_protocols ?? []).map(protocol => protocolLabels[protocol] ?? protocol).join('、') || '未提供' }}</p>
+        <p class="muted">上游声明：{{ (officialOffering(selectedRow)?.xiaoxiao_catalog_details?.protocols ?? selectedRow.catalog?.advertised_protocols ?? []).map(protocol => protocolLabels[protocol] ?? protocol).join('、') || '未提供' }}</p>
         <ModelCapabilityDetails :offering="officialOffering(selectedRow)" />
       </template>
     </a-drawer>
@@ -672,6 +724,11 @@ async function acknowledgeChange(id: string) {
 .model-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 20px; }
 .model-filters :deep(.ant-input-affix-wrapper) { width: min(240px, 100%); }
 .catalog-changes { margin: 0; padding: 0 4px 0 0; list-style: none; max-height: min(55dvh, 400px); overflow: auto; overscroll-behavior: contain; }
+.catalog-sync-notices { margin-block: 14px; }
+.catalog-sync-body { grid-column: 1; grid-row: 1; min-width: 0; overflow-wrap: anywhere; }
+.catalog-sync-summary { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; }
+.catalog-sync-summary strong { min-width: 0; }
+.catalog-sync-detail { margin-block: 8px 0; overflow-wrap: anywhere; }
 .catalog-change { display: grid; align-items: start; grid-template-columns: minmax(0, 1fr) auto; column-gap: 10px; padding: 8px 0; }
 .catalog-change + .catalog-change { border-top: 1px solid var(--pro-line); }
 .change-details { grid-column: 1; grid-row: 1; margin-top: 2px; }
@@ -691,11 +748,7 @@ async function acknowledgeChange(id: string) {
 .model-listing-table :deep(.ant-table-tbody > tr > td) { vertical-align: middle; }
 .model-name, details { overflow-wrap: anywhere; }
 .model-name { font-weight: 500; }
-.model-connectivity-cell { display: grid; gap: 16px; padding-block: 2px; min-width: 0; }
 .model-channel { color: var(--pro-muted); font-size: 12px; line-height: 1.4; overflow-wrap: anywhere; }
-.model-connectivity { display: grid; grid-template-columns: minmax(0, 1fr) 7ch; align-items: center; gap: 8px; font-variant-numeric: tabular-nums; }
-.model-connectivity :deep(.ant-progress) { display: flex; align-items: center; min-width: 0; width: 100%; margin: 0; line-height: 1; }
-.model-connectivity > span { text-align: start; white-space: nowrap; }
 details { margin-top: 4px; }
 summary { cursor: pointer; color: var(--pro-primary); }
 .price-comparison { overflow-x: auto; }

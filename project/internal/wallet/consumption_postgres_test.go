@@ -57,13 +57,16 @@ func TestFilteredConsumptionPostgres(t *testing.T) {
 		`CREATE TABLE public.wallets (user_id uuid, available_points numeric(20,6), reserved_points numeric(20,6), version bigint)`,
 		`CREATE TABLE public.recharges (id uuid, user_id uuid, points numeric(20,6))`,
 		`CREATE TABLE public.recharge_reversals (recharge_id uuid, recovered_points numeric(20,6))`,
-		`CREATE TABLE public.api_keys (id uuid PRIMARY KEY, user_id uuid, status text, UNIQUE(id,user_id))`,
+		`CREATE TABLE public.api_keys (id uuid PRIMARY KEY, user_id uuid, status text, alias text, UNIQUE(id,user_id))`,
 		`CREATE TABLE public.model_offerings (id uuid PRIMARY KEY, status text, display_name text, upstream_model_id text)`,
 		`CREATE TABLE public.generation_jobs (id uuid PRIMARY KEY, user_id uuid, api_key_id uuid, offering_id uuid REFERENCES public.model_offerings(id),
 		 created_at timestamptz, capability text, status text DEFAULT 'succeeded', reservation_id uuid, price_version_id uuid,
 		 charged_points numeric(20,6) DEFAULT 1, refunded_points numeric(20,6) DEFAULT 0, reserved_points numeric(20,6) DEFAULT 0,
-		 due_points numeric(20,6), FOREIGN KEY(api_key_id,user_id) REFERENCES public.api_keys(id,user_id))`,
-		`CREATE TABLE public.price_versions (id uuid, offering_id uuid, billing_unit text, upstream_reference jsonb)`,
+		 due_points numeric(20,6), task_completed_at timestamptz, model_billing_snapshot jsonb, FOREIGN KEY(api_key_id,user_id) REFERENCES public.api_keys(id,user_id))`,
+		`CREATE TABLE public.upstream_calls (id uuid PRIMARY KEY, job_id uuid, sequence_no integer, observed_result jsonb, upstream_request_id text, upstream_model_id text, reconciliation_status text, UNIQUE(job_id,sequence_no))`,
+		`CREATE TABLE public.xiaoxiao_statement_confirmations (call_id uuid PRIMARY KEY, request_id text, provider_model text, matched_tier text)`,
+		`CREATE TABLE public.usage_records (job_id uuid, upstream_call_id uuid, sequence_no integer, usage_dimensions jsonb, UNIQUE(job_id,sequence_no))`,
+		`CREATE TABLE public.price_versions (id uuid, offering_id uuid, billing_unit text, upstream_reference jsonb, pricing_rule jsonb)`,
 		`CREATE TABLE public.wallet_ledger (user_id uuid, source_id uuid, entry_type text, delta_reserved numeric(20,6), delta_available numeric(20,6))`,
 	} {
 		exec(sql)
@@ -90,7 +93,7 @@ func TestFilteredConsumptionPostgres(t *testing.T) {
 		outOfRangeJob = "00000000-0000-4000-8000-000000000017"
 	)
 	exec(`INSERT INTO public.users VALUES ($1), ($2), ($3)`, owner, otherOwner, idleOwner)
-	exec(`INSERT INTO public.api_keys VALUES ($1,$2,'revoked'), ($3,$2,'active'), ($4,$5,'active')`, retiredKey, owner, activeKey, foreignKey, otherOwner)
+	exec(`INSERT INTO public.api_keys (id,user_id,status) VALUES ($1,$2,'revoked'), ($3,$2,'active'), ($4,$5,'active')`, retiredKey, owner, activeKey, foreignKey, otherOwner)
 	exec(`INSERT INTO public.model_offerings VALUES
 		($1,'retired','Shared model name','provider/old-model'),
 		($2,'published','Shared model name','provider/other-model'),

@@ -51,7 +51,7 @@ func TestTransportDependenciesStayAtTheEdge(t *testing.T) {
 				if imp == "github.com/gin-gonic/gin" || imp == "ai-drama-studio-server/internal/httpapi" {
 					t.Errorf("transport dependency leaked into internal/%s/%s: %s", entry.Name(), file.Name(), imp)
 				}
-				if imp == "net/http" && entry.Name() != "aicost" && entry.Name() != "aicosttest" && entry.Name() != "media" && entry.Name() != "textstream" {
+				if imp == "net/http" && entry.Name() != "aicost" && entry.Name() != "aicosttest" && entry.Name() != "media" && entry.Name() != "textstream" && entry.Name() != "xiaoxiao" {
 					t.Errorf("unexpected HTTP transport dependency in internal/%s/%s", entry.Name(), file.Name())
 				}
 			}

@@ -152,6 +152,29 @@ func TestPaymentFlowThroughHTTPPostgres(t *testing.T) {
 	if order.Status != "paid" || order.RefundableFen != 1100 {
 		t.Fatalf("credit not visible: %+v", order)
 	}
+	// Historical operator reads remain available when the payment provider is disabled.
+	liveHandler := handler
+	handler = httpapi.NewBusinessRouter(logger, pool.Ping, a, httpapi.BusinessServices{PaymentHistory: storage.New(pool)})
+	var paymentStatus struct {
+		Enabled          bool `json:"enabled"`
+		HistoryAvailable bool `json:"history_available"`
+	}
+	call(http.MethodGet, "/api/v1/payments/status", "", "", "", 200, &paymentStatus)
+	if paymentStatus.Enabled || !paymentStatus.HistoryAvailable {
+		t.Fatalf("unexpected disabled-provider status: %+v", paymentStatus)
+	}
+	var history struct {
+		Items []storage.Order `json:"items"`
+	}
+	call(http.MethodGet, "/api/v1/admin/payment-orders?username=PayBuyer&status=paid", opsToken, "", "", 200, &history)
+	if len(history.Items) != 1 || history.Items[0].ID != order.ID {
+		t.Fatalf("missing historical order: %+v", history)
+	}
+	call(http.MethodGet, "/api/v1/admin/payment-orders/"+order.ID, opsToken, "", "", 200, nil)
+	call(http.MethodGet, "/api/v1/admin/payment-orders", userToken, "", "", 401, nil)
+	call(http.MethodPost, "/api/v1/admin/payment-orders/"+order.ID+"/refunds", opsToken, "disabled-refund", `{"amountFen":1}`, 404, nil)
+	call(http.MethodPost, "/api/v1/me/payment-orders", userToken, "disabled-purchase", `{}`, 404, nil)
+	handler = liveHandler
 	base := "/api/v1/admin/payment-orders/" + order.ID
 	var refund storage.Refund
 	call(http.MethodPost, base+"/refunds", opsToken, "refund-1", `{"amountFen":275}`, 201, &refund)

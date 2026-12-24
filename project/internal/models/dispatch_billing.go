@@ -3,15 +3,16 @@ package models
 import "ai-drama-studio-server/internal/pricing"
 
 const (
-	BillingProviderLedger = "provider_ledger"
-	BillingResponseUsage  = "response_usage"
+	BillingProviderLedger    = "provider_ledger"
+	BillingResponseUsage     = "response_usage"
+	BillingXiaoxiaoStatement = "xiaoxiao_statement"
 )
 
 // SupportsResponseBilling permits only dimensions this gateway can verify.
 // Tiered expressions and per-image pricing are not inferred from a result ID.
 func SupportsResponseBilling(capability string, unit pricing.Unit) bool {
 	return unit == pricing.Request && (capability == "text" || capability == "image_generation" || capability == "image_edit" || capability == "video_generation") ||
-		capability == "text" && unit == pricing.Token
+		capability == "text" && unit == pricing.Token || capability == "video_generation" && unit == pricing.Second
 }
 
 // SupportsDispatchBilling is the billing matrix used at publication and dispatch.

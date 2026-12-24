@@ -2,6 +2,7 @@ package models
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"ai-drama-studio-server/internal/pricing"
@@ -26,7 +27,7 @@ func TestPrepareOperatorModelCreationDoesNotWrite(t *testing.T) {
 				manual = &ManualAICostModel{ModelID: model, BillingGroup: "g", Protocol: "openai_images", MarkupPercent: markup, UpstreamUSD: "1", BillingUnit: pricing.Request}
 			}
 			verified := 0
-			store := (CatalogStore{repository: storage}).WithAICostPriceMultiplier("1").WithAICostBillingDefaults("1", 500000, "1").WithAICostVisibility(
+			store := (CatalogStore{repository: storage}).WithAICostPriceMultiplier("1").WithAICostBillingDefaults("1", 500000, "1").WithUpstreamVisibility(
 				func(context.Context, string, string) error {
 					verified++
 					return nil
@@ -39,5 +40,52 @@ func TestPrepareOperatorModelCreationDoesNotWrite(t *testing.T) {
 				t.Fatal("prepare persisted evidence or a legacy price")
 			}
 		})
+	}
+}
+
+func TestPrepareExplicitXiaoxiaoDraftUsesExactCatalogIdentity(t *testing.T) {
+	store := CatalogStore{repository: &mockCatalogRepository{}}
+	for _, tc := range []struct{ name, protocol, category string }{
+		{"Flux Two Pro", "openai_images", "image"},
+		{"glm-5.3-flash", "openai_responses", "text"}, // Known IDs do not dictate the draft protocol.
+		{"Unclassified Video", "openai_videos", "video"},
+		{"中文 视频 2.0", "openai_videos", "video"},
+		{"火山-超分-720p", "openai_videos", "video"}, // The AiCost adapter special case is unrelated.
+	} {
+		out, err := store.PrepareExplicitOperatorModelCreation(t.Context(), testCatalogOperatorID, XiaoxiaoCatalogScope, tc.name, testCatalogSnapshotID, tc.protocol, false)
+		if err != nil || out.UpstreamModelID() != tc.name || out.PublicModelID() != ChannelModelID(XiaoxiaoCatalogScope, tc.name) || out.ModelType() != tc.category {
+			t.Fatalf("draft source %q via %q: %+v, %v", tc.name, tc.protocol, out, err)
+		}
+	}
+	for _, tc := range []struct{ scope, name, protocol string }{
+		{XiaoxiaoCatalogScope, " Leading", "openai_images"},
+		{XiaoxiaoCatalogScope, "Control\nText", "openai_chat"},
+		{XiaoxiaoCatalogScope, "Raw Name", ""},
+		{XiaoxiaoCatalogScope, "Raw Name", "tts"},
+		{AICostPrimaryScope, "Raw Name", "openai_chat"},
+	} {
+		if _, err := store.PrepareExplicitOperatorModelCreation(t.Context(), testCatalogOperatorID, tc.scope, tc.name, testCatalogSnapshotID, tc.protocol, false); !errors.Is(err, ErrCatalogInput) {
+			t.Fatalf("accepted invalid draft source %+v: %v", tc, err)
+		}
+	}
+}
+
+func TestXiaoxiaoManualTermsRequireCompatibleBillingAndCompleteRates(t *testing.T) {
+	source := PriceSource{ModelID: "Unclassified Model"}
+	for _, tc := range []struct {
+		capability string
+		rule       pricing.Rule
+		valid      bool
+	}{
+		{"image_edit", pricing.Rule{Unit: pricing.Request, PerRequest: "2"}, true},
+		{"video_generation", pricing.Rule{Unit: pricing.Second, PerSecond: "0.1"}, true},
+		{"video_generation", pricing.Rule{Unit: pricing.Request, PerRequest: "2"}, false},
+		{"text", pricing.Rule{Unit: pricing.Token, Per1000UncachedInput: "1", Per1000Output: "2"}, false},
+		{"text", pricing.Rule{Unit: pricing.Token, Per1000UncachedInput: "1", Per1000Output: "2", Per1000CacheRead: "0", Per1000CacheWrite: "0"}, true},
+	} {
+		_, err := xiaoxiaoOperatorTerms(source, tc.capability, tc.rule)
+		if (err == nil) != tc.valid {
+			t.Fatalf("%+v: %v", tc, err)
+		}
 	}
 }

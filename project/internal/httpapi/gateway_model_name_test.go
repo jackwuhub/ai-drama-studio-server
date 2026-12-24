@@ -236,11 +236,14 @@ func TestPublicModelNamesForOpenAIImagesAndVideo(t *testing.T) {
 	writeVideoTestFile(t, videoWriter, "videos", "clip.mp4", "video/mp4", "private video")
 	closeVideoTestForm(t, videoWriter)
 
-	for i, tc := range []struct{ path, body, contentType, model string }{
-		{"/v1/images/generations", `{"model":"` + testPublicModel + `","prompt":"draw"}`, "application/json", testInternalModel},
-		{"/v1/images/edits", imageForm.String(), imageWriter.FormDataContentType(), testInternalModel},
-		{"/v1/videos", `{"model":"` + testPublicModel + `","prompt":"animate"}`, "application/json", testInternalModel},
-		{"/v1/videos", videoForm.String(), videoWriter.FormDataContentType(), upscaleID},
+	for i, tc := range []struct {
+		path, body, contentType, model string
+		protocol                       generation.RawMediaProtocol
+	}{
+		{"/v1/images/generations", `{"model":"` + testPublicModel + `","prompt":"draw"}`, "application/json", testInternalModel, generation.RawImageGeneration},
+		{"/v1/images/edits", imageForm.String(), imageWriter.FormDataContentType(), testInternalModel, generation.RawImageEdit},
+		{"/v1/videos", `{"model":"` + testPublicModel + `","prompt":"animate"}`, "application/json", testInternalModel, generation.RawVideo},
+		{"/v1/videos", videoForm.String(), videoWriter.FormDataContentType(), upscaleID, generation.RawVideo},
 	} {
 		req := httptest.NewRequest("POST", tc.path, strings.NewReader(tc.body))
 		req.Header.Set("Content-Type", tc.contentType)
@@ -251,8 +254,8 @@ func TestPublicModelNamesForOpenAIImagesAndVideo(t *testing.T) {
 		}
 		var body struct{ Model string }
 		got := service.submission[i]
-		if json.Unmarshal(got.Body, &body) != nil || body.Model != tc.model || got.ModelID != "" {
-			t.Fatalf("wrong parsed body: %s, separate model %s", got.Body, got.ModelID)
+		if json.Unmarshal(got.Body, &body) != nil || body.Model != tc.model || got.ModelID != "" || got.Protocol != tc.protocol {
+			t.Fatalf("wrong parsed body: %s, separate model %s, protocol %q", got.Body, got.ModelID, got.Protocol)
 		}
 	}
 	if len(names.resolved) != 4 {

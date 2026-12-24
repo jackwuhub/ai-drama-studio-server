@@ -1,6 +1,6 @@
 import type { PublicModel } from '../../api/types'
-import { billingUnitLabels, modelModeLabels, protocolLabels } from '../../shared/model-catalog'
-import { formatBusinessNumber, formatBusinessPercent } from '../../shared/business-number.ts'
+import { billingUnitLabels, modelModeLabels, protocolLabels } from '../../shared/model-catalog.ts'
+import { formatBusinessNumber } from '../../shared/business-number.ts'
 
 export const supplierCopy = /a[\s_.-]*i[\s_.-]*c[\s_.-]*o[\s_.-]*s[\s_.-]*t|上游|供应商|渠道(?:价|倍率|账单|计费)|实际账单|\bupstream\b|\b(?:supplier|provider|channel)\s+(?:billing|invoic\w*|costs?|rates?|prices?)\b|\b(?:billing_expr|group_ratios|group_model_prices|quota_per_usd|points_per_usd)\b/i
 
@@ -23,13 +23,37 @@ export function publicProtocols(api: PublicModel['api']) {
 }
 
 const noEstimate = '按实际用量结算；暂无法提供价格预估'
+const statementPrefix = '以下为起步参考价，不是报价或扣费上限；最终积分以结算为准。'
+const statementNote = '仅为起步参考，不是报价或扣费上限。每次请求的积分以该请求的结算账单为准；生成结果可先交付。'
 const fixedUnits: Readonly<Record<string, string>> = { request: '次', image: '张', second: '秒' }
 const tokenDimensions = ['未缓存输入', '输出', '缓存读取', '缓存写入']
 const decimal = '\\d+(?:\\.\\d{1,6})?'
 const tokenRatePattern = new RegExp(`^(${tokenDimensions.join('|')}) (${decimal})$`)
+const inputOutputRatePattern = /^输入（含缓存） (\d{1,14}(?:\.\d{1,14})?)，输出 (\d{1,14}(?:\.\d{1,14})?)$/
 const fixedRatePattern = new RegExp(`^(?:约 )?(${decimal}) 积分 / (次|张|秒)(?:；按实际用量结算)?$`)
+const minimumVideoRatePattern = /^最低 (\d{1,14}(?:\.\d{1,14})?) 积分 \/ 秒；目录估算按所选分辨率和时长计算。$/
 
-export function publicPriceView(price?: PublicModel['price']) {
+export function hasStartingPrice(price?: PublicModel['price']) {
+  return typeof price?.starting_points === 'string' && Object.hasOwn(fixedUnits, price.unit) &&
+    /^(?:0|[1-9]\d{0,17})(?:\.\d{1,20})?$/.test(price.starting_points) && Number(price.starting_points) > 0
+}
+
+export function publicPriceView(price?: PublicModel['price']): { billing: string; unitLabel: string; rates: { label: string; points: string }[]; note: string } {
+  if (price?.starting_points && hasStartingPrice(price)) {
+    const unitLabel = `积分 / ${fixedUnits[price.unit]}`
+    return { billing: '按单结算', unitLabel, rates: [{ label: '最低档', points: `${formatBusinessNumber(price.starting_points)} 起` }],
+      note: '仅为起步参考，不是本次报价或扣费上限；最终积分以原单结算为准。' }
+  }
+  if (price?.provisional === true) {
+    const raw = typeof price.rule === 'string' ? price.rule.trim() : ''
+    const rule = raw.startsWith(statementPrefix) ? raw.slice(statementPrefix.length).trim() : raw
+    const videoRate = price.unit === 'second' ? minimumVideoRatePattern.exec(rule) : null
+    if (videoRate) return { billing: '按单结算', unitLabel: '积分 / 秒', rates: [{ label: '最低参考价', points: videoRate[1] }],
+      note: `目录估算按所选分辨率和时长计算。${statementNote}` }
+    const view = publicPriceView({ ...price, provisional: false, rule: rule.startsWith('每 100 万 Token 参考积分：') && !rule.endsWith('；按实际用量结算')
+      ? `${rule}；按实际用量结算` : rule })
+    return { ...view, billing: '按单结算', note: view.rates.length ? statementNote : `暂无法提供价格预估。${statementNote}` }
+  }
   const unit = price?.unit ?? ''
   const billing = Object.hasOwn(billingUnitLabels, unit) ? billingUnitLabels[unit] : '计费方式待确认'
   const rule = typeof price?.rule === 'string' ? price.rule.trim() : ''
@@ -43,10 +67,14 @@ export function publicPriceView(price?: PublicModel['price']) {
       note: `短上下文、默认服务档、无缓存：${formatBusinessNumber(requests)} 次，每次 ${formatBusinessNumber(input)} 输入 + ${formatBusinessNumber(output)} 输出。仅为示例，实际按用量结算。` }
   }
   if (rule && (supplierCopy.test(rule) || /https?:\/\/|\bbearer\b|ads_sk_|\bsk-|[¥￥$]|\b(?:usd|cny)\b/i.test(rule))) return { ...view, note: noEstimate }
-  if (!rule) return { ...view, note: '暂无公开售价' }
+  if (!rule) return { ...view, note: '暂无平台售价' }
   if (unit === 'token') {
     const match = /^每 100 万 Token 参考积分：(.+)；按实际用量结算$/.exec(rule)
     if (match) {
+      const inputOutput = inputOutputRatePattern.exec(match[1])
+      if (inputOutput) return { ...view, unitLabel: '积分 / 百万 Token', rates: [
+        { label: '输入（含缓存）', points: inputOutput[1] }, { label: '输出', points: inputOutput[2] },
+      ] }
       const rates = new Map<string, string>()
       for (const part of match[1].split('，')) {
         const rate = tokenRatePattern.exec(part)
@@ -64,13 +92,4 @@ export function publicPriceView(price?: PublicModel['price']) {
   // never infer rates from it or from the internal preauthorization ceiling.
   return { ...view, note: rule.replace(/(?<![\w.,+-])[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:e[+-]?\d+)?(?=\s*(?:模拟)?积分)/gi,
     value => formatBusinessNumber(value.replaceAll(',', ''))).slice(0, 240) }
-}
-
-export function publicConnectivity(model: Pick<PublicModel, 'connectivity_rate' | 'connectivity_window_minutes'>) {
-  const rate = model.connectivity_rate
-  if (typeof rate !== 'number' || !Number.isFinite(rate) || rate < 0 || rate > 100) return null
-  const minutes = model.connectivity_window_minutes
-  const window = minutes && Number.isInteger(minutes) && minutes > 0
-    ? (minutes % 60 === 0 ? `近 ${formatBusinessNumber(minutes / 60)} 小时` : `近 ${formatBusinessNumber(minutes)} 分钟`) : ''
-  return { rate, label: formatBusinessPercent(rate), window, color: rate >= 95 ? 'var(--pro-good)' : rate >= 75 ? 'var(--pro-warning-text)' : 'var(--pro-danger)' }
 }

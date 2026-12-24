@@ -130,12 +130,19 @@ func (s *Service) refresh(ctx context.Context, asOf *time.Time) error {
 // ReadQueue does not depend on the reporting migration or the aggregation job.
 func (s *Service) ReadQueue(ctx context.Context) (Queue, error) {
 	var q Queue
-	if err := s.db.QueryRow(ctx, queueSQL).Scan(&q.Reserved, &q.Submitting, &q.Queued, &q.Running, &q.SubmitUnknown, &q.SettlementPending,
+	dest := []any{&q.Reserved, &q.Submitting, &q.Queued, &q.Running, &q.SubmitUnknown, &q.SettlementPending,
 		&q.SubmitUnknownStale, &q.SettlementPendingStale, &q.OldestSubmitUnknownAt, &q.OldestSettlementPendingAt, &q.FlowSubmitUnknown,
 		&q.BillingAwaitingBill, &q.BillingAwaitingEvidence, &q.BillingPending, &q.DeliveryReview, &q.SubmitTimeout24h,
 		&q.FlowBillingReady, &q.FlowSettling, &q.FlowSubmitting, &q.FlowRunning, &q.FlowFailed,
 		&q.FlowFailedFromSubmitting, &q.FlowFailedFromRunning, &q.FlowFailedFromUnknown, &q.CompletedUnsettled,
-		&q.BillingAwaitingBillStale, &q.BillingMismatch); err != nil {
+		&q.BillingAwaitingBillStale, &q.BillingMismatch}
+	if s.liveChannel != "" {
+		if err := s.db.QueryRow(ctx, channelQueueSQL, s.liveChannel).Scan(dest...); err != nil {
+			return Queue{}, fmt.Errorf("read current channel generation snapshot: %w", err)
+		}
+		return q, nil
+	}
+	if err := s.db.QueryRow(ctx, liveQueueSQL).Scan(dest...); err != nil {
 		return Queue{}, fmt.Errorf("read current job queue: %w", err)
 	}
 	return q, nil

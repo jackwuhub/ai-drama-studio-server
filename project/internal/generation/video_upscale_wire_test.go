@@ -12,35 +12,35 @@ import (
 	"strings"
 	"testing"
 
-	"ai-drama-studio-server/internal/aicost"
 	"ai-drama-studio-server/internal/tempassets"
+	"ai-drama-studio-server/internal/upstreammedia"
 )
 
 func TestVideoUpscaleRawValidationBeforeAdmission(t *testing.T) {
 	const model = `"model":"火山-超分-720p"`
 	const owner = "11111111-1111-4111-8111-111111111111"
 	const key = "22222222-2222-4222-8222-222222222222"
-	video := aicost.VideoUpload{Field: "videos", Filename: "claimed.png", ContentType: "image/png", Data: testProbeMP4()}
+	video := upstreammedia.VideoUpload{Field: "videos", Filename: "claimed.png", ContentType: "image/png", Data: testProbeMP4()}
 	for _, tt := range []struct {
 		fields string
-		files  []aicost.VideoUpload
+		files  []upstreammedia.VideoUpload
 		want   error
 	}{
-		{``, []aicost.VideoUpload{video}, ErrServiceUnavailable}, // Reaches submission without a DB.
-		{`,"resolution":"720p","fps":240`, []aicost.VideoUpload{video}, ErrServiceUnavailable},
-		{`,"resolution":"1080p"`, []aicost.VideoUpload{video}, ErrStoreInput},
-		{`,"fps":24`, []aicost.VideoUpload{video}, ErrStoreInput},
-		{`,"fps":null`, []aicost.VideoUpload{video}, ErrStoreInput},
-		{`,"fps":"30"`, []aicost.VideoUpload{video}, ErrStoreInput},
-		{`,"prompt":""`, []aicost.VideoUpload{video}, ErrStoreInput},
-		{`,"seconds":5`, []aicost.VideoUpload{video}, ErrStoreInput},
-		{`,"duration":5`, []aicost.VideoUpload{video}, ErrStoreInput},
+		{``, []upstreammedia.VideoUpload{video}, ErrServiceUnavailable}, // Reaches submission without a DB.
+		{`,"resolution":"720p","fps":240`, []upstreammedia.VideoUpload{video}, ErrServiceUnavailable},
+		{`,"resolution":"1080p"`, []upstreammedia.VideoUpload{video}, ErrStoreInput},
+		{`,"fps":24`, []upstreammedia.VideoUpload{video}, ErrStoreInput},
+		{`,"fps":null`, []upstreammedia.VideoUpload{video}, ErrStoreInput},
+		{`,"fps":"30"`, []upstreammedia.VideoUpload{video}, ErrStoreInput},
+		{`,"prompt":""`, []upstreammedia.VideoUpload{video}, ErrStoreInput},
+		{`,"seconds":5`, []upstreammedia.VideoUpload{video}, ErrStoreInput},
+		{`,"duration":5`, []upstreammedia.VideoUpload{video}, ErrStoreInput},
 		{`,"videos":["https://example.com/source.mp4"]`, nil, ErrStoreInput},
-		{`,"videos":["https://example.com/source.mp4"]`, []aicost.VideoUpload{video}, ErrStoreInput},
+		{`,"videos":["https://example.com/source.mp4"]`, []upstreammedia.VideoUpload{video}, ErrStoreInput},
 		{``, nil, ErrStoreInput},
-		{``, []aicost.VideoUpload{video, video}, ErrStoreInput},
-		{``, []aicost.VideoUpload{{Field: "images", Data: video.Data}}, ErrStoreInput},
-		{``, []aicost.VideoUpload{{Field: "videos", Filename: "fake.mp4", ContentType: "video/mp4", Data: []byte("text")}}, ErrStoreInput},
+		{``, []upstreammedia.VideoUpload{video, video}, ErrStoreInput},
+		{``, []upstreammedia.VideoUpload{{Field: "images", Data: video.Data}}, ErrStoreInput},
+		{``, []upstreammedia.VideoUpload{{Field: "videos", Filename: "fake.mp4", ContentType: "video/mp4", Data: []byte("text")}}, ErrStoreInput},
 	} {
 		var svc Service
 		_, err := svc.SubmitRawMedia(context.Background(), RawMediaRequest{
@@ -58,7 +58,7 @@ func TestVideoUpscaleUploadDecimalBoundary(t *testing.T) {
 	copy(data, source)
 	mdat := len(source) - 12
 	binary.BigEndian.PutUint32(data[mdat:], uint32(VideoUpscaleMaxFileBytes-mdat))
-	files := []aicost.VideoUpload{{Field: "videos", Data: data[:VideoUpscaleMaxFileBytes]}}
+	files := []upstreammedia.VideoUpload{{Field: "videos", Data: data[:VideoUpscaleMaxFileBytes]}}
 	if err := validateVideoUpscaleUpload(files); err != nil {
 		t.Fatal(err)
 	}
@@ -80,7 +80,7 @@ func TestVideoUpscaleBindsFreshSettingsAndStagesSignedSource(t *testing.T) {
 	ctx := context.Background()
 	source := testProbeMP4()
 	copy(source[8:12], "qt  ")
-	files := []aicost.VideoUpload{{Field: "videos", Data: source}}
+	files := []upstreammedia.VideoUpload{{Field: "videos", Data: source}}
 	if err := validateVideoUpscaleUpload(files); err != nil || files[0].Filename != "source.mov" || files[0].ContentType != "video/quicktime" {
 		t.Fatalf("validated source metadata: %q %q; %v", files[0].Filename, files[0].ContentType, err)
 	}

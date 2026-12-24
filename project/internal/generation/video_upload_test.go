@@ -6,11 +6,11 @@ import (
 	"reflect"
 	"testing"
 
-	"ai-drama-studio-server/internal/aicost"
+	"ai-drama-studio-server/internal/upstreammedia"
 )
 
 func TestVideoFilesUseFrozenCapabilitiesAndCombinationRules(t *testing.T) {
-	files := []aicost.VideoUpload{{Field: "images"}, {Field: "images"}}
+	files := []upstreammedia.VideoUpload{{Field: "images"}, {Field: "images"}}
 	if err := validateVideoWithFiles(map[string]json.RawMessage{}, files, dispatchContract{RawVideoSources: map[string]int{"images": 1}}); !errors.Is(err, ErrStoreInput) {
 		t.Fatalf("upload exceeds per-model count: %v", err)
 	}
@@ -27,12 +27,12 @@ func TestVideoFilesUseFrozenCapabilitiesAndCombinationRules(t *testing.T) {
 }
 
 func TestVideoFileFingerprintBindsBytesAndListOrder(t *testing.T) {
-	a := aicost.VideoUpload{Field: "images", ContentType: "image/png", Data: []byte("first")}
-	b := aicost.VideoUpload{Field: "images", ContentType: "image/png", Data: []byte("second")}
-	if reflect.DeepEqual(fingerprintVideoUploads([]aicost.VideoUpload{a, b}), fingerprintVideoUploads([]aicost.VideoUpload{b, a})) {
+	a := upstreammedia.VideoUpload{Field: "images", ContentType: "image/png", Data: []byte("first")}
+	b := upstreammedia.VideoUpload{Field: "images", ContentType: "image/png", Data: []byte("second")}
+	if reflect.DeepEqual(fingerprintVideoUploads([]upstreammedia.VideoUpload{a, b}), fingerprintVideoUploads([]upstreammedia.VideoUpload{b, a})) {
 		t.Fatal("file list order missing from fingerprint")
 	}
-	if err := validateVideoUploads([]aicost.VideoUpload{{Field: "videos", Filename: "fake.mp4", ContentType: "video/mp4", Data: []byte("not an MP4")}}); !errors.Is(err, ErrStoreInput) {
+	if err := validateVideoUploads([]upstreammedia.VideoUpload{{Field: "videos", Filename: "fake.mp4", ContentType: "video/mp4", Data: []byte("not an MP4")}}); !errors.Is(err, ErrStoreInput) {
 		t.Fatalf("trusted unverified file metadata: %v", err)
 	}
 }

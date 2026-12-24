@@ -13,13 +13,13 @@ import (
 	"testing"
 	"time"
 
-	"ai-drama-studio-server/internal/aicost"
 	"ai-drama-studio-server/internal/aicosttest"
 	"ai-drama-studio-server/internal/apikey"
 	"ai-drama-studio-server/internal/auth"
 	"ai-drama-studio-server/internal/generation"
 	"ai-drama-studio-server/internal/models"
 	"ai-drama-studio-server/internal/modeltemplate"
+	"ai-drama-studio-server/internal/upstreammedia"
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -57,7 +57,7 @@ func TestModelDirectorySelectionHTTP(t *testing.T) {
 	const scope, model = "channel:directory-test", "catalog-image"
 	const payload = `{"success":true,"data":{"catalog_version":"directory-fixture","models":[{"model_name":"catalog-image","model_type":"image","quota_type":1,"model_price":1,"group_ratios":{"g":1},"enable_groups":["g"],"supported_endpoint_types":["image-generation"]}]}}`
 	checks := 0
-	catalog := models.NewCatalogStore(pool).WithAICostPriceMultiplier("1").WithAICostBillingDefaults("1", 500000, "1").WithAICostVisibility(func(_ context.Context, gotScope, gotModel string) error {
+	catalog := models.NewCatalogStore(pool).WithUpstreamVisibility(func(_ context.Context, gotScope, gotModel string) error {
 		if gotScope != scope || gotModel != model {
 			t.Fatalf("wrong directory visibility target: %s/%s", gotScope, gotModel)
 		}
@@ -159,7 +159,7 @@ func TestImportFreeModelHTTP(t *testing.T) {
 	const operator = "95000000-0000-4000-8000-000000000001"
 	const offering = "95000000-0000-4000-8000-000000000003"
 	verified := 0
-	catalog := models.NewCatalogStore(pool).WithAICostVisibility(func(_ context.Context, scope, model string) error {
+	catalog := models.NewCatalogStore(pool).WithUpstreamVisibility(func(_ context.Context, scope, model string) error {
 		if scope != "channel:isolated-import-check" || model != "raw" {
 			t.Fatalf("wrong bound target %q %q", scope, model)
 		}
@@ -330,7 +330,7 @@ func TestImportFreeModelHTTP(t *testing.T) {
 	t.Run("manual addition and repricing without catalog", func(t *testing.T) {
 		const scope, upstream = "channel:manual-offline", "manual-image-offline"
 		checked := 0
-		manual := models.NewCatalogStore(pool).WithAICostPriceMultiplier("1").WithAICostBillingDefaults("1", 500000, "1").WithAICostVisibility(func(_ context.Context, gotScope, gotModel string) error {
+		manual := models.NewCatalogStore(pool).WithUpstreamVisibility(func(_ context.Context, gotScope, gotModel string) error {
 			if gotScope != scope || gotModel != upstream {
 				t.Fatalf("manual target: %s/%s", gotScope, gotModel)
 			}
@@ -388,7 +388,7 @@ func TestImportFreeModelHTTP(t *testing.T) {
 			t.Fatalf("new activation did not freeze revision: %+v %v; visibility=%d", published, err, checked)
 		}
 		const unknown = "unconfirmed-media"
-		declared := manual.WithAICostVisibility(func(_ context.Context, gotScope, gotModel string) error {
+		declared := manual.WithUpstreamVisibility(func(_ context.Context, gotScope, gotModel string) error {
 			if gotScope != scope || gotModel != unknown {
 				t.Fatalf("unexpected unconfirmed model identity: %s/%s", gotScope, gotModel)
 			}
@@ -426,7 +426,7 @@ type catalogFreeMedia struct {
 	reads int
 }
 
-func (m *catalogFreeMedia) CreateImage(_ context.Context, payload json.RawMessage) (aicost.ImageResult, error) {
+func (m *catalogFreeMedia) CreateImage(_ context.Context, payload json.RawMessage) (upstreammedia.ImageResult, error) {
 	m.calls++
 	var fields struct {
 		Model string
@@ -436,15 +436,15 @@ func (m *catalogFreeMedia) CreateImage(_ context.Context, payload json.RawMessag
 	if err := json.Unmarshal(payload, &fields); err != nil || fields.Model != "raw" || fields.N != 1 || fields.Size != "" {
 		m.t.Fatalf("unexpected mock adapter payload: %s (%v)", payload, err)
 	}
-	return aicost.ImageResult{TaskID: "offline-image-task", RequestID: "offline-request", Status: "processing"}, nil
+	return upstreammedia.ImageResult{TaskID: "offline-image-task", RequestID: "offline-request", Status: "processing"}, nil
 }
 
-func (m *catalogFreeMedia) GetImageStatus(_ context.Context, id string) (aicost.ImageResult, error) {
+func (m *catalogFreeMedia) GetImageStatus(_ context.Context, id string) (upstreammedia.ImageResult, error) {
 	m.reads++
 	if id != "offline-image-task" {
 		m.t.Fatalf("unexpected original task: %s", id)
 	}
-	return aicost.ImageResult{TaskID: id, Status: "succeeded"}, nil
+	return upstreammedia.ImageResult{TaskID: id, Status: "succeeded"}, nil
 }
 
 type catalogFreeLedger struct {

@@ -3,6 +3,8 @@ package models
 import (
 	"encoding/json"
 	"slices"
+
+	"ai-drama-studio-server/internal/requestlimit"
 )
 
 type VideoUploadInput struct {
@@ -16,18 +18,58 @@ type VideoUploadInput struct {
 // MaxImageEditBytes is the independent size limit of a published image slot.
 const MaxImageEditBytes = 764 << 10
 
+// ValidImageEditSlot validates a frozen slot; URL and Gemini stay single-photo.
+func ValidImageEditSlot(slot *VideoUploadInput, configured, multipartOpenAI bool) bool {
+	if slot == nil || slot.Name != "image" || !slot.Required || slot.MaxCount < 1 {
+		return false
+	}
+	if slot.MaxCount > 1 && (!configured || !multipartOpenAI || slot.MaxCount > requestlimit.ImageEditReferences) {
+		return false
+	}
+	check := *slot
+	check.MaxCount = 1
+	return check.Valid() && (configured || slot.MaxBytes <= MaxImageEditBytes)
+}
+
 // Configured arrays use the template's representable count, not the old
 // catalog defaults. Scalar wire fields still represent exactly one file.
 const MaxConfiguredVideoSlotCount = 100
 
 func ConfiguredVideoSlotCount(name string) int {
-	switch name {
-	case "image", "start_frame", "end_frame":
-		return 1
-	case "images", "reference_images", "videos", "audios", "audio_reference":
-		return MaxConfiguredVideoSlotCount
+	kind, list := VideoMaterialSlot(name)
+	if kind == "" {
+		return 0
 	}
-	return 0
+	if !list {
+		return 1
+	}
+	return MaxConfiguredVideoSlotCount
+}
+
+// VideoMaterialSlot classifies the exact AICost wire fields shared by template,
+// raw ingress, validation, and signed temporary-file transport. `audio` is an
+// output boolean at this gateway, never an implicit asset URL.
+func VideoMaterialSlot(name string) (kind string, list bool) {
+	switch name {
+	case "image", "start_frame", "end_frame", "image_url", "input_reference", "first_frame_image", "image_reference":
+		return "image", false
+	case "images", "reference_images", "image_urls", "reference_image_urls", "style_references", "element_references":
+		return "image", true
+	case "video", "input_video", "video_url":
+		return "video", false
+	case "videos", "video_urls", "reference_video_urls", "reference_videos", "video_references":
+		return "video", true
+	case "audio_url":
+		return "audio", false
+	case "audios", "audio_reference", "audio_references", "audio_urls", "reference_audio_urls", "reference_audios":
+		return "audio", true
+	}
+	return "", false
+}
+
+func IsVideoMaterial(name string) bool {
+	kind, _ := VideoMaterialSlot(name)
+	return kind != ""
 }
 
 func (i VideoUploadInput) Valid() bool {
@@ -54,17 +96,24 @@ func (i VideoUploadInput) valid(configured bool) bool {
 		limit, kinds = 3, []string{"audio/mpeg", "audio/wav"}
 	}
 	maxBytes := 20 << 20
-	maxKinds := len(kinds)
 	if configured {
+		kind, _ := VideoMaterialSlot(i.Name)
+		switch kind {
+		case "image":
+			kinds = []string{"image/png", "image/jpeg", "image/webp"}
+		case "video":
+			kinds = []string{"video/mp4"}
+		case "audio":
+			kinds = []string{"audio/mpeg", "audio/wav"}
+		}
 		limit = ConfiguredVideoSlotCount(i.Name)
 		maxBytes = 1 << 30 // Model template storage range; actual request budgets apply on upload.
-		maxKinds = 10
 	}
-	if len(kinds) == 0 || i.MaxCount < 1 || i.MaxCount > limit || i.MaxBytes < 1 || i.MaxBytes > maxBytes || len(i.MIMETypes) == 0 || len(i.MIMETypes) > maxKinds {
+	if len(kinds) == 0 || i.MaxCount < 1 || i.MaxCount > limit || i.MaxBytes < 1 || i.MaxBytes > maxBytes || len(i.MIMETypes) == 0 || len(i.MIMETypes) > len(kinds) {
 		return false
 	}
 	for k, m := range i.MIMETypes {
-		if (!configured && !slices.Contains(kinds, m)) || m == "" || slices.Contains(i.MIMETypes[:k], m) {
+		if !slices.Contains(kinds, m) || slices.Contains(i.MIMETypes[:k], m) {
 			return false
 		}
 	}

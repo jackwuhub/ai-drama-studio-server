@@ -6,6 +6,7 @@ import App from './App.vue'
 import 'ant-design-vue/dist/reset.css'
 import './styles/app.css'
 import './styles/liquid-glass.css'
+import './styles/modal-viewport.css'
 
 const root = document.querySelector<HTMLElement>('#app')
 const domain = root?.dataset.workspace

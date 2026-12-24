@@ -9,7 +9,44 @@ import (
 	"net/http"
 	"sync/atomic"
 	"testing"
+	"time"
 )
+
+func TestTextTransportUsesCallerLifetimeWithoutResponseTimers(t *testing.T) {
+	started := make(chan struct{})
+	var posts atomic.Int32
+	c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+		posts.Add(1)
+		_, _ = io.Copy(io.Discard, r.Body)
+		close(started)
+		<-r.Context().Done()
+	})
+	transport := c.http.Transport.(*http.Transport)
+	if c.http.Timeout != 0 || transport.ResponseHeaderTimeout != 0 || transport.TLSHandshakeTimeout == 0 {
+		t.Fatal("text transport must keep handshake safeguards without imposing a response deadline")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.Stream(ctx, []byte(validBody), func([]byte) error { return nil })
+		done <- err
+	}()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("upstream did not receive the request")
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, ErrTransport) || errors.Is(err, ErrNotSent) || posts.Load() != 1 {
+			t.Fatalf("canceled original must be ambiguous and not retry: %v, posts=%d", err, posts.Load())
+		}
+	case <-time.After(time.Second):
+		t.Fatal("caller cancellation did not stop the transport")
+	}
+}
 
 func TestStreamRetriesOnlyUndeliveredDial(t *testing.T) {
 	for _, tc := range []struct {

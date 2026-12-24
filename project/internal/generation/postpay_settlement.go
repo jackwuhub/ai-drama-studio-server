@@ -69,6 +69,9 @@ func (s Store) SettlePostpayTx(ctx context.Context, tx pgx.Tx, req PostpaySettle
 	if err != nil {
 		return PostpaySettlementResult{}, err
 	}
+	if job.priceSource.BillingMode == models.BillingXiaoxiaoStatement {
+		return PostpaySettlementResult{}, ErrEvidence // Only the exact-statement worker can settle this contract.
+	}
 	// An earlier worker pass can post a bill before a result exists. A later
 	// validated result must attach to that posting, not create another charge.
 	if job.due != nil && job.callStatus != "succeeded" && (job.status == string(Running) || job.status == string(SubmitUnknown)) {

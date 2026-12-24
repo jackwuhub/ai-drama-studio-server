@@ -5,14 +5,27 @@ import (
 	"encoding/json"
 
 	"ai-drama-studio-server/internal/models"
+	"ai-drama-studio-server/internal/pricing"
 	"github.com/jackc/pgx/v5"
 )
 
 type CreateOperatorModelInput struct {
-	CatalogPrice      *models.PriceDraftInput
-	OperatorDeclared  *models.ManualAICostModel
-	Template          Template
-	PublicDescription *string
+	ModelID                 string        `json:"model_id"`
+	RequestProtocol         string        `json:"request_protocol"`
+	SnapshotID              string        `json:"snapshot_id,omitempty"`
+	MarkupPercent           *string       `json:"markup_percent,omitempty"`
+	PriceMode               string        `json:"price_mode,omitempty"`
+	PricingRule             *pricing.Rule `json:"pricing_rule,omitempty"`
+	ExpectedRevision        *int64        `json:"expected_revision,omitempty"`
+	ExpectedToken           string        `json:"expected_config_token,omitempty"`
+	ExpectedCatalogSequence int64         `json:"expected_catalog_sequence,omitempty"`
+	RemovedProtocols        []string      `json:"removed_request_protocols,omitempty"`
+	Template                Template      `json:"template"`
+	PublicDescription       *string       `json:"public_description,omitempty"`
+	// Retained for internal callers/tests only. The HTTP entry requires an
+	// explicit operator choice and cannot supply either legacy price payload.
+	CatalogPrice     *models.PriceDraftInput
+	OperatorDeclared *models.ManualAICostModel
 }
 
 type CreatedOperatorModel struct {
@@ -29,6 +42,9 @@ func (s *Service) CreateOperatorModel(ctx context.Context, catalog models.Catalo
 	if s == nil || s.pool == nil {
 		return result, ErrStorage
 	}
+	if s.xiaoxiaoOnly && (scope != models.XiaoxiaoCatalogScope || input.RequestProtocol == "") {
+		return result, ErrInvalid
+	}
 	description := ""
 	if input.PublicDescription != nil {
 		var ok bool
@@ -37,27 +53,70 @@ func (s *Service) CreateOperatorModel(ctx context.Context, catalog models.Catalo
 			return result, ErrInvalid
 		}
 	}
-	candidate, err := catalog.PrepareOperatorModelCreation(ctx, operator, scope, input.CatalogPrice, input.OperatorDeclared)
+	var candidate models.PreparedOperatorModelCreation
+	var err error
+	if input.RequestProtocol != "" {
+		if input.ExpectedRevision != nil && (*input.ExpectedRevision < 0 || *input.ExpectedRevision > 0 && input.ExpectedToken == "") ||
+			input.ExpectedRevision == nil && len(input.RemovedProtocols) != 0 ||
+			input.CatalogPrice != nil || input.OperatorDeclared != nil || input.MarkupPercent != nil && input.PricingRule != nil {
+			return result, ErrInvalid
+		}
+		candidate, err = catalog.PrepareExplicitOperatorModelCreation(ctx, operator, scope, input.ModelID, input.SnapshotID, input.RequestProtocol, input.ExpectedRevision != nil)
+	} else {
+		candidate, err = catalog.PrepareOperatorModelCreation(ctx, operator, scope, input.CatalogPrice, input.OperatorDeclared)
+	}
 	if err != nil {
 		return result, err
 	}
 	template := input.Template
 	publicID := candidate.PublicModelID()
-	if template.ModelID != "" && template.ModelID != publicID {
+	if input.RequestProtocol == "" && template.ModelID != "" && template.ModelID != publicID {
 		return result, ErrInvalid
 	}
 	template.ModelID = publicID
 	if err := ValidateOperatorFields(template); err != nil {
 		return result, err
 	}
-	raw, err := json.Marshal(template)
+	if input.RequestProtocol != "" {
+		if err := validateSelectedRequestProtocol(template, input.RequestProtocol); err != nil {
+			return result, err
+		}
+	}
+	raw, err := marshalOperatorTemplate(template, input.RequestProtocol)
 	if err != nil || len(raw) > 128<<10 {
 		return result, ErrInvalid
 	}
 	err = pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 		var err error
 		executable := len(template.Capabilities) > 0
-		result.Configuration, err = candidate.WriteInitialConfiguration(ctx, tx, raw, description, executable)
+		if input.RequestProtocol != "" {
+			result.Configuration, err = candidate.WriteInitialConfiguration(ctx, tx, raw, description, executable, models.OperatorModelReadd{
+				ExpectedRevision: input.ExpectedRevision, ExpectedToken: input.ExpectedToken, MarkupPercent: input.MarkupPercent,
+				ExpectedCatalogSequence: input.ExpectedCatalogSequence,
+				PriceMode:               input.PriceMode, PricingRule: input.PricingRule,
+				KeepDescription: input.PublicDescription == nil,
+				PrepareTemplate: func(existing models.CurrentConfiguration) ([]byte, error) {
+					var previous Template
+					if len(existing.Specification) > 0 && json.Unmarshal(existing.Specification, &previous) != nil {
+						return nil, ErrStorage
+					}
+					merged, err := prepareReaddTemplate(previous, template, input.RequestProtocol, input.RemovedProtocols)
+					if err != nil {
+						return nil, err
+					}
+					if err := ValidateOperatorFields(merged); err != nil {
+						return nil, err
+					}
+					prepared, err := marshalOperatorTemplate(merged, input.RequestProtocol)
+					if err != nil || len(prepared) > 128<<10 {
+						return nil, ErrInvalid
+					}
+					return prepared, nil
+				},
+			})
+		} else {
+			result.Configuration, err = candidate.WriteInitialConfiguration(ctx, tx, raw, description, executable)
+		}
 		if err != nil {
 			return err
 		}
@@ -72,10 +131,8 @@ func (s *Service) CreateOperatorModel(ctx context.Context, catalog models.Catalo
 			return err
 		}
 		publicID = identity.modelID
-		result.View, err = operatorModelView(operatorModelIdentity{
-			offeringID: result.Configuration.OfferingID, modelID: publicID, upstreamID: candidate.UpstreamModelID(),
-			status: "unpublished", modelType: candidate.ModelType(), description: description,
-		}, result.Configuration, "")
+		description = identity.description
+		result.View, err = operatorModelView(ctx, tx, identity, result.Configuration, "")
 		return err
 	})
 	if err != nil {

@@ -4,7 +4,7 @@ import { generationStatusLabel, taskDeliveryLabel, taskSettlementLabel } from '.
 import type { AdminOverviewQueue } from '../../api/types.ts'
 import { count, validCount } from '../admin-overview/presentation.ts'
 
-const props = defineProps<{ queue?: FlowQueue | null }>()
+const props = defineProps<{ queue?: FlowQueue | null; stale?: boolean }>()
 const liveCounters = {
   submitting: 'flow_submitting', running: 'flow_running', submit_unknown: 'flow_submit_unknown',
   settling: 'flow_settling', failed: 'flow_failed',
@@ -20,6 +20,7 @@ const liveNodes = Object.keys(liveCounters) as LiveNode[]
 const rising = shallowRef(new Set<LiveNode>())
 watch(() => liveNodes.map(id => props.queue?.[liveCounters[id]]), (current, previous, onCleanup) => {
   const increased = new Set(liveNodes.filter((_, index) => {
+    if (props.stale) return false
     const before = previous[index]
     const after = current[index]
     return validCount(before) && validCount(after) && after > before
@@ -37,59 +38,65 @@ function countIsRising(id: Node['id']) {
 }
 function queueCount(key: keyof FlowQueue) {
   const value = props.queue?.[key]
-  return validCount(value) ? value : 0
+  return validCount(value) ? value : undefined
 }
 function nodeCount(id: Node['id']) {
-  return isLiveNode(id) ? queueCount(liveCounters[id]) : 0
+  return isLiveNode(id) ? queueCount(liveCounters[id]) : undefined
 }
 function showsCount(id: Node['id']) {
-  return isLiveNode(id) && (id !== 'failed' || nodeCount(id) > 0)
+  return isLiveNode(id) && (id !== 'failed' || nodeCount(id) !== 0)
+}
+function nodeCountText(id: Node['id']) {
+  return count(nodeCount(id))
 }
 
 const uid = useId()
 const layouts = [
-  { key: 'wide', box: '0 0 870 250' },
-  { key: 'compact', box: '0 0 324 314' },
+  { key: 'wide', box: '0 -41 870 291' },
+  { key: 'compact', box: '0 -41 324 337' },
 ] as const
 
 type Point = readonly [number, number]
 type Tone = 'warning' | 'danger' | 'handoff'
 type Node = { id: LiveNode | 'start' | 'evidence' | 'delivered' | 'settled'; label: string; wide: Point; compact: Point; tone?: Tone; note: string }
 const nodes: Node[] = [
-  { id: 'start', label: '发起任务', wide: [58, 31], compact: [45, 29], note: '系统创建任务记录，不代表上游已经受理。' },
-  { id: 'submitting', label: generationStatusLabel('submitting'), wide: [292, 31], compact: [158, 29], note: '任务已创建，正在准备、向上游提交或等待开始回传。' },
-  { id: 'running', label: generationStatusLabel('running'), wide: [526, 31], compact: [268, 102], note: '文本流已开始向下游转发，尚未完整交付；异步任务已被上游受理，包含排队、生成和查单。' },
+  { id: 'start', label: '发起请求', wide: [58, 31], compact: [45, 29], note: '系统校验并记录生成请求，不代表上游已经受理。' },
+  { id: 'submitting', label: '请求处理中', wide: [292, 31], compact: [158, 29], note: '提交请求或等待同步响应。同步文本和图片可直接进入结果阶段，不必经过已受理节点。' },
+  { id: 'running', label: '已受理', wide: [526, 31], compact: [268, 29], note: '文本流开始回传，或异步视频获得任务编号、继续查询生成结果；只有编号不算交付。' },
   { id: 'evidence', label: '结果／用量', wide: [643, 31], compact: [158, 183], tone: 'handoff', note: '系统已保存上游返回的结果或用量证据；仅拿到受理编号不算，也不代表已经入账。' },
   { id: 'delivered', label: taskDeliveryLabel('delivered'), wide: [810, 31], compact: [277, 183], note: '结果已可交付或任务已标记为交付完成，不必等待账务结算。' },
   { id: 'submit_unknown', label: generationStatusLabel('submit_unknown'), wide: [292, 124], compact: [45, 102], tone: 'warning', note: '例如提交超时或响应不完整，无法确认上游是否受理或拿到有效结果。系统只查原单，不重复提交。' },
   { id: 'failed', label: generationStatusLabel('failed'), wide: [409, 82], compact: [158, 102], tone: 'danger', note: '例如上游明确拒绝、生成失败，或无法确认结果后任务已关闭。具体原因见任务详情。' },
-  { id: 'settling', label: taskSettlementLabel({ settlement_status: 'processing' }), wide: [410, 194], compact: [162, 259], tone: 'warning', note: '账务待办总数，包括尚未核算、等上游账单、核实用量或待入账。' },
-  { id: 'settled', label: taskSettlementLabel({ settlement_status: 'settled' }), wide: [142, 194], compact: [41, 259], note: '账务已入账，或任务已确认无需结算且没有预占。显示已结算不一定代表扣了费。' },
+  { id: 'settling', label: '待结算', wide: [410, 194], compact: [162, 246], tone: 'warning', note: '显示等待账单、计费凭证或入账的任务，包括已交付或失败后仍需核对的任务。结算执行中数量单独按当前节点的 Worker 工作统计。' },
+  { id: 'settled', label: taskSettlementLabel({ settlement_status: 'settled' }), wide: [142, 194], compact: [41, 246], note: '账务已完成结算。实际扣费金额以积分记录为准。' },
 ]
 const label = new Map(nodes.map(node => [node.id, node.label]))
 type Edge = { id: string; from: Node['id']; to: Node['id']; wide: string; compact: string; tone?: Tone; note?: string;
   caption?: { text: string; compactText?: string; wide: Point; compact: Point } }
 const edges: Edge[] = [
   { id: 'start-direct', from: 'start', to: 'submitting', wide: 'M69 31 H279', compact: 'M56 29 H145', caption: { text: '转发请求', wide: [174, 22], compact: [101, 21] } },
-  { id: 'submit-direct', from: 'submitting', to: 'running', wide: 'M303 31 H513', compact: 'M169 29 H261 Q268 29 268 36 V89', caption: { text: '受理／开始回传', wide: [408, 22], compact: [222, 21] } },
-  { id: 'run-result', from: 'running', to: 'evidence', wide: 'M537 31 H630', compact: 'M258 106 H232 Q224 106 224 114 V152 Q224 160 216 160 H173 Q166 160 163 171', caption: { text: '保存结果', wide: [583, 22], compact: [253, 160] } },
+  // The compact synchronous route has a gap where it crosses the accepted-result route at x=300.
+  { id: 'sync-result', from: 'submitting', to: 'evidence', wide: 'M292 20 V-9 Q292 -18 301 -18 H634 Q643 -18 643 -9 V18', compact: 'M158 18 V-9 Q158 -18 167 -18 H305 Q314 -18 314 -9 V129 Q314 138 305 138 H304 M296 138 H173 Q158 138 158 153 V170', caption: { text: '同步返回结果', wide: [468, -24], compact: [233, -24] } },
+  { id: 'submit-direct', from: 'submitting', to: 'running', wide: 'M303 31 H513', compact: 'M169 29 H255', caption: { text: '受理／开始回传', compactText: '受理／回传', wide: [415, 22], compact: [213, 21] } },
+  { id: 'run-result', from: 'running', to: 'evidence', wide: 'M537 31 H630', compact: 'M279 29 H292 Q300 29 300 37 V152 Q300 160 292 160 H173 Q166 160 163 171', caption: { text: '保存结果', wide: [583, 22], compact: [253, 152] } },
   { id: 'result-delivery', from: 'evidence', to: 'delivered', wide: 'M654 31 H797', compact: 'M169 183 H264', note: '交付不等待入账，流文本边接收边返回' },
   { id: 'submit-review', from: 'submitting', to: 'submit_unknown', wide: 'M282 36 H246 Q238 36 238 44 V116 Q238 124 246 124 H279', compact: 'M148 35 L87 84 Q82 89 75 91 L57 97', tone: 'warning', caption: { text: '受理不明', wide: [203, 87], compact: [97, 75] } },
   { id: 'review-result', from: 'submit_unknown', to: 'evidence', wide: 'M303 124 H334 Q340 124 344 130 L350 137 H588 Q597 137 597 128 V47 Q597 39 605 39 H633', compact: 'M55 106 L93 121 V158 Q93 164 101 164 H138 Q146 164 152 172', caption: { text: '查到原单结果', wide: [480, 129], compact: [79, 181] } },
-  { id: 'submit-failed', from: 'submitting', to: 'failed', wide: 'M302 36 L399 73', compact: 'M168 35 L192 52 V76 L168 94', tone: 'danger', note: '提交失败' },
-  { id: 'run-failed', from: 'running', to: 'failed', wide: 'M516 36 L419 73', compact: 'M257 102 H171', tone: 'danger', note: '处理失败' },
+  { id: 'submit-failed', from: 'submitting', to: 'failed', wide: 'M302 36 L399 73', compact: 'M168 35 L192 52 V68 L162 90', tone: 'danger', note: '提交失败' },
+  { id: 'run-failed', from: 'running', to: 'failed', wide: 'M516 36 L419 73', compact: 'M260 37 L239 53 Q235 57 235 64 V76 Q235 84 227 85 L169 95', tone: 'danger', note: '处理失败' },
   { id: 'review-failed', from: 'submit_unknown', to: 'failed', wide: 'M302 119 L397 86', compact: 'M56 102 H145', tone: 'danger', note: '核查未果' },
-  { id: 'async-handoff', from: 'evidence', to: 'settling', wide: 'M654 36 H669 Q678 36 678 45 V186 Q678 194 670 194 H423', compact: 'M168 189 H196 Q205 189 205 198 V242 Q205 259 192 259 H175', tone: 'handoff', note: '证据异步交给计费，不阻塞交付', caption: { text: '异步交接证据', compactText: '证据交接', wide: [545, 184], compact: [239, 230] } },
-  { id: 'settling-settled', from: 'settling', to: 'settled', wide: 'M399 194 H155', compact: 'M151 259 H54', caption: { text: '结算完成', wide: [277, 211], compact: [102, 276] } },
+  { id: 'async-handoff', from: 'evidence', to: 'settling', wide: 'M654 36 H669 Q678 36 678 45 V186 Q678 194 670 194 H423', compact: 'M168 189 H196 Q205 189 205 198 V229 Q205 246 192 246 H175', tone: 'handoff', note: '保存结果或用量证据后交给后台结算，不阻塞交付', caption: { text: '交给后台结算', compactText: '交接用量', wide: [545, 184], compact: [239, 228] } },
+  { id: 'settling-settled', from: 'settling', to: 'settled', wide: 'M399 194 H155', compact: 'M151 246 H54', caption: { text: '结算完成', wide: [277, 211], compact: [102, 263] } },
 ]
 
-// Show the next step from each occupied queue, not the path into that queue.
-const nextEdges = new Set(['submit-direct', 'run-result', 'review-result', 'settling-settled'])
+// Highlight possible onward routes, not a claim that these steps already ran.
+const nextEdges = new Set(['submit-direct', 'sync-result', 'run-result', 'review-result', 'settling-settled'])
 function edgeHasLight(edge: Edge) {
+  if (props.stale) return false
   if (edge.to === 'failed' && Object.hasOwn(failureCounters, edge.from)) {
-    return queueCount(failureCounters[edge.from as FailureSource]) > 0
+    return (queueCount(failureCounters[edge.from as FailureSource]) ?? 0) > 0
   }
-  return nextEdges.has(edge.id) && nodeCount(edge.from) > 0
+  return nextEdges.has(edge.id) && (nodeCount(edge.from) ?? 0) > 0
 }
 
 type Trigger = { node: Node; element: SVGGElement }
@@ -142,10 +149,10 @@ onBeforeUnmount(() => {
   <section class="flow operator-glass-flow" aria-label="任务流转说明">
     <header class="flow-header" data-workspace-reveal="content">
       <h3>任务流转</h3>
-      <span>当前任务数 · 每 5 秒刷新 · 失败仅统计最近 5 秒新增</span>
+      <span>{{ stale ? '上次任务快照 · 失败按采样时刻统计' : '当前任务数 · 每 5 秒刷新 · 失败仅统计最近 5 秒新增' }}</span>
     </header>
     <div class="flow-rail" data-workspace-reveal="content" role="region" aria-label="任务流转图" :aria-describedby="`${uid}-desc`">
-      <p :id="`${uid}-desc`" class="sr-only">除失败外，节点数字是当前任务数。有任务的节点会点亮通往下一步的常规连线，表示当前有任务等待推进，不代表已到达下一步。失败只统计最近 5 秒内新失败或关闭的任务，仅有对应来源记录的失败连线会亮。数字增加时短暂高亮。文本流首次向下游成功转发即进入处理中；异步任务从上游受理起进入处理中，排队是进度说明。预占是账务动作，不是任务状态。提交待确认只查原单。结果交付不等待扣费；结果和用量证据通过虚线异步交给结算。等待账单、核实用量和尚未入账也归入结算中，原因见任务详情。</p>
+      <p :id="`${uid}-desc`" class="sr-only">除失败外，数字是当前任务数；破折号表示未取得数据。亮起的连线代表可能的后续路径，不代表已到达下一步。失败统计最近 5 秒内新失败或关闭的生成任务，仅点亮有记录的失败来源。同步文本和图片可直接返回结果；已受理的视频查询原任务直到取得结果。提交待确认只查原单，不重复提交。交付不等待扣费；结果或用量证据交给后台结算。</p>
       <svg v-for="layout in layouts" :key="layout.key" :class="`flow-${layout.key}`" :viewBox="layout.box" role="group" aria-label="生成交付与异步计费">
         <defs><marker :id="`${uid}-${layout.key}`" viewBox="0 0 6 6" refX="5" refY="3" markerWidth="6" markerHeight="6" orient="auto"><path class="arrow-tip" d="M1 1 L5 3 L1 5" /></marker></defs>
         <g v-for="edge in edges" :key="edge.id" :data-edge="edge.id" :data-tone="edge.tone">
@@ -159,14 +166,14 @@ onBeforeUnmount(() => {
             @pointerenter="setHelp('hover', node, $event, true)" @pointerleave="setHelp('hover', node, $event, false)"
             @mousedown.prevent
             @focus="setHelp('focus', node, $event, true)" @blur="setHelp('focus', node, $event, false)"
-            tabindex="0" role="img" :aria-label="showsCount(node.id) ? `${node.label}：${count(nodeCount(node.id))}` : node.label" :aria-describedby="`${uid}-${layout.key}-${node.id}`">
+            tabindex="0" role="img" :aria-label="showsCount(node.id) ? `${node.label}：${nodeCountText(node.id)}` : node.label" :aria-describedby="`${uid}-${layout.key}-${node.id}`">
             <desc :id="`${uid}-${layout.key}-${node.id}`">{{ node.note }}</desc>
             <rect class="node-hit" :x="-Math.max(19, node.label.length * 6.8)" y="-12" :width="2 * Math.max(19, node.label.length * 6.8)" height="57" />
             <circle class="node-marker" r="10.5" />
             <path v-if="node.tone === 'handoff' || node.id === 'start'" class="node-core" d="M0 -3 L3 0 L0 3 L-3 0 Z" />
             <circle v-else class="node-core" r="2.5" />
             <text class="node-label" y="24">{{ node.label }}</text>
-            <text v-if="showsCount(node.id)" :key="nodeCount(node.id)" class="node-count" :class="{ 'node-count-rise': countIsRising(node.id) }" y="41">{{ count(nodeCount(node.id)) }}</text>
+            <text v-if="showsCount(node.id)" :key="nodeCountText(node.id)" class="node-count" :class="{ 'node-count-rise': countIsRising(node.id) }" y="41">{{ nodeCountText(node.id) }}</text>
           </g>
       </svg>
     </div>

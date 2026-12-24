@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"os"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -135,40 +134,5 @@ func TestCreatorInsightsPostgres(t *testing.T) {
 	}
 	if page, err := s.Details(ctx, testForeign, q); err != nil || len(page.Items) != 0 {
 		t.Fatalf("owner-scoped selector matched a different owner's activity: %+v, %v", page, err)
-	}
-	alerts, err := s.Alerts(ctx, testOwner)
-	if err != nil || len(alerts.Items) != 3 || alerts.Truncated {
-		t.Fatalf("alerts %+v: %v", alerts, err)
-	}
-	for _, a := range alerts.Items {
-		switch a.Kind {
-		case "settlement_pending":
-			if deref(a.JobID) != apiJob || a.Destination != "task" {
-				t.Fatalf("settlement: %+v", a)
-			}
-		case "media_expiring":
-			if deref(a.JobID) != apiJob || a.Destination != "download" || a.ExpiresAt == nil {
-				t.Fatalf("media: %+v", a)
-			}
-		case "key_low_quota":
-			if deref(a.KeyID) != testKey || a.Destination != "api_keys" || deref(a.RemainingPoints) != "1.000000" {
-				t.Fatalf("key: %+v", a)
-			}
-		default:
-			t.Fatalf("unexpected alert: %+v", a)
-		}
-	}
-	for _, sql := range []string{
-		`ALTER TABLE generation_jobs ADD COLUMN model_billing_snapshot jsonb`,
-		`UPDATE generation_jobs SET price_version_id=NULL,model_billing_snapshot='{"billing_unit":"request"}' WHERE id='` + apiJob + `'`,
-		`UPDATE upstream_calls SET dispatch_activation_id=NULL WHERE job_id='` + apiJob + `'`,
-	} {
-		if _, err := tx.Exec(ctx, sql); err != nil {
-			t.Fatal(err)
-		}
-	}
-	current, err := s.Alerts(ctx, testOwner)
-	if err != nil || !reflect.DeepEqual(current, alerts) {
-		t.Fatalf("changing provenance removed valid alerts: current=%+v, legacy=%+v, error=%v", current, alerts, err)
 	}
 }

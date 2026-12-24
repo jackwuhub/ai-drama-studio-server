@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -14,8 +13,6 @@ import (
 
 	"ai-drama-studio-server/internal/activation"
 	"ai-drama-studio-server/internal/adminview"
-	"ai-drama-studio-server/internal/aicost"
-	"ai-drama-studio-server/internal/aicosttest"
 	"ai-drama-studio-server/internal/apikey"
 	"ai-drama-studio-server/internal/auth"
 	"ai-drama-studio-server/internal/config"
@@ -31,12 +28,12 @@ import (
 	"ai-drama-studio-server/internal/operatortest"
 	"ai-drama-studio-server/internal/opsruntime"
 	"ai-drama-studio-server/internal/opsstats"
+	paymentstorage "ai-drama-studio-server/internal/payments/storage"
 	"ai-drama-studio-server/internal/skills"
 	"ai-drama-studio-server/internal/tempassets"
-	"ai-drama-studio-server/internal/textstream"
-	"ai-drama-studio-server/internal/upstream"
 	"ai-drama-studio-server/internal/wallet"
 	"ai-drama-studio-server/internal/workermetrics"
+	"ai-drama-studio-server/internal/xiaoxiao"
 )
 
 func main() {
@@ -76,33 +73,46 @@ func main() {
 		logger.Error("temporary input hosting configuration invalid")
 		os.Exit(1)
 	}
-	generationService := &generation.Service{DB: pool, CredentialScope: generation.PrimaryCredentialScope, OperatorProbeQuotaPerUSD: cfg.AICostQuotaPerUSD}
+	generationService := &generation.Service{DB: pool, CredentialScope: models.XiaoxiaoCatalogScope, XiaoxiaoOnly: true}
 	generationService.TemporaryAssets = temporaryAssets
 	apiPressure := httpapi.NewAPIPressure()
-	if token := os.Getenv("AICOST_TOKEN"); token != "" {
-		clients, catalogClient, err := newUpstreamClients(token, apiPressure)
+	var xiaoxiaoCatalog *xiaoxiao.Client
+	if token := os.Getenv(xiaoxiao.DefaultTokenEnv); token != "" {
+		hosts, err := models.XiaoxiaoResultHosts()
 		if err != nil {
-			logger.Error("upstream configuration invalid")
+			logger.Error("xiaoxiao media host configuration invalid")
 			os.Exit(1)
 		}
-		generationService.Media = catalogClient
-		generationService.Exits = map[string]generation.UpstreamClients{generation.PrimaryCredentialScope: clients}
-	}
-	exits, catalogExits, err := loadUpstreamExits(os.Getenv, apiPressure)
-	if err != nil {
-		logger.Error("AICost exit configuration invalid", "error", err)
-		os.Exit(1)
-	}
-	connections, err := loadChannelConnections(os.Getenv, exits, catalogExits, apiPressure)
-	if err != nil {
-		logger.Error("channel connections configuration invalid", "error", err)
-		os.Exit(1)
-	}
-	for scope, clients := range exits {
-		if generationService.Exits == nil {
-			generationService.Exits = make(map[string]generation.UpstreamClients)
+		client, err := xiaoxiao.NewClientWithMediaHosts(token, hosts, apiPressure.WrapUpstream)
+		if err != nil {
+			logger.Error("xiaoxiao configuration invalid")
+			os.Exit(1)
 		}
-		generationService.Exits[scope] = clients
+		generationService.Exits = map[string]generation.UpstreamClients{
+			models.XiaoxiaoCatalogScope: {Media: client, Text: client, Visibility: client},
+		}
+		xiaoxiaoCatalog = client
+	}
+	var xiaoxiaoPanel *xiaoxiao.PanelClient
+	if token := os.Getenv("XIAOXIAO_PANEL_TOKEN"); token != "" {
+		xiaoxiaoPanel, err = xiaoxiao.NewPanelClient(token, apiPressure.WrapUpstream)
+		if err != nil {
+			logger.Error("xiaoxiao panel configuration invalid")
+			os.Exit(1)
+		}
+		if exit, ok := generationService.Exits[models.XiaoxiaoCatalogScope]; ok {
+			exit.XiaoxiaoStatement = xiaoxiaoPanel
+			checkCtx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+			status, statusErr := xiaoxiaoPanel.BillingStatus(checkCtx)
+			authErr := xiaoxiaoPanel.VerifyBillingAccess(checkCtx)
+			cancel()
+			if factor, valid := status.CNYQuotaFactor(); statusErr == nil && authErr == nil && valid {
+				exit.XiaoxiaoQuotaPerCNY = factor
+			} else {
+				logger.Warn("xiaoxiao billing access or conversion unavailable; new statement-billed requests are not enabled")
+			}
+			generationService.Exits[models.XiaoxiaoCatalogScope] = exit
+		}
 	}
 
 	manualStore := skills.NewManualStore(pool)
@@ -112,8 +122,7 @@ func main() {
 		logger.Error("Skill previews unavailable", "error", err)
 		os.Exit(1)
 	}
-	catalogStore := models.NewCatalogStore(pool).WithAICostPriceMultiplier(cfg.AICostPriceMultiplier).
-		WithAICostBillingDefaults(cfg.AICostPointsPerUSD, cfg.AICostQuotaPerUSD, cfg.AICostCNYPerUSD)
+	catalogStore := models.NewCatalogStore(pool)
 	var operatorTests *operatortest.Service
 	dir := os.Getenv("APP_OPERATOR_TEST_DIR")
 	if dir == "" && strings.HasPrefix(cfg.HTTPAddr, "127.0.0.1:") {
@@ -126,13 +135,13 @@ func main() {
 			os.Exit(1)
 		}
 	}
-	modelMetrics := &httpapi.PublicModelMetrics{}
-	overview, host := opsstats.New(pool), &hostmetrics.Sampler{}
+	overview, host := opsstats.New(pool).WithLiveChannel(models.XiaoxiaoCatalogScope), &hostmetrics.Sampler{}
 	creator := creatorstats.New(pool)
 	worker := &workermetrics.Reconciliation{}
 	workerControl := generation.NewReconciliationController(generationService, logger, worker)
 	disableModelImports := os.Getenv("APP_DISABLE_MODEL_IMPORTS") == "1"
 	generationService.DisableModelImports = disableModelImports
+	publicModels := models.NewPublicStore(pool).XiaoxiaoOnly()
 	paymentService, err := loadPayments(context.Background(), pool, os.Getenv)
 	if err != nil {
 		logger.Error("payment startup failed", "error", err)
@@ -142,22 +151,21 @@ func main() {
 		Addr: cfg.HTTPAddr,
 		Handler: httpapi.NewBusinessRouter(logger, pool.Ping, authentication, httpapi.BusinessServices{
 			Invitations: authentication.Invitations(), Wallet: wallet.NewService(pool),
-			Payments:    paymentService,
+			Payments: paymentService, PaymentHistory: paymentstorage.New(pool),
 			APIPressure: apiPressure,
 			Activation:  activationService, Keys: keyService,
 			AdminViews: adminview.New(pool), Skills: skills.NewPostgresService(pool), Manuals: &manualStore,
 			SkillPreviews:       skillPreviews,
 			Catalog:             catalogStore,
 			DisableModelImports: disableModelImports,
-			ModelTemplates:      modeltemplate.New(pool),
+			ModelTemplates:      modeltemplate.New(pool).XiaoxiaoOnly(),
 			TemporaryAssets:     temporaryAssets,
-			Upstream:            generationService.Media, UpstreamExits: catalogExits, Channels: connections, Jobs: jobs.New(pool),
-			PublicModels: models.NewPublicStore(pool), ModelMetrics: modelMetrics, Generation: generationService,
+			XiaoxiaoCatalog:     xiaoxiaoCatalog,
+			XiaoxiaoPanel:       xiaoxiaoPanel,
+			Jobs:                jobs.New(pool), PublicModels: publicModels, Generation: generationService,
 			OperatorTests: operatorTests,
 			Overview:      overview, HostMetrics: host, OverviewRuntime: opsruntime.New(pool), WorkerMetrics: worker, WorkerControl: workerControl,
 			CreatorStats: creator, CreatorInsights: creatorinsights.New(pool),
-			DraftProbe: &httpapi.DraftImageProbe{DB: pool, Media: generationService.Media, Ledger: generationService.Exits[generation.PrimaryCredentialScope].Ledger,
-				Enabled: os.Getenv("AICOST_DRAFT_IMAGE_PROBE_ENABLED") == "1" && generationService.Media != nil && generationService.Exits[generation.PrimaryCredentialScope].Ledger != nil},
 		}),
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       60 * time.Second,
@@ -171,17 +179,21 @@ func main() {
 		go operatorTests.RunReceiptCleanup(ctx)
 	}
 	go overview.Run(ctx)
+	go overview.RunLive(ctx)
 	go creator.Run(ctx, logger)
 	go host.Run(ctx)
-	if generationService.Media != nil {
-		go modelMetrics.Run(ctx)
-	}
-	go workerControl.Run(ctx)
+	go func() {
+		logger.Info("generation reconciliation controller starting")
+		workerControl.Run(ctx)
+		if ctx.Err() == nil {
+			logger.Error("generation reconciliation controller exited unexpectedly")
+		}
+	}()
 	if temporaryAssets != nil {
 		go temporaryAssets.Run(ctx, logger, tempassets.JobStates(pool))
 	}
 	if !disableModelImports {
-		go httpapi.RunPrimaryCatalogSync(ctx, logger, generationService.Media, catalogStore)
+		go httpapi.RunXiaoxiaoCatalogSync(ctx, logger, xiaoxiaoCatalog, catalogStore)
 	}
 	serverErr := make(chan error, 1)
 	go func() {
@@ -211,81 +223,4 @@ func main() {
 		}
 		logger.Info("api stopped")
 	}
-}
-
-func loadUpstreamExits(getenv func(string) string, pressure *httpapi.APIPressure) (map[string]generation.UpstreamClients, map[string]httpapi.CatalogExit, error) {
-	exits := make(map[string]generation.UpstreamClients, 3)
-	catalog := make(map[string]httpapi.CatalogExit, 3)
-	seen := make(map[string]bool, 3)
-	for name, capability := range map[string]string{"text": "text", "image": "image_generation", "video": "video_generation"} {
-		prefix := "AICOST_" + strings.ToUpper(name)
-		token, group := getenv(prefix+"_TOKEN"), getenv(prefix+"_GROUP")
-		if token == "" && group == "" {
-			continue
-		}
-		if token == "" || group == "" || strings.TrimSpace(group) != group || strings.ContainsAny(group, "\x00\r\n") || seen[token] {
-			return nil, nil, errors.New("invalid " + name + " exit token or group")
-		}
-		scope := models.AICostExitScope(capability, group)
-		if len([]rune(scope)) > 120 {
-			return nil, nil, errors.New("group name too long for " + name + " exit")
-		}
-		clients, catalogClient, err := newUpstreamClients(token, pressure)
-		if err != nil {
-			return nil, nil, errors.New("invalid " + name + " exit token")
-		}
-		seen[token] = true
-		exits[scope] = clients
-		catalog[name] = httpapi.CatalogExit{Client: catalogClient, Scope: scope}
-	}
-	return exits, catalog, nil
-}
-
-func loadChannelConnections(getenv func(string) string, exits map[string]generation.UpstreamClients, catalog map[string]httpapi.CatalogExit, pressure *httpapi.APIPressure) ([]upstream.Connection, error) {
-	path := getenv("APP_UPSTREAM_CHANNELS_FILE")
-	if path == "" {
-		return nil, nil
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, errors.New("cannot open upstream connections configuration")
-	}
-	defer f.Close()
-	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() {
-		return nil, errors.New("upstream connections configuration must be a regular file")
-	}
-	raw, err := io.ReadAll(io.LimitReader(f, (64<<10)+1))
-	if err != nil {
-		return nil, errors.New("cannot read upstream connections configuration")
-	}
-	connections, err := upstream.DecodeConnections(raw)
-	if err != nil {
-		return nil, err
-	}
-	for _, connection := range connections {
-		clients, catalogClient, err := newUpstreamClients(getenv(connection.KeyEnv), pressure)
-		if err != nil {
-			return nil, errors.New("invalid or missing upstream connection credential: " + connection.ID)
-		}
-		exits[connection.Scope()] = clients
-		catalog[connection.ID] = httpapi.CatalogExit{Client: catalogClient, Scope: connection.Scope()}
-	}
-	return connections, nil
-}
-
-func newUpstreamClients(token string, pressure *httpapi.APIPressure) (generation.UpstreamClients, *aicost.Client, error) {
-	media, err := aicost.NewClient(token, pressure.WrapUpstream)
-	if err != nil {
-		return generation.UpstreamClients{}, nil, err
-	}
-	text, err := textstream.NewClient(token, pressure.WrapUpstream)
-	if err != nil {
-		return generation.UpstreamClients{}, nil, err
-	}
-	ledger, err := aicosttest.NewClient(token, pressure.WrapUpstream)
-	if err != nil {
-		return generation.UpstreamClients{}, nil, err
-	}
-	return generation.UpstreamClients{Media: media, Text: text, Ledger: ledger, Visibility: media}, media, nil
 }

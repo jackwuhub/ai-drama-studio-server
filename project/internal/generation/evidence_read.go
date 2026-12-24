@@ -34,6 +34,7 @@ type QuoteEvidenceInput struct {
 	QuoteID, OfferingID                   string
 	Quote                                 pricing.Quote
 	Price                                 pricing.Version
+	contract                              pricing.Contract // populated by the trusted repository after verification
 	StoredExpected, StoredMaximum         pricing.Usage
 	StoredParameters, RequestParameters   []byte
 	StoredFingerprint, RequestFingerprint string

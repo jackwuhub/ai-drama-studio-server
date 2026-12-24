@@ -8,9 +8,30 @@ import (
 	"slices"
 
 	"ai-drama-studio-server/internal/textstream"
+	xiao "ai-drama-studio-server/internal/xiaoxiao/contract"
 )
 
 var ErrProtocolStreaming = errors.New("streaming unavailable for this protocol translation")
+var ErrModelStreamingUnavailable = errors.New("streaming unavailable for this model")
+
+func validateXiaoxiaoProductionChat(model string, protocol TextProtocol, wire textProtocolDispatch, statement bool, body map[string]json.RawMessage) error {
+	if protocol != TextOpenAI || !wire.nativeChat {
+		return ErrAdmission
+	}
+	if wire.streaming {
+		if !statement || !xiao.ChatStreamingModel(model) {
+			return ErrModelStreamingUnavailable
+		}
+		if !xiao.ValidStreamingChatRequest(body) {
+			return ErrStoreInput
+		}
+		return nil
+	}
+	if !xiao.ValidChatRequest(body) {
+		return ErrAdmission
+	}
+	return nil
+}
 
 type TextProtocol string
 

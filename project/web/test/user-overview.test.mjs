@@ -35,7 +35,7 @@ test('daily charts stack task types and place refunds below zero without changin
   assert.equal(inProgressCount({ reserved: 1, queued: 2, running: 3, settlement_pending: 1, submit_unknown: 4, succeeded: 8 }), 7)
 })
 
-test('dashboard filters, detail pagination and alerts stay on the authenticated user routes', async () => {
+test('dashboard filters, detail pagination stay on the authenticated user routes', async () => {
   const seen = []
   const api = new ApiClient('user', async (path, init) => {
     seen.push(new URL(path, 'https://example.invalid'))
@@ -46,8 +46,7 @@ test('dashboard filters, detail pagination and alerts stay on the authenticated 
   api.setToken('user-session')
   await api.usageDashboard('24h', 'example-key')
   await api.usageDetails({ kind: 'points', start: '2026-12-18T16:00:00Z', end: '2026-12-19T16:00:00Z', model_id: 'example/model', key_id: 'example-key' }, 'next+/')
-  await api.usageAlerts()
-  assert.deepEqual(seen.map(url => url.pathname), ['/api/v1/me/usage-dashboard', '/api/v1/me/usage-dashboard/details', '/api/v1/me/usage-dashboard/alerts'])
+  assert.deepEqual(seen.map(url => url.pathname), ['/api/v1/me/usage-dashboard', '/api/v1/me/usage-dashboard/details'])
   assert.deepEqual(Object.fromEntries(seen[0].searchParams), { window: '24h', key_id: 'example-key' })
   assert.equal(seen[1].searchParams.get('model_id'), 'example/model')
   assert.equal(seen[1].searchParams.get('cursor'), 'next+/')

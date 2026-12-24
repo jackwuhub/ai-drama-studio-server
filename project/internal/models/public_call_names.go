@@ -70,6 +70,9 @@ func (s PublicStore) ResolveAcceptedModel(ctx context.Context, input string) (Ac
 		return AcceptedModel{}, ErrPublicModelNotFound
 	}
 	if !s.Available() {
+		if s.repo.xiaoxiaoOnly {
+			return AcceptedModel{}, ErrCatalogStorage
+		}
 		return AcceptedModel{LegacyID: input}, nil
 	}
 	available, err := s.repo.offeringCallNamesAvailable(ctx)
@@ -77,6 +80,9 @@ func (s PublicStore) ResolveAcceptedModel(ctx context.Context, input string) (Ac
 		return AcceptedModel{}, ErrCatalogStorage
 	}
 	if !available {
+		if s.repo.xiaoxiaoOnly {
+			return AcceptedModel{}, ErrPublicModelNotFound
+		}
 		id, err := s.ResolveCallName(ctx, input)
 		return AcceptedModel{LegacyID: id}, err
 	}
@@ -86,6 +92,9 @@ func (s PublicStore) ResolveAcceptedModel(ctx context.Context, input string) (Ac
 	}
 	if err != nil || !validCatalogUUID(target.OfferingID) || !validIdentifier(target.LegacyID, 160) || target.CallName != input {
 		return AcceptedModel{}, ErrCatalogStorage
+	}
+	if s.repo.xiaoxiaoOnly && scope != XiaoxiaoCatalogScope {
+		return AcceptedModel{}, ErrPublicModelNotFound
 	}
 	if scope == AICostPrimaryScope {
 		target.UpscaleResolution = VideoUpscaleResolution(rawModel)

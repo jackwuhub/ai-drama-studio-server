@@ -18,7 +18,20 @@ type Snapshot struct {
 	ControlAvailable bool       `json:"control_available"`
 	Restarting       bool       `json:"restarting"`
 	LastError        *LastError `json:"last_error"`
+	Lanes            []Snapshot `json:"lanes,omitempty"` // Local lane snapshots; controls stay on the parent.
 }
+
+type LaneKind string
+
+const (
+	LaneDispatch LaneKind = "generation_dispatch"
+	LaneDelivery LaneKind = "delivery_query"
+	LaneDeadline LaneKind = "delivery_deadline"
+	LaneBilling  LaneKind = "regular_settlement"
+	LaneAudit    LaneKind = "ledger_audit"
+)
+
+var lanesInOrder = [...]LaneKind{LaneDispatch, LaneDelivery, LaneDeadline, LaneBilling, LaneAudit}
 
 type LastError struct {
 	Code        ErrorCode `json:"code"`
@@ -35,6 +48,7 @@ const (
 	ErrorUpstreamScopeUnavailable  ErrorCode = "upstream_scope_unavailable"
 	ErrorLedgerHTTPStatus          ErrorCode = "ledger_http_status"
 	ErrorReconciliationPending     ErrorCode = "reconciliation_pending"
+	ErrorWorkerTaskFailed          ErrorCode = "worker_task_failed"
 )
 
 type Reconciliation struct {
@@ -45,6 +59,33 @@ type Reconciliation struct {
 	controlAvailable bool
 	restarting       bool
 	lastError        *LastError
+	kind             LaneKind
+	lanes            map[LaneKind]*Reconciliation
+}
+
+// Lane returns one independently synchronized monitor. Only the legacy
+// aggregate carries controls, whose scope excludes the dispatch worker.
+func (w *Reconciliation) Lane(kind LaneKind) *Reconciliation {
+	if w == nil {
+		return nil
+	}
+	for _, known := range lanesInOrder {
+		if known == kind {
+			w.mu.Lock()
+			defer w.mu.Unlock()
+			if w.kind != "" {
+				return nil
+			}
+			if w.lanes == nil {
+				w.lanes = make(map[LaneKind]*Reconciliation)
+			}
+			if w.lanes[kind] == nil {
+				w.lanes[kind] = &Reconciliation{kind: kind}
+			}
+			return w.lanes[kind]
+		}
+	}
+	return nil
 }
 
 func (w *Reconciliation) Beat(now time.Time, busy bool) {
@@ -117,7 +158,7 @@ func (w *Reconciliation) RecordError(code ErrorCode, now time.Time) {
 	}
 	switch code {
 	case ErrorScanFailed, ErrorSubmissionTimeoutScan, ErrorSubmissionTimeoutFinalize,
-		ErrorUpstreamScopeUnavailable, ErrorLedgerHTTPStatus, ErrorReconciliationPending:
+		ErrorUpstreamScopeUnavailable, ErrorLedgerHTTPStatus, ErrorReconciliationPending, ErrorWorkerTaskFailed:
 	default:
 		return
 	}
@@ -145,12 +186,35 @@ func (w *Reconciliation) Read(now time.Time) Snapshot {
 	}
 	w.mu.RLock()
 	defer w.mu.RUnlock()
+	if w.kind != "" {
+		out.Kind = string(w.kind)
+	}
 	out.HeartbeatAt = w.heartbeat
 	out.ControlAvailable = w.controlAvailable
 	out.Restarting = w.restarting
 	if w.lastError != nil {
 		lastError := *w.lastError
 		out.LastError = &lastError
+	}
+	out.Active = w.active
+	if len(w.lanes) != 0 {
+		for _, kind := range lanesInOrder {
+			lane := w.lanes[kind].Read(now)
+			lane.Kind = string(kind)
+			if kind != LaneDispatch && w.restarting && lane.State != "not_configured" {
+				lane.State = "restarting"
+			}
+			if kind != LaneDispatch {
+				out.Active += lane.Active
+				if lane.HeartbeatAt.After(out.HeartbeatAt) {
+					out.HeartbeatAt = lane.HeartbeatAt
+				}
+				if lane.LastError != nil && (out.LastError == nil || lane.LastError.OccurredAt.After(out.LastError.OccurredAt)) {
+					out.LastError = lane.LastError
+				}
+			}
+			out.Lanes = append(out.Lanes, lane)
+		}
 	}
 	if !w.started {
 		if w.restarting {
@@ -160,10 +224,13 @@ func (w *Reconciliation) Read(now time.Time) Snapshot {
 	}
 	if w.restarting {
 		out.State = "restarting"
-	} else if now.Sub(w.heartbeat) > maxHeartbeatAge || now.Before(w.heartbeat) {
+	} else if now.Sub(out.HeartbeatAt) > maxHeartbeatAge || now.Before(out.HeartbeatAt) {
 		out.State = "stale"
-	} else if w.active > 0 {
-		out.State, out.Active = "busy", w.active
+		if w.kind == "" {
+			out.Active = 0 // Preserve the legacy aggregate's stale wire behavior.
+		}
+	} else if out.Active > 0 {
+		out.State = "busy"
 	} else {
 		out.State = "idle"
 	}

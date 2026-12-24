@@ -22,22 +22,24 @@ export function generationStatusLabel(status: string) {
 }
 
 const settlementLabels: Record<TaskSettlementStatus, string> = {
-  not_applicable: '已结算', processing: '结算中', awaiting_evidence: '结算中', awaiting_bill: '结算中', pending: '结算中', settled: '已结算',
+  not_applicable: '—', processing: '待结算', awaiting_evidence: '待结算', awaiting_bill: '待结算', pending: '待结算', settled: '已结算', failed: '已终止',
 }
 const legacySettlements: Partial<Record<TaskSettlementWireStatus, TaskSettlementStatus>> = {
   charged: 'settled', not_charged: 'not_applicable', response_incomplete: 'awaiting_evidence',
 }
 export const settlementStatusOptions = [
   { value: '', label: '全部账务状态' },
-  ...(['processing', 'settled'] as const).map(value => ({ value, label: settlementLabels[value] })),
+  ...(['processing', 'settled', 'failed'] as const).map(value => ({ value, label: settlementLabels[value] })),
 ]
 export function taskSettlementReason(status?: TaskSettlementWireStatus) {
+  if (status === 'not_applicable' || status === 'not_charged') return '无需结算，未扣积分'
+  if (status === 'failed') return '人工结束结算，未扣积分；上游费用未核实'
   if (status === 'awaiting_bill') return '等待上游账单'
   if (status === 'pending') return '金额已确认，尚未入账'
   if (status === 'awaiting_evidence' || status === 'response_incomplete') return '等待核实用量或计费依据'
   return ''
 }
-export function taskSettlementLabel(task: { settlement_status?: TaskSettlementWireStatus; actual_charged_points?: string | null; due_points?: string | null }) {
+export function taskSettlementLabel(task: { status?: string; status_reason?: string; settlement_status?: TaskSettlementWireStatus; actual_charged_points?: string | null; due_points?: string | null }) {
   const status = task.settlement_status
   if (!status || status === 'unknown') {
     if (task.actual_charged_points != null) return settlementLabels.settled
@@ -55,7 +57,9 @@ export function taskDeliveryLabel(status?: TaskDeliveryStatus) {
   return status && Object.hasOwn(deliveryLabels, status) ? deliveryLabels[status] : '—'
 }
 
-export function taskDeliveryProgressLabel(task: { status: string; delivery_status?: TaskDeliveryStatus; progress?: { stage?: string } }, delivered = task.delivery_status === 'delivered') {
+type DeliveryTask = { status: string; delivery_status?: TaskDeliveryStatus; progress?: { stage?: string } }
+
+export function taskDeliveryProgressLabel(task: DeliveryTask, delivered = task.delivery_status === 'delivered') {
   if (delivered) return taskDeliveryLabel('delivered')
   if (task.delivery_status === 'closed' || task.delivery_status === 'failed') return taskDeliveryLabel(task.delivery_status)
   if (task.status === 'submit_unknown') return generationStatusLabel(task.status)

@@ -2,10 +2,13 @@ package opsstats
 
 import (
 	"context"
+	"errors"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -22,9 +25,94 @@ type statsDB interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }
 
-type Service struct{ db statsDB }
+type Service struct {
+	db          statsDB
+	liveChannel string
+	liveMu      sync.RWMutex
+	liveQueue   *Queue
+	liveSampled time.Time
+	liveFailed  bool
+}
+
+const (
+	liveInterval = 5 * time.Second
+	liveTimeout  = 4 * time.Second
+	liveMaxAge   = 15 * time.Second
+)
+
+// QueueSnapshot describes the last successful read. Queue is returned
+// separately in the HTTP response for compatibility with existing clients.
+type QueueSnapshot struct {
+	Queue     *Queue     `json:"-"`
+	SampledAt *time.Time `json:"sampled_at"`
+	Stale     bool       `json:"stale"`
+}
+
+// LiveQueue never waits for a database query. A failed refresh preserves the
+// last successful sample, including its original timestamp.
+func (s *Service) LiveQueue() QueueSnapshot {
+	s.liveMu.RLock()
+	defer s.liveMu.RUnlock()
+	if s.liveQueue == nil {
+		return QueueSnapshot{Stale: true}
+	}
+	stamp := s.liveSampled
+	return QueueSnapshot{Queue: s.liveQueue, SampledAt: &stamp,
+		Stale: s.liveFailed || time.Since(stamp) > liveMaxAge}
+}
+
+func (s *Service) recordLiveQueue(queue Queue, stamp time.Time, err error) {
+	s.liveMu.Lock()
+	defer s.liveMu.Unlock()
+	s.liveFailed = err != nil
+	if err == nil {
+		s.liveQueue = &queue
+		s.liveSampled = stamp
+	}
+}
+
+// RunLive maintains one bounded, non-overlapping query per API process,
+// independent of the number of open monitoring pages.
+func (s *Service) RunLive(ctx context.Context) {
+	ticker := time.NewTicker(liveInterval)
+	defer ticker.Stop()
+	failed := false
+	for ctx.Err() == nil {
+		stamp := time.Now().UTC()
+		queryCtx, cancel := context.WithTimeout(ctx, liveTimeout)
+		queue, err := s.ReadQueue(queryCtx)
+		cancel()
+		if ctx.Err() != nil {
+			return
+		}
+		s.recordLiveQueue(queue, stamp, err)
+		if err != nil && !failed {
+			var pgErr *pgconn.PgError
+			sqlState := ""
+			if errors.As(err, &pgErr) {
+				sqlState = pgErr.Code
+			}
+			slog.WarnContext(ctx, "live generation snapshot refresh failed",
+				"timeout", errors.Is(err, context.DeadlineExceeded), "sqlstate", sqlState)
+		} else if err == nil && failed {
+			slog.InfoContext(ctx, "live generation snapshot refresh recovered")
+		}
+		failed = err != nil
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
 
 func New(pool *pgxpool.Pool) *Service { return &Service{db: pool} }
+
+// WithLiveChannel returns a service with an independent live snapshot for the
+// configured direct-generation channel. History still includes all channels.
+func (s *Service) WithLiveChannel(scope string) *Service {
+	return &Service{db: s.db, liveChannel: scope}
+}
 
 // Run refreshes immediately, then on wall-clock half-hour boundaries. Shanghai
 // and UTC have the same half-hour boundaries. Cancellation also stops a refresh.
