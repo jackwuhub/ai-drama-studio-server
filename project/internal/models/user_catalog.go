@@ -108,6 +108,9 @@ func mergeUserDirectory(rows []userDirectoryRow, strict []PublicModel, names map
 		if item.Capability != "text" {
 			row.applyMediaReadiness(&item)
 		}
+		if item.Callable != nil && !*item.Callable {
+			item.UnavailableReason = publicUnavailableReason(row.policyReason)
+		}
 		if item.Capability != "text" && item.Price.StartingPoints == "" {
 			var evidence XiaoxiaoPriceEvidence
 			if len(row.catalogPriceEvidence) > 0 && json.Unmarshal(row.catalogPriceEvidence, &evidence) == nil {
@@ -121,6 +124,20 @@ func mergeUserDirectory(rows []userDirectoryRow, strict []PublicModel, names map
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].ID < items[j].ID })
 	return items
+}
+
+// Only fixed, user-safe messages cross the directory boundary.
+func publicUnavailableReason(reason string) string {
+	switch reason {
+	case "model_missing", "catalog_not_current", "awaiting_catalog":
+		return "模型目录正在核对，调用配置暂未生效。"
+	case "price_unavailable", "billing_unit_mismatch", "video_resolution_rate_mismatch", "rate_out_of_bounds":
+		return "模型计费配置尚未完成核实。"
+	case "configuration_not_comparable":
+		return "模型接口配置尚未通过验证。"
+	default:
+		return "模型的调用和计费配置尚未生效，请联系管理员。"
+	}
 }
 
 func (row userDirectoryRow) applyMediaReadiness(item *PublicModel) {

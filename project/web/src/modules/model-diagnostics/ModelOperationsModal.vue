@@ -70,7 +70,9 @@ watch([activeTab, pilotModelId, () => current.value?.model_type ?? props.modelTy
   } catch { /* Missing evidence does not block access to previously saved fields. */ }
 }, { immediate: true })
 const policy = computed(() => refreshedPolicy.value ?? current.value?.xiaoxiao_price_policy)
-const matchIssue = computed(() => xiaoxiaoMatchIssueLabel(current.value ? policy.value?.match_issue ?? policy.value?.evidence_reason : evidence.value?.match_issue ?? evidence.value?.reason))
+const matchIssue = computed(() => current.value
+  ? xiaoxiaoMatchIssueLabel(policy.value?.reason) || xiaoxiaoMatchIssueLabel(policy.value?.match_issue) || xiaoxiaoMatchIssueLabel(policy.value?.evidence_reason)
+  : xiaoxiaoMatchIssueLabel(evidence.value?.match_issue) || xiaoxiaoMatchIssueLabel(evidence.value?.reason))
 const videoContract = computed(() => xiaoxiaoVideoContract(activeCatalog.value, pilotModelId.value, props.newModel?.requestProtocol ?? current.value?.request_protocol))
 const existingOffering = computed(() => props.newModel?.existingOffering ?? props.offering)
 const savedMarkup = computed(() => policy.value?.markup_percent ?? existingOffering.value?.xiaoxiao_markup_percent)
@@ -301,6 +303,7 @@ const popupContainer = (trigger?: HTMLElement) => trigger?.closest<HTMLElement>(
           <a-tab-pane key="price" tab="平台售价">
             <section class="description-pane" aria-label="平台售价">
                 <div v-if="xiaoxiao" class="xiaoxiao-pricing">
+                  <p v-if="modelType === 'video'" class="muted">支持弹性视频请求的配置会转发时长、分辨率和参考素材，实际支持情况由上游确认。保存后可生效。</p>
                   <p v-if="savedMarkup != null" :title="`${savedMarkup}%`">已保存加价：{{ formatBusinessPercent(savedMarkup) }}</p>
                   <p v-if="noEffectiveTariff" class="muted">暂无可用于计费的平台售价。</p>
                   <a-alert v-if="publicationIssue" type="warning" show-icon message="暂不可上架" :description="publicationIssue" />
@@ -318,7 +321,7 @@ const popupContainer = (trigger?: HTMLElement) => trigger?.closest<HTMLElement>(
                  <a-button v-else-if="staleEvidence" class="retry-evidence" :disabled="draftBusy || evidenceLoading" @click="loadPriceEvidence">重新读取参考成本</a-button>
                   <p v-if="changedDimensions && supportsMarkup && canApplyMarkup && !statementPricing" class="muted">目录计费维度已变更。填写并保存加价百分比可采用新报价；留空保留现价。</p>
                   <p v-else-if="!statementPricing && !evidenceLoading && !evidenceFailed && !staleEvidence && (newModel || current) && pendingPrice" class="muted">{{ matchIssue || pendingPriceNote }}</p>
-                  <p v-else-if="supportsMarkup && policy?.status === 'held'" class="muted">{{ statementPricing ? '价格跟随已暂停，已保存的参考价不变。' : '自动调价已暂停，当前售价不变。' }}</p>
+                  <p v-else-if="supportsMarkup && policy?.status === 'held'" class="muted">{{ matchIssue || (statementPricing ? '价格跟随已暂停，已保存的参考价不变。' : '自动调价已暂停，当前售价不变。') }}</p>
                   <p v-if="savedStatement && !statementEstimate && !evidenceLoading" class="muted">当前没有可用于更新参考价的目录报价。</p>
                     <table v-if="!statementPricing && (xiaoxiaoRows.length || (!advertisedRates.length && !resolutionPrices.length && (newModel || current) && !evidenceLoading))" class="price-estimate" aria-label="价格参考估算">
                    <thead><tr><th scope="col">计费维度</th><th scope="col">目录报价（元）</th><th v-if="liveRule && !changedDimensions" scope="col">当前售价（积分）</th><th scope="col">预估售价（积分）</th></tr></thead>

@@ -4,7 +4,19 @@ import test from 'node:test'
 import { ApiClient } from '../src/api/client.ts'
 import { previewXiaoxiaoAdvertisedRate, previewXiaoxiaoRate, uncoveredXiaoxiaoAdvertisedRates, validXiaoxiaoMarkup, xiaoxiaoMarkupChange, xiaoxiaoMarkupReference, xiaoxiaoMatchIssueLabel, xiaoxiaoPriceFields, xiaoxiaoPriceRows, xiaoxiaoStatementEstimate } from '../src/modules/model-diagnostics/xiaoxiao-price-follow.ts'
 import { availablePriceFields, displayPriceRate, publicationBlocker } from '../src/modules/model-diagnostics/pricing.ts'
-import { xiaoxiaoProtocolChoices, xiaoxiaoVideoContract, xiaoxiaoVideoContractFields, xiaoxiaoVideoContractInputs, xiaoxiaoVideoTestInputIssue } from '../src/modules/model-diagnostics/xiaoxiao-catalog.ts'
+import { xiaoxiaoDraftVideoInputs, xiaoxiaoProtocolChoices, xiaoxiaoVideoContract, xiaoxiaoVideoContractFields, xiaoxiaoVideoContractInputs, xiaoxiaoVideoTestInputIssue } from '../src/modules/model-diagnostics/xiaoxiao-catalog.ts'
+
+test('video reference suggestions use the exact catalog media counts', () => {
+  const model = { model_id: 'video', upstream_spec: { parameter_evidence: {
+    version: 2, endpoints: [{ method: 'POST', path: '/v1/videos' }],
+    media: ['image', 'video', 'audio'].map((kind, index) => ({ kind, role: 'reference', max_count: [9, 3, 3][index] })),
+  } } }
+  const inputs = xiaoxiaoDraftVideoInputs(model, 'video', 'openai_videos')
+  assert.deepEqual([...inputs.values()].map(({ name, max_count, required }) => [name, max_count, required]), [
+    ['reference_images', 9, false], ['reference_videos', 3, false], ['reference_audios', 3, false],
+  ])
+  assert.equal(xiaoxiaoDraftVideoInputs(model, 'another', 'openai_videos').size, 0)
+})
 
 const saved = { mode: 'fixed', status: 'fixed', revision: 3, config_token: 'original',
   pricing_rule: { unit: 'request', per_request: '2' }, cost_reference: { unit: 'request', per_request: '0.67' } }
@@ -12,6 +24,8 @@ const saved = { mode: 'fixed', status: 'fixed', revision: 3, config_token: 'orig
 test('catalog matching explains unsupported combinations without inventing a reason', () => {
   assert.match(xiaoxiaoMatchIssueLabel('mixed_video_pricing'), /单一计费单位/)
   assert.match(xiaoxiaoMatchIssueLabel('video_contract_unconfirmed'), /尚未完整确认/)
+  assert.match(xiaoxiaoMatchIssueLabel('configuration_not_comparable'), /执行与计费匹配/)
+  assert.match(xiaoxiaoMatchIssueLabel('video_resolution_rate_mismatch'), /分辨率/)
   assert.equal(xiaoxiaoMatchIssueLabel(undefined), undefined)
   assert.equal(xiaoxiaoMatchIssueLabel('unknown'), undefined)
 })
@@ -75,11 +89,13 @@ test('unified Xiaoxiao policy form uses one configuration save and offers both C
   const read = path => readFileSync(new URL(path, import.meta.url), 'utf8')
   const modal = read('../src/modules/model-diagnostics/ModelOperationsModal.vue')
   const probe = read('../src/modules/model-diagnostics/OperatorModelTestModal.vue')
+  const dialog = read('../src/modules/model-diagnostics/OperatorModelTestDialog.vue')
   assert.match(modal, /v-if="xiaoxiao" class="xiaoxiao-pricing"[\s\S]*label="加价百分比"[\s\S]*保存配置/)
   assert.doesNotMatch(modal, /留空按 0% 预览|已保存的起步参考价（积分）|目录起步估算 · 加价后（积分）|起步参考价取自目录的完整基础档/)
   assert.match(modal, /<XiaoxiaoAdvertisedPrice v-if="advertisedRates\.length"/)
   assert.doesNotMatch(modal, /priceMode|price_mode|定价方式|预览加价百分比|固定售价|pricing_rule: directPricing|未核实|缺少缓存/)
   assert.match(modal, /<OperatorModelTestDialog[\s\S]*:xiaoxiao="xiaoxiao"/)
+  assert.match(dialog, /<OperatorModelTestModal[\s\S]*:xiaoxiao="xiaoxiao"/)
   assert.doesNotMatch(modal, /:non-streaming-only="xiaoxiao"/)
   assert.match(probe, /const stream = ref\(!props.xiaoxiao\)/)
   assert.match(probe, /const streamRequested = computed\(\(\) => !props.nonStreamingOnly && stream.value\)[\s\S]*stream: streamRequested.value/)

@@ -124,12 +124,20 @@ func (s *Service) SubmitRawMedia(ctx context.Context, in RawMediaRequest) (Submi
 	if format := body["response_format"]; format != nil && !rawStringIn(format, "url", "b64_json") {
 		return SubmitResult{}, ErrStoreInput
 	}
-	if (in.Protocol == RawImageGeneration || in.Protocol == RawImageEdit) && body["n"] != nil && !bytes.Equal(body["n"], []byte("1")) {
+	if (in.Protocol == RawImageGeneration || in.Protocol == RawImageEdit) && !validImageCount(body["n"], 16) {
 		return SubmitResult{}, ErrAdmission
 	}
 	payload, _ := json.Marshal(body)
 	return s.submit(ctx, nil, SubmitRequest{UserID: in.UserID, KeyID: in.KeyID, ModelID: modelID, AcceptedModel: in.AcceptedModel,
 		Capability: capability, IdempotencyKey: in.IdempotencyKey, Body: payload, autoQuote: true, rawMedia: in.Protocol, videoFiles: in.VideoFiles, rawVideoFormExtensions: videoFormExtensions, rawGeminiImageBody: geminiImageBody, Skill: in.Skill}, nil)
+}
+
+func validImageCount(raw json.RawMessage, maximum int) bool {
+	if raw == nil {
+		return true
+	}
+	var n int
+	return json.Unmarshal(raw, &n) == nil && n >= 1 && n <= maximum
 }
 
 // DecodeRawMediaObject refuses duplicate fields and trailing documents before
@@ -472,9 +480,8 @@ func bindRawMediaContract(ctx context.Context, req SubmitRequest, body map[strin
 		}
 	}
 	if req.rawMedia != RawVideo {
-		// The shared image observation tracks exactly one output. A config
-		// allowing multiple images must not become an unbounded raw call.
-		if n := body["n"]; n != nil && !bytes.Equal(n, []byte("1")) {
+		maximum := max(1, contract.XiaoxiaoImageBatchMax)
+		if !validImageCount(body["n"], maximum) {
 			return ErrAdmission
 		}
 		if req.rawMedia == RawImageEdit && contract.MediaInputTransport == "url" {
@@ -486,7 +493,7 @@ func bindRawMediaContract(ctx context.Context, req SubmitRequest, body map[strin
 		}
 		return nil
 	}
-	if contract.XiaoxiaoVideo != nil && !contract.XiaoxiaoVideo.FramesOnly {
+	if contract.XiaoxiaoVideo != nil && !contract.XiaoxiaoVideo.FramesOnly && !contract.XiaoxiaoVideo.Flexible {
 		if len(req.videoFiles) != 0 || req.rawVideoFormExtensions {
 			return ErrAdmission
 		}
@@ -521,7 +528,11 @@ func bindRawMediaContract(ctx context.Context, req SubmitRequest, body map[strin
 			}
 		}
 	}
-	if err := validatePublishedVideoUploads(body, req.videoFiles, contract); err != nil {
+	if contract.XiaoxiaoFlexibleVideo {
+		contract.PlatformVideoUploads = map[string]models.VideoUploadInput{}
+		contract.videoValidateSyntaxOnly = true
+		contract.PlatformVideoPresence = nil
+	} else if err := validatePublishedVideoUploads(body, req.videoFiles, contract); err != nil {
 		return err
 	}
 	if err := validateVideoPresenceRules(body, req.videoFiles, contract.PlatformVideoPresence); err != nil {

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"log/slog"
 	"maps"
+	"net"
 	"slices"
 	"strconv"
 	"strings"
@@ -199,7 +200,8 @@ type SubmitResult struct {
 	TextProtocolComplete bool `json:"-"`
 	// InlineImage is available only on the original native media response.
 	// Never persist it or include it in job/status JSON.
-	InlineImage []byte `json:"-"`
+	InlineImage  []byte   `json:"-"`
+	InlineImages [][]byte `json:"-"`
 }
 
 type dispatchContract struct {
@@ -207,6 +209,7 @@ type dispatchContract struct {
 	ResponseUnit            pricing.Unit            `json:"response_billing_unit"`
 	XiaoxiaoStatement       *xiaoxiaoStatementTerms `json:"xiaoxiao_statement,omitempty"`
 	XiaoxiaoVideo           *xiao.VideoContract     `json:"xiaoxiao_video_contract,omitempty"`
+	XiaoxiaoFlexibleVideo   bool                    `json:"xiaoxiao_flexible_video,omitempty"`
 	XiaoxiaoConfiguredVideo bool                    `json:"xiaoxiao_configured_video,omitempty"`
 	MediaInputTransport     string                  `json:"media_input_transport"`
 	Billing                 struct {
@@ -232,6 +235,7 @@ type dispatchContract struct {
 	XiaoxiaoTemperatureDefault  *float64                              `json:"xiaoxiao_text_temperature_default"`
 	ImageWireProtocol           string                                `json:"image_wire_protocol"`
 	PlatformImageModes          []string                              `json:"platform_image_modes"`
+	XiaoxiaoImageBatchMax       int                                   `json:"xiaoxiao_image_batch_max"`
 	RawVideoSources             map[string]int                        `json:"raw_video_sources"`
 	PlatformVideoUploads        map[string]models.VideoUploadInput    `json:"platform_video_uploads"`
 	PlatformVideoPresence       []models.VideoPresenceRule            `json:"platform_video_presence_rules"`
@@ -285,19 +289,35 @@ func readDispatchContract(d dispatchRecord, diagnostic bool) (dispatchContract, 
 				}
 			}
 		}
+		flexibleUploads := statement && contract.XiaoxiaoVideo.Flexible && contract.MediaInputTransport == "url" &&
+			len(contract.PlatformVideoUploads) == len(contract.RawVideoSources)
+		if flexibleUploads {
+			for name, input := range contract.PlatformVideoUploads {
+				if name != input.Name || !input.ValidConfiguredVideo() || input.MaxCount != contract.RawVideoSources[name] {
+					flexibleUploads = false
+				}
+			}
+		}
 		if !localResponse && !statement || d.Capability != "video_generation" || !contract.XiaoxiaoVideo.Valid() || contract.XiaoxiaoVideo.Model != d.Model ||
 			contract.ResponseUnit != "" && contract.ResponseUnit != contract.XiaoxiaoVideo.BillingUnit ||
-			contract.VideoReferenceImage || !frameUploads && (len(contract.RawVideoSources) != 0 || len(contract.PlatformVideoUploads) != 0 ||
+			contract.VideoReferenceImage || !frameUploads && !flexibleUploads && (len(contract.RawVideoSources) != 0 || len(contract.PlatformVideoUploads) != 0 ||
 			contract.MediaInputTransport != "") || contract.VideoDurationAs != "" || len(contract.PlatformVideoPresence) != 0 {
 			return contract, models.AICostUSDPricing{}, ErrAdmission
 		}
 		expected, ok := models.XiaoxiaoVideoExecutionContract(d.Model, d.Catalog)
+		if contract.XiaoxiaoVideo.Flexible && !statement {
+			return contract, models.AICostUSDPricing{}, ErrAdmission
+		}
 		if !ok || !contract.XiaoxiaoVideo.Equal(expected) {
 			return contract, models.AICostUSDPricing{}, ErrAdmission
 		}
 		contract.ResponseUnit = contract.XiaoxiaoVideo.BillingUnit
 	} else if statement {
 		contract.ResponseUnit = models.XiaoxiaoExecutionBillingUnit(d.Capability)
+	}
+	if contract.XiaoxiaoFlexibleVideo && (!statement || d.Capability != "video_generation" ||
+		!(contract.XiaoxiaoConfiguredVideo || contract.XiaoxiaoVideo != nil && contract.XiaoxiaoVideo.Flexible)) {
+		return contract, models.AICostUSDPricing{}, ErrAdmission
 	}
 	if contract.XiaoxiaoConfiguredVideo && (!statement || d.Capability != "video_generation" || contract.XiaoxiaoVideo != nil ||
 		contract.PlatformVideoPrompt == "" || contract.MediaInputTransport != "url") {
@@ -384,6 +404,11 @@ func readDispatchContract(d dispatchRecord, diagnostic bool) (dispatchContract, 
 		return contract, models.AICostUSDPricing{}, ErrAdmission
 	}
 	if contract.PlatformImageModes != nil && !slices.Contains(contract.PlatformImageModes, d.Capability) {
+		return contract, models.AICostUSDPricing{}, ErrAdmission
+	}
+	if contract.XiaoxiaoImageBatchMax != 0 && (d.Scope != models.XiaoxiaoCatalogScope ||
+		(d.Capability != "image_generation" && d.Capability != "image_edit") ||
+		contract.XiaoxiaoImageBatchMax < 1 || contract.XiaoxiaoImageBatchMax > 16) {
 		return contract, models.AICostUSDPricing{}, ErrAdmission
 	}
 	if (localResponse || statement) && d.Capability == "image_edit" && contract.PlatformImageUpload == nil {
@@ -547,7 +572,7 @@ func prepareGeneration(req SubmitRequest) (map[string]json.RawMessage, PostpayRe
 			return nil, PostpayRequest{}, ErrStoreInput // choose the explicit edit route; never ignore an attached image
 		}
 		for name, value := range body {
-			if req.rawMedia != "" && rawMediaNonQuoteField(req.rawMedia, name) {
+			if req.Capability == "video_generation" && models.IsVideoMaterial(name) || req.rawMedia != "" && rawMediaNonQuoteField(req.rawMedia, name) {
 				continue
 			}
 			if name == "prompt" || ((req.Capability == "image_edit" || req.Capability == "video_generation") && name == "image") {
@@ -908,7 +933,7 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 			return SubmitResult{}, err
 		}
 	}
-	if req.rawMedia == "" && contract.PlatformVideoUploads != nil {
+	if req.rawMedia == "" && contract.PlatformVideoUploads != nil && !contract.XiaoxiaoFlexibleVideo {
 		// The legacy JSON route cannot supply a validated local media part.
 		if len(reference) > 0 {
 			return SubmitResult{}, ErrAdmission
@@ -962,6 +987,10 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 		if err != nil {
 			return SubmitResult{}, err
 		}
+	}
+	if req.Capability == "video_generation" && len(reference) > 0 && contract.XiaoxiaoFlexibleVideo {
+		body["image"], _ = json.Marshal("data:image/" + extension + ";base64," + base64.StdEncoding.EncodeToString(reference))
+		reference = nil
 	}
 	if req.Capability == "video_generation" && len(reference) > 0 {
 		if !contract.VideoReferenceImage {
@@ -1017,7 +1046,23 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 				return SubmitResult{}, err
 			}
 		}
-		if !contract.XiaoxiaoConfiguredVideo {
+		if contract.XiaoxiaoFlexibleVideo {
+			syntax := contract
+			syntax.PlatformVideoUploads = map[string]models.VideoUploadInput{}
+			syntax.videoValidateSyntaxOnly = true
+			validationBody := maps.Clone(body)
+			if err := validateVideoWithFiles(validationBody, req.videoFiles, syntax); err != nil {
+				return SubmitResult{}, err
+			}
+			if err := checkRawSourceDNS(ctx, validationBody, net.DefaultResolver.LookupIPAddr); err != nil {
+				return SubmitResult{}, err
+			}
+			if contract.XiaoxiaoVideo != nil {
+				if _, ok := contract.XiaoxiaoVideo.Settings(body); !ok {
+					return SubmitResult{}, ErrStoreInput
+				}
+			}
+		} else if !contract.XiaoxiaoConfiguredVideo {
 			validationBody := body
 			if contract.XiaoxiaoVideo != nil && contract.XiaoxiaoVideo.FramesOnly {
 				validationBody = maps.Clone(body)
@@ -1038,7 +1083,7 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 				}
 			}
 		}
-		if contract.XiaoxiaoVideo != nil && !contract.XiaoxiaoVideo.FramesOnly && (len(req.videoFiles) != 0 || req.rawVideoFormExtensions || len(reference) != 0) {
+		if contract.XiaoxiaoVideo != nil && !contract.XiaoxiaoVideo.Flexible && !contract.XiaoxiaoVideo.FramesOnly && (len(req.videoFiles) != 0 || req.rawVideoFormExtensions || len(reference) != 0) {
 			return SubmitResult{}, ErrAdmission // No confirmed source-media wire mapping in this contract.
 		}
 		if contract.XiaoxiaoVideo != nil && contract.ResponseUnit == pricing.Second {
@@ -1185,6 +1230,9 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 		work, cancel = context.WithTimeout(context.WithoutCancel(ctx), 3*time.Minute)
 	}
 	defer cancel()
+	if contract.XiaoxiaoImageBatchMax > 0 {
+		work = upstreammedia.WithImageBatch(work, contract.XiaoxiaoImageBatchMax)
+	}
 	if responseBilling || statementBilling {
 		work = upstream.WithResponseBilling(work)
 	}
@@ -1199,6 +1247,7 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 		}
 	})
 	var img upstreammedia.ImageResult
+	var batchImages [][]byte
 	var text textstream.Result
 	var videoHTTPStatus int
 	var videoErrorBody []byte
@@ -1362,6 +1411,22 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 				observation, observationErr = nil, ErrEvidence
 			} else {
 				observation.ResultWidth, observation.ResultHeight = width, height
+				if contract.XiaoxiaoImageBatchMax > 0 && req.rawMedia != "" {
+					batchImages = append(batchImages, result)
+					total := len(result)
+					for _, output := range img.AdditionalImages() {
+						data := output.Bytes
+						if len(data) == 0 {
+							data, _, fetchErr = downloadBoundImage(work, d.Model, output.Reference, contract.ResultHosts, clients.Media)
+						}
+						total += len(data)
+						if _, err := media.ValidateImage(data); fetchErr != nil || err != nil || total > 64<<20 {
+							observation, observationErr, batchImages = nil, ErrEvidence, nil
+							break
+						}
+						batchImages = append(batchImages, data)
+					}
+				}
 			}
 		}
 		if observationErr != nil && d.TaskID == "" {
@@ -1390,6 +1455,9 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 			d.Status = "running"
 		}
 		return d.result(false), ErrReconciliation
+	}
+	if observation != nil {
+		logGenerationResponse(work, d, job.Price.ID, string(job.Price.Rule.Unit), responseAt, observation)
 	}
 
 	if observation != nil {
@@ -1431,6 +1499,9 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 		return result, textOutputErr
 	}
 	result.TextProtocolComplete = req.TextProtocol != "" && text.Complete
+	if observation != nil && len(batchImages) > 0 {
+		result.InlineImages = batchImages
+	}
 	if observation != nil && observation.InlineResponse {
 		result.InlineImage = img.ImageBytes()
 	}

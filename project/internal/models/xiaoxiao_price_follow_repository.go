@@ -679,6 +679,7 @@ func xiaoxiaoComparableExecution(c CurrentConfiguration, capability string) bool
 	}
 	var constraints struct {
 		SingleSync bool `json:"platform_image_sync_only"`
+		BatchMax   int  `json:"xiaoxiao_image_batch_max"`
 		Quote      struct {
 			FixedMaximum    uint64                           `json:"fixed_maximum"`
 			PlatformMaximum uint64                           `json:"platform_maximum"`
@@ -690,6 +691,9 @@ func xiaoxiaoComparableExecution(c CurrentConfiguration, capability string) bool
 		return false
 	}
 	n := constraints.Quote.Parameters["n"]
+	if constraints.BatchMax >= 1 && constraints.BatchMax <= 16 {
+		return n.Minimum == 1 && n.Maximum == uint64(constraints.BatchMax) && n.Default == "1"
+	}
 	return n.Minimum == 1 && n.Maximum == 1 && n.Default == "1" && n.AcceptsNumber(1)
 }
 

@@ -4,6 +4,7 @@ package upstreammedia
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"strconv"
@@ -63,6 +64,47 @@ type ImageResult struct {
 	ErrorBody   []byte
 	reference   string
 	image       []byte
+	additional  []ImageOutput
+}
+
+// ImageOutput is a validated synchronous image payload or private reference.
+type ImageOutput struct {
+	Reference string
+	Bytes     []byte
+}
+
+type imageBatchKey struct{}
+
+func WithImageBatch(ctx context.Context, maximum int) context.Context {
+	return context.WithValue(ctx, imageBatchKey{}, maximum)
+}
+
+func ImageBatchMaximum(ctx context.Context) int {
+	if n, ok := ctx.Value(imageBatchKey{}).(int); ok && n > 0 && n <= 16 {
+		return n
+	}
+	return 1
+}
+
+func ImageBatchEnabled(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	n, ok := ctx.Value(imageBatchKey{}).(int)
+	return ok && n >= 1 && n <= 16
+}
+
+func (r ImageResult) WithAdditionalImages(images []ImageOutput) ImageResult {
+	r.additional = images
+	return r
+}
+
+func (r ImageResult) AdditionalImages() []ImageOutput {
+	out := make([]ImageOutput, len(r.additional))
+	for i, image := range r.additional {
+		out[i] = ImageOutput{Reference: image.Reference, Bytes: bytes.Clone(image.Bytes)}
+	}
+	return out
 }
 
 func (r ImageResult) String() string   { return "upstreammedia.ImageResult(redacted)" }

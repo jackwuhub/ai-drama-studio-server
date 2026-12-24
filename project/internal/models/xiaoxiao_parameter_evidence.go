@@ -87,6 +87,7 @@ type XiaoxiaoParameterLimits struct {
 	MaxOutputTokens uint `json:"max_output_tokens,omitempty"`
 	ContextTokens   uint `json:"context_tokens,omitempty"`
 	MaxTotalMedia   uint `json:"max_total_media,omitempty"`
+	MaxVideoAudio   uint `json:"max_video_audio,omitempty"`
 }
 
 type XiaoxiaoParameterMedia struct {
@@ -350,6 +351,7 @@ var (
 	xiaoxiaoOutputTokens      = regexp.MustCompile(`(?:^|[：；，])最大输出\s*([0-9,]{1,9})(K?)\s*tokens?\b`)
 	xiaoxiaoMediaCount        = regexp.MustCompile(`(?:参考(?:图(?:片)?|视频|音频)\s*(?:≤|最多)\s*|最多\s*|\+\s*)([0-9]{1,3})\s*(?:张参考图(?:片)?|张(?:参考图(?:片)?)?(?:编辑|$|[（；。])|段参考(?:视频|音频))`)
 	xiaoxiaoMediaTotal        = regexp.MustCompile(`(?:合计\s*(?:≤|最多)|共\s*≤)\s*([0-9]{1,3})\s*(?:[份项])?(?:[，；。 ）]|$)`)
+	xiaoxiaoVideoAudioTotal   = regexp.MustCompile(`(?:参考视频|视频|视)\s*[+＋]\s*(?:参考音频|音频|音)\s*(?:≤|最多)\s*([0-9]{1,3})`)
 	xiaoxiaoMediaMB           = regexp.MustCompile(`单张\s*≤\s*([0-9]{1,4})\s*MB`)
 	xiaoxiaoMediaTotalMB      = regexp.MustCompile(`总计\s*≤\s*([0-9]{1,4})\s*MB`)
 	xiaoxiaoMediaSeconds      = regexp.MustCompile(`^(?:单段\s*)?([0-9]{1,3}(?:\.[0-9])?)\s*[-–]\s*([0-9]{1,3}(?:\.[0-9])?)\s*(?:秒|s)$`)
@@ -591,6 +593,7 @@ func parseXiaoxiaoParameterLimits(description, category string) XiaoxiaoParamete
 		PromptMinChars: xiaoxiaoParameterUint(uniqueParameterCapture(xiaoxiaoPromptMin, media)),
 		PromptMaxChars: xiaoxiaoParameterUint(uniqueParameterCapture(xiaoxiaoPromptMax, media)),
 		MaxTotalMedia:  xiaoxiaoParameterUint(uniqueParameterCapture(xiaoxiaoMediaTotal, media)),
+		MaxVideoAudio:  xiaoxiaoParameterUint(uniqueParameterCapture(xiaoxiaoVideoAudioTotal, media)),
 	}
 }
 
@@ -636,11 +639,10 @@ func parseXiaoxiaoParameterMedia(result *XiaoxiaoParameterEvidence, params map[s
 		var candidate XiaoxiaoParameterMedia
 		for _, found := range expr.FindAllStringSubmatch(media, -1) {
 			count := xiaoxiaoParameterUint(found[1] + found[2])
-			if candidate.MaxCount != 0 && candidate.MaxCount != count {
-				candidate = XiaoxiaoParameterMedia{}
-				break
+			candidate.Kind, candidate.Role = xiaoxiaoMediaNames[i].kind, "reference"
+			if count > candidate.MaxCount {
+				candidate.MaxCount = count
 			}
-			candidate.Kind, candidate.Role, candidate.MaxCount = xiaoxiaoMediaNames[i].kind, "reference", count
 			// Qualifier belongs to the immediately preceding medium. Shared
 			// durations and less-than bounds remain in the original prose.
 			if candidate.Kind == "image" {

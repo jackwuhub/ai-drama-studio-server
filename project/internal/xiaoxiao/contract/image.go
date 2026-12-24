@@ -3,6 +3,7 @@ package contract
 import (
 	"bytes"
 	"encoding/json"
+	"strconv"
 	"strings"
 )
 
@@ -20,6 +21,12 @@ func ValidImageQuality(value string) bool {
 // NormalizeSingleImageRequest retains ordinary extensions while enforcing the
 // synchronous single-output contract. The caller binds configured quality.
 func NormalizeSingleImageRequest(fields map[string]json.RawMessage, generation bool) (map[string]json.RawMessage, bool) {
+	return NormalizeImageRequest(fields, generation, 1)
+}
+
+// NormalizeImageRequest permits a reviewed request count for request-priced
+// image batches. The response count need not equal the requested count.
+func NormalizeImageRequest(fields map[string]json.RawMessage, generation bool, maximum int) (map[string]json.RawMessage, bool) {
 	var model, prompt, size, format string
 	if json.Unmarshal(fields["model"], &model) != nil || !ValidModelID(model) ||
 		json.Unmarshal(fields["prompt"], &prompt) != nil || strings.TrimSpace(prompt) == "" || strings.ContainsRune(prompt, 0) {
@@ -44,8 +51,13 @@ func NormalizeSingleImageRequest(fields map[string]json.RawMessage, generation b
 			}
 		}
 	}
-	if n, ok := fields["n"]; ok && string(n) != "1" {
-		return nil, false
+	count := 1
+	if n, ok := fields["n"]; ok {
+		var err error
+		count, err = strconv.Atoi(string(n))
+		if err != nil || count < 1 || count > maximum || strconv.Itoa(count) != string(n) {
+			return nil, false
+		}
 	}
 	if raw, ok := fields["size"]; ok {
 		if json.Unmarshal(raw, &size) != nil {
@@ -64,7 +76,7 @@ func NormalizeSingleImageRequest(fields map[string]json.RawMessage, generation b
 	for name, value := range fields {
 		normalized[name] = value
 	}
-	normalized["n"] = json.RawMessage(`1`)
+	normalized["n"] = json.RawMessage(strconv.Itoa(count))
 	normalized["size"], _ = json.Marshal(size)
 	return normalized, true
 }

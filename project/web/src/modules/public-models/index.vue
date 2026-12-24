@@ -121,6 +121,7 @@ onBeforeUnmount(() => detailRequest?.abort())
           <div class="model-tags"><span v-for="mode in publicModes(selectedModel)" :key="mode" class="capability-tag">{{ mode }}</span><a-tag v-if="selectedModel.callable === false">暂不可调用</a-tag></div>
           <p class="full-description">{{ publicDescription(selectedModel.description, 4096) }}</p>
         </header>
+        <a-alert v-if="selectedModel.callable === false && selectedModel.unavailable_reason" class="availability-notice" type="warning" show-icon :message="selectedModel.unavailable_reason" />
         <ModelPrice :price="selectedModel.price" />
         <ModelGuide v-if="selectedModel.callable !== false" :key="selectedModel.id" :model="selectedModel" :public-id="publicId(selectedModel)" />
       </template>
@@ -129,6 +130,7 @@ onBeforeUnmount(() => detailRequest?.abort())
 </template>
 
 <style scoped>
+.availability-notice { margin-block: 14px; }
 .catalog-controls { display: grid; gap: 16px; padding: 18px 20px; border: 1px solid var(--pro-line); border-radius: 14px; background: linear-gradient(120deg, var(--pro-tint), var(--pro-surface) 67%); }
 .catalog-controls-title { display: flex; flex-wrap: wrap; gap: 12px; justify-content: space-between; align-items: center; }
 .catalog-kicker { color: var(--pro-primary); font-weight: 700; font-size: 10px; letter-spacing: .16em; }

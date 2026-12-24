@@ -19,6 +19,11 @@ func TestXiaoxiaoConfiguredVideoUsesOperatorOptionsAndCatalogRates(t *testing.T)
 	if !ok || highest != "0.156" || rates["480p"] != "0.091" || rates["720p"] != "0.156" {
 		t.Fatalf("rates %v max %s valid %v", rates, highest, ok)
 	}
+	alternate := item
+	alternate.Protocol = "other_catalog_protocol"
+	if _, _, ok := xiaoxiaoConfiguredVideoRates([]byte(spec), alternate); !ok {
+		t.Fatal("saved video adapter was rejected by the catalog protocol")
+	}
 	rule, ok := xiaoxiaoVideoReserveRule(highest, "10")
 	if !ok {
 		t.Fatal("invalid rule")

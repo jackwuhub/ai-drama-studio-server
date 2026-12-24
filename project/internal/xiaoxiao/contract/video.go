@@ -3,6 +3,7 @@ package contract
 import (
 	"encoding/json"
 	"maps"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,6 +23,7 @@ type VideoDurationBounds struct {
 // The catalog layer proves the exact supplier row; Valid checks only the
 // shape and runtime-supported subset, never catalog eligibility.
 type VideoContract struct {
+	Flexible                bool                           `json:"flexible,omitempty"`
 	PromptOnly              bool                           `json:"prompt_only,omitempty"`
 	FramesOnly              bool                           `json:"frames_only,omitempty"`
 	Model                   string                         `json:"model"`
@@ -138,6 +140,9 @@ func (c VideoContract) Settings(fields map[string]json.RawMessage) (VideoSetting
 			}
 		}
 	}
+	if c.Flexible {
+		return s, s.Seconds > 0 && s.Seconds <= 9007199254740991 && s.Resolution != "" && len(s.Resolution) <= 256 && len(s.AspectRatio) <= 256
+	}
 	if _, restricted := c.ResolutionAspectRatios[s.Resolution]; restricted && s.AspectRatio == "" {
 		return s, false
 	}
@@ -150,13 +155,16 @@ func (c VideoContract) Normalize(fields map[string]json.RawMessage) (map[string]
 	var model, prompt string
 	if !c.Valid() || json.Unmarshal(fields["model"], &model) != nil || model != c.Model ||
 		json.Unmarshal(fields["prompt"], &prompt) != nil || !utf8.ValidString(prompt) ||
-		strings.TrimSpace(prompt) == "" || strings.ContainsRune(prompt, 0) || utf8.RuneCountInString(prompt) > c.PromptMaxRunes {
+		strings.TrimSpace(prompt) == "" || strings.ContainsRune(prompt, 0) || !c.Flexible && utf8.RuneCountInString(prompt) > c.PromptMaxRunes {
 		return nil, VideoSettings{}, false
 	}
 	for name := range fields {
 		switch name {
 		case "model", "prompt", "seconds", "duration", "resolution", "aspect_ratio":
 		default:
+			if c.Flexible && flexibleVideoMaterial(name, fields[name]) {
+				continue
+			}
 			if c.FramesOnly && (name == "start_frame" || name == "end_frame") {
 				var value string
 				if json.Unmarshal(fields[name], &value) != nil || strings.TrimSpace(value) == "" {
@@ -169,7 +177,7 @@ func (c VideoContract) Normalize(fields map[string]json.RawMessage) (map[string]
 			}
 		}
 	}
-	if c.FramesOnly && fields["start_frame"] == nil {
+	if c.FramesOnly && !c.Flexible && fields["start_frame"] == nil {
 		return nil, VideoSettings{}, false
 	}
 	s, ok := c.Settings(fields)
@@ -184,6 +192,37 @@ func (c VideoContract) Normalize(fields map[string]json.RawMessage) (map[string]
 		out["aspect_ratio"], _ = json.Marshal(s.AspectRatio)
 	}
 	return out, s, true
+}
+
+// Material URLs are staged and checked at admission before reaching this adapter.
+func flexibleVideoMaterial(name string, raw json.RawMessage) bool {
+	list := false
+	switch name {
+	case "image", "start_frame", "end_frame", "image_url", "input_reference", "first_frame_image", "image_reference", "video", "input_video", "video_url", "audio_url":
+	case "images", "reference_images", "image_urls", "reference_image_urls", "style_references", "element_references", "videos", "video_urls", "reference_video_urls", "reference_videos", "video_references", "audios", "audio_reference", "audio_references", "audio_urls", "reference_audio_urls", "reference_audios":
+		list = true
+	default:
+		return false
+	}
+	var values []string
+	if list {
+		if json.Unmarshal(raw, &values) != nil || len(values) == 0 {
+			return false
+		}
+	} else {
+		var value string
+		if json.Unmarshal(raw, &value) != nil {
+			return false
+		}
+		values = []string{value}
+	}
+	for _, value := range values {
+		u, err := url.Parse(value)
+		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
+			return false
+		}
+	}
+	return true
 }
 
 func resolutionPixels(value string) int {

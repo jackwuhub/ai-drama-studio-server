@@ -76,7 +76,7 @@ const xiaoxiaoVideoInputs = computed(() => {
     return new Map<XiaoxiaoVideoSlot, CapabilityInput>(xiaoxiaoVideoContractInputs(catalogVideoHint.value)
       .map(input => [input.name as XiaoxiaoVideoSlot, input]))
   }
-  return xiaoxiaoVideo.value && !pilot.value && !catalogVideoContract.value
+  return xiaoxiaoVideo.value && !pilot.value
     ? xiaoxiaoDraftVideoInputs(props.catalogModel, props.xiaoxiaoModelId, props.initialProtocol ?? savedProtocol.value)
     : new Map<XiaoxiaoVideoSlot, CapabilityInput>()
 })
@@ -284,7 +284,9 @@ function seedNewProtocol() {
   const capability = editableCapability(copy(existing ?? suggestion ?? base))
   if (!existing && id === 'video_generation' && catalogVideoHint.value) {
     capability.parameters = copy(xiaoxiaoVideoContractFields(catalogVideoHint.value))
-    capability.inputs = copy(xiaoxiaoVideoContractInputs(catalogVideoHint.value))
+    capability.inputs = catalogVideoHint.value.frames_only
+      ? copy(xiaoxiaoVideoContractInputs(catalogVideoHint.value))
+      : copy([...xiaoxiaoDraftVideoInputs(props.catalogModel, props.xiaoxiaoModelId, props.initialProtocol).values()])
   }
   if (id === 'image_generation') capability.adapter = 'openai_image'
   if (props.initialProtocol === 'openai_image_edit') {
@@ -418,6 +420,13 @@ function prefillCatalogHints() {
     const order = orderedRows(c).map(row => row.name)
     c.parameters.push({ ...hint, label: row[1] })
     c.field_order = [...order, hint.name]
+  }
+  if (c.id === 'video_generation' && !catalogVideoHint.value?.frames_only) {
+    for (const input of xiaoxiaoVideoInputs.value.values()) {
+      if (!c.inputs.some(existing => xiaoxiaoVideoSlot(existing.name) === xiaoxiaoVideoSlot(input.name))) {
+        c.inputs.push(copy(input))
+      }
+    }
   }
 }
 const numericBounds = [['minimum', '最小值'], ['maximum', '最大值'], ['step', '步长']] as const
@@ -660,7 +669,7 @@ const videoInputRows = computed(() => {
   return (Object.keys(xiaoxiaoVideoSlots) as XiaoxiaoVideoSlot[]).flatMap(name => {
     const configured = c.inputs.filter(input => xiaoxiaoVideoSlot(input.name) === name)
     const hasEvidence = xiaoxiaoVideoInputs.value.has(name)
-    if (!configured.length && !detachedVideoSlots.value[name] && (!hasEvidence || liveEditing.value)) return []
+    if (!configured.length && !detachedVideoSlots.value[name] && !hasEvidence) return []
     return [{ name, ...xiaoxiaoVideoSlots[name], configured, hasEvidence }]
   })
 })
@@ -681,7 +690,7 @@ function toggleVideoInput(name: XiaoxiaoVideoSlot, checked: boolean) {
   if (checked && !input) {
     const position = detachedVideoSlots.value[name]
     const previous = position && detachedFields.get(`${c.id}:${position.name}`)
-    const base = previous && 'mime_types' in previous ? previous : !liveEditing.value && xiaoxiaoVideoInputs.value.get(name)
+    const base = previous && 'mime_types' in previous ? previous : xiaoxiaoVideoInputs.value.get(name)
     if (!base) return
     const order = orderedRows(c).map(row => row.name)
     order.splice(position?.fieldIndex ?? order.length, 0, base.name)
@@ -903,6 +912,11 @@ defineExpose({ save, canSave, canTest, currentTestTemplate, clearError, error, s
           </a-alert>
         <section v-if="visibleVideoInputRows.length || historicalVideoInputs.length" class="common-section" aria-label="上传素材">
           <h3 class="pane-heading">上传素材</h3>
+          <p v-if="descriptionRules?.limits?.max_video_audio || descriptionRules?.limits?.max_total_media" class="muted">
+            目录素材限制
+            <template v-if="descriptionRules?.limits?.max_video_audio"> · 视频与音频合计最多 {{ descriptionRules.limits.max_video_audio }} 段</template>
+            <template v-if="descriptionRules?.limits?.max_total_media"> · 所有素材合计最多 {{ descriptionRules.limits.max_total_media }} 个</template>
+          </p>
           <div v-for="row in visibleVideoInputRows" :key="row.name" class="common-row">
             <strong>{{ row.label }}</strong>
             <a-switch :checked="!!row.configured.length" :aria-label="`启用${row.label}`"

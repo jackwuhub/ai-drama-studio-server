@@ -1,0 +1,58 @@
+package models
+
+import (
+	"fmt"
+	"testing"
+	"time"
+
+	"ai-drama-studio-server/internal/pricing"
+	xiao "ai-drama-studio-server/internal/xiaoxiao/contract"
+)
+
+func TestXiaoxiaoLargeResolutionDurationSchedule(t *testing.T) {
+	c := xiao.VideoContract{
+		Model: "video-fixture", BillingUnit: pricing.Second, PromptMaxRunes: 8000,
+		AspectRatios: []string{"16:9"},
+		Resolutions: map[string]xiao.VideoDurationBounds{
+			"480p": {Minimum: 4, Maximum: 30}, "720p": {Minimum: 4, Maximum: 30},
+			"768p": {Minimum: 4, Maximum: 30}, "960p": {Minimum: 4, Maximum: 15},
+			"1080p": {Minimum: 4, Maximum: 15},
+		},
+	}
+	params, pairs, ok := xiaoxiaoVideoSelections(c, nil)
+	if !ok || len(pairs) != 1 || len(pairs[0].Pairs) != 105 || !pairs[0].Valid(params) {
+		t.Fatalf("large schedule rejected: pairs=%v ok=%v", pairs, ok)
+	}
+}
+
+func TestXiaoxiaoRequestPricedVariableImageOutputs(t *testing.T) {
+	const id = "castor-midjourney-v7"
+	const row = `{"id":"castor-midjourney-v7","category":"image","endpoint":"/v1/images/generations · /v1/images/edits","currency":"CNY","billing_mode":"per_request","pricing_cny":"¥0.13/次","description":"支持文生图与单张参考图生图，返回多张候选图。按次一口价 ¥0.13/次。","parameters":{"model":"castor-midjourney-v7","prompt":"必填","size":"1024x1024 / 1536x1024","n":"1-4","response_format":"url / b64_json"}}`
+	snapshot, err := ImportXiaoxiaoSnapshot([]byte(`{"currency":"CNY","count":1,"data":[`+row+`]}`), XiaoxiaoCatalogScope, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := snapshot.Models[id]
+	if XiaoxiaoImageBatchMaximum(raw) != 4 || XiaoxiaoStatementExecutionProtocol(id, "image_generation", raw) != "openai_images" {
+		t.Fatal("request-priced multi-output route not recognized")
+	}
+	const version = "95000000-0000-4000-8000-000000000001"
+	candidate := activationCandidate{OfferingID: version, PriceID: version, Scope: XiaoxiaoCatalogScope, UpstreamModel: id, Capability: "image_generation"}
+	source := PriceSource{ModelID: id, Provider: xiaoxiaoPriceProvider, BillingMode: BillingXiaoxiaoStatement, XiaoxiaoStatementMarkup: "0", Specification: raw}
+	next := CurrentConfiguration{Specification: []byte(`{"schema_version":1,"operator_request_protocol":"openai_images","capabilities":[{"id":"image_generation","adapter":"openai_image","parameters":[{"name":"size","type":"enum","options":["1024x1024"]}]}]}`)}
+	p, err := prepareXiaoxiaoExecution(candidate, next, source, pricing.Rule{Unit: pricing.Request, PerRequest: "0.13"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Activation.ID = version
+	q, err := activationQuoteContract(p.Activation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []int{1, 2, 4, 5} {
+		b, err := pricing.DeriveBounds(q, p.Activation.Price, []byte(fmt.Sprintf(`{"size":"1024x1024","n":%d}`, n)))
+		if (err == nil) != (n <= 4) || err == nil && b.Maximum.Requests != 1 {
+			t.Fatalf("n=%d: %+v %v", n, b, err)
+		}
+	}
+}

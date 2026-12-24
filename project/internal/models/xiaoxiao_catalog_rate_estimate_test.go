@@ -68,10 +68,10 @@ func TestXiaoxiaoCatalogTierEstimatesFromArchivedRows(t *testing.T) {
 			{Tier: "480p", Dimension: "generation", Unit: "per_second", Points: "0.0405"},
 			{Tier: "608p", Dimension: "generation", Unit: "per_second", Points: "0.051975"},
 			{Tier: "768p", Dimension: "generation", Unit: "per_second", Points: "0.0693"},
-			{Tier: "1088p", Dimension: "generation", Unit: "per_second", Points: "0.10395"},
+			{Tier: "1088p", Dimension: "generation", Unit: "per_second", Points: "0.1040625"},
 		},
 		"sd2.0满血稳定版": {
-			{Tier: "480p", Dimension: "generation", Unit: "per_second", Points: "0.05927625"},
+			{Tier: "480p", Dimension: "generation", Unit: "per_second", Points: "0.0592875"},
 			{Tier: "720p", Dimension: "generation", Unit: "per_second", Points: "0.1175625"},
 		},
 		"magi-2": {

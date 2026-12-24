@@ -64,6 +64,7 @@ async function copy(field: string, value: string) {
             <dd>{{ field.purpose }} <small v-if="field.condition">{{ field.condition }}</small></dd>
           </div>
         </dl>
+        <p v-if="model.flexible_video">时长、分辨率及画幅可按请求填写。参考素材会转发至上游，实际支持情况和扣费以原单结果为准。</p>
         <p v-for="note in selected.notes" :key="note">{{ note }}</p>
         <p v-for="pair in selected.pairs" :key="pair.fields.join(':')">
           允许的参数组合：<code>{{ pair.fields.join(' + ') }}</code> · {{ pair.pairs.map(values => values.map((value, i) => pairLabel(pair.fields[i], value)).join(' + ')).join('、') }}

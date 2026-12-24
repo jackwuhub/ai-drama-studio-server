@@ -13,6 +13,11 @@ export function xiaoxiaoMatchIssueLabel(issue?: string) {
     missing_price: '目录缺少报价。',
     malformed_price: '目录报价格式无法识别。',
     catalog_not_current: '目录证据已过期，请先同步目录。',
+    configuration_not_comparable: '已保存的接口配置尚未通过执行与计费匹配，请检查请求接口、必填素材和参数。',
+    price_unavailable: '当前目录缺少与所选参数匹配的有效报价。',
+    model_missing: '最新目录没有此模型，已保留原配置。',
+    billing_unit_mismatch: '计费单位与已保存的配置不一致。',
+    video_resolution_rate_mismatch: '所选分辨率缺少对应费率。',
   }
   return issue ? labels[issue] : undefined
 }

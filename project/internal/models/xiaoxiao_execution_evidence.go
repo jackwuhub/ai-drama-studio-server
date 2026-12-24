@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"ai-drama-studio-server/internal/pricing"
@@ -15,7 +16,30 @@ const (
 	xiaoxiaoExecutionImage = "image_sync_single:"
 )
 
+const xiaoxiaoExecutionImageBatch = "image_sync_batch:per_request"
+
+// A synchronous image endpoint may return several outputs for one request.
+// Only an explicit per-request tariff authorizes this contract.
+func xiaoxiaoCatalogImageBatch(category string, endpoint, mode, price, parameters json.RawMessage, description string) bool {
+	var p map[string]string
+	raw, safe := sanitizeXiaoxiaoPrice(xiaoxiaoEvidenceString(price))
+	path := xiaoxiaoEvidenceString(endpoint)
+	if category != "image" || xiaoxiaoEvidenceString(mode) != "per_request" || !safe ||
+		(path != "/v1/images/generations" && path != "/v1/images/generations · /v1/images/edits") ||
+		json.Unmarshal(parameters, &p) != nil || p["prompt"] != "必填" ||
+		!slashChoice(p["response_format"], "url") || !slashChoice(p["size"], xiao.DefaultImageSize) ||
+		strings.Contains(description, "仅支持异步") || strings.Contains(description, "只能异步") {
+		return false
+	}
+	if !xiaoxiaoMultiOutput.MatchString(description) && !xiaoxiaoBatchOutput.MatchString(description) {
+		return false
+	}
+	_, basis, reason := xiaoxiaoImageEvidence("per_request", raw, description)
+	return reason == "" && basis == XiaoxiaoBasisPerRequest && p["model"] != ""
+}
+
 var xiaoxiaoIncompatibleImage = regexp.MustCompile(`(?i)midjourney|仅(?:支持)?异步|只能异步`)
+var xiaoxiaoBatchOutput = regexp.MustCompile(`(?:多张|多幅|多图|候选图|多候选|批量(?:生成|输出|返回))`)
 
 // Derive only the billing/request shape, not the numeric supplier tariff. A
 // numeric-only change therefore leaves a receipt unchanged. The separate
@@ -35,6 +59,9 @@ func xiaoxiaoCatalogExecutionBasis(id, category string, endpoint, mode, price, c
 	// Execution evidence must use the same comparable-price policy as the
 	// catalog price parser. Keep the upstream source document unchanged.
 	raw, description = xiaoxiaoPreferredComparablePrices(category, raw, description)
+	if xiaoxiaoCatalogImageBatch(category, endpoint, mode, price, parameters, description) {
+		return xiaoxiaoExecutionImageBatch
+	}
 	switch category {
 	case "chat":
 		if xiaoxiaoEvidenceString(endpoint) == "/v1/chat/completions" && xiaoxiaoEvidenceString(mode) == "ratio" &&
@@ -102,12 +129,12 @@ func XiaoxiaoExecutionProtocol(model, capability string, raw json.RawMessage) st
 	case "image_generation":
 		if legacy && model == "gpt-image-2.6" || spec.Category == "image" &&
 			(endpoint == "/v1/images/generations" || endpoint == "/v1/images/generations · /v1/images/edits") &&
-			(spec.Basis == xiaoxiaoExecutionImage+XiaoxiaoBasisPerRequest || spec.Basis == xiaoxiaoExecutionImage+XiaoxiaoBasisSingleOutputImage) {
+			(spec.Basis == xiaoxiaoExecutionImage+XiaoxiaoBasisPerRequest || spec.Basis == xiaoxiaoExecutionImage+XiaoxiaoBasisSingleOutputImage || spec.Basis == xiaoxiaoExecutionImageBatch) {
 			return "openai_images"
 		}
 	case "image_edit":
 		if spec.Category == "image" && XiaoxiaoCatalogSupportsImageEdit(model, raw) &&
-			(spec.Basis == xiaoxiaoExecutionImage+XiaoxiaoBasisPerRequest || spec.Basis == xiaoxiaoExecutionImage+XiaoxiaoBasisSingleOutputImage) {
+			(spec.Basis == xiaoxiaoExecutionImage+XiaoxiaoBasisPerRequest || spec.Basis == xiaoxiaoExecutionImage+XiaoxiaoBasisSingleOutputImage || spec.Basis == xiaoxiaoExecutionImageBatch) {
 			return "openai_image_edit"
 		}
 	case "video_generation":
@@ -150,12 +177,27 @@ func XiaoxiaoCatalogSupportsImageEdit(model string, raw json.RawMessage) bool {
 func XiaoxiaoConfirmedImageReservation(model, capability string, raw json.RawMessage) bool {
 	var spec xiaoxiaoExecutionSpec
 	if json.Unmarshal(raw, &spec) != nil || spec.Provider != "xiaoxiao" || spec.Model != model || spec.Category != "image" ||
-		(spec.Basis != xiaoxiaoExecutionImage+XiaoxiaoBasisPerRequest && spec.Basis != xiaoxiaoExecutionImage+XiaoxiaoBasisSingleOutputImage) {
+		(spec.Basis != xiaoxiaoExecutionImage+XiaoxiaoBasisPerRequest && spec.Basis != xiaoxiaoExecutionImage+XiaoxiaoBasisSingleOutputImage && spec.Basis != xiaoxiaoExecutionImageBatch) {
 		return false
 	}
 	endpoint := xiaoxiaoEvidenceString(spec.Endpoint)
 	return capability == "image_generation" && (endpoint == "/v1/images/generations" || endpoint == "/v1/images/generations · /v1/images/edits") ||
 		capability == "image_edit" && endpoint == "/v1/images/edits"
+}
+
+// XiaoxiaoImageBatchMaximum is the maximum requested n in the catalog.
+// Returned output count is independent of this value and of request billing.
+func XiaoxiaoImageBatchMaximum(raw json.RawMessage) int {
+	var spec xiaoxiaoExecutionSpec
+	if json.Unmarshal(raw, &spec) != nil || spec.Basis != xiaoxiaoExecutionImageBatch {
+		return 0
+	}
+	upper, found := strings.CutPrefix(spec.Parameters["n"], "1-")
+	maximum, err := strconv.Atoi(upper)
+	if !found || err != nil || maximum < 1 || maximum > 16 {
+		return 1
+	}
+	return maximum
 }
 
 // XiaoxiaoApprovedImageSizes validates numeric dimensions against this exact

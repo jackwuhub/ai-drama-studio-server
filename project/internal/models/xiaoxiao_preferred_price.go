@@ -7,8 +7,8 @@ import (
 	"strings"
 )
 
-// xiaoxiaoPreferredComparablePrices selects the lower video and text rate
-// within the same dimension and unit. Image reservations retain the higher rate.
+// xiaoxiaoPreferredComparablePrices selects the lower text rate and the
+// higher image or video rate within the same dimension and unit.
 func xiaoxiaoPreferredComparablePrices(category, raw, description string) (string, string) {
 	type key struct{ dimension, unit string }
 	type quote struct {
@@ -58,7 +58,7 @@ func xiaoxiaoPreferredComparablePrices(category, raw, description string) (strin
 					if ar != "" || br != "" || !ok || !valid {
 						return raw, description
 					}
-					if a.Cmp(b) < 0 {
+					if a.Cmp(b) > 0 {
 						selected[i] = strings.TrimSpace(part)
 					}
 				} else {
@@ -114,7 +114,7 @@ func xiaoxiaoPreferredComparablePrices(category, raw, description string) (strin
 	preferred := func(a, b string) bool {
 		x, ok := new(big.Rat).SetString(a)
 		y, otherOK := new(big.Rat).SetString(b)
-		return ok && otherOK && (category != "image" && x.Cmp(y) < 0 || category == "image" && x.Cmp(y) > 0)
+		return ok && otherOK && (category == "chat" && x.Cmp(y) < 0 || (category == "image" || category == "video") && x.Cmp(y) > 0)
 	}
 	// Repeated structured entries for the same dimension and unit are
 	// comparable too. Keep the preferred entry in the comparison copy.

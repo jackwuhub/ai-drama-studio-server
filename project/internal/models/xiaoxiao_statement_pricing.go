@@ -83,6 +83,18 @@ func XiaoxiaoStatementExecutionProtocol(model, capability string, raw json.RawMe
 		return ""
 	}
 	protocol := xiaoxiaoCatalogStatementProtocol(model, spec.Category, spec.Endpoint, spec.Parameters, spec.Description)
+	var execution xiaoxiaoExecutionSpec
+	if json.Unmarshal(raw, &execution) == nil && execution.Basis == xiaoxiaoExecutionImageBatch {
+		if _, ok := execution.Parameters["model"]; ok && execution.Parameters["model"] == model {
+			path := xiaoxiaoEvidenceString(execution.Endpoint)
+			if capability == "image_generation" && (path == "/v1/images/generations" || path == "/v1/images/generations · /v1/images/edits") {
+				return "openai_images"
+			}
+			if capability == "image_edit" && XiaoxiaoCatalogSupportsImageEdit(model, raw) {
+				return "openai_image_edit"
+			}
+		}
+	}
 	if capability == "image_edit" && protocol == "openai_images" && XiaoxiaoCatalogSupportsImageEdit(model, raw) {
 		return "openai_image_edit"
 	}

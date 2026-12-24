@@ -57,7 +57,7 @@ func prepareConfiguredXiaoxiaoVideo(c activationCandidate, next CurrentConfigura
 	}
 	constraints, _ := json.Marshal(map[string]any{
 		"xiaoxiao_statement_billing": true, "result_hosts": hosts,
-		"xiaoxiao_configured_video": true,
+		"xiaoxiao_configured_video": true, "xiaoxiao_flexible_video": true,
 		"quote_contract": map[string]any{"fixed_maximum": 120, "platform_maximum": 120,
 			"request_seconds": true, "parameters": map[string]any{}},
 		"xiaoxiao_video_quote_rates": xiaoxiaoVideoQuoteRates{Rates: quoteRates, Markup: percent},
@@ -103,7 +103,9 @@ func xiaoxiaoConfiguredVideoRates(spec []byte, item XiaoxiaoPriceEvidence) (map[
 			Parameters []xiaoxiaoParameter `json:"parameters"`
 		} `json:"capabilities"`
 	}
-	if item.Protocol != "openai_videos" || json.Unmarshal(spec, &template) != nil ||
+	// The saved video adapter selects the wire protocol. Catalog rates still
+	// need explicit generation/second evidence for each configured resolution.
+	if json.Unmarshal(spec, &template) != nil ||
 		template.Protocol != "openai_videos" || len(template.Capabilities) != 1 ||
 		template.Capabilities[0].ID != "video_generation" || template.Capabilities[0].Adapter != "aicost_video" {
 		return nil, "", false

@@ -49,8 +49,10 @@ func (c *Client) CreateVideoWithContract(ctx context.Context, spec xiao.VideoCon
 		return upstreammedia.VideoResult{}, upstreammedia.ErrVideoInput
 	}
 	if spec.FramesOnly {
-		fields["first_frame"] = fields["start_frame"]
-		delete(fields, "start_frame")
+		if first := fields["start_frame"]; first != nil {
+			fields["first_frame"] = first
+			delete(fields, "start_frame")
+		}
 		if last := fields["end_frame"]; last != nil {
 			fields["last_frame"] = last
 			delete(fields, "end_frame")

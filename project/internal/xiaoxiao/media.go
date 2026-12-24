@@ -113,7 +113,7 @@ func (c *Client) CreateImage(ctx context.Context, p json.RawMessage) (upstreamme
 	if ctx == nil || len(p) > requestlimit.GenerationBytes || !generationJSON(p) || json.Unmarshal(p, &fields) != nil {
 		return upstreammedia.ImageResult{}, upstreammedia.ErrImageInput
 	}
-	fields, valid := xiao.NormalizeSingleImageRequest(fields, true)
+	fields, valid := xiao.NormalizeImageRequest(fields, true, upstreammedia.ImageBatchMaximum(ctx))
 	if !valid {
 		return upstreammedia.ImageResult{}, upstreammedia.ErrImageInput
 	}
@@ -133,7 +133,10 @@ func (c *Client) EditImage(ctx context.Context, fields map[string]json.RawMessag
 	if len(image) > xiao.MaxImageEditBytes {
 		return upstreammedia.ImageResult{}, upstreammedia.ErrImageRequestTooLarge
 	}
-	fields, valid := xiao.NormalizeSingleImageRequest(fields, false)
+	if ctx == nil {
+		return upstreammedia.ImageResult{}, upstreammedia.ErrImageInput
+	}
+	fields, valid := xiao.NormalizeImageRequest(fields, false, upstreammedia.ImageBatchMaximum(ctx))
 	if ctx == nil || !valid || len(image) == 0 {
 		return upstreammedia.ImageResult{}, upstreammedia.ErrImageInput
 	}
@@ -163,7 +166,7 @@ func (c *Client) EditImage(ctx context.Context, fields map[string]json.RawMessag
 		return upstreammedia.ImageResult{}, upstreammedia.ErrImageInput
 	}
 	for _, field := range []struct{ name, value string }{
-		{"model", model}, {"prompt", prompt}, {"n", "1"}, {"size", stringField(fields["size"])}, {"response_format", "url"},
+		{"model", model}, {"prompt", prompt}, {"n", string(fields["n"])}, {"size", stringField(fields["size"])}, {"response_format", "url"},
 	} {
 		if err := form.WriteField(field.name, field.value); err != nil {
 			return upstreammedia.ImageResult{}, upstreammedia.ErrImageInput
@@ -226,7 +229,7 @@ func (c *Client) submitSingleImage(ctx context.Context, path, contentType string
 	}
 	partial := upstreammedia.ImageResult{RequestID: id, TaskID: taskID}
 	switch {
-	case len(x.Data) != 1:
+	case len(x.Data) < 1 || len(x.Data) > 16 || len(x.Data) != 1 && !upstreammedia.ImageBatchEnabled(ctx):
 		return invalidImageResponse(ctx, "data_count", partial)
 	case x.Status != "" && videoStatus(x.Status) != "succeeded":
 		return invalidImageResponse(ctx, "status", partial)
@@ -252,20 +255,26 @@ func (c *Client) submitSingleImage(ctx context.Context, path, contentType string
 			slog.InfoContext(ctx, "xiaoxiao image parameter differs", "field", field.name)
 		}
 	}
-	image := x.Data[0]
-	if image.URL != "" && image.Base64 == "" && allowedMediaURL(image.URL, c.mediaHosts) {
-		return upstreammedia.NewSynchronousImageResult(id, image.URL, nil), nil
-	}
-	if image.URL == "" && image.Base64 != "" {
-		decoded, err := base64.StdEncoding.DecodeString(image.Base64)
-		if err == nil && int64(len(decoded)) <= maxResponse {
-			if _, err := media.ValidateImage(decoded); err == nil {
-				return upstreammedia.NewSynchronousImageResult(id, "", decoded), nil
+	outputs := make([]upstreammedia.ImageOutput, 0, len(x.Data))
+	for _, image := range x.Data {
+		switch {
+		case image.URL != "" && image.Base64 == "" && allowedMediaURL(image.URL, c.mediaHosts):
+			outputs = append(outputs, upstreammedia.ImageOutput{Reference: image.URL})
+		case image.URL == "" && image.Base64 != "":
+			decoded, err := base64.StdEncoding.DecodeString(image.Base64)
+			if err != nil || len(decoded) > maxResponse {
+				return invalidImageResponse(ctx, "invalid_inline_image", partial)
 			}
+			if _, err := media.ValidateImage(decoded); err != nil {
+				return invalidImageResponse(ctx, "invalid_inline_image", partial)
+			}
+			outputs = append(outputs, upstreammedia.ImageOutput{Bytes: decoded})
+		default:
+			return invalidImageResponse(ctx, "reference_or_encoding", partial)
 		}
-		return invalidImageResponse(ctx, "invalid_inline_image", partial)
 	}
-	return invalidImageResponse(ctx, "reference_or_encoding", partial)
+	first := outputs[0]
+	return upstreammedia.NewSynchronousImageResult(id, first.Reference, first.Bytes).WithAdditionalImages(outputs[1:]), nil
 }
 
 // Report only the validation stage. URLs, image bytes, prompts and upstream

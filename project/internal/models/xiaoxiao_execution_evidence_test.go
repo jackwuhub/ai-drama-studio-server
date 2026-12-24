@@ -33,7 +33,7 @@ func TestXiaoxiaoGenericExecutionEvidence(t *testing.T) {
 		{"not chat endpoint", "glm-5.4", "text", replaceEvidence(chat, `/v1/chat/completions`, `/v1/responses`), ""},
 		{"wrong model parameter", "glm-5.4", "text", replaceEvidence(chat, `"model":"glm-5.4"`, `"model":"different"`), ""},
 		{"variable image price", "gpt-image-2.5", "image_generation", replaceEvidence(image, `¥0.00439/次`, `¥0.00439/次（仅 4K）`), ""},
-		{"always four images", "gpt-image-2.5", "image_generation", replaceEvidence(image, `"billing_mode"`, `"description":"每次生成固定返回 4 张候选图","billing_mode"`), ""},
+		{"always four images", "gpt-image-2.5", "image_generation", replaceEvidence(image, `"billing_mode"`, `"description":"每次生成固定返回 4 张候选图","billing_mode"`), "openai_images"},
 		{"missing fee", "gpt-image-2.5", "image_generation", replaceEvidence(image, `"¥0.00439/次"`, `null`), ""},
 		{"not image edit", "gpt-image-2.5", "image_edit", image, ""},
 		{"no generic video", "magi-2", "video_generation", `{"id":"magi-2","category":"video","endpoint":"/v1/videos","pricing_cny":"¥4/次（1080P · 4–28s 同价）"}`, ""},
@@ -46,7 +46,7 @@ func TestXiaoxiaoGenericExecutionEvidence(t *testing.T) {
 			if protocol := XiaoxiaoExecutionProtocol("different-model", tc.capability, raw); protocol != "" {
 				t.Fatal("unbound model accepted")
 			}
-			if reserve := XiaoxiaoConfirmedImageReservation(tc.model, tc.capability, raw); reserve != (tc.name == "ordinary image") {
+			if reserve := XiaoxiaoConfirmedImageReservation(tc.model, tc.capability, raw); reserve != (tc.name == "ordinary image" || tc.name == "always four images") {
 				t.Fatalf("image reservation allowed on unconfirmed route: %v", reserve)
 			}
 		})
@@ -155,11 +155,11 @@ func TestXiaoxiaoExecutionCapturedDirectoryCoverage(t *testing.T) {
 	wantVideo := []string{"Gemini Omni 1.2 Flash", "Muse Video 2.0", "h3-video", "h3-video-flex", "h3-video-prism", "kling-4.5-1080p", "magi-2", "sd2.0满血稳定版", "seedance2.0-cn", "seedance2.0-fast-cn"}
 	if len(counts["openai_chat"]) < 2 || len(counts["openai_images"]) < 2 || slices.ContainsFunc(wantVideo, func(id string) bool { return !slices.Contains(counts["openai_videos"], id) }) ||
 		!slices.Contains(counts["openai_videos"], "sd2.0-fast满血") || slices.Contains(counts["openai_videos"], "h3-video-frames") ||
-		slices.Contains(counts["openai_chat"], "gpt-6.2-sol") || slices.Contains(counts["openai_images"], "castor-midjourney-v7") {
+		slices.Contains(counts["openai_chat"], "gpt-6.2-sol") || !slices.Contains(counts["openai_images"], "castor-midjourney-v7") {
 		t.Fatal("captured coverage lost ordinary routes or enabled a nonstandard route")
 	}
 	if len(statement["openai_chat"]) != 43 || len(priced["openai_chat"]) != 43 || !slices.Contains(statement["openai_chat"], "gpt-6.2-sol") ||
-		len(statement["openai_images"]) != 19 || slices.Contains(statement["openai_images"], "castor-midjourney-v7") ||
+		len(statement["openai_images"]) != 20 || !slices.Contains(statement["openai_images"], "castor-midjourney-v7") ||
 		slices.ContainsFunc(wantVideo, func(id string) bool { return !slices.Contains(statement["openai_videos"], id) }) ||
 		!slices.Equal(priced["openai_videos"], statement["openai_videos"]) {
 		t.Fatalf("unexpected captured statement compatibility: %v", statement)

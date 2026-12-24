@@ -165,7 +165,7 @@ export function xiaoxiaoDraftVideoInputs(model: UpstreamCatalogModel | undefined
     const formats = new Set(media.flatMap(item => item.formats ?? []).map(format => formatMimes[format.toLowerCase()]))
     const allowed = mimeTypes[kind].filter(mime => formats.has(mime))
     result.set(name, { name, label, required: false,
-      max_count: name === 'start_frame' || name === 'end_frame' || !counts.length ? 1 : Math.min(...counts),
+      max_count: name === 'start_frame' || name === 'end_frame' || !counts.length ? 1 : Math.max(...counts),
       max_bytes: (sizes.length ? Math.min(...sizes) : 8) * 1024 * 1024, mime_types: allowed.length ? allowed : mimeTypes[kind],
     })
   }

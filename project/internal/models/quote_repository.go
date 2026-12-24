@@ -583,6 +583,7 @@ func loadQuoteContract(constraints []byte, id string, unit pricing.Unit, maxPoin
 
 func parseQuoteContract(constraints []byte, id string, unit pricing.Unit, maxPoints string) (pricing.Contract, error) {
 	var input struct {
+		FlexibleVideo bool            `json:"xiaoxiao_flexible_video"`
 		QuoteContract json.RawMessage `json:"quote_contract"`
 		VideoRates    json.RawMessage `json:"xiaoxiao_video_quote_rates"`
 		VideoTariffs  json.RawMessage `json:"xiaoxiao_video_tariffs"`
@@ -618,7 +619,7 @@ func parseQuoteContract(constraints []byte, id string, unit pricing.Unit, maxPoi
 	}
 	contract := pricing.Contract{ID: id, Unit: unit,
 		AllowedParameters: q.Parameters, FixedMaximum: q.FixedMaximum, PlatformMaximum: q.PlatformMaximum, ReviewMaxPoints: maxPoints, RequestSeconds: q.RequestSeconds, OptionalSeconds: q.OptionalSeconds, ParameterPairs: q.ParameterPairs,
-		StatementOnly: xiaoxiaoStatementConstraints(constraints)}
+		StatementOnly: xiaoxiaoStatementConstraints(constraints), FlexibleVideo: input.FlexibleVideo}
 	if len(input.VideoTariffs) > 0 {
 		var tariffs xiaoxiaoVideoTariffs
 		if !contract.StatementOnly || len(input.VideoRates) != 0 || strictJSON(input.VideoTariffs, &tariffs) != nil {

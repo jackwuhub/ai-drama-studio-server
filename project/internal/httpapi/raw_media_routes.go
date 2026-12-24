@@ -567,6 +567,20 @@ func writeRawMedia(c *gin.Context, service RawMediaService, userID, keyID string
 		return
 	}
 	c.Header("X-Generation-Job-Id", res.JobID)
+	if err == nil && c.Request.Method == http.MethodPost &&
+		(protocol == generation.RawImageGeneration || protocol == generation.RawImageEdit) && len(res.InlineImages) > 0 {
+		data := make([]gin.H, 0, len(res.InlineImages))
+		for _, image := range res.InlineImages {
+			if _, err := media.ValidateImage(image); err != nil {
+				generationError(c, generation.ErrEvidence)
+				return
+			}
+			data = append(data, gin.H{"b64_json": base64.StdEncoding.EncodeToString(image)})
+		}
+		c.Header("Cache-Control", "no-store")
+		c.JSON(http.StatusOK, gin.H{"task_id": res.JobID, "status": "succeeded", "data": data})
+		return
+	}
 	if err == nil && c.Request.Method == http.MethodPost && protocol != generation.RawVideo && len(res.InlineImage) > 0 {
 		contentType, err := media.ValidateImage(res.InlineImage)
 		if err != nil {

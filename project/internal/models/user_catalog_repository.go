@@ -14,6 +14,7 @@ type userDirectoryRow struct {
 	publicOverride        *string
 	xiaoxiao              bool
 	immutablePriceSource  []byte
+	policyReason          string
 }
 
 func (r readRepository) userDirectoryRows(ctx context.Context, now time.Time, filter, input string) ([]userDirectoryRow, error) {
@@ -26,7 +27,7 @@ func (r readRepository) userDirectoryRows(ctx context.Context, now time.Time, fi
 		return nil, err
 	}
 	scope := `COALESCE(to_jsonb(o)->>'channel_scope','')`
-	columns, joins := `'',NULL::jsonb`, ``
+	columns, joins := `'',NULL::jsonb,''`, ``
 	if receipts {
 		scope = `COALESCE(to_jsonb(o)->>'channel_scope',s.source_scope,'')`
 		joins = ` LEFT JOIN public.model_source_receipts s ON s.id=o.upstream_snapshot_id`
@@ -35,7 +36,7 @@ func (r readRepository) userDirectoryRows(ctx context.Context, now time.Time, fi
 	if catalogPricing {
 		// Always agree with xiaoxiaoPriceObservation.fresh: a failed or
 		// superseded catalog sync must not become a trusted display floor.
-		columns = `COALESCE(policy.markup_percent::text,''),observation.evidence->o.upstream_model_id`
+		columns = `COALESCE(policy.markup_percent::text,''),observation.evidence->o.upstream_model_id,COALESCE(policy.reason,'')`
 		joins += ` LEFT JOIN public.xiaoxiao_offering_price_policies policy ON policy.offering_id=o.id AND policy.mode='follow'
 			LEFT JOIN public.aicost_catalog_sync_state sync ON sync.source_scope='channel:xiaoxiao' AND sync.outcome='accepted'
 			LEFT JOIN public.xiaoxiao_catalog_price_observation observation ON observation.singleton
@@ -64,7 +65,7 @@ func (r readRepository) userDirectoryRows(ctx context.Context, now time.Time, fi
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (userDirectoryRow, error) {
 		var item userDirectoryRow
 		err := row.Scan(&item.model.OfferingID, &item.model.Name, &item.model.Description, &item.model.Capability,
-			&item.model.PublishedAt, &item.upstreamModel, &item.publicOverride, &item.markup, &item.catalogPriceEvidence, &item.xiaoxiao, &item.immutablePriceSource)
+			&item.model.PublishedAt, &item.upstreamModel, &item.publicOverride, &item.markup, &item.catalogPriceEvidence, &item.policyReason, &item.xiaoxiao, &item.immutablePriceSource)
 		return item, err
 	})
 }

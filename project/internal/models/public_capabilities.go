@@ -16,9 +16,14 @@ import (
 func projectPublicCapabilities(item *PublicModel, frozen []byte, upscale bool) {
 	parameters := make(map[string]any)
 	q, quoteErr := parseQuoteContract(frozen, item.OfferingID, pricing.Unit(item.Price.Unit), item.Price.MaxPoints)
+	if quoteErr == nil && q.FlexibleVideo && item.Capability == "video_generation" {
+		item.FlexibleVideo = true
+		q.ParameterPairs = nil
+	}
 	var videoConfig struct {
 		Prompt        string `json:"platform_video_prompt"`
 		ImageSyncOnly bool   `json:"platform_image_sync_only"`
+		ImageBatchMax int    `json:"xiaoxiao_image_batch_max"`
 	}
 	_ = json.Unmarshal(frozen, &videoConfig)
 	if modes := configuredImageModes(frozen); (item.Capability == "image_generation" || item.Capability == "image_edit") && modes != nil {
@@ -48,6 +53,7 @@ func projectPublicCapabilities(item *PublicModel, frozen []byte, upscale bool) {
 			Version            int64                          `json:"platform_text_config_version"`
 			Unlimited          bool                           `json:"xiaoxiao_unlimited_text_output"`
 			NonStreamingOnly   bool                           `json:"platform_text_nonstream_only"`
+			Unlimited          bool                           `json:"xiaoxiao_unlimited_text_output"`
 			Temperature        map[string]TextTemperatureRule `json:"platform_text_temperature"`
 			TemperatureDefault *float64                       `json:"xiaoxiao_text_temperature_default"`
 		}
@@ -136,6 +142,12 @@ func projectPublicCapabilities(item *PublicModel, frozen []byte, upscale bool) {
 			} else if values, ok := parameters[name].([]any); ok && len(values) > 1 {
 				parameters[name] = map[string]any{"values": values, "required": true}
 			}
+		}
+	}
+	if quoteErr == nil && len(item.API) > 0 && videoConfig.ImageBatchMax > 1 && videoConfig.ImageBatchMax <= 16 &&
+		(item.Capability == "image_generation" || item.Capability == "image_edit") {
+		if n, ok := q.AllowedParameters["n"]; ok && n.Minimum == 1 && n.Maximum == uint64(videoConfig.ImageBatchMax) {
+			parameters["n"] = map[string]any{"minimum": 1, "maximum": videoConfig.ImageBatchMax, "default": 1}
 		}
 	}
 	item.Parameters = parameters

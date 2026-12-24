@@ -127,6 +127,25 @@ func XiaoxiaoResultHosts() ([]string, error) {
 	return hosts, nil
 }
 
+// The verified video route exposes text prompts only. Optional reference slots
+// in an older editor template can remain saved without being exposed at runtime.
+func xiaoxiaoPromptVideoOptionalInputs(inputs []json.RawMessage) bool {
+	seen := map[string]bool{}
+	for _, raw := range inputs {
+		var input VideoUploadInput
+		if json.Unmarshal(raw, &input) != nil || input.Required || seen[input.Name] {
+			return false
+		}
+		switch input.Name {
+		case "reference_images", "reference_videos", "reference_audios":
+			seen[input.Name] = true
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 func prepareXiaoxiaoExecution(c activationCandidate, next CurrentConfiguration, source PriceSource, rule pricing.Rule) (preparedActivation, error) {
 	invalid := preparedActivation{}
 	capability := c.Capability
@@ -171,7 +190,7 @@ func prepareXiaoxiaoExecution(c activationCandidate, next CurrentConfiguration, 
 		return invalid, &ActivationBlocker{Reason: "保存的配置须与此型号已确认的请求接口一致。"}
 	}
 	selected := template.Capabilities[0]
-	if fixedVideo && video.FramesOnly {
+	if fixedVideo && video.FramesOnly && !statement {
 		var inputs []VideoUploadInput
 		for _, raw := range selected.Inputs {
 			var input VideoUploadInput
@@ -183,13 +202,13 @@ func prepareXiaoxiaoExecution(c activationCandidate, next CurrentConfiguration, 
 		if len(inputs) == 0 || !slices.ContainsFunc(inputs, func(i VideoUploadInput) bool { return i.Name == "start_frame" && i.Required }) {
 			return invalid, &ActivationBlocker{Reason: "首尾帧模型须配置必填首帧。"}
 		}
-	} else if len(selected.Inputs) != 0 && fixedVideo {
+	} else if fixedVideo && !statement && !xiaoxiaoPromptVideoOptionalInputs(selected.Inputs) {
 		return invalid, &ActivationBlocker{Reason: "此型号已接通文生视频，参考素材的上游字段尚未接通。"}
 	}
-	if !isImage && len(selected.Inputs) != 0 && !(fixedVideo && video.FramesOnly) {
+	if !isImage && len(selected.Inputs) != 0 && !fixedVideo {
 		return invalid, &ActivationBlocker{Reason: "此平台执行配置尚未接通参考素材。"}
 	}
-	if selected.Transport != "" && !(isImage && selected.Transport == "multipart") || len(selected.Rules) != 0 {
+	if selected.Transport != "" && !(isImage && selected.Transport == "multipart") && !(fixedVideo && statement && selected.Transport == "url") || len(selected.Rules) != 0 && !(fixedVideo && statement) {
 		return invalid, &ActivationBlocker{Reason: "当前笑笑接口不支持参考素材或组合规则。"}
 	}
 	contract, public := map[string]any{}, map[string]any{}
@@ -258,7 +277,7 @@ func prepareXiaoxiaoExecution(c activationCandidate, next CurrentConfiguration, 
 			return invalid, ErrActivationConfiguration
 		}
 		usage.Requests = 1
-		label = fmt.Sprintf("%s 积分 / 次（单张）", rule.PerRequest)
+		label = fmt.Sprintf("%s 积分 / 次", rule.PerRequest)
 		contract["platform_image_modes"] = modes
 		contract["platform_media_config_version"] = next.Revision + 1
 		contract["platform_image_sync_only"] = true
@@ -270,7 +289,13 @@ func prepareXiaoxiaoExecution(c activationCandidate, next CurrentConfiguration, 
 		if !XiaoxiaoApprovedImageSizes(source.Specification, params["size"].Values) {
 			return invalid, &ActivationBlocker{Reason: "选中的图片尺寸未在该上游型号的接口规格中确认。"}
 		}
-		params["n"] = pricing.ParameterSpec{Minimum: 1, Maximum: 1, Default: "1"}
+		maximum := XiaoxiaoImageBatchMaximum(source.Specification)
+		if maximum == 0 {
+			maximum = 1
+		} else {
+			contract["xiaoxiao_image_batch_max"] = maximum
+		}
+		params["n"] = pricing.ParameterSpec{Minimum: 1, Maximum: uint64(maximum), Default: "1"}
 		contract["quote_contract"] = map[string]any{"fixed_maximum": 1, "platform_maximum": 1, "parameters": params}
 	case "video_generation":
 		if selected.ID != capability || selected.Adapter != "aicost_video" {
@@ -282,7 +307,46 @@ func prepareXiaoxiaoExecution(c activationCandidate, next CurrentConfiguration, 
 		contract["platform_media_config_version"] = next.Revision + 1
 		public["prompt"] = "text"
 		if fixedVideo {
-			if video.FramesOnly {
+			if statement {
+				video.Flexible = true
+				var inputs []VideoUploadInput
+				seen := map[string]bool{}
+				for _, raw := range selected.Inputs {
+					var input VideoUploadInput
+					if json.Unmarshal(raw, &input) != nil || seen[input.Name] || !IsVideoMaterial(input.Name) {
+						return invalid, ErrActivationConfiguration
+					}
+					if input.MaxCount == 0 {
+						input.MaxCount = ConfiguredVideoSlotCount(input.Name)
+					}
+					if input.MaxBytes == 0 {
+						input.MaxBytes = 20 << 20
+					}
+					if len(input.MIMETypes) == 0 {
+						kind, _ := VideoMaterialSlot(input.Name)
+						switch kind {
+						case "image":
+							input.MIMETypes = []string{"image/png", "image/jpeg", "image/webp"}
+						case "video":
+							input.MIMETypes = []string{"video/mp4"}
+						case "audio":
+							input.MIMETypes = []string{"audio/mpeg", "audio/wav"}
+						}
+					}
+					inputs = append(inputs, input)
+					seen[input.Name] = true
+				}
+				frozen, _ := json.Marshal(contract)
+				var uploads map[string]json.RawMessage
+				_ = json.Unmarshal(frozen, &uploads)
+				if !freezeConfiguredVideoUploads(uploads, inputs, "url") {
+					return invalid, ErrActivationConfiguration
+				}
+				contract["platform_video_uploads"] = uploads["platform_video_uploads"]
+				contract["raw_video_sources"] = uploads["raw_video_sources"]
+				contract["media_input_transport"] = "url"
+				contract["xiaoxiao_flexible_video"] = true
+			} else if video.FramesOnly {
 				var inputs []VideoUploadInput
 				for _, raw := range selected.Inputs {
 					var input VideoUploadInput

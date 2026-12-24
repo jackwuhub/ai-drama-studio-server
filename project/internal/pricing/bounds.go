@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"math/big"
 	"slices"
 	"strconv"
@@ -67,7 +68,9 @@ func (r ParameterPairRule) Values(parameters map[string]ParameterSpec, pair [2]s
 }
 
 func (r ParameterPairRule) Valid(parameters map[string]ParameterSpec) bool {
-	if r.Fields[0] == r.Fields[1] || len(r.Pairs) < 1 || len(r.Pairs) > 64 {
+	// Video resolution/duration schedules can contain more than 64 valid
+	// combinations. Keep a bounded representation for untrusted contracts.
+	if r.Fields[0] == r.Fields[1] || len(r.Pairs) < 1 || len(r.Pairs) > 1024 {
 		return false
 	}
 	seen := map[[2]string]bool{}
@@ -96,6 +99,7 @@ type Contract struct {
 	Configured           bool `json:",omitempty"` // Omit for legacy review fingerprints.
 	CurrentConfiguration bool `json:",omitempty"` // Identifies a quote on the model's single editable configuration.
 	StatementOnly        bool `json:",omitempty"` // A quote on this contract is a hold estimate, not a final tariff or cap.
+	FlexibleVideo        bool `json:",omitempty"`
 	RequestSeconds       bool `json:",omitempty"` // Each request binds its own reservation, not a model-wide duration.
 	OptionalSeconds      bool `json:",omitempty"` // Omitted seconds are reconciled from the provider ledger.
 	Unit                 Unit
@@ -127,6 +131,14 @@ type Bounds struct {
 // infer an upstream size/quality multiplier from labels.
 func DeriveBounds(c Contract, v Version, normalizedJSON []byte) (Bounds, error) {
 	var failure Bounds
+	if c.FlexibleVideo {
+		var err error
+		c, err = flexibleVideoQuote(c, v, normalizedJSON)
+		if err != nil {
+			return failure, err
+		}
+	}
+
 	if c.ID == "" || v.ID == "" || v.OfferingID == "" || !(c.Configured || c.Reviewed && c.TestPassed) || c.Unit != v.Rule.Unit ||
 		c.FixedMaximum == 0 || c.PlatformMaximum == 0 || c.FixedMaximum > c.PlatformMaximum ||
 		c.ReviewMaxPoints == "" || c.AllowedParameters == nil {
@@ -304,6 +316,53 @@ func DeriveBounds(c Contract, v Version, normalizedJSON []byte) (Bounds, error) 
 	return Bounds{expected, maximum, hex.EncodeToString(digest[:])}, nil
 }
 
+// Expand a statement-billed video contract for this request only.
+func flexibleVideoQuote(c Contract, v Version, raw []byte) (Contract, error) {
+	if !c.StatementOnly || c.Unit != Second && c.Unit != Request {
+		return c, ErrBounds
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil {
+		return c, ErrBounds
+	}
+	c.AllowedParameters = maps.Clone(c.AllowedParameters)
+	c.ParameterPairs = nil
+	if count, ok := c.AllowedParameters["count"]; ok {
+		var seconds uint64
+		if fields["count"] != nil || c.Unit == Second && !c.OptionalSeconds {
+			if json.Unmarshal(fields["count"], &seconds) != nil || seconds == 0 || seconds > 9007199254740991 {
+				return c, ErrBounds
+			}
+			count.Minimum, count.Maximum, count.Step, count.Numbers, count.Default = 1, seconds, 0, nil, ""
+			c.AllowedParameters["count"] = count
+			if c.Unit == Second {
+				c.FixedMaximum, c.PlatformMaximum = seconds, seconds
+			}
+		}
+	}
+	for name, spec := range c.AllowedParameters {
+		if len(spec.Values) == 0 || fields[name] == nil {
+			continue
+		}
+		var value string
+		if json.Unmarshal(fields[name], &value) != nil || value == "" || len(value) > 256 {
+			return c, ErrBounds
+		}
+		spec.Values, spec.Default = []string{value}, ""
+		c.AllowedParameters[name] = spec
+	}
+	usage := Usage{Requests: 1}
+	if c.Unit == Second {
+		usage = Usage{Seconds: c.FixedMaximum}
+	}
+	maximum, err := Calculate(v.Rule, usage)
+	if err != nil || maximum.Sign() <= 0 {
+		return c, ErrBounds
+	}
+	c.ReviewMaxPoints = maximum.String()
+	return c, nil
+}
+
 // NewBoundedQuote integrates the reviewed specification with NewQuote's exact
 // fixed-point pricing and version/expiry validation. Persist the fingerprint
 // with the quote to bind execution to these same normalized parameters.
@@ -329,6 +388,36 @@ func NewBoundedQuote(c Contract, v Version, normalizedJSON []byte, now, expires 
 // is absent, the frozen scalar upper bound remains the reservation rate.
 func MediaReservation(c Contract, v Version, normalizedJSON []byte, expected, maximum Usage) (wallet.Amount, error) {
 	var zero wallet.Amount
+	if c.FlexibleVideo {
+		var err error
+		c, err = flexibleVideoQuote(c, v, normalizedJSON)
+		if err != nil {
+			return zero, err
+		}
+		if len(c.CatalogVideoQuoteRates) > 0 {
+			var fields struct {
+				Resolution string `json:"resolution"`
+			}
+			_ = json.Unmarshal(normalizedJSON, &fields)
+			if rate, ok := c.CatalogVideoQuoteRates[fields.Resolution]; ok {
+				c.CatalogVideoQuoteRates = map[string]string{fields.Resolution: rate}
+			} else {
+				c.CatalogVideoQuoteRates = nil
+			}
+		}
+		if len(c.CatalogVideoTariffs) > 0 {
+			var fields struct {
+				Resolution string `json:"resolution"`
+			}
+			_ = json.Unmarshal(normalizedJSON, &fields)
+			if tariff, ok := c.CatalogVideoTariffs[fields.Resolution]; ok {
+				c.CatalogVideoTariffs = map[string]VideoTariff{fields.Resolution: tariff}
+			} else {
+				c.CatalogVideoTariffs = nil
+			}
+		}
+	}
+
 	if c.Unit != v.Rule.Unit || c.Unit != Request && c.Unit != Image && c.Unit != Second {
 		return zero, ErrBounds
 	}

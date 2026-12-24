@@ -139,21 +139,23 @@ func validPoints(s string) bool {
 }
 
 type PublicModel struct {
-	ParameterPairs  []pricing.ParameterPairRule `json:"parameter_pairs,omitempty"`
-	MaxOutputTokens uint64                      `json:"max_output_tokens,omitempty"`
-	ID              string                      `json:"id"`
-	OfferingID      string                      `json:"offering_id"`
-	Name            string                      `json:"name"`
-	Description     string                      `json:"description,omitempty"`
-	Icon            string                      `json:"icon,omitempty"`
-	Capability      string                      `json:"capability"`
-	Callable        *bool                       `json:"callable,omitempty"` // User directory only; never bypasses request admission.
-	Modes           []string                    `json:"modes"`
-	Parameters      map[string]any              `json:"parameters"`
-	Price           PublicPrice                 `json:"price"`
-	API             []APICapability             `json:"api"`
-	PublishedAt     time.Time                   `json:"-"`
-	MetricsModelID  string                      `json:"-"` // Internal lookup key, never a public calling name.
+	ParameterPairs    []pricing.ParameterPairRule `json:"parameter_pairs,omitempty"`
+	MaxOutputTokens   uint64                      `json:"max_output_tokens,omitempty"`
+	ID                string                      `json:"id"`
+	OfferingID        string                      `json:"offering_id"`
+	Name              string                      `json:"name"`
+	Description       string                      `json:"description,omitempty"`
+	Icon              string                      `json:"icon,omitempty"`
+	Capability        string                      `json:"capability"`
+	FlexibleVideo     bool                        `json:"flexible_video,omitempty"`
+	Callable          *bool                       `json:"callable,omitempty"` // User directory only; never bypasses request admission.
+	UnavailableReason string                      `json:"unavailable_reason,omitempty"`
+	Modes             []string                    `json:"modes"`
+	Parameters        map[string]any              `json:"parameters"`
+	Price             PublicPrice                 `json:"price"`
+	API               []APICapability             `json:"api"`
+	PublishedAt       time.Time                   `json:"-"`
+	MetricsModelID    string                      `json:"-"` // Internal lookup key, never a public calling name.
 }
 
 // PublicModes describes the request shapes, independently of billing units.
