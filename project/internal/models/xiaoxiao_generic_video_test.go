@@ -28,6 +28,24 @@ func TestXiaoxiaoFastVideoCatalog(t *testing.T) {
 	}
 }
 
+func TestXiaoxiaoVideoSelectionsNormalizeResolutionCase(t *testing.T) {
+	c := xiao.VideoContract{Model: "video", BillingUnit: pricing.Request, PromptOnly: true,
+		Resolutions:  map[string]xiao.VideoDurationBounds{"720p": {Minimum: 4, Maximum: 15}},
+		AspectRatios: []string{"16:9", "9:16"}, DefaultResolution: "720p", DefaultSeconds: 4, PromptMaxRunes: 8000}
+	fields := []xiaoxiaoParameter{
+		{Name: "prompt", Type: "text", Required: true},
+		{Name: "resolution", Type: "enum", Options: []string{"720p", "720P"}, Default: json.RawMessage(`"720P"`)},
+	}
+	params, _, ok := xiaoxiaoVideoSelections(c, fields)
+	if !ok || len(params["resolution"].Values) != 1 || params["resolution"].Default != "720p" {
+		t.Fatalf("unexpected normalized selection: %+v", params)
+	}
+	fields[1].Options = append(fields[1].Options, "1080p")
+	if _, _, ok := xiaoxiaoVideoSelections(c, fields); ok {
+		t.Fatal("accepted an unsupported resolution")
+	}
+}
+
 func TestXiaoxiaoGenericPromptVideoContract(t *testing.T) {
 	const description = "新模型（POST /v1/videos · 按次一口价 ¥0.494/次）。\n" +
 		"• 规格参数：720P 清晰度；时长 4–15 整数秒（默认 4 秒）；全画幅（16:9 / 9:16 / 1:1）。"

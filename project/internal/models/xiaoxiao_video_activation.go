@@ -64,7 +64,19 @@ func xiaoxiaoVideoSelections(c xiao.VideoContract, fields []xiaoxiaoParameter) (
 			if f.Type != "enum" || hasBounds || len(f.Options) == 0 {
 				return nil, nil, false
 			}
-			spec := pricing.ParameterSpec{Values: f.Options, Optional: f.Name == "aspect_ratio" && !f.Required && len(c.ResolutionAspectRatios) == 0}
+			options := f.Options
+			if f.Name == "resolution" {
+				// Older templates may contain both 720P and 720p. Resolution
+				// labels are case-insensitive in the catalog and on the wire.
+				options = nil
+				for _, option := range f.Options {
+					option = strings.ToLower(option)
+					if !slices.Contains(options, option) {
+						options = append(options, option)
+					}
+				}
+			}
+			spec := pricing.ParameterSpec{Values: options, Optional: f.Name == "aspect_ratio" && !f.Required && len(c.ResolutionAspectRatios) == 0}
 			allowed := params[f.Name]
 			for i, value := range spec.Values {
 				if !slices.Contains(allowed.Values, value) || slices.Contains(spec.Values[:i], value) {
@@ -72,7 +84,13 @@ func xiaoxiaoVideoSelections(c xiao.VideoContract, fields []xiaoxiaoParameter) (
 				}
 			}
 			if f.Default != nil {
-				if json.Unmarshal(f.Default, &spec.Default) != nil || !slices.Contains(spec.Values, spec.Default) {
+				if json.Unmarshal(f.Default, &spec.Default) != nil {
+					return nil, nil, false
+				}
+				if f.Name == "resolution" {
+					spec.Default = strings.ToLower(spec.Default)
+				}
+				if !slices.Contains(spec.Values, spec.Default) {
 					return nil, nil, false
 				}
 			} else if f.Name == "resolution" && len(spec.Values) == 1 {
