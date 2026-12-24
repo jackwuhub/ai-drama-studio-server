@@ -91,7 +91,7 @@ func (r repository) postXiaoxiaoProvisional(ctx context.Context, owner string, d
 	points, ok := xiaoxiaoProvisionalCost(dispatchRecord{
 		Capability: j.capability, Model: j.model, TaskID: j.task, Catalog: j.catalog, RequestParameters: j.parameters,
 	}, j.rule, j.observation, j.price)
-	if !ok && j.status != string(SettlementPending) && j.capability == "video_generation" &&
+	if !ok && len(j.price.XiaoxiaoCatalogVideoTariffs) == 0 && j.status != string(SettlementPending) && j.capability == "video_generation" &&
 		j.rule.Unit == pricing.Request && j.task != "" && j.request == d.RequestID {
 		// A fixed per-request fee needs only the original task acknowledgement.
 		// Per-second fees wait for response usage or the actual statement.

@@ -92,6 +92,9 @@ func collectXiaoxiaoRateKeys(rates map[string]string) []string {
 // supplier prose cannot establish a prompt-only video contract. Prices must
 // still have an explicit per-second rate for every selected resolution.
 func xiaoxiaoConfiguredVideoRates(spec []byte, item XiaoxiaoPriceEvidence) (map[string]string, string, bool) {
+	if xiaoxiaoVideoPriceHasMixedUnits(item.Components) {
+		return nil, "", false
+	}
 	var template struct {
 		Protocol     string `json:"operator_request_protocol"`
 		Capabilities []struct {

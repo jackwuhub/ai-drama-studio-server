@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, shallowRef, useId, watch } from 'vue'
-import { generationStatusLabel, taskDeliveryLabel, taskSettlementLabel } from '../generations/status.ts'
+import { generationStatusLabel } from '../generations/status.ts'
 import type { AdminOverviewQueue } from '../../api/types.ts'
 import { count, validCount } from '../admin-overview/presentation.ts'
 
@@ -64,11 +64,11 @@ const nodes: Node[] = [
   { id: 'submitting', label: '请求处理中', wide: [292, 31], compact: [158, 29], note: '提交请求或等待同步响应。同步文本和图片可直接进入结果阶段，不必经过已受理节点。' },
   { id: 'running', label: '已受理', wide: [526, 31], compact: [268, 29], note: '文本流开始回传，或异步视频获得任务编号、继续查询生成结果；只有编号不算交付。' },
   { id: 'evidence', label: '结果／用量', wide: [643, 31], compact: [158, 183], tone: 'handoff', note: '系统已保存上游返回的结果或用量证据；仅拿到受理编号不算，也不代表已经入账。' },
-  { id: 'delivered', label: taskDeliveryLabel('delivered'), wide: [810, 31], compact: [277, 183], note: '结果已可交付或任务已标记为交付完成，不必等待账务结算。' },
+  { id: 'delivered', label: '结果交付', wide: [810, 31], compact: [277, 183], note: '结果已可交付或任务已标记为交付完成，不必等待账务结算。' },
   { id: 'submit_unknown', label: generationStatusLabel('submit_unknown'), wide: [292, 124], compact: [45, 102], tone: 'warning', note: '例如提交超时或响应不完整，无法确认上游是否受理或拿到有效结果。系统只查原单，不重复提交。' },
   { id: 'failed', label: generationStatusLabel('failed'), wide: [409, 82], compact: [158, 102], tone: 'danger', note: '例如上游明确拒绝、生成失败，或无法确认结果后任务已关闭。具体原因见任务详情。' },
-  { id: 'settling', label: '待结算', wide: [410, 194], compact: [162, 246], tone: 'warning', note: '显示等待账单、计费凭证或入账的任务，包括已交付或失败后仍需核对的任务。结算执行中数量单独按当前节点的 Worker 工作统计。' },
-  { id: 'settled', label: taskSettlementLabel({ settlement_status: 'settled' }), wide: [142, 194], compact: [41, 246], note: '账务已完成结算。实际扣费金额以积分记录为准。' },
+  { id: 'settling', label: '结算中', wide: [410, 194], compact: [162, 246], tone: 'warning', note: '显示等待账单、计费凭证或入账的任务，包括已交付或失败后仍需核对的任务。结算执行中数量单独按当前节点的 Worker 工作统计。' },
+  { id: 'settled', label: '已完成', wide: [142, 194], compact: [41, 246], note: '账务已完成结算。实际扣费金额以积分记录为准。' },
 ]
 const label = new Map(nodes.map(node => [node.id, node.label]))
 type Edge = { id: string; from: Node['id']; to: Node['id']; wide: string; compact: string; tone?: Tone; note?: string;

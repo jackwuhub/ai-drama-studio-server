@@ -46,3 +46,13 @@ func TestTokenTiersAndMissingEvidence(t *testing.T) {
 		t.Fatalf("statement ceiling exposed: %+v", ceiling)
 	}
 }
+
+func TestCompositeVideoRatesArePublicPointsOnly(t *testing.T) {
+	source := []byte(`{"provider":"xiaoxiao","billing_mode":"xiaoxiao_statement","xiaoxiao_statement_markup_percent":"10","xiaoxiao_catalog_video_tariffs":{"720p":{"unit":"second","base":"0.02","request_fee":"0.01"},"1080p":{"unit":"request","base":"2","reference_per_second":"0.1"}}}`)
+	d := Project(wallet.BillingEvidence{Source: source, ConfirmedTier: "720p"}, "video_generation")
+	if d.Mode != "组合计费" || d.MatchedTier != "720p" || len(d.Tiers) != 2 ||
+		len(d.Tiers[0].Rates) != 2 || d.Tiers[0].Rates[0].Points != "0.022" ||
+		d.Tiers[0].Rates[1].Points != "0.011" || d.Tiers[1].Rates[1].Points != "0.11" {
+		t.Fatalf("unexpected projection: %+v", d)
+	}
+}

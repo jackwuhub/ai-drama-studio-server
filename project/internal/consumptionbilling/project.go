@@ -142,6 +142,47 @@ func Project(e wallet.BillingEvidence, kind string) *wallet.ConsumptionBilling {
 		}
 		t.Rates = append(t.Rates, wallet.BillingRate{Label: label, Points: value, Unit: unit})
 	}
+	if statement && kind == "video_generation" && len(source.XiaoxiaoCatalogVideoTariffs) > 0 {
+		d.Mode = "组合计费"
+		keys := make([]string, 0, len(source.XiaoxiaoCatalogVideoTariffs))
+		for k := range source.XiaoxiaoCatalogVideoTariffs {
+			if resolution.MatchString(k) {
+				keys = append(keys, k)
+			}
+		}
+		sort.Slice(keys, func(i, j int) bool {
+			return len(keys[i]) < len(keys[j]) || len(keys[i]) == len(keys[j]) && keys[i] < keys[j]
+		})
+		hit := strings.ToLower(e.ConfirmedTier)
+		if hit == "" {
+			hit = strings.ToLower(observed.Resolution)
+		}
+		for _, k := range keys {
+			tariff := source.XiaoxiaoCatalogVideoTariffs[k]
+			if !tariff.Valid() {
+				continue
+			}
+			t := wallet.BillingTier{Label: k, Matched: k == hit}
+			if tariff.Unit == pricing.Second {
+				addRate(&t, "输出视频", tariff.Base, "秒", true)
+			} else {
+				addRate(&t, "生成请求", tariff.Base, "次", true)
+			}
+			if tariff.RequestFee != "" {
+				addRate(&t, "固定费用", tariff.RequestFee, "次", true)
+			}
+			if tariff.ReferencePerSecond != "" {
+				addRate(&t, "参考视频", tariff.ReferencePerSecond, "秒", true)
+			}
+			if len(t.Rates) > 0 {
+				d.Tiers = append(d.Tiers, t)
+				if t.Matched {
+					d.MatchedTier = k
+				}
+			}
+		}
+		return d
+	}
 	if statement && kind == "video_generation" && len(source.XiaoxiaoCatalogVideoRates) > 0 {
 		d.Mode = "动态计费"
 		keys := make([]string, 0, len(source.XiaoxiaoCatalogVideoRates))

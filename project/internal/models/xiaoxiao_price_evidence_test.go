@@ -490,7 +490,8 @@ func TestXiaoxiaoPriceEvidenceArchivedCatalog(t *testing.T) {
 		"seedance-2.5": 3, "seedance-2.5-std": 3, "seedance-2.5-flash": 2, "seedance-2.6": 3, "seedance-2.6-std": 2, "seedance-2.6-flash": 2,
 	} {
 		row := rows[id]
-		if row.Basis != XiaoxiaoBasisVideoOutputAndReferenceSeconds || len(row.ResolutionRates) != count || row.BaseRule != nil || xiaoxiaoHasExecutablePrice(row) {
+		promptOnly := row.VideoContract != nil && row.VideoContract.PromptOnly
+		if row.Basis != XiaoxiaoBasisVideoOutputAndReferenceSeconds || len(row.ResolutionRates) != count || row.BaseRule != nil || xiaoxiaoHasExecutablePrice(row) != promptOnly {
 			t.Errorf("%s did not retain same-basis evidence: %+v", id, row)
 		}
 	}

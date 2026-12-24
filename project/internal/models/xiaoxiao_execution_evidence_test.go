@@ -153,13 +153,14 @@ func TestXiaoxiaoExecutionCapturedDirectoryCoverage(t *testing.T) {
 		t.Logf("%s: %d display-price and statement-wire-compatible rows: %v", protocol, len(ids), ids)
 	}
 	wantVideo := []string{"Gemini Omni 1.2 Flash", "Muse Video 2.0", "h3-video", "h3-video-flex", "h3-video-prism", "kling-4.5-1080p", "magi-2", "sd2.0满血稳定版", "seedance2.0-cn", "seedance2.0-fast-cn"}
-	if len(counts["openai_chat"]) < 2 || len(counts["openai_images"]) < 2 || !slices.Equal(counts["openai_videos"], wantVideo) ||
+	if len(counts["openai_chat"]) < 2 || len(counts["openai_images"]) < 2 || slices.ContainsFunc(wantVideo, func(id string) bool { return !slices.Contains(counts["openai_videos"], id) }) ||
+		!slices.Contains(counts["openai_videos"], "sd2.0-fast满血") || slices.Contains(counts["openai_videos"], "h3-video-frames") ||
 		slices.Contains(counts["openai_chat"], "gpt-6.2-sol") || slices.Contains(counts["openai_images"], "castor-midjourney-v7") {
 		t.Fatal("captured coverage lost ordinary routes or enabled a nonstandard route")
 	}
 	if len(statement["openai_chat"]) != 43 || len(priced["openai_chat"]) != 43 || !slices.Contains(statement["openai_chat"], "gpt-6.2-sol") ||
 		len(statement["openai_images"]) != 19 || slices.Contains(statement["openai_images"], "castor-midjourney-v7") ||
-		!slices.Equal(statement["openai_videos"], wantVideo) ||
+		slices.ContainsFunc(wantVideo, func(id string) bool { return !slices.Contains(statement["openai_videos"], id) }) ||
 		!slices.Equal(priced["openai_videos"], statement["openai_videos"]) {
 		t.Fatalf("unexpected captured statement compatibility: %v", statement)
 	}

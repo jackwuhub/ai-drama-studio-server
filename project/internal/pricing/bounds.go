@@ -107,8 +107,9 @@ type Contract struct {
 	ParameterPairs       []ParameterPairRule `json:",omitempty"`
 	// Trusted, frozen rates by resolution. Not part of persisted quote evidence
 	// or final settlement; the scalar rule must cover their highest rate.
-	CatalogVideoQuoteRates map[string]string `json:"-"`
-	CatalogQuoteMarkup     string            `json:"-"`
+	CatalogVideoQuoteRates map[string]string      `json:"-"`
+	CatalogQuoteMarkup     string                 `json:"-"`
+	CatalogVideoTariffs    map[string]VideoTariff `json:"-"`
 }
 
 type Bounds struct {
@@ -343,6 +344,43 @@ func MediaReservation(c Contract, v Version, normalizedJSON []byte, expected, ma
 	scalar, err := Calculate(v.Rule, usage)
 	if err != nil || scalar.Sign() <= 0 {
 		return zero, ErrBounds
+	}
+	if len(c.CatalogVideoTariffs) != 0 {
+		if !c.StatementOnly {
+			return zero, ErrBounds
+		}
+		var fields struct {
+			Resolution *string `json:"resolution"`
+		}
+		if json.Unmarshal(normalizedJSON, &fields) != nil {
+			return zero, ErrBounds
+		}
+		resolutions := c.AllowedParameters["resolution"].Values
+		if len(resolutions) == 0 || len(resolutions) != len(c.CatalogVideoTariffs) {
+			return zero, ErrBounds
+		}
+		selected := c.AllowedParameters["resolution"].Default
+		if fields.Resolution != nil {
+			selected = *fields.Resolution
+		}
+		if selected == "" && len(resolutions) == 1 {
+			selected = resolutions[0]
+		}
+		for _, res := range resolutions {
+			t, ok := c.CatalogVideoTariffs[res]
+			if !ok || !t.Valid() || t.Unit != c.Unit {
+				return zero, ErrBounds
+			}
+		}
+		tariff, ok := c.CatalogVideoTariffs[selected]
+		if !ok {
+			return zero, ErrBounds
+		}
+		amount, err := videoTariffAmount(tariff, usage.Seconds, 0, c.CatalogQuoteMarkup, true)
+		if err != nil || amount.Sign() <= 0 || amount.Cmp(scalar) > 0 {
+			return zero, ErrBounds
+		}
+		return amount, nil
 	}
 	if len(c.CatalogVideoQuoteRates) == 0 {
 		return scalar, nil

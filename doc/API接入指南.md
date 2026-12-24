@@ -243,6 +243,8 @@ curl 'https://api.yuchuangworks.com/v1/videos' \
   -F 'seconds=5' -F 'videos=@./source.mp4'
 ```
 
+上传素材由平台在需要 URL 的上游调用中临时托管，客户端继续上传原文件。无参考素材的文生视频继续使用 JSON。无需客户端配置托管域名或签名密钥。
+
 图片和视频的异步回执可能为 `202`，记下 `task_id`；也可记录 `X-Generation-Job-Id`。这是平台任务 ID，后续统一查询。标准文本流按各自协议解析，不等待平台包装接口才有的 `result` 事件。
 
 ## 4. 登录
@@ -450,4 +452,9 @@ Content-Type: application/json
 笑笑任务原单核实且积分入账后，后台不再复查计费或自动退款。未核实或已核实但尚未入账的任务继续处理，任务交付状态独立更新。
 
 
-运营账务筛选的 processing 包含等待证据、账单及入账。settled 仅匹配已结算，not_applicable 可单独查询无需结算的任务。界面将内部账务状态归为待结算、已结算、已终止，未发生结算的任务显示横线。
+运营账务筛选的 processing 包含等待证据、账单及入账。settled 仅匹配已结算，not_applicable 可单独查询无需结算的任务。运营界面将内部账务状态归为待计费、待核算、已完成、已终止，未发生结算的任务显示横线。
+
+运营任务列表额外返回 billing_stage，取值为 awaiting_calculation、awaiting_accounting、settled、failed、not_applicable。运营筛选 settlement_status 支持 awaiting_calculation 和 awaiting_accounting。settled 筛选已完成核算并入账的任务，原 settlement_status 字段保留兼容。
+笑笑通用视频匹配可从目录提取分辨率、秒数范围、画幅及其关联限制。明确支持首尾帧的模型可通过已发布的首帧和尾帧上传字段调用，其他未确认的参考素材字段不开放。运营价格证据和价格策略可返回 `match_issue`，说明未匹配原因。相同维度及单位的冲突价取较小值用于目录参考；最终扣费按原单核实账单处理。
+
+已确认的组合计费支持输出秒价加每次固定费用，以及每次费用加参考视频秒价。报价按所选分辨率和请求参数估算，最终积分以原单核实结果为准。参考视频字段未确认的型号仅开放文生视频，报价不包含参考视频费用。请依据已发布模型的能力及参数调用。

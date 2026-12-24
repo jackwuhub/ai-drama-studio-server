@@ -94,13 +94,13 @@ func TestXiaoxiaoSDStableResolutionRates(t *testing.T) {
 	}
 	item := xiaoxiaoEvidenceRow(id, row)
 	if !xiaoxiaoHasExecutablePrice(item) || item.VideoContract == nil || item.Basis != XiaoxiaoBasisVideoOutputSeconds ||
-		len(item.ResolutionRates) != 2 || item.ResolutionRates[0] != (XiaoxiaoResolutionRate{"480p", "0.0527"}) ||
+		len(item.ResolutionRates) != 2 || item.ResolutionRates[0] != (XiaoxiaoResolutionRate{"480p", "0.05269"}) ||
 		item.ResolutionRates[1] != (XiaoxiaoResolutionRate{"720p", "0.1045"}) {
 		t.Fatalf("unexpected SD rates: %+v", item)
 	}
 	spec := []byte(`{"operator_request_protocol":"openai_videos","capabilities":[{"parameters":[{"name":"resolution","type":"enum","options":["480p","720p"]}]}]}`)
 	rates, highest, ok := xiaoxiaoStatementVideoRates(spec, item)
-	if !ok || rates["480p"] != "0.0527" || rates["720p"] != "0.1045" || highest != "0.1045" {
+	if !ok || rates["480p"] != "0.05269" || rates["720p"] != "0.1045" || highest != "0.1045" {
 		t.Fatalf("unexpected selectable rates: %v %s %v", rates, highest, ok)
 	}
 }

@@ -15,6 +15,9 @@ export interface XiaoxiaoAdvertisedRate {
 }
 export type XiaoxiaoCatalogRateEstimate = Omit<XiaoxiaoAdvertisedRate, 'rate'> & { points: string }
 export interface XiaoxiaoPriceFollow {
+  composite_video?: boolean
+  components?: XiaoxiaoPriceEvidence['components']
+  match_issue?: string
   mode: XiaoxiaoPriceMode
   markup_percent?: string
   can_set_markup?: boolean
@@ -41,6 +44,7 @@ export interface XiaoxiaoPriceFollow {
 }
 
 export interface XiaoxiaoPriceEvidence {
+  match_issue?: string
   raw_price: string
   type: string
   basis?: string

@@ -209,7 +209,7 @@ test('both flow layouts show activity and attributed failure lights without a di
     assert.match(layout, /data-edge="async-handoff"[\s\S]*交给后台结算/)
     assert.equal(groups.has('awaiting_evidence'), false)
     assert.equal(groups.has('awaiting_bill'), false)
-    assert.match(groups.get('settling'), />待结算</)
+    assert.match(groups.get('settling'), />结算中</)
     assert.match(groups.get('submitting'), /node-count[^>]*>1</)
     assert.match(groups.get('running'), /node-count[^>]*>0</)
     assert.match(groups.get('settling'), /node-count[^>]*>4</)

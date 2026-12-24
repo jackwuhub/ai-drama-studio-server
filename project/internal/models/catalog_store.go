@@ -292,9 +292,10 @@ type PriceSource struct {
 	// Frozen on the immutable price version. Never read the live policy to settle a generation.
 	XiaoxiaoStatementMarkup string `json:"xiaoxiao_statement_markup_percent,omitempty"`
 	// Exact directory CNY/second by resolution; used only for a provisional quote.
-	XiaoxiaoCatalogVideoRates map[string]string   `json:"xiaoxiao_catalog_video_rates,omitempty"`
-	XiaoxiaoCatalogTokenTiers *XiaoxiaoTokenTiers `json:"xiaoxiao_catalog_token_tiers,omitempty"`
-	VideoDurationPolicy       string              `json:"video_duration_policy,omitempty"`
+	XiaoxiaoCatalogVideoRates   map[string]string              `json:"xiaoxiao_catalog_video_rates,omitempty"`
+	XiaoxiaoCatalogVideoTariffs map[string]pricing.VideoTariff `json:"xiaoxiao_catalog_video_tariffs,omitempty"`
+	XiaoxiaoCatalogTokenTiers   *XiaoxiaoTokenTiers            `json:"xiaoxiao_catalog_token_tiers,omitempty"`
+	VideoDurationPolicy         string                         `json:"video_duration_policy,omitempty"`
 }
 
 type PriceDraft struct {

@@ -23,6 +23,10 @@
 /.trae-html-share-packages/
 /.vscode/
 /.screenshots/
+/.local/
+# Local supplier catalog exports and pricing audits
+/xiaoxiao-model-catalog.json
+/xiaoxiao-billing-classification.md
 *.log
 # Operator-only account-scoped catalog exports
 /aicost-*.json

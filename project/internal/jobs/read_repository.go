@@ -2,6 +2,7 @@ package jobs
 
 import (
 	"context"
+	"strings"
 
 	"ai-drama-studio-server/internal/jobstate"
 	"ai-drama-studio-server/internal/modelicon"
@@ -160,9 +161,27 @@ const adminStatusReasonSQL = `CASE WHEN job_state.delivery_status='delivered' TH
          WHEN j.status='submit_unknown' AND j.error_code='UPSTREAM_RESPONSE_INCOMPLETE' THEN 'response_incomplete'
           WHEN j.status='submit_unknown' AND j.error_code='UPSTREAM_RESULT_UNTRACEABLE' THEN 'result_unverified' ELSE '' END`
 
-const adminListBodySQL = `SELECT j.id::text,u.account,j.capability,o.display_name,` + adminDisplayStatusSQL + `,j.charged_points::text,j.created_at` + billingColumns + `,
+// Keep the original settlement_status for existing clients. The operator's
+// billing stage groups the same evidence into the four visible categories.
+const adminBillingStageSQL = `(CASE
+ WHEN job_state.settlement_status='failed' THEN 'failed'
+ WHEN state_evidence.statement_billing AND job_state.settlement_status='settled' AND NOT EXISTS (
+   SELECT 1 FROM public.xiaoxiao_statement_confirmations f WHERE f.call_id=state_call.id
+     AND f.request_id=(to_jsonb(state_call)->>('upstream_'||'request_id')) AND f.provider_model=state_call.upstream_model_id
+ ) THEN 'awaiting_accounting'
+ WHEN job_state.settlement_status='settled' THEN 'settled'
+ WHEN job_state.settlement_status='not_applicable' THEN 'not_applicable'
+ WHEN state_evidence.statement_billing OR job_state.settlement_status IN ('awaiting_bill','pending') THEN 'awaiting_accounting'
+ ELSE 'awaiting_calculation' END)`
+
+const adminBillingFilterSQL = `(FILTER_PARAM='' OR (job_state.settlement_status=FILTER_PARAM
+ AND (FILTER_PARAM<>'settled' OR ` + adminBillingStageSQL + `='settled'))
+ OR (FILTER_PARAM='processing' AND job_state.settlement_status IN ('awaiting_evidence','awaiting_bill','pending'))
+ OR (FILTER_PARAM IN ('awaiting_calculation','awaiting_accounting') AND ` + adminBillingStageSQL + `=FILTER_PARAM))`
+
+var adminListBodySQL = `SELECT j.id::text,u.account,j.capability,o.display_name,` + adminDisplayStatusSQL + `,j.charged_points::text,j.created_at` + billingColumns + `,
   (j.refunded_points<j.charged_points AND ` + verifiedPostedChargeSQL + `),upstream.consume_raw,upstream.refund_raw,upstream.net_usd` + modelIdentityColumns + `,o.upstream_model_id,` +
-	adminStatusReasonSQL + `,job_state.delivery_status,job_state.settlement_status,job_review.review_reason
+	adminStatusReasonSQL + `,job_state.delivery_status,job_state.settlement_status,job_review.review_reason,` + adminBillingStageSQL + `
 ` + adminJobsFromSQL + `
 LEFT JOIN LATERAL (
   SELECT sum(COALESCE(posted.consume_raw,a.consume_amount))::text AS consume_raw,
@@ -177,11 +196,11 @@ LEFT JOIN LATERAL (
   WHERE c.job_id=j.id
  ) upstream ON true` + adminListScopeSQL + `
     AND ($7='' OR ` + adminTaskFilterStatusSQL + `=$7 OR ($7 IN ('expired','settlement_pending','queued','reserved') AND j.status=$7))
-   AND ($11='' OR job_state.settlement_status=$11 OR ($11='processing' AND job_state.settlement_status IN ('awaiting_evidence','awaiting_bill','pending')))
+   AND ` + strings.ReplaceAll(adminBillingFilterSQL, "FILTER_PARAM", "$11") + `
    AND (NOT $12::boolean OR ` + jobstate.DeliveryReview + `)
    AND ($9::timestamptz IS NULL OR (j.created_at,j.id)<($9::timestamptz,$10::uuid))`
 
-const adminListSQL = adminListBodySQL + ` ORDER BY j.created_at DESC,j.id DESC LIMIT $8`
+var adminListSQL = adminListBodySQL + ` ORDER BY j.created_at DESC,j.id DESC LIMIT $8`
 
 const userStatusCountsSQL = `SELECT j.status,count(*)` + userJobsFromSQL + userListScopeSQL + ` GROUP BY j.status`
 const userKeyStatusCountsSQL = `SELECT j.status,count(*)` + userJobsFromSQL + userListScopeSQL +
@@ -189,8 +208,9 @@ const userKeyStatusCountsSQL = `SELECT j.status,count(*)` + userJobsFromSQL + us
 const userGenerationSummarySQL = `SELECT count(*),count(*) FILTER (WHERE ` + runningMediaSQL + `),count(*) FILTER (WHERE ` + downloadAvailableSQL +
 	`),count(*) FILTER (WHERE ` + unfinishedMediaSQL + `)` + userJobsFromSQL + userTypeScopeSQL +
 	` AND (CASE WHEN $3::text='' THEN true WHEN $3::text='none' THEN j.api_key_id IS NULL ELSE j.api_key_id=($3::text)::uuid END)`
-const adminStatusCountsSQL = `SELECT ` + adminTaskFilterStatusSQL + `,count(*)` + adminJobsFromSQL + adminListScopeSQL + `
-  AND ($7='' OR job_state.settlement_status=$7 OR ($7='processing' AND job_state.settlement_status IN ('awaiting_evidence','awaiting_bill','pending')))
+
+var adminStatusCountsSQL = `SELECT ` + adminTaskFilterStatusSQL + `,count(*)` + adminJobsFromSQL + adminListScopeSQL + `
+  AND ` + strings.ReplaceAll(adminBillingFilterSQL, "FILTER_PARAM", "$7") + `
   AND (NOT $8::boolean OR ` + jobstate.DeliveryReview + `) GROUP BY ` + adminTaskFilterStatusSQL
 
 // readRepository owns only the SQL projections and scans. Validation, public
@@ -294,7 +314,7 @@ func (r readRepository) adminList(ctx context.Context, f AdminFilter, anchor *pa
 		targets := []any{&j.ID, &j.Username, &j.Type, &j.Model, &j.Status, &j.ChargedPoints, &j.CreatedAt,
 			&j.ActualChargedPoints, &j.ReservedPoints, &j.DuePoints, &j.RefundedPoints, &j.Refundable,
 			&j.UpstreamConsumeRaw, &j.UpstreamRefundRaw, &j.UpstreamNetUSD, &j.ModelID, &j.Icon, &upstreamModel, &j.StatusReason,
-			&j.DeliveryStatus, &j.SettlementStatus, &j.ReviewReason}
+			&j.DeliveryStatus, &j.SettlementStatus, &j.ReviewReason, &j.BillingStage}
 		if err := rows.Scan(targets...); err != nil {
 			return nil, err
 		}

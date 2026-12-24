@@ -68,6 +68,7 @@ export interface AdminReferralFilters { upstream_username?: string; from?: strin
 export interface Wallet { available_points: string; reserved_points: string; version: number }
 export type TaskSettlementStatus = 'not_applicable' | 'processing' | 'awaiting_evidence' | 'awaiting_bill' | 'pending' | 'settled' | 'failed'
 export type TaskSettlementWireStatus = TaskSettlementStatus | 'charged' | 'not_charged' | 'unknown' | 'response_incomplete'
+export type AdminBillingStage = 'awaiting_calculation' | 'awaiting_accounting' | 'settled' | 'failed' | 'not_applicable'
 export type TaskDeliveryStatus = 'pending' | 'delivered' | 'unconfirmed' | 'failed' | 'closed'
 export interface TaskBilling { settlement_status?: TaskSettlementWireStatus; actual_charged_points: string | null; reserved_points: string; due_points: string | null }
 export interface ConsumptionBilling {
@@ -196,7 +197,7 @@ export interface GenerationDetails {
 export interface GenerationProgress { percent?: number; stage?: string; updated_at?: string }
 export interface GenerationResultMeta { result_state?: 'pending' | 'available' | 'expired' | 'unavailable'; result_expires_at?: string; delivered_at?: string }
 export interface Generation extends TaskBilling, GenerationResultMeta { id: string; type: 'text' | 'image' | 'video'; model: string; model_id?: string; icon?: string; status: string; status_reason?: string; delivery_status?: TaskDeliveryStatus; charged_points: string; refunded_points?: string; created_at: string; updated_at: string; download_available: boolean; details?: GenerationDetails; progress?: GenerationProgress }
-export interface AdminGeneration extends TaskBilling, GenerationResultMeta { id: string; username: string; type: 'text' | 'image' | 'video'; model: string; model_id?: string; icon?: string; status: string; status_reason?: string; delivery_status?: TaskDeliveryStatus; review_reason?: string | null; charged_points: string; refunded_points: string; refundable: boolean; created_at: string; upstream_consume_raw: string | null; upstream_refund_raw: string | null; upstream_net_usd?: string | null }
+export interface AdminGeneration extends TaskBilling, GenerationResultMeta { id: string; username: string; type: 'text' | 'image' | 'video'; model: string; model_id?: string; icon?: string; status: string; status_reason?: string; delivery_status?: TaskDeliveryStatus; billing_stage?: AdminBillingStage; review_reason?: string | null; charged_points: string; refunded_points: string; refundable: boolean; created_at: string; upstream_consume_raw: string | null; upstream_refund_raw: string | null; upstream_net_usd?: string | null }
 export interface AdminGenerationBillingDetails {
   pricing_mode?: string
   billing_basis?: 'original_statement' | 'response_usage' | 'provider_ledger'
@@ -211,7 +212,7 @@ export type AdminGenerationSettlementReason = 'missing_request_id' | 'awaiting_s
 export interface AdminMediaDetail extends GenerationResultMeta { id: string; type: 'text' | 'image' | 'video'; details?: GenerationDetails; billing_details?: AdminGenerationBillingDetails; settlement_reason?: AdminGenerationSettlementReason; upstream_request_id?: string; can_close?: boolean; can_manually_settle?: boolean; status?: string; delivery_status?: TaskDeliveryStatus; status_reason?: string; review_reason?: string }
 export interface GenerationRefund { id: string; refunded_points: string; refund_amount: string; replayed: boolean }
 export interface AdminGenerationClose { id: string; status: 'expired'; status_reason: 'operator_closed'; replayed: boolean }
-export interface AdminGenerationFilters { username?: string; model_id?: string; offering_id?: string; type?: 'text' | 'image' | 'video' | ''; status?: string; from?: string; to?: string; settlement_status?: TaskSettlementStatus | ''; needs_review?: boolean }
+export interface AdminGenerationFilters { username?: string; model_id?: string; offering_id?: string; type?: 'text' | 'image' | 'video' | ''; status?: string; from?: string; to?: string; settlement_status?: TaskSettlementStatus | 'awaiting_calculation' | 'awaiting_accounting' | ''; needs_review?: boolean }
 export interface AdminOverview {
   stats: AdminOverviewStats | null
   host: AdminOverviewHost | null

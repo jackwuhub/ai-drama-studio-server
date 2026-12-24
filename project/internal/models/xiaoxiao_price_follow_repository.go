@@ -299,13 +299,17 @@ func xiaoxiaoPolicyView(target xiaoxiaoPriceTarget, record xiaoxiaoPolicyRecord,
 		}
 	}
 	if item, found := observed.evidence[target.modelID]; found {
-		out.RawPrice, out.EvidenceReason = item.RawPrice, item.Reason
+		out.RawPrice, out.EvidenceReason, out.MatchIssue = item.RawPrice, item.Reason, item.MatchIssue
 		// Historical quotations remain useful for display. They cannot supply
 		// CostReference or authorize a price change without a fresh observation.
 		out.ResolutionRates = item.ResolutionRates
 		out.AdvertisedRates = item.AdvertisedRates
 		out.VideoBasePricing = item.VideoBasePricing
 		out.ReferenceVideoPricing = item.ReferenceVideoPricing
+		out.CompositeVideo = item.Reason == "" && len(xiaoxiaoCompositeVideoTariffs(item)) > 0
+		if out.CompositeVideo {
+			out.Components = item.Components
+		}
 		if out.Mode == XiaoxiaoPriceFollow {
 			out.CatalogRateEstimates = XiaoxiaoCatalogRateEstimates(item, out.MarkupPercent)
 		}

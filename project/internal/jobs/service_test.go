@@ -458,8 +458,8 @@ func TestInjectedReaderRunsProductionProjections(t *testing.T) {
 		t.Fatalf("missing detail must hide existence: %v", err)
 	}
 	upstreamCharge := "0.00000001"
-	settledAdmin := mockReadRow{id1, "account", "video_generation", oldName, "succeeded", "2", stamp, &two, "0", &two, "1.000000", true, &upstreamCharge, &zero, &upstreamCharge, id1, "wan", "kling-video", "", "delivered", "settled", ""}
-	pendingAdmin := mockReadRow{id2, "account", "text", "gpt-6.2-sol", "settlement_pending", "0", stamp.Add(-time.Second), (*string)(nil), "1", &two, "0.000000", false, (*string)(nil), (*string)(nil), (*string)(nil), id2, "", "gpt-6.2-sol-private-route", "", "delivered", "pending", ""}
+	settledAdmin := mockReadRow{id1, "account", "video_generation", oldName, "succeeded", "2", stamp, &two, "0", &two, "1.000000", true, &upstreamCharge, &zero, &upstreamCharge, id1, "wan", "kling-video", "", "delivered", "settled", "", "settled"}
+	pendingAdmin := mockReadRow{id2, "account", "text", "gpt-6.2-sol", "settlement_pending", "0", stamp.Add(-time.Second), (*string)(nil), "1", &two, "0.000000", false, (*string)(nil), (*string)(nil), (*string)(nil), id2, "", "gpt-6.2-sol-private-route", "", "delivered", "pending", "", "awaiting_accounting"}
 	q.rows = &mockReadRows{values: []mockReadRow{settledAdmin}}
 	admin, err := s.AdminList(context.Background(), AdminFilter{Username: "account"}, "", 1)
 	if err != nil || len(admin.Items) != 1 || admin.Items[0].Type != "video" || admin.Items[0].ModelID != id1 || q.query != adminListSQL || len(q.args) != 12 || q.args[0] != "account" || q.args[7] != 2 || !q.rows.closed {
@@ -577,7 +577,7 @@ func TestRepositoryOwnerBoundsAdminFiltersAndScanClose(t *testing.T) {
 	}
 	from, to := stamp.Add(-time.Hour), stamp.Add(time.Hour)
 	f := AdminFilter{Username: "Example_1", ModelID: "demo-edit", Type: "image", Status: "settlement_pending", From: &from, To: &to, SettlementStatus: "pending"}
-	q.rows = &mockReadRows{values: []mockReadRow{{id, "Example_1", "image_edit", "model", "settlement_pending", "0", stamp, (*string)(nil), "1", (*string)(nil), "0.000000", false, (*string)(nil), (*string)(nil), (*string)(nil), "demo-edit", "", "unknown-edit", "", "delivered", "pending", ""}}}
+	q.rows = &mockReadRows{values: []mockReadRow{{id, "Example_1", "image_edit", "model", "settlement_pending", "0", stamp, (*string)(nil), "1", (*string)(nil), "0.000000", false, (*string)(nil), (*string)(nil), (*string)(nil), "demo-edit", "", "unknown-edit", "", "delivered", "pending", "", "awaiting_accounting"}}}
 	admin, err := s.AdminList(context.Background(), f, "", 100)
 	if err != nil || len(admin.Items) != 1 || admin.Items[0].Type != "image" {
 		t.Fatalf("admin projection: %+v, %v", admin, err)

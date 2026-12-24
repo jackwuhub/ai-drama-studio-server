@@ -1,4 +1,20 @@
-import type { AdminGeneration, AdminGenerationBillingDetails, AdminGenerationSettlementReason } from '../../api/types'
+import type { AdminBillingStage, AdminGeneration, AdminGenerationBillingDetails, AdminGenerationSettlementReason } from '../../api/types'
+import { taskSettlementLabel } from '../generations/status.ts'
+
+export const adminBillingOptions = [
+  { value: '', label: '全部账务状态' },
+  { value: 'awaiting_calculation', label: '待计费' },
+  { value: 'awaiting_accounting', label: '待核算' },
+  { value: 'settled', label: '已完成' },
+  { value: 'failed', label: '已终止' },
+] as const
+
+export function adminBillingLabel(task: Pick<AdminGeneration, 'billing_stage' | 'settlement_status'>) {
+  const labels: Record<AdminBillingStage, string> = {
+    awaiting_calculation: '待计费', awaiting_accounting: '待核算', settled: '已完成', failed: '已终止', not_applicable: '—',
+  }
+  return task.billing_stage ? labels[task.billing_stage] ?? '—' : taskSettlementLabel(task)
+}
 
 const pricingLabels = { request: '按次计费', image: '按张计费', second: '按秒计费', token: '按 Token 计费', tiered: '分阶梯计费' }
 const billingBasisLabels = { original_statement: '核实结算', response_usage: '回传计费', provider_ledger: '上游消费记录' }

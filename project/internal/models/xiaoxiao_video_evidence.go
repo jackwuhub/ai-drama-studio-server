@@ -48,6 +48,16 @@ func XiaoxiaoVideoExecutionContract(model string, raw json.RawMessage) (xiao.Vid
 }
 
 func xiaoxiaoCatalogVideoContract(id string, endpoint, rawParams json.RawMessage, description string) (xiao.VideoContract, bool) {
+	if c, ok := xiaoxiaoReviewedVideoContract(id, endpoint, rawParams, description); ok {
+		return c, true
+	}
+	if c, ok := xiaoxiaoCompositeVideoContract(id, endpoint, rawParams, description); ok {
+		return c, true
+	}
+	return xiaoxiaoGenericPromptVideoContract(id, endpoint, rawParams, description)
+}
+
+func xiaoxiaoReviewedVideoContract(id string, endpoint, rawParams json.RawMessage, description string) (xiao.VideoContract, bool) {
 	if c, ok := xiaoxiaoSDStableVideoContract(id, xiaoxiaoEvidenceString(endpoint), rawParams, description); ok {
 		return c, true
 	}

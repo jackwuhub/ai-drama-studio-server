@@ -1,4 +1,21 @@
 import type { PricingRule } from '../../api/types'
+
+export function xiaoxiaoMatchIssueLabel(issue?: string) {
+  const labels: Record<string, string> = {
+    mixed_video_pricing: '包含按次和按秒等多种费用，当前仅支持单一计费单位。',
+    video_contract_unconfirmed: '视频接口、时长、分辨率或文本生成能力尚未完整确认。',
+    reference_billing_unconfirmed: '参考素材的请求字段或无参考素材场景尚未确认，暂不开放该组合。',
+    description_price_conflict: '报价的单位或适用条件存在冲突，暂无法匹配。',
+    pricing_basis_changed: '计费依据与模型配置不一致。',
+    billing_mode_changed: '计费单位与执行配置不一致。',
+    resolution_rate_changed: '所选分辨率缺少对应费率。',
+    endpoint_changed: '目录接口与平台支持的接口不一致。',
+    missing_price: '目录缺少报价。',
+    malformed_price: '目录报价格式无法识别。',
+    catalog_not_current: '目录证据已过期，请先同步目录。',
+  }
+  return issue ? labels[issue] : undefined
+}
 import type { XiaoxiaoAdvertisedRate, XiaoxiaoPriceEvidence, XiaoxiaoPriceFollow } from '../../api/xiaoxiao-price-follow'
 import { availablePriceFields, displayPriceRate, inputOutputPriceFields, isInputOutputPrice, priceFields } from './pricing.ts'
 

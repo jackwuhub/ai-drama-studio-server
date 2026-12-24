@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { operatorBillingRows, operatorSettlementReason } from '../src/modules/admin-generations/billing-details.ts'
+import { adminBillingLabel, adminBillingOptions, operatorBillingRows, operatorSettlementReason } from '../src/modules/admin-generations/billing-details.ts'
 
 const rowsByLabel = (type, detail) => Object.fromEntries(operatorBillingRows(type, detail).map(({ label, value }) => [label, value]))
 
@@ -42,4 +42,11 @@ test('drawer keeps media and money in context with a separate retry control', ()
   assert.match(vue, /<GenerationParameters v-if="mediaDetail && inspectedTask\.type !== 'text'"/)
   assert.match(vue, /待扣积分[\s\S]*实扣积分|实扣积分[\s\S]*待扣积分/)
   assert.match(vue, /\.billing-read-error \{[^}]*gap: 14px/)
+})
+
+test('operator billing stages use the four requested labels', () => {
+  assert.deepEqual(adminBillingOptions.map(option => option.label), ['全部账务状态', '待计费', '待核算', '已完成', '已终止'])
+  for (const [billing_stage, label] of [['awaiting_calculation', '待计费'], ['awaiting_accounting', '待核算'], ['settled', '已完成'], ['failed', '已终止'], ['not_applicable', '—']]) {
+    assert.equal(adminBillingLabel({ billing_stage, settlement_status: 'processing' }), label)
+  }
 })

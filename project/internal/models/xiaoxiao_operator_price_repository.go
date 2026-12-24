@@ -146,6 +146,7 @@ func prepareXiaoxiaoExecution(c activationCandidate, next CurrentConfiguration, 
 	}
 	if source.Provider != xiaoxiaoPriceProvider || c.Scope != XiaoxiaoCatalogScope ||
 		len(source.XiaoxiaoCatalogVideoRates) != 0 && (!statement || !fixedVideo || unit != pricing.Second) ||
+		len(source.XiaoxiaoCatalogVideoTariffs) != 0 && (!statement || !fixedVideo) ||
 		!statement && (source.BillingMode != BillingResponseUsage || source.XiaoxiaoStatementMarkup != "") || source.AICostBilling != nil ||
 		source.LedgerOnly || source.PriceMultiplier != "" || source.ModelID != c.UpstreamModel || rule.Unit != unit {
 		return invalid, ErrActivationConfiguration
@@ -170,10 +171,22 @@ func prepareXiaoxiaoExecution(c activationCandidate, next CurrentConfiguration, 
 		return invalid, &ActivationBlocker{Reason: "保存的配置须与此型号已确认的请求接口一致。"}
 	}
 	selected := template.Capabilities[0]
-	if len(selected.Inputs) != 0 && fixedVideo {
+	if fixedVideo && video.FramesOnly {
+		var inputs []VideoUploadInput
+		for _, raw := range selected.Inputs {
+			var input VideoUploadInput
+			if json.Unmarshal(raw, &input) != nil || (input.Name != "start_frame" && input.Name != "end_frame") || input.MaxCount != 1 {
+				return invalid, ErrActivationConfiguration
+			}
+			inputs = append(inputs, input)
+		}
+		if len(inputs) == 0 || !slices.ContainsFunc(inputs, func(i VideoUploadInput) bool { return i.Name == "start_frame" && i.Required }) {
+			return invalid, &ActivationBlocker{Reason: "首尾帧模型须配置必填首帧。"}
+		}
+	} else if len(selected.Inputs) != 0 && fixedVideo {
 		return invalid, &ActivationBlocker{Reason: "此型号已接通文生视频，参考素材的上游字段尚未接通。"}
 	}
-	if !isImage && len(selected.Inputs) != 0 {
+	if !isImage && len(selected.Inputs) != 0 && !(fixedVideo && video.FramesOnly) {
 		return invalid, &ActivationBlocker{Reason: "此平台执行配置尚未接通参考素材。"}
 	}
 	if selected.Transport != "" && !(isImage && selected.Transport == "multipart") || len(selected.Rules) != 0 {
@@ -269,9 +282,37 @@ func prepareXiaoxiaoExecution(c activationCandidate, next CurrentConfiguration, 
 		contract["platform_media_config_version"] = next.Revision + 1
 		public["prompt"] = "text"
 		if fixedVideo {
+			if video.FramesOnly {
+				var inputs []VideoUploadInput
+				for _, raw := range selected.Inputs {
+					var input VideoUploadInput
+					_ = json.Unmarshal(raw, &input)
+					inputs = append(inputs, input)
+				}
+				frozen, _ := json.Marshal(contract)
+				var uploadContract map[string]json.RawMessage
+				_ = json.Unmarshal(frozen, &uploadContract)
+				if !freezeConfiguredVideoUploads(uploadContract, inputs, "url") {
+					return invalid, ErrActivationConfiguration
+				}
+				contract["platform_video_uploads"] = uploadContract["platform_video_uploads"]
+				contract["raw_video_sources"] = uploadContract["raw_video_sources"]
+				contract["media_input_transport"] = "url"
+			}
 			params, pairs, ok := xiaoxiaoVideoSelections(video, selected.Parameters)
 			if !ok {
 				return invalid, &ActivationBlocker{Reason: "所选视频参数或参数组合超出此笑笑型号的已确认规格。"}
+			}
+			if len(source.XiaoxiaoCatalogVideoTariffs) != 0 {
+				reserve, valid := xiaoxiaoCompositeReserveRule(source.XiaoxiaoCatalogVideoTariffs, params["resolution"].Values, source.XiaoxiaoStatementMarkup)
+				if !valid || !equalXiaoxiaoRules(reserve, rule) {
+					return invalid, ErrActivationConfiguration
+				}
+				selectedTariffs := make(map[string]pricing.VideoTariff, len(params["resolution"].Values))
+				for _, resolution := range params["resolution"].Values {
+					selectedTariffs[strings.ToLower(resolution)] = source.XiaoxiaoCatalogVideoTariffs[strings.ToLower(resolution)]
+				}
+				contract["xiaoxiao_video_tariffs"] = xiaoxiaoVideoTariffs{Tariffs: selectedTariffs, Markup: source.XiaoxiaoStatementMarkup}
 			}
 			for _, f := range selected.Parameters {
 				if f.Name == "prompt" && len(f.Default) != 0 {

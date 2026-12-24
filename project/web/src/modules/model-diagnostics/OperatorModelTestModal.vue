@@ -488,12 +488,12 @@ function prepareAnother() {
 </template>
 
 <style scoped>
-.test-layout { display: flex; flex-direction: column; max-height: min(72dvh, calc(100dvh - 120px)); }
-.operator-test { display: grid; gap: 12px; min-height: 0; overflow: auto; overscroll-behavior: contain; padding-inline-end: 4px; container-type: inline-size; }
+.test-layout { display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; min-width: 0; }
+.operator-test { display: grid; gap: 12px; min-height: 0; overflow: auto; overflow-x: hidden; overscroll-behavior: contain; padding-inline-end: 4px; container-type: inline-size; }
 .test-footer { flex: none; display: flex; justify-content: flex-end; border-top: 1px solid var(--pro-line); padding-top: 12px; margin-top: 12px; }
 .operator-test section { min-width: 0; }
 .operator-test p { margin: 6px 0; }
-.operator-test pre { max-height: 240px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; margin: 6px 0; padding: 8px; background: var(--pro-subtle); }
+.operator-test pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: 6px 0; padding: 8px; background: var(--pro-subtle); }
 .operator-test section > img, .operator-test section > video { display: block; max-width: 100%; max-height: 380px; margin: 6px auto; }
 .test-mode { display: flex; align-items: center; gap: 12px; }
 .test-mode :deep(.ant-select) { min-width: 150px; }

@@ -22,6 +22,8 @@ type VideoDurationBounds struct {
 // The catalog layer proves the exact supplier row; Valid checks only the
 // shape and runtime-supported subset, never catalog eligibility.
 type VideoContract struct {
+	PromptOnly              bool                           `json:"prompt_only,omitempty"`
+	FramesOnly              bool                           `json:"frames_only,omitempty"`
 	Model                   string                         `json:"model"`
 	BillingUnit             pricing.Unit                   `json:"billing_unit"`
 	Resolutions             map[string]VideoDurationBounds `json:"resolutions"`
@@ -54,7 +56,7 @@ func LegacyVideoContract() VideoContract {
 }
 
 func (c VideoContract) Equal(other VideoContract) bool {
-	return c.Model == other.Model && c.BillingUnit == other.BillingUnit && c.DefaultResolution == other.DefaultResolution &&
+	return c.PromptOnly == other.PromptOnly && c.FramesOnly == other.FramesOnly && c.Model == other.Model && c.BillingUnit == other.BillingUnit && c.DefaultResolution == other.DefaultResolution &&
 		c.DefaultSeconds == other.DefaultSeconds && c.DefaultAspectRatio == other.DefaultAspectRatio && c.PromptMaxRunes == other.PromptMaxRunes &&
 		maps.Equal(c.Resolutions, other.Resolutions) && slices.Equal(c.AspectRatios, other.AspectRatios) && maps.EqualFunc(c.ResolutionAspectRatios, other.ResolutionAspectRatios, slices.Equal[[]string])
 }
@@ -65,7 +67,10 @@ func (c VideoContract) Valid() bool {
 		len(c.AspectRatios) < 1 || len(c.AspectRatios) > 8 {
 		return false
 	}
-	if c.Model == LegacyVideoModel {
+	if c.PromptOnly && c.FramesOnly {
+		return false
+	}
+	if c.Model == LegacyVideoModel && !c.PromptOnly && !c.FramesOnly {
 		return c.Equal(LegacyVideoContract())
 	}
 	for resolution, bounds := range c.Resolutions {
@@ -133,6 +138,9 @@ func (c VideoContract) Settings(fields map[string]json.RawMessage) (VideoSetting
 			}
 		}
 	}
+	if _, restricted := c.ResolutionAspectRatios[s.Resolution]; restricted && s.AspectRatio == "" {
+		return s, false
+	}
 	return s, c.OptionsValid(s.Seconds, s.Resolution, s.AspectRatio)
 }
 
@@ -149,10 +157,20 @@ func (c VideoContract) Normalize(fields map[string]json.RawMessage) (map[string]
 		switch name {
 		case "model", "prompt", "seconds", "duration", "resolution", "aspect_ratio":
 		default:
-			if strings.EqualFold(name, "background") || !validMediaForwardField(name, fields[name]) {
+			if c.FramesOnly && (name == "start_frame" || name == "end_frame") {
+				var value string
+				if json.Unmarshal(fields[name], &value) != nil || strings.TrimSpace(value) == "" {
+					return nil, VideoSettings{}, false
+				}
+				continue
+			}
+			if c.PromptOnly || c.FramesOnly || strings.EqualFold(name, "background") || !validMediaForwardField(name, fields[name]) {
 				return nil, VideoSettings{}, false
 			}
 		}
+	}
+	if c.FramesOnly && fields["start_frame"] == nil {
+		return nil, VideoSettings{}, false
 	}
 	s, ok := c.Settings(fields)
 	if !ok {
@@ -169,6 +187,9 @@ func (c VideoContract) Normalize(fields map[string]json.RawMessage) (map[string]
 }
 
 func resolutionPixels(value string) int {
+	if value == "4k" || value == "2k" {
+		return 1
+	}
 	raw, ok := strings.CutSuffix(value, "p")
 	if !ok {
 		return 0

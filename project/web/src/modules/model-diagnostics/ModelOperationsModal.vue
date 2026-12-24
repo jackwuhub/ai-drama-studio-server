@@ -14,7 +14,7 @@ import XiaoxiaoAdvertisedPrice from './XiaoxiaoAdvertisedPrice.vue'
 import { availablePriceFields, currentModelPriceEstimate, displayPriceRate, newModelPriceEstimate, priceFieldLabels, validMarkup } from './pricing'
 import { isXiaoxiaoChannel, XIAOXIAO_SCOPE } from './xiaoxiao-pilot'
 import { xiaoxiaoVideoContract } from './xiaoxiao-catalog'
-import { previewXiaoxiaoRate, uncoveredXiaoxiaoAdvertisedRates, validXiaoxiaoMarkup, xiaoxiaoMarkupChange, xiaoxiaoMarkupReference, xiaoxiaoPriceFields, xiaoxiaoPriceRows, xiaoxiaoStatementEstimate } from './xiaoxiao-price-follow'
+import { previewXiaoxiaoRate, uncoveredXiaoxiaoAdvertisedRates, validXiaoxiaoMarkup, xiaoxiaoMarkupChange, xiaoxiaoMarkupReference, xiaoxiaoPriceFields, xiaoxiaoPriceRows, xiaoxiaoStatementEstimate, xiaoxiaoMatchIssueLabel } from './xiaoxiao-price-follow'
 
 const props = defineProps<{ state: WorkspaceState; modelId: string; modelType: UpstreamModelType; snapshotId?: string; importModelId?: string; catalogModel?: UpstreamCatalogModel; icon?: unknown;
   blocker: string; offering?: UpstreamOffering; upstreamDescription?: string; preferredMode?: 'text_to_image' | 'image_to_image';
@@ -70,6 +70,7 @@ watch([activeTab, pilotModelId, () => current.value?.model_type ?? props.modelTy
   } catch { /* Missing evidence does not block access to previously saved fields. */ }
 }, { immediate: true })
 const policy = computed(() => refreshedPolicy.value ?? current.value?.xiaoxiao_price_policy)
+const matchIssue = computed(() => xiaoxiaoMatchIssueLabel(current.value ? policy.value?.match_issue ?? policy.value?.evidence_reason : evidence.value?.match_issue ?? evidence.value?.reason))
 const videoContract = computed(() => xiaoxiaoVideoContract(activeCatalog.value, pilotModelId.value, props.newModel?.requestProtocol ?? current.value?.request_protocol))
 const existingOffering = computed(() => props.newModel?.existingOffering ?? props.offering)
 const savedMarkup = computed(() => policy.value?.markup_percent ?? existingOffering.value?.xiaoxiao_markup_percent)
@@ -79,15 +80,19 @@ const publicationIssue = computed(() => {
   return offering?.can_publish === false ? offering.publication_issue : undefined
 })
 const draftStatementEstimate = computed(() => props.newModel ? xiaoxiaoStatementEstimate(evidence.value, props.newModel.requestProtocol) : undefined)
+const compositePricing = computed(() => current.value ? !!policy.value?.composite_video :
+  evidence.value?.basis === 'composite_video' && evidence.value?.statement_protocol === props.newModel?.requestProtocol &&
+    evidence.value?.execution_protocol === props.newModel?.requestProtocol)
 const canApplyMarkup = computed(() => current.value
   ? (policy.value?.can_apply_markup ?? !!policy.value?.cost_reference) && (!props.newModel || props.newModel.requestProtocol === current.value.request_protocol)
-  : !!props.newModel && !!(draftStatementEstimate.value ?? (!evidence.value?.statement_protocol &&
-    xiaoxiaoMarkupReference(evidence.value, props.newModel.requestProtocol))))
+  : !!props.newModel && (compositePricing.value || !!(draftStatementEstimate.value ?? (!evidence.value?.statement_protocol &&
+    xiaoxiaoMarkupReference(evidence.value, props.newModel.requestProtocol)))))
 const savedStatement = computed(() => policy.value?.provisional_price === true)
 const statementEstimate = computed(() => !current.value ? draftStatementEstimate.value : canApplyMarkup.value
   ? (savedStatement.value || policy.value?.provisional_base_rule ? policy.value?.cost_reference ?? policy.value?.provisional_base_rule : undefined)
   : undefined)
-const statementPricing = computed(() => savedStatement.value || !!statementEstimate.value)
+const statementPricing = computed(() => savedStatement.value || !!statementEstimate.value || compositePricing.value)
+const compositeComponents = computed(() => current.value ? policy.value?.components : evidence.value?.components)
 const executableCost = computed(() => canApplyMarkup.value && !statementPricing.value
   ? current.value ? policy.value?.cost_reference : evidence.value?.base_rule : undefined)
 const advertisedRates = computed(() => uncoveredXiaoxiaoAdvertisedRates(
@@ -312,7 +317,7 @@ const popupContainer = (trigger?: HTMLElement) => trigger?.closest<HTMLElement>(
                  <a-alert v-else-if="priceReloadConflict" type="warning" show-icon message="模型配置已变化，请重新打开窗口后再编辑。" />
                  <a-button v-else-if="staleEvidence" class="retry-evidence" :disabled="draftBusy || evidenceLoading" @click="loadPriceEvidence">重新读取参考成本</a-button>
                   <p v-if="changedDimensions && supportsMarkup && canApplyMarkup && !statementPricing" class="muted">目录计费维度已变更。填写并保存加价百分比可采用新报价；留空保留现价。</p>
-                  <p v-else-if="!statementPricing && !evidenceLoading && !evidenceFailed && !staleEvidence && (newModel || current) && pendingPrice" class="muted">{{ pendingPriceNote }}</p>
+                  <p v-else-if="!statementPricing && !evidenceLoading && !evidenceFailed && !staleEvidence && (newModel || current) && pendingPrice" class="muted">{{ matchIssue || pendingPriceNote }}</p>
                   <p v-else-if="supportsMarkup && policy?.status === 'held'" class="muted">{{ statementPricing ? '价格跟随已暂停，已保存的参考价不变。' : '自动调价已暂停，当前售价不变。' }}</p>
                   <p v-if="savedStatement && !statementEstimate && !evidenceLoading" class="muted">当前没有可用于更新参考价的目录报价。</p>
                     <table v-if="!statementPricing && (xiaoxiaoRows.length || (!advertisedRates.length && !resolutionPrices.length && (newModel || current) && !evidenceLoading))" class="price-estimate" aria-label="价格参考估算">
@@ -323,9 +328,9 @@ const popupContainer = (trigger?: HTMLElement) => trigger?.closest<HTMLElement>(
                    <tbody v-else><tr><th scope="row">暂无可计算费率</th><td>—</td><td>—</td></tr></tbody>
                  </table>
                   <p v-if="rawPrice && !advertisedRates.length && !resolutionPrices.length && (!reportedCost || xiaoxiaoRows.some(row => row.cost === undefined))" class="muted">{{ policy?.evidence_reason === 'catalog_not_current' ? '上次同步原始报价' : '同步原始报价' }}：{{ rawPrice }}</p>
-                  <div v-if="evidence?.components?.length" class="muted">
+                  <div v-if="compositePricing && compositeComponents?.length" class="muted">
                     <p>目录计费组成参考，实际扣费以核实账单为准。</p>
-                    <p v-for="(component, index) in evidence.components" :key="index">{{ component.resolution ? `${component.resolution} · ` : '' }}{{ componentLabels[component.quantity] ?? component.quantity }} · ¥{{ component.rate }}/{{ component.unit === 'second' ? '秒' : '次' }}</p>
+                    <p v-for="(component, index) in compositeComponents" :key="index">{{ component.resolution ? `${component.resolution} · ` : '' }}{{ componentLabels[component.quantity] ?? component.quantity }} · ¥{{ component.rate }}/{{ component.unit === 'second' ? '秒' : '次' }} · 预估 {{ previewXiaoxiaoRate(component.rate, previewMarkup ?? '') ?? '—' }} 积分/{{ component.unit === 'second' ? '秒' : '次' }}</p>
                   </div>
                   <a-descriptions v-if="!savedStatement && previousPriceRows.length" title="当前售价（积分）" :column="{ xs: 1, sm: 2 }">
                   <a-descriptions-item v-for="row in previousPriceRows" :key="row.field" :label="priceFieldLabels[row.field]">{{ displayPriceRate(row.field, row.current) ?? '—' }}</a-descriptions-item>
@@ -395,13 +400,14 @@ const popupContainer = (trigger?: HTMLElement) => trigger?.closest<HTMLElement>(
       </div>
     </a-config-provider>
   </a-modal>
-  <a-modal v-if="testTemplate" open centered title="连通性测试" width="min(980px, calc(100vw - 24px))" :footer="null" :mask-closable="false" @cancel="testTemplate = undefined">
+  <a-modal v-if="testTemplate" open centered wrap-class-name="model-test-wrap" title="连通性测试" width="min(980px, calc(100vw - 24px))" :footer="null" :mask-closable="false" @cancel="testTemplate = undefined">
     <OperatorModelTestModal :state="state" :model-id="testTemplate.model_id" :legacy-model-id="offering?.public_model_id" :blocker="blocker" :preferred-mode="preferredMode" :candidate-channel="newModel?.channel.id"
       :editing-template="testTemplate" :video-contract="videoContract" :xiaoxiao="xiaoxiao" current-only />
   </a-modal>
 </template>
 
 <style scoped>
+:global(:root[data-workspace-glass] .ant-modal-wrap.model-test-wrap .ant-modal-body) { display:flex; flex-direction:column; overflow:hidden }
 :global(.model-operations-wrap .ant-modal) { max-width:calc(100vw - 24px); margin-block:0; padding-bottom:0 }
 :global(.model-operations-wrap .ant-modal-content) { overflow:hidden; padding:0 }
 :global(.model-operations-wrap .ant-modal-header) { margin:0; padding:14px 48px 8px 20px }

@@ -235,7 +235,7 @@ const queueSQL = `SELECT count(*) FILTER (WHERE j.status='reserved'), count(*) F
 // as settled, so the live monitor additionally checks statement confirmation.
 func liveQueueProjection() string {
 	const settled = "WHEN state_evidence.posted OR (j.status='succeeded' AND j.charged_points=0) THEN 'settled'"
-	const statementWait = `WHEN (j.status='succeeded' OR
+	const statementWait = `WHEN (state_evidence.posted OR j.status='succeeded' OR
 	    (j.status='failed' AND (j.error_code='DELIVERY_DEADLINE_EXCEEDED'
 	      OR (state_call.status='failed' AND (state_evidence.has_request
 	        OR NULLIF(to_jsonb(state_call)->>'upstream_task_id','') IS NOT NULL

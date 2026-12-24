@@ -28,6 +28,8 @@ export function xiaoxiaoParameterEvidence(model?: UpstreamCatalogModel) {
 // templates. Parameter evidence below is advisory and does not establish one.
 export type XiaoxiaoVideoContract = {
   model: string
+  frames_only?: boolean
+  resolution_aspect_ratios?: Record<string, string[]>
   billing_unit: 'request' | 'second'
   resolutions: Record<string, { minimum: number; maximum: number }>
   aspect_ratios?: string[] | null
@@ -35,6 +37,14 @@ export type XiaoxiaoVideoContract = {
   default_seconds?: number
   default_aspect_ratio?: string
   prompt_max_runes?: number
+}
+
+export function xiaoxiaoVideoContractInputs(contract: XiaoxiaoVideoContract): CapabilityInput[] {
+  if (!contract.frames_only) return []
+  return [
+    { name: 'start_frame', label: '首帧', required: true, max_count: 1, max_bytes: 8 * 1024 * 1024, mime_types: ['image/jpeg', 'image/png', 'image/webp'] },
+    { name: 'end_frame', label: '尾帧', required: false, max_count: 1, max_bytes: 8 * 1024 * 1024, mime_types: ['image/jpeg', 'image/png', 'image/webp'] },
+  ]
 }
 
 export function xiaoxiaoVideoContract(model: UpstreamCatalogModel | undefined, modelId: string | undefined, protocol: string | undefined) {
@@ -64,7 +74,7 @@ export function xiaoxiaoVideoContractFields(contract: XiaoxiaoVideoContract): Ca
       required: duration === undefined, ...(duration === undefined ? {} : { default: duration }) },
     { name: 'resolution', label: '分辨率', type: 'enum', options: resolutions,
       required: selectedResolution === undefined, ...(selectedResolution === undefined ? {} : { default: selectedResolution }) },
-    ...(ratios.length ? [{ name: 'aspect_ratio', label: '画面比例', type: 'enum' as const, options: [...ratios], required: false,
+    ...(ratios.length ? [{ name: 'aspect_ratio', label: '画面比例', type: 'enum' as const, options: [...ratios], required: !!Object.keys(contract.resolution_aspect_ratios ?? {}).length,
       ...(aspect === undefined ? {} : { default: aspect }) }] : []),
   ]
 }
@@ -80,6 +90,11 @@ export function xiaoxiaoVideoTestInputIssue(contract: XiaoxiaoVideoContract, cap
   const resolution = value('resolution') ?? (resolutionField?.options?.length === 1 ? resolutionField.options[0] : contract.default_resolution)
   const seconds = value('duration_seconds') ?? (contract.default_seconds || undefined)
   if (typeof resolution === 'string' && Object.hasOwn(contract.resolutions, resolution)) {
+    const ratios = contract.resolution_aspect_ratios?.[resolution]
+    const ratio = value('aspect_ratio') ?? contract.default_aspect_ratio
+    if (ratios && (typeof ratio !== 'string' || !ratios.includes(ratio))) {
+      return `${resolution} 的画面比例须为 ${ratios.join(' / ')}。`
+    }
     const { minimum, maximum } = contract.resolutions[resolution]!
     if (seconds !== undefined && (typeof seconds !== 'number' || !Number.isInteger(seconds) || seconds < minimum || seconds > maximum)) {
       return `${resolution} 的时长必须为 ${minimum === maximum ? minimum : `${minimum}–${maximum}`} 整数秒。`

@@ -486,7 +486,7 @@ func bindRawMediaContract(ctx context.Context, req SubmitRequest, body map[strin
 		}
 		return nil
 	}
-	if contract.XiaoxiaoVideo != nil {
+	if contract.XiaoxiaoVideo != nil && !contract.XiaoxiaoVideo.FramesOnly {
 		if len(req.videoFiles) != 0 || req.rawVideoFormExtensions {
 			return ErrAdmission
 		}

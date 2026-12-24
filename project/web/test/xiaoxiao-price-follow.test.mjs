@@ -2,12 +2,19 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { ApiClient } from '../src/api/client.ts'
-import { previewXiaoxiaoAdvertisedRate, previewXiaoxiaoRate, uncoveredXiaoxiaoAdvertisedRates, validXiaoxiaoMarkup, xiaoxiaoMarkupChange, xiaoxiaoMarkupReference, xiaoxiaoPriceFields, xiaoxiaoPriceRows, xiaoxiaoStatementEstimate } from '../src/modules/model-diagnostics/xiaoxiao-price-follow.ts'
+import { previewXiaoxiaoAdvertisedRate, previewXiaoxiaoRate, uncoveredXiaoxiaoAdvertisedRates, validXiaoxiaoMarkup, xiaoxiaoMarkupChange, xiaoxiaoMarkupReference, xiaoxiaoMatchIssueLabel, xiaoxiaoPriceFields, xiaoxiaoPriceRows, xiaoxiaoStatementEstimate } from '../src/modules/model-diagnostics/xiaoxiao-price-follow.ts'
 import { availablePriceFields, displayPriceRate, publicationBlocker } from '../src/modules/model-diagnostics/pricing.ts'
-import { xiaoxiaoProtocolChoices, xiaoxiaoVideoContract, xiaoxiaoVideoContractFields, xiaoxiaoVideoTestInputIssue } from '../src/modules/model-diagnostics/xiaoxiao-catalog.ts'
+import { xiaoxiaoProtocolChoices, xiaoxiaoVideoContract, xiaoxiaoVideoContractFields, xiaoxiaoVideoContractInputs, xiaoxiaoVideoTestInputIssue } from '../src/modules/model-diagnostics/xiaoxiao-catalog.ts'
 
 const saved = { mode: 'fixed', status: 'fixed', revision: 3, config_token: 'original',
   pricing_rule: { unit: 'request', per_request: '2' }, cost_reference: { unit: 'request', per_request: '0.67' } }
+
+test('catalog matching explains unsupported combinations without inventing a reason', () => {
+  assert.match(xiaoxiaoMatchIssueLabel('mixed_video_pricing'), /单一计费单位/)
+  assert.match(xiaoxiaoMatchIssueLabel('video_contract_unconfirmed'), /尚未完整确认/)
+  assert.equal(xiaoxiaoMatchIssueLabel(undefined), undefined)
+  assert.equal(xiaoxiaoMatchIssueLabel('unknown'), undefined)
+})
 
 test('explicit bounded decimal markup opts legacy prices into follow; blank preserves and equivalent active markup stays unchanged', () => {
   for (const invalid of ['', '.1', '-0', '+1', '01', '1.', '1e1', '0.0000001', '10000.000001', '１００', 'Infinity']) {
@@ -166,4 +173,12 @@ test('an exact video contract selects the videos interface and rejects an invali
   assert.match(xiaoxiaoVideoTestInputIssue(contract, capability, { resolution:'1080p', duration_seconds:12 }), /1080p.*3–11/)
   assert.equal(xiaoxiaoVideoTestInputIssue(contract, capability, { resolution:'720p', duration_seconds:12 }), '')
   assert.equal(xiaoxiaoVideoTestInputIssue(contract, capability, {}), '')
+})
+
+test('frame-only contracts expose only the required first frame and optional last frame', () => {
+  const contract = { model: 'frame-video', frames_only: true, billing_unit: 'second',
+    resolutions: { '720p': { minimum: 4, maximum: 15 } } }
+  assert.deepEqual(xiaoxiaoVideoContractInputs(contract).map(({ name, required, max_count }) => [name, required, max_count]),
+    [['start_frame', true, 1], ['end_frame', false, 1]])
+  assert.deepEqual(xiaoxiaoVideoContractInputs({ ...contract, frames_only: false }), [])
 })

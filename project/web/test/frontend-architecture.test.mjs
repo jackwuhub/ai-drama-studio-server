@@ -128,7 +128,7 @@ test('the operator homepage owns the read-only flow while the task list keeps st
   const view = read('../src/modules/admin-generations/index.vue')
   assert.doesNotMatch(view, /<StatusCards|generationStatusOptions|<EChart|adminOverview\(|近 7 天任务趋势/)
   assert.match(view, /<a-table-column key="status"[^>]*><template[^>]*>\s*<a-tag>[^<]*taskDeliveryProgressLabel\(record\)[^<]*<\/a-tag>\s*<a-tooltip v-if="failureReason\(record\)"[\s\S]*?<\/a-tooltip>\s*<div[^>]*>\{\{ reviewReason\(record\) \}\}<\/div>\s*<\/template>/)
-  assert.match(view, /<a-table-column key="settlement_status"[^>]*><template[^>]*>\{\{ taskSettlementLabel\(record\) \}\}/)
+  assert.match(view, /<a-table-column key="settlement_status"[^>]*><template[^>]*>\{\{ adminBillingLabel\(record\) \}\}/)
   assert.match(view, /liveTask\.status_reason === 'response_incomplete'[^>]*>\s*<dt>状态原因<\/dt><dd>响应不完整/)
   assert.doesNotMatch(view, /GenerationFlow/)
   const overview = read('../src/modules/admin-overview/index.vue')

@@ -7,7 +7,7 @@ import type { UpstreamCatalogModel, UpstreamModelType } from '../../api/types'
 import { formatBusinessNumber } from '../../shared/business-number'
 import { withoutTextImageFields } from './text-model-fields'
 import { xiaoxiaoChoices, xiaoxiaoFields, xiaoxiaoNumericLimits, xiaoxiaoPilot, xiaoxiaoPilotCapability } from './xiaoxiao-pilot'
-import { xiaoxiaoDraftParameters, xiaoxiaoDraftVideoInputs, xiaoxiaoParameterEvidence, xiaoxiaoVideoContract, xiaoxiaoVideoContractFields, xiaoxiaoVideoSlot, xiaoxiaoVideoSlots, type XiaoxiaoVideoSlot } from './xiaoxiao-catalog'
+import { xiaoxiaoDraftParameters, xiaoxiaoDraftVideoInputs, xiaoxiaoParameterEvidence, xiaoxiaoVideoContract, xiaoxiaoVideoContractFields, xiaoxiaoVideoContractInputs, xiaoxiaoVideoSlot, xiaoxiaoVideoSlots, type XiaoxiaoVideoSlot } from './xiaoxiao-catalog'
 
 const props = defineProps<{
   api: Pick<ApiClient, 'capabilityDraft' | 'capabilityPresets' | 'capabilitySuggestion' | 'saveCapabilityDraft'>
@@ -71,8 +71,15 @@ const catalogImageParameters = computed(() => xiaoxiaoImage.value && props.catal
 const catalogImageField = (name: string) => catalogImageParameters.value.find(field => field.name === name)
 const legacyPilotImageSize = (name: string) => name === 'size' && !!pilot.value && !props.catalogModel?.upstream_spec.parameter_evidence
 const xiaoxiaoVideo = computed(() => !!props.xiaoxiaoModelId && current.value?.id === 'video_generation')
-const xiaoxiaoVideoInputs = computed(() => xiaoxiaoVideo.value && !pilot.value && !catalogVideoContract.value
-  ? xiaoxiaoDraftVideoInputs(props.catalogModel, props.xiaoxiaoModelId, props.initialProtocol ?? savedProtocol.value) : new Map<XiaoxiaoVideoSlot, CapabilityInput>())
+const xiaoxiaoVideoInputs = computed(() => {
+  if (catalogVideoHint.value?.frames_only) {
+    return new Map<XiaoxiaoVideoSlot, CapabilityInput>(xiaoxiaoVideoContractInputs(catalogVideoHint.value)
+      .map(input => [input.name as XiaoxiaoVideoSlot, input]))
+  }
+  return xiaoxiaoVideo.value && !pilot.value && !catalogVideoContract.value
+    ? xiaoxiaoDraftVideoInputs(props.catalogModel, props.xiaoxiaoModelId, props.initialProtocol ?? savedProtocol.value)
+    : new Map<XiaoxiaoVideoSlot, CapabilityInput>()
+})
 const capabilityLabel = (capability: ModelCapability) => capabilityLabels[capability.id] ?? capability.label
 const copy = <T,>(value: T): T => JSON.parse(JSON.stringify(value)) as T
 const detachedCapabilities = new Map<string, ModelCapability>()
@@ -176,7 +183,10 @@ function capabilityIssues(capability: ModelCapability): string[] {
   if (invalidInputs.length) issues.push(`请手动删除不适用的素材：${invalidInputs.map(input => input.label || input.name).join('、')}。`)
   if (capability.id === 'video_upscale' && !inputs.some(input => input.name === 'videos' && input.required && input.max_count === 1)) issues.push('视频超分必须配置一个必填源视频。')
   if (catalogVideoContract.value && capability.id === 'video_generation') {
-    if (inputs.length || capability.rules.length || capability.media_input_transport) issues.push('当前执行不支持参考素材、素材传输或自定义组合规则。')
+    const allowed = xiaoxiaoVideoContractInputs(catalogVideoContract.value)
+    if (inputs.some(input => !allowed.some(item => item.name === input.name && item.required === input.required) || input.max_count !== 1) ||
+      catalogVideoContract.value.frames_only && !inputs.some(input => input.name === 'start_frame' && input.required) ||
+      capability.rules.length || capability.media_input_transport) issues.push('素材或组合规则与当前目录契约不一致。')
     if (capability.parameters.some(field => !catalogVideoFields.value.some(base => field.name === base.name && field.type === base.type))) {
       issues.push('已有配置包含当前执行不支持的参数。')
     }
@@ -272,7 +282,10 @@ function seedNewProtocol() {
   const suggestion = eligibleDefaults.value.find(c => c.id === id && c.adapter === preset.adapter)
   const base = props.xiaoxiaoModelId ? { ...preset, parameters: [{ name: 'prompt', label: '提示词', type: 'text' as const, required: true }], inputs: [] } : preset
   const capability = editableCapability(copy(existing ?? suggestion ?? base))
-  if (!existing && id === 'video_generation' && catalogVideoHint.value) capability.parameters = copy(xiaoxiaoVideoContractFields(catalogVideoHint.value))
+  if (!existing && id === 'video_generation' && catalogVideoHint.value) {
+    capability.parameters = copy(xiaoxiaoVideoContractFields(catalogVideoHint.value))
+    capability.inputs = copy(xiaoxiaoVideoContractInputs(catalogVideoHint.value))
+  }
   if (id === 'image_generation') capability.adapter = 'openai_image'
   if (props.initialProtocol === 'openai_image_edit') {
     const images = capability.inputs.find(input => input.name === 'images')
@@ -749,7 +762,7 @@ function applyCatalogVideoParameters() {
   const c = current.value
   if (!catalogVideoContract.value || !c || c.id !== 'video_generation' || busy.value) return
   c.parameters = copy(catalogVideoFields.value)
-  c.inputs = []
+  c.inputs = copy(xiaoxiaoVideoContractInputs(catalogVideoContract.value))
   c.rules = []
   delete c.media_input_transport
   delete c.field_order
@@ -758,7 +771,8 @@ function applyCatalogVideoParameters() {
 const catalogVideoRange = computed(() => Object.entries(catalogVideoContract.value?.resolutions ?? {}).map(([resolution, range]) =>
   `${resolution}：${range.minimum === range.maximum ? range.minimum : `${range.minimum}–${range.maximum}`} 秒`).join('；'))
 const showCatalogVideoReset = computed(() => catalogVideoContract.value && savedStatus.value && current.value?.id === 'video_generation' &&
-  (current.value.inputs.length || current.value.rules.length || JSON.stringify(current.value.parameters) !== JSON.stringify(catalogVideoFields.value)))
+  (JSON.stringify(current.value.inputs) !== JSON.stringify(xiaoxiaoVideoContractInputs(catalogVideoContract.value)) ||
+    current.value.rules.length || JSON.stringify(current.value.parameters) !== JSON.stringify(catalogVideoFields.value)))
 const fixedVideoOption = (field: CapabilityField) => !unrestrictedEditor.value && !!catalogVideoContract.value && field.type === 'enum' && choices(field).length <= 1
 function officialSource(value: string) {
   try {
@@ -871,7 +885,7 @@ defineExpose({ save, canSave, canTest, currentTestTemplate, clearError, error, s
              </ul>
            </details>
            <p v-if="pilot" class="muted">{{ pilot.contract }}</p>
-           <p v-if="catalogVideoContract" class="muted">当前执行仅支持文生视频，不接受参考素材。{{ catalogVideoRange }}。</p>
+           <p v-if="catalogVideoContract" class="muted">{{ catalogVideoContract.frames_only ? '首帧必填，尾帧选填。' : '当前执行仅支持文生视频，不接受参考素材。' }}{{ catalogVideoRange }}。</p>
            <p v-for="route in pilot || catalogVideoContract ? routes : []" :key="route.path" class="route-note">POST <code>{{ route.path }}</code></p>
            <a-popconfirm v-if="showCatalogVideoReset" title="替换当前参数，并移除旧素材和规则？保存后才会生效。" ok-text="应用" cancel-text="取消" @confirm="applyCatalogVideoParameters">
              <a-button :disabled="busy">应用当前目录参数</a-button>

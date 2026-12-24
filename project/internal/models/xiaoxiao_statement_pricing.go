@@ -137,6 +137,20 @@ func xiaoxiaoProvisionalRule(category string, rates []XiaoxiaoAdvertisedRate) *p
 }
 
 func xiaoxiaoStatementBase(capability string, spec []byte, item XiaoxiaoPriceEvidence) *pricing.Rule {
+	if capability == "video_generation" && item.VideoContract != nil && item.Protocol == "openai_videos" &&
+		item.ExecutionProtocol == item.Protocol && xiaoxiaoStoredRequestProtocol(spec) == item.Protocol && item.Reason == "" {
+		tariffs := xiaoxiaoCompositeVideoTariffs(item)
+		params, _, valid := xiaoxiaoVideoSelections(*item.VideoContract, xiaoxiaoVideoPricingFields(spec))
+		if len(tariffs) > 0 && valid {
+			rule, ok := xiaoxiaoCompositeReserveRule(tariffs, params["resolution"].Values, "0")
+			if ok {
+				return &rule
+			}
+		}
+	}
+	if capability == "video_generation" && xiaoxiaoVideoPriceHasMixedUnits(item.Components) {
+		return nil
+	}
 	if capability == "video_generation" && item.VideoContract == nil {
 		if base := configuredXiaoxiaoVideoBase(spec, item); base != nil {
 			return base
@@ -173,7 +187,9 @@ func xiaoxiaoStatementProtocolMatches(capability string, spec []byte, item Xiaox
 func xiaoxiaoStatementVideoRates(spec []byte, item XiaoxiaoPriceEvidence) (map[string]string, string, bool) {
 	if item.VideoContract == nil || item.VideoContract.BillingUnit != pricing.Second || item.Protocol != "openai_videos" ||
 		item.ExecutionProtocol != item.Protocol || item.Protocol != xiaoxiaoStoredRequestProtocol(spec) ||
-		!xiaoxiaoHasExecutablePrice(item) || item.Basis != XiaoxiaoBasisVideoOutputSeconds || len(item.ResolutionRates) < 2 {
+		!xiaoxiaoHasExecutablePrice(item) ||
+		(item.Basis != XiaoxiaoBasisVideoOutputSeconds && !(item.VideoContract.PromptOnly && item.Basis == XiaoxiaoBasisVideoOutputAndReferenceSeconds)) ||
+		(len(item.ResolutionRates) < 2 && !item.VideoContract.PromptOnly) {
 		return nil, "", false
 	}
 	params, _, ok := xiaoxiaoVideoSelections(*item.VideoContract, xiaoxiaoVideoPricingFields(spec))

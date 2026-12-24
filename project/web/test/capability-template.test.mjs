@@ -968,3 +968,17 @@ test('shared capability form interleaves media and parameters in field_order and
     assert.equal(nodes.some(node=>node.props.type==='url'),false)
   } finally { app.unmount() }
 })
+
+test('frame-only catalog configuration shows first and last frame inputs in the editor', async () => {
+  const id = 'frame-video'
+  const catalog = videoEvidence(id, [])
+  catalog.upstream_spec.xiaoxiao_video_contract = { model:id, frames_only:true, billing_unit:'second',
+    resolutions:{ '720p':{ minimum:4, maximum:15 } }, aspect_ratios:['16:9'] }
+  const mounted = await mountXiaoxiaoVideo(id, catalog)
+  try {
+    assert.deepEqual(mounted.switches().map(node => node.props['aria-label']), ['启用首帧', '启用尾帧'])
+    await mounted.editor.save()
+    assert.deepEqual(mounted.writes[0].capabilities[0].inputs.map(input => [input.name, input.required, input.max_count]),
+      [['start_frame', true, 1], ['end_frame', false, 1]])
+  } finally { mounted.app.unmount() }
+})

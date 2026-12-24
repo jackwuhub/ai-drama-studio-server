@@ -28,7 +28,7 @@ func xiaoxiaoVideoSelections(c xiao.VideoContract, fields []xiaoxiaoParameter) (
 	params := map[string]pricing.ParameterSpec{
 		"count":        seconds,
 		"resolution":   {Values: resolutions, Default: c.DefaultResolution},
-		"aspect_ratio": {Values: c.AspectRatios, Default: c.DefaultAspectRatio, Optional: true},
+		"aspect_ratio": {Values: c.AspectRatios, Default: c.DefaultAspectRatio, Optional: len(c.ResolutionAspectRatios) == 0},
 	}
 	seen := map[string]bool{}
 	for _, f := range fields {
@@ -64,7 +64,7 @@ func xiaoxiaoVideoSelections(c xiao.VideoContract, fields []xiaoxiaoParameter) (
 			if f.Type != "enum" || hasBounds || len(f.Options) == 0 {
 				return nil, nil, false
 			}
-			spec := pricing.ParameterSpec{Values: f.Options, Optional: f.Name == "aspect_ratio" && !f.Required}
+			spec := pricing.ParameterSpec{Values: f.Options, Optional: f.Name == "aspect_ratio" && !f.Required && len(c.ResolutionAspectRatios) == 0}
 			allowed := params[f.Name]
 			for i, value := range spec.Values {
 				if !slices.Contains(allowed.Values, value) || slices.Contains(spec.Values[:i], value) {
@@ -161,7 +161,8 @@ func xiaoxiaoFixedVideoConstraints(raw []byte) bool {
 	var c struct {
 		Video xiao.VideoContract `json:"xiaoxiao_video_contract"`
 	}
-	return json.Unmarshal(raw, &c) == nil && c.Video.Valid() && c.Video.Model != xiao.LegacyVideoModel
+	return json.Unmarshal(raw, &c) == nil && c.Video.Valid() &&
+		(c.Video.Model != xiao.LegacyVideoModel || c.Video.PromptOnly || c.Video.FramesOnly)
 }
 
 func xiaoxiaoVideoPricingFields(raw []byte) []xiaoxiaoParameter {

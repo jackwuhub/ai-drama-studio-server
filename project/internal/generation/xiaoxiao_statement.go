@@ -67,6 +67,11 @@ func xiaoxiaoMarkedUpCost(base *big.Rat, percent string) (wallet.Amount, error) 
 }
 
 func xiaoxiaoProvisionalCost(d dispatchRecord, rule pricing.Rule, o observedGeneration, source models.PriceSource) (wallet.Amount, bool) {
+	if len(source.XiaoxiaoCatalogVideoTariffs) != 0 {
+		// A scalar reserve is not an observed composite charge. Wait for the
+		// original supplier statement, including any reference surcharge.
+		return wallet.Amount{}, false
+	}
 	if o.UsageUnavailable || o.OperatorConfirmed {
 		return wallet.Amount{}, false
 	}

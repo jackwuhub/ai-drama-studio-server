@@ -3,10 +3,54 @@ package models
 import (
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"ai-drama-studio-server/internal/pricing"
+	xiao "ai-drama-studio-server/internal/xiaoxiao/contract"
 )
+
+// A scalar quote is usable only when its scope agrees with the independently
+// derived wire contract and all monetary claims agree with the quoted unit.
+func xiaoxiaoScopedScalarVideoPrice(c *xiao.VideoContract, raw, description string) (pricing.Rule, bool) {
+	var zero pricing.Rule
+	if c == nil || len(c.Resolutions) != 1 || xiaoxiaoVideoBasis.MatchString(description) ||
+		xiaoxiaoVideoOtherBasis.MatchString(description) || xiaoxiaoDurationTiers.MatchString(description) ||
+		xiaoxiaoPriceRange.MatchString(description) {
+		return zero, false
+	}
+	if m := xiaoxiaoScopedRequestPrice.FindStringSubmatch(raw); m != nil && c.BillingUnit == pricing.Request {
+		bounds := regexp.MustCompile(`([0-9]+)–([0-9]+)s 同价`).FindStringSubmatch(raw)
+		if bounds == nil || !strings.Contains(description, "一口价") {
+			return zero, false
+		}
+		min, _ := strconv.ParseUint(bounds[1], 10, 64)
+		max, _ := strconv.ParseUint(bounds[2], 10, 64)
+		scope, exists := c.Resolutions[strings.ToLower(m[2])]
+		rate, reason := xiaoxiaoEvidenceRate(m[1], strings.Split(m[1], "/")[1], 1)
+		if exists && scope.Minimum == min && scope.Maximum == max && reason == "" && xiaoxiaoVideoClaimsAgree(description, rate, "次") {
+			return pricing.Rule{Unit: pricing.Request, PerRequest: rate}, true
+		}
+	}
+	if c.BillingUnit == pricing.Second {
+		rate, reason := xiaoxiaoEvidenceRate(raw, "秒", 1)
+		if reason == "" && xiaoxiaoVideoClaimsAgree(description, rate, "秒") {
+			return pricing.Rule{Unit: pricing.Second, PerSecond: rate}, true
+		}
+	}
+	return zero, false
+}
+
+func xiaoxiaoVideoPriceHasMixedUnits(components []XiaoxiaoPriceComponent) bool {
+	unit := ""
+	for _, component := range components {
+		if unit != "" && unit != component.Unit {
+			return true
+		}
+		unit = component.Unit
+	}
+	return false
+}
 
 // Convert explicit base and surcharge quotes to the same catalog format used
 // by operator previews. Each component retains its own billing unit.

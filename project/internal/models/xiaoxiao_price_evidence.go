@@ -36,8 +36,8 @@ var (
 // Execution eligibility is derived from actual rule data and the wire
 // contract. Catalog extraction itself has no confirmation state.
 func xiaoxiaoHasExecutablePrice(e XiaoxiaoPriceEvidence) bool {
-	return e.BaseRule != nil || e.VideoContract != nil && e.Reason == "" &&
-		e.Basis == XiaoxiaoBasisVideoOutputSeconds && len(e.ResolutionRates) > 0
+	return e.BaseRule != nil || e.Reason == "" && len(xiaoxiaoCompositeVideoTariffs(e)) > 0 || e.VideoContract != nil && e.Reason == "" &&
+		(e.Basis == XiaoxiaoBasisVideoOutputSeconds || e.VideoContract.PromptOnly && e.Basis == XiaoxiaoBasisVideoOutputAndReferenceSeconds) && len(e.ResolutionRates) > 0
 }
 
 // XiaoxiaoPriceEvidence describes an advertised price, not a verified charge
@@ -50,6 +50,7 @@ func xiaoxiaoHasExecutablePrice(e XiaoxiaoPriceEvidence) bool {
 // exact video contract plus confirmed output-second evidence is required to
 // derive a scalar from a reviewed resolution selection.
 type XiaoxiaoPriceEvidence struct {
+	MatchIssue            string                         `json:"match_issue,omitempty"`
 	RawPrice              string                         `json:"raw_price"`
 	Type                  string                         `json:"type"`
 	Reason                string                         `json:"reason,omitempty"`
@@ -221,6 +222,22 @@ func xiaoxiaoEvidenceRow(id string, row map[string]json.RawMessage) (evidence Xi
 	raw, safe := sanitizeXiaoxiaoPrice(xiaoxiaoEvidenceString(row["pricing_cny"]))
 	evidence = XiaoxiaoPriceEvidence{RawPrice: raw, Type: "unknown"}
 	category := xiaoxiaoEvidenceString(row["category"])
+	defer func() {
+		if category == "video" {
+			switch {
+			case evidence.Reason == "" && len(xiaoxiaoCompositeVideoTariffs(evidence)) > 0:
+				evidence.MatchIssue = ""
+			case len(evidence.Components) > 1 && xiaoxiaoVideoPriceHasMixedUnits(evidence.Components):
+				evidence.MatchIssue = "mixed_video_pricing"
+			case evidence.Reason != "":
+				evidence.MatchIssue = evidence.Reason
+			case evidence.Basis == XiaoxiaoBasisVideoOutputAndReferenceSeconds && (evidence.VideoContract == nil || !evidence.VideoContract.PromptOnly):
+				evidence.MatchIssue = "reference_billing_unconfirmed"
+			case evidence.VideoContract == nil:
+				evidence.MatchIssue = "video_contract_unconfirmed"
+			}
+		}
+	}()
 	endpoint := xiaoxiaoEvidenceString(row["endpoint"])
 	currency, supplied := row["currency"]
 	currencyOK := !supplied || xiaoxiaoEvidenceString(currency) == "CNY"
@@ -330,6 +347,11 @@ func xiaoxiaoEvidenceRow(id string, row map[string]json.RawMessage) (evidence Xi
 				}
 			}
 		}
+		if tariffs := xiaoxiaoCompositeVideoTariffs(evidence); len(tariffs) > 0 {
+			evidence.Reason = ""
+			evidence.Basis = "composite_video"
+			return evidence
+		}
 		if rates := xiaoxiaoSameBasisVideoRates(endpoint, raw, description); len(rates) != 0 {
 			evidence.Basis = XiaoxiaoBasisVideoOutputAndReferenceSeconds
 			evidence.ResolutionRates = rates
@@ -396,6 +418,14 @@ func xiaoxiaoEvidenceRow(id string, row map[string]json.RawMessage) (evidence Xi
 			} else {
 				rule, resolution, minSeconds, maxSeconds, evidence.Reason = xiaoxiaoFixedVideoEvidence(mode, raw, description)
 				basis = XiaoxiaoBasisPerRequest
+				if evidence.Reason != "" {
+					if fixed, ok := xiaoxiaoScopedScalarVideoPrice(evidence.VideoContract, raw, description); ok {
+						rule, resolution, minSeconds, maxSeconds, evidence.Reason = fixed, "", 0, 0, ""
+						if fixed.Unit == pricing.Second {
+							basis = XiaoxiaoBasisVideoOutputSeconds
+						}
+					}
+				}
 			}
 		} else if mode == "per_request" || mode == "per_second" {
 			if mode == "per_request" && xiaoxiaoVideoBasis.MatchString(description) {

@@ -348,6 +348,9 @@ func writeReviewedQuote(ctx context.Context, tx pgx.Tx, userID, keyID, offeringI
 		if err != nil {
 			return ModelQuote{}, ErrCatalogStorage
 		}
+		if len(contract.CatalogVideoTariffs) != 0 && result.CatalogEstimatedPoints != "" {
+			result.QuotedPoints = result.CatalogEstimatedPoints
+		}
 		return result, nil
 	}
 	_, err = tx.Exec(ctx, `INSERT INTO public.quotes
@@ -375,6 +378,9 @@ func writeReviewedQuote(ctx context.Context, tx pgx.Tx, userID, keyID, offeringI
 	if err != nil {
 		return ModelQuote{}, ErrCatalogStorage
 	}
+	if len(contract.CatalogVideoTariffs) != 0 && result.CatalogEstimatedPoints != "" {
+		result.QuotedPoints = result.CatalogEstimatedPoints
+	}
 	return result, nil
 }
 
@@ -383,10 +389,27 @@ type xiaoxiaoVideoQuoteRates struct {
 	Markup string            `json:"markup_percent"`
 }
 
+type xiaoxiaoVideoTariffs struct {
+	Tariffs map[string]pricing.VideoTariff `json:"tariffs"`
+	Markup  string                         `json:"markup_percent"`
+}
+
 // Called only after the shared quote path validates the entire parameter
 // object and fixes the requested duration. The result excludes references
 // because only the exact, prompt-only video contract can supply these rates.
 func xiaoxiaoQuoteCatalogEstimate(contract pricing.Contract, parameters []byte, seconds uint64) string {
+	if len(contract.CatalogVideoTariffs) != 0 && contract.StatementOnly {
+		tariff, ok := contract.CatalogVideoTariffs[xiaoxiaoSelectedVideoResolution(contract, parameters)]
+		if !ok {
+			return ""
+		}
+		// Reference inputs are not currently published for these contracts.
+		amount, err := pricing.EstimateVideoTariff(tariff, seconds, 0, contract.CatalogQuoteMarkup)
+		if err != nil {
+			return ""
+		}
+		return amount.String()
+	}
 	if len(contract.CatalogVideoQuoteRates) == 0 || !contract.StatementOnly || seconds == 0 {
 		return ""
 	}
@@ -401,6 +424,23 @@ func xiaoxiaoQuoteCatalogEstimate(contract pricing.Contract, parameters []byte, 
 	total.Mul(total, new(big.Rat).SetInt(new(big.Int).SetUint64(seconds)))
 	micro := total.Mul(total, big.NewRat(1_000_000, 1))
 	return new(big.Rat).SetFrac(new(big.Int).Quo(micro.Num(), micro.Denom()), big.NewInt(1_000_000)).FloatString(6)
+}
+
+func xiaoxiaoSelectedVideoResolution(contract pricing.Contract, parameters []byte) string {
+	var selection struct {
+		Resolution *string `json:"resolution"`
+	}
+	if json.Unmarshal(parameters, &selection) != nil {
+		return ""
+	}
+	if selection.Resolution != nil {
+		return *selection.Resolution
+	}
+	spec := contract.AllowedParameters["resolution"]
+	if spec.Default == "" && len(spec.Values) == 1 {
+		return spec.Values[0]
+	}
+	return spec.Default
 }
 
 func xiaoxiaoSelectedCatalogVideoRate(contract pricing.Contract, parameters []byte) string {
@@ -471,6 +511,12 @@ func activationQuoteContract(activation Activation) (pricing.Contract, error) {
 	contract.Configured = true
 	contract.CurrentConfiguration = activation.CurrentConfiguration
 	contract.VideoReferenceImage = activation.Capability == "video_generation" && reviewedVideoReference(activation.Constraints)
+	if len(contract.CatalogVideoTariffs) != 0 {
+		reserve, valid := xiaoxiaoCompositeReserveRule(contract.CatalogVideoTariffs, contract.AllowedParameters["resolution"].Values, contract.CatalogQuoteMarkup)
+		if !valid || !equalXiaoxiaoRules(reserve, activation.Price.Rule) {
+			return pricing.Contract{}, ErrReviewUnavailable
+		}
+	}
 	if len(contract.CatalogVideoQuoteRates) > 0 {
 		highest, complete := xiaoxiaoHighestVideoRate(contract.AllowedParameters["resolution"].Values, contract.CatalogVideoQuoteRates)
 		reserveRule, valid := xiaoxiaoVideoReserveRule(highest, contract.CatalogQuoteMarkup)
@@ -537,6 +583,7 @@ func parseQuoteContract(constraints []byte, id string, unit pricing.Unit, maxPoi
 	var input struct {
 		QuoteContract json.RawMessage `json:"quote_contract"`
 		VideoRates    json.RawMessage `json:"xiaoxiao_video_quote_rates"`
+		VideoTariffs  json.RawMessage `json:"xiaoxiao_video_tariffs"`
 	}
 	var q struct {
 		FixedMaximum    uint64                           `json:"fixed_maximum"`
@@ -570,6 +617,17 @@ func parseQuoteContract(constraints []byte, id string, unit pricing.Unit, maxPoi
 	contract := pricing.Contract{ID: id, Unit: unit,
 		AllowedParameters: q.Parameters, FixedMaximum: q.FixedMaximum, PlatformMaximum: q.PlatformMaximum, ReviewMaxPoints: maxPoints, RequestSeconds: q.RequestSeconds, OptionalSeconds: q.OptionalSeconds, ParameterPairs: q.ParameterPairs,
 		StatementOnly: xiaoxiaoStatementConstraints(constraints)}
+	if len(input.VideoTariffs) > 0 {
+		var tariffs xiaoxiaoVideoTariffs
+		if !contract.StatementOnly || len(input.VideoRates) != 0 || strictJSON(input.VideoTariffs, &tariffs) != nil {
+			return pricing.Contract{}, ErrReviewUnavailable
+		}
+		reserve, ok := xiaoxiaoCompositeReserveRule(tariffs.Tariffs, q.Parameters["resolution"].Values, tariffs.Markup)
+		if !ok || reserve.Unit != unit {
+			return pricing.Contract{}, ErrReviewUnavailable
+		}
+		contract.CatalogVideoTariffs, contract.CatalogQuoteMarkup = tariffs.Tariffs, tariffs.Markup
+	}
 	if len(input.VideoRates) > 0 {
 		var rates xiaoxiaoVideoQuoteRates
 		if !contract.StatementOnly || !q.RequestSeconds || unit != pricing.Second || strictJSON(input.VideoRates, &rates) != nil {

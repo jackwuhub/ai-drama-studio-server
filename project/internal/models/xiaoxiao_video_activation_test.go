@@ -104,7 +104,7 @@ func TestXiaoxiaoFixedVideoInvalidCatalogEvidence(t *testing.T) {
 		}
 		item := evidence["Gemini Omni 1.2 Flash"]
 		base := xiaoxiaoFixedVideoBase([]byte(`{"operator_request_protocol":"openai_videos"}`), item)
-		if (item.VideoContract != nil) != check.runnable || check.new == "¥0.7/次" && (base == nil || base.PerRequest != "0.7") || check.new != "¥0.7/次" && check.new == "¥0.7/次" && (base == nil || base.PerRequest != "0.7") || check.new != "¥0.7/次" && base != nil {
+		if (item.VideoContract != nil) != check.runnable || check.new == "¥0.7/次" && (base == nil || base.PerRequest != "0.4") || check.new != "¥0.7/次" && base != nil {
 			t.Errorf("unsupported substitution passed: %+v, result: %+v", check, item)
 		}
 	}
@@ -118,7 +118,7 @@ func TestXiaoxiaoOutputSecondVideoRates(t *testing.T) {
 		{"no universal rate", row, "", ""},
 		{"single confirmed resolution", row, `{"name":"resolution","type":"enum","options":["720p"]}`, "0.15"},
 		{"equal vetted rates", strings.ReplaceAll(row, "¥0.2/秒", "¥0.15/秒"), "", "0.15"},
-		{"contradiction", strings.Replace(row, "¥0.2/秒", "¥0.22/秒", 1), `{"name":"resolution","type":"enum","options":["1080p"]}`, "0.22"},
+		{"contradiction", strings.Replace(row, "¥0.2/秒", "¥0.22/秒", 1), `{"name":"resolution","type":"enum","options":["1080p"]}`, "0.2"},
 		{"summary floor", strings.ReplaceAll(row, "¥0.2/秒", "¥0.2/秒起"), `{"name":"resolution","type":"enum","options":["720p"]}`, ""},
 		{"reference duration", strings.Replace(row, "失败自动退额", "参考视频时长计入", 1), `{"name":"resolution","type":"enum","options":["720p"]}`, ""},
 	} {

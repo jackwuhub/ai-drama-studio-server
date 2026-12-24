@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -272,10 +273,21 @@ func readDispatchContract(d dispatchRecord, diagnostic bool) (dispatchContract, 
 	}
 	localResponse := d.Scope == models.XiaoxiaoCatalogScope && contract.BillingMode == models.BillingResponseUsage
 	if contract.XiaoxiaoVideo != nil {
+		frameUploads := contract.XiaoxiaoVideo.FramesOnly && contract.MediaInputTransport == "url" &&
+			len(contract.PlatformVideoUploads) > 0 && contract.PlatformVideoUploads["start_frame"].Required &&
+			len(contract.RawVideoSources) == len(contract.PlatformVideoUploads)
+		if frameUploads {
+			for name, input := range contract.PlatformVideoUploads {
+				if (name != "start_frame" && name != "end_frame") || input.Name != name || input.MaxCount != 1 ||
+					!input.ValidConfiguredVideo() || contract.RawVideoSources[name] != 1 {
+					frameUploads = false
+				}
+			}
+		}
 		if !localResponse && !statement || d.Capability != "video_generation" || !contract.XiaoxiaoVideo.Valid() || contract.XiaoxiaoVideo.Model != d.Model ||
 			contract.ResponseUnit != "" && contract.ResponseUnit != contract.XiaoxiaoVideo.BillingUnit ||
-			contract.VideoReferenceImage || len(contract.RawVideoSources) != 0 || len(contract.PlatformVideoUploads) != 0 ||
-			contract.MediaInputTransport != "" || contract.VideoDurationAs != "" || len(contract.PlatformVideoPresence) != 0 {
+			contract.VideoReferenceImage || !frameUploads && (len(contract.RawVideoSources) != 0 || len(contract.PlatformVideoUploads) != 0 ||
+			contract.MediaInputTransport != "") || contract.VideoDurationAs != "" || len(contract.PlatformVideoPresence) != 0 {
 			return contract, models.AICostUSDPricing{}, ErrAdmission
 		}
 		expected, ok := models.XiaoxiaoVideoExecutionContract(d.Model, d.Catalog)
@@ -999,11 +1011,27 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 			}
 		}
 		if !contract.XiaoxiaoConfiguredVideo {
-			if err := validateXiaoxiaoMediaRequest(d.Capability, body, contract.XiaoxiaoVideo); err != nil {
+			validationBody := body
+			if contract.XiaoxiaoVideo != nil && contract.XiaoxiaoVideo.FramesOnly {
+				validationBody = maps.Clone(body)
+				for _, file := range req.videoFiles {
+					if file.Field == "start_frame" || file.Field == "end_frame" {
+						validationBody[file.Field] = json.RawMessage(`"https://example.com/frame"`)
+					}
+				}
+			}
+			if err := validateXiaoxiaoMediaRequest(d.Capability, validationBody, contract.XiaoxiaoVideo); err != nil {
 				return SubmitResult{}, err
 			}
+			if contract.XiaoxiaoVideo != nil && contract.XiaoxiaoVideo.FramesOnly {
+				for _, key := range []string{"seconds", "resolution", "aspect_ratio"} {
+					if value := validationBody[key]; value != nil {
+						body[key] = value
+					}
+				}
+			}
 		}
-		if contract.XiaoxiaoVideo != nil && (len(req.videoFiles) != 0 || req.rawVideoFormExtensions || len(reference) != 0) {
+		if contract.XiaoxiaoVideo != nil && !contract.XiaoxiaoVideo.FramesOnly && (len(req.videoFiles) != 0 || req.rawVideoFormExtensions || len(reference) != 0) {
 			return SubmitResult{}, ErrAdmission // No confirmed source-media wire mapping in this contract.
 		}
 		if contract.XiaoxiaoVideo != nil && contract.ResponseUnit == pricing.Second {

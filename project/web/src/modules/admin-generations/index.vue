@@ -2,15 +2,15 @@
 import TableAction from '../../components/TableAction.vue'
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { formatActualCharge, refundablePoints } from '../../api/client'
-import type { AdminGeneration, AdminMediaDetail, TaskSettlementStatus } from '../../api/types'
+import type { AdminGeneration, AdminGenerationFilters, AdminMediaDetail } from '../../api/types'
 import ModelIcon from '../../components/ModelIcon.vue'
 import BusinessDatePicker from '../../components/BusinessDatePicker.vue'
 import CredentialValue from '../../components/CredentialValue.vue'
 import { formatBusinessNumber } from '../../shared/business-number.ts'
 import type { WorkspaceState } from '../../workspace/use-workspace'
 import GenerationParameters from '../generations/GenerationParameters.vue'
-import { generationStatusLabel, settlementStatusOptions, taskDeliveryProgressLabel, taskSettlementLabel, taskSettlementReason, upstreamQueueNote } from '../generations/status'
-import { operatorBillingRows, operatorSettlementReason } from './billing-details'
+import { generationStatusLabel, taskDeliveryProgressLabel, taskSettlementReason, upstreamQueueNote } from '../generations/status'
+import { adminBillingLabel, adminBillingOptions, operatorBillingRows, operatorSettlementReason } from './billing-details'
 const props = defineProps<{ state: WorkspaceState }>()
 async function submitFilters() {
   if (props.state.busy) return
@@ -18,11 +18,11 @@ async function submitFilters() {
 }
 const settlementFilter = computed({
   get: () => props.state.adminGenerationFilters.settlement_status ?? '',
-  set: (value: TaskSettlementStatus | '') => { props.state.adminGenerationFilters.settlement_status = value },
+  set: (value: AdminGenerationFilters['settlement_status']) => { props.state.adminGenerationFilters.settlement_status = value },
 })
-const visibleSettlementOptions = computed(() => settlementFilter.value === 'pending' || settlementFilter.value === 'awaiting_bill'
-  ? [...settlementStatusOptions, { value: settlementFilter.value, label: taskSettlementReason(settlementFilter.value) + '（首页下钻）', disabled: true }]
-  : settlementStatusOptions)
+const visibleSettlementOptions = computed(() => settlementFilter.value && !adminBillingOptions.some(option => option.value === settlementFilter.value)
+  ? [...adminBillingOptions, { value: settlementFilter.value, label: '原账务筛选（下钻）', disabled: true }]
+  : adminBillingOptions)
 
 const types: Record<string, string> = { text: '文本', image: '图片', video: '视频' }
 const taskStatuses = ['submitting', 'running', 'submit_unknown', 'succeeded', 'failed']
@@ -215,7 +215,7 @@ async function confirmClose() {
       </a-tooltip>
       <div v-if="reviewReason(record)" class="muted">{{ reviewReason(record) }}</div>
     </template></a-table-column>
-    <a-table-column key="settlement_status" title="账务" :width="134"><template #default="{ record }">{{ taskSettlementLabel(record) }}</template></a-table-column>
+    <a-table-column key="settlement_status" title="账务" :width="134"><template #default="{ record }">{{ adminBillingLabel(record) }}</template></a-table-column>
     <a-table-column key="actual_charged_points" title="实扣积分" align="right" :width="116"><template #default="{ record }"><span class="cell-ellipsis number" :title="formatActualCharge(record)">{{ formatActualCharge(record) }}</span></template></a-table-column>
     <a-table-column key="upstream_net_cost" title="上游净成本（元）" align="right" :width="132"><template #default="{ record }"><span class="cell-ellipsis number" :title="upstreamNetCost(record)">{{ upstreamNetCost(record) }}</span></template></a-table-column>
     <a-table-column key="created_at" title="创建时间" :width="146"><template #default="{ record }"><span class="cell-ellipsis number" :title="state.formatTime(record.created_at)">{{ state.formatTime(record.created_at) }}</span></template></a-table-column>
@@ -249,7 +249,7 @@ async function confirmClose() {
         <template v-if="inspectedFailureReason">
           <dt>失败原因</dt><dd>{{ inspectedFailureReason }}</dd>
         </template>
-           <dt>账务状态</dt><dd>{{ taskSettlementLabel(liveTask) }}<div v-if="inspectedSettlementReason" class="muted">{{ inspectedSettlementReason }}</div></dd>
+           <dt>账务状态</dt><dd>{{ adminBillingLabel(liveTask) }}<div v-if="inspectedSettlementReason" class="muted">{{ inspectedSettlementReason }}</div></dd>
            <dt>上游 Request ID</dt>
            <dd>
              <CredentialValue v-if="mediaDetail?.upstream_request_id" :value="mediaDetail.upstream_request_id" label="上游 Request ID" />

@@ -236,6 +236,9 @@ func pinnedScalarMediaRate(rule pricing.Rule) string {
 }
 
 func pinnedMediaStartingRate(contract pricing.Contract, rule pricing.Rule) string {
+	if len(contract.CatalogVideoTariffs) != 0 {
+		return "" // A single unit rate cannot represent a composite tariff.
+	}
 	if len(contract.CatalogVideoQuoteRates) == 0 {
 		return pinnedScalarMediaRate(rule)
 	}

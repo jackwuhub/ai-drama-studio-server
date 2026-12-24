@@ -173,12 +173,20 @@ func prepareXiaoxiaoMarkupCandidateForMode(ctx context.Context, tx pgx.Tx, targe
 	}
 	rule, valid := xiaoxiaoFollowRule(*base, percent)
 	var videoRates map[string]string
+	var videoTariffs map[string]pricing.VideoTariff
 	if configuredVideo {
 		videoRates = configuredRates
 		rule, valid = xiaoxiaoVideoReserveRule(configuredHighest, percent)
 	}
 	if fixedVideo && !retainResponseBilling {
-		if rates, highest, ok := xiaoxiaoStatementVideoRates(next.Specification, item); ok {
+		if tariffs := xiaoxiaoCompositeVideoTariffs(item); len(tariffs) > 0 {
+			params, _, ok := xiaoxiaoVideoSelections(*item.VideoContract, xiaoxiaoVideoPricingFields(next.Specification))
+			if !ok {
+				return next, nil, "configuration_not_comparable", nil
+			}
+			videoTariffs = tariffs
+			rule, valid = xiaoxiaoCompositeReserveRule(tariffs, params["resolution"].Values, percent)
+		} else if rates, highest, ok := xiaoxiaoStatementVideoRates(next.Specification, item); ok {
 			videoRates = rates
 			rule, valid = xiaoxiaoVideoReserveRule(highest, percent)
 		}
@@ -204,6 +212,7 @@ func prepareXiaoxiaoMarkupCandidateForMode(ctx context.Context, tx pgx.Tx, targe
 	}
 	source.BillingMode, source.XiaoxiaoStatementMarkup = BillingXiaoxiaoStatement, percent
 	source.XiaoxiaoCatalogVideoRates = videoRates
+	source.XiaoxiaoCatalogVideoTariffs = videoTariffs
 	source.XiaoxiaoCatalogTokenTiers = nil
 	if target.capability == "text" {
 		source.XiaoxiaoCatalogTokenTiers = item.TokenTiers
@@ -346,6 +355,7 @@ func sameXiaoxiaoStatementRepriceExecution(current, next CurrentConfiguration) b
 		// Only this immutable quote projection is price-dependent. The normal
 		// execution comparison still checks every request parameter and bound.
 		delete(fields, "xiaoxiao_video_quote_rates")
+		delete(fields, "xiaoxiao_video_tariffs")
 		configuration.ExecutionConstraints, _ = json.Marshal(fields)
 	}
 	return sameCatalogRepriceExecution(current, next)

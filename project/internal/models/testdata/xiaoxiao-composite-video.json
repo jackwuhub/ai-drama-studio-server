@@ -1,0 +1,41 @@
+{
+  "currency": "CNY",
+  "count": 3,
+  "data": [
+    {
+      "id": "muse-video-r2",
+      "category": "video",
+      "endpoint": "POST /v1/videos · GET /v1/videos/{id}",
+      "currency": "CNY",
+      "pricing_cny": "¥0.022/秒 + ¥0.0011/次",
+      "billing_mode": "tiered_expr",
+      "description": "Muse Video R2 加速版（POST /v1/videos · 按秒 ¥0.022/秒 + ¥0.0011/次，R2 稳定交付）。\n• 规格参数：固定原生 720P；支持 1–60 整数秒（默认 5 秒，按实际成片秒数结算）；画幅可选 16:9 / 9:16 / 1:1 / 4:3 / 3:4 / 21:9。\n• 参考素材：支持文生视频及最多 4 张参考图（images / reference_images / input_reference，总大小 ≤24MB，支持 HTTPS URL 或 Base64）。\n• 计费保障：¥0.022/秒 + ¥0.0011/次，生成失败自动全额退额。"
+    },
+    {
+      "id": "muse-video-cdn",
+      "category": "video",
+      "endpoint": "POST /v1/videos · GET /v1/videos/{id}",
+      "currency": "CNY",
+      "pricing_cny": "¥0.022/秒 + ¥0.0033/次",
+      "billing_mode": "tiered_expr",
+      "description": "Muse Video CDN 加速版（POST /v1/videos · 按秒 ¥0.022/秒 + ¥0.0033/次，CDN 高速交付）。\n• 规格参数：固定原生 720P；支持 1–60 整数秒（默认 5 秒，按实际成片秒数结算）；画幅可选 16:9 / 9:16 / 1:1 / 4:3 / 3:4 / 21:9。\n• 参考素材：支持文生视频及最多 4 张参考图（images / reference_images / input_reference，总大小 ≤24MB，支持 HTTPS URL 或 Base64）。\n• 计费保障：¥0.022/秒 + ¥0.0033/次，生成失败自动全额退额。"
+    },
+    {
+      "id": "happywan-pro",
+      "category": "video",
+      "endpoint": "POST /v1/videos · GET /v1/videos/{id}",
+      "currency": "CNY",
+      "pricing_cny": "480p: ¥2.34/次 + 参考视频¥0.052/秒 | 1080p: ¥8.58/次 + 参考视频¥0.195/秒 | 720p: ¥4.55/次 + 参考视频¥0.104/秒",
+      "billing_mode": "tiered_expr",
+      "description": "HappyWan Pro 高清长镜头全模态版（POST /v1/videos · 按条计费，参考视频按秒另计）。\n• 支持模式：文生视频、首尾帧图生视频、多模态参考生视频，自带原生音频（首尾帧不可与参考素材混用）。\n• 规格参数：清晰度 480p / 720p / 1080p；时长 4–45 整数秒；画幅 16:9 / 9:16 / 4:3 / 3:4 / 1:1 / 21:9（API 另支持 adaptive）。\n• 素材上限：提示词 ≤25000 字；参考图 ≤50 张；参考视频 ≤10 段（1.8–45.2 秒）；参考音频 ≤10 段（1.8–45.2 秒）；合计 ≤70 项。\n• 计费说明：480p ¥2.34/条（参考视频 ¥0.052/秒） · 720p ¥4.55/条 + 参考视频 ¥0.104/秒；1080p ¥8.58/条 + 参考视频 ¥0.195/秒（不传参考视频不加收），失败自动退额。",
+      "parameters": {
+        "model": "happywan-pro",
+        "prompt": "必填",
+        "resolution": "720p / 1080p",
+        "seconds": "4–45 秒",
+        "ratio": "16:9 / 9:16 / 4:3 / 3:4 / 1:1 / 21:9 / 自适应",
+        "media": "最多 50 图 + 10 视频 + 10 音频（合计 ≤70，音视频 1.8–45.2s）"
+      }
+    }
+  ]
+}

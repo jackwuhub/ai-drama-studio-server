@@ -26,6 +26,8 @@ type XiaoxiaoPricePolicyInput struct {
 // sale rule; CostReference is normalized CNY reference evidence in matching
 // units, never a sale price or settlement input.
 type XiaoxiaoPricePolicy struct {
+	CompositeVideo          bool                           `json:"composite_video,omitempty"`
+	Components              []XiaoxiaoPriceComponent       `json:"components,omitempty"`
 	ProvisionalBaseRule     *pricing.Rule                  `json:"provisional_base_rule,omitempty"`
 	ProvisionalPrice        bool                           `json:"provisional_price,omitempty"`
 	Mode                    string                         `json:"mode"`
@@ -36,6 +38,7 @@ type XiaoxiaoPricePolicy struct {
 	CatalogSequence         int64                          `json:"catalog_sequence,omitempty"`
 	RawPrice                string                         `json:"raw_price,omitempty"`
 	EvidenceReason          string                         `json:"evidence_reason,omitempty"`
+	MatchIssue              string                         `json:"match_issue,omitempty"`
 	ResolutionRates         []XiaoxiaoResolutionRate       `json:"resolution_rates,omitempty"`
 	VideoBasePricing        *XiaoxiaoVideoBasePricing      `json:"video_base_pricing,omitempty"`
 	ReferenceVideoPricing   *XiaoxiaoReferenceVideoPricing `json:"reference_video_pricing,omitempty"`

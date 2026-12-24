@@ -409,12 +409,13 @@ func (s *Service) configuredProbeChoice(publicID string, target dispatchRecord, 
 		contract: dispatchContract{MaxOutputTokens: 4096}, clients: probeClients(clients), text: clients.Text}
 	if isXiaoxiao {
 		config.clients.ledger = nil
-		if choice.mode == ProbeTextToVideo && !slices.ContainsFunc(c.Inputs, func(in modeltemplate.MediaInput) bool { return in.Required }) {
+		if choice.mode == ProbeTextToVideo {
 			catalog := target.Catalog
 			if target.xiaoxiaoProbeCatalog != nil {
 				catalog = target.xiaoxiaoProbeCatalog
 			}
-			if spec, confirmed := models.XiaoxiaoVideoExecutionContract(model, catalog); confirmed {
+			if spec, confirmed := models.XiaoxiaoVideoExecutionContract(model, catalog); confirmed &&
+				(spec.FramesOnly || !slices.ContainsFunc(c.Inputs, func(in modeltemplate.MediaInput) bool { return in.Required })) {
 				if _, ok := clients.Media.(xiaoxiaoContractVideoUpstream); !ok {
 					return choice, ErrServiceUnavailable
 				}
@@ -538,7 +539,7 @@ func (s *Service) buildConfiguredProbeWithContext(ctx context.Context, t modelte
 		if !slices.ContainsFunc(c.Inputs, func(in modeltemplate.MediaInput) bool { return in.Name == role }) {
 			return OperatorProbePlan{}, probeProblem(role, "能力配置没有此素材项")
 		}
-		if config.contract.XiaoxiaoVideo != nil && len(input.Files[role]) != 0 {
+		if config.contract.XiaoxiaoVideo != nil && !config.contract.XiaoxiaoVideo.FramesOnly && len(input.Files[role]) != 0 {
 			// Explicit operator connectivity tests for source-media wire mappings
 			// remain separate from the reviewed prompt-only execution contract.
 			if diagnostic == nil {
@@ -701,8 +702,16 @@ func (p *operatorProbePrepared) prepareConfiguredPayload(choice configuredProbeC
 		}
 		p.body["model"], _ = json.Marshal(p.target.Model)
 		if p.contract.XiaoxiaoVideo != nil {
+			frames := p.contract.XiaoxiaoVideo.FramesOnly
+			if frames {
+				// The actual file is hosted by stageSource before submission.
+				p.body["start_frame"] = json.RawMessage(`"pending-hosting"`)
+			}
 			if err := p.prepareBoundXiaoxiaoVideo(); err != nil {
 				return err
+			}
+			if frames {
+				delete(p.body, "start_frame")
 			}
 		}
 		payload, err := json.Marshal(p.body)

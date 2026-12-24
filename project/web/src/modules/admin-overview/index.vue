@@ -48,7 +48,7 @@ const settlementDetails = [
   { key: 'billing_pending', label: '待入账' },
 ] as const
 const workerCounts = computed(() => workerExecutionCounts(live.value?.runtime?.worker))
-const queueHelp = '实时任务仅统计笑笑渠道。请求处理中包括正在提交或等待同步结果的任务；已受理包括开始回传的文本流和待交付的视频任务。待结算包含等待账单、计费凭证或入账的任务，交付失败后仍需核对的任务也计入。结算执行中显示本节点正在处理的工作数量，可能与待结算任务数不同。0 表示没有任务，— 表示未取得数据。'
+const queueHelp = '实时任务仅统计笑笑渠道。请求处理中包括正在提交或等待同步结果的任务；已受理包括开始回传的文本流和待交付的视频任务。结算中包含等待计费、核算或入账的任务，交付失败后仍需核对的任务也计入。结算执行中显示本节点正在处理的工作数量，可能与结算中任务数不同。0 表示没有任务，— 表示未取得数据。'
 const pressureHelp = '仅统计当前 API 进程。下游是用户侧业务和模型网关请求，不含运营端和健康检查；上游是本进程向模型供应商发出的 HTTP 请求，包括后台轮询、对账和目录请求。每 5 秒按请求开始时间计数，快速完成的请求也会计入。P95 至少需要 5 个完成样本；超时率按已完成请求计算。'
 const pressureDirections = computed(() => [
   { label: '下游', sample: pressure.value?.downstream },

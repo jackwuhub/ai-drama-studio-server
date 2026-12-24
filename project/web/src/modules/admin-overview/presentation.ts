@@ -5,7 +5,7 @@ export const queueStages = [
   { key: 'flow_submitting', label: '请求处理中' },
   { key: 'flow_running', label: '已受理' },
   { key: 'flow_submit_unknown', label: '待确认' },
-  { key: 'flow_settling', label: '待结算' },
+  { key: 'flow_settling', label: '结算中' },
 ] as const
 
 export function validCount(value: unknown): value is number {

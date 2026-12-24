@@ -48,11 +48,19 @@ func (c *Client) CreateVideoWithContract(ctx context.Context, spec xiao.VideoCon
 	if !ok {
 		return upstreammedia.VideoResult{}, upstreammedia.ErrVideoInput
 	}
+	if spec.FramesOnly {
+		fields["first_frame"] = fields["start_frame"]
+		delete(fields, "start_frame")
+		if last := fields["end_frame"]; last != nil {
+			fields["last_frame"] = last
+			delete(fields, "end_frame")
+		}
+	}
 	body, _ := json.Marshal(fields)
 	if len(body) > requestlimit.GenerationBytes {
 		return upstreammedia.VideoResult{}, upstreammedia.ErrVideoInput
 	}
-	if spec.Model != xiao.LegacyVideoModel {
+	if spec.Model != xiao.LegacyVideoModel || spec.PromptOnly || spec.FramesOnly {
 		return c.submitOpenAIVideo(ctx, body)
 	}
 	b, id, err := c.request(ctx, http.MethodPost, "/v1/videos", body)
@@ -168,7 +176,7 @@ func (c *Client) GetVideoStatusWithContract(ctx context.Context, spec xiao.Video
 		return upstreammedia.VideoStatus{}, upstreammedia.ErrVideoInput
 	}
 	c = c.withFrozenVideoHosts(hosts)
-	if spec.Model == xiao.LegacyVideoModel {
+	if spec.Model == xiao.LegacyVideoModel && !spec.PromptOnly && !spec.FramesOnly {
 		return c.GetVideoStatus(ctx, id)
 	}
 	return c.ProbeVideoStatus(ctx, id)
@@ -178,7 +186,11 @@ func (c *Client) GetVideoContentWithContract(ctx context.Context, spec xiao.Vide
 	if !spec.Valid() {
 		return nil, upstreammedia.ErrVideoInput
 	}
-	return c.withFrozenVideoHosts(hosts).getVideoContent(ctx, spec.Model, id)
+	c = c.withFrozenVideoHosts(hosts)
+	if spec.Model == xiao.LegacyVideoModel && (spec.PromptOnly || spec.FramesOnly) {
+		return c.downloadProbeVideo(ctx, "xiaoxiao-video", id)
+	}
+	return c.getVideoContent(ctx, spec.Model, id)
 }
 
 // A frozen allowlist cannot be silently expanded by a later deployment; a

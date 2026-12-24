@@ -122,6 +122,7 @@ type AdminJob struct {
 	DeliveryStatus      string     `json:"delivery_status"`
 	ReviewReason        string     `json:"review_reason,omitempty"`
 	SettlementStatus    string     `json:"settlement_status"`
+	BillingStage        string     `json:"billing_stage"`
 	ChargedPoints       string     `json:"charged_points"`
 	ActualChargedPoints *string    `json:"actual_charged_points"`
 	RefundedPoints      string     `json:"refunded_points"`
@@ -304,7 +305,7 @@ func validStatus(status string) bool {
 
 func validAdminFilter(f AdminFilter) bool {
 	switch f.SettlementStatus {
-	case "", "not_applicable", "processing", "awaiting_evidence", "awaiting_bill", "pending", "settled", "failed":
+	case "", "not_applicable", "processing", "awaiting_evidence", "awaiting_bill", "pending", "settled", "failed", "awaiting_calculation", "awaiting_accounting":
 	default:
 		return false
 	}
