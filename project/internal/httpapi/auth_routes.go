@@ -37,6 +37,7 @@ func principal(c *gin.Context) (auth.Principal, bool) {
 }
 
 func authError(c *gin.Context, status int, code, message string) {
+	c.Set("generation_error_code", code)
 	c.JSON(status, gin.H{"error": gin.H{"code": code, "message": message}})
 }
 func routeError(c *gin.Context, err error) {

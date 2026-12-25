@@ -111,6 +111,34 @@ type xiaoxiaoExecutionSpec struct {
 	Parameters map[string]string `json:"parameters"`
 }
 
+// Older bound receipts may predate the derived execution-basis field. Rebuild
+// only the batch shape from that receipt's own wire fields and explicit
+// per-request quotation. Never use the latest model's metadata for an old
+// receipt, or infer a request tariff from an image-output price.
+func xiaoxiaoBoundImageBatch(raw json.RawMessage) bool {
+	var row struct {
+		xiaoxiaoExecutionSpec
+		Description string `json:"description"`
+	}
+	if json.Unmarshal(raw, &row) != nil || row.Provider != xiaoxiaoPriceProvider || row.Category != "image" {
+		return false
+	}
+	if row.Basis != "" {
+		return row.Basis == xiaoxiaoExecutionImageBatch
+	}
+	if xiaoxiaoExecutionPriceClaim := xiaoxiaoPriceClaim.FindAllStringSubmatch(row.Description, -1); len(xiaoxiaoExecutionPriceClaim) > 0 {
+		claim := xiaoxiaoExecutionPriceClaim[0]
+		if claim[2] != "次" || !strings.Contains(row.Description, "按次") {
+			return false
+		}
+		price, _ := json.Marshal(claim[0])
+		mode, _ := json.Marshal("per_request")
+		params, _ := json.Marshal(row.Parameters)
+		return xiaoxiaoCatalogImageBatch(row.Category, row.Endpoint, mode, price, params, row.Description)
+	}
+	return false
+}
+
 // XiaoxiaoExecutionProtocol classifies an exact, previously verified catalog
 // row. Legacy pilot receipts predate canonical endpoint and category fields.
 // Outside those pilots an operator template cannot establish wire evidence.
@@ -129,12 +157,12 @@ func XiaoxiaoExecutionProtocol(model, capability string, raw json.RawMessage) st
 	case "image_generation":
 		if legacy && model == "gpt-image-2.6" || spec.Category == "image" &&
 			(endpoint == "/v1/images/generations" || endpoint == "/v1/images/generations · /v1/images/edits") &&
-			(spec.Basis == xiaoxiaoExecutionImage+XiaoxiaoBasisPerRequest || spec.Basis == xiaoxiaoExecutionImage+XiaoxiaoBasisSingleOutputImage || spec.Basis == xiaoxiaoExecutionImageBatch) {
+			(spec.Basis == xiaoxiaoExecutionImage+XiaoxiaoBasisPerRequest || spec.Basis == xiaoxiaoExecutionImage+XiaoxiaoBasisSingleOutputImage || xiaoxiaoBoundImageBatch(raw)) {
 			return "openai_images"
 		}
 	case "image_edit":
 		if spec.Category == "image" && XiaoxiaoCatalogSupportsImageEdit(model, raw) &&
-			(spec.Basis == xiaoxiaoExecutionImage+XiaoxiaoBasisPerRequest || spec.Basis == xiaoxiaoExecutionImage+XiaoxiaoBasisSingleOutputImage || spec.Basis == xiaoxiaoExecutionImageBatch) {
+			(spec.Basis == xiaoxiaoExecutionImage+XiaoxiaoBasisPerRequest || spec.Basis == xiaoxiaoExecutionImage+XiaoxiaoBasisSingleOutputImage || xiaoxiaoBoundImageBatch(raw)) {
 			return "openai_image_edit"
 		}
 	case "video_generation":
@@ -171,13 +199,12 @@ func XiaoxiaoCatalogSupportsImageEdit(model string, raw json.RawMessage) bool {
 	return slices.Contains(strings.Fields(xiaoxiaoEvidenceString(spec.Endpoint)), "/v1/images/edits")
 }
 
-// XiaoxiaoConfirmedImageReservation requires canonical, constant single-output
-// tariff evidence. Display-only rates and a combined endpoint's generation
-// tariff do not cover edits, sizes, or quality at an unconfirmed tariff.
+// XiaoxiaoConfirmedImageReservation requires a confirmed request tariff,
+// including explicitly request-priced batches.
 func XiaoxiaoConfirmedImageReservation(model, capability string, raw json.RawMessage) bool {
 	var spec xiaoxiaoExecutionSpec
 	if json.Unmarshal(raw, &spec) != nil || spec.Provider != "xiaoxiao" || spec.Model != model || spec.Category != "image" ||
-		(spec.Basis != xiaoxiaoExecutionImage+XiaoxiaoBasisPerRequest && spec.Basis != xiaoxiaoExecutionImage+XiaoxiaoBasisSingleOutputImage && spec.Basis != xiaoxiaoExecutionImageBatch) {
+		(spec.Basis != xiaoxiaoExecutionImage+XiaoxiaoBasisPerRequest && spec.Basis != xiaoxiaoExecutionImage+XiaoxiaoBasisSingleOutputImage && !xiaoxiaoBoundImageBatch(raw)) {
 		return false
 	}
 	endpoint := xiaoxiaoEvidenceString(spec.Endpoint)
@@ -189,7 +216,7 @@ func XiaoxiaoConfirmedImageReservation(model, capability string, raw json.RawMes
 // Returned output count is independent of this value and of request billing.
 func XiaoxiaoImageBatchMaximum(raw json.RawMessage) int {
 	var spec xiaoxiaoExecutionSpec
-	if json.Unmarshal(raw, &spec) != nil || spec.Basis != xiaoxiaoExecutionImageBatch {
+	if json.Unmarshal(raw, &spec) != nil || !xiaoxiaoBoundImageBatch(raw) {
 		return 0
 	}
 	upper, found := strings.CutPrefix(spec.Parameters["n"], "1-")

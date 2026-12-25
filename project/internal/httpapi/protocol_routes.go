@@ -69,6 +69,8 @@ func serveTextProtocol(service protocolTextSubmitter, keys protocolKeyAuthentica
 			}
 			return
 		}
+		var raw []byte
+		defer func() { logRejectedGeneration(c, "req_"+requestID, string(protocol), raw, nil) }()
 		if protocol == generation.TextAnthropic && (!protocolHeaderEquals(c.Request.Header, "Anthropic-Version", "2023-06-01") || len(c.Request.Header.Values("Anthropic-Beta")) != 0) {
 			rejectInput("unsupported_version", "Use anthropic-version: 2023-06-01. Anthropic beta headers are not supported.")
 			return
@@ -82,7 +84,7 @@ func serveTextProtocol(service protocolTextSubmitter, keys protocolKeyAuthentica
 			}
 			idempotencyKey = header[0]
 		}
-		raw, err := readGenerationBody(c)
+		raw, err = readGenerationBody(c)
 		if err != nil {
 			var limit *http.MaxBytesError
 			if errors.As(err, &limit) {
@@ -392,6 +394,7 @@ func protocolGenerationError(err error) (int, string, string) {
 }
 
 func writeProtocolError(c *gin.Context, protocol generation.TextProtocol, status int, code, message string, field ...string) {
+	c.Set("generation_error_code", code)
 	var value gin.H
 	if protocol == generation.TextAnthropic {
 		kind := "invalid_request_error"

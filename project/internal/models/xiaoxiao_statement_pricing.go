@@ -84,7 +84,7 @@ func XiaoxiaoStatementExecutionProtocol(model, capability string, raw json.RawMe
 	}
 	protocol := xiaoxiaoCatalogStatementProtocol(model, spec.Category, spec.Endpoint, spec.Parameters, spec.Description)
 	var execution xiaoxiaoExecutionSpec
-	if json.Unmarshal(raw, &execution) == nil && execution.Basis == xiaoxiaoExecutionImageBatch {
+	if json.Unmarshal(raw, &execution) == nil && xiaoxiaoBoundImageBatch(raw) {
 		if _, ok := execution.Parameters["model"]; ok && execution.Parameters["model"] == model {
 			path := xiaoxiaoEvidenceString(execution.Endpoint)
 			if capability == "image_generation" && (path == "/v1/images/generations" || path == "/v1/images/generations · /v1/images/edits") {

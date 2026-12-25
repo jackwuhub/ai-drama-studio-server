@@ -111,7 +111,7 @@ func TestChatSanitizesUnsafeUpstreamErrorText(t *testing.T) {
 	}
 }
 
-func TestChatValidationLogsRequestIDWithoutPayloadOrKey(t *testing.T) {
+func TestChatValidationLogsRequestSettingsWithoutContentOrKey(t *testing.T) {
 	var logs bytes.Buffer
 	previous := slog.Default()
 	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
@@ -122,10 +122,16 @@ func TestChatValidationLogsRequestIDWithoutPayloadOrKey(t *testing.T) {
 	})
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, protocolTestRequest("/v1/chat/completions", `{"model":"public-model","stream":false,"messages":[{"role":"user","content":"private-prompt"}],"stream_options":{"include_usage":true}}`))
-	var event map[string]any
-	if w.Code != http.StatusBadRequest || json.Unmarshal(logs.Bytes(), &event) != nil ||
+	var event, diagnostic map[string]any
+	decoder := json.NewDecoder(bytes.NewReader(logs.Bytes()))
+	firstErr := decoder.Decode(&event)
+	secondErr := decoder.Decode(&diagnostic)
+	request, _ := diagnostic["request"].(string)
+	if w.Code != http.StatusBadRequest || firstErr != nil || secondErr != nil ||
 		event["request_id"] != w.Header().Get("Request-Id") || w.Header().Get("Request-Id") == "" ||
 		event["reason"] != "stream_options is only valid for streaming Chat Completions." ||
+		diagnostic["request_id"] != event["request_id"] || diagnostic["code"] != "invalid_request" ||
+		!strings.Contains(request, `"include_usage":true`) ||
 		strings.Contains(logs.String(), "private-prompt") || strings.Contains(logs.String(), gatewayTestKey) {
 		t.Fatalf("unexpected diagnostic: status=%d log=%s", w.Code, logs.String())
 	}

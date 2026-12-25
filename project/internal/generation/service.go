@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
 	"net"
@@ -21,6 +22,7 @@ import (
 	"ai-drama-studio-server/internal/media"
 	"ai-drama-studio-server/internal/models"
 	"ai-drama-studio-server/internal/pricing"
+	"ai-drama-studio-server/internal/requestdiag"
 	"ai-drama-studio-server/internal/requestlimit"
 	"ai-drama-studio-server/internal/skills"
 	"ai-drama-studio-server/internal/tempassets"
@@ -1419,6 +1421,15 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 	d.Status = "running"
 	responseAt := time.Now().UTC()
 	submitErr := err
+	if submitErr != nil || failedUpstream(upstreamStatus) {
+		slog.WarnContext(work, "generation dispatch diagnostic",
+			"job_id", d.JobID, "call_id", d.CallID, "model", billingLogID(d.Model),
+			"capability", d.Capability, "protocol", req.TextProtocol, "media_protocol", req.rawMedia,
+			"wire", upstreamWire, "upstream_http_status", upstreamHTTPStatus,
+			"upstream_error", requestdiag.ErrorSummary(upstreamErrorBody),
+			"cause_type", fmt.Sprintf("%T", submitErr), "text_diagnostic", text.Diagnostic,
+			"request", requestdiag.Snapshot(payload))
+	}
 	if submitErr != nil {
 		d.Status, callStatus = "submit_unknown", "unknown"
 		if d.Capability != "text" {

@@ -91,6 +91,11 @@ func rawMediaSubmitForModel(service RawMediaService, protocol generation.RawMedi
 		if !ok {
 			return
 		}
+		var payload []byte
+		var videoFiles []upstreammedia.VideoUpload
+		requestID := "req_" + rand.Text()
+		c.Header("Request-Id", requestID)
+		defer func() { logRejectedGeneration(c, requestID, string(protocol), payload, videoFiles) }()
 		kind := "image_generation"
 		if protocol == generation.RawVideo {
 			kind = "video_generation"
@@ -123,8 +128,6 @@ func rawMediaSubmitForModel(service RawMediaService, protocol generation.RawMedi
 			generationError(c, generation.ErrStoreInput)
 			return
 		}
-		var payload []byte
-		var videoFiles []upstreammedia.VideoUpload
 		var responseFormat string
 		videoMultipart := contentType == "multipart/form-data" && protocol == generation.RawVideo
 		body, err := limitGenerationBody(c)

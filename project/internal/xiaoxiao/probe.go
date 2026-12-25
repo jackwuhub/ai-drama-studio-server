@@ -127,6 +127,10 @@ func probeChatError(err error, result *textstream.Result) error {
 // path also accepts transport fixtures and upstream aliases.
 func (c *Client) readChatSSE(ctx context.Context, raw []byte, model string, emit func([]byte) error) (textstream.Result, error) {
 	var result textstream.Result
+	reject := func(stage string) (textstream.Result, error) {
+		result.Diagnostic = stage
+		return result, textstream.ErrResponse
+	}
 	if c == nil || c.http == nil || c.token == "" {
 		return result, textstream.ErrCredential
 	}
@@ -140,6 +144,7 @@ func (c *Client) readChatSSE(ctx context.Context, raw []byte, model string, emit
 	req.Header.Set("Accept", "text/event-stream")
 	resp, err := c.http.Do(req)
 	if err != nil {
+		result.Diagnostic = "transport"
 		if ctx.Err() != nil {
 			return result, errors.Join(textstream.ErrTransport, ctx.Err())
 		}
@@ -149,6 +154,7 @@ func (c *Client) readChatSSE(ctx context.Context, raw []byte, model string, emit
 	result.RequestID = capturePanelRequestID(ctx, resp.Header)
 	if resp.StatusCode != http.StatusOK {
 		result.HTTPStatus = resp.StatusCode
+		result.Diagnostic = "upstream_http_status"
 		if resp.StatusCode >= 400 && resp.StatusCode < 500 && resp.StatusCode != http.StatusRequestTimeout && resp.StatusCode != http.StatusTooManyRequests && resp.ContentLength <= 64<<10 {
 			if body, readErr := io.ReadAll(io.LimitReader(resp.Body, (64<<10)+1)); readErr == nil && len(body) <= 64<<10 && validUpstreamErrorBody(body) {
 				result.ErrorBody = body
@@ -158,7 +164,7 @@ func (c *Client) readChatSSE(ctx context.Context, raw []byte, model string, emit
 	}
 	contentType, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 	if err != nil || contentType != "text/event-stream" || resp.ContentLength > maxProbeSSEBytes {
-		return result, textstream.ErrResponse
+		return reject("invalid_content_type_or_length")
 	}
 	reader := bufio.NewReaderSize(io.LimitReader(resp.Body, maxProbeSSEBytes+1), maxProbeSSEFrame)
 	var frame, data []byte
@@ -170,7 +176,7 @@ func (c *Client) readChatSSE(ctx context.Context, raw []byte, model string, emit
 		line, readErr := reader.ReadSlice('\n')
 		total += len(line)
 		if total > maxProbeSSEBytes || len(frame)+len(line) > maxProbeSSEFrame {
-			return result, textstream.ErrResponse
+			return reject("stream_size_limit")
 		}
 		if readErr != nil {
 			if readErr == io.EOF && len(line) == 0 && len(frame) == 0 && done && choiceSeen {
@@ -180,7 +186,7 @@ func (c *Client) readChatSSE(ctx context.Context, raw []byte, model string, emit
 			if err := ctx.Err(); err != nil {
 				return result, errors.Join(textstream.ErrTransport, err)
 			}
-			return result, textstream.ErrResponse
+			return reject("stream_incomplete")
 		}
 		frame = append(frame, line...)
 		line = bytes.TrimSuffix(bytes.TrimSuffix(line, []byte{'\n'}), []byte{'\r'})
@@ -190,11 +196,11 @@ func (c *Client) readChatSSE(ctx context.Context, raw []byte, model string, emit
 			switch string(name) {
 			case "event":
 				if strings.TrimSpace(string(value)) == "error" {
-					return result, textstream.ErrResponse
+					return reject("upstream_error_event")
 				}
 			case "data":
 				if done {
-					return result, textstream.ErrResponse
+					return reject("data_after_done")
 				}
 				if hasData {
 					data = append(data, '\n')
@@ -207,25 +213,25 @@ func (c *Client) readChatSSE(ctx context.Context, raw []byte, model string, emit
 		if hasData && len(bytes.TrimSpace(data)) > 0 {
 			if bytes.Equal(bytes.TrimSpace(data), []byte("[DONE]")) {
 				if !choiceSeen || model != "" && !allProductionChoicesFinished(choices) {
-					return result, textstream.ErrResponse
+					return reject("unfinished_choices")
 				}
 				done = true
 			} else {
 				var output probeChatEnvelope
 				if !probeJSONObject(data) || json.Unmarshal(data, &output) != nil || hasError(output.Error) {
-					return result, textstream.ErrResponse
+					return reject("invalid_json_or_error_event")
 				}
 				if model != "" && !validProductionChatChunk(data, model, choices) {
-					return result, textstream.ErrResponse
+					return reject("invalid_chunk_shape")
 				}
 				result.RequestID = responseID(ctx, result.RequestID, output.RequestID)
 				if len(output.Choices) == 0 && !hasError(output.Usage) {
-					return result, textstream.ErrResponse
+					return reject("empty_chunk")
 				}
 				for _, choice := range output.Choices {
 					var chunk struct{ Delta map[string]json.RawMessage }
 					if json.Unmarshal(choice, &chunk) != nil || chunk.Delta == nil {
-						return result, textstream.ErrResponse
+						return reject("invalid_delta")
 					}
 				}
 				choiceSeen = choiceSeen || len(output.Choices) > 0
@@ -245,6 +251,7 @@ func (c *Client) readChatSSE(ctx context.Context, raw []byte, model string, emit
 				return result, textstream.ErrDelivery
 			}
 			frames++
+			result.Frames = frames
 		}
 		frame, data, hasData = nil, data[:0], false
 	}

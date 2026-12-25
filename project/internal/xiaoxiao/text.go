@@ -40,6 +40,7 @@ func (c *Client) Native(ctx context.Context, body []byte, anthropic, stream bool
 		switch {
 		case errors.As(err, &status):
 			result.HTTPStatus = int(status)
+			result.Diagnostic = "upstream_http_status"
 			var response HTTPErrorResponse
 			if errors.As(err, &response) {
 				result.ErrorBody = append([]byte(nil), response.Body...)
@@ -48,8 +49,10 @@ func (c *Client) Native(ctx context.Context, body []byte, anthropic, stream bool
 		case errors.Is(err, ErrCredential):
 			return result, textstream.ErrCredential
 		case errors.Is(err, ErrResponse):
+			result.Diagnostic = "invalid_response_json"
 			return result, textstream.ErrResponse
 		default:
+			result.Diagnostic = "transport"
 			return result, errors.Join(textstream.ErrTransport, err)
 		}
 	}
@@ -62,6 +65,7 @@ func (c *Client) Native(ctx context.Context, body []byte, anthropic, stream bool
 		Error     json.RawMessage   `json:"error"`
 	}
 	if !generationJSON(payload) || json.Unmarshal(payload, &output) != nil {
+		result.Diagnostic = "invalid_response_json"
 		return result, textstream.ErrResponse
 	}
 	result.RequestID = responseID(ctx, id, output.RequestID)
@@ -69,6 +73,7 @@ func (c *Client) Native(ctx context.Context, body []byte, anthropic, stream bool
 	if output.Object != "chat.completion" || len(output.Choices) == 0 ||
 		(output.Model == nil && model != "glm-5.3-flash" || output.Model != nil && *output.Model != model) ||
 		(len(output.Error) != 0 && string(output.Error) != "null") {
+		result.Diagnostic = "invalid_completion_envelope"
 		return result, textstream.ErrResponse
 	}
 	for _, choice := range output.Choices {
@@ -82,10 +87,12 @@ func (c *Client) Native(ctx context.Context, body []byte, anthropic, stream bool
 			Finish *string `json:"finish_reason"`
 		}
 		if json.Unmarshal(choice, &v) != nil || v.Message.Role != "assistant" || v.Finish == nil {
+			result.Diagnostic = "invalid_choice_message"
 			return result, textstream.ErrResponse
 		}
 		calls, valid := chatResponseCalls(v.Message.Tools, v.Message.FunctionCall, false)
 		if !valid || v.Message.Content == nil && calls == "" || !validChatFinish(*v.Finish, calls) {
+			result.Diagnostic = "invalid_choice_finish"
 			return result, textstream.ErrResponse
 		}
 	}

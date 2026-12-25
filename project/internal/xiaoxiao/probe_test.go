@@ -101,6 +101,18 @@ func TestProbeChatRejectsBadStreamsAndSanitizesStatus(t *testing.T) {
 	}
 }
 
+func TestProductionChatReportsIncompleteStreamStage(t *testing.T) {
+	c := fixtureClient(t, nil, func(*http.Request) (*http.Response, error) {
+		resp := fixtureResponse(200, probeChatChunk)
+		resp.Header.Set("Content-Type", "text/event-stream")
+		return resp, nil
+	})
+	result, err := c.readChatSSE(t.Context(), []byte(probeChatInput), "", func([]byte) error { return nil })
+	if !errors.Is(err, textstream.ErrResponse) || result.Diagnostic != "stream_incomplete" || result.Frames == 0 {
+		t.Fatalf("missing stream diagnostics: %+v, %v", result, err)
+	}
+}
+
 func TestProbeChatStreamingUsageAndDeliveryFailure(t *testing.T) {
 	const usage = "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":2,\"total_tokens\":7}}\n\n"
 	for _, tc := range []struct {
