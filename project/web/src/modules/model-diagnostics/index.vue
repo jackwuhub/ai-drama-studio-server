@@ -479,7 +479,7 @@ async function acknowledgeChange(id: string) {
     </a-modal>
     <a-alert v-if="state.modelImportsDisabled" type="info" show-icon message="渠道目录导入已停用，可继续管理已有模型。" />
     <a-alert v-for="warning in state.modelCatalogWarnings" :key="warning" type="warning" show-icon :message="warning" />
-    <a-modal v-if="updatesOpen" open centered title="更新提醒" width="min(760px, calc(100vw - 24px))" :footer="null" @cancel="updatesOpen = false">
+    <a-modal :open="updatesOpen" centered title="更新提醒" width="min(760px, calc(100vw - 24px))" :footer="null" @cancel="updatesOpen = false">
       <a-alert v-if="changeError" type="error" show-icon :message="changeError" />
       <ul v-if="pendingSyncNotices.length" class="catalog-changes catalog-sync-notices" aria-label="目录同步提醒">
         <li v-for="notice in pendingSyncNotices" :key="notice.id" class="catalog-change">
@@ -739,7 +739,7 @@ async function acknowledgeChange(id: string) {
 .model-identity { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .change-model { display: inline-flex; max-width: 100%; vertical-align: middle; margin-inline-end: 8px; }
 .model-identity img { flex: none; object-fit: contain; }
-.model-summary { display: grid; justify-items: start; gap: 6px; min-width: 0; }
+.model-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
 .model-summary > * { min-width: 0; max-width: 100%; }
 .model-id { min-width: 0; overflow-wrap: anywhere; white-space: normal; }
 .model-overview { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 8px; font-size: 12px; }

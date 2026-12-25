@@ -223,14 +223,6 @@
   :root[data-workspace-glass] .ant-drawer-content { width: calc(100% - 8px); height: calc(100% - 8px); margin: 4px; }
 }
 
-/* Dialog content can be cleared as soon as open becomes false. Hide the
-   panel and mask on that first leave frame instead of animating an empty shell. */
-:root[data-workspace-glass] :is(.ant-modal.ant-zoom-leave, .ant-modal-mask.ant-fade-leave) {
-  visibility: hidden;
-  animation: none;
-  transition: none;
-}
-
 @supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
   /* Ant animates the portal wrapper, not always the painted surface. Keep
      that wrapper at full opacity so descendants sample the same backdrop. */
@@ -272,6 +264,12 @@
     }
     :root[data-workspace-glass] .ant-modal:is(.ant-zoom-appear-active, .ant-zoom-enter-active) {
       animation: glass-modal-zoom-in 200ms cubic-bezier(.2,.7,.3,1) both;
+    }
+    :root[data-workspace-glass] .ant-modal.ant-zoom-leave-active {
+      animation: glass-modal-zoom-out 160ms ease-in both;
+    }
+    :root[data-workspace-glass] .ant-modal-mask.ant-fade-leave-active {
+      animation: glass-modal-mask-out 160ms ease-in both;
     }
   }
   :root[data-workspace-glass] .pro-auth-header {
@@ -316,6 +314,8 @@
   }
 }
 @keyframes glass-modal-zoom-in { from { transform: scale(.86); } to { transform: none; } }
+@keyframes glass-modal-zoom-out { from { transform: none; opacity: 1; } to { transform: scale(.92); opacity: 0; } }
+@keyframes glass-modal-mask-out { from { opacity: 1; } to { opacity: 0; } }
 @keyframes glass-popup-in { from { translate: 0 3px; } to { translate: none; } }
 @media (prefers-reduced-transparency: reduce), (forced-colors: active) {
   :root[data-workspace-glass] {
