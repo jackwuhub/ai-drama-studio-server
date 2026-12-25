@@ -401,6 +401,8 @@ Content-Type: application/json
 
 `option_ids` 每类最多一个、最多四个，使用目录返回的稳定 ID；可省略。`profile` 可省略，若仍发送只接受 `wails-v1`，不再切换旧逻辑。`stream` 与普通 Chat 一致；建议每次逻辑调用发送稳定的 `Idempotency-Key`，超时后不要换键重发。非法组合返回参数错误；手册不可用时刷新目录，不要静默改用无 Skill 请求。
 
+实体设定与资产提示词选中且实际装配了有效画风媒介身份时，Chat 的 JSON 和 SSE 响应均返回单值 `X-Skill-Manifest` 和 `X-Skill-Manifest-Sha256`。前者为无填充 Base64URL 编码的 UTF-8 JSON，包含以选中画风 ID 为键的 `primary_media`，后者为解码后 JSON 字节的 SHA-256 十六进制值。无有效媒介身份时不返回这两个头。模型生成的 `media_render` 按原输出契约透传，客户端负责与媒介原文核对。
+
 同步文本请求没有平台应用层的固定首包或总时限；上游正常返回结束事件或关闭时结束。流式客户端应持续读取，不用短的总请求时限截断正常生成。代理或网络断开仍可能中止交付。客户端断开后，平台短暂读取原请求以保存计费证据；拿到 `X-Generation-Job-Id` 时可查原任务，不自动重发。
 
 仓库的公网 Nginx 配置默认允许 **600 秒**未读到后端响应数据；Chat Completions、Messages、Responses 和 Gemini 标准生成端点仍为 **24 小时**。这是代理读取空闲上限，不是请求总时限；代理超时也不代表上游生成被取消。线上生效值以实际部署配置为准。

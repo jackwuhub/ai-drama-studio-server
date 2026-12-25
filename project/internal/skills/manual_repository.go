@@ -49,11 +49,12 @@ var (
 
 // Manual is a resolved manual. Revision belongs to the chosen source, not the other source.
 type Manual struct {
-	Path     string
-	Body     string
-	Source   string
-	Revision int64
-	Part     string
+	Path         string
+	Body         string
+	Source       string
+	Revision     int64
+	Part         string
+	primaryMedia string
 }
 
 type manualDB interface {
@@ -328,6 +329,43 @@ type StageRequest struct {
 
 // AssembleTextSystem selects the Wails text-stage manual stacks supported here.
 func (s ManualStore) AssembleTextSystem(ctx context.Context, req StageRequest) (string, error) {
+	// Track only explicitly selected art manuals that actually enter the prompt.
+	if req.Trace == nil {
+		req.Trace = &SkillTrace{}
+	}
+	req.Trace.selectedArt = make(map[string]string)
+	req.Trace.primaryMedia = nil
+	for _, id := range req.OptionIDs {
+		if req.Stage != "entities" && req.Stage != "asset_prompt" {
+			break
+		}
+		opt, ok := wailsOption(id)
+		if !ok {
+			continue
+		}
+		if opt.Kind == "art" {
+			req.Trace.selectedArt[CanonicalManualKey(opt.key)] = id
+		}
+	}
+	prompt, err := s.assembleTextSystem(ctx, req)
+	if err != nil {
+		return "", err
+	}
+	if (req.Stage == "entities" || req.Stage == "asset_prompt") && len(req.Trace.primaryMedia) != 0 {
+		for _, id := range req.OptionIDs {
+			if media := req.Trace.primaryMedia[id]; media != "" {
+				prompt += "\n\n本次所选画风的权威一级媒介身份原文（" + id + "）：\n" + media +
+					"\n保持完整媒介身份。若输出契约要求 media_render，须逐字照录此原文。"
+			}
+		}
+	}
+	if len(prompt) > maxAssembledBytes {
+		return "", ErrInvalidManual
+	}
+	return prompt, nil
+}
+
+func (s ManualStore) assembleTextSystem(ctx context.Context, req StageRequest) (string, error) {
 	if len(req.StoryText) > maxAssembledBytes || len(req.BaseSystem) > maxManualBytes || len(req.HardRules) > maxManualBytes {
 		return "", ErrInvalidManual
 	}
@@ -718,6 +756,7 @@ func (s ManualStore) getStage(ctx context.Context, keys []string, stage string) 
 		if err := rows.Scan(&m.Path, &m.Body, &m.Source, &m.Revision); err != nil {
 			return nil, nil, err
 		}
+		m.primaryMedia = primaryMediaIdentity(m.Body)
 		if !legacy[m.Path] {
 			if !validManualStages(m.Path, []string{stage}) {
 				continue

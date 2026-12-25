@@ -122,7 +122,12 @@ func serveTextProtocol(service protocolTextSubmitter, keys protocolKeyAuthentica
 		result, err := service.Submit(c.Request.Context(), generation.SubmitRequest{
 			UserID: actor.UserID, KeyID: actor.ID, ModelID: model.LegacyID, AcceptedModel: model, Capability: "text", IdempotencyKey: idempotencyKey,
 			Body: input.body, TextProtocol: protocol, Skill: input.skill,
-			TextProtocolJob:        func(jobID string) { c.Header("X-Generation-Job-Id", jobID) },
+			TextProtocolJob: func(jobID string) { c.Header("X-Generation-Job-Id", jobID) },
+			TextSkillManifest: func(headers map[string]string) {
+				for name, value := range headers {
+					c.Header(name, value)
+				}
+			},
 			TextOutputCapped:       func(limit uint64) { c.Header("X-Effective-Max-Output-Tokens", strconv.FormatUint(limit, 10)) },
 			TextStreamBytesWritten: c.Writer.Size,
 		}, out.receive)

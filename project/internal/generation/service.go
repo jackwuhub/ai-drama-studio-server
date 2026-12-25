@@ -176,6 +176,9 @@ type SubmitRequest struct {
 	TextProtocol TextProtocol
 	// TextProtocolJob runs after committing admission and before dispatch.
 	TextProtocolJob func(jobID string)
+	// TextSkillManifest reports the assembled art identity before any response
+	// bytes are written. Values contain only the selected medium identity.
+	TextSkillManifest func(map[string]string)
 	// TextOutputCapped reports the applied Chat limit after admission commits.
 	TextOutputCapped func(limit uint64)
 	// TextStreamBytesWritten reports downstream body bytes when the emitter can
@@ -1242,6 +1245,11 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 	keepStagedInputs = true
 	if req.TextProtocol != "" && req.TextProtocolJob != nil {
 		req.TextProtocolJob(d.JobID)
+	}
+	if req.TextProtocol != "" && req.Skill != nil && req.TextSkillManifest != nil {
+		if headers := skillTrace.ManifestHeaders(); len(headers) != 0 {
+			req.TextSkillManifest(headers)
+		}
 	}
 	if outputCapped && req.TextOutputCapped != nil {
 		req.TextOutputCapped(contract.MaxOutputTokens)

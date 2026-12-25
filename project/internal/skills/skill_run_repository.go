@@ -20,13 +20,21 @@ type SkillManualRef struct {
 }
 
 type SkillTrace struct {
-	Recognition SkillRecognition `json:"recognition"`
-	Manuals     []SkillManualRef `json:"manuals"`
+	Recognition  SkillRecognition `json:"recognition"`
+	Manuals      []SkillManualRef `json:"manuals"`
+	selectedArt  map[string]string
+	primaryMedia map[string]string
 }
 
 func (trace *SkillTrace) add(m Manual) {
 	if trace != nil {
 		trace.Manuals = append(trace.Manuals, SkillManualRef{Path: m.Path, Source: m.Source, Revision: m.Revision, Part: m.Part})
+		if id := trace.selectedArt[CanonicalManualKey(m.Path)]; id != "" && m.primaryMedia != "" {
+			if trace.primaryMedia == nil {
+				trace.primaryMedia = make(map[string]string)
+			}
+			trace.primaryMedia[id] = m.primaryMedia
+		}
 	}
 }
 

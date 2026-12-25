@@ -238,6 +238,9 @@ func (s ManualStore) wailsSelection(ctx context.Context, req StageRequest) (requ
 			return nil, nil, ErrInvalidManual
 		}
 		selected[option.Kind] = option
+		if option.Kind == "art" && req.Trace != nil && req.Trace.selectedArt != nil {
+			req.Trace.selectedArt[CanonicalManualKey(option.key)] = id
+		}
 	}
 	for _, kind := range stage.OptionKinds {
 		option, ok := selected[kind]

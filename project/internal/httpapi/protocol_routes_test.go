@@ -31,6 +31,37 @@ func (f protocolSubmitFunc) Submit(ctx context.Context, req generation.SubmitReq
 
 var gatewayTestKey = "sk-" + strings.Repeat("A", 43)
 
+func TestChatManifestHeadersBeforeJSONAndSSE(t *testing.T) {
+	for _, streamed := range []bool{false, true} {
+		r := protocolTestRouter(t, func(_ context.Context, req generation.SubmitRequest, emit func([]byte) error) (generation.SubmitResult, error) {
+			req.TextSkillManifest(map[string]string{
+				"X-Skill-Manifest": "encoded", "X-Skill-Manifest-Sha256": strings.Repeat("a", 64),
+			})
+			if streamed {
+				if err := emit([]byte("data: {\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"media_render\"}}]}\n\n")); err != nil {
+					t.Fatal(err)
+				}
+				if err := emit([]byte("data: [DONE]\n\n")); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := emit([]byte(`{"object":"chat.completion","choices":[{"message":{"role":"assistant","content":"media_render"}}]}`)); err != nil {
+				t.Fatal(err)
+			}
+			return generation.SubmitResult{Status: "succeeded"}, nil
+		})
+		body := `{"model":"public-model","stream":false,"messages":[{"role":"user","content":"hi"}],"skill":{"stage":"entities","option_ids":["art.guofeng-3d"]}}`
+		if streamed {
+			body = strings.Replace(body, `"stream":false`, `"stream":true`, 1)
+		}
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, protocolTestRequest("/v1/chat/completions", body))
+		if w.Code != 200 || !strings.Contains(w.Body.String(), "media_render") || w.Result().Header.Get("X-Skill-Manifest") != "encoded" ||
+			w.Result().Header.Get("X-Skill-Manifest-Sha256") != strings.Repeat("a", 64) {
+			t.Fatalf("stream=%v status=%d headers=%v body=%s", streamed, w.Code, w.Result().Header, w.Body)
+		}
+	}
+}
+
 func protocolTestRouter(t *testing.T, f protocolSubmitFunc) *gin.Engine {
 	t.Helper()
 	r := gin.New()
