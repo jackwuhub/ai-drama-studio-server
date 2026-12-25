@@ -28,7 +28,11 @@ func TestXiaoxiaoLargeResolutionDurationSchedule(t *testing.T) {
 
 func TestXiaoxiaoLegacyBoundImageBatch(t *testing.T) {
 	const id = "castor-midjourney-v7"
-	const row = `{"id":"castor-midjourney-v7","category":"image","endpoint":"/v1/images/generations · /v1/images/edits","currency":"CNY","billing_mode":"per_request","pricing_cny":"¥0.13/次","description":"支持文生图与单张参考图生图，每次生成固定返回 4 张候选图。计费保障：按次一口价 ¥0.13/次（出 4 张）。","parameters":{"model":"castor-midjourney-v7","prompt":"必填","size":"1024x1024 / 1536x1024 / 2048x2048 / 2K 等","quality":"standard / medium / high / auto","n":"1-4","response_format":"url / b64_json"}}`
+	const row = `{"id":"castor-midjourney-v7","category":"image","endpoint":"/v1/images/generations · /v1/images/edits","currency":"CNY","billing_mode":"tiered_expr","pricing_cny":"¥0.13/次","description":"支持文生图与单张参考图生图，每次生成固定返回 4 张候选图。计费保障：按次一口价 ¥0.13/次（出 4 张）。","parameters":{"model":"castor-midjourney-v7","prompt":"必填","size":"1024x1024 / 1536x1024 / 2048x2048 / 2K 等","quality":"standard / medium / high / auto","n":"1-4","response_format":"url / b64_json"}}`
+	evidence, err := ParseXiaoxiaoPriceEvidence([]byte(`{"currency":"CNY","count":1,"data":[` + row + `]}`))
+	if err != nil || evidence[id].BaseRule == nil || evidence[id].BaseRule.PerRequest != "0.13" || evidence[id].Reason != "" {
+		t.Fatalf("tiered envelope did not yield request price: %+v %v", evidence[id], err)
+	}
 	snapshot, err := ImportXiaoxiaoSnapshot([]byte(`{"currency":"CNY","count":1,"data":[`+row+`]}`), XiaoxiaoCatalogScope, time.Now())
 	if err != nil {
 		t.Fatal(err)
@@ -45,6 +49,11 @@ func TestXiaoxiaoLegacyBoundImageBatch(t *testing.T) {
 	if XiaoxiaoImageBatchMaximum(raw) != 4 || XiaoxiaoStatementExecutionProtocol(id, "image_generation", raw) != "openai_images" ||
 		XiaoxiaoExecutionProtocol(id, "image_generation", raw) != "openai_images" || !XiaoxiaoConfirmedImageReservation(id, "image_generation", raw) {
 		t.Fatal("legacy request-priced batch route not recognized")
+	}
+	item := evidence[id]
+	item.StatementProtocol = XiaoxiaoStatementExecutionProtocol(id, "image_generation", snapshot.Models[id])
+	if base := xiaoxiaoStatementBase("image_generation", []byte(`{"operator_request_protocol":"openai_images"}`), item); base == nil || base.PerRequest != "0.13" {
+		t.Fatalf("request price unavailable for markup: %+v", base)
 	}
 	candidate := activationCandidate{Scope: XiaoxiaoCatalogScope, UpstreamModel: id, Capability: "image_generation"}
 	source := PriceSource{ModelID: id, Provider: xiaoxiaoPriceProvider, BillingMode: BillingXiaoxiaoStatement, XiaoxiaoStatementMarkup: "0", Specification: raw}
