@@ -1,0 +1,58 @@
+package generation
+
+import (
+	"context"
+	"testing"
+
+	"github.com/jackc/pgx/v5/pgconn"
+)
+
+func TestDefinitiveUpstreamRejection(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		body   string
+		want   bool
+	}{
+		{400, `{"error":{"code":"invalid_request"}}`, true},
+		{422, `{"message":"invalid input"}`, true},
+		{429, `{"error":"rate limited"}`, true},
+		{502, `{"error":"bad gateway"}`, false},
+		{504, `{"error":"timeout"}`, false},
+		{408, `{"error":"timeout"}`, false},
+		{422, `{"error":null}`, false},
+		{400, `<html>bad request</html>`, false},
+		{200, `{"error":"partial response"}`, false},
+	} {
+		if got := definitiveUpstreamRejection(tc.status, []byte(tc.body)); got != tc.want {
+			t.Errorf("status %d: got %t, want %t", tc.status, got, tc.want)
+		}
+	}
+}
+
+func TestExplicitRejectionClosesOnlyWithoutFinancialEvidence(t *testing.T) {
+	for _, noEvidence := range []bool{true, false} {
+		finalSQL := "SET status='failed',error_code=$2"
+		if noEvidence {
+			finalSQL = "reserved_points=0"
+		}
+		steps := []storeStep{
+			rowStep("FOR NO KEY UPDATE OF u", testUser),
+			rowStep("FOR UPDATE", "0.000000"),
+			writeStep("UPDATE public.upstream_calls"),
+			{sql: "reconciliation_status='not_required'", exec: func([]any) (pgconn.CommandTag, error) {
+				if noEvidence {
+					return pgconn.NewCommandTag("UPDATE 1"), nil
+				}
+				return pgconn.NewCommandTag("UPDATE 0"), nil
+			}},
+			rowStep("SELECT xiaoxiao_statement_quota_per_cny", true),
+			writeStep(finalSQL),
+		}
+		tx := &storeTx{t: t, steps: steps}
+		changed, err := (repository{tx: tx}).markDispatchFailure(context.Background(),
+			dispatchRecord{JobID: testJob, CallID: testCall}, "upstream_rejected", true)
+		if err != nil || !changed || len(tx.steps) != 0 {
+			t.Fatalf("noEvidence=%t: changed=%t err=%v remaining=%d", noEvidence, changed, err, len(tx.steps))
+		}
+	}
+}

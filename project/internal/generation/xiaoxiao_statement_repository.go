@@ -22,6 +22,7 @@ func (r repository) claimXiaoxiaoStatement(ctx context.Context, owner string, d 
 	err = r.tx.QueryRow(ctx, `UPDATE public.upstream_calls c SET xiaoxiao_statement_checked_at=statement_timestamp()
 	 FROM public.generation_jobs j WHERE j.id=$1 AND j.user_id=$2 AND c.id=$3 AND c.job_id=j.id AND c.sequence_no=1
 	 AND (j.status IN ('running','submit_unknown','settlement_pending','succeeded') OR (j.status='failed' AND (j.error_code='DELIVERY_DEADLINE_EXCEEDED' OR c.status='failed'))) AND c.xiaoxiao_statement_quota_per_cny IS NOT NULL
+	 AND c.reconciliation_status<>'not_required'
 	 AND NOT (EXISTS (SELECT 1 FROM public.wallet_ledger l WHERE l.user_id=j.user_id AND l.source_id=j.id AND l.entry_type='generation_charge')
 	 AND EXISTS (SELECT 1 FROM public.xiaoxiao_statement_confirmations f WHERE f.call_id=c.id))
 	 AND COALESCE(c.upstream_request_id,'')=$4 AND c.upstream_model_id=$5 AND COALESCE(`+mediaTaskIDSQL+`,'')=$6
@@ -62,6 +63,7 @@ func (r repository) lockXiaoxiaoSettlement(ctx context.Context, owner string, d 
 	 JOIN public.price_versions p ON `+dispatchPriceJoinSQL+`
 	 WHERE j.id=$1 AND j.user_id=$2 AND c.id=$3 AND (j.status IN ('running','submit_unknown','settlement_pending','succeeded') OR (j.status='failed' AND (j.error_code='DELIVERY_DEADLINE_EXCEEDED' OR c.status='failed'))) AND j.reservation_id IS NULL
 	 AND c.provider='xiaoxiao' AND c.credential_scope='channel:xiaoxiao' AND c.xiaoxiao_statement_quota_per_cny IS NOT NULL
+	 AND c.reconciliation_status<>'not_required'
 	 AND c.observed_result->>'operator_confirmed' IS DISTINCT FROM 'true'
 	 AND c.request_fingerprint=j.request_fingerprint
 	 AND (j.upstream_request_id IS NULL OR j.upstream_request_id=c.upstream_request_id)

@@ -54,6 +54,7 @@ const Join = `
       WHEN j.status IN ('submit_unknown','succeeded') THEN 'unconfirmed' ELSE 'pending' END AS delivery_status,
   CASE WHEN to_jsonb(j)->>'error_code'='` + SettlementAbortedCode + `' THEN 'failed'
        WHEN state_evidence.posted OR (j.status='succeeded' AND j.charged_points=0) THEN 'settled'
+       WHEN j.status='failed' AND state_call.reconciliation_status='not_required' THEN 'not_applicable'
 	        WHEN j.due_points IS NOT NULL THEN 'pending'
 	        WHEN state_evidence.observed AND state_evidence.statement_billing THEN
 	          CASE WHEN state_evidence.has_request THEN 'awaiting_bill' ELSE 'awaiting_evidence' END

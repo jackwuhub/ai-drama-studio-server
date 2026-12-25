@@ -404,6 +404,33 @@ func (s *Service) recordUpstreamFailure(ctx context.Context, d dispatchRecord, s
 	return d, err
 }
 
+// A gateway error or timeout can occur after the provider accepted work.
+// Only an explicit structured client rejection is eligible for early closure.
+func definitiveUpstreamRejection(status int, body []byte) bool {
+	switch status {
+	case 400, 401, 403, 404, 405, 413, 415, 422, 429:
+	default:
+		return false
+	}
+	var envelope map[string]json.RawMessage
+	if json.Unmarshal(body, &envelope) != nil || envelope == nil {
+		return false
+	}
+	for _, key := range []string{"error", "message"} {
+		raw := strings.TrimSpace(string(envelope[key]))
+		if raw == "" || raw == "null" || raw == `""` || raw == "{}" || raw == "[]" {
+			continue
+		}
+		var message string
+		var object map[string]json.RawMessage
+		if json.Unmarshal(envelope[key], &message) == nil && strings.TrimSpace(message) != "" ||
+			json.Unmarshal(envelope[key], &object) == nil && len(object) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 func upstreamFailureCode(status, code string) string {
 	if safe := upstreammedia.SafeMediaFailureCode(code); safe != "" {
 		return safe

@@ -1522,7 +1522,19 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 	if submitErr != nil && (upstreamHTTPStatus >= 400 || statementBilling && d.RequestID == "" && d.TaskID == "") {
 		persist, stop := context.WithTimeout(context.WithoutCancel(work), 10*time.Second)
 		defer stop()
-		d, err = s.recordUpstreamFailure(persist, d, "rejected", "upstream_rejected")
+		if !textResponseSeen && definitiveUpstreamRejection(upstreamHTTPStatus, upstreamErrorBody) {
+			var failed bool
+			err = s.updateDispatch(persist, func(r repository) error {
+				var saveErr error
+				failed, saveErr = r.markDispatchFailure(persist, d, "upstream_rejected", true)
+				return saveErr
+			})
+			if err == nil && failed {
+				d.Status = "failed"
+			}
+		} else {
+			d, err = s.recordUpstreamFailure(persist, d, "rejected", "upstream_rejected")
+		}
 		if err == nil && statementBilling && (d.RequestID != "" || d.TaskID != "") {
 			s.queueXiaoxiaoBilling(req.UserID, d.JobID)
 		}

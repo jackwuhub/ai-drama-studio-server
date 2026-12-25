@@ -94,7 +94,8 @@ func (r repository) pendingDispatchLaneForScope(ctx context.Context, after, lane
 	rows, err := r.tx.Query(ctx, `SELECT j.id::text,j.user_id::text
 		FROM public.generation_jobs j JOIN public.upstream_calls c ON c.job_id=j.id AND c.sequence_no=1
 		LEFT JOIN public.price_versions p ON `+dispatchPriceJoinSQL+`
-		WHERE j.reservation_id IS NULL AND j.error_code IS DISTINCT FROM 'DELIVERY_TIMEOUT_SETTLEMENT_ABORTED' AND `+dispatchProvenanceSQL+`
+		WHERE j.reservation_id IS NULL AND j.error_code IS DISTINCT FROM 'DELIVERY_TIMEOUT_SETTLEMENT_ABORTED'
+		AND NOT (j.status='failed' AND c.reconciliation_status='not_required') AND `+dispatchProvenanceSQL+`
 		AND (j.status IN ('running','settlement_pending','submit_unknown') OR (j.status='succeeded' AND $4='billing' AND `+dispatchStatementPricedSQL+`)
           OR (j.status='failed' AND (j.error_code='DELIVERY_DEADLINE_EXCEEDED' OR c.status='failed') AND $4='billing' AND `+dispatchStatementPricedSQL+`))
 		AND NOT `+needsWorkerBillSQL+`
@@ -251,6 +252,12 @@ func (r repository) markMismatch(ctx context.Context, callID string) error {
 }
 
 func (r repository) markDispatchFailed(ctx context.Context, d dispatchRecord, code string) (bool, error) {
+	return r.markDispatchFailure(ctx, d, code, false)
+}
+
+// explicitRejection is set only for a structured, definitive upstream rejection.
+// The persisted financial evidence is checked again under the same locks.
+func (r repository) markDispatchFailure(ctx context.Context, d dispatchRecord, code string, explicitRejection bool) (bool, error) {
 	// Match the user, job, and call lock order used by settlement.
 	var userID, heldPoints string
 	if err := r.tx.QueryRow(ctx, `SELECT u.id::text FROM public.users u
@@ -269,13 +276,32 @@ func (r repository) markDispatchFailed(ctx context.Context, d dispatchRecord, co
 	if err != nil || tag.RowsAffected() == 0 {
 		return false, err
 	}
+	if explicitRejection {
+		tag, err := r.tx.Exec(ctx, `UPDATE public.upstream_calls c SET reconciliation_status='not_required'
+		 FROM public.generation_jobs j WHERE c.id=$1 AND j.id=c.job_id AND j.id=$2
+		 AND c.status='failed' AND c.observed_result IS NULL AND c.inline_result IS NULL
+		 AND c.consume_raw=0 AND c.refund_raw=0 AND c.reconciliation_status='pending'
+		 AND j.result_reference IS NULL AND j.due_points IS NULL AND j.charged_points=0 AND j.refunded_points=0
+		 AND NOT EXISTS (SELECT 1 FROM public.usage_records u WHERE u.job_id=j.id)
+		 AND NOT EXISTS (SELECT 1 FROM public.xiaoxiao_statement_confirmations f WHERE f.call_id=c.id)
+		 AND NOT EXISTS (SELECT 1 FROM public.wallet_ledger l WHERE l.user_id=j.user_id
+		   AND l.source_id=j.id AND l.entry_type='generation_charge')`, d.CallID, d.JobID)
+		if err != nil {
+			return false, err
+		}
+		if tag.RowsAffected() == 1 {
+			explicitRejection = true
+		} else {
+			explicitRejection = false
+		}
+	}
 	var statementIdentified bool
 	if err := r.tx.QueryRow(ctx, `SELECT xiaoxiao_statement_quota_per_cny IS NOT NULL
 	 AND (NULLIF(upstream_request_id,'') IS NOT NULL OR NULLIF(upstream_task_id,'') IS NOT NULL)
 	 FROM public.upstream_calls WHERE id=$1`, d.CallID).Scan(&statementIdentified); err != nil {
 		return false, err
 	}
-	if statementIdentified {
+	if statementIdentified && !explicitRejection {
 		_, err := r.tx.Exec(ctx, `UPDATE public.generation_jobs SET status='failed',error_code=$2,
 		 completed_at=COALESCE(completed_at,clock_timestamp()),updated_at=clock_timestamp() WHERE id=$1`, d.JobID, code)
 		return err == nil, err
