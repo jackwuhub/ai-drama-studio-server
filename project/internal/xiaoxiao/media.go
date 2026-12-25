@@ -256,7 +256,7 @@ func (c *Client) submitSingleImage(ctx context.Context, path, contentType string
 		}
 	}
 	outputs := make([]upstreammedia.ImageOutput, 0, len(x.Data))
-	for _, image := range x.Data {
+	for index, image := range x.Data {
 		switch {
 		case image.URL != "" && image.Base64 == "" && allowedMediaURL(image.URL, c.mediaHosts):
 			outputs = append(outputs, upstreammedia.ImageOutput{Reference: image.URL})
@@ -270,17 +270,50 @@ func (c *Client) submitSingleImage(ctx context.Context, path, contentType string
 			}
 			outputs = append(outputs, upstreammedia.ImageOutput{Bytes: decoded})
 		default:
-			return invalidImageResponse(ctx, "reference_or_encoding", partial)
+			reason := "url_not_allowed"
+			if image.URL != "" && image.Base64 != "" {
+				reason = "url_and_base64"
+			} else if image.URL == "" {
+				reason = "missing_image_data"
+			}
+			return invalidImageResponse(ctx, "reference_or_encoding", partial,
+				"image_index", index, "reason", reason, "has_url", image.URL != "",
+				"has_base64", image.Base64 != "", "url_check", imageURLDiagnostic(image.URL, c.mediaHosts))
 		}
 	}
 	first := outputs[0]
 	return upstreammedia.NewSynchronousImageResult(id, first.Reference, first.Bytes).WithAdditionalImages(outputs[1:]), nil
 }
 
-// Report only the validation stage. URLs, image bytes, prompts and upstream
-// payloads must never be written to logs.
-func invalidImageResponse(ctx context.Context, stage string, result upstreammedia.ImageResult) (upstreammedia.ImageResult, error) {
-	slog.WarnContext(ctx, "xiaoxiao image response rejected", "stage", stage)
+// Describe the URL check without recording the URL, hostname or query string.
+func imageURLDiagnostic(raw string, hosts []string) string {
+	if raw == "" {
+		return "missing"
+	}
+	if allowedMediaURL(raw, hosts) {
+		return "allowed"
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" {
+		return "invalid_url"
+	}
+	if u.Scheme != "https" {
+		return "not_https"
+	}
+	if !slices.Contains(hosts, u.Hostname()) {
+		return "host_not_allowed"
+	}
+	return "invalid_url"
+}
+
+// URLs, image bytes, prompts and upstream payloads must never be logged.
+func invalidImageResponse(ctx context.Context, stage string, result upstreammedia.ImageResult, details ...any) (upstreammedia.ImageResult, error) {
+	attrs := []any{"stage", stage}
+	if panelGatewayRequestID.MatchString(result.RequestID) {
+		attrs = append(attrs, "upstream_request_id", result.RequestID)
+	}
+	attrs = append(attrs, details...)
+	slog.WarnContext(ctx, "xiaoxiao image response rejected", attrs...)
 	return result, errors.Join(ErrResponse, upstreammedia.ErrResponse)
 }
 
