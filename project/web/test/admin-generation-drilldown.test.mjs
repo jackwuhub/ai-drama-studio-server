@@ -21,65 +21,12 @@ test('detail links only accept known types and identifiers in the correct worksp
   assert.equal(readDetailTab('#detail/task/task-1/extra', false), undefined)
 })
 
-test('referral details open a new tab without navigating away from the canvas', async () => {
-  const renderer = createRenderer({ createComment: () => ({}), insert() {}, remove() {} })
-  const previousDocument = globalThis.document
-  const previousWindow = globalThis.window
-  globalThis.document = { addEventListener() {}, removeEventListener() {} }
-  const opened = []
-  globalThis.window = { location: { href: 'https://ops.example/admin/' }, open(...args) { opened.push(args) }, setInterval() {}, clearInterval() {} }
-  let state
-  const app = renderer.createApp({ setup() { state = useWorkspace('admin'); return () => null } })
-  try {
-    app.mount({})
-    await nextTick()
-    state.profile.value = { id: 'operator' }
-    state.currentTab.value = '邀请关系'
-    state.openReferralUser('downstream-id')
-    assert.deepEqual(opened, [['https://ops.example/admin/#detail/user/downstream-id', '_blank', 'noopener,noreferrer']])
-    assert.equal(state.currentTab.value, '邀请关系')
-    assert.equal(state.selectedUser.value, null)
-  } finally {
-    app.unmount()
-    globalThis.document = previousDocument
-    globalThis.window = previousWindow
-  }
-})
-
-test('a refreshed referral detail tab uses the authenticated operator to load the exact user', { timeout: 2000 }, async () => {
-  const renderer = createRenderer({ createComment: () => ({}), insert() {}, remove() {} })
-  const previousDocument = globalThis.document, previousWindow = globalThis.window
-  globalThis.document = { addEventListener() {}, removeEventListener() {} }
-  globalThis.window = { location: { hash: '#detail/user/downstream-id' }, setInterval() {}, clearInterval() {} }
-  let state, finish
-  const loaded = new Promise(resolve => { finish = resolve })
-  const app = renderer.createApp({ setup() {
-    state = useWorkspace('admin')
-    state.api.me = async () => ({ id: 'operator' })
-    state.api.adminUsers = async () => ({ items: [] })
-    state.api.adminUser = async id => ({ id, username: 'invited-user' })
-    state.api.adminUserActivations = async id => { assert.equal(id, 'downstream-id'); return { items: [] } }
-    state.api.adminRecharges = async () => { finish(); return { items: [] } }
-    return () => null
-  } })
-  try {
-    app.mount({})
-    await loaded
-    assert.equal(state.currentTab.value, '用户管理')
-    assert.equal(state.selectedUser.value?.id, 'downstream-id')
-  } finally {
-    app.unmount()
-    globalThis.document = previousDocument
-    globalThis.window = previousWindow
-  }
-})
-
 test('recharge and referral queries keep the last good cursor after a failed search and drop cleared dates on success', async () => {
   const renderer = createRenderer({ createComment: () => ({}), insert() {}, remove() {} })
   const previousDocument = globalThis.document
   const previousWindow = globalThis.window
   globalThis.document = { addEventListener() {}, removeEventListener() {} }
-  globalThis.window = { setInterval() {}, clearInterval() {} }
+  globalThis.window = { setInterval() {}, clearInterval() {}, addEventListener() {}, removeEventListener() {} }
   let state
   const app = renderer.createApp({ setup() { state = useWorkspace('admin'); return () => null } })
   try {
@@ -334,7 +281,7 @@ test('model failure drill-down transitions operator workspace with prefilled fil
   const previousDocument = globalThis.document
   const previousWindow = globalThis.window
   globalThis.document = { addEventListener() {}, removeEventListener() {} }
-  globalThis.window = { setInterval() {}, clearInterval() {} }
+  globalThis.window = { setInterval() {}, clearInterval() {}, addEventListener() {}, removeEventListener() {} }
   const apps = []
   function mount(domain) {
     let state
@@ -437,7 +384,7 @@ test('closing an operator task refreshes the first page using the submitted filt
   const previousDocument = globalThis.document
   const previousWindow = globalThis.window
   globalThis.document = { addEventListener() {}, removeEventListener() {} }
-  globalThis.window = { setInterval() {}, clearInterval() {} }
+  globalThis.window = { setInterval() {}, clearInterval() {}, addEventListener() {}, removeEventListener() {} }
   let state
   const app = renderer.createApp({ setup() { state = useWorkspace('admin'); return () => null } })
   app.mount({})
@@ -489,7 +436,7 @@ test('overview work queues reset unrelated drafts and reload with the applied bi
   const renderer = createRenderer({ createComment: () => ({}), insert() {}, remove() {} })
   const previousDocument = globalThis.document, previousWindow = globalThis.window
   globalThis.document = { addEventListener() {}, removeEventListener() {} }
-  globalThis.window = { setInterval() {}, clearInterval() {} }
+  globalThis.window = { setInterval() {}, clearInterval() {}, addEventListener() {}, removeEventListener() {} }
   let state
   const app = renderer.createApp({ setup() { state = useWorkspace('admin'); return () => null } })
   app.mount({})

@@ -288,8 +288,8 @@ func TestDownloadResultRedirectHopIsolation(t *testing.T) {
 			wantRequests: 6, wantLookups: 6, wantDials: 6,
 		},
 		{
-			name:         "HTTPS to HTTP denied",
-			locations:    []string{"http://example.com/hop/1"},
+			name:         "unsupported redirect scheme denied",
+			locations:    []string{"ftp://example.com/hop/1"},
 			wantRequests: 1, wantLookups: 1, wantDials: 1,
 		},
 		{
@@ -445,5 +445,30 @@ func TestDownloadResultDeniesPrivateDNSAndUnsafeResponses(t *testing.T) {
 	_, _, err := d.DownloadResult(context.Background(), "image-v1", ImageEdit, func(context.Context) (string, error) { return "https://example.com/html", nil })
 	if err == nil {
 		t.Fatal("accepted private DNS")
+	}
+}
+
+func TestDownloadHTTPResultWithoutCredentials(t *testing.T) {
+	fixture := fixturePNG(t)
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" {
+			t.Error("credentials leaked")
+		}
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(fixture)
+	}))
+	defer plain.Close()
+	tlsServer := testServer(t, func(http.ResponseWriter, *http.Request) {})
+	defer tlsServer.Close()
+	d, _ := testDownloader(t, tlsServer, "example.com")
+	d.dialIP = func(ctx context.Context, pinned string) (net.Conn, error) {
+		if pinned != "127.0.0.1:80" {
+			return nil, ErrDenied
+		}
+		return (&net.Dialer{}).DialContext(ctx, "tcp", plain.Listener.Addr().String())
+	}
+	data, typ, err := d.DownloadResult(t.Context(), "image-v1", ImageEdit, func(context.Context) (string, error) { return "http://example.com/image", nil })
+	if err != nil || typ != "image/png" || !bytes.Equal(data, fixture) {
+		t.Fatal("HTTP result unavailable", err)
 	}
 }

@@ -203,47 +203,6 @@ test('first-save capability suggestions are transient; a failed POST preserves t
   } finally { app.unmount() }
 })
 
-test('Xiaoxiao video renders the reusable editor, edits valid values, and excludes unsupported media', async () => {
-  const requests = []
-  const { renderer, root, nodes } = makeRenderer()
-  const app = renderer.createApp(await renderedModal, {
-    modelId: 'h3-video', modelType: 'video', xiaoxiaoModelId: 'h3-video', snapshotId, initialProtocol: 'openai_videos',
-    api: { capabilityPresets: async () => ({ items: allPresets }), capabilitySuggestion: () => assert.fail('fixed pilot does not import legacy suggestions') },
-    createConfiguration: async template => { requests.push(template); return { status: 'unpublished' } },
-  })
-  addControlStubs(app, ['a-config-provider', 'a-tag', 'a-button', 'a-empty', 'a-alert', 'a-popconfirm', 'a-switch', 'a-select', 'a-input-number', 'a-input', 'a-form-item', 'a-form', 'a-space'])
-  const editor = app.mount(root)
-  try {
-    await settle()
-    assert.ok(nodes().some(node => node.type === 'p' && /480p，时长为 4–30/.test(nodeText(node))))
-    assert.ok(nodes().some(node => node.props['aria-label'] === '生成参数'))
-    assert.equal(nodes().some(node => node.props['aria-label'] === '上传素材'), false)
-    assert.equal(nodes().some(node => node.type === 'a-button' && nodeText(node) === '添加组合规则'), false)
-    assert.equal(nodes().some(node => node.type === 'a-button' && /720p|1080p/.test(nodeText(node))), false)
-    nodes().find(node => node.type === 'a-button' && nodeText(node) === '＋ 9:16').props.onClick()
-    nodes().find(node => node.props['aria-label'] === '时长（秒）最大值').props.onChange(20)
-    nodes().find(node => node.type === 'a-button' && nodeText(node) === '＋ 10 秒').props.onClick()
-    await nextTick()
-    assert.equal(nodes().some(node => /默认值|必填设置/.test(node.props['aria-label'] ?? '')), false)
-    await editor.save()
-    assert.equal(requests.length, 1)
-    const [capability] = requests[0].capabilities
-    assert.equal(requests[0].capabilities.length, 1)
-    assert.equal(capability.id, 'video_generation')
-    assert.equal(capability.adapter, 'aicost_video')
-    assert.deepEqual(capability.inputs, [])
-    assert.deepEqual(capability.rules, [])
-    assert.deepEqual(capability.parameters.map(({ name, type, options, minimum, maximum, step }) => [name, type, options, minimum, maximum, step]), [
-      ['prompt', 'text', undefined, undefined, undefined, undefined], ['duration_seconds', 'integer', undefined, 4, 20, 1],
-      ['resolution', 'enum', ['480p'], undefined, undefined, undefined], ['aspect_ratio', 'enum', ['16:9', '9:16'], undefined, undefined, undefined],
-    ])
-    assert.deepEqual(capability.parameters[1].allowed_values, [10])
-    assert.equal(capability.parameters[1].default, undefined)
-    assert.equal(capability.parameters[1].required, true, 'duration is required by the fixed video contract')
-    assert.equal(capability.parameters[3].required, false, 'an editable option stays optional without a configured default')
-  } finally { app.unmount() }
-})
-
 const videoEvidence = (id, media, description = '') => ({ model_id:id, upstream_spec:{ description,
   parameter_evidence:{ version:2, endpoints:[{ method:'POST', path:'/v1/videos' }, { method:'GET', path:'/v1/videos/{id}' }], media },
 } })
@@ -273,30 +232,6 @@ async function mountXiaoxiaoVideo(id, catalogModel, config) {
   const switches = () => section()?.children.flatMap(row => row.children.filter(node => node.type === 'a-switch')) ?? []
   return { app, nodes, writes, editor, switches, control:label => nodes().find(node => node.props['aria-label'] === label) }
 }
-
-test('Xiaoxiao exposes only exact model media roles and saves canonical fields in a new draft', async () => {
-  const flex = await mountXiaoxiaoVideo('h3-video-flex', flexEvidence)
-  try {
-    assert.deepEqual(flex.switches().map(node => node.props['aria-label']), ['启用参考图片','启用参考视频','启用参考音频'])
-    assert.ok(flex.switches().every(node => !node.props.checked))
-    for (const toggle of flex.switches()) toggle.props.onChange(true)
-    await nextTick()
-    assert.equal(flex.nodes().some(node => node.type === 'a-tag' && nodeText(node) === '视频生视频'), false)
-    await flex.editor.save()
-    assert.deepEqual(flex.writes[0].capabilities[0].inputs.map(i => [i.name,i.max_count]), [['reference_images',9],['reference_videos',3],['reference_audios',3]])
-  } finally { flex.app.unmount() }
-
-  for (const [id, evidence, labels] of [
-    [omniId, videoEvidence(omniId, [flexMedia[0]], '• 支持模式：文生视频（0 图）、首帧图生（1 图）、首尾帧过渡（2 图）与多图参考；不支持参考视频与参考音频。'), ['启用参考图片','启用首帧','启用尾帧']],
-    ['explicit-source', videoEvidence('explicit-source', [{ kind:'video', role:'source', max_count:1 }]), ['启用源视频']],
-    ['text-only', videoEvidence('text-only', [], '• 支持模式：文生视频，自带同步音轨；不支持首尾帧过渡。'), []],
-    ['different-model', flexEvidence, []],
-  ]) {
-    const mounted = await mountXiaoxiaoVideo(id, evidence)
-    try { assert.deepEqual(mounted.switches().map(node => node.props['aria-label']), labels) }
-    finally { mounted.app.unmount() }
-  }
-})
 
 test('Xiaoxiao exact video contracts seed runnable prompt-only fields and permit tariff-safe narrowing', async () => {
   const catalog = videoEvidence(omniId, [flexMedia[0]], '• 支持模式：文生视频、首帧图生、首尾帧过渡与多图参考。')

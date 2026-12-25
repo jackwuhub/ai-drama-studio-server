@@ -299,8 +299,8 @@ func imageURLDiagnostic(raw string, _ []string) string {
 	if err != nil || u.Hostname() == "" {
 		return "invalid_url"
 	}
-	if u.Scheme != "https" {
-		return "not_https"
+	if u.Scheme != "https" && u.Scheme != "http" {
+		return "invalid_scheme"
 	}
 	return "invalid_url"
 }

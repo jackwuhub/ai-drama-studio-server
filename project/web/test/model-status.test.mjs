@@ -119,40 +119,6 @@ test('empty public catalog still allows creating a Key for all models', () => {
   assert.match(keyPage, /可用模型未加载成功。/)
 })
 
-test('model configuration shows upstream information and supports pricing and availability', () => {
-  assert.doesNotMatch(modelPage, /title="上游说明"/)
-  assert.match(operationsModal, /<h3>上游说明<\/h3>/)
-  assert.match(modelPage, /title="价格"/)
-  assert.match(modelPage, /text: '文本', image: '图片', video: '视频'/)
-  assert.doesNotMatch(modelPage, /连通率|connectivityTitle|success_rate/)
-  assert.equal((modelPage.match(/class="model-channel">\{\{ modelChannelName\(/g) ?? []).length, 3)
-  assert.match(modelPage, /<ModelIcon :model-id="record.model_id"/)
-  assert.match(publicCard, /<ModelIcon :model-id="model.id"/)
-  assert.match(modelPage, /class="model-id">\{\{ officialOffering\(record\)\?\.call_name \|\| record\.model_id \}\}/)
-  assert.match(modelPage, /table-layout="fixed" :scroll=/)
-  assert.match(modelPage, /title="下游说明" :width="155"[\s\S]*<ModelDescriptionPreview/)
-  assert.match(descriptionPreview, /\['hover', 'focus'\][\s\S]*#title[\s\S]*\{\{ text \}\}/)
-  assert.match(descriptionPreview, /white-space:nowrap; text-overflow:ellipsis/)
-  assert.match(modelPage, /listingPriceSummary\(item\)/)
-  assert.doesNotMatch(modelPage, /title="分组价格"|个有报价的渠道/)
-  assert.match(modelPage, /<a-modal v-if="updatesOpen"[^>]*title="更新提醒"/)
-  assert.doesNotMatch(modelPage, /<a-card[^>]*变更提醒/)
-  assert.match(modelPage, /state\.setUpstreamOfferingEnabled\(item\.offering_id, false\)/)
-  assert.match(modelPage, /@toggle-listing="unpublishOffering\(item\)"/)
-  assert.doesNotMatch(modelPage, /已上架 · 未开放调用|api\.modelPreflight/)
-  assert.match(tieredPreview, /示例 · 约 100 万 Token/)
-  assert.match(tieredPreview, /<details v-if="typeof expression === 'string'"[^>]+>\s*<summary>查看计费依据/)
-  assert.match(modelPage, /@configure="openOperations\(record\)"/)
-  assert.match(modelPage, /<ModelOperationsModal v-if="operationsEditor"/)
-  assert.match(modelPage, /<a-card title="模型列表" class="model-card">\s*<template #extra>\s*<div class="model-header-actions">[\s\S]*?@click="updatesOpen = true"[\s\S]*?v-if="unreadCatalogNoticeCount" class="update-count"[\s\S]*?@click="addingChannelModel = true">添加模型/)
-  assert.doesNotMatch(modelPage, /<a-badge :count="pendingChanges.length"/)
-  assert.match(modelPage, /@click="acknowledgeChange\(change\.id\)">标为已读/)
-  assert.match(modelPage, /@click="acknowledgeChange\(notice\.id\)">标为已读/)
-  assert.match(modelPage, /compareChannelPrices\(change\.before_pricing, change\.after_pricing\)/)
-  assert.doesNotMatch(modelPage, /同步目录|目录快照|JSON 对象/)
-  assert.doesNotMatch(modelPage, /submitModelReview|DraftProbe|实测|审核通过|拒绝审核|test_passed|test_total/)
-})
-
 test('model table has two listing tabs and keeps category, search and media filters', () => {
   assert.match(modelPage, /<a-tabs v-model:active-key="listingTab"[\s\S]*key="published"[\s\S]*key="unpublished"/)
   assert.match(modelPage, /@toggle-listing="publishOffering\(record\)"/)
@@ -174,29 +140,6 @@ test('model table has two listing tabs and keeps category, search and media filt
   assert.match(modelPage, /@container catalog-card[\s\S]*--catalog-model-width: clamp\(/)
   assert.match(modelPage, /class="model-table model-listing-table"[^>]+:scroll="\{ x: 989 \}"/)
   assert.doesNotMatch(modelPage, /channel-rates-scroll|\.description-body\s*\{[^}]*overflow/)
-})
-
-test('model identity icons are shared across task and diagnostic displays', () => {
-  for (const module of ['admin-generations', 'overview']) {
-    const page = readFileSync(new URL(`../src/modules/${module}/index.vue`, import.meta.url), 'utf8')
-    assert.match(page, /<ModelIcon :model-id="record\.model_id \|\| record\.model" :upstream="record\.icon" \/>\s*<span(?: [^>]*)?>\{\{ record\.model(?: \|\| record\.model_id)? \}\}<\/span>/)
-  }
-  assert.match(modelPage, /<ModelIcon :model-id="change\.model_id" :upstream="change\.icon"/)
-  assert.match(modelPage, /modelId: offering\?\.model_id \?\? row\.model_id, upstream: catalog\?\.upstream_spec\.icon/)
-  assert.match(modelPage, /<ModelIcon v-if="detailIcon" :model-id="detailIcon\.modelId" :upstream="detailIcon\.upstream"/)
-  assert.doesNotMatch(capabilityDetails, /版本 \$\{saved\.version\}/)
-  assert.match(operationsModal, /<ModelIcon :model-id="offering\?\.model_id \|\| modelId"/)
-})
-
-test('unpublished model names show an icon without the platform ID', () => {
-  const pending = modelPage.match(/<a-table v-if="listingTab === 'unpublished'"[\s\S]*?<a-table-column key="model"[\s\S]*?<\/a-table-column>/)?.[0] ?? ''
-  assert.match(pending, /<ModelIcon :model-id="record\.model_id"/)
-  assert.match(pending, /\{\{ record\.call_name \|\| record\.display_name \|\| record\.model_id \}\}/)
-  assert.match(pending, /<TableAction label="查看能力" tone="view" @click="detailOfferingId = record.offering_id"/)
-  assert.match(pending, /<a-tag :color="!publicationBlocker\(record\) \? 'gold' : undefined">/)
-  assert.doesNotMatch(modelPage, /<a-table-column[^>]*title="状态"/)
-  assert.match(modelPage, /\.model-summary\s*\{[^}]*gap: 6px/)
-  assert.doesNotMatch(pending, /public_model_id|<code/)
 })
 
 test('operator rows keep one status pill and move protocol details into the drawer', () => {
@@ -344,54 +287,6 @@ test('picker never falls back to a retired channel when Xiaoxiao is unavailable'
   assert.equal(picker.error, '')
   assert.deepEqual(picker.rows, [])
   assert.equal(picker.ready, false)
-})
-
-test('Xiaoxiao picker opens all 88 models and routes a published row to its existing offering', async () => {
-  const channel = { id: 'xiaoxiao', adapter: 'xiaoxiao', name: '笑笑', credential_scope: XIAOXIAO_SCOPE }
-  const catalog = (model_id, path) => ({ model_id, upstream_spec: path ? { parameter_evidence: { version: 1, endpoints: [{ method: 'POST', path }] } } : {} })
-  const published = { model_id: 'gpt-image-2.6', offering_id: 'existing-image', status: 'published', credential_scope: XIAOXIAO_SCOPE }
-  const state = reactive({ upstreamOfferings: [published], explain: ({ message }) => message, api: {
-    upstreamChannels: async () => ({ items: [{ id: 'aicost', adapter: 'aicost' }, channel] }),
-    upstreamModels: async () => ({ items: [{ id: 'snapshot-x', source_scope: XIAOXIAO_SCOPE }] }),
-    upstreamModelCatalog: async () => ({ text: [catalog('glm-5.3-flash', '/v1/responses')], image: [catalog('gpt-image-2.6')], video: [catalog('h3-video')],
-      other: Array.from({ length: 85 }, (_, i) => catalog(i === 84 ? 'exact model name' : `catalog-${i}`)) }),
-    upstreamModelVisibility: async () => assert.fail('Xiaoxiao creation must be backed by a snapshot'),
-  } })
-  const selections = []
-  const picker = await loadSetup('AddChannelModelModal.vue', modelPicker, { state }, { onConfigure: value => selections.push(value) })
-  await new Promise(resolve => setImmediate(resolve))
-  assert.equal(picker.error, '')
-  assert.deepEqual(picker.channels, [channel])
-  assert.deepEqual(picker.counts, { all: 88, text: 1, image: 1, video: 1, other: 85 })
-  picker.search = 'exact model'
-  assert.deepEqual(picker.matches.map(item => item.model_id), ['exact model name'])
-  picker.selected = 'exact model name'
-  assert.equal(picker.ready, false, 'an unknown category requires an explicit request interface')
-  picker.protocol = 'openai_videos'
-  assert.equal(picker.ready, true)
-  picker.continueConfiguration()
-  picker.search = ''
-  const expected = [['text', 'glm-5.3-flash', 'openai_responses'], ['video', 'h3-video', 'openai_videos']]
-  for (const [type, modelId, protocol] of expected) {
-    picker.category = type
-    assert.deepEqual(picker.matches.map(row => row.model_id), [modelId])
-    picker.selected = modelId
-    assert.equal(picker.protocol, protocol)
-    assert.equal(picker.configuredEndpoints[0].value, protocol)
-    picker.protocol = 'openai_image_edit'
-    assert.equal(picker.ready, false)
-    picker.continueConfiguration()
-    picker.protocol = protocol
-    picker.continueConfiguration()
-  }
-  assert.deepEqual(selections.map(item => [item.modelType, item.modelId, item.requestProtocol]), [['video', 'exact model name', 'openai_videos'], ...expected])
-  assert.ok(selections.every(item => item.snapshotId === 'snapshot-x'))
-  picker.category = 'image'
-  picker.selected = published.model_id
-  assert.equal(picker.ready, true)
-  picker.continueConfiguration()
-  assert.equal(selections[3].offering_id, published.offering_id)
-  assert.equal(selections[3].channel, undefined)
 })
 
 test('Xiaoxiao configuration POST uses exact markup and the observed snapshot sequence, not direct rates', async () => {

@@ -231,7 +231,7 @@ func (r *Registry) ValidateResultURL(model string, endpoint Endpoint, raw string
 // resolved public addresses for every hop.
 func ValidateResultURL(raw string) error {
 	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" {
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" {
 		return ErrDenied
 	}
 	return ValidateURL(raw, []string{u.Hostname()})

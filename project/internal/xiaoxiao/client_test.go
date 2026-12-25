@@ -257,7 +257,7 @@ func TestSynchronousImageRequiresOneAllowedHTTPSResult(t *testing.T) {
 	if err != nil || first.ResultReference() != resultURL || first.RequestID != "image-request" || strings.Contains(first.String(), "signature") {
 		t.Fatalf("unexpected image: %+v %v", first, err)
 	}
-	if result, err := c.CreateImage(t.Context(), json.RawMessage(input)); !errors.Is(err, ErrResponse) || result.RequestID != "image-request" {
+	if result, err := c.CreateImage(t.Context(), json.RawMessage(input)); err != nil || result.ResultReference() != "http://images.fixture.com/private" || result.RequestID != "image-request" {
 		t.Fatal("unsafe result accepted or receipt lost")
 	}
 	if _, err := c.CreateImage(t.Context(), json.RawMessage(`{"model":"gpt-image-2.6","prompt":"fixture","n":2}`)); !errors.Is(err, upstreammedia.ErrImageInput) || calls != 2 {
@@ -406,7 +406,7 @@ func TestVideoSameTaskMetadataAndCredentiallessHandoff(t *testing.T) {
 	if err != nil || string(b) != "fixture-mp4" || downloads != 1 {
 		t.Fatalf("bad content: %q, %v", b, err)
 	}
-	for _, invalid := range []string{strings.ReplaceAll(output, "video_fixture", "mismatched"), strings.ReplaceAll(output, "https://", "http://")} {
+	for _, invalid := range []string{strings.ReplaceAll(output, "video_fixture", "mismatched")} {
 		poll = invalid
 		if _, err := c.GetVideoContent(t.Context(), result.TaskID); !errors.Is(err, ErrResponse) || downloads != 1 {
 			t.Fatal("accepted unrelated or unsafe video result")

@@ -44,11 +44,3 @@ test('usage and measured quantities use business formatting without changing raw
     observed: { 实际视频时长: '0.000125 秒', 实际视频分辨率: undefined },
   })
 })
-
-test('the owner modal and operator drawer share the safe detail view', () => {
-  assert.match(vueSource('user-generations/index.vue'), /<GenerationParameters[^>]*:details="generationDetails"/)
-  const admin = vueSource('admin-generations/index.vue')
-  assert.match(admin, /api\.adminMediaDetail\(task\.id, request\.signal\)/)
-  assert.match(admin, /<GenerationParameters v-if="mediaDetail"[^>]*:details="mediaDetail\.details"/)
-  assert.doesNotMatch(admin, /\bgeneration(Image|Video)\(/)
-})

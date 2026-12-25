@@ -260,7 +260,7 @@ func TestProbeVideoUsesExactModelOriginalIDAndProtectedContent(t *testing.T) {
 	if err != nil || !bytes.Equal(content, mp4) || posts != 1 || polls != 2 || downloads != 1 {
 		t.Fatal("invalid video download", err)
 	}
-	for _, invalid := range []string{strings.Replace(complete, id, "wrong", 1), strings.Replace(complete, "https:", "http:", 1)} {
+	for _, invalid := range []string{strings.Replace(complete, id, "wrong", 1)} {
 		poll = invalid
 		if _, err := c.ProbeVideoContent(t.Context(), result.TaskID); !errors.Is(err, ErrResponse) || downloads != 1 {
 			t.Fatal("invalid video receipt led to download")

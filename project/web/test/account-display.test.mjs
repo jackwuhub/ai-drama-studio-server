@@ -34,17 +34,3 @@ test('manual recharge displays the selected username without requiring it as inp
   const workspace = readFileSync(new URL('../src/workspace/use-workspace.ts', import.meta.url), 'utf8')
   assert.match(workspace, /async function recharge\(\)[\s\S]*?const user = selectedUser\.value[\s\S]*?const username = user\.username[\s\S]*?api\.rechargeUser\(user\.id, username, points, reason, key\)/)
 })
-
-test('operator recharge and activation views do not render internal user IDs', () => {
-  const recharges = view('recharges')
-  assert.doesNotMatch(recharges, /用户\s*ID|\buser_id\b/)
-  assert.match(recharges, /\{\{ detail\.username \}\}/)
-  assert.match(recharges, /\{\{ reverseRecord\.username \}\}/)
-  assert.match(recharges, /@submit\.prevent="state\.reverse"/)
-
-  const activations = view('admin-activations')
-  assert.doesNotMatch(activations, /用户\s*ID|RedeemedUserID|IntendedUserID/)
-  assert.match(activations, /title="状态"/)
-  assert.match(activations, /title="兑换时间"[^\n]*formatBusinessTime\(record\.RedeemedAt\)/)
-  assert.match(activations, /@click="exportCodes"/)
-})

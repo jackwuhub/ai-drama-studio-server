@@ -616,7 +616,7 @@ func (s *Service) Content(ctx context.Context, userID, keyID, jobID string) ([]b
 		if data, mime, err := s.ResultAssets.ReadResult(o.Reference); err == nil {
 			return data, mime, nil
 		}
-		if d.TaskID == "" && strings.HasPrefix(o.Reference, "https://") {
+		if d.TaskID == "" && (strings.HasPrefix(o.Reference, "https://") || strings.HasPrefix(o.Reference, "http://")) {
 			// A synchronous image may supply an allowed URL without a task ID.
 			// Revalidate the original reference against the frozen host contract.
 			var provider any

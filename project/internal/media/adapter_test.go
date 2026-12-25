@@ -183,8 +183,11 @@ func TestResultURLAcceptsNewHostWithoutChangingInputPolicy(t *testing.T) {
 	if err := r.ValidateResultURL("image-v1", ImageEdit, "https://new-cdn.example.org/image.png"); err != nil {
 		t.Fatal(err)
 	}
-	if r.ValidateResultURL("image-v1", ImageEdit, "http://new-cdn.example.org/image.png") == nil {
-		t.Fatal("insecure download accepted")
+	if err := r.ValidateResultURL("image-v1", ImageEdit, "http://new-cdn.example.org/image.png"); err != nil {
+		t.Fatal(err)
+	}
+	if r.ValidateResultURL("image-v1", ImageEdit, "ftp://new-cdn.example.org/image.png") == nil {
+		t.Fatal("unsupported scheme accepted")
 	}
 	if ValidateURL("https://new-cdn.example.org/image.png", []string{"assets.vendor.example.org"}) == nil {
 		t.Fatal("input allowlist bypassed")

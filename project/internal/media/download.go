@@ -58,7 +58,7 @@ func (d *Downloader) DownloadResult(ctx context.Context, model string, endpoint 
 	if err != nil {
 		return nil, "", err
 	}
-	if err := d.registry.ValidateResultURL(model, endpoint, raw); err != nil || !strings.HasPrefix(raw, "https://") {
+	if err := d.registry.ValidateResultURL(model, endpoint, raw); err != nil {
 		return nil, "", ErrDenied
 	}
 
@@ -74,7 +74,7 @@ func (d *Downloader) DownloadResult(ctx context.Context, model string, endpoint 
 			return nil, "", ErrDenied
 		}
 		raw, err = checkResultRedirect(raw, location)
-		if err != nil || !strings.HasPrefix(raw, "https://") {
+		if err != nil {
 			return nil, "", ErrDenied
 		}
 	}
@@ -86,7 +86,7 @@ func (d *Downloader) DownloadResult(ctx context.Context, model string, endpoint 
 // DialContext, so a second resolution cannot redirect a connection to an intranet.
 func (d *Downloader) fetchHop(ctx context.Context, raw string) ([]byte, string, string, error) {
 	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" {
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" {
 		return nil, "", "", ErrDenied
 	}
 	lookupIP := d.lookupIP
@@ -107,13 +107,17 @@ func (d *Downloader) fetchHop(ctx context.Context, raw string) ([]byte, string, 
 		}
 	}
 	ip := answers[0].IP.String()
-	pinned := net.JoinHostPort(ip, "443")
+	port := "443"
+	if u.Scheme == "http" {
+		port = "80"
+	}
+	pinned := net.JoinHostPort(ip, port)
 	dialer := &net.Dialer{Timeout: 5 * time.Second}
 	tr := &http.Transport{
 		Proxy: nil, DisableKeepAlives: true, DisableCompression: true,
 		TLSClientConfig: d.tlsConfig, TLSHandshakeTimeout: 5 * time.Second,
 		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
-			if address != net.JoinHostPort(u.Hostname(), "443") || network != "tcp" {
+			if address != net.JoinHostPort(u.Hostname(), port) || network != "tcp" {
 				return nil, errors.New("unexpected media destination")
 			}
 			if d.dialIP != nil {
