@@ -27,3 +27,20 @@ func TestLiveTextWaitsForConnectionAndDrainsOnDisconnect(t *testing.T) {
 		t.Fatal("disconnected caller left upstream work running indefinitely")
 	}
 }
+
+func TestLiveImageContinuesAfterCallerDisconnects(t *testing.T) {
+	caller, disconnect := context.WithCancel(t.Context())
+	work, stop := (&Service{}).liveImageContext(caller, dispatchRecord{Capability: "image_generation"})
+	defer stop()
+	disconnect()
+	if _, hasDeadline := work.Deadline(); hasDeadline {
+		t.Fatal("image generation has a fixed deadline")
+	}
+	if err := work.Err(); err != nil {
+		t.Fatalf("caller disconnection canceled image generation: %v", err)
+	}
+	stop()
+	if work.Err() == nil {
+		t.Fatal("image work did not stop when explicitly canceled")
+	}
+}

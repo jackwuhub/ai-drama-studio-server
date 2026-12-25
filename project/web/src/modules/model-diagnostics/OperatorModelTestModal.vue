@@ -4,6 +4,7 @@ import { ApiError } from '../../api/client'
 import type { CapabilityTemplate, ModelCapability } from '../../api/model-templates'
 import type { OperatorConfiguredTestMode, OperatorModelTest, OperatorModelTestOptions, OperatorModelTestRequest, OperatorModelTestSkill, OperatorModelTestSkillOptions } from '../../api/types'
 import CapabilityFields from '../../components/capabilities/CapabilityFields.vue'
+import SmoothProgress from '../../components/SmoothProgress.vue'
 import type { WorkspaceState } from '../../workspace/use-workspace'
 import { formatBusinessNumber, formatBusinessPercent } from '../../shared/business-number'
 import { randomUUID } from '../../shared/uuid'
@@ -463,7 +464,7 @@ function prepareAnother() {
 
       <div v-if="progress" class="test-stage" role="status">
          <span><strong>测试进度：</strong>{{ progress.label }}<template v-if="progress.percent !== undefined">（上游 {{ formatBusinessPercent(progress.percent) }}）</template></span>
-        <progress v-if="isRunning || test?.status === 'succeeded'" :value="test?.status === 'succeeded' ? 100 : progress.percent" max="100" aria-label="模型测试进度" />
+        <SmoothProgress v-if="isRunning || test?.status === 'succeeded'" class="test-progress" :percent="test?.status === 'succeeded' ? 100 : progress.percent" label="模型测试进度" />
       </div>
       <template v-if="test && !recovering">
         <a-alert v-if="issue" :type="issue.type" show-icon :message="issue.message" :description="issue.description || undefined" />
@@ -508,5 +509,5 @@ function prepareAnother() {
 .test-input-error { grid-column: 1 / -1; }
 @container (max-width: 650px) { .test-form.with-skill-panel { grid-template-columns: minmax(0, 1fr); } }
 .test-stage { display: grid; gap: 4px; min-height: 24px; }
-.test-stage progress { width: 100%; height: 12px; accent-color: var(--pro-primary); }
+.test-progress { --progress-height: 12px; }
 </style>

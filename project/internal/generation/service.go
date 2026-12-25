@@ -1259,6 +1259,8 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 	var cancel context.CancelFunc
 	if d.Capability == "text" && req.TextProtocol != "" {
 		work, cancel = s.liveTextContext(ctx, d)
+	} else if d.Capability == "image_generation" || d.Capability == "image_edit" {
+		work, cancel = s.liveImageContext(ctx, d)
 	} else if d.Capability == "text" {
 		// Legacy session routes keep a bounded budget.
 		work, cancel = context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)

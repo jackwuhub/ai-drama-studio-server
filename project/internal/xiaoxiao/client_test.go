@@ -534,3 +534,19 @@ func TestCatalogVideoAspectAndPromptBoundsReachWire(t *testing.T) {
 		}
 	}
 }
+
+func TestImageRequestsHaveNoTotalHTTPDeadline(t *testing.T) {
+	for _, path := range []string{imageGenerationPath, imageEditPath} {
+		t.Run(path, func(t *testing.T) {
+			client := &Client{token: "fixture", http: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if _, ok := req.Context().Deadline(); ok {
+					t.Error("image HTTP request has a total deadline")
+				}
+				return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{}`))}, nil
+			})}}
+			if _, _, err := client.request(context.Background(), http.MethodPost, path, []byte(`{}`)); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}

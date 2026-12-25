@@ -17,7 +17,7 @@ import (
 const unconfirmedTimeoutPredicate = `j.reservation_id IS NULL AND ` + dispatchProvenanceSQL + `
  AND ((j.status='submit_unknown' AND c.status='unknown') OR (j.status='submitting' AND c.status='submitting'))
  AND NOT (j.status='submit_unknown' AND ` + mediaCapabilitySQL + `)
- AND CASE WHEN j.error_code='UPSTREAM_RESULT_UNTRACEABLE' OR (j.status='submitting' AND j.capability='text') THEN GREATEST(c.submitted_at,j.updated_at)
+ AND CASE WHEN j.error_code='UPSTREAM_RESULT_UNTRACEABLE' OR j.status='submitting' THEN GREATEST(c.submitted_at,j.updated_at)
   ELSE COALESCE(c.submitted_at,j.updated_at) END <= statement_timestamp()-CASE
   WHEN j.status='submit_unknown' AND j.capability='text' AND j.reserved_points=0 THEN interval '2 minutes'
   WHEN j.status='submitting' AND j.capability='text' AND j.reserved_points=0 THEN interval '5 minutes'
@@ -30,8 +30,8 @@ const unconfirmedTimeoutPredicate = `j.reservation_id IS NULL AND ` + dispatchPr
  AND NOT EXISTS (SELECT 1 FROM public.usage_records u WHERE u.job_id=j.id)`
 
 // A persisted upstream ID is proof of traceability, not delivery or a charge.
-// A synchronous text dispatch advances updated_at while it still owns the
-// upstream connection. Other submissions retain their bounded dispatch window.
+// Live synchronous text and image dispatches advance updated_at while
+// waiting for the upstream connection.
 const recoverableSubmissionPredicate = `j.reservation_id IS NULL AND ` + dispatchProvenanceSQL + `
  AND j.status='submitting' AND c.status='submitting'
  AND GREATEST(c.submitted_at,j.updated_at) <= statement_timestamp()-CASE

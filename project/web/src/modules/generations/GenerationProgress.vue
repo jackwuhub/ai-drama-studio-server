@@ -3,6 +3,7 @@ import { computed, onMounted, onScopeDispose, ref } from 'vue'
 import type { Generation } from '../../api/types'
 import { formatBusinessNumber, formatBusinessPercent } from '../../shared/business-number.ts'
 import { taskDeliveryProgressLabel } from './status.ts'
+import SmoothProgress from '../../components/SmoothProgress.vue'
 
 const props = defineProps<{ task: Generation }>()
 const activeStatuses = new Set(['reserved', 'submitting', 'queued', 'pending', 'running', 'processing', 'in_progress', 'submit_unknown', 'settlement_pending'])
@@ -42,7 +43,7 @@ const elapsed = computed(() => {
 <template>
   <div class="generation-progress" :class="{ failed: task.delivery_status === 'failed' || (!task.delivery_status && task.status === 'failed') }">
     <div class="progress-label"><span>{{ label }}</span><span v-if="percent !== undefined">{{ formatBusinessPercent(percent) }}</span></div>
-    <progress v-if="showBar" :value="percent" max="100" :aria-label="label" />
+    <SmoothProgress v-if="showBar" class="progress-bar" :percent="percent" :label="label" />
     <div v-if="elapsed" class="muted progress-elapsed">{{ elapsed }}</div>
   </div>
 </template>
@@ -50,7 +51,7 @@ const elapsed = computed(() => {
 <style scoped>
 .generation-progress { min-width: 0; }
 .progress-label { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; overflow-wrap: anywhere; }
-progress { display: block; width: 100%; height: 7px; margin-top: 6px; accent-color: var(--pro-primary); }
+.progress-bar { margin-top: 6px; }
 .progress-elapsed { margin-top: 4px; font-size: 12px; font-variant-numeric: tabular-nums; }
 .failed .progress-label { color: var(--pro-danger, #cf1322); }
 </style>

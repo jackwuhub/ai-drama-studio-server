@@ -301,6 +301,8 @@ Authorization: Bearer <access_token>
 
 `200` 返回 `items`、`next_cursor`、`status_counts`。`type` 区分 `text`、`image`、`video`；`status` 为任务流转状态，`delivery_status`（`pending`、`delivered`、`unconfirmed`、`failed`、`closed`）与 `settlement_status`（`awaiting_evidence`、`awaiting_bill`、`pending`、`settled`、`not_applicable`）分别说明交付和账务。`actual_charged_points` 或 `due_points` 为 `null` 代表该金额尚无依据，不是 0。存在 `progress` 时显示进度。翻页须沿用筛选条件及 `next_cursor`。
 
+同步图片生成和编辑等待完整上游响应时没有固定总时限。用户断开连接后仍继续处理，完成后可通过原任务查询和下载。结果链接有有效期，任务进程重启或上游断流后可能无法取回同步图片，平台按原单核账，不自动重发。
+
 已关联上游任务 ID 的图片和视频继续按原任务状态更新，平台不会因运行过久自动关单。临时查单超时不会使原任务终止；上游没有提供百分比时，只显示状态，不推算进度。
 
 运营端 `GET /api/v1/admin/generations` 的可选 `status_reason` 和 `review_reason` 是平台归类的原因代码，不是上游原始报错。例如 `submit_timeout_unconfirmed` 是平台未确认上游受理而结束；`charged_undelivered` 是已入账但交付未确认。用 `settlement_status` 查询财务待办；其中账务 `failed` 表示人工终止了未核实的结算，未扣款、上游费用仍未知，与任务交付状态独立。`needs_review=true` 查询与运营概览一致的交付待办；详情的 `can_close` / `can_manually_settle` 分别控制可用操作。

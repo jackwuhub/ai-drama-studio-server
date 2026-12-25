@@ -147,11 +147,11 @@ func (r repository) readDispatch(ctx context.Context, userID, keyID, jobID strin
 	return d, err
 }
 
-func (r repository) touchLiveText(ctx context.Context, d dispatchRecord) error {
+func (r repository) touchLiveDispatch(ctx context.Context, d dispatchRecord) error {
 	_, err := r.tx.Exec(ctx, `UPDATE public.generation_jobs j SET updated_at=clock_timestamp()
-	 WHERE j.id=$1 AND j.capability='text' AND j.status IN ('submitting','running')
+	 WHERE j.id=$1 AND j.capability=$3 AND j.status IN ('submitting','running')
 	 AND EXISTS (SELECT 1 FROM public.upstream_calls c WHERE c.id=$2 AND c.job_id=j.id
-	 AND c.status IN ('submitting','running') AND c.observed_result IS NULL)`, d.JobID, d.CallID)
+	 AND c.status IN ('submitting','running') AND c.observed_result IS NULL)`, d.JobID, d.CallID, d.Capability)
 	return err
 }
 

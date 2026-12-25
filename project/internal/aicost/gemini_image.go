@@ -88,9 +88,7 @@ func (c *Client) submitGeminiImage(ctx context.Context, path string, payload []b
 	if c == nil || c.http == nil || c.http.Transport == nil || c.token == "" {
 		return ImageResult{}, ErrCredential
 	}
-	submitCtx, cancel := context.WithTimeout(ctx, imageSubmitTimeout)
-	defer cancel()
-	req, err := http.NewRequestWithContext(submitCtx, http.MethodPost, c.endpoint+path, bytes.NewReader(payload))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint+path, bytes.NewReader(payload))
 	if err != nil {
 		return ImageResult{}, ErrTransport
 	}

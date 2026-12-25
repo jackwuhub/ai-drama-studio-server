@@ -146,7 +146,8 @@ func (c *Client) requestWithContentType(ctx context.Context, method, path, conte
 	switch {
 	case path == "/v1/chat/completions": // Existing non-streaming protocol owns the caller's deadline.
 	case path == imageGenerationPath || path == imageEditPath:
-		client.Timeout = 160 * time.Second
+		// Synchronous images may take a long time before sending any bytes.
+		client.Timeout = 0
 	default:
 		client.Timeout = 15 * time.Second
 	}

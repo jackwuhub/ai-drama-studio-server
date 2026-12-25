@@ -15,7 +15,6 @@ import (
 	"net/textproto"
 	"net/url"
 	"strings"
-	"time"
 
 	"ai-drama-studio-server/internal/requestlimit"
 )
@@ -23,7 +22,6 @@ import (
 const (
 	maxImageRequestBytes  = requestlimit.GenerationBytes
 	maxImageResponseBytes = 16 << 20 // synchronous responses can contain a base64-encoded image
-	imageSubmitTimeout    = 160 * time.Second
 	maxImageIDBytes       = 128
 	maxImageURLBytes      = 4096
 )
@@ -132,7 +130,7 @@ func (c *Client) submitImage(ctx context.Context, path, contentType string, payl
 	req.Header.Set("Accept", "application/json")
 
 	client := *c.http
-	client.Timeout = imageSubmitTimeout
+	client.Timeout = 0 // Image generation can wait for the upstream response indefinitely.
 	resp, err := client.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
