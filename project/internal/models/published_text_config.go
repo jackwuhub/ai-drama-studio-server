@@ -98,6 +98,7 @@ type TextTemperatureRule struct {
 	Minimum  *float64 `json:"minimum,omitempty"`
 	Maximum  *float64 `json:"maximum,omitempty"`
 	Required bool     `json:"required,omitempty"`
+	Default  *float64 `json:"default,omitempty"`
 }
 
 // MaxTextImageBytes bounds one decoded inline image, not the whole request.
@@ -212,6 +213,7 @@ func freezeTextConfiguration(frozen []byte, version int64, raw []byte) ([]byte, 
 				if !readTemperatureValue(f.Default, &defaultValue) || defaultValue != nil && !rule.Accepts(*defaultValue) {
 					return nil, unsupported
 				}
+				rule.Default = defaultValue
 				temperatures[wire] = rule
 			default:
 				return nil, unsupported

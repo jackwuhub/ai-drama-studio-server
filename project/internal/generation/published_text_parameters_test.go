@@ -7,6 +7,19 @@ import (
 	"ai-drama-studio-server/internal/models"
 )
 
+func TestConfiguredTemperatureDefaultUsesNativeWire(t *testing.T) {
+	value := 0.7
+	rules := map[string]models.TextTemperatureRule{wireGeminiText: {Default: &value, Required: true}}
+	body := map[string]json.RawMessage{"generationConfig": json.RawMessage(`{"maxOutputTokens":100}`)}
+	if err := validateTextTemperature(TextGemini, body, rules); err != nil {
+		t.Fatal(err)
+	}
+	config, err := geminiConfig(body)
+	if err != nil || string(config["temperature"]) != "0.7" || string(config["maxOutputTokens"]) != "100" || body["temperature"] != nil {
+		t.Fatalf("incorrect native temperature: %s (%v)", body["generationConfig"], err)
+	}
+}
+
 func TestConfiguredTemperatureRejectsOnlyOnConfiguredProtocol(t *testing.T) {
 	lo, hi := .2, .8
 	rules := map[string]models.TextTemperatureRule{wireOpenAIChat: {Minimum: &lo, Maximum: &hi, Required: true}}

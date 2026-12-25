@@ -34,7 +34,7 @@ func TestPublishedParametersDoNotPromiseIncompatibleVideoSeconds(t *testing.T) {
 	item.Parameters = map[string]any{"count": map[string]any{"minimum": float64(5), "maximum": float64(15)}, "resolution": "720p", "aspect_ratio": "1:1"}
 	projectPublicCapabilities(&item, compatible, false)
 	got, err = json.Marshal(item.Parameters)
-	if err != nil || string(got) != `{"count":{"maximum":15,"minimum":5,"required":true},"reference_image":true,"resolution":"720p"}` || len(item.API) != 1 || item.API[0].MediaInputs["audios"] != 1 {
+	if err != nil || string(got) != `{"reference_image":true,"resolution":"720p","seconds":{"maximum":15,"minimum":5,"required":true}}` || len(item.API) != 1 || item.API[0].MediaInputs["audios"] != 1 {
 		t.Fatalf("compatible route was not advertised: %s %#v %v", got, item.API, err)
 	}
 	if got := apiCapabilities("video_generation", []byte(`{"raw_video_sources":{"videos":999}}`)); len(got) != 0 {
@@ -49,5 +49,15 @@ func TestPublishedTextLimitAndStreamingAreFromFrozenWireOnly(t *testing.T) {
 	got, err := json.Marshal(item)
 	if err != nil || item.MaxOutputTokens != 4096 || len(item.Parameters) != 1 || item.Parameters["stream"] != true || len(item.API) != 2 || item.API[1].Streaming || strings.Contains(string(got), "not for the public") {
 		t.Fatalf("unexpected text projection: %s %v", got, err)
+	}
+}
+
+func TestPublishedTextTemperatureIsPerNativeProtocol(t *testing.T) {
+	frozen := []byte(`{"platform_text_config_version":1,"activation_max_output_tokens":4096,"text_wire_protocols":["openai_chat","gemini_generate_content"],"platform_text_temperature":{"openai_chat":{"minimum":0.2,"maximum":0.8,"required":true},"gemini_generate_content":{"maximum":1,"default":0.7}}}`)
+	item := PublicModel{Capability: "text", API: apiCapabilities("text", frozen)}
+	projectPublicCapabilities(&item, frozen, false)
+	if len(item.API) != 3 || item.API[0].Temperature == nil || !item.API[0].Temperature.Required ||
+		item.API[1].Temperature == nil || item.API[1].Temperature.Default == nil || *item.API[1].Temperature.Default != 0.7 {
+		t.Fatalf("incorrect protocol temperature projection: %+v", item.API)
 	}
 }

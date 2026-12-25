@@ -58,6 +58,26 @@ test('guide token limits are formatted only in prose; the copied request stays e
   assert.equal(JSON.parse(guideConnection(chat, 'published-model', PUBLIC_GATEWAY).json).max_tokens, 87654)
 })
 
+test('text temperature follows each native protocol and keeps decimal values', () => {
+  const routes = guideModel({ capability: 'text', api: [
+    { ...route('openai_chat', '/v1/chat/completions'), temperature: { minimum: 0.2, maximum: 0.8, required: true } },
+    { ...route('gemini_generate_content', '/v1beta/models/{id}:generateContent'), temperature: { maximum: 1, default: 0.7 } },
+  ] }, value => value).routes
+  assert.equal(JSON.parse(guideConnection(routes[0], 'model', PUBLIC_GATEWAY).json).temperature, 0.2)
+  const gemini = JSON.parse(guideConnection(routes[1], 'model', PUBLIC_GATEWAY).json)
+  assert.equal(gemini.generationConfig.temperature, 0.7)
+  assert.equal(gemini.temperature, undefined)
+})
+
+test('video reference mode and legacy Gemini square size use their wire fields', () => {
+  const video = show('video_generation', [route('openai_videos', '/v1/videos', { async: true })],
+    { seconds: { minimum: 4, maximum: 45 }, reference_mode: { values: ['reference'], required: true } }).routes[0]
+  assert.equal(JSON.parse(guideConnection(video, 'model', PUBLIC_GATEWAY).json).reference_mode, 'reference')
+  const image = show('image_generation', [route('gemini_generate_content', '/v1beta/models/{id}:generateContent', { mode: 'adapted' })],
+    { resolution: '1024x1024' }).routes[0]
+  assert.equal(JSON.parse(guideConnection(image, 'model', PUBLIC_GATEWAY).json).generationConfig.imageConfig.imageSize, '1K')
+})
+
 test('media requests match valid paired settings and upload required local files', () => {
   const root = 'https://api.example.test'
   const video = guideModel({ capability: 'video_generation', parameters: { count: { minimum: 5, maximum: 15 }, resolution: { values: ['720p', '1080p'] } },

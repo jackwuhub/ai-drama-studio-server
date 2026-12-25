@@ -30,8 +30,12 @@ func logRejectedGeneration(c *gin.Context, requestID, protocol string, body []by
 		}
 		uploads = append(uploads, map[string]any{"field": file.Field, "bytes": len(file.Data), "content_type": contentType})
 	}
+	// A multipart parse failure can occur before a body snapshot exists.
+	// Record only the media type and declared size, never the boundary.
+	contentType, _, _ := mime.ParseMediaType(c.Request.Header.Get("Content-Type"))
 	slog.WarnContext(c.Request.Context(), "generation request rejected",
 		"request_id", requestID, "job_id", c.Writer.Header().Get("X-Generation-Job-Id"),
 		"route", safeRoute(c), "protocol", protocol, "status", c.Writer.Status(), "code", c.GetString("generation_error_code"),
-		"request", requestdiag.Snapshot(body), "uploads", uploads)
+		"request", requestdiag.Snapshot(body), "uploads", uploads,
+		"content_type", contentType, "content_length", c.Request.ContentLength)
 }

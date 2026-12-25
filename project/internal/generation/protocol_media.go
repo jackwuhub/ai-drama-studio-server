@@ -87,6 +87,10 @@ func (s *Service) SubmitRawMedia(ctx context.Context, in RawMediaRequest) (Submi
 			capability = "image_edit"
 		case RawVideo:
 			capability = "video_generation"
+			// count is an internal pricing dimension, not a video wire field.
+			if body["count"] != nil || body["seconds"] != nil && body["duration"] != nil {
+				return SubmitResult{}, ErrStoreInput
+			}
 			if resolution := in.AcceptedModel.VideoUpscale(modelID); resolution != "" {
 				if in.Skill != nil {
 					return SubmitResult{}, ErrStoreInput // upscaling has no prompt to compose
@@ -239,24 +243,6 @@ func geminiRawMedia(input map[string]json.RawMessage) (string, map[string]json.R
 func validGeminiImageChoice(raw json.RawMessage) bool {
 	var value string
 	return json.Unmarshal(raw, &value) == nil && len(value) <= 64 && strings.TrimSpace(value) == value && value != "" && validMediaExtensionValue(raw, 0)
-}
-
-func normalizeRawVideoAliases(body map[string]json.RawMessage) error {
-	// The public catalog can expose the legacy pricing name "count" for
-	// seconds. It is a duration here, never a number of output videos.
-	if body["count"] != nil && (body["seconds"] != nil || body["duration"] != nil) ||
-		body["seconds"] != nil && body["duration"] != nil {
-		return ErrStoreInput
-	}
-	if count := body["count"]; count != nil {
-		var seconds uint64
-		if json.Unmarshal(count, &seconds) != nil || seconds == 0 {
-			return ErrStoreInput
-		}
-		body["seconds"] = count
-		delete(body, "count")
-	}
-	return nil
 }
 
 // Only model-selected resolution and FPS are request parameters. In particular,
@@ -543,6 +529,14 @@ func bindRawMediaContract(ctx context.Context, req SubmitRequest, body map[strin
 			value := frozen[name]
 			if name == "size" && value == nil {
 				value = frozen["resolution"]
+				// Older fixed-size Gemini offerings record the square 1K
+				// image as 1024x1024. The native wire uses the tier 1K.
+				if rawStringIn(value, "1024x1024") {
+					if requested != upstreammedia.DefaultGeminiImageSize {
+						return ErrAdmission
+					}
+					continue
+				}
 			}
 			if value == nil && requested != legacy || value != nil && !rawStringIn(value, requested) {
 				return ErrAdmission
@@ -597,6 +591,9 @@ func bindRawMediaContract(ctx context.Context, req SubmitRequest, body map[strin
 		return nil
 	}
 	for name, value := range frozen {
+		if req.rawMedia == RawGeminiImage && name == "resolution" && rawStringIn(value, "1024x1024") {
+			continue // The native default already supplies 1K.
+		}
 		if name != "count" || req.rawMedia != RawVideo {
 			body[name] = value
 		}

@@ -20,6 +20,12 @@ func validateTextTemperature(protocol TextProtocol, body map[string]json.RawMess
 			return err
 		}
 	}
+	if fields["temperature"] == nil && rule.Default != nil && rule.Accepts(*rule.Default) {
+		fields["temperature"], _ = json.Marshal(*rule.Default)
+		if protocol == TextGemini {
+			body["generationConfig"], _ = json.Marshal(fields)
+		}
+	}
 	for key := range fields {
 		if semanticParameterName(key) == "temperature" && key != "temperature" {
 			return &TextParameterError{"temperature", "Use the standard temperature field name for this model."}

@@ -312,13 +312,13 @@ func TestOperatorModelConfigurationPG(t *testing.T) {
 		accepted := models.AcceptedModel{OfferingID: offeringID, LegacyID: offeringID}
 		for _, seconds := range []string{"5", "11"} {
 			quote, err := models.NewPublicStore(pool).CreateActorQuoteForAcceptedModel(ctx, buyer, "", accepted,
-				json.RawMessage(`{"count":`+seconds+`,"resolution":"1080p","aspect_ratio":"16:9"}`))
+				json.RawMessage(`{"seconds":`+seconds+`,"resolution":"1080p","aspect_ratio":"16:9"}`))
 			if err != nil || !quote.Provisional || quote.QuotedPoints != "0.440000" || quote.ReservePoints != "0.440000" || quote.MaxPoints != "" || quote.ID == "" {
 				t.Fatalf("duration %ss must still quote one request: %+v (%v)", seconds, quote, err)
 			}
 		}
 		if _, err := models.NewPublicStore(pool).CreateActorQuoteForAcceptedModel(ctx, buyer, "", accepted,
-			json.RawMessage(`{"count":12,"resolution":"1080p","aspect_ratio":"16:9"}`)); err == nil {
+			json.RawMessage(`{"seconds":12,"resolution":"1080p","aspect_ratio":"16:9"}`)); err == nil {
 			t.Fatal("1080p quote must respect the catalog's 11-second ceiling")
 		}
 		if os.Getenv("XIAOXIAO_GENERATION_E2E") == "1" {

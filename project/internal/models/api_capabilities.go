@@ -21,6 +21,7 @@ type APICapability struct {
 	VideoUploads map[string]VideoUploadInput `json:"video_uploads,omitempty"`
 	ImageUpload  *VideoUploadInput           `json:"image_upload,omitempty"`
 	VideoPrompt  string                      `json:"video_prompt,omitempty"`
+	Temperature  *TextTemperatureRule        `json:"temperature,omitempty"`
 }
 
 func publicationOnly(frozen []byte) bool {

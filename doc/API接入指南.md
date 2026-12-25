@@ -32,7 +32,7 @@
 
 目录参数证据可包含 `conditions` 和 `capability_claims`，用于展示描述中的条件和能力声明。价格证据可包含 `components`，其中记录计费数量、单位、费率及分辨率。它们仅供参考，不直接授权扣费。
 
-运营目录的 `upstream_spec.parameter_evidence` 是版本化预填参考，不是转发白名单。添加模型可搜索目录或直接输入型号，保存及上架不要求目录匹配或上游连通。运营保存的配置决定平台请求规则。笑笑原生 Chat、JSON 文生图、multipart 图生图的普通表单字段及 JSON 视频请求，默认保留未配置的普通生成参数，由上游判断是否支持。模型、鉴权、账务、托管资源和回调不是可透传的生成扩展；平台仍校验单输出、Token 上限、已发布的时长与分辨率等关键字段，并按可信用量或原单结算。未知字段透传不启用未适配的附件、音频输入、视频 multipart 或跨协议转换。
+运营目录的 `upstream_spec.parameter_evidence` 是版本化预填参考，不是转发白名单。添加模型可搜索目录或直接输入型号，保存及上架不要求目录匹配或上游连通。运营保存的配置决定平台请求规则。笑笑原生 Chat、JSON 文生图、multipart 图生图及 JSON 或 multipart 视频请求，默认保留未配置的普通生成参数，由上游判断是否支持。视频时长使用 `seconds` 或 `duration`，表单值解析为正整数；不接受 `count` 作为视频时长。自定义表单字段可使用 `application/json` 分片保留 JSON 类型，普通文本分片保留字符串。模型、鉴权、账务、托管资源和回调不是可透传的生成扩展；平台仍校验单输出、Token 上限、已发布的时长与分辨率等关键字段，并按可信用量或原单结算。未知字段透传不启用未适配的附件或跨协议转换。素材需使用对应的安全上传字段。
 
 采用原单账单合同的笑笑 `gpt-6.2-sol` 可在 `POST /v1/chat/completions` 使用 `stream: true`，返回 SSE；以模型详情 `api[].streaming` 为准。Chat 请求的 `tools`、`store: false`、`reasoning_effort` 等普通参数可转发；若上游返回工具调用或图文结果，网关保留相应 SSE／JSON 响应。内联 Base64 PNG、JPEG、WebP 图片沿用平台格式及单图 512 KiB 安全验证，不获取远程 URL 或上游 `file_id`；`store: true` 和不同档位等平台保留字段仍拒绝。上游的结构化 4xx 错误经字段筛选后返回下游；网络中断等结果不明的错误仍按原单核对流程，不重试付费生成。收到部分内容后断开应查看原任务，不换幂等键重新提交。
 
@@ -58,7 +58,11 @@
 
 有完整生效分档费率的可调用按秒视频，列表和详情的最低参考价只取已启用档；明确或通过已发布默认值确定分辨率的报价，按该档估算并计算 `reserve_points`，不使用列表起价。参考视频秒数同价计入的目录证据不等于平台已接受该素材。
 
-显式申请视频报价时，按已发布配置填写 `count`（秒数）与 `resolution`。直接 `POST /v1/videos` 可使用模型已发布的默认值，也可用 `seconds`、`duration` 或 `count` 指定秒数，三者只能填写一个。视频请求中的 `count` 表示时长，服务端转换为 `seconds` 后转发。以 Gemini Omni 1.2 Flash 为例，目录默认 5 秒、720p；1080p 限 3–11 秒，360p／720p 限 3–15 秒。运营配置可收窄这些范围；参考图片等素材以模型的已发布接口为准。
+视频客户端请按 `GET /v1/models` 的公开参数和模型接口文档填写。视频时长使用 `seconds`（整数秒），支持 `duration` 的接口可二选一，不能同时传入。显式申请视频报价时，使用 `seconds` 与 `resolution` 等已公布参数。内部计费维度 `count` 不作为视频请求参数。图片批量数量使用模型公布的 `n`，文本和媒体的其他参数分别以各自协议为准。以 Gemini Omni 1.2 Flash 为例，目录默认 5 秒、720p；1080p 限 3–11 秒，360p／720p 限 3–15 秒。运营配置可收窄这些范围；参考图片等素材以模型的已发布接口为准。
+
+文本模型的采样温度按 `api[].temperature` 中对应协议的范围与默认值填写。OpenAI Chat、Responses 和 Anthropic 使用顶层 `temperature`，Gemini 使用 `generationConfig.temperature`。未公布该配置时不要从其他协议推断范围。视频的 `reference_mode` 仅在模型公布时传入。Gemini 图片使用 `generationConfig.imageConfig.imageSize`，旧版固定正方形尺寸 `1024x1024` 在此协议中对应 `1K`，画幅为 `1:1`。
+
+以 `happywan-seconds` 为例，`GET /v1/models` 的 `parameters.seconds` 描述时长范围。调用 `POST /v1/videos` 时，JSON 写 `"seconds":4`，multipart 写 `seconds=4`。报价参数接口 `GET /v1/models/:id/quote-parameters` 也使用 `seconds`。视频数量不通过 `count` 或图片的 `n` 指定。其他模型的范围、默认值、素材字段及参数组合以各自目录为准。
 
 运营接口（仅运营会话）：笑笑模型配置提交 `markup_percent`（十进制字符串）和 `expected_catalog_sequence`，以当前可比上游价生成平台售价并启用跟价，不再接受新的固定定价。没有可用费率时可不提交百分比，只保存草稿。`GET/PUT /api/v1/admin/upstream/models/:offering_id/price-follow` 可独立读取／修改加价；写入需要当前 `expected_revision` 与 `expected_config_token`。`GET /api/v1/admin/upstream/models/snapshots/:snapshot_id/price-evidence` 返回当前快照的上游参考价证据与 `catalog_sequence`，不是平台报价。`GET /api/v1/admin/generations/:id/xiaoxiao-cost` 只读查询原单上游额度，不会写入用户账务。
 

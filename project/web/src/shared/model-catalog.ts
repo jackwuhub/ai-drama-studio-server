@@ -26,6 +26,7 @@ export function protocolSummary(endpoint: { streaming: boolean; async: boolean; 
 const parameterLabels: Readonly<Record<string, string>> = {
   prompt: '文字输入', stream: '流式响应', reference_image: '参考图', count: '时长（秒）',
   seconds: '时长（秒）', duration: '时长（秒）', size: '尺寸', resolution: '分辨率', aspect_ratio: '画幅', quality: '质量', output_format: '输出格式', moderation: '内容审核', n: '输出数量', fps: '帧率', videos: '源视频数量',
+  reference_mode: '参考模式',
 }
 
 // Only known public parameter names get a display row. Do not render raw

@@ -1,6 +1,7 @@
 package models
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -220,6 +221,102 @@ func (s PublicStore) QuoteOptionsForAcceptedModel(ctx context.Context, model Acc
 	return contract, err
 }
 
+// PublicQuoteOptionsForAcceptedModel exposes video duration under its wire name.
+// The pricing contract itself retains its historical count dimension.
+func (s PublicStore) PublicQuoteOptionsForAcceptedModel(ctx context.Context, model AcceptedModel) (pricing.Contract, error) {
+	contract, err := s.QuoteOptionsForAcceptedModel(ctx, model)
+	if err != nil {
+		return pricing.Contract{}, err
+	}
+	var capability string
+	err = s.repo.db.QueryRow(ctx, `SELECT capability FROM public.model_offerings
+		WHERE id=COALESCE(NULLIF($1,'')::uuid, public.offering_id_for_legacy_model_key($2))`, model.OfferingID, model.LegacyID).Scan(&capability)
+	if err != nil {
+		return pricing.Contract{}, ErrCatalogStorage
+	}
+	if capability == "video_generation" {
+		contract = publicVideoQuoteContract(contract)
+		var public PublicModel
+		if model.OfferingID != "" {
+			public, err = s.FindPublicByOffering(ctx, "", nil, time.Now().UTC(), model.OfferingID)
+		} else {
+			public, err = s.FindPublic(ctx, "", nil, time.Now().UTC(), model.LegacyID)
+		}
+		if err != nil {
+			return pricing.Contract{}, err
+		}
+		// Some contracts have an internal optional seconds bound without
+		// exposing a duration setting in the published model.
+		if public.Parameters["seconds"] == nil && public.Parameters["duration"] == nil {
+			delete(contract.AllowedParameters, "seconds")
+			pairs := contract.ParameterPairs[:0]
+			for _, pair := range contract.ParameterPairs {
+				if pair.Fields[0] != "seconds" && pair.Fields[1] != "seconds" {
+					pairs = append(pairs, pair)
+				}
+			}
+			contract.ParameterPairs = pairs
+		}
+	}
+	return contract, nil
+}
+
+func publicVideoQuoteContract(contract pricing.Contract) pricing.Contract {
+	parameters := make(map[string]pricing.ParameterSpec, len(contract.AllowedParameters))
+	for name, spec := range contract.AllowedParameters {
+		if name == "count" {
+			name = "seconds"
+		}
+		parameters[name] = spec
+	}
+	contract.AllowedParameters = parameters
+	contract.ParameterPairs = append([]pricing.ParameterPairRule(nil), contract.ParameterPairs...)
+	for i := range contract.ParameterPairs {
+		for j, name := range contract.ParameterPairs[i].Fields {
+			if name == "count" {
+				contract.ParameterPairs[i].Fields[j] = "seconds"
+			}
+		}
+	}
+	return contract
+}
+
+func videoQuoteParameters(raw json.RawMessage) (json.RawMessage, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	start, err := dec.Token()
+	if err != nil || start != json.Delim('{') {
+		return nil, ErrCatalogInput
+	}
+	fields := make(map[string]json.RawMessage)
+	for dec.More() {
+		key, err := dec.Token()
+		name, ok := key.(string)
+		if err != nil || !ok || fields[name] != nil {
+			return nil, ErrCatalogInput
+		}
+		var value json.RawMessage
+		if dec.Decode(&value) != nil {
+			return nil, ErrCatalogInput
+		}
+		fields[name] = value
+	}
+	if strictJSON(raw, new(map[string]json.RawMessage)) != nil || fields["count"] != nil ||
+		fields["seconds"] != nil && fields["duration"] != nil {
+		return nil, ErrCatalogInput
+	}
+	for _, name := range []string{"seconds", "duration"} {
+		if value := fields[name]; value != nil {
+			fields["count"] = value
+			delete(fields, name)
+		}
+	}
+	encoded, err := json.Marshal(fields)
+	if err != nil {
+		return nil, ErrCatalogInput
+	}
+	return encoded, nil
+}
+
 func (s PublicStore) CreateQuote(ctx context.Context, userID, modelID string, parameters json.RawMessage) (ModelQuote, error) {
 	return s.CreateActorQuote(ctx, userID, "", modelID, parameters)
 }
@@ -268,8 +365,15 @@ func (s PublicStore) CreateActorQuoteForAcceptedModel(ctx context.Context, userI
 		return result, ErrCatalogStorage
 	}
 	var now time.Time
-	if err = tx.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&now); err != nil {
+	var capability string
+	if err = tx.QueryRow(ctx, `SELECT clock_timestamp(), capability FROM public.model_offerings WHERE id=($1::text)::uuid`, offeringID).Scan(&now, &capability); err != nil {
 		return result, ErrCatalogStorage
+	}
+	if capability == "video_generation" {
+		parameters, err = videoQuoteParameters(parameters)
+		if err != nil {
+			return result, err
+		}
 	}
 	if model.OfferingID == "" {
 		result, err = CreateReviewedQuoteTx(ctx, tx, userID, keyID, offeringID, model.LegacyID, parameters, now)

@@ -108,7 +108,7 @@ func TestPublishedVideoPairAndDurationBoundTheSameQuote(t *testing.T) {
 		t.Fatal(err)
 	}
 	projectPublicCapabilities(&m, base.Activation.Constraints, false)
-	if len(m.ParameterPairs) != 2 || m.ParameterPairs[1].Fields[1] != "count" || m.Parameters["count"].(map[string]any)["maximum"] != float64(10) {
+	if len(m.ParameterPairs) != 2 || m.ParameterPairs[1].Fields[1] != "seconds" || m.Parameters["seconds"].(map[string]any)["maximum"] != float64(10) || m.Parameters["count"] != nil {
 		t.Fatalf("wrong public contract: %+v", m)
 	}
 }

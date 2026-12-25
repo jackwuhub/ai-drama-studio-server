@@ -506,6 +506,7 @@ export interface ModelProtocol {
   image_upload?: PublishedModelInput
   video_uploads?: Record<string, PublishedModelInput>
   video_prompt?: 'required' | 'optional' | 'disabled'
+  temperature?: { minimum?: number; maximum?: number; required?: boolean; default?: number }
 }
 export interface PublishedModelInput { name: string; required: boolean; max_count: number; max_bytes: number; mime_types: string[] }
 export type NativeTextWire = 'openai_responses' | 'gemini_generate_content'

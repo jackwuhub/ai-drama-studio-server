@@ -102,17 +102,16 @@ func TestRawVideoQuoteSeparatesSecretsAndBindsDuration(t *testing.T) {
 	}
 }
 
-func TestRawVideoCountIsDurationAlias(t *testing.T) {
-	body := rawMediaObject(t, `{"prompt":"move","count":4,"resolution":"480p"}`)
-	if err := normalizeRawVideoAliases(body); err != nil || string(body["seconds"]) != "4" || body["count"] != nil {
-		t.Fatalf("duration alias was not normalized: %v", err)
-	}
+func TestRawVideoRejectsInternalCount(t *testing.T) {
 	for _, input := range []string{
-		`{"count":4,"seconds":4}`, `{"count":4,"duration":4}`,
-		`{"count":0}`, `{"count":-1}`, `{"count":4.5}`, `{"count":"4"}`,
+		`{"model":"video","count":4}`, `{"model":"video","count":4,"seconds":4}`,
+		`{"model":"video","count":null}`,
 	} {
-		if err := normalizeRawVideoAliases(rawMediaObject(t, input)); err == nil {
-			t.Errorf("accepted ambiguous or invalid duration: %s", input)
+		_, err := (*Service)(nil).SubmitRawMedia(t.Context(), RawMediaRequest{
+			UserID: testUser, KeyID: testKey, Protocol: RawVideo, Body: json.RawMessage(input),
+		})
+		if err == nil {
+			t.Errorf("accepted internal pricing field: %s", input)
 		}
 	}
 }
@@ -316,6 +315,21 @@ func TestGeminiResolutionUsesSingleNativeSizeField(t *testing.T) {
 	body["size"] = json.RawMessage(`"1K"`)
 	if _, err := configuredGeminiImagePayload(body, nil); !errors.Is(err, ErrStoreInput) {
 		t.Fatalf("conflicting size aliases accepted: %v", err)
+	}
+}
+
+func TestLegacyGeminiSquareUsesNative1KTier(t *testing.T) {
+	contract := dispatchContract{ImageWireProtocol: "gemini_generate_content"}
+	for _, size := range []string{"1K", "1024x1024"} {
+		input := rawMediaObject(t, `{"contents":[{"role":"user","parts":[{"text":"image"}]}],"generationConfig":{"responseModalities":["TEXT","IMAGE"],"imageConfig":{"imageSize":"`+size+`","aspectRatio":"1:1"}}}`)
+		_, body, err := geminiRawMedia(input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = bindRawMediaContract(t.Context(), SubmitRequest{rawMedia: RawGeminiImage}, body, []byte(`{"resolution":"1024x1024"}`), contract)
+		if (err == nil) != (size == "1K") || body["resolution"] != nil {
+			t.Fatalf("size %s: body %s, error %v", size, body["resolution"], err)
+		}
 	}
 }
 

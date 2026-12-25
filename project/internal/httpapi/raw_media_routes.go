@@ -307,7 +307,7 @@ func readRawVideoMultipart(input io.Reader, boundary string, resolveModel func(s
 		if int64(len(data)) > limit {
 			return nil, nil, errRawVideoPartTooLarge
 		}
-		if len(data) == 0 {
+		if len(data) == 0 && file {
 			return nil, nil, generation.ErrStoreInput
 		}
 		if file {
@@ -371,17 +371,26 @@ func readRawVideoMultipart(input io.Reader, boundary string, resolveModel func(s
 			}
 			fields[field] = json.RawMessage(data)
 		case "seconds", "duration":
+			// Decode video duration form values as numbers for pricing and dispatch.
 			n, err := strconv.ParseInt(value, 10, 64)
-			if err != nil {
+			if err != nil || n < 1 {
 				return nil, nil, generation.ErrStoreInput
 			}
 			fields[field] = n
 		default:
+			// Explicit JSON form parts retain their types. Ordinary form
+			// fields remain strings, including empty custom options.
 			raw, _ := json.Marshal(value)
+			if typ, _, _ := mime.ParseMediaType(part.Header.Get("Content-Type")); typ == "application/json" {
+				if !json.Valid(data) {
+					return nil, nil, generation.ErrStoreInput
+				}
+				raw = data
+			}
 			if !generation.ValidRawMediaExtension(field, raw) {
 				return nil, nil, generation.ErrStoreInput
 			}
-			fields[field] = value
+			fields[field] = json.RawMessage(raw)
 		}
 	}
 	if upscale && len(files) != 1 {
@@ -449,7 +458,7 @@ func readRawImageEdit(input io.Reader, boundary string) (_ []byte, resultErr err
 		if image && int64(len(data)) > limit {
 			return nil, errRawImageFileTooLarge
 		}
-		if len(data) == 0 || int64(len(data)) > limit {
+		if image && len(data) == 0 || int64(len(data)) > limit {
 			return nil, generation.ErrStoreInput
 		}
 		if image {
@@ -463,10 +472,21 @@ func readRawImageEdit(input io.Reader, boundary string) (_ []byte, resultErr err
 					return nil, generation.ErrStoreInput
 				}
 				fields[field] = json.RawMessage(data)
-			} else if field == "n" && string(data) == "1" {
-				fields[field] = json.RawMessage(`1`)
+			} else if field == "n" {
+				n, err := strconv.ParseUint(string(data), 10, 64)
+				if err != nil || n == 0 {
+					return nil, generation.ErrStoreInput
+				}
+				fields[field], _ = json.Marshal(n)
 			} else {
-				fields[field], _ = json.Marshal(string(data))
+				if typ, _, _ := mime.ParseMediaType(p.Header.Get("Content-Type")); typ == "application/json" {
+					if !json.Valid(data) {
+						return nil, generation.ErrStoreInput
+					}
+					fields[field] = data
+				} else {
+					fields[field], _ = json.Marshal(string(data))
+				}
 			}
 		} else {
 			return nil, generation.ErrStoreInput

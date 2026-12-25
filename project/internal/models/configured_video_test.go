@@ -86,7 +86,7 @@ func TestConfiguredVideoProjectionAcceptsOperatorInputsWithoutCatalogSupport(t *
 		if !slices.Equal(tc.modes, m.Modes) || len(routes) != 1 || routes[0].MediaInputs["images"] != tc.count || routes[0].VideoUploads["images"].Required != tc.required {
 			t.Fatalf("wrong public modes or uploads: %+v", m)
 		}
-		if count, ok := m.Parameters["count"].(map[string]any); !ok || count["default"] != float64(2) || count["maximum"] != float64(45) || count["step"] != nil || len(count["values"].([]any)) != 2 || p.Activation.MaxPoints != "90.000000" {
+		if count, ok := m.Parameters["seconds"].(map[string]any); !ok || count["default"] != float64(2) || count["maximum"] != float64(45) || count["step"] != nil || len(count["values"].([]any)) != 2 || p.Activation.MaxPoints != "90.000000" {
 			t.Fatalf("missing configured duration: %+v", m.Parameters)
 		}
 		p.Activation.ID = "current"

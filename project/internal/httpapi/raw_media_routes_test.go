@@ -339,6 +339,79 @@ func TestRawVideoMultipartKeepsTypedAudioSeparateFromAudioSource(t *testing.T) {
 	}
 }
 
+func TestRawVideoMultipartPreservesSecondsAndCustomOptions(t *testing.T) {
+	var body bytes.Buffer
+	w := multipart.NewWriter(&body)
+	writeVideoTestField(t, w, "resolution", "720P")
+	writeVideoTestField(t, w, "model", "happywan-seconds")
+	writeVideoTestField(t, w, "prompt", "scene")
+	writeVideoTestField(t, w, "seconds", "4")
+	writeVideoTestField(t, w, "aspect_ratio", "16:9")
+	h := make(textproto.MIMEHeader)
+	h.Set("Content-Disposition", `form-data; name="custom_options"`)
+	h.Set("Content-Type", "application/json")
+	p, err := w.CreatePart(h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = io.WriteString(p, `{"motion_strength":0.7,"camera":"fixed"}`); err != nil {
+		t.Fatal(err)
+	}
+	writeVideoTestFile(t, w, "reference_images", "reference.png", "image/png", "image bytes")
+	closeVideoTestForm(t, w)
+	encoded := bytes.Clone(body.Bytes())
+	payload, files, err := readRawVideoMultipart(&body, w.Boundary(), func(model string) (string, error) { return model, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(payload, &fields); err != nil {
+		t.Fatal(err)
+	}
+	if string(fields["seconds"]) != "4" || string(fields["custom_options"]) != `{"motion_strength":0.7,"camera":"fixed"}` ||
+		len(files) != 1 || files[0].Field != "reference_images" {
+		t.Fatalf("unexpected multipart projection: %s, files=%d", payload, len(files))
+	}
+	service := &rawMediaRoutesFake{}
+	req := httptest.NewRequest(http.MethodPost, "/v1/videos", bytes.NewReader(encoded))
+	req.Header.Set("Content-Type", w.FormDataContentType())
+	response := httptest.NewRecorder()
+	rawVideoTestRouter(service).ServeHTTP(response, req)
+	if response.Code != http.StatusAccepted || len(service.submission) != 1 ||
+		!bytes.Contains(service.submission[0].Body, []byte(`"seconds":4`)) {
+		t.Fatalf("video request rejected before submission: %d %s", response.Code, response.Body)
+	}
+}
+
+func TestRawImageEditMultipartPreservesCustomOptions(t *testing.T) {
+	var body bytes.Buffer
+	w := multipart.NewWriter(&body)
+	writeVideoTestField(t, w, "model", "image-model")
+	writeVideoTestField(t, w, "prompt", "edit")
+	writeVideoTestField(t, w, "n", "2")
+	h := make(textproto.MIMEHeader)
+	h.Set("Content-Disposition", `form-data; name="custom_options"`)
+	h.Set("Content-Type", "application/json")
+	p, err := w.CreatePart(h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = io.WriteString(p, `{"strength":0.6}`); err != nil {
+		t.Fatal(err)
+	}
+	writeVideoTestFile(t, w, "image", "reference.png", "image/png", "image bytes")
+	closeVideoTestForm(t, w)
+	payload, err := readRawImageEdit(&body, w.Boundary())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(payload, &fields) != nil || string(fields["n"]) != "2" ||
+		string(fields["custom_options"]) != `{"strength":0.6}` || fields["image"] == nil {
+		t.Fatalf("unexpected image form projection: %s", payload)
+	}
+}
+
 func TestRawVideoMultipartAcceptsConfiguredNinetyFiles(t *testing.T) {
 	var body bytes.Buffer
 	w := multipart.NewWriter(&body)

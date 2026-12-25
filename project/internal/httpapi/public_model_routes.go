@@ -29,7 +29,7 @@ func registerQuoteParametersRoute(group *gin.RouterGroup, store models.PublicSto
 		if !allowQuoteModel(c, store, keys, model) {
 			return
 		}
-		quote, err := store.QuoteOptionsForAcceptedModel(c.Request.Context(), model)
+		quote, err := store.PublicQuoteOptionsForAcceptedModel(c.Request.Context(), model)
 		if err != nil {
 			businessError(c, err)
 			return

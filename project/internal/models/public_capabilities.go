@@ -57,6 +57,15 @@ func projectPublicCapabilities(item *PublicModel, frozen []byte, upscale bool) {
 			TemperatureDefault *float64                       `json:"xiaoxiao_text_temperature_default"`
 		}
 		if len(item.API) > 0 && json.Unmarshal(frozen, &limits) == nil && limits.Output <= 1<<53-1 {
+			for i := range item.API {
+				route := &item.API[i]
+				if rule, ok := limits.Temperature[route.Protocol]; ok && route.Mode == "native" {
+					if route.Protocol == "openai_chat" && rule.Default == nil && limits.TemperatureDefault != nil && rule.Accepts(*limits.TemperatureDefault) {
+						rule.Default = limits.TemperatureDefault
+					}
+					route.Temperature = &rule
+				}
+			}
 			unlimited := limits.Unlimited || limits.NonStreamingOnly
 			if !unlimited {
 				item.MaxOutputTokens = limits.Output
@@ -92,7 +101,7 @@ func projectPublicCapabilities(item *PublicModel, frozen []byte, upscale bool) {
 		if upscale {
 			names = []string{"resolution", "fps", "videos"}
 		} else {
-			names = []string{"prompt", "count", "seconds", "duration", "size", "resolution", "aspect_ratio", "quality", "reference_mode", "audio"}
+			names = []string{"prompt", "seconds", "duration", "size", "resolution", "aspect_ratio", "quality", "reference_mode", "audio"}
 			if publishedVideoImageInput(item.API) {
 				parameters["reference_image"] = true
 			}
@@ -100,7 +109,13 @@ func projectPublicCapabilities(item *PublicModel, frozen []byte, upscale bool) {
 	}
 	if len(item.API) > 0 {
 		for _, name := range names {
-			if value := publicParameterValueForConfiguration(name, item.Parameters[name], item.Capability == "video_generation" && videoConfig.Prompt != ""); value != nil {
+			raw := item.Parameters[name]
+			// Historical video activations store the pricing dimension as count.
+			// The public video wire uses seconds. Never advertise count as an input.
+			if item.Capability == "video_generation" && !upscale && name == "seconds" && raw == nil && item.Parameters["duration"] == nil {
+				raw = item.Parameters["count"]
+			}
+			if value := publicParameterValueForConfiguration(name, raw, item.Capability == "video_generation" && videoConfig.Prompt != ""); value != nil {
 				parameters[name] = value
 			}
 		}
@@ -152,6 +167,16 @@ func projectPublicCapabilities(item *PublicModel, frozen []byte, upscale bool) {
 	item.Parameters = parameters
 	if quoteErr == nil && len(item.API) > 0 {
 		for _, rule := range q.ParameterPairs {
+			if item.Capability == "video_generation" && !upscale {
+				for i, field := range rule.Fields {
+					if field == "count" {
+						rule.Fields[i] = "seconds"
+						if parameters["seconds"] == nil && parameters["duration"] != nil {
+							rule.Fields[i] = "duration"
+						}
+					}
+				}
+			}
 			if parameters[rule.Fields[0]] != nil && parameters[rule.Fields[1]] != nil {
 				item.ParameterPairs = append(item.ParameterPairs, rule)
 			}

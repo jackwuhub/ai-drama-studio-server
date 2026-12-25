@@ -143,7 +143,7 @@ function requestFormat(protocol: string, endpoint: string, capability: string, h
   return undefined
 }
 
-function textFields(protocol: string, streaming: boolean, cap: Parameter | undefined) {
+function textFields(protocol: string, streaming: boolean, cap: Parameter | undefined, temperature?: ModelProtocol['temperature']) {
   const outputKey = protocol === 'openai_responses' ? 'max_output_tokens' : protocol === 'gemini_generate_content' ? 'generationConfig.maxOutputTokens' : 'max_tokens'
   const messages = '[{"role":"user","content":"介绍故事背景"}]'
   const input: GuideField = protocol === 'openai_responses'
@@ -161,6 +161,15 @@ function textFields(protocol: string, streaming: boolean, cap: Parameter | undef
     fields.push({ key: outputKey, example: cap?.defaultValue || cap?.value, purpose: '限制输出 Token 数量，不是上下文窗口。', condition: `${limit}${omission}${alias}` })
   }
   if (streaming && protocol !== 'gemini_generate_content') fields.push({ key: 'stream', example: 'true', purpose: '设置为 true 接收 SSE。' })
+  if (temperature) {
+    const { minimum, maximum, required, default: defaultValue } = temperature
+    const example = defaultValue ?? (required ? Math.min(maximum ?? Infinity, Math.max(minimum ?? -Infinity, 0)) : undefined)
+    fields.push({ key: protocol === 'gemini_generate_content' ? 'generationConfig.temperature' : 'temperature',
+      example: example !== undefined && Number.isFinite(example) ? String(example) : undefined,
+      purpose: '设置采样温度。', condition: [required && defaultValue === undefined ? '必填。' : '可选。',
+        minimum !== undefined ? `最小 ${minimum}。` : '', maximum !== undefined ? `最大 ${maximum}。` : '',
+        defaultValue !== undefined ? `默认 ${defaultValue}。` : ''].join('') })
+  }
   return fields
 }
 
@@ -183,7 +192,12 @@ function imageFields(protocol: string, edit: boolean, parameters: Parameter[], s
   }
   if (gemini) for (const [name, key, purpose] of [['size', 'imageSize', '设置图片分辨率档位。'], ['aspect_ratio', 'aspectRatio', '设置图片画幅。']]) {
     const spec = parameters.find(row => row.key === name || name === 'size' && row.key === 'resolution')
-    if (spec) fields.push(publicSetting(`generationConfig.imageConfig.${key}`, spec, purpose))
+    if (spec) {
+      if (name === 'size' && spec.key === 'resolution' && spec.value === '1024x1024') {
+        fields.push({ key: 'generationConfig.imageConfig.imageSize', example: '"1K"', purpose,
+          condition: '旧版固定尺寸 1024x1024 对应 Gemini 的 1K 档。' })
+      } else fields.push(publicSetting(`generationConfig.imageConfig.${key}`, spec, purpose))
+    }
   }
   return fields
 }
@@ -248,7 +262,7 @@ export function guideModel(model: GuideModel, sanitize: (text: string) => string
     let files: GuideFile[] = []
     let inlineImage: string | undefined
     if (model.capability === 'text') {
-      fields = textFields(route.protocol, streaming, cap)
+      fields = textFields(route.protocol, streaming, cap, route.temperature)
     } else if (isImage) {
       const slot = uploadSlot(route.image_upload, 'image', imageMimes, route.protocol === 'gemini_generate_content' ? 1 : 5, 20 * 1024 * 1024)
       fields = imageFields(route.protocol, imageEdit, parameters, slot?.required ? slot : undefined)
@@ -294,13 +308,13 @@ export function guideModel(model: GuideModel, sanitize: (text: string) => string
 // Pick jointly valid examples: per-field first choices need not satisfy all
 // published allowed-pairs rules. Fail closed if there is no bounded solution.
 function exampleSettings(route: GuideRoute) {
-  const keys = new Set(['max_tokens', 'max_output_tokens', 'generationConfig.maxOutputTokens', 'generationConfig.imageConfig.imageSize', 'generationConfig.imageConfig.aspectRatio', 'size', 'resolution', 'quality', 'reference_mode', 'output_format', 'moderation', 'n', 'seconds', 'aspect_ratio', 'fps', 'audio'])
-  const numeric = new Set(['max_tokens', 'max_output_tokens', 'generationConfig.maxOutputTokens', 'n', 'seconds', 'fps'])
+  const keys = new Set(['max_tokens', 'max_output_tokens', 'generationConfig.maxOutputTokens', 'generationConfig.imageConfig.imageSize', 'generationConfig.imageConfig.aspectRatio', 'size', 'resolution', 'quality', 'reference_mode', 'output_format', 'moderation', 'n', 'seconds', 'aspect_ratio', 'fps', 'audio', 'temperature', 'generationConfig.temperature'])
+  const numeric = new Set(['max_tokens', 'max_output_tokens', 'generationConfig.maxOutputTokens', 'n', 'seconds', 'fps', 'temperature', 'generationConfig.temperature'])
   const entries = route.fields.filter(field => keys.has(field.key) && field.example).map(({ key, example }) => {
     const raw = example!
     const value = raw.startsWith('"') ? JSON.parse(raw) as string : raw
     return [key, key === 'audio' ? raw === 'true' : numeric.has(key) ? Number(value) : value] as const
-  }).filter(([, value]) => typeof value === 'string' || typeof value === 'boolean' || positiveInt(value))
+  }).filter(([, value]) => typeof value === 'string' || typeof value === 'boolean' || typeof value === 'number' && Number.isFinite(value))
   const rules = route.pairs ?? []
   let budget = 8192
   function choose(index: number, picked: Record<string, string>) : Record<string, string> | undefined {
@@ -331,6 +345,8 @@ export function guideConnection(route: GuideRoute, modelID: string, root: string
   const mediaPrompt = '水彩风格的海边小镇，柔和的晨光。'
   const image = route.inlineImage
   const outputLimit = settings['generationConfig.maxOutputTokens']
+  const temperature = settings['generationConfig.temperature']
+  delete settings['generationConfig.temperature']
   delete settings['generationConfig.maxOutputTokens']
   let body: Record<string, unknown> = { model: modelID, ...settings }
   if (route.protocol === 'openai_chat') {
@@ -346,7 +362,10 @@ export function guideConnection(route: GuideRoute, modelID: string, root: string
     if (isImage) body.generationConfig = { responseModalities: ['TEXT', 'IMAGE'], imageConfig: {
       imageSize: settings['generationConfig.imageConfig.imageSize'] ?? '1K', aspectRatio: settings['generationConfig.imageConfig.aspectRatio'] ?? '1:1',
     } }
-    else if (outputLimit !== undefined) body.generationConfig = { maxOutputTokens: outputLimit }
+    else if (outputLimit !== undefined || temperature !== undefined) body.generationConfig = {
+      ...(outputLimit !== undefined ? { maxOutputTokens: outputLimit } : {}),
+      ...(temperature !== undefined ? { temperature } : {}),
+    }
   } else if (route.mode !== 'video_upscale' && (route.protocol !== 'openai_videos' || route.fields.some(field => field.key === 'prompt'))) {
     body.prompt = mediaPrompt
   }

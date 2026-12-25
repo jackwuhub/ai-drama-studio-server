@@ -588,7 +588,7 @@ func prepareGeneration(req SubmitRequest) (map[string]json.RawMessage, PostpayRe
 			if name == "prompt" || ((req.Capability == "image_edit" || req.Capability == "video_generation") && name == "image") {
 				continue
 			}
-			if req.rawMedia == RawVideo && (name == "seconds" || name == "duration" || name == "count") {
+			if req.rawMedia == RawVideo && (name == "seconds" || name == "duration") {
 				continue // Select the pricing alias deterministically below.
 			}
 			if req.Capability == "video_generation" && (name == "seconds" || name == "duration") {
@@ -603,7 +603,7 @@ func prepareGeneration(req SubmitRequest) (map[string]json.RawMessage, PostpayRe
 			params[name] = value
 		}
 		if req.rawMedia == RawVideo {
-			for _, name := range []string{"seconds", "duration", "count"} {
+			for _, name := range []string{"seconds", "duration"} {
 				if body[name] != nil {
 					params["count"] = body[name]
 					break
