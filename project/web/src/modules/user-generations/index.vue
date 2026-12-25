@@ -7,7 +7,7 @@ import type { Generation, GenerationDetails } from '../../api/types'
 import ModelIcon from '../../components/ModelIcon.vue'
 import { formatBusinessNumber } from '../../shared/business-number.ts'
 import type { WorkspaceState } from '../../workspace/use-workspace'
-import { taskDeliveryProgressLabel, taskDeliveryLabel, taskSettlementLabel, taskSettlementReason, upstreamQueueNote } from '../generations/status'
+import { taskDeliveryProgressLabel, taskDeliveryLabel, taskSettlementLabel, taskSettlementReason, upstreamQueueNote, showPendingCharge } from '../generations/status'
 import GenerationParameters from '../generations/GenerationParameters.vue'
 import GenerationProgress from '../generations/GenerationProgress.vue'
 
@@ -169,7 +169,7 @@ onScopeDispose(clearPreview)
                <TableAction v-if="canSave(record)" label="下载结果" text="下载" :disabled="state.busy" @click="state.downloadGeneration(record)" />
                 <TableAction v-else-if="canRefresh(record)" label="刷新任务状态" text="刷新" :disabled="state.busy" @click="state.refreshGenerationProgress(record)" />
             </div>
-             <div class="muted row-secondary result-note">{{ chargedWithoutDelivery(record) ? '已扣费 · ' : '' }}{{ resultLabel(record) }}</div>
+             <div class="muted row-secondary result-note">{{ resultLabel(record) }}</div>
           </template>
         </a-table-column>
       </a-table>
@@ -228,7 +228,7 @@ onScopeDispose(clearPreview)
             <a-descriptions-item label="实扣积分">{{ formatActualCharge(state.selectedGeneration) }}</a-descriptions-item>
             <a-descriptions-item label="已退积分">{{ state.formatPoints(state.selectedGeneration.refunded_points) }}</a-descriptions-item>
             <a-descriptions-item label="预占积分">{{ state.formatPoints(state.selectedGeneration.reserved_points) }}</a-descriptions-item>
-             <a-descriptions-item v-if="state.selectedGeneration.due_points != null || state.selectedGeneration.settlement_status === 'pending'" label="待扣积分">{{ state.formatPoints(state.selectedGeneration.due_points) }}</a-descriptions-item>
+             <a-descriptions-item v-if="showPendingCharge(state.selectedGeneration)" label="待扣积分">{{ state.formatPoints(state.selectedGeneration.due_points) }}</a-descriptions-item>
           </a-descriptions>
         </details>
       </template>

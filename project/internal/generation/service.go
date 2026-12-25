@@ -43,6 +43,7 @@ var (
 type Service struct {
 	rawSourceResolver func(context.Context, string) ([]net.IPAddr, error) // optional resolver for isolated tests
 	TemporaryAssets   *tempassets.Store
+	ResultAssets      *tempassets.Store
 	DB                interface {
 		Begin(context.Context) (pgx.Tx, error)
 	}
@@ -1437,6 +1438,16 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 				"cause", mediaSubmissionDiagnostic(submitErr), "has_upstream_request_id", d.RequestID != "", "has_upstream_task_id", d.TaskID != "")
 		}
 	}
+	var hostedImage bool
+	if submitErr == nil && d.Scope == models.XiaoxiaoCatalogScope && (d.Capability == "image_generation" || d.Capability == "image_edit") {
+		if stored, storeErr := s.storeGeneratedImages(work, req.UserID, d.JobID, img); storeErr == nil {
+			hostedImage = len(img.ImageBytes()) > 0
+			img = stored
+		} else if len(img.ImageBytes()) > 0 {
+			// Preserve the original response if hosting is unavailable.
+			slog.WarnContext(work, "generated image hosting unavailable", "job_id", d.JobID)
+		}
+	}
 	var observation *observedGeneration
 	var observationErr error
 	if submitErr == nil && !failedUpstream(upstreamStatus) {
@@ -1570,6 +1581,15 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 		return result, textOutputErr
 	}
 	result.TextProtocolComplete = req.TextProtocol != "" && text.Complete
+	if hostedImage && len(img.AdditionalImages()) == 0 && (req.rawMedia == RawImageGeneration || req.rawMedia == RawImageEdit) {
+		var options map[string]json.RawMessage
+		_ = json.Unmarshal(req.Body, &options)
+		var format string
+		_ = json.Unmarshal(options["response_format"], &format)
+		if format != "b64_json" {
+			batchImages = nil
+		}
+	}
 	if observation != nil && len(batchImages) > 0 {
 		result.InlineImages = batchImages
 	}
@@ -1747,4 +1767,37 @@ func textUsage(result textstream.Result) (pricing.Usage, error) {
 	}
 	return pricing.Usage{UncachedInput: uncached - cacheWrite,
 		Output: uint64(u.CompletionTokens), CacheRead: details.Prompt.Cached, CacheWrite: cacheWrite}, nil
+}
+
+// storeGeneratedImages persists decoded images and retains bytes for explicit
+// base64 responses. URLs supplied by the upstream are left unchanged.
+func (s *Service) storeGeneratedImages(ctx context.Context, owner, job string, img upstreammedia.ImageResult) (upstreammedia.ImageResult, error) {
+	outputs := append([]upstreammedia.ImageOutput{{Reference: img.ResultReference(), Bytes: img.ImageBytes()}}, img.AdditionalImages()...)
+	var uploads []tempassets.Upload
+	var indices []int
+	for i, output := range outputs {
+		if len(output.Bytes) == 0 {
+			continue
+		}
+		mime, err := media.ValidateImage(output.Bytes)
+		if err != nil {
+			return img, err
+		}
+		uploads = append(uploads, tempassets.Upload{Field: "image", MIME: mime, Data: output.Bytes})
+		indices = append(indices, i)
+	}
+	if len(uploads) == 0 {
+		return img, nil
+	}
+	if s.ResultAssets == nil {
+		return img, tempassets.ErrUnavailable
+	}
+	assets, err := s.ResultAssets.PutBatch(ctx, owner, job, uploads)
+	if err != nil {
+		return img, err
+	}
+	for i, index := range indices {
+		outputs[index].Reference = assets[i].URL
+	}
+	return img.WithPayload(outputs[0].Reference, outputs[0].Bytes).WithAdditionalImages(outputs[1:]), nil
 }

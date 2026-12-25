@@ -73,8 +73,14 @@ func main() {
 		logger.Error("temporary input hosting configuration invalid")
 		os.Exit(1)
 	}
+	resultAssets, err := temporaryAssets.NewResultStore()
+	if err != nil {
+		logger.Error("generated image hosting configuration invalid")
+		os.Exit(1)
+	}
 	generationService := &generation.Service{DB: pool, CredentialScope: models.XiaoxiaoCatalogScope, XiaoxiaoOnly: true}
 	generationService.TemporaryAssets = temporaryAssets
+	generationService.ResultAssets = resultAssets
 	apiPressure := httpapi.NewAPIPressure()
 	var xiaoxiaoCatalog *xiaoxiao.Client
 	if token := os.Getenv(xiaoxiao.DefaultTokenEnv); token != "" {
@@ -160,6 +166,7 @@ func main() {
 			DisableModelImports: disableModelImports,
 			ModelTemplates:      modeltemplate.New(pool).XiaoxiaoOnly(),
 			TemporaryAssets:     temporaryAssets,
+			ResultAssets:        resultAssets,
 			XiaoxiaoCatalog:     xiaoxiaoCatalog,
 			XiaoxiaoPanel:       xiaoxiaoPanel,
 			Jobs:                jobs.New(pool), PublicModels: publicModels, Generation: generationService,
@@ -191,6 +198,7 @@ func main() {
 	}()
 	if temporaryAssets != nil {
 		go temporaryAssets.Run(ctx, logger, tempassets.JobStates(pool))
+		go resultAssets.Run(ctx, logger, nil)
 	}
 	if !disableModelImports {
 		go httpapi.RunXiaoxiaoCatalogSync(ctx, logger, xiaoxiaoCatalog, catalogStore)

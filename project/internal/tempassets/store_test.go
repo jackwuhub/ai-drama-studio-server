@@ -200,3 +200,46 @@ func TestRootDoesNotServeEscapingSymlink(t *testing.T) {
 		t.Fatal("served a file outside hosting root")
 	}
 }
+
+func TestGeneratedResultsRetainUntilExpiryAndUseSeparateSignatures(t *testing.T) {
+	inputs, err := New(configForTest(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	results, err := inputs.NewResultStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().Truncate(time.Second)
+	results.now = func() time.Time { return now }
+	files, err := results.PutBatch(context.Background(), owner, job, []Upload{{Field: "image", MIME: "image/png", Data: []byte("image-data")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	link := files[0]
+	if !strings.Contains(link.URL, ResultPath) || link.ExpiresAt.Sub(now) != 72*time.Hour {
+		t.Fatal("incorrect result link or retention")
+	}
+	data, typ, err := results.ReadResult(link.URL)
+	if err != nil || string(data) != "image-data" || typ != "image/png" {
+		t.Fatal("cannot read result", err)
+	}
+	u, _ := url.Parse(link.URL)
+	q := u.Query()
+	if _, _, err = inputs.Open(link.ID, q.Get("expires"), q.Get("signature")); !errors.Is(err, ErrNotFound) {
+		t.Fatal("result signature accepted for input")
+	}
+	now = now.Add(time.Hour)
+	n, err := results.Sweep(context.Background(), func(context.Context, string) (string, error) { return "succeeded", nil })
+	if n != 0 || err != nil {
+		t.Fatal("result removed at job completion", err)
+	}
+	now = now.Add(71 * time.Hour)
+	if _, _, err := results.ReadResult(link.URL); !errors.Is(err, ErrNotFound) {
+		t.Fatal("expired result readable")
+	}
+	n, err = results.Sweep(context.Background(), nil)
+	if n != 1 || err != nil {
+		t.Fatal("expired result not removed", err)
+	}
+}

@@ -32,6 +32,13 @@ const video = { ...image, id: 'video-1', type: 'video' }
 const blob = new Blob(['preview'], { type: 'image/png' })
 const turn = () => new Promise(setImmediate)
 
+test('task list result notes do not show a charge badge', () => {
+  const notes = [...source.matchAll(/<div class="muted row-secondary result-note">([\s\S]*?)<\/div>/g)]
+  assert.equal(notes.length, 1)
+  assert.match(notes[0][1], /resultLabel\(record\)/)
+  assert.doesNotMatch(notes[0][1], /已扣费|chargedWithoutDelivery/)
+})
+
 test('top filters use mutually exclusive workspace selections', () => {
   const calls = []
   const { app, state, view } = mount({

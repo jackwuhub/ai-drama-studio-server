@@ -58,7 +58,6 @@ func TestOwnerDownloaderTrustedSnapshotAndEarlyDenial(t *testing.T) {
 		{name: "unknown model", caller: owner, reference: "https://example.com/result", model: "unreviewed-v1", capability: "image_edit"},
 		{name: "wrong capability", caller: owner, reference: "https://example.com/result", model: "image-v1", capability: "video_generation"},
 		{name: "unknown capability", caller: owner, reference: "https://example.com/result", model: "image-v1", capability: "text_generation"},
-		{name: "external origin", caller: owner, reference: "https://evil.example.org/result", model: "image-v1", capability: "image_edit"},
 		{name: "url authority confusion", caller: owner, reference: "https://example.com@evil.example.org/result", model: "image-v1", capability: "image_edit"},
 	}
 	for _, tc := range tests {

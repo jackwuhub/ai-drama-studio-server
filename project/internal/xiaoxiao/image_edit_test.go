@@ -98,14 +98,14 @@ func TestEditImageRejectsInvalidInputWithoutSending(t *testing.T) {
 	}
 }
 
-func TestEditImageRejectsUntrustedResultAndDoesNotFallback(t *testing.T) {
+func TestEditImageAcceptsNewResultHostAndDoesNotFallback(t *testing.T) {
 	data, fields := editFixture(t)
 	for _, tc := range []struct {
 		body string
 		code int
 		want error
 	}{
-		{`{"data":[{"url":"https://untrusted.example.com/out.png"}]}`, 200, ErrResponse},
+		{`{"data":[{"url":"https://untrusted.example.com/out.png"}]}`, 200, nil},
 		{`{"data":[{"url":"https://api.xiaoxiao.lat/out.png"},{"url":"https://api.xiaoxiao.lat/out2.png"}]}`, 200, ErrResponse},
 		{`{"task_id":"queued","data":[{"url":"https://api.xiaoxiao.lat/out.png"}]}`, 200, ErrResponse},
 		{`{"data":[{"url":"https://api.xiaoxiao.lat/out.png"}]}`, 307, ErrStatus},
@@ -123,7 +123,7 @@ func TestEditImageRejectsUntrustedResultAndDoesNotFallback(t *testing.T) {
 			return resp, nil
 		})
 		got, err := c.EditImage(t.Context(), fields, data, "png")
-		if !errors.Is(err, tc.want) || calls != 1 || got.ResultReference() != "" || got.RequestID != "edit-request" {
+		if !errors.Is(err, tc.want) || calls != 1 || (tc.want != nil && got.ResultReference() != "") || (tc.want == nil && got.ResultReference() != "https://untrusted.example.com/out.png") || got.RequestID != "edit-request" {
 			t.Fatalf("unsafe edit outcome: %v %v (%d calls)", got, err, calls)
 		}
 	}

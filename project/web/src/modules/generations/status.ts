@@ -39,6 +39,12 @@ export function taskSettlementReason(status?: TaskSettlementWireStatus) {
   if (status === 'awaiting_evidence' || status === 'response_incomplete') return '等待核实用量或计费依据'
   return ''
 }
+
+// due_points can remain as the settlement target after posting. Only show it
+// as an amount awaiting charge while the ledger explicitly reports pending.
+export function showPendingCharge(task: { settlement_status?: TaskSettlementWireStatus; due_points?: string | null }) {
+  return task.settlement_status === 'pending' && task.due_points != null
+}
 export function taskSettlementLabel(task: { status?: string; status_reason?: string; settlement_status?: TaskSettlementWireStatus; actual_charged_points?: string | null; due_points?: string | null }) {
   const status = task.settlement_status
   if (!status || status === 'unknown') {

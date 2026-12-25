@@ -129,7 +129,7 @@ func (c *Client) pollVideo(ctx context.Context, id string) (videoEnvelope, error
 	if x.Status == "" || x.Status != "failed" && hasError(x.Error) {
 		return videoEnvelope{}, ErrResponse
 	}
-	if x.Status == "succeeded" && (len(x.Outputs) != 1 || !allowedMediaURL(x.Outputs[0].DownloadURL, c.mediaHosts)) {
+	if x.Status == "succeeded" && (len(x.Outputs) != 1 || !validResultURL(x.Outputs[0].DownloadURL)) {
 		return videoEnvelope{}, ErrResponse
 	}
 	return x, nil

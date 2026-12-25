@@ -19,7 +19,6 @@ func TestImageReferenceDiagnosticsRedactResponse(t *testing.T) {
 	}{
 		{"both", `{"url":"https://xiaoxiao.lat/image?secret=private","b64_json":"private-base64"}`, "url_and_base64", "allowed", true, true},
 		{"missing", `{}`, "missing_image_data", "missing", false, false},
-		{"host", `{"url":"https://untrusted.example.com/image?secret=private"}`, "url_not_allowed", "host_not_allowed", true, false},
 		{"http", `{"url":"http://xiaoxiao.lat/image?secret=private"}`, "url_not_allowed", "not_https", true, false},
 		{"port", `{"url":"https://xiaoxiao.lat:8443/image?secret=private"}`, "url_not_allowed", "invalid_url", true, false},
 	} {

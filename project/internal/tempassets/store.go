@@ -32,12 +32,14 @@ var (
 )
 
 const PublicPath = "/api/v1/temporary-assets/"
+const ResultPath = "/api/v1/generated-images/"
 
 var assetIDPattern = regexp.MustCompile(`^[a-f0-9]{32}$`)
 var jobIDPattern = regexp.MustCompile(`^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$`)
 
 type Config struct {
 	Dir, PublicOrigin                         string
+	Results                                   bool
 	Secret                                    []byte
 	TTL, Grace                                time.Duration
 	MaxFileBytes, MaxUserBytes, MaxTotalBytes int64
@@ -225,12 +227,20 @@ func validMIME(m string) bool {
 }
 func (s *Store) signature(id string, expires int64) string {
 	mac := hmac.New(sha256.New, s.cfg.Secret)
-	_, _ = fmt.Fprintf(mac, "temporary-input-v1\n%s\n%d", id, expires)
+	namespace := "temporary-input-v1"
+	if s.cfg.Results {
+		namespace = "generated-image-v1"
+	}
+	_, _ = fmt.Fprintf(mac, "%s\n%s\n%d", namespace, id, expires)
 	return hex.EncodeToString(mac.Sum(nil))
 }
 func (s *Store) asset(m Metadata, field string) Asset {
 	exp := m.ExpiresAt.Unix()
-	link := s.cfg.PublicOrigin + PublicPath + m.ID + "?expires=" + strconv.FormatInt(exp, 10) + "&signature=" + s.signature(m.ID, exp)
+	path := PublicPath
+	if s.cfg.Results {
+		path = ResultPath
+	}
+	link := s.cfg.PublicOrigin + path + m.ID + "?expires=" + strconv.FormatInt(exp, 10) + "&signature=" + s.signature(m.ID, exp)
 	return Asset{m.ID, field, link, m.ExpiresAt}
 }
 
@@ -248,7 +258,7 @@ func (s *Store) PutBatch(ctx context.Context, owner, job string, files []Upload)
 	var needed int64
 	for _, file := range files {
 		n := int64(len(file.Data))
-		if n == 0 || n > s.cfg.MaxFileBytes || !validMIME(file.MIME) || file.Field == "" {
+		if n == 0 || n > s.cfg.MaxFileBytes || (!validMIME(file.MIME) && !(s.cfg.Results && file.MIME == "image/gif")) || file.Field == "" {
 			return nil, ErrUnavailable
 		}
 		needed += n
@@ -416,7 +426,7 @@ func (s *Store) Sweep(ctx context.Context, state JobState) (int, error) {
 			return removed, ctx.Err()
 		}
 		due := !now.Before(m.ExpiresAt) || m.DeleteAfter != nil && !now.Before(*m.DeleteAfter)
-		if !due && m.DeleteAfter == nil && state != nil {
+		if !s.cfg.Results && !due && m.DeleteAfter == nil && state != nil {
 			status, ok := states[m.JobID]
 			if !ok {
 				status, err = state(ctx, m.JobID)
@@ -467,4 +477,43 @@ func (s *Store) Sweep(ctx context.Context, state JobState) (int, error) {
 		}
 	}
 	return removed, nil
+}
+
+// NewResultStore keeps generated images separate from temporary inputs.
+func (s *Store) NewResultStore() (*Store, error) {
+	if s == nil {
+		return nil, nil
+	}
+	cfg := s.cfg
+	cfg.Dir = filepath.Join(cfg.Dir, "generated-results")
+	cfg.Results = true
+	cfg.TTL = 72 * time.Hour
+	cfg.Grace = time.Minute
+	return New(cfg)
+}
+
+// ReadResult reads a signed link issued by this result store without HTTP.
+func (s *Store) ReadResult(raw string) ([]byte, string, error) {
+	if s == nil || !s.cfg.Results {
+		return nil, "", ErrNotFound
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme+"://"+u.Host != s.cfg.PublicOrigin || !strings.HasPrefix(u.Path, ResultPath) {
+		return nil, "", ErrNotFound
+	}
+	id := strings.TrimPrefix(u.Path, ResultPath)
+	q, err := url.ParseQuery(u.RawQuery)
+	if err != nil || len(q) != 2 || len(q["expires"]) != 1 || len(q["signature"]) != 1 {
+		return nil, "", ErrNotFound
+	}
+	f, m, err := s.Open(id, q.Get("expires"), q.Get("signature"))
+	if err != nil {
+		return nil, "", err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, s.cfg.MaxFileBytes+1))
+	if err != nil || int64(len(data)) != m.Bytes {
+		return nil, "", ErrUnavailable
+	}
+	return data, m.MIME, nil
 }

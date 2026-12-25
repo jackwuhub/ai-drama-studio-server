@@ -28,18 +28,18 @@ const (
 	imageEditPath       = "/v1/images/edits"
 )
 
-// DownloadImageResult validates the frozen result hosts before using the
-// supplier transport for its exact HTTPS origins. Other hosts remain pinned
+// DownloadImageResult uses the supplier transport for fixed official origins and the
+// protected downloader for other hosts. Other hosts remain pinned
 // and credentialless. Redirects are never followed by the supplier client.
 func (c *Client) DownloadImageResult(ctx context.Context, model, raw string, hosts []string) ([]byte, string, error) {
-	if c == nil || ctx == nil || !allowedMediaURL(raw, hosts) || !allowedMediaURL(raw, c.mediaHosts) {
+	if c == nil || ctx == nil || !validResultURL(raw) {
 		return nil, "", ErrResponse
 	}
 	u, err := url.Parse(raw)
 	if err != nil {
 		return nil, "", ErrResponse
 	}
-	if u.Host != "xiaoxiao.lat" && u.Host != "api.xiaoxiao.lat" {
+	if u.Scheme != "https" || u.User != nil || (u.Host != "xiaoxiao.lat" && u.Host != "api.xiaoxiao.lat") {
 		return downloadMedia(ctx, model, media.ImageGeneration, raw, hosts)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
@@ -93,6 +93,8 @@ func mediaHostList(hosts []string) ([]string, error) {
 func allowedMediaURL(raw string, hosts []string) bool {
 	return strings.HasPrefix(raw, "https://") && media.ValidateURL(raw, hosts) == nil
 }
+
+func validResultURL(raw string) bool { return media.ValidateResultURL(raw) == nil }
 
 func downloadMedia(ctx context.Context, model string, endpoint media.Endpoint, raw string, hosts []string) ([]byte, string, error) {
 	registry, err := media.NewRegistry([]media.Contract{{ModelID: model, Endpoint: endpoint,
@@ -258,7 +260,7 @@ func (c *Client) submitSingleImage(ctx context.Context, path, contentType string
 	outputs := make([]upstreammedia.ImageOutput, 0, len(x.Data))
 	for index, image := range x.Data {
 		switch {
-		case image.URL != "" && image.Base64 == "" && allowedMediaURL(image.URL, c.mediaHosts):
+		case image.URL != "" && image.Base64 == "" && validResultURL(image.URL):
 			outputs = append(outputs, upstreammedia.ImageOutput{Reference: image.URL})
 		case image.URL == "" && image.Base64 != "":
 			decoded, err := base64.StdEncoding.DecodeString(image.Base64)
@@ -286,11 +288,11 @@ func (c *Client) submitSingleImage(ctx context.Context, path, contentType string
 }
 
 // Describe the URL check without recording the URL, hostname or query string.
-func imageURLDiagnostic(raw string, hosts []string) string {
+func imageURLDiagnostic(raw string, _ []string) string {
 	if raw == "" {
 		return "missing"
 	}
-	if allowedMediaURL(raw, hosts) {
+	if validResultURL(raw) {
 		return "allowed"
 	}
 	u, err := url.Parse(raw)
@@ -299,9 +301,6 @@ func imageURLDiagnostic(raw string, hosts []string) string {
 	}
 	if u.Scheme != "https" {
 		return "not_https"
-	}
-	if !slices.Contains(hosts, u.Hostname()) {
-		return "host_not_allowed"
 	}
 	return "invalid_url"
 }

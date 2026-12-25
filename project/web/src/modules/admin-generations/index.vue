@@ -9,7 +9,7 @@ import CredentialValue from '../../components/CredentialValue.vue'
 import { formatBusinessNumber } from '../../shared/business-number.ts'
 import type { WorkspaceState } from '../../workspace/use-workspace'
 import GenerationParameters from '../generations/GenerationParameters.vue'
-import { generationStatusLabel, taskDeliveryProgressLabel, taskSettlementReason, upstreamQueueNote } from '../generations/status'
+import { generationStatusLabel, taskDeliveryProgressLabel, taskSettlementReason, upstreamQueueNote, showPendingCharge } from '../generations/status'
 import { adminBillingLabel, adminBillingOptions, operatorBillingRows, operatorSettlementReason } from './billing-details'
 const props = defineProps<{ state: WorkspaceState }>()
 async function submitFilters() {
@@ -265,7 +265,7 @@ async function confirmClose() {
         <dt>已退积分</dt><dd>{{ state.formatPoints(inspectedTask.refunded_points) }}</dd>
         <dt>实扣积分</dt><dd>{{ formatActualCharge(inspectedTask) }}</dd>
         <dt>预占积分</dt><dd>{{ state.formatPoints(inspectedTask.reserved_points) }}</dd>
-        <dt>待扣积分</dt><dd>{{ state.formatPoints(inspectedTask.due_points) }}</dd>
+        <template v-if="showPendingCharge(inspectedTask)"><dt>待扣积分</dt><dd>{{ state.formatPoints(inspectedTask.due_points) }}</dd></template>
         <dt>上游净成本（元）</dt><dd>{{ upstreamNetCost(inspectedTask) }}</dd>
         <dt>上游原始消耗（元）</dt><dd>{{ state.formatPoints(inspectedTask.upstream_consume_raw) }}</dd>
         <dt>上游原始退款（元）</dt><dd>{{ state.formatPoints(inspectedTask.upstream_refund_raw) }}</dd>

@@ -24,7 +24,7 @@ func TestTemporaryInputSupportsSignedGetHeadAndRange(t *testing.T) {
 	}
 	u, _ := url.Parse(assets[0].URL)
 	r := gin.New()
-	registerTemporaryAssetRoutes(r, store)
+	registerTemporaryAssetRoutes(r, store, tempassets.PublicPath)
 	for _, method := range []string{"GET", "HEAD"} {
 		rec := httptest.NewRecorder()
 		r.ServeHTTP(rec, httptest.NewRequest(method, u.RequestURI(), nil))

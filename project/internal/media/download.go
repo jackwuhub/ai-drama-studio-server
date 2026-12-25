@@ -61,7 +61,7 @@ func (d *Downloader) DownloadResult(ctx context.Context, model string, endpoint 
 	if err := d.registry.ValidateResultURL(model, endpoint, raw); err != nil || !strings.HasPrefix(raw, "https://") {
 		return nil, "", ErrDenied
 	}
-	contract := d.registry.contracts[key(model, endpoint)]
+
 	for hop := 0; hop <= maxRedirects; hop++ {
 		body, typ, location, err := d.fetchHop(ctx, raw)
 		if err != nil {
@@ -73,7 +73,7 @@ func (d *Downloader) DownloadResult(ctx context.Context, model string, endpoint 
 		if hop == maxRedirects {
 			return nil, "", ErrDenied
 		}
-		raw, err = CheckRedirect(raw, location, contract.ResultHosts)
+		raw, err = checkResultRedirect(raw, location)
 		if err != nil || !strings.HasPrefix(raw, "https://") {
 			return nil, "", ErrDenied
 		}

@@ -215,19 +215,42 @@ func (r *Registry) Validate(req Request) error {
 	return nil
 }
 
-// ValidateResultURL applies the model-specific approved result origin policy.
-// Ownership/expiry must be checked by the caller before attempting download.
-// Validation does not itself authorize fetching a URL: a downloader must pin
-// checked DNS addresses, limit response bytes and revalidate every redirect.
+// ValidateResultURL checks the model binding and the URL syntax required
+// for downloading. Result hostnames do not require an allowlist.
 func (r *Registry) ValidateResultURL(model string, endpoint Endpoint, raw string) error {
 	if r == nil {
 		return ErrDenied
 	}
-	c, ok := r.contracts[key(model, endpoint)]
-	if !ok {
+	if _, ok := r.contracts[key(model, endpoint)]; !ok {
 		return ErrDenied
 	}
-	return ValidateURL(raw, c.ResultHosts)
+	return ValidateResultURL(raw)
+}
+
+// ValidateResultURL checks syntax only. Downloads must also validate and pin
+// resolved public addresses for every hop.
+func ValidateResultURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" {
+		return ErrDenied
+	}
+	return ValidateURL(raw, []string{u.Hostname()})
+}
+
+func checkResultRedirect(previous, location string) (string, error) {
+	if ValidateResultURL(previous) != nil {
+		return "", ErrDenied
+	}
+	base, _ := url.Parse(previous)
+	ref, err := url.Parse(location)
+	if err != nil {
+		return "", ErrDenied
+	}
+	next := base.ResolveReference(ref).String()
+	if ValidateResultURL(next) != nil {
+		return "", ErrDenied
+	}
+	return next, nil
 }
 
 func validEndpoint(e Endpoint) bool {

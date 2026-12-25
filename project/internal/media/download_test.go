@@ -256,8 +256,8 @@ func TestDownloadResultRequiresTrustedLookupAndValidatesEveryHop(t *testing.T) {
 		t.Fatal("unauthorized or expired lookup made a network request")
 	}
 	_, _, err = d.DownloadResult(context.Background(), "image-v1", ImageEdit, func(context.Context) (string, error) { return "https://example.com/evil", nil })
-	if err == nil || *calls != before+1 {
-		t.Fatal("unreviewed redirect was followed")
+	if err == nil || *calls != before+2 {
+		t.Fatal("unresolvable redirect was accepted")
 	}
 }
 
@@ -293,9 +293,9 @@ func TestDownloadResultRedirectHopIsolation(t *testing.T) {
 			wantRequests: 1, wantLookups: 1, wantDials: 1,
 		},
 		{
-			name:         "external host denied",
+			name:         "external host DNS unavailable",
 			locations:    []string{"https://outside.example.org/hop/1"},
-			wantRequests: 1, wantLookups: 1, wantDials: 1,
+			wantRequests: 1, wantLookups: 2, wantDials: 1,
 		},
 	}
 	for _, tc := range tests {

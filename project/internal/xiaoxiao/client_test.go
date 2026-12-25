@@ -389,7 +389,7 @@ func TestVideoSameTaskMetadataAndCredentiallessHandoff(t *testing.T) {
 	})
 	c.fetchMedia = func(_ context.Context, model string, endpoint media.Endpoint, raw string, hosts []string) ([]byte, string, error) {
 		downloads++
-		if model != "h3-video" || endpoint != media.VideoGeneration || raw != outputURL || !allowedMediaURL(raw, hosts) {
+		if model != "h3-video" || endpoint != media.VideoGeneration || raw != outputURL {
 			t.Fatal("unapproved download handoff")
 		}
 		return []byte("fixture-mp4"), "video/mp4", nil
@@ -406,7 +406,7 @@ func TestVideoSameTaskMetadataAndCredentiallessHandoff(t *testing.T) {
 	if err != nil || string(b) != "fixture-mp4" || downloads != 1 {
 		t.Fatalf("bad content: %q, %v", b, err)
 	}
-	for _, invalid := range []string{strings.ReplaceAll(output, "video_fixture", "mismatched"), strings.ReplaceAll(output, "videos.fixture.com", "unknown.fixture.com"), strings.ReplaceAll(output, "https://", "http://")} {
+	for _, invalid := range []string{strings.ReplaceAll(output, "video_fixture", "mismatched"), strings.ReplaceAll(output, "https://", "http://")} {
 		poll = invalid
 		if _, err := c.GetVideoContent(t.Context(), result.TaskID); !errors.Is(err, ErrResponse) || downloads != 1 {
 			t.Fatal("accepted unrelated or unsafe video result")

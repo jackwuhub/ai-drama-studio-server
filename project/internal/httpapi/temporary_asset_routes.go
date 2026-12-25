@@ -9,7 +9,7 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-func registerTemporaryAssetRoutes(router *gin.Engine, store *tempassets.Store) {
+func registerTemporaryAssetRoutes(router *gin.Engine, store *tempassets.Store, path string) {
 	if store == nil {
 		return
 	}
@@ -35,6 +35,6 @@ func registerTemporaryAssetRoutes(router *gin.Engine, store *tempassets.Store) {
 		http.ServeContent(c.Writer, c.Request, m.ID, m.CreatedAt, f)
 	}
 	// The URL signature authorizes only GET/HEAD of one input file.
-	router.GET(tempassets.PublicPath+":id", read)
-	router.HEAD(tempassets.PublicPath+":id", read)
+	router.GET(path+":id", read)
+	router.HEAD(path+":id", read)
 }

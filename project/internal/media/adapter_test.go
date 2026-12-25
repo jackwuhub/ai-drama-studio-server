@@ -174,3 +174,19 @@ func TestInvalidContractsAndLimits(t *testing.T) {
 		t.Fatal("asset origin bypass")
 	}
 }
+
+func TestResultURLAcceptsNewHostWithoutChangingInputPolicy(t *testing.T) {
+	r, err := NewRegistry([]Contract{approved()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.ValidateResultURL("image-v1", ImageEdit, "https://new-cdn.example.org/image.png"); err != nil {
+		t.Fatal(err)
+	}
+	if r.ValidateResultURL("image-v1", ImageEdit, "http://new-cdn.example.org/image.png") == nil {
+		t.Fatal("insecure download accepted")
+	}
+	if ValidateURL("https://new-cdn.example.org/image.png", []string{"assets.vendor.example.org"}) == nil {
+		t.Fatal("input allowlist bypassed")
+	}
+}

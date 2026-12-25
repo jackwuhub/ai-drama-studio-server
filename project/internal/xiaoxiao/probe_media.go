@@ -76,7 +76,7 @@ func (c *Client) ProbeImage(ctx context.Context, raw json.RawMessage, references
 		return result, mediaAPIError(ErrResponse)
 	}
 	image := output.Data[0]
-	if image.URL != "" && image.Base64 == "" && allowedMediaURL(image.URL, c.mediaHosts) {
+	if image.URL != "" && image.Base64 == "" && validResultURL(image.URL) {
 		return upstreammedia.NewSynchronousImageResult(result.RequestID, image.URL, nil), nil
 	}
 	if image.URL == "" && image.Base64 != "" {
@@ -250,7 +250,7 @@ func (c *Client) probeVideoURL(output probeVideoEnvelope) (string, error) {
 			url = output.Outputs[0].DownloadURL
 		}
 	}
-	if !allowedMediaURL(url, c.mediaHosts) {
+	if !validResultURL(url) {
 		return "", ErrResponse
 	}
 	return url, nil
@@ -345,8 +345,7 @@ func (c *Client) downloadProbeVideo(ctx context.Context, model, id string) ([]by
 	// Other hosts remain subject to the credentialless pinned downloader.
 	if err != nil && ctx.Err() == nil {
 		if parsed, parseErr := urlpkg.Parse(url); parseErr == nil &&
-			parsed.Scheme == "https" && parsed.Host == "xiaoxiao.lat" && parsed.User == nil &&
-			allowedMediaURL(url, c.mediaHosts) {
+			parsed.Scheme == "https" && parsed.Host == "xiaoxiao.lat" && parsed.User == nil && validResultURL(url) {
 			b, mimeType, err = c.downloadOfficialVideo(ctx, url)
 		}
 	}
@@ -364,7 +363,7 @@ func (c *Client) downloadProbeVideo(ctx context.Context, model, id string) ([]by
 func (c *Client) downloadOfficialVideo(ctx context.Context, raw string) ([]byte, string, error) {
 	u, err := urlpkg.Parse(raw)
 	if ctx == nil || err != nil || u.Scheme != "https" || u.Host != "xiaoxiao.lat" ||
-		u.User != nil || !allowedMediaURL(raw, c.mediaHosts) {
+		u.User != nil || !validResultURL(raw) {
 		return nil, "", ErrResponse
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)

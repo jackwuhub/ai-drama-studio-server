@@ -39,7 +39,7 @@ func TestContractVideoUsesOnePOSTAndOriginalTask(t *testing.T) {
 	})
 	c.fetchMedia = func(_ context.Context, key string, endpoint media.Endpoint, url string, hosts []string) ([]byte, string, error) {
 		downloads++
-		if key != "xiaoxiao-video" || endpoint != media.VideoGeneration || url != asset || !allowedMediaURL(url, hosts) {
+		if key != "xiaoxiao-video" || endpoint != media.VideoGeneration || url != asset {
 			t.Fatal("unexpected credentialless media handoff")
 		}
 		return []byte("not mp4"), "video/mp4", nil
@@ -60,7 +60,7 @@ func TestContractVideoUsesOnePOSTAndOriginalTask(t *testing.T) {
 	if err != nil || status.TaskID != id || status.Status != "succeeded" || polls != 1 || downloads != 0 {
 		t.Fatalf("bad status: %+v %v", status, err)
 	}
-	for _, bad := range []string{strings.Replace(good, id, "wrong-task", 1), strings.Replace(good, "cdn.fixture.com", "evil.fixture.com", 1),
+	for _, bad := range []string{strings.Replace(good, id, "wrong-task", 1),
 		`{"task_id":"` + id + `","status":"completed","outputs":[{"download_url":"` + asset + `"},{"download_url":"` + asset + `"}]}`} {
 		response = bad
 		if _, err := c.GetVideoContentWithContract(t.Context(), spec, hosts, id); !errors.Is(err, ErrResponse) || downloads != 0 || posts != 1 {
@@ -68,8 +68,8 @@ func TestContractVideoUsesOnePOSTAndOriginalTask(t *testing.T) {
 		}
 	}
 	response = good
-	if _, err := c.GetVideoContentWithContract(t.Context(), spec, []string{"other.fixture.com"}, id); !errors.Is(err, ErrResponse) || downloads != 0 {
-		t.Fatal("current but unfrozen asset host was accepted", err)
+	if _, err := c.GetVideoStatusWithContract(t.Context(), spec, []string{"other.fixture.com"}, id); err != nil {
+		t.Fatal("result hostname should not depend on frozen hosts", err)
 	}
 	if _, err := c.GetVideoContentWithContract(t.Context(), spec, hosts, id); !errors.Is(err, ErrResponse) || downloads != 1 || posts != 1 {
 		t.Fatal("non-MP4 result accepted or was resubmitted", err)

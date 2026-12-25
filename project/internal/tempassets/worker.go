@@ -17,10 +17,10 @@ func (s *Store) Run(ctx context.Context, logger *slog.Logger, state JobState) {
 		n, err := s.Sweep(work, state)
 		cancel()
 		if err != nil && ctx.Err() == nil {
-			logger.Warn("temporary input cleanup incomplete")
+			logger.Warn("asset cleanup incomplete")
 		}
 		if n > 0 {
-			logger.Info("temporary inputs removed", "files", n)
+			logger.Info("expired assets removed", "files", n)
 		}
 		select {
 		case <-ctx.Done():
