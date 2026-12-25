@@ -303,9 +303,9 @@ func xiaoxiaoEvidenceRow(id string, row map[string]json.RawMessage) (evidence Xi
 		return evidence
 	}
 	mode := xiaoxiaoEvidenceString(row["billing_mode"])
-	// A batch image row can use a tiered envelope while explicitly quoting a
-	// single price per request. Require the same evidence as a native batch.
-	if category == "image" && mode == "tiered_expr" && strings.Contains(description, "按次") {
+	// A batch image row can use a fixed or tiered envelope while explicitly
+	// quoting a single price per request. Require native batch evidence.
+	if category == "image" && (mode == "fixed" || mode == "tiered_expr") && strings.Contains(description, "按次") {
 		perRequest, _ := json.Marshal("per_request")
 		price, _ := json.Marshal(raw)
 		if xiaoxiaoCatalogImageBatch(category, row["endpoint"], perRequest, price, row["parameters"], description) {
