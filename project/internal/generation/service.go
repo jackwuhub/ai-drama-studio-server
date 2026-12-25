@@ -1533,7 +1533,11 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 				d.Status = "failed"
 			}
 		} else {
-			d, err = s.recordUpstreamFailure(persist, d, "rejected", "upstream_rejected")
+			code := "upstream_rejected"
+			if statementBilling && d.Capability == "text" && !textResponseSeen && upstreamHTTPStatus == 502 {
+				code = upstreamBadGatewayCode
+			}
+			d, err = s.recordUpstreamFailure(persist, d, "rejected", code)
 		}
 		if err == nil && statementBilling && (d.RequestID != "" || d.TaskID != "") {
 			s.queueXiaoxiaoBilling(req.UserID, d.JobID)

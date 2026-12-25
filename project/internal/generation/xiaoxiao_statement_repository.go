@@ -13,6 +13,50 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// closeUnbilledBadGateway is called only after a successful exact panel lookup
+// returned no consumption record. Absence at this time is not proof of no
+// upstream cost. Keep the original request and an audit record for later review.
+func (r repository) closeUnbilledBadGateway(ctx context.Context, owner string, d dispatchRecord) (bool, error) {
+	if err := r.lockXiaoxiaoOwner(ctx, owner); err != nil {
+		return false, err
+	}
+	var callID string
+	err := r.tx.QueryRow(ctx, `SELECT c.id::text FROM public.generation_jobs j
+	 JOIN public.upstream_calls c ON c.job_id=j.id AND c.sequence_no=1
+	 WHERE j.id=$1 AND j.user_id=$2 AND c.id=$3 AND j.capability='text'
+	 AND j.status='failed' AND j.error_code=$4 AND j.reservation_id IS NULL
+	 AND j.reserved_points=0 AND j.charged_points=0 AND j.refunded_points=0 AND j.due_points IS NULL
+	 AND j.result_reference IS NULL AND j.task_completed_at IS NULL
+	 AND c.provider='xiaoxiao' AND c.credential_scope='channel:xiaoxiao'
+	 AND c.status='failed' AND c.reconciliation_status='pending'
+	 AND c.upstream_request_id=$5 AND c.upstream_model_id=$6
+	 AND NULLIF(c.upstream_task_id,'') IS NULL AND NULLIF(j.upstream_task_id,'') IS NULL
+	 AND COALESCE(NULLIF(j.upstream_request_id,''),c.upstream_request_id)=c.upstream_request_id
+	 AND c.observed_result IS NULL AND c.inline_result IS NULL AND c.consume_raw=0 AND c.refund_raw=0
+	 AND c.completed_at <= statement_timestamp()-interval '30 minutes'
+	 AND NOT EXISTS (SELECT 1 FROM public.usage_records u WHERE u.job_id=j.id)
+	 AND NOT EXISTS (SELECT 1 FROM public.xiaoxiao_statement_confirmations f WHERE f.call_id=c.id)
+	 AND NOT EXISTS (SELECT 1 FROM public.wallet_ledger l WHERE l.user_id=j.user_id AND l.source_id=j.id)
+	 AND NOT EXISTS (SELECT 1 FROM public.unconfirmed_submission_checks a WHERE a.call_id=c.id
+	   AND (a.matched_at IS NOT NULL OR a.consume_amount IS NOT NULL OR a.refund_amount IS NOT NULL))
+	 FOR UPDATE OF j,c`, d.JobID, owner, d.CallID, upstreamBadGatewayCode, d.RequestID, d.Model).Scan(&callID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if _, err = r.tx.Exec(ctx, `UPDATE public.upstream_calls SET reconciliation_status='not_required' WHERE id=$1`, callID); err != nil {
+		return false, err
+	}
+	_, err = r.tx.Exec(ctx, `INSERT INTO public.audit_events
+	 (id,actor_type,action,resource_type,resource_id,outcome,metadata)
+	 VALUES(gen_random_uuid(),'system','generation.billing_wait_closed','generation_job',$1,'succeeded',
+	 jsonb_build_object('reason','bad_gateway_no_matching_bill_after_30_minutes',
+	   'upstream_cost_verified',false,'wallet_changed',false))`, d.JobID)
+	return err == nil, err
+}
+
 func (r repository) claimXiaoxiaoStatement(ctx context.Context, owner string, d dispatchRecord) (claimed, confirmed bool, err error) {
 	// This claim and the provisional hold commit together. Preserve the same
 	// owner-before-call lock order as admissions, failure and final settlement.

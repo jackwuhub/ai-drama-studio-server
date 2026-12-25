@@ -404,6 +404,8 @@ func (s *Service) recordUpstreamFailure(ctx context.Context, d dispatchRecord, s
 	return d, err
 }
 
+const upstreamBadGatewayCode = "UPSTREAM_BAD_GATEWAY"
+
 // A gateway error or timeout can occur after the provider accepted work.
 // Only an explicit structured client rejection is eligible for early closure.
 func definitiveUpstreamRejection(status int, body []byte) bool {
@@ -432,6 +434,9 @@ func definitiveUpstreamRejection(status int, body []byte) bool {
 }
 
 func upstreamFailureCode(status, code string) string {
+	if code == upstreamBadGatewayCode {
+		return code
+	}
 	if safe := upstreammedia.SafeMediaFailureCode(code); safe != "" {
 		return safe
 	}

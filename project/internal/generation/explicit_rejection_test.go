@@ -56,3 +56,20 @@ func TestExplicitRejectionClosesOnlyWithoutFinancialEvidence(t *testing.T) {
 		}
 	}
 }
+
+func TestBadGatewayRetainsIdentityAndAuditsClosure(t *testing.T) {
+	if got := upstreamFailureCode("rejected", upstreamBadGatewayCode); got != upstreamBadGatewayCode {
+		t.Fatalf("lost gateway classification: %s", got)
+	}
+	tx := &storeTx{t: t, steps: []storeStep{
+		rowStep("FOR NO KEY UPDATE", testUser),
+		rowStep("c.completed_at <= statement_timestamp()-interval '30 minutes'", testCall),
+		writeStep("reconciliation_status='not_required'"),
+		writeStep("generation.billing_wait_closed"),
+	}}
+	closed, err := (repository{tx: tx}).closeUnbilledBadGateway(context.Background(), testUser,
+		dispatchRecord{JobID: testJob, CallID: testCall, RequestID: "request", Model: "model"})
+	if err != nil || !closed || len(tx.steps) != 0 {
+		t.Fatalf("closure: closed=%t err=%v remaining=%d", closed, err, len(tx.steps))
+	}
+}

@@ -435,6 +435,14 @@ func TestPostgresReport(t *testing.T) {
 		rejected.BillingAwaitingEvidence != due.BillingAwaitingEvidence || rejected.BillingAwaitingBill != due.BillingAwaitingBill {
 		t.Fatalf("a rejected submission without a request or usage must not enter settlement: %+v, %v", rejected, err)
 	}
+	exec(`UPDATE public.upstream_calls SET upstream_request_id='xx-502-request',reconciliation_status='not_required'
+	      WHERE job_id=(SELECT id FROM public.generation_jobs WHERE idempotency_key='xx-rejected');
+	      UPDATE public.generation_jobs SET upstream_request_id='xx-502-request' WHERE idempotency_key='xx-rejected'`)
+	closed, err := channel.ReadQueue(ctx)
+	if err != nil || closed.FlowSettling != rejected.FlowSettling ||
+		closed.BillingAwaitingBill != rejected.BillingAwaitingBill || closed.BillingAwaitingEvidence != rejected.BillingAwaitingEvidence {
+		t.Fatalf("a closed 502 must not reenter the settlement backlog: %+v, %v", closed, err)
+	}
 
 }
 

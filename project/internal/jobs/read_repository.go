@@ -158,6 +158,7 @@ const adminStatusReasonSQL = `CASE WHEN job_state.delivery_status='delivered' TH
         WHEN j.status='failed' AND j.error_code IN ('content_policy_violation','content_filter','invalid_request_error',
           'invalid_parameter','model_not_found','insufficient_quota','rate_limit_exceeded','server_error',
           'upstream_rejected','upstream_cancelled') THEN j.error_code
+        WHEN j.status='failed' AND j.error_code='UPSTREAM_BAD_GATEWAY' THEN 'upstream_rejected'
          WHEN j.status='submit_unknown' AND j.error_code='UPSTREAM_RESPONSE_INCOMPLETE' THEN 'response_incomplete'
           WHEN j.status='submit_unknown' AND j.error_code='UPSTREAM_RESULT_UNTRACEABLE' THEN 'result_unverified' ELSE '' END`
 
