@@ -36,7 +36,7 @@ func TestXiaoxiaoCatalogNoticesComparePublicFieldsAndPrices(t *testing.T) {
 	oldPrices := map[string]XiaoxiaoPriceEvidence{"price": {RawPrice: "1"}, "same": {RawPrice: "2"}}
 	prices := map[string]XiaoxiaoPriceEvidence{"price": {RawPrice: "3"}, "same": {RawPrice: "2", ExecutionProtocol: "changed"}}
 	notices := xiaoxiaoCatalogNotices(before, after, oldPrices, prices)
-	if len(notices) != 3 {
+	if len(notices) != 4 {
 		t.Fatalf("unexpected notices: %+v", notices)
 	}
 	if notices[0].ModelID != "new" || notices[0].Kind != "added" || notices[0].SourceScope != XiaoxiaoCatalogScope {
@@ -48,5 +48,13 @@ func TestXiaoxiaoCatalogNoticesComparePublicFieldsAndPrices(t *testing.T) {
 	if notices[2].ModelID != "price" || len(notices[2].Fields) != 1 || notices[2].Fields[0].Field != "pricing_cny" ||
 		equalCatalogJSON(notices[2].Fields[0].Before, notices[2].Fields[0].After) {
 		t.Fatalf("missing price change: %+v", notices[2])
+	}
+	if notices[3].ModelID != "removed" || notices[3].Kind != "removed" || len(notices[3].Fields) == 0 {
+		t.Fatalf("missing removed model: %+v", notices[3])
+	}
+	for _, field := range notices[3].Fields {
+		if field.Before == nil || field.After != nil {
+			t.Fatalf("invalid removal field: %+v", field)
+		}
 	}
 }

@@ -90,9 +90,14 @@ func (c *Client) ProbeImage(ctx context.Context, raw json.RawMessage, references
 	return result, mediaAPIError(ErrResponse)
 }
 
+var nativeFormField = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_\[\].-]{0,127}$`)
 var probeFormField = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]{0,63}$`)
 
 func probeImageMultipart(fields map[string]json.RawMessage, references []upstreammedia.ImageEditReference) (string, []byte, error) {
+	return imageMultipart(fields, references, false)
+}
+
+func imageMultipart(fields map[string]json.RawMessage, references []upstreammedia.ImageEditReference, native bool) (string, []byte, error) {
 	var payload bytes.Buffer
 	form := multipart.NewWriter(&payload)
 	partName := "image"
@@ -134,8 +139,9 @@ func probeImageMultipart(fields map[string]json.RawMessage, references []upstrea
 	for _, name := range names {
 		raw := bytes.TrimSpace(fields[name])
 		stem := strings.ToLower(name)
-		if !probeFormField.MatchString(name) || stem == "image" || stem == "images" || stem == "mask" ||
-			len(raw) == 0 || raw[0] == '[' || raw[0] == '{' || bytes.Equal(raw, []byte("null")) {
+		if len(raw) == 0 || native && !nativeFormField.MatchString(name) ||
+			!native && (!probeFormField.MatchString(name) || stem == "image" || stem == "images" || stem == "mask" ||
+				raw[0] == '[' || raw[0] == '{' || bytes.Equal(raw, []byte("null"))) {
 			return "", nil, upstreammedia.ErrImageInput
 		}
 		value := string(raw)

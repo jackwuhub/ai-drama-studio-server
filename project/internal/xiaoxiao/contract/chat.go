@@ -24,58 +24,19 @@ func validChatRequest(body map[string]json.RawMessage, stream bool) bool {
 	if stream {
 		wantStream = "true"
 	}
-	if json.Unmarshal(body["model"], &model) != nil || !ValidModelID(model) || string(body["stream"]) != wantStream || stream && !ChatStreamingModel(model) ||
+	if json.Unmarshal(body["model"], &model) != nil || !ValidModelID(model) || string(body["stream"]) != wantStream ||
 		json.Unmarshal(body["messages"], &messages) != nil || len(messages) == 0 {
 		return false
 	}
-	hasLimit := false
+	// Ordinary generation options are interpreted by the provider.
+	// Platform credentials, routing and billing controls cannot be forwarded.
 	for name, raw := range body {
-		switch key := strings.ToLower(name); key {
-		case "model", "messages", "stream":
-			if key != name {
-				return false
-			}
-		case "stream_options":
-			var options map[string]json.RawMessage
-			if key != name || !stream || json.Unmarshal(raw, &options) != nil || string(options["include_usage"]) != "true" {
-				return false
-			}
-			for option := range options {
-				if option != "include_usage" && strings.EqualFold(option, "include_usage") {
-					return false
-				}
-			}
-		case "max_tokens", "max_completion_tokens":
-			var n uint64
-			if key != name || hasLimit || json.Unmarshal(raw, &n) != nil || n == 0 {
-				return false
-			}
-			hasLimit = true
-		case "temperature":
-			var value *float64
-			if key != name || json.Unmarshal(raw, &value) != nil || value == nil || *value < 0 || *value > 2 {
-				return false
-			}
-		case "n":
-			if key != name || string(raw) != "1" {
-				return false
-			}
-		case "store":
-			if key != name || string(raw) != "false" {
-				return false
-			}
-		case "service_tier":
-			return false // The caller must not select a different upstream billing tier.
-		case "audio":
-			return false // This Chat transport does not admit audio resources.
-		case "tools":
-			if key != name || !validChatToolEnvelope(raw) {
-				return false
-			}
-		default:
-			if ReservedForwardField(name) {
-				return false
-			}
+		if ReservedForwardField(name) || name == "tools" && !validChatToolEnvelope(raw) {
+			return false
+		}
+		key := strings.ToLower(name)
+		if (key == "model" || key == "messages" || key == "stream") && key != name {
+			return false
 		}
 	}
 	for _, message := range messages {

@@ -312,6 +312,9 @@ test('Xiaoxiao snapshot cannot feed the legacy AICost model table or primary vis
   assert.deepEqual(page.pendingChanges.map(change => change.id), ['xiaoxiao-change'])
   assert.equal(page.unreadCatalogNoticeCount, 2)
   assert.equal(page.changeRows[0].source, '笑笑')
+  state.upstreamChanges.changes.push({ id: 'xiaoxiao-removed', source_scope: XIAOXIAO_SCOPE, kind: 'removed', model_id: 'gone', fields: [] })
+  assert.deepEqual(page.pendingChanges.map(change => change.id), ['xiaoxiao-change', 'xiaoxiao-removed'])
+  assert.equal(page.changeLabel(page.pendingChanges[1]), '上游目录移除')
   assert.match(modelPage, /state\.upstreamConfiguredExits\?\.includes\('xiaoxiao'\)[\s\S]*state\.syncUpstream\('xiaoxiao'\)/)
 })
 

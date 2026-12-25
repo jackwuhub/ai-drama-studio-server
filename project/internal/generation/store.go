@@ -216,7 +216,11 @@ func (s Store) AdmitPostpayTx(ctx context.Context, tx pgx.Tx, req PostpayRequest
 				_, quality := contract.AllowedParameters["quality"]
 				useConfiguredDefaults := media.VideoPrompt != "" || configured &&
 					activation.CredentialScope == models.XiaoxiaoCatalogScope && (req.Capability == "image_generation" && quality || len(media.XiaoxiaoVideo) != 0)
-				req.RequestParameters, err = normalizeRawMediaQuoteParameters(req.Capability, req.RequestParameters, contract.AllowedParameters, useConfiguredDefaults)
+				if activation.CredentialScope == models.XiaoxiaoCatalogScope && !req.rawGeminiImage {
+					req.RequestParameters, err = xiaoxiaoMediaQuoteParameters(req.RequestParameters, contract)
+				} else {
+					req.RequestParameters, err = normalizeRawMediaQuoteParameters(req.Capability, req.RequestParameters, contract.AllowedParameters, useConfiguredDefaults)
+				}
 				if err != nil {
 					return job, err
 				}

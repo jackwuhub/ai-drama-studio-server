@@ -355,3 +355,22 @@ func responseTaskID(body []byte) string {
 	}
 	return envelope.TaskID
 }
+
+// SubmitNativeImage preserves native options while retaining the normal
+// production response validation and delivery path.
+func (c *Client) SubmitNativeImage(ctx context.Context, body json.RawMessage, refs []upstreammedia.ImageEditReference) (upstreammedia.ImageResult, error) {
+	fields := probeFields(body)
+	if ctx == nil || fields == nil {
+		return upstreammedia.ImageResult{}, upstreammedia.ErrImageInput
+	}
+	path, contentType, payload := imageGenerationPath, "application/json", []byte(body)
+	if len(refs) > 0 {
+		var err error
+		path = imageEditPath
+		contentType, payload, err = imageMultipart(fields, refs, true)
+		if err != nil {
+			return upstreammedia.ImageResult{}, err
+		}
+	}
+	return c.submitSingleImage(ctx, path, contentType, fields, payload)
+}

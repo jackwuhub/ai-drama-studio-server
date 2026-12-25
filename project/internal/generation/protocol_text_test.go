@@ -17,9 +17,9 @@ func TestXiaoxiaoProductionChatStreamingAdmission(t *testing.T) {
 		{"gpt-6.2-sol", "true", "", true, nil},
 		{"gpt-6.2-sol", "false", "", true, nil},
 		{"gpt-6.2-sol", "true", "", false, ErrModelStreamingUnavailable},
-		{"other", "true", "", true, ErrModelStreamingUnavailable},
+		{"other", "true", "", true, nil},
 		{"gpt-6.2-sol", "true", `,"tools":[],"store":false,"future_option":true`, true, nil},
-		{"gpt-6.2-sol", "true", `,"store":true`, true, ErrStoreInput},
+		{"gpt-6.2-sol", "true", `,"store":true`, true, nil},
 	} {
 		var body map[string]json.RawMessage
 		if err := json.Unmarshal([]byte(`{"model":"`+tc.model+`","stream":`+tc.stream+`,"messages":[{"role":"user","content":"hi"}]`+tc.extra+`}`), &body); err != nil {

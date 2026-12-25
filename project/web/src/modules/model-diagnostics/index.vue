@@ -85,6 +85,7 @@ interface ModelRow {
 const changeLabels = { added: '新增', changed: '改动', removed: '移除' }
 const changeColors = { added: 'green', changed: 'blue', removed: 'volcano' }
 function changeLabel(change: { kind: keyof typeof changeLabels; source_scope?: string; fields?: { field: string }[] }) {
+  if (change.source_scope === XIAOXIAO_SCOPE && change.kind === 'removed') return '上游目录移除'
   if (change.source_scope !== XIAOXIAO_SCOPE || change.kind !== 'changed') return changeLabels[change.kind]
   const fields = new Set(change.fields?.map(item => item.field))
   const price = fields.has('pricing_cny')
@@ -424,10 +425,10 @@ function offeringStatus(offering: UpstreamOffering) {
   return '未上架'
 }
 const closedChanges = reactive(new Set<string>())
-// Ignore legacy removal rows from an older API during rolling upgrades.
+// Show Xiaoxiao directory removals without changing platform listing state.
 const pendingChanges = computed(() => (props.state.upstreamChanges?.changes ?? []).filter(change =>
   (xiaoxiaoMode.value ? change.source_scope === XIAOXIAO_SCOPE : change.source_scope !== XIAOXIAO_SCOPE) &&
-  change.kind !== 'removed' && change.id && !closedChanges.has(change.id)))
+  (change.kind !== 'removed' || change.source_scope === XIAOXIAO_SCOPE) && change.id && !closedChanges.has(change.id)))
 const pendingSyncNotices = computed(() => (props.state.upstreamChanges?.sync_notices ?? []).filter(notice => !closedChanges.has(notice.id) && (!xiaoxiaoMode.value || notice.source_scope === XIAOXIAO_SCOPE)))
 const unreadCatalogNoticeCount = computed(() => pendingChanges.value.length + pendingSyncNotices.value.length)
 const showUpdates = computed(() => !xiaoxiaoMode.value && props.state.upstreamHasPrimary !== null || unreadCatalogNoticeCount.value > 0)

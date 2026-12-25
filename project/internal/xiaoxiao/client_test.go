@@ -160,7 +160,7 @@ func TestNativeChatUsesOriginalJSONAndVerifiedUsage(t *testing.T) {
 	if err != nil || !result.Complete || result.Frames != 1 || result.Usage == nil || result.Usage.TotalTokens != 7 || result.RequestID != "fixture-request" || observed != result.RequestID {
 		t.Fatalf("unexpected native result: %+v %v", result, err)
 	}
-	unsupported := strings.Replace(chatInput, `"stream":false`, `"stream":true`, 1)
+	unsupported := strings.TrimSuffix(chatInput, "}") + `,"api_key":"caller"}`
 	if _, err := c.Native(ctx, []byte(unsupported), false, true, emit); !errors.Is(err, textstream.ErrRequest) || calls != 1 {
 		t.Fatal("unsupported stream contacted upstream")
 	}
@@ -203,7 +203,7 @@ func TestGenericChatBindsExactModelAndRejectsUnverifiedResponses(t *testing.T) {
 			if calls != 1 || r.Complete != tc.deliver || (emits == 1) != tc.deliver || (err == nil) != tc.deliver || (r.Usage != nil) != tc.bill {
 				t.Fatalf("calls=%d emits=%d result=%+v error=%v", calls, emits, r, err)
 			}
-			for _, unsupportedField := range []string{`"n":2`, `"service_tier":"priority"`, `"store":true`, `"max_completion_tokens":12`} {
+			for _, unsupportedField := range []string{`"api_key":"caller"`, `"base_url":"https://example.invalid"`} {
 				if _, err := c.Native(t.Context(), []byte(strings.TrimSuffix(body, "}")+","+unsupportedField+"}"), false, false, emit); !errors.Is(err, textstream.ErrRequest) || calls != 1 {
 					t.Fatal("unsupported field reached upstream")
 				}

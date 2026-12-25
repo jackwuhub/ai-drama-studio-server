@@ -39,8 +39,9 @@ var (
 )
 
 type Service struct {
-	TemporaryAssets *tempassets.Store
-	DB              interface {
+	rawSourceResolver func(context.Context, string) ([]net.IPAddr, error) // optional resolver for isolated tests
+	TemporaryAssets   *tempassets.Store
+	DB                interface {
 		Begin(context.Context) (pgx.Tx, error)
 	}
 	Media           MediaUpstream
@@ -182,6 +183,8 @@ type SubmitRequest struct {
 	ValidationSkillID      string
 	autoQuote              bool
 	rawMedia               RawMediaProtocol
+	rawMediaPassthrough    bool
+	rawSourceResolver      func(context.Context, string) ([]net.IPAddr, error)
 	videoFiles             []upstreammedia.VideoUpload
 	rawVideoFormExtensions bool
 	rawGeminiImageBody     json.RawMessage
@@ -444,6 +447,11 @@ type xiaoxiaoContractVideoUpstream interface {
 	GetVideoContentWithContract(context.Context, xiao.VideoContract, []string, string) ([]byte, error)
 }
 
+type xiaoxiaoNativeMediaUpstream interface {
+	SubmitNativeVideo(context.Context, json.RawMessage) (upstreammedia.VideoResult, error)
+	SubmitNativeImage(context.Context, json.RawMessage, []upstreammedia.ImageEditReference) (upstreammedia.ImageResult, error)
+}
+
 type xiaoxiaoConfiguredVideoUpstream interface {
 	CreateConfiguredVideo(context.Context, json.RawMessage) (upstreammedia.VideoResult, error)
 	GetConfiguredVideoStatus(context.Context, []string, string) (upstreammedia.VideoStatus, error)
@@ -564,11 +572,11 @@ func prepareGeneration(req SubmitRequest) (map[string]json.RawMessage, PostpayRe
 			break
 		}
 		var prompt string
-		if (body["prompt"] != nil && json.Unmarshal(body["prompt"], &prompt) != nil) ||
-			req.Capability != "video_generation" && strings.TrimSpace(prompt) == "" {
+		if req.rawMedia == "" && ((body["prompt"] != nil && json.Unmarshal(body["prompt"], &prompt) != nil) ||
+			req.Capability != "video_generation" && strings.TrimSpace(prompt) == "") {
 			return nil, PostpayRequest{}, ErrStoreInput
 		}
-		if req.Capability == "image_generation" && (body["image"] != nil || body["images"] != nil || body["image[]"] != nil) {
+		if req.rawMedia == "" && req.Capability == "image_generation" && (body["image"] != nil || body["images"] != nil || body["image[]"] != nil) {
 			return nil, PostpayRequest{}, ErrStoreInput // choose the explicit edit route; never ignore an attached image
 		}
 		for name, value := range body {
@@ -578,13 +586,27 @@ func prepareGeneration(req SubmitRequest) (map[string]json.RawMessage, PostpayRe
 			if name == "prompt" || ((req.Capability == "image_edit" || req.Capability == "video_generation") && name == "image") {
 				continue
 			}
+			if req.rawMedia == RawVideo && (name == "seconds" || name == "duration" || name == "count") {
+				continue // Select the pricing alias deterministically below.
+			}
 			if req.Capability == "video_generation" && (name == "seconds" || name == "duration") {
 				name = "count"
 			}
 			if params[name] != nil {
+				if req.rawMedia == RawVideo {
+					continue // Keep aliases in the dispatch body; quote one value.
+				}
 				return nil, PostpayRequest{}, ErrStoreInput
 			}
 			params[name] = value
+		}
+		if req.rawMedia == RawVideo {
+			for _, name := range []string{"seconds", "duration", "count"} {
+				if body[name] != nil {
+					params["count"] = body[name]
+					break
+				}
+			}
 		}
 		if req.rawMedia == "" && req.Capability == "video_generation" && params["count"] != nil {
 			delete(body, "seconds")
@@ -925,7 +947,7 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 	if err != nil || !validBilling || !responseBilling && !statementBilling && upstreamPrice.Unit() != job.Price.Rule.Unit {
 		return SubmitResult{}, ErrAdmission
 	}
-	if req.Capability == "video_generation" && contract.VideoUpscale == "" {
+	if req.Capability == "video_generation" && contract.VideoUpscale == "" && !(req.rawMedia != "" && d.Scope == models.XiaoxiaoCatalogScope) {
 		if err := validateVideoSettings(body); err != nil {
 			return SubmitResult{}, err
 		}
@@ -945,7 +967,7 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 			return SubmitResult{}, err
 		}
 	}
-	if req.Capability == "image_edit" {
+	if req.Capability == "image_edit" && !(req.rawMedia == RawImageEdit && d.Scope == models.XiaoxiaoCatalogScope) {
 		if d.Scope == models.XiaoxiaoCatalogScope {
 			// No URL handoff or multiple references on the single-photo adapter.
 			if len(reference) == 0 || len(imageReferences) != 0 || contract.ImageWireProtocol != "" ||
@@ -968,6 +990,8 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 		}
 	}
 	if req.rawMedia != "" {
+		req.rawMediaPassthrough = d.Scope == models.XiaoxiaoCatalogScope && req.rawMedia != RawGeminiImage
+		req.rawSourceResolver = s.rawSourceResolver
 		if err := bindRawMediaContract(ctx, req, body, job.rawParameters, contract); err != nil {
 			return SubmitResult{}, err
 		}
@@ -980,8 +1004,10 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 		if contract.XiaoxiaoTemperatureDefault != nil && body["temperature"] == nil {
 			body["temperature"], _ = json.Marshal(*contract.XiaoxiaoTemperatureDefault)
 		}
-		if err := validateTextTemperature(req.TextProtocol, body, contract.PlatformTextTemperature); err != nil {
-			return SubmitResult{}, err
+		if d.Scope != models.XiaoxiaoCatalogScope || req.TextProtocol == "" {
+			if err := validateTextTemperature(req.TextProtocol, body, contract.PlatformTextTemperature); err != nil {
+				return SubmitResult{}, err
+			}
 		}
 		outputCapped, err = applyPlatformTextOutputLimits(d.Scope, req.TextProtocol, body, contract)
 		if err != nil {
@@ -1009,7 +1035,7 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 		}
 	}
 	multiImageEditor, _ := clients.Media.(multiImageEditUpstream)
-	if len(imageReferences) > 0 && multiImageEditor == nil {
+	if len(imageReferences) > 0 && multiImageEditor == nil && !req.rawMediaPassthrough {
 		return SubmitResult{}, ErrServiceUnavailable
 	}
 	if !ok || statementBilling && clients.XiaoxiaoStatement == nil || !responseBilling && !statementBilling && clients.Ledger == nil || (d.Capability == "text" && clients.Text == nil) ||
@@ -1040,7 +1066,7 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 		}
 	}
 	body["model"], _ = json.Marshal(job.UpstreamModel)
-	if d.Scope == models.XiaoxiaoCatalogScope && d.Capability != "text" {
+	if d.Scope == models.XiaoxiaoCatalogScope && d.Capability != "text" && !req.rawMediaPassthrough {
 		if d.Capability == "image_generation" {
 			if err := bindXiaoxiaoImageQuality(body, contract.xiaoxiaoImageQuality); err != nil {
 				return SubmitResult{}, err
@@ -1140,7 +1166,7 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 			}
 		}
 	}()
-	if contract.MediaInputTransport == "url" && d.Capability != "text" {
+	if (contract.MediaInputTransport == "url" && d.Capability != "text" || req.rawMediaPassthrough && d.Capability == "video_generation") && !(req.rawMediaPassthrough && d.Capability == "image_edit") {
 		stagedInputIDs, err = stageHostedInputs(ctx, s.TemporaryAssets, req.UserID, job.JobID, d.Capability, body, req.videoFiles, reference, extension)
 		if err != nil {
 			return SubmitResult{}, err
@@ -1175,8 +1201,8 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 			return SubmitResult{}, err
 		}
 	}
-	submitVideoForm := len(req.videoFiles) > 0 || req.rawVideoFormExtensions && contract.MediaInputTransport != "url"
-	if d.Scope == models.XiaoxiaoCatalogScope && (submitVideoForm || d.Capability != "image_edit" && len(reference) > 0 || len(imageReferences) > 0 || nativeGemini != nil) {
+	submitVideoForm := !req.rawMediaPassthrough && (len(req.videoFiles) > 0 || req.rawVideoFormExtensions && contract.MediaInputTransport != "url")
+	if d.Scope == models.XiaoxiaoCatalogScope && (submitVideoForm || d.Capability != "image_edit" && len(reference) > 0 || !req.rawMediaPassthrough && len(imageReferences) > 0 || nativeGemini != nil) {
 		return SubmitResult{}, ErrAdmission
 	}
 	if submitVideoForm {
@@ -1230,7 +1256,9 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 		work, cancel = context.WithTimeout(context.WithoutCancel(ctx), 3*time.Minute)
 	}
 	defer cancel()
-	if contract.XiaoxiaoImageBatchMax > 0 {
+	if req.rawMediaPassthrough {
+		work = upstreammedia.WithImageBatch(work, 16)
+	} else if contract.XiaoxiaoImageBatchMax > 0 {
 		work = upstreammedia.WithImageBatch(work, contract.XiaoxiaoImageBatchMax)
 	}
 	if responseBilling || statementBilling {
@@ -1306,7 +1334,17 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 			slog.WarnContext(work, "text dispatch failed", "job_id", d.JobID, "cause", kind, "wire", upstreamWire, "protocol", req.TextProtocol, "diagnostic", text.Diagnostic, "frames", text.Frames, "has_upstream_request_id", d.RequestID != "")
 		}
 	case "image_generation", "image_edit":
-		if nativeGemini != nil {
+		if req.rawMediaPassthrough && contract.ImageWireProtocol == "" {
+			native, ok := clients.Media.(xiaoxiaoNativeMediaUpstream)
+			if !ok {
+				return SubmitResult{}, ErrServiceUnavailable
+			}
+			refs := imageReferences
+			if len(reference) > 0 {
+				refs = []upstreammedia.ImageEditReference{{Data: reference, Extension: extension}}
+			}
+			img, err = native.SubmitNativeImage(work, payload, refs)
+		} else if nativeGemini != nil {
 			img, err = nativeGemini.CreateGeminiImageNative(work, job.UpstreamModel, geminiPayload, len(reference) > 0)
 		} else if contract.ImageWireProtocol == "gemini_generate_content" {
 			var prompt string
@@ -1331,7 +1369,13 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 		failureCode = img.FailureCode
 	case "video_generation":
 		var video upstreammedia.VideoResult
-		if contract.XiaoxiaoConfiguredVideo {
+		if req.rawMediaPassthrough && contract.VideoUpscale == "" && !submitVideoForm {
+			native, ok := clients.Media.(xiaoxiaoNativeMediaUpstream)
+			if !ok {
+				return SubmitResult{}, ErrServiceUnavailable
+			}
+			video, err = native.SubmitNativeVideo(work, payload)
+		} else if contract.XiaoxiaoConfiguredVideo {
 			client, ok := clients.Media.(xiaoxiaoConfiguredVideoUpstream)
 			if !ok {
 				return SubmitResult{}, ErrServiceUnavailable
@@ -1392,7 +1436,7 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 		}
 		// A complete native stream with a verified billing ID remains eligible
 		// for statement settlement even after the downstream client disconnects.
-		completedXiaoxiaoStream := textWire.streaming && xiao.ChatStreamingModel(d.Model) && text.Complete && d.RequestID != ""
+		completedXiaoxiaoStream := textWire.streaming && text.Complete && d.RequestID != ""
 		if statementBilling && d.Capability == "text" && (textOutputErr != nil || textDeliveryFailed || !textResponseSeen) && !completedXiaoxiaoStream {
 			observation, observationErr = nil, ErrEvidence
 		}

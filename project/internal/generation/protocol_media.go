@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"math/big"
 	"net"
 	"net/url"
 	"slices"
@@ -20,6 +21,7 @@ import (
 	"ai-drama-studio-server/internal/requestlimit"
 	"ai-drama-studio-server/internal/upstreammedia"
 	"ai-drama-studio-server/internal/videoduration"
+	xiao "ai-drama-studio-server/internal/xiaoxiao/contract"
 )
 
 type RawMediaProtocol string
@@ -101,16 +103,7 @@ func (s *Service) SubmitRawMedia(ctx context.Context, in RawMediaRequest) (Submi
 						videoFormExtensions = videoFormExtensions || !videoHasJSONMapping(name)
 					}
 				}
-				if err := normalizeRawVideoAliases(body); err != nil {
-					return SubmitResult{}, err
-				}
 				if err := validateVideoUploads(in.VideoFiles); err != nil {
-					return SubmitResult{}, err
-				}
-				if err := validateVideoSettings(body); err != nil {
-					return SubmitResult{}, err
-				}
-				if err := validateVideoWithFiles(body, in.VideoFiles, dispatchContract{PlatformVideoUploads: map[string]models.VideoUploadInput{}, videoValidateSyntaxOnly: true}); err != nil {
 					return SubmitResult{}, err
 				}
 			}
@@ -120,12 +113,6 @@ func (s *Service) SubmitRawMedia(ctx context.Context, in RawMediaRequest) (Submi
 	}
 	if modelID == "" || len(modelID) > 160 || strings.TrimSpace(modelID) != modelID || strings.ContainsRune(modelID, 0) {
 		return SubmitResult{}, ErrStoreInput
-	}
-	if format := body["response_format"]; format != nil && !rawStringIn(format, "url", "b64_json") {
-		return SubmitResult{}, ErrStoreInput
-	}
-	if (in.Protocol == RawImageGeneration || in.Protocol == RawImageEdit) && !validImageCount(body["n"], 16) {
-		return SubmitResult{}, ErrAdmission
 	}
 	payload, _ := json.Marshal(body)
 	return s.submit(ctx, nil, SubmitRequest{UserID: in.UserID, KeyID: in.KeyID, ModelID: modelID, AcceptedModel: in.AcceptedModel,
@@ -333,6 +320,113 @@ func rawMediaQuoteParameters(capability string, raw json.RawMessage, allowed map
 	return normalizeRawMediaQuoteParameters(capability, raw, allowed, false)
 }
 
+// Xiaoxiao bills from the original statement. Project only recognized values
+// into the reservation contract, keeping the original dispatch body intact.
+// Unknown values use the frozen upper bound for the reservation.
+func xiaoxiaoMediaQuoteParameters(raw json.RawMessage, contract pricing.Contract) (json.RawMessage, error) {
+	var input map[string]json.RawMessage
+	if json.Unmarshal(raw, &input) != nil || input == nil {
+		return nil, ErrStoreInput
+	}
+	out := make(map[string]json.RawMessage)
+	for name, spec := range contract.AllowedParameters {
+		value := input[name]
+		if value != nil {
+			var number uint64
+			var str string
+			switch {
+			case spec.Boolean:
+				if bytes.Equal(value, []byte("true")) || bytes.Equal(value, []byte("false")) {
+					out[name] = value
+				}
+			case spec.Maximum != 0:
+				if json.Unmarshal(value, &number) == nil && (spec.AcceptsNumber(number) || contract.FlexibleVideo && name == "count" && number > 0 && number <= 9007199254740991) {
+					out[name] = value
+				}
+			default:
+				if json.Unmarshal(value, &str) == nil {
+					for _, option := range spec.Values {
+						if strings.EqualFold(str, option) {
+							out[name], _ = json.Marshal(option)
+							break
+						}
+					}
+				}
+			}
+		}
+		if out[name] != nil || spec.Optional {
+			continue
+		}
+		// Required pricing dimensions need a valid reservation value.
+		// Pick the maximum quantity or the most expensive video rate.
+		if spec.Maximum > 0 {
+			maximum := spec.Maximum
+			if len(spec.Numbers) > 0 {
+				maximum = 0
+				for _, n := range spec.Numbers {
+					if n > maximum && spec.AcceptsNumber(n) {
+						maximum = n
+					}
+				}
+			} else if spec.Step > 0 && maximum >= spec.Minimum {
+				maximum -= (maximum - spec.Minimum) % spec.Step
+			}
+			out[name], _ = json.Marshal(maximum)
+		} else if spec.Boolean {
+			out[name] = json.RawMessage("false")
+		} else if len(spec.Values) > 0 {
+			selected := spec.Values[0]
+			for _, option := range spec.Values[1:] {
+				if name == "resolution" && xiaoxiaoHigherRate(contract.CatalogVideoQuoteRates[option], contract.CatalogVideoQuoteRates[selected]) {
+					selected = option
+				}
+			}
+			out[name], _ = json.Marshal(selected)
+		}
+	}
+	// Pair rules constrain quote evidence only. Never change the dispatch body.
+	for _, rule := range contract.ParameterPairs {
+		left, right := rule.Fields[0], rule.Fields[1]
+		if out[left] == nil || out[right] == nil {
+			continue
+		}
+		var replacement [2]json.RawMessage
+		for _, pair := range rule.Pairs {
+			a, b, ok := rule.Values(contract.AllowedParameters, pair)
+			if !ok {
+				continue
+			}
+			av, _ := json.Marshal(a)
+			bv, _ := json.Marshal(b)
+			if bytes.Equal(out[left], av) && bytes.Equal(out[right], bv) {
+				replacement = [2]json.RawMessage{av, bv}
+				break
+			}
+			if replacement[0] == nil {
+				replacement = [2]json.RawMessage{av, bv}
+			}
+		}
+		if replacement[0] == nil || bytes.Equal(out[left], replacement[0]) && bytes.Equal(out[right], replacement[1]) {
+			continue
+		}
+		if contract.AllowedParameters[left].Optional {
+			delete(out, left)
+		} else if contract.AllowedParameters[right].Optional {
+			delete(out, right)
+		} else {
+			out[left], out[right] = replacement[0], replacement[1]
+		}
+	}
+	return json.Marshal(out)
+}
+
+func xiaoxiaoHigherRate(a, b string) bool {
+	// Rates are decimal strings. Compare without losing precision.
+	ar, aok := new(big.Rat).SetString(a)
+	br, bok := new(big.Rat).SetString(b)
+	return aok && (!bok || ar.Cmp(br) > 0)
+}
+
 func normalizeRawMediaQuoteParameters(capability string, raw json.RawMessage, allowed map[string]pricing.ParameterSpec, configured bool) (json.RawMessage, error) {
 	var requested map[string]json.RawMessage
 	if json.Unmarshal(raw, &requested) != nil || requested == nil || allowed == nil {
@@ -473,6 +567,34 @@ func bindRawMediaContract(ctx context.Context, req SubmitRequest, body map[strin
 			}
 		}
 		return nil // Hosting below dispatch will add the only URL; no caller DNS.
+	}
+	if req.rawMediaPassthrough {
+		for name := range body {
+			if xiao.ReservedForwardField(name) {
+				return ErrStoreInput
+			}
+		}
+		if req.rawMedia == RawVideo {
+			// Check each supplied asset for safe transport. Model options and
+			// combinations are forwarded to the provider unchanged.
+			for name, value := range body {
+				if !models.IsVideoMaterial(name) {
+					continue
+				}
+				part := map[string]json.RawMessage{name: value}
+				syntax := dispatchContract{PlatformVideoUploads: map[string]models.VideoUploadInput{}, videoValidateSyntaxOnly: true}
+				if err := validateRawVideoSources(part, syntax); err != nil {
+					return err
+				}
+				body[name] = part[name]
+			}
+			resolver := req.rawSourceResolver
+			if resolver == nil {
+				resolver = net.DefaultResolver.LookupIPAddr
+			}
+			return checkRawSourceDNS(ctx, body, resolver)
+		}
+		return nil
 	}
 	for name, value := range frozen {
 		if name != "count" || req.rawMedia != RawVideo {

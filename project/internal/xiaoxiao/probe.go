@@ -164,8 +164,7 @@ func (c *Client) readChatSSE(ctx context.Context, raw []byte, model string, emit
 	var frame, data []byte
 	var usage *textstream.Usage
 	var done, choiceSeen, usageAmbiguous, hasData bool
-	var finished bool
-	var callKind string
+	choices := make(map[int]*productionChatChoice)
 	var frames, total int
 	for {
 		line, readErr := reader.ReadSlice('\n')
@@ -207,7 +206,7 @@ func (c *Client) readChatSSE(ctx context.Context, raw []byte, model string, emit
 		}
 		if hasData && len(bytes.TrimSpace(data)) > 0 {
 			if bytes.Equal(bytes.TrimSpace(data), []byte("[DONE]")) {
-				if !choiceSeen || model != "" && !finished {
+				if !choiceSeen || model != "" && !allProductionChoicesFinished(choices) {
 					return result, textstream.ErrResponse
 				}
 				done = true
@@ -216,7 +215,7 @@ func (c *Client) readChatSSE(ctx context.Context, raw []byte, model string, emit
 				if !probeJSONObject(data) || json.Unmarshal(data, &output) != nil || hasError(output.Error) {
 					return result, textstream.ErrResponse
 				}
-				if model != "" && !validProductionChatChunk(data, model, &finished, &callKind) {
+				if model != "" && !validProductionChatChunk(data, model, choices) {
 					return result, textstream.ErrResponse
 				}
 				result.RequestID = responseID(ctx, result.RequestID, output.RequestID)
@@ -263,7 +262,24 @@ func validUpstreamErrorBody(body []byte) bool {
 	return envelope["error"] == nil || json.Unmarshal(envelope["error"], &errorObject) == nil && errorObject != nil
 }
 
-func validProductionChatChunk(data []byte, model string, finished *bool, callKind *string) bool {
+type productionChatChoice struct {
+	finished bool
+	callKind string
+}
+
+func allProductionChoicesFinished(choices map[int]*productionChatChoice) bool {
+	if len(choices) == 0 {
+		return false
+	}
+	for _, choice := range choices {
+		if !choice.finished {
+			return false
+		}
+	}
+	return true
+}
+
+func validProductionChatChunk(data []byte, model string, choices map[int]*productionChatChoice) bool {
 	var chunk struct {
 		Object, Model string
 		Usage         json.RawMessage
@@ -273,28 +289,39 @@ func validProductionChatChunk(data []byte, model string, finished *bool, callKin
 			Finish *string `json:"finish_reason"`
 		}
 	}
-	if json.Unmarshal(data, &chunk) != nil || chunk.Object != "chat.completion.chunk" || chunk.Model != model || chunk.Choices == nil || len(chunk.Choices) > 1 {
+	if json.Unmarshal(data, &chunk) != nil || chunk.Object != "chat.completion.chunk" || chunk.Model != model || chunk.Choices == nil {
 		return false
 	}
 	if len(chunk.Choices) == 0 {
-		return *finished && hasError(chunk.Usage)
+		return allProductionChoicesFinished(choices) && hasError(chunk.Usage)
 	}
-	v := chunk.Choices[0]
-	if *finished || v.Index == nil || *v.Index != 0 || v.Delta == nil || hasError(v.Delta["audio"]) {
-		return false
-	}
-	calls, valid := chatResponseCalls(v.Delta["tool_calls"], v.Delta["function_call"], true)
-	if !valid || calls != "" && *callKind != "" && calls != *callKind {
-		return false
-	}
-	if calls != "" {
-		*callKind = calls
-	}
-	if v.Finish != nil {
-		if !validChatFinish(*v.Finish, *callKind) {
+	seen := make(map[int]bool)
+	for _, v := range chunk.Choices {
+		if v.Index == nil || *v.Index < 0 || seen[*v.Index] || v.Delta == nil || hasError(v.Delta["audio"]) {
 			return false
 		}
-		*finished = true
+		seen[*v.Index] = true
+		state := choices[*v.Index]
+		if state == nil {
+			state = &productionChatChoice{}
+			choices[*v.Index] = state
+		}
+		if state.finished {
+			return false
+		}
+		calls, valid := chatResponseCalls(v.Delta["tool_calls"], v.Delta["function_call"], true)
+		if !valid || calls != "" && state.callKind != "" && calls != state.callKind {
+			return false
+		}
+		if calls != "" {
+			state.callKind = calls
+		}
+		if v.Finish != nil {
+			if !validChatFinish(*v.Finish, state.callKind) {
+				return false
+			}
+			state.finished = true
+		}
 	}
 	return true
 }

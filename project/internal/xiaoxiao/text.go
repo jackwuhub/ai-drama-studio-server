@@ -66,7 +66,7 @@ func (c *Client) Native(ctx context.Context, body []byte, anthropic, stream bool
 	}
 	result.RequestID = responseID(ctx, id, output.RequestID)
 	model := stringField(input["model"])
-	if output.Object != "chat.completion" || len(output.Choices) != 1 ||
+	if output.Object != "chat.completion" || len(output.Choices) == 0 ||
 		(output.Model == nil && model != "glm-5.3-flash" || output.Model != nil && *output.Model != model) ||
 		(len(output.Error) != 0 && string(output.Error) != "null") {
 		return result, textstream.ErrResponse

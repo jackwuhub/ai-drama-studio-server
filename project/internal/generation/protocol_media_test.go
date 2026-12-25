@@ -66,7 +66,7 @@ func TestRawImageEditBindsPrivateReferencesWithoutChangingBillingParams(t *testi
 }
 
 func TestImageGenerationDoesNotSilentlyDiscardReference(t *testing.T) {
-	for _, protocol := range []RawMediaProtocol{"", RawImageGeneration} {
+	for _, protocol := range []RawMediaProtocol{""} {
 		for _, field := range []string{"image", "images", "image[]"} {
 			body, _ := json.Marshal(map[string]any{"prompt": "draw", field: "fixture"})
 			if _, _, err := prepareGeneration(SubmitRequest{Capability: "image_generation", Body: body, rawMedia: protocol}); !errors.Is(err, ErrStoreInput) {

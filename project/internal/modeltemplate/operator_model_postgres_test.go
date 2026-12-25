@@ -300,6 +300,15 @@ func TestOperatorModelConfigurationPG(t *testing.T) {
 			VALUES ($1,'omnifixedquotebuyer','omnifixedquotebuyer','test')`, buyer); err != nil {
 			t.Fatal(err)
 		}
+		if os.Getenv("XIAOXIAO_NATIVE_PASSTHROUGH_TEST") == "1" && os.Getenv("XIAOXIAO_GENERATION_E2E") == "1" {
+			if _, err := pool.Exec(ctx, `CREATE TABLE public.xiaoxiao_video_e2e_marker (offering_id uuid, user_id uuid)`); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := pool.Exec(ctx, `INSERT INTO public.xiaoxiao_video_e2e_marker VALUES ($1,$2)`, offeringID, buyer); err != nil {
+				t.Fatal(err)
+			}
+			return
+		}
 		accepted := models.AcceptedModel{OfferingID: offeringID, LegacyID: offeringID}
 		for _, seconds := range []string{"5", "11"} {
 			quote, err := models.NewPublicStore(pool).CreateActorQuoteForAcceptedModel(ctx, buyer, "", accepted,

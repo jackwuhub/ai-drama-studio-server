@@ -62,6 +62,20 @@ func xiaoxiaoCatalogNotices(previous, current Snapshot, oldPrices, prices map[st
 		}
 		out = append(out, CatalogModelChange{SourceScope: XiaoxiaoCatalogScope, Kind: kind, ModelID: model, Fields: fields})
 	}
+	// A complete accepted directory can omit a previously advertised model.
+	// Report the upstream removal without changing any platform offering.
+	for model, raw := range previous.Models {
+		if _, exists := current.Models[model]; exists {
+			continue
+		}
+		before := xiaoxiaoNoticeFields(raw, oldPrices[model])
+		fields := make([]CatalogFieldChange, 0, len(before))
+		for key, value := range before {
+			fields = append(fields, CatalogFieldChange{Field: key, Before: value})
+		}
+		sort.Slice(fields, func(i, j int) bool { return fields[i].Field < fields[j].Field })
+		out = append(out, CatalogModelChange{SourceScope: XiaoxiaoCatalogScope, Kind: "removed", ModelID: model, Fields: fields})
+	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ModelID < out[j].ModelID })
 	return out
 }

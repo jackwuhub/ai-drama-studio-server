@@ -51,7 +51,6 @@ func projectPublicCapabilities(item *PublicModel, frozen []byte, upscale bool) {
 			Output             uint64                         `json:"activation_max_output_tokens"`
 			Default            uint64                         `json:"platform_text_default_output_tokens"`
 			Version            int64                          `json:"platform_text_config_version"`
-			Unlimited          bool                           `json:"xiaoxiao_unlimited_text_output"`
 			NonStreamingOnly   bool                           `json:"platform_text_nonstream_only"`
 			Unlimited          bool                           `json:"xiaoxiao_unlimited_text_output"`
 			Temperature        map[string]TextTemperatureRule `json:"platform_text_temperature"`

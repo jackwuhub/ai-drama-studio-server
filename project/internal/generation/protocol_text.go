@@ -19,7 +19,7 @@ func validateXiaoxiaoProductionChat(model string, protocol TextProtocol, wire te
 		return ErrAdmission
 	}
 	if wire.streaming {
-		if !statement || !xiao.ChatStreamingModel(model) {
+		if !statement {
 			return ErrModelStreamingUnavailable
 		}
 		if !xiao.ValidStreamingChatRequest(body) {

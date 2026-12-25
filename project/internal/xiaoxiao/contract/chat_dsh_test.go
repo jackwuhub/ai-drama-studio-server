@@ -18,12 +18,12 @@ func TestStreamingChatDSHRequestShape(t *testing.T) {
 		{"DSH shape", store + tools + `,"future_sampling":{"factor":0.8}`, true},
 		{"store alone", store, true},
 		{"tools alone", tools, true},
-		{"persistent storage is not forwarded", `,"store":true`, false},
+		{"native storage option", `,"store":true`, true},
 		{"routing override is not forwarded", `,"base_url":"https://example.invalid"`, false},
 		{"hosted resources are not forwarded", `,"file_ids":["file-example"]`, false},
 		{"hosted tools are not forwarded", `,"tools":[{"type":"file_search","file_ids":["file-example"]}]`, false},
 		{"opaque tool schemas can use reserved words", `,"tools":[{"type":"function","function":{"parameters":{"properties":{"file_id":{"type":"string"}}}}}]`, true},
-		{"multiple choices remain unsupported", `,"n":2`, false},
+		{"multiple choices", `,"n":2`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var body map[string]json.RawMessage
@@ -60,7 +60,7 @@ func TestChatAcceptsCallerOutputLengthAboveFormerPlatformCeiling(t *testing.T) {
 		t.Fatal("caller output length was rejected")
 	}
 	body["max_completion_tokens"] = json.RawMessage("8192")
-	if ValidStreamingChatRequest(body) {
-		t.Fatal("conflicting output limits were accepted")
+	if !ValidStreamingChatRequest(body) {
+		t.Fatal("native output limits were rejected")
 	}
 }

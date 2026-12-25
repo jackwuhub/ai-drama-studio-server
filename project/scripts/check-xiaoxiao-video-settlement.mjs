@@ -12,11 +12,12 @@ const { PGLiteSocketServer } = await import(spec(process.env.PGLITE_SOCKET_MODUL
 const db = new PGlite()
 const socketDir = await mkdtemp(join(tmpdir(), 'model-current-xiaoxiao-'))
 const server = new PGLiteSocketServer({ db, path: join(socketDir, '.s.PGSQL.5432'), maxConnections: 1 })
-const full = process.argv.includes('--full')
+const passthrough = process.argv.includes('--passthrough')
+const full = process.argv.includes('--full') || passthrough
 async function run(packagePath, pattern) {
   const child = spawn(process.env.GO_BINARY || 'go', ['test', packagePath, '-run', pattern, '-count=1', '-v'], {
     cwd: new URL('../', import.meta.url), stdio: 'inherit', env: { ...process.env, XIAOXIAO_VIDEO_TEST_SOCKET_DIR: socketDir,
-      MODEL_CURRENT_TEST_SOCKET_DIR: socketDir, XIAOXIAO_GENERATION_E2E: full ? '1' : '' },
+      MODEL_CURRENT_TEST_SOCKET_DIR: socketDir, XIAOXIAO_GENERATION_E2E: full ? '1' : '', XIAOXIAO_NATIVE_PASSTHROUGH_TEST: passthrough ? '1' : '' },
   })
   const code = await new Promise((resolve, reject) => { child.once('error', reject); child.once('close', resolve) })
   assert.equal(code, 0)
@@ -38,9 +39,9 @@ try {
   await server.start()
   if (full) {
     await run('./internal/modeltemplate', '^TestOperatorModelConfigurationPG$/^saved_Gemini_Omni_markup')
-    await run('./internal/generation', '^TestXiaoxiaoPublishedVideoEndToEndPostgres$')
+    await run('./internal/generation', passthrough ? '^TestXiaoxiaoNativeVideoPassthroughPostgres$' : '^TestXiaoxiaoPublishedVideoEndToEndPostgres$')
   }
-  await run('./internal/generation', '^TestXiaoxiaoHeldVideoSettlementPostgres$')
+  if (!passthrough) await run('./internal/generation', '^TestXiaoxiaoHeldVideoSettlementPostgres$')
 } finally {
   try {
     await server.stop()
