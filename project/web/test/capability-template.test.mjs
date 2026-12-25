@@ -238,7 +238,7 @@ test('Xiaoxiao exact video contracts seed runnable prompt-only fields and permit
   catalog.upstream_spec.xiaoxiao_video_contract = omniContract
   const mounted = await mountXiaoxiaoVideo(omniId, catalog)
   try {
-    assert.deepEqual(mounted.switches(), [], 'prose cannot enable references on a prompt-only contract')
+    assert.equal(mounted.switches().length, 0, 'prose cannot enable references on a prompt-only contract')
     assert.equal(mounted.control('启用生成音轨'), undefined)
     assert.ok(mounted.nodes().some(node => node.type === 'p' && nodeText(node).includes('1080p：3–11 秒')))
     assert.equal(mounted.editor.canTest, true)
@@ -290,7 +290,7 @@ test('Xiaoxiao saved aliases stay distinct and names, rules, and order survive a
         await nextTick()
         saved.control('启用参考视频').props.onChange(true)
       } else {
-        assert.deepEqual(saved.switches(), [], 'missing evidence never exposes alias switches')
+        assert.equal(saved.switches().length, 0, 'missing evidence never exposes alias switches')
         assert.ok(saved.control('image_urls最多数量'), 'saved fields remain available in folded historical details')
       }
       await saved.editor.save()
@@ -498,6 +498,21 @@ async function mountModal({ current = saved(), suggestionRequest = async () => s
   await settle()
   return { editor, app, nodes, suggestions, saves, events }
 }
+
+test('Xiaoxiao video shows the fixed HTTPS transport while other video channels retain the selector', async () => {
+  const fixed = await mountXiaoxiaoVideo('h3-video-flex', flexEvidence)
+  try {
+    const item = fixed.nodes().find(node => node.type === 'a-form-item' && node.props.label === '发送给上游的素材方式')
+    assert.ok(item)
+    assert.match(nodeText(item), /临时 HTTPS 链接（固定）/)
+    assert.equal(item.children.some(node => node.type === 'a-select'), false)
+  } finally { fixed.app.unmount() }
+  const other = await mountModal({ type:'video', current:saved(2, [videoPreset], 'video'), render:true })
+  try {
+    const item = other.nodes().find(node => node.type === 'a-form-item' && node.props.label === '发送给上游的素材方式')
+    assert.ok(item?.children.some(node => node.type === 'a-select'))
+  } finally { other.app.unmount() }
+})
 
 test('new videos default to optional image upload, and other media fields enable modes by presence', async () => {
   for (const [type, config, mediaLabel, textLabel] of [['image', image, '图生图', '文生图'], ['video', video, '图生视频', '文生视频']]) {

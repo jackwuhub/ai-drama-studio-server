@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 base=$1 release=$2 service=$3 port=$4 user=$5 scope=${6:-all}
-case "$scope" in all|api|web|rollback) ;; *) exit 2;; esac
+case "$scope" in all|api|web|user|admin|rollback) ;; *) exit 2;; esac
 if ! [[ "$release" =~ ^r-[0-9]{8}-[0-9]{6}-[0-9a-f]{12}$ ]]; then
   [[ "$scope" = rollback && "$release" =~ ^r-[0-9a-f]{32}$ ]] || exit 2
 fi
@@ -15,6 +15,30 @@ next="releases/$release"
 previous=''
 if test -L current; then previous=$(readlink current); fi
 test -d "$next" && test ! -L "$next" || { echo '找不到目标版本目录' >&2; exit 1; }
+if test "$scope" = user || test "$scope" = admin; then
+  test -n "$previous" && test -s "$next/web/$(test "$scope" = user && echo index.html || echo admin/index.html)" || { echo '缺少单端构建或现有版本' >&2; exit 1; }
+  mv -- "$next/web" "$next/partial-web"
+  cp -aL -- "$previous/web" "$next/web"
+  cp -L -- "$previous/web.conf" "$next/web.conf"
+  python3 - "$next" "$scope" <<'PY'
+import filecmp, shutil, sys
+from pathlib import Path
+root, scope = Path(sys.argv[1]), sys.argv[2]
+source, dest = root / 'partial-web', root / 'web'
+entry = 'index.html' if scope == 'user' else 'admin/index.html'
+for path in source.rglob('*'):
+    if path.is_symlink(): raise SystemExit('构建产物包含符号链接')
+    if not path.is_file(): continue
+    rel = path.relative_to(source)
+    target = dest / rel
+    if target.exists() and str(rel) != entry and not filecmp.cmp(path, target, shallow=False):
+        raise SystemExit('共享静态文件发生冲突，请整套发布 Web：' + str(rel))
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(path, target)
+shutil.rmtree(source)
+PY
+  scope=web
+fi
 if test "$scope" = rollback && test "$previous" = "$next"; then
   echo "目标版本已在线：$release"
   exit 0
@@ -118,7 +142,7 @@ if test "$scope" = all; then
     sudo -n cat -- "$unit_path" > "$unit_backup"
     had_unit=1
   fi
-  printf '[Unit]\nDescription=AI Drama Studio API\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\nType=simple\nUser=%s\nWorkingDirectory=%s\nStateDirectory=%s %s/assets/uploads %s/assets/static %s/assets/images\nStateDirectoryMode=0700\nLogsDirectory=%s/api\nLogsDirectoryMode=0700\nStandardOutput=append:/var/log/%s/api/server.log\nStandardError=inherit\nEnvironment=APP_OPERATOR_TEST_DIR=/var/lib/%s/operator-tests\nEnvironmentFile=%s/current/app.env\nExecStart=%s/current/api\nRestart=on-failure\nRestartSec=3\nNoNewPrivileges=true\nProtectSystem=strict\nProtectHome=true\nPrivateTmp=true\nReadOnlyPaths=%s\n\n[Install]\nWantedBy=multi-user.target\n' "$user" "$base" "$service" "$service" "$service" "$service" "$service" "$service" "$service" "$base" "$base" "$base" > "$unit"
+  printf '[Unit]\nDescription=AI Drama Studio API\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\nType=simple\nUser=%s\nWorkingDirectory=%s\nStateDirectory=%s %s/assets/uploads %s/assets/static %s/assets/images\nStateDirectoryMode=0700\nLogsDirectory=%s/api\nLogsDirectoryMode=0700\nStandardOutput=append:/var/log/%s/api/server.log\nStandardError=inherit\nEnvironment=APP_OPERATOR_TEST_DIR=/var/lib/%s/operator-tests\nEnvironment=APP_CLIENT_RELEASE_DIR=/var/lib/%s/client-releases\nEnvironmentFile=%s/current/app.env\nExecStart=%s/current/api\nRestart=on-failure\nRestartSec=3\nNoNewPrivileges=true\nProtectSystem=strict\nProtectHome=true\nPrivateTmp=true\nReadOnlyPaths=%s\n\n[Install]\nWantedBy=multi-user.target\n' "$user" "$base" "$service" "$service" "$service" "$service" "$service" "$service" "$service" "$service" "$base" "$base" "$base" > "$unit"
   unit_touched=1
   sudo -n install -m 0644 "$unit" "$unit_path"
   sudo -n systemctl daemon-reload

@@ -5,29 +5,22 @@ import { DownloadOutlined, EyeOutlined, ReloadOutlined } from '@ant-design/icons
 import { formatActualCharge } from '../../api/client'
 import type { Generation, GenerationDetails } from '../../api/types'
 import ModelIcon from '../../components/ModelIcon.vue'
-import { formatBusinessNumber } from '../../shared/business-number.ts'
 import type { WorkspaceState } from '../../workspace/use-workspace'
 import { taskDeliveryProgressLabel, taskDeliveryLabel, taskSettlementLabel, taskSettlementReason, upstreamQueueNote, showPendingCharge } from '../generations/status'
 import GenerationParameters from '../generations/GenerationParameters.vue'
 import GenerationProgress from '../generations/GenerationProgress.vue'
 
 const props = defineProps<{ state: WorkspaceState }>()
-const baseFilters = [
-  { key: 'all', label: '全部', countKey: 'all' },
-  { key: 'running', label: '生成中', countKey: 'in_progress' },
-  { key: 'downloadable', label: '可下载', countKey: 'download_available' },
-  { key: 'unfinished', label: '未完成', countKey: 'unfinished' },
+const filters = [
+  { key: 'all', label: '全部' },
+  { key: 'running', label: '生成中' },
+  { key: 'downloadable', label: '可下载' },
+  { key: 'unfinished', label: '未完成' },
 ] as const
-const filters = baseFilters
 type FilterKey = typeof filters[number]['key']
-type CountKey = typeof filters[number]['countKey']
 const activeFilter = computed<FilterKey>(() => props.state.generationDownloadable ? 'downloadable'
   : props.state.generationUnfinished ? 'unfinished' : props.state.generationStatus === 'in_progress' ? 'running'
   : 'all')
-
-function filterCount(key: CountKey) {
-  return formatBusinessNumber(props.state.generationSummary?.[key])
-}
 
 function selectFilter(key: FilterKey) {
   if (key === activeFilter.value) return
@@ -125,13 +118,6 @@ onScopeDispose(clearPreview)
 
 <template>
   <div class="generations-page">
-    <div class="task-filters" data-workspace-reveal="surface" role="group" aria-label="按任务结果筛选" :aria-busy="state.busy">
-      <button v-for="filter in filters" :key="filter.key" type="button" class="filter-button"
-        :aria-pressed="activeFilter === filter.key" :disabled="state.busy" @click="selectFilter(filter.key)">
-        <span class="filter-label">{{ filter.label }}</span>
-        <strong class="filter-count">{{ filterCount(filter.countKey) }}</strong>
-      </button>
-    </div>
     <a-card class="task-card" title="任务记录">
        <div class="task-toolbar" data-workspace-reveal="filters">
         <div class="task-toolbar-filters">
@@ -141,6 +127,12 @@ onScopeDispose(clearPreview)
               <a-select-option value="">全部</a-select-option>
               <a-select-option value="image">图片</a-select-option>
               <a-select-option value="video">视频</a-select-option>
+            </a-select>
+          </div>
+          <div class="task-field">
+            <label class="muted" for="generation-status-filter">任务状态</label>
+            <a-select id="generation-status-filter" class="generation-type-select" :value="activeFilter" :disabled="state.busy" @change="selectFilter">
+              <a-select-option v-for="filter in filters" :key="filter.key" :value="filter.key">{{ filter.label }}</a-select-option>
             </a-select>
           </div>
         </div>
@@ -237,13 +229,6 @@ onScopeDispose(clearPreview)
 </template>
 
 <style scoped>
-.task-filters { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-bottom: var(--pro-section-gap, 20px); }
-.filter-button { display: grid; grid-template-columns: minmax(0, 1fr); align-content: center; justify-items: start; gap: 4px; min-height: 88px; padding: 12px 16px; border: 1px solid var(--pro-line); border-radius: 10px; background: var(--pro-surface); color: var(--pro-text); font: inherit; text-align: start; overflow-wrap: anywhere; cursor: pointer; }
-.filter-count { font-size: 24px; line-height: 1.2; font-variant-numeric: tabular-nums; }
-.filter-button:hover:not(:disabled), .filter-button[aria-pressed='true'] { border-color: var(--pro-primary); background: var(--pro-tint); color: var(--pro-primary); }
-.filter-button[aria-pressed='true'] { font-weight: 600; }
-.filter-button:focus-visible { outline: 2px solid var(--pro-primary); outline-offset: 2px; }
-.filter-button:disabled { cursor: wait; }
 .task-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-bottom: 16px; }
 .task-toolbar-filters { display: flex; flex-wrap: wrap; min-width: 0; max-width: 100%; gap: 10px 16px; }
 .task-field, .result-heading { display: flex; align-items: center; gap: 8px; }
@@ -275,7 +260,6 @@ onScopeDispose(clearPreview)
 .billing-details summary { color: var(--pro-muted); cursor: pointer; }
 .billing-details :deep(.ant-descriptions) { margin-top: 8px; }
 @media (max-width: 600px) {
-  .task-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .task-toolbar-filters, .task-field { width: 100%; }
   .task-field label { min-width: 64px; }
   .task-field .ant-select { flex: 1; }

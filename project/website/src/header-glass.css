@@ -1,0 +1,53 @@
+/* The public navigation stays transparent on every website page. */
+body .header,body.resource-page .header {
+  position:sticky;top:0;z-index:20;
+  background:transparent;border:0;box-shadow:none;
+  -webkit-backdrop-filter:none;backdrop-filter:none;
+}
+body .header::before {content:none}
+body .header .nav {
+  position:relative;min-height:76px;padding:10px 18px;
+  text-shadow:0 1px 4px #060916,0 0 12px #060916b3;
+}
+body .header .nav-button,body .header .nav-button:hover {
+  background:transparent;border:0;box-shadow:none;
+}
+@media(min-width:851px) {
+  body.home .header .links {margin-left:auto}
+}
+@media(max-width:850px) {
+  body .header .nav {padding:12px 8px;min-height:70px}
+}
+@media(min-width:380px) and (max-width:600px) {
+  body.home .header .nav {flex-wrap:nowrap;gap:8px;min-height:62px;padding:8px 0}
+  body.home .header .brand {gap:6px;font-size:17px}
+  body.home .header .brand-mark {width:34px;height:34px}
+  body.home .header .brand small {font-size:7px;letter-spacing:1px}
+  body.home .header .links {order:0;width:auto;gap:9px;overflow:visible}
+  body.home .header .links a,body.home .header .nav-button {font-size:12px;white-space:nowrap}
+  body.home .header .nav-button {padding:7px 9px}
+}
+@media(forced-colors:active) {
+  body .header,body.resource-page .header {background:Canvas}
+}
+
+.home-header .reading-progress {display:none}
+
+/* Keep the public header transparent at every scroll position. */
+body.home .header.home-header,body.resource-page .header {
+  background:transparent;border:0;box-shadow:none;
+  -webkit-backdrop-filter:none;backdrop-filter:none;
+}
+html:has(body.home) {scrollbar-width:none}
+body.home::-webkit-scrollbar,html:has(body.home)::-webkit-scrollbar {display:none}
+@media(forced-colors:active) {
+  body.home .header.home-header,body.resource-page .header {background:Canvas}
+}
+
+/* Extend the opening image behind the transparent navigation. */
+.home:has(.cinema-story.is-driven) .home-header {
+  margin-bottom:calc(-1 * var(--public-header-height,76px));
+}
+.home .cinema-story.is-driven .cinema-stage.cinematic-hero {
+  top:0;height:100svh;
+}

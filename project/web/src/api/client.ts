@@ -391,7 +391,7 @@ export class ApiClient implements PaymentApi {
     return this.request<{ items: { id: string; kind: string; label: string; preview_url?: string }[] }>(`/admin/skill-options?${query}`, 'GET', undefined, true, undefined, signal, 'no-store')
   }
   skillRehearsal(input: { stage: string; phase?: string; asset_kind?: string; source_mode?: string; episode?: number; option_ids?: string[]; story_text?: string }, signal?: AbortSignal) {
-    return this.request<{ manuals: { path: string; source: string; revision: number; part?: string }[]; assembled_bytes: number }>('/admin/skill-rehearsal', 'POST', input, true, undefined, signal)
+    return this.request<{ manuals: { path: string; source: string; revision: number; part?: string }[]; assembled_bytes: number; manifest_headers: Record<string, string> | null; manifest: { image_style?: Record<string, { style_tags_en: string; asset_surface: string }>; primary_media?: Record<string, string> } | null }>('/admin/skill-rehearsal', 'POST', input, true, undefined, signal)
   }
   private skillCatalogItemPath(id: string) {
     if (!id || id === '.' || id === '..' || /[^a-z0-9._-]/i.test(id)) throw new ApiError('Skill 编号无效', 0)

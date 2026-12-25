@@ -66,11 +66,12 @@ test('compact icons use a local decorative image without exposing model identifi
   assert.match(await render({ modelId: 'https://untrusted.invalid/id' }), /<img src="\/assets\/model-generic\.svg" alt(?:="")? width="19" height="19"/)
 })
 
-test('overview and task drawers use model IDs rather than branded display copy for icon lookup', () => {
+test('overview charts and task drawers use model IDs rather than branded display copy for icon lookup', () => {
   const readModule = path => readFileSync(new URL(`../src/modules/${path}.vue`, import.meta.url), 'utf8')
   const overview = readModule('overview/index')
-  assert.match(overview, /<a-tag v-if="detailModel">\s*<span[^>]*>\s*<ModelIcon :model-id="detailModel" size="small" \/>/)
-  assert.match(overview, /<ModelIcon v-if="item\.model_id" :model-id="item\.model_id" size="small" \/>/)
+  const charts = readModule('overview/UsageCharts')
+  assert.match(charts, /<ModelIcon v-if="slice\.model !== otherModel" :model-id="slice\.model" size="small" \/>/)
+  assert.match(charts, /<ModelIcon :model-id="model\.model" size="small" \/>/)
   assert.match(overview, /<ModelIcon :model-id="record\.model_id \|\| record\.model" :upstream="record\.icon" \/>/)
   const adminTasks = readModule('admin-generations/index')
   assert.match(adminTasks, /<ModelIcon :model-id="record\.model \|\| record\.model_id" :upstream="record\.icon" \/>/)

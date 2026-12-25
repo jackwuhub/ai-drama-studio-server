@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, reactive, ref, watch, watchPostEffect } from 'vue'
 import {
-  AccountBookOutlined, AppstoreOutlined, CreditCardOutlined, DashboardOutlined, DownOutlined,
+  AccountBookOutlined, AppstoreOutlined, CreditCardOutlined, DashboardOutlined, DownOutlined, DownloadOutlined,
   GiftOutlined, HistoryOutlined, KeyOutlined, LogoutOutlined, MenuFoldOutlined, MenuUnfoldOutlined,
   NodeIndexOutlined, SettingOutlined, ShareAltOutlined, ShoppingOutlined, TeamOutlined,
   ToolOutlined, UnorderedListOutlined, WalletOutlined,
@@ -55,6 +55,7 @@ const adminPages: Record<string, ReturnType<typeof defineAsyncComponent>> = {
   'Skill 工作台': defineAsyncComponent(() => import('../modules/skills/index.vue')),
   '生成任务': defineAsyncComponent(() => import('../modules/admin-generations/index.vue')),
   '模型配置': defineAsyncComponent(() => import('../modules/model-diagnostics/index.vue')),
+  '客户端版本': defineAsyncComponent(() => import('../modules/client-releases/index.vue')),
 }
 const pages = state.admin ? adminPages : userPages
 const mobileMenuOpen = ref(false)
@@ -108,6 +109,7 @@ const navigationIcons = {
   邀请关系: NodeIndexOutlined,
   激活码: GiftOutlined,
   模型配置: SettingOutlined,
+  客户端版本: DownloadOutlined,
   'Skill 工作台': ToolOutlined,
 }
 type NavigationGroup = { title: string; items: (keyof typeof navigationIcons)[] }
@@ -117,6 +119,7 @@ const navigationGroups = computed<NavigationGroup[]>(() => state.admin
       { title: '财务与积分', items: ['积分套餐', '充值记录'] },
       { title: '用户与权限', items: ['用户管理', '邀请关系', '激活码'] },
       { title: '模型与执行', items: ['模型配置', 'Skill 工作台', '生成任务'] },
+      { title: '产品管理', items: ['客户端版本'] },
     ]
   : [
       { title: '创作与开发', items: ['概览', '生成任务', '模型目录', 'API Key'] },

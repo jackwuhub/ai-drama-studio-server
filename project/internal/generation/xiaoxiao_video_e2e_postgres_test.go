@@ -49,7 +49,7 @@ func (f *exactVideoFixture) BillingConsumption(_ context.Context, requestID, mod
 		f.t.Fatalf("not a unique exact request lookup: %s %s", requestID, model)
 	}
 	f.statements++
-	return xiaoxiao.BillingEvidence{Source: xiaoxiao.BillingEvidenceLog, LogType: 2, LogID: 1, Quota: 300000,
+	return xiaoxiao.BillingEvidence{Source: xiaoxiao.BillingEvidenceLog, LogType: 2, LogID: 1, Quota: 300000, ConsumeQuota: 300000,
 		BillingSource: "wallet", RequestID: requestID, ModelName: model, TaskID: "task-good"}, nil
 }
 

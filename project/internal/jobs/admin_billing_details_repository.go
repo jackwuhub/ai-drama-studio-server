@@ -9,11 +9,17 @@ import (
 )
 
 // Select individual scalar facts, never entire snapshots or usage documents.
+const adminStatementUsageSQL = `(SELECT u.usage_dimensions->'xiaoxiao_statement' FROM public.usage_records u
+ WHERE u.upstream_call_id=d.id AND u.job_id=j.id AND u.sequence_no=1 AND u.source='upstream_log')`
 const adminBillingColumns = `,
  COALESCE(` + jobBillingSnapshotSQL + `->>'billing_unit',to_jsonb(p)->>'billing_unit',''),
  COALESCE(` + jobBillingSnapshotSQL + ` #>> '{upstream_reference,billing_mode}',p.upstream_reference->>'billing_mode',''),
- CASE WHEN j.capability='text' AND jsonb_typeof(d.observed_result->'input_tokens')='number' THEN d.observed_result->>'input_tokens' ELSE '' END,
- CASE WHEN j.capability='text' AND jsonb_typeof(d.observed_result->'output_tokens')='number' THEN d.observed_result->>'output_tokens' ELSE '' END,
+ CASE WHEN j.capability='text' THEN CASE WHEN ` + adminStatementUsageSQL + ` IS NOT NULL
+ THEN COALESCE(` + adminStatementUsageSQL + `->>'prompt_tokens','')
+ ELSE COALESCE(d.observed_result->>'input_tokens','') END ELSE '' END,
+ CASE WHEN j.capability='text' THEN CASE WHEN ` + adminStatementUsageSQL + ` IS NOT NULL
+ THEN COALESCE(` + adminStatementUsageSQL + `->>'completion_tokens','')
+ ELSE COALESCE(d.observed_result->>'output_tokens','') END ELSE '' END,
  COALESCE(to_jsonb(d)->>'xiaoxiao_statement_quota_per_cny' IS NOT NULL,false),
  job_state.settlement_status,
  j.due_points IS NOT NULL,
@@ -22,9 +28,9 @@ const adminBillingColumns = `,
 const adminQueueBillingColumns = `,'','','','',false,'not_applicable',false,false`
 
 // The confirmation table exists whenever the frozen statement quota column is
-// populated. Match the exact current call, request and model, never a time window.
+// populated. Match the exact current call and request, never a time window.
 const confirmedStatementTierSQL = `SELECT COALESCE(f.matched_tier,'') FROM public.upstream_calls d
- JOIN public.xiaoxiao_statement_confirmations f ON f.call_id=d.id AND f.request_id=d.upstream_request_id AND f.provider_model=d.upstream_model_id
+ JOIN public.xiaoxiao_statement_confirmations f ON f.call_id=d.id AND f.request_id=d.upstream_request_id
  WHERE d.job_id=$1::uuid AND d.sequence_no=1`
 
 type AdminBillingDetails struct {
@@ -70,6 +76,9 @@ func (e adminBillingEvidence) project(typ, requestID string, confirmed bool, tie
 			total := input + output
 			details.InputTokens, details.OutputTokens, details.TotalTokens = &input, &output, &total
 			details.UsageSource = "response"
+			if e.statement && confirmed {
+				details.UsageSource = "statement"
+			}
 		}
 	}
 	if confirmed {

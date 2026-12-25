@@ -7,6 +7,7 @@ import (
 
 	"ai-drama-studio-server/internal/models"
 	"ai-drama-studio-server/internal/pricing"
+	"ai-drama-studio-server/internal/wallet"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
@@ -30,6 +31,54 @@ func postpayWalletSteps(available string) []storeStep {
 	return []storeStep{
 		writeStep("INSERT INTO public.wallets"),
 		rowStep("FROM public.wallets", available, "9.000000"),
+	}
+}
+
+func TestStreamingHoldAllowsNegativeBalanceForChargeAboveOnePoint(t *testing.T) {
+	hold, _ := wallet.ParseAmount("1")
+	charge, _ := wallet.ParseAmount("2")
+	req := PostpaySettlementRequest{UserID: testUser, JobID: testJob, CallID: testCall}
+	for _, available := range []string{"0.500000", "1.000000"} {
+		steps := postpayWalletSteps(available)
+		steps = append(steps, storeStep{sql: "UPDATE public.wallets", exec: func(args []any) (pgconn.CommandTag, error) {
+			want := "-0.500000"
+			if available == "1.000000" {
+				want = "0.000000"
+			}
+			if args[1] != want || args[2] != "8.000000" {
+				t.Fatalf("wrong wallet balance: %v", args)
+			}
+			return pgconn.NewCommandTag("UPDATE 1"), nil
+		}}, storeStep{sql: "INSERT INTO public.wallet_ledger", exec: func(args []any) (pgconn.CommandTag, error) {
+			if args[2] != "generation_charge" || args[4] != "-1.000000" || args[5] != "-1.000000" {
+				t.Fatalf("wrong charge delta: %v", args)
+			}
+			return pgconn.NewCommandTag("INSERT 0 1"), nil
+		}})
+		tx := &storeTx{t: t, steps: steps}
+		// This fixture's wallet has more reserved points from other jobs.
+		err := postCustomerCharge(t.Context(), tx, req, postpayJob{}, hold, charge)
+		if err != nil || len(tx.steps) != 0 {
+			t.Fatalf("available=%s err=%v remaining=%d", available, err, len(tx.steps))
+		}
+	}
+}
+
+func TestStreamingHoldReleasesUnusedPoints(t *testing.T) {
+	hold, _ := wallet.ParseAmount("1")
+	charge, _ := wallet.ParseAmount("0.006661")
+	steps := append(postpayWalletSteps("0.000000"), writeStep("UPDATE public.wallets"),
+		storeStep{sql: "INSERT INTO public.wallet_ledger", exec: func(args []any) (pgconn.CommandTag, error) {
+			if args[4] != "0.993339" || args[5] != "-1.000000" {
+				t.Fatalf("wrong release delta: %v", args)
+			}
+			return pgconn.NewCommandTag("INSERT 0 1"), nil
+		}})
+	tx := &storeTx{t: t, steps: steps}
+	err := postCustomerCharge(t.Context(), tx, PostpaySettlementRequest{UserID: testUser, JobID: testJob},
+		postpayJob{}, hold, charge)
+	if err != nil || len(tx.steps) != 0 {
+		t.Fatalf("err=%v remaining=%d", err, len(tx.steps))
 	}
 }
 

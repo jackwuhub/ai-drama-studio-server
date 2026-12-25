@@ -63,7 +63,7 @@ func TestBadGatewayRetainsIdentityAndAuditsClosure(t *testing.T) {
 	}
 	tx := &storeTx{t: t, steps: []storeStep{
 		rowStep("FOR NO KEY UPDATE", testUser),
-		rowStep("c.completed_at <= statement_timestamp()-interval '30 minutes'", testCall),
+		rowStep("c.completed_at <= statement_timestamp()-interval '30 minutes'", testCall, "0.000000"),
 		writeStep("reconciliation_status='not_required'"),
 		writeStep("generation.billing_wait_closed"),
 	}}

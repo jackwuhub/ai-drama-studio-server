@@ -14,7 +14,7 @@ const (
 	reconciliationConcurrency = 6
 	billingInterval           = time.Second
 	billingBatchSize          = 128
-	billingConcurrency        = 32
+	billingConcurrency        = 100
 	billingDBConcurrency      = 4
 )
 

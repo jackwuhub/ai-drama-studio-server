@@ -36,6 +36,8 @@
 
 采用原单账单合同的笑笑 `gpt-6.2-sol` 可在 `POST /v1/chat/completions` 使用 `stream: true`，返回 SSE；以模型详情 `api[].streaming` 为准。Chat 请求的 `tools`、`store: false`、`reasoning_effort` 等普通参数可转发；若上游返回工具调用或图文结果，网关保留相应 SSE／JSON 响应。内联 Base64 PNG、JPEG、WebP 图片沿用平台格式及单图 512 KiB 安全验证，不获取远程 URL 或上游 `file_id`；`store: true` 和不同档位等平台保留字段仍拒绝。上游的结构化 4xx 错误经字段筛选后返回下游；网络中断等结果不明的错误仍按原单核对流程，不重试付费生成。收到部分内容后断开应查看原任务，不换幂等键重新提交。
 
+笑笑文本、图片和视频均按原单请求号核对账单。待核算任务最短每 5 秒重试，后台每秒扫描，每进程最多 100 个笑笑查账请求并发，保留上游限流保护。账单返回的费用、档位和用量参数用于最终入库，原请求参数保留。预占与交付流程保持原规则，最终费用按差额多退少补。运营维护可使用 `project/cmd/xiaoxiao-reconcile-recent` 核对最近 20 分钟的现有任务，默认只读，显式传入 `--apply` 才写入。可用 `--request-id` 指定一笔原单。该工具不会提交生成请求。
+
 笑笑运营可以在功能或目录费率未就绪时保存 `markup_percent`。目录同档同维度同单位报价冲突时，文本 Token 取最低值，图片和视频取最高值用于预占。实际扣费以核实的上游账单为准。政策 `waiting`／`held` 表示已保存比例但本次没有可生效的报价；`advertised_base_rule` 和 `resolution_rates` 用于运营报价计算，不等于可执行的 `pricing_rule`。
 
 笑笑目录的 `parameter_evidence` 提供运营填写建议。图片和视频优先读取参数表，合并描述中的明确选项与范围，参数表默认值优先。条件限制通过 `conditions` 单独保留。已保存的运营配置不受目录重新解析影响。
@@ -87,7 +89,7 @@ Authorization: Bearer <平台 API Key>
 
 ## 2. 模型配置获取
 
-Wails 客户端的字段映射、类型、动态范围和请求示例见 [Wails 模型接口与参数对接说明](Wails模型接口与参数对接说明.md)。
+Wails 客户端的字段映射、类型、动态范围和请求示例见本文末尾的「Wails 客户端接入」。
 
 用户选中某个模型时，读取该模型的公开配置，用于决定显示哪些协议、参数和素材输入框。下文 `<模型ID>` 指列表返回的 API 调用名（例如 `gpt-6.1-terra` 或 `gpt-6.1-terra-02`），不要使用可能重复的展示标题。
 
@@ -110,12 +112,14 @@ Authorization: Bearer <平台 API Key>
 
 **用平台 API Key 调第 2 节返回的标准端点，不先调用报价接口。** 以下是普通生成示例；使用远程 Skill 编排文字时统一走第 9 节的 Chat 入口。新生成请求建议加 `Idempotency-Key: <本次请求UUID>`；超时先查任务，不换键自动重发。
 
-- **放行与扣费：** 可用积分不大于零，或应预占额度超过可用余额，拒绝新任务。媒体必须先预占；按次计费的文本继续按现有规则预占。预占不是实扣。按 Token／阶梯计价的文本不按理论最大输出预占，正余额且 Key、模型和参数检查通过即可开始生成；结束后按核实的账单和冻结价格结算。实际费用超出原可用积分时，已获准的流不中止，新请求待充值恢复为正后再放行。
+- **放行与扣费：** 可用积分不大于零，或应预占额度超过可用余额，拒绝新任务。媒体必须先预占；按次计费的文本继续按现有规则预占。预占不是实扣。文本流固定预占 1 积分，无需配置，可用余额不足 1 积分时拒绝新流。等待账单期间保留预占，按核实费用扣款并释放余量；费用超过 1 积分时直接补扣，余额允许为负。明确无费用的失败释放预占。非流式 Token／阶梯文本沿用原规则。
 - **笑笑文本输出长度**  平台不再自动写入或截断最大输出 Token。客户端可在 Chat 请求中指定一个正整数的 `max_tokens` 或 `max_completion_tokens`，省略时由上游决定。上游仍可能按自身限制结束输出。
 - **流文本断连：** 平台能确认首个上游连接在发送 HTTP 请求前失败时，会在同一个平台任务内最多再连一次，不再预占或创建第二单。若可能已经发出、已见上游响应或已输出部分文本，不盲目重发。同一幂等键复查原任务，不重播已结束的流；用户如明确另发一次新生成，用新键，第二次可能单独计费。
-- **并发入库：** 无预占且使用不限额 Key 的文本支持并行入库，其他请求仍按用户排队。等待期间取消请求不会创建任务；若请求已提交或结果不明，仍应按原幂等键核对。 服务端已减少入库数据库往返，客户端超时后仍需保留原幂等键。
+- **并发入库：** 无预占且使用不限额 Key 的无预占非流式文本支持并行入库，其他请求仍按用户排队。等待期间取消请求不会创建任务；若请求已提交或结果不明，仍应按原幂等键核对。 服务端已减少入库数据库往返，客户端超时后仍需保留原幂等键。
 - **笑笑实时文本：** 不进入旧渠道的共享出站等待队列。平台自身的鉴权、钱包与请求保护照常；不能把断连或未知提交当成可安全重发。
 - **图片和视频：** 先预占，后提交。有效参数命中可信档位时按对应档预占；档位不明确时用可覆盖本请求的最高可信档。按秒计费使用合法请求时长或已确认的默认时长；均无时使用可信最大计费时长。不能可靠预占、余额或 Key 额度不足时不提交。笑笑视频取得任务 ID 后按冻结的可信价格立即扣费，随后按原单核实；不使用起步价或预占额代替实扣。文本流不采用上述媒体预占规则。
+
+生成音轨的 `audio` 布尔值与参考音频素材分开处理。固定按次价格不因音轨开关变化，视频分档价格按已确认的价格维度匹配。请求仍须符合模型已配置的调用协议。
 - **交付和结算分开：** 收到生成结果不表示扣费已完成。后台以笑笑原提交响应的账单请求号核对消费记录；文本响应 ID、图片结果内的 ID、视频任务 ID 和边缘追踪号不能替代账单请求号。已按可信价格扣费时，交付仍可处理中或失败。结构化客户端错误明确拒绝且平台没有已记录的用量、账单或扣款证据时，账务结束并释放预占，结算状态为 `not_applicable`。网关错误和超时先按原单核实。笑笑文本 502 满 30 分钟后，若原单查询成功且无匹配消费记录，并且没有本地用量、扣款或预占证据，可结束等待并显示 `not_applicable`。该状态不证明上游费用为零。缺少原单关联或上游还没出账时，账单核实可继续等待；无法确定价格的任务保持待结算。上游没有核实退款时不退还下游积分，不重发生成。
 
 **生成参数不是配置字段白名单。** 走同协议时，未配置的普通生成扩展字段尽量保留，由上游判断是否支持；如原生 Chat 的 `reasoning_effort`。已配置约束的字段按约束校验。协议转换无法表达的字段、托管资源引用以及影响安全、计费或幂等性的保留字段不在透传范围内。新参数能发送不代表该型号一定支持，也不改变平台上传、输出、时长等硬限制。
@@ -376,7 +380,7 @@ Content-Type: application/json
 
 ## 8. Skill 获取
 
-交给桌面开发 AI 的任务提示词及参数矩阵，见 [Wails 远程 Skill 接入提示词](Wails-Skill接入说明.md)。
+桌面开发的远程 Skill 接入任务与参数矩阵见本文末尾的「Wails 客户端接入」。
 
 **目录统一用 `GET /api/v1/skills`，携带用户登录 Token。** 不带查询参数返回阶段 `items` 和场景 `scenes`；带 `stage` 及场景所需的 `phase`、`source_mode` 或 `asset_kind` 返回 `items:[{id,kind,label,preview_url?}]`；带 `preview=<选项ID>` 返回样图字节，不与阶段参数混用。存在 `preview_url` 时用同一登录 Token 自动加载，只供展示。旧的 `/skills/stages`、`/skills/options`、`/skills/previews/:id` 和 `/v1/skills` 目录不再提供。客户端不下载私有手册正文。
 
@@ -403,7 +407,7 @@ Content-Type: application/json
 
 `option_ids` 每类最多一个、最多四个，使用目录返回的稳定 ID；可省略。`profile` 可省略，若仍发送只接受 `wails-v1`，不再切换旧逻辑。`stream` 与普通 Chat 一致；建议每次逻辑调用发送稳定的 `Idempotency-Key`，超时后不要换键重发。非法组合返回参数错误；手册不可用时刷新目录，不要静默改用无 Skill 请求。
 
-实体设定与资产提示词选中且实际装配了有效画风媒介身份时，Chat 的 JSON 和 SSE 响应均返回单值 `X-Skill-Manifest` 和 `X-Skill-Manifest-Sha256`。前者为无填充 Base64URL 编码的 UTF-8 JSON，包含以选中画风 ID 为键的 `primary_media`，后者为解码后 JSON 字节的 SHA-256 十六进制值。无有效媒介身份时不返回这两个头。模型生成的 `media_render` 按原输出契约透传，客户端负责与媒介原文核对。
+实体设定与资产提示词选中且实际装配了有效画风媒介身份时，Chat 的 JSON 和 SSE 响应均返回单值 `X-Skill-Manifest` 和 `X-Skill-Manifest-Sha256`。前者为无填充 Base64URL 编码的 UTF-8 JSON，后者为解码后 JSON 字节的 SHA-256 十六进制值。解码后 `image_style` 以所选画风包 ID（如 `art.guofeng-3d`）为键，每项包含 `style_tags_en` 和 `asset_surface`，分别为该画风手册的同名字段原文。兼容字段 `primary_media` 同样以画风 ID 为键。手册未声明表面语言时 `asset_surface` 为空字符串。无有效媒介身份时不返回这两个头。模型生成的 `media_render` 按原输出契约透传，客户端负责与媒介原文核对。运营端可在 Skill 场景预览运行装配后查看回执和响应头原值。
 
 同步文本请求没有平台应用层的固定首包或总时限；上游正常返回结束事件或关闭时结束。流式客户端应持续读取，不用短的总请求时限截断正常生成。代理或网络断开仍可能中止交付。客户端断开后，平台短暂读取原请求以保存计费证据；拿到 `X-Generation-Job-Id` 时可查原任务，不自动重发。
 
@@ -490,3 +494,327 @@ Content-Type: application/json
 ### 笑笑目录变更提醒
 
 运营目录变更的 `kind` 可为 `added`、`changed`、`removed`。笑笑的 `removed` 表示型号从最近一次成功取得的完整上游目录中消失，提醒不改变平台上架状态。同步失败时保留上次有效目录。
+
+## Wails 客户端接入
+
+本文交给维护 Wails 客户端的开发助手，指导适配平台公开模型目录、文本和媒体生成、任务查询与账务展示。远程 Skill 的调用点矩阵见本文第 11 节。接口细节以 本文前述 API 接入指南 和实时返回的模型配置为准。
+
+### 1. 适配范围
+
+在 Wails 仓库先定位现有模型选择、Go 请求层、流式读取、素材上传、任务持久化、下载和积分展示的实际调用点，再修改并补测试。保留项目数据、提示词编排、断点与结果校验。不要在客户端保存供应商密钥或推算实际扣费。不要部署服务、提交凭据或为验收发起付费生成。
+
+统一公网源地址为 `https://api.yuchuangworks.com`。仅使用正常验证证书的 HTTPS。OpenAI SDK 的 base URL 为 `https://api.yuchuangworks.com/v1`，Anthropic 和 Gemini SDK 按各自协议从源地址拼接路径，避免重复 `/v1`。客户端请求只面向平台。
+
+### 2. 凭证与模型发现
+
+- 登录 Token 用于 `/api/v1` 的账户、钱包、任务、Skill 目录。登录 `POST /api/v1/auth/login`，后台用 `POST /api/v1/auth/refresh` 刷新；成功后同时保存新 access/refresh token。并发刷新合并为一次，断网不清除会话。退出、停用或撤销后重新登录。
+- 平台 API Key 由用户在网页创建并在 Wails 手动填写，用于模型发现和生成。不要把登录 Token 当平台 Key。凭证使用系统安全存储，不写日志、项目文件或错误上报。
+- `GET /v1/models` 使用 `Authorization: Bearer <平台 API Key>`。读取 `data[].id` 作为公开调用名。`GET /v1/models/{id}` 获取该模型详情，路径段进行 URL 编码。不要使用展示名、`offering_id` 或供应商私有 ID 发生成请求。
+- Key 可能只授权部分模型。401 提示检查 Key，200 空列表提示暂无可用模型。模型变更后重新获取；不能把目录中的展示参考价当成交付保证。
+
+```http
+GET /v1/models
+Authorization: Bearer <平台 API Key>
+```
+
+### 3. 根据模型详情选择协议
+
+读取 `modes`、`api[]`、`parameters`、`parameter_pairs`、`max_output_tokens`，以及各接口的 `media_inputs`、`image_upload`、`video_uploads`。字段可能缺省。以实际返回的枚举、范围、默认值、组合和素材限制构建表单。只展示已公布的模式；同一模型可能有多个模式。`api[].protocol` 和 `endpoint` 决定请求格式与地址，`mode` 决定原生或有限转换，`streaming` 和 `async` 决定是否支持流及任务回执。
+
+| 场景 | 请求方式 | 注意 |
+| --- | --- | --- |
+| 文本 | 模型公布的 Chat、Responses、Messages 或 Gemini 路径 | 按所选协议组装和读取，不能只看模型名称 |
+| 文生图 | `POST /v1/images/generations`，JSON | 无参考图，或使用模型公布的 Gemini 图片端点 |
+| 图生图 | `POST /v1/images/edits`，multipart | 上传原图；Gemini 图片使用对应 `generateContent` 的内联图片 |
+| 文生视频 | `POST /v1/videos`，JSON | 不上传参考素材，按配置填写时长与分辨率 |
+| 图生视频 | `POST /v1/videos`，multipart | 按公布的 `images`、`start_frame` 等素材字段上传 |
+| 视频生视频 | `POST /v1/videos`，multipart | 仅在模型支持 `videos` 时显示；超分另按专用契约处理 |
+
+上传字段、数量、格式、大小及组合以模型详情为准。视频 `seconds`、`duration`、`count` 同时最多传一个；视频 `count` 表示秒数。不要把图片数量 `n` 当秒数。文生图与图生图必须选对应端点。普通扩展参数可按同协议透传，平台保留鉴权、账务和资源安全限制，最终支持情况由服务端及上游决定。
+
+临时素材托管由平台服务端处理。Wails 保持默认文生视频流程，未上传素材时仍向 `/v1/videos` 发送 JSON。用户选择参考素材后，使用 multipart 上传原文件，并按模型公布的字段填写，例如视频素材字段为 `videos` 时上传 MP4 文件。不要把本机路径或临时签名地址填入请求，也无需在客户端配置托管密钥。服务端在上游需要 URL 时校验、暂存并生成短期 HTTPS 地址。输入素材和生成结果的下载流程保持独立。
+
+### 4. 文本请求与流
+
+以下示例仅适用于模型公布了 Chat 协议的情况。
+
+```http
+POST /v1/chat/completions
+Authorization: Bearer <平台 API Key>
+Content-Type: application/json
+Idempotency-Key: <本次逻辑调用唯一编号>
+
+{"model":"<公开模型调用名>","messages":[{"role":"user","content":"写一句开场白"}],"stream":false}
+```
+
+Chat 非流式读取 `choices[0].message`，流式读取 SSE 的 `choices[].delta`，处理工具调用分片及 `[DONE]`。仅在 `api[].streaming` 为真时启用。Responses 解析 `output[]` 或对应流事件；Messages 解析 `content[]` 或其事件；Gemini 使用 `generateContent` 或公布的 `streamGenerateContent`。不要把不同协议的事件当作同一种文本增量。
+
+Chat 的 `tools`、`reasoning_effort` 等普通参数按模型支持情况传递。内联图片仅在支持对应输入的协议中发送，平台对 PNG/JPEG/WebP 和单图大小有校验，当前单图上限 512 KiB。不要传远程图片 URL 或供应商 `file_id` 来替代内联图片。
+
+### 5. 图片与视频交付
+
+文生图示例仅适用于公布了该接口的模型。
+
+```http
+POST /v1/images/generations
+Authorization: Bearer <平台 API Key>
+Content-Type: application/json
+Idempotency-Key: <本次逻辑调用唯一编号>
+
+{"model":"<公开模型调用名>","prompt":"雨中的老车站","n":1}
+```
+
+OpenAI 图生图使用 multipart 的 `model`、`prompt`、`image` 文件字段。视频 JSON 示例仅在允许 5 秒时使用。
+
+```http
+POST /v1/videos
+Authorization: Bearer <平台 API Key>
+Content-Type: application/json
+Idempotency-Key: <本次逻辑调用唯一编号>
+
+{"model":"<公开模型调用名>","prompt":"镜头缓慢推进","seconds":5}
+```
+
+需要参考视频且模型公布 `videos` 上传字段时，可使用下例。秒数须符合模型配置。
+
+```bash
+curl 'https://api.yuchuangworks.com/v1/videos' \
+  -H "Authorization: Bearer $PLATFORM_KEY" \
+  -H "Idempotency-Key: $REQUEST_KEY" \
+  -F "model=$VIDEO_MODEL_ID" -F 'prompt=保留运动轨迹，改为夜景' \
+  -F 'seconds=5' -F 'videos=@./source.mp4'
+```
+
+图片或视频可能直接返回完成结果，也可能返回 `202`。保存响应 `task_id`、视频 `id` 或 `X-Generation-Job-Id`，以及本次幂等键和所属账号。图片若返回 `data[0].b64_json`，立即校验并保存图片字节；Gemini 使用对应的 `inlineData`。同步内联结果不保证后续可下载，幂等重放也不会再次返回图片字节。若返回平台内容 URL，按平台来源校验后下载，不向其他域名转发 Key。
+
+```http
+GET /v1/images/generations/{任务ID}
+GET /v1/images/generations/{任务ID}/content
+GET /v1/videos/{任务ID}
+GET /v1/videos/{任务ID}/content
+Authorization: Bearer <平台 API Key>
+```
+
+按状态查询原任务，成功后读取结果 URL 或内容接口。按 `Content-Type` 保存文件；设置轮询退避、取消及断点恢复。任务状态和结算状态独立，交付成功后无需等待账单。实际时长、分辨率或画幅与请求不同不直接判失败，记录实际结果参数并验证文件有效。不要因为下载暂时不可用重新提交生成。
+
+登录态任务中心可统一查询图片和视频，适合恢复本地列表。
+
+```http
+GET /api/v1/generations?type=media&limit=20
+Authorization: Bearer <登录 access_token>
+```
+
+详情 `GET /api/v1/generations/{任务ID}`，有 `download_available: true` 时可用 `GET /api/v1/generations/{任务ID}/content` 下载。分页携带 `next_cursor`，筛选条件保持一致。查询仅限当前登录账号的任务。
+
+### 6. 积分与账务
+
+- 客户端用 `GET /api/v1/wallet` 和登录 Token 显示 `available_points`、`reserved_points`，按十进制字符串处理。消费明细用 `GET /api/v1/wallet/consumption`。
+- 模型目录的起步价和估算价只供展示。文本按 Token 或档位，图片按张或按次，视频可能按秒或按次。模型价格可能变化，客户端不自行按供应商报价计算实扣。
+- 平台对媒体先预占；可信响应可用于快速扣款，最终按核实的笑笑原单和接单时冻结的加价比例处理。文本 Token 请求不按理论最大输出预占。任务交付、账单核实与积分入账分别更新。
+- 任务详情的 `delivery_status` 和 `settlement_status` 分开展示。`actual_charged_points`、`due_points` 为 `null` 时表示尚无依据，不显示为零。上游没有明确退款证据时平台不会因此自动退款。账单未出不代表免费。
+- 消费明细的 `request_mode`、`media_usage` 等字段可能缺失；图片张数、计费秒数和视频实际秒数分开展示。客户端不以这些字段自行修改余额。
+
+#### 拉取模型价格与单次报价
+
+平台 Key 的 `GET /v1/models` 和 `GET /v1/models/{id}` 返回窄模型目录，**不返回价格字段**。Wails 需要展示模型参考价时，使用登录 Token 查询用户目录。
+
+```http
+GET /api/v1/models
+Authorization: Bearer <登录 access_token>
+```
+
+```http
+GET /api/v1/models/{模型ID}
+Authorization: Bearer <登录 access_token>
+```
+
+列表读取 `items[]`，详情读取模型的 `price`。用公开调用名匹配模型，最终可调用范围仍以当前平台 Key 的目录为准。用户目录可能包含 `callable: false` 的模型，不应据此发起生成。
+
+- `price.unit` 表示计费单位，`price.rule` 是展示文案。图片和视频若返回 `price.starting_points`，按对应单位显示起步参考积分。字段缺失显示暂无参考价。
+- 动态文本模型可能返回 `price.tiered_estimate`，其中 `points` 对应 100 万 Token，并附示例输入、输出 Token 数和请求数。它是指定样例的参考值，不能作为固定单价或实扣。
+- 价格随平台调整变化，刷新目录时同步刷新展示。不要解析展示文案来计算余额，也不要把上游成本或目录起价当作本次费用。
+
+如需按本次媒体参数查看报价，可用当前平台 Key 请求报价接口。先读取可用报价参数及组合，再提交参数对象。
+
+```http
+GET /v1/models/{模型ID}/quote-parameters
+Authorization: Bearer <平台 API Key>
+```
+
+```http
+POST /v1/quotes
+Authorization: Bearer <平台 API Key>
+Content-Type: application/json
+
+{"model_id":"<视频公开调用名>","parameters":{"seconds":5,"resolution":"720p"}}
+```
+
+示例仅在该模型允许上述参数和值时适用。报价接口使用 `seconds` 表示视频秒数；图片按其允许的数量和参数填写。只传报价参数，不传提示词、文件或 `skill`。参数以 `quote-parameters` 返回的 `parameters`、`parameter_pairs` 为准。并非所有文本模型都支持生成可确定的单次报价，无法报价时保留按实际用量结算的说明。
+
+成功返回 201，读取 `quoted_points`、可选 `reserve_points`、`catalog_estimated_points` 和 `expires_at`。这些字段分别是报价估算、预占估算、目录估算，缺失时不填零。报价不会发起生成；直接调用标准生成接口无需先报价。参数变动或报价过期时重新报价。最终实扣以平台账务记录为准。
+
+### 7. 重试与恢复
+
+每个新的逻辑生成请求创建并持久化一个 `Idempotency-Key`，长度不超过 128 字符。收到任务 ID 后优先查原任务。网络超时、断流、提交结果未知或 `reconciliation_required` 时，不换键自动重发，不切换协议重发。没有任务 ID 时保留原键与错误信息，提示用户核对原单。`prior_usage_pending` 表示前次请求仍待确认，不等于余额耗尽。明确的参数错误可修改后由用户发起新的请求。
+
+### 8. 远程 Skill
+
+只在经核对的文字编排调用点，通过 `POST /v1/chat/completions` 顶层 `skill` 传场景、来源和选项。目录与样图使用登录 Token，文字调用使用平台 Key。最终图片和视频请求不带 `skill`。不要将复核、翻译、修复等同阶段子调用全部自动加上 Skill。具体场景与无费用复测见第 11 节。
+
+### 9. 验收
+
+用模拟 HTTP 和本地文件验证以下情况，并列出实际修改的 Wails 调用点。
+
+1. 模型列表和详情按 Key 加载，正确区分同名模型、协议、模式和参数限制。
+2. 文本非流式、SSE、取消和断流分别按协议处理，工具调用不丢失。
+3. 文生图与图生图使用正确请求体；文生视频与素材视频按配置上传。验证同步内联、异步轮询、下载和重启恢复。
+4. 模拟已交付但待结算、已扣费但交付失败、余额不足、上游明确错误和未知提交，确认没有重复付费请求或虚构退款。
+5. 验证登录刷新并发、Key 与登录 Token 隔离、无效素材提示、Skill 只在指定文字调用点启用。
+
+交付测试结果及未验证项。模拟通过不代表真实付费生成已验收。
+
+### 10. 模型字段速查
+
+#### 1. 获取模型与配置
+
+使用用户填写的平台 API Key，调用 `GET https://api.yuchuangworks.com/v1/models`，请求头为 `Authorization: Bearer <平台 API Key>`。列表 `data[].id` 是公开调用名。选中后调用 `GET /v1/models/<模型ID>` 获取详情，路径中的 ID 做 URL 编码。
+
+| 返回字段 | Wails 使用方式 |
+|---|---|
+| `id` | 请求体的 `model`，或 Gemini 请求路径中的模型 ID |
+| `capability`、`modes` | 显示可用能力与输入模式 |
+| `api[]` | 选择 `protocol`、`endpoint`、`mode`，按该协议组装请求 |
+| `api[].streaming`、`async` | 分别决定能否流式输出、是否处理异步任务 |
+| `parameters` | 模型公开参数，读取 `values`、`minimum`、`maximum`、`step`、`default`、`required` 等实际存在的属性 |
+| `parameter_pairs` | 按 `fields` 和 `pairs` 限制参数组合 |
+| `api[].temperature` | 当前文本协议的温度范围、默认值和必填标记 |
+| `api[].image_upload`、`video_uploads`、`media_inputs` | 当前协议的素材字段、数量、格式和大小限制，以实际返回为准 |
+
+缺失的字段不自行补成必填。切换模型或协议时重新读取配置，清除不适用的输入。目录中的范围和默认值可能随运营配置变化。
+
+#### 2. 文本字段
+
+| 协议 | 输入 | 输出 Token 上限 | 采样温度 |
+|---|---|---|---|
+| OpenAI Chat | `messages[]` | `max_tokens` 或 `max_completion_tokens`，只传一个 | `temperature` |
+| OpenAI Responses | `input` | `max_output_tokens` | `temperature` |
+| Anthropic Messages | `messages[]`，可选 `system` | `max_tokens` | `temperature` |
+| Gemini | `contents[].parts[].text` | `generationConfig.maxOutputTokens` | `generationConfig.temperature` |
+
+Token 上限是正整数。读取顶层 `max_output_tokens` 及公开配置中的默认值，未公布上限时不要自行设定平台上限。温度是数字，按所选 `api[].temperature` 校验。流式开关仅在该协议允许时使用，Gemini 使用目录给出的流式端点。
+
+#### 3. 图片字段
+
+| 字段 | 类型与用途 |
+|---|---|
+| `model`、`prompt` | OpenAI 图片接口的模型调用名、文字描述 |
+| `n` | 图片输出张数，整数，仅在模型公布时按范围传入 |
+| `size`、`resolution`、`aspect_ratio` | 模型公布的尺寸、分辨率和画幅，按对应字段与枚举传入 |
+| `quality`、`output_format`、`moderation` | 模型公布的质量、编码格式和审核模式 |
+| `response_format` | OpenAI 图片结果包装方式，`url` 或 `b64_json` |
+| `image` / `image[]` | OpenAI 图生图的 multipart 文件，按 `image_upload` 限制上传 |
+| `generationConfig.responseModalities` | Gemini 图片请求使用 `["TEXT","IMAGE"]` |
+| `generationConfig.imageConfig.imageSize`、`aspectRatio` | Gemini 原生图片配置；旧版固定 `1024x1024` 对应 `1K` 和 `1:1` |
+
+OpenAI 文生图使用 `POST /v1/images/generations` JSON。图生图使用 `POST /v1/images/edits` multipart。Gemini 图片使用目录公布的 `:generateContent` 路径，文字和参考图片放在 `contents[].parts[]`，图片用 `inlineData.mimeType` 和原始 Base64 `inlineData.data`。
+
+#### 4. 视频字段
+
+| 字段 | 类型与用途 |
+|---|---|
+| `model` | 公开模型调用名 |
+| `prompt` | 动作和画面描述，是否必填看 `api[].video_prompt` |
+| `seconds` | 目标时长，整数秒；例如 `4` |
+| `duration` | 支持该名称的协议可替代 `seconds`，两者不能同时传 |
+| `resolution`、`aspect_ratio` | 分辨率和画幅，使用模型公布的值和大小写 |
+| `size`、`quality`、`reference_mode` | 仅按模型公布的字段和选项传入 |
+| `audio` | 布尔值，控制生成音轨，和参考音频文件分开 |
+| `images`、`reference_images`、`start_frame`、`end_frame`、`videos`、`audios`、`audio_reference` | 素材字段，各模型可能只支持其中一部分；以 `video_uploads` 的名称、格式、数量与必填限制为准 |
+
+`POST /v1/videos` 无素材时可使用 JSON。上传本地文件时使用 multipart，重复同名文件字段上传多张。视频超分选择 `video_upscale` 模式，上传一个 `videos` 文件，按公布配置传 `resolution` 和 `fps`，不传 `prompt` 或 `seconds`。
+
+视频时长不使用 `count`，也不使用图片的 `n`。例如 `happywan-seconds` 在模型允许 4 秒时可提交以下 JSON。
+
+```json
+{"model":"happywan-seconds","prompt":"镜头缓慢推进","seconds":4,"resolution":"720P","aspect_ratio":"16:9"}
+```
+
+对应 multipart 的时长字段为 `seconds=4`。参考图片字段按该模型实际公布的名称上传，例如目录公布 `reference_images` 时使用同名文件分片。
+
+#### 5. 报价与任务
+
+普通生成直接调用所选协议，无需先申请报价。需要显式报价时，`GET /v1/models/<模型ID>/quote-parameters` 返回报价参数，`POST /v1/quotes` 的 `parameters` 使用公开字段名。视频使用 `seconds`，图片数量使用 `n`，不传内部计费字段 `count`。
+
+媒体响应为 `202` 时保存任务 ID，按 API 接入指南查询任务。同步图片可能直接返回图片字节或 Base64。超时先用原幂等键核查，避免重复生成和计费。
+
+### 11. 远程 Skill 接入任务与验收
+
+把本文完整交给负责修改 Wails 项目的 AI 编码助手。下文是任务与验收要求。只实现统一接口，不保留第二套远程请求方式。
+
+#### 1. 任务
+
+在当前 Wails 仓库实现远程 Skill。先找实际生产的目录、样图和文字调用点，以及每个调用点往模型请求中加入哪些本地手册，再修改现有链路与测试。**不要按阶段名对所有文字请求盲目添加 `skill`**：复核、翻译、修复等子调用可能共用阶段名，但不一定用同一份手册。独立本地模式及未能对齐的调用保持原样，逐项说明未接入原因。不要部署服务端、调用付费模型或提交凭据。
+
+#### 2. 职责与鉴权
+
+- **Wails**保留项目配置、调用点选择、用户材料、任务输出契约、格式和业务校验、断点与结果回填。只移除经核对由远程替换的本地手册块。
+- **服务器**根据 `skill` 选择并裁切私有正文，装配后请求文字模型。选择器只拿选项 ID、标签、分类、样图，不下载私有手册正文。
+- **登录 Token**用于目录与样图；**平台 API Key**用于文字生成，两者不可互换。统一接口基地址：`https://api.yuchuangworks.com`。
+
+#### 3. 统一目录
+
+| 请求（同一路径，以参数区分） | 返回 |
+| --- | --- |
+| `GET /api/v1/skills` | `items` 为阶段元数据，`scenes` 为场景元数据 |
+| `GET /api/v1/skills?stage=storyboard&phase=photography` | `items` 为适用选项，元素含 `id`、`kind`、`label`、可选 `preview_url` |
+| `GET /api/v1/skills?preview=cinema.ozu-low-angle` | 样图字节。优先使用目录原样返回的 `preview_url`；不要与阶段参数混用 |
+
+编剧、大纲查询附适用的 `source_mode`，资产查询附 `asset_kind`。客户端以目录实际返回的选项为准，不把 `_` 共享手册、可查阅文件或显示名称当成选项 ID；目录缓存须至少区分阶段、子阶段、来源和资产类型。
+
+#### 4. 统一模型请求
+
+```http
+POST /v1/chat/completions
+Authorization: Bearer <平台 API Key>
+Content-Type: application/json
+Idempotency-Key: <本次逻辑调用唯一编号>
+```
+
+```json
+{
+  "model": "<平台公开文字模型 ID>",
+  "stream": false,
+  "messages": [
+    {"role": "system", "content": "这里是 Wails 原任务契约，去掉本次由服务端装配的手册。"},
+    {"role": "user", "content": "这里是本集原文、项目事实和经校验的输入材料。"}
+  ],
+  "skill": {"stage": "script", "source_mode": "novel", "episode": 1, "option_ids": ["story.drama"]}
+}
+```
+
+`model` 从平台模型目录取得；不是供应商私有模型名。`skill.stage` 必填；`profile` 可省略，显式传则只接受 `wails-v1`。`option_ids` 可省略或传空数组，最多四个、每类最多一个，不传 `null`。其他无关字段直接省略，不用空字符串占位。省略整个 `skill` 是普通 Chat，不是远程装配失败后的自动重试。
+
+##### 场景与参数
+
+| 调用点 | `skill` 示例 | 装配或接入注意 |
+| --- | --- | --- |
+| 创作大纲 | `{"stage":"outline","source_mode":"idea","option_ids":["story.drama"]}` | 来源决定手册与段落；灵感不等同普通小说改编 |
+| 创作剧本 | `{"stage":"script","source_mode":"novel","episode":1,"option_ids":["story.drama"]}` | 可选题材、画风、时代、摄影；仅 `episode:1` 有首集规则。集号 1–10000 |
+| 成品拆分／整理 | `{"stage":"outline","source_mode":"script"}`／`{"stage":"script","source_mode":"script","episode":1}` | 分别用拆分、整理手册，不传风格选项；桌面单集确定性拆分不必发模型请求 |
+| 基础实体／衍生 | `{"stage":"entities"}`／`{"stage":"derivatives"}` | 基础实体建议只委托设计手册。题材、媒介、时代若已在原用户消息，不再以选项重复提交；衍生无选项 |
+| 直接分镜初稿 | `{"stage":"storyboard","phase":"draft"}` | 不默认注入额外手册；不把它换成摄影 |
+| 定切点摄影／组内摄影 | `{"stage":"storyboard","phase":"photography","option_ids":["cinema.ozu-low-angle"]}` | 定切点用 `photography`，组内允许决定切点用 `direct_photography`；跨请求没有手册修订锁定，不把活跃断点或多组处理中途切到另一来源 |
+| 场景设定图提示词 | `{"stage":"asset_prompt","asset_kind":"scene","option_ids":["art.ghibli","cinema.ozu-low-angle"]}` | 仅在文字编排调用；通用保真段、画风与场景手册（同类共享回退）、摄影包和附录 C 由服务器负责，不再本地拼接同样的内容 |
+| 角色／道具设定图提示词 | `{"stage":"asset_prompt","asset_kind":"character","option_ids":["art.ghibli"]}` | 道具用 `prop`；不传摄影选项。不把基础资产与锁定父图的变体混用 |
+| 定稿视频提示词精修 | `{"stage":"video_prompt","phase":"locked_refinement","option_ids":["video_profile.seedance"]}` | 若桌面选择「自动」，按当前媒体供应商与型号解析为有效 ID 再传；不传选项时服务器走通用协议，不等于自动识别 |
+
+`source_mode` 支持 `novel`（默认）、`idea`、`poem`、`news`、`sequel`、`script`，只用于大纲／编剧。最终出图或出视频请求只传编排结果，**不再附 `skill`**。
+
+#### 5. 切换与验收
+
+1. **验证目录**：用模拟 HTTP 测试阶段、按场景筛选、样图与空结果；检查 Token 只发到可信平台地址，不向其他源发送，不记录凭据或私有手册正文。
+2. **验证装配**：运营用 `POST /api/v1/admin/skill-rehearsal`，把示例的 `skill` 各字段直接放在 JSON 根对象；核对 `manuals` 中的路径、顺序、修订和 `part`。复测不调用模型、不扣费、不写正式调用历史。
+3. **验证出站（隔离环境）**：用模拟服务覆盖定稿摄影、场景图、首集编剧，断言使用统一 Chat 路径和顶层请求体；验证普通 JSON 文本 `choices[0].message.content`，继续使用流式调用的分支验证 Chat SSE 的 `choices[0].delta.content` 与 `[DONE]`。确认本地手册不重复、客户端原任务契约和用户消息保留，结果仍走原校验和回填。若有授权的隔离完整调用，再核对运营调用记录。
+4. **验证错误与恢复**：缺选项、鉴权失败或手册缺失时给出明确错误；超时或受理结果不明保留同一逻辑调用的 `Idempotency-Key`，先查任务，不换新 Key 或改走旧入口重发。Chat 不保证重放历史文本。
+
+交付时列出修改文件、已接入与保留本地的调用点、模拟请求断言、运行过的测试和未实测项。不要把匿名 `401` 或模拟测试写成生产生成验收通过。

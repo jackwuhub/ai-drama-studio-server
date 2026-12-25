@@ -43,7 +43,7 @@ function closePassword() {
     <p v-if="!state.admin" class="muted">用户端只能修改密码，不能修改昵称或用户名。</p>
     <p class="muted">浏览器会自动保持登录；连续 30 天未成功续期、退出登录、修改密码或账号停用后，需要重新登录。</p>
   </a-card>
-  <a-modal v-if="state.admin" :open="renameOpen" title="修改用户名" :footer="null" :mask-closable="!state.busy" :closable="!state.busy" @cancel="closeRename">
+  <a-modal :open="!!state.admin && renameOpen" title="修改用户名" :footer="null" :mask-closable="!state.busy" :closable="!state.busy" @cancel="closeRename">
     <p class="muted">仅修改当前管理员的用户名。</p>
     <a-form layout="vertical" @submit.prevent="submitRename">
       <a-form-item label="新用户名"><a-input v-model:value="state.newAccount" :placeholder="ACCOUNT_REQUIREMENTS" autocomplete="off" /></a-form-item>

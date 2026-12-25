@@ -10,7 +10,7 @@ import (
 )
 
 const (
-	maxBillingConcurrent = 4
+	maxBillingConcurrent = 100
 	defaultBillingDelay  = time.Minute
 	maxBillingDelay      = 24 * time.Hour
 )

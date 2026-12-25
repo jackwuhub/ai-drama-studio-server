@@ -24,6 +24,7 @@ type VideoDurationBounds struct {
 // shape and runtime-supported subset, never catalog eligibility.
 type VideoContract struct {
 	Flexible                bool                           `json:"flexible,omitempty"`
+	AudioControl            bool                           `json:"audio_control,omitempty"`
 	PromptOnly              bool                           `json:"prompt_only,omitempty"`
 	FramesOnly              bool                           `json:"frames_only,omitempty"`
 	Model                   string                         `json:"model"`
@@ -161,6 +162,10 @@ func (c VideoContract) Normalize(fields map[string]json.RawMessage) (map[string]
 	for name := range fields {
 		switch name {
 		case "model", "prompt", "seconds", "duration", "resolution", "aspect_ratio":
+		case "audio":
+			if !c.AudioControl || string(fields[name]) != "true" && string(fields[name]) != "false" {
+				return nil, VideoSettings{}, false
+			}
 		default:
 			if c.Flexible && flexibleVideoMaterial(name, fields[name]) {
 				continue

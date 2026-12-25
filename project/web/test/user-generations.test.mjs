@@ -59,30 +59,16 @@ test('top filters use mutually exclusive workspace selections', () => {
     assert.equal(view.activeFilter, 'unfinished')
     view.selectFilter('all')
     assert.deepEqual(calls, [['status', 'in_progress'], ['downloadable', true], ['unfinished', true], ['status', '']])
-    assert.match(source, /:aria-pressed="activeFilter === filter\.key"/)
+    assert.match(source, /:value="activeFilter"[^>]*@change="selectFilter"/)
   } finally {
     app.unmount()
   }
 })
 
-test('four cards show server totals, not the current list page or active status', () => {
-  const { app, state, view } = mount({ generations: [image] })
-  const cardCounts = () => view.filters.map(filter => view.filterCount(filter.countKey))
-  try {
-    assert.deepEqual(cardCounts(), ['—', '—', '—', '—'])
-    state.generationSummary = { all: 15234, in_progress: 0, download_available: 1537, unfinished: 16 }
-    assert.deepEqual(cardCounts(), ['1.52万', '0', '1537', '16'])
-    state.generationStatus = 'in_progress'
-    state.generations = []
-    assert.equal(view.activeFilter, 'running')
-    assert.deepEqual(cardCounts(), ['1.52万', '0', '1537', '16'])
-    state.generationType = 'image'
-    state.generationSummary = { all: 12, in_progress: 0, download_available: 1, unfinished: 8 }
-    assert.deepEqual(cardCounts(), ['12', '0', '1', '8'])
-    assert.match(descriptor.template.content, /<strong class="filter-count">\{\{ filterCount\(filter\.countKey\) \}\}<\/strong>/)
-  } finally {
-    app.unmount()
-  }
+test('task status uses the toolbar select without summary cards', () => {
+  assert.doesNotMatch(descriptor.template.content, /class="task-filters"|class="filter-count"/)
+  assert.match(descriptor.template.content, /for="generation-status-filter">任务状态/)
+  assert.match(descriptor.template.content, /v-for="filter in filters"[^>]*:value="filter.key"/)
 })
 
 test('task page filters by media type and result without fetching or selecting API Keys', () => {

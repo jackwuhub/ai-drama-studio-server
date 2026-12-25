@@ -383,6 +383,7 @@ func prepareXiaoxiaoExecution(c activationCandidate, next CurrentConfiguration, 
 					contract["platform_video_prompt_default"] = f.Default
 				}
 			}
+			_, video.AudioControl = params["audio"]
 			contract["xiaoxiao_video_contract"] = video
 			xiaoxiaoProjectMediaParameters(public, params)
 			switch rule.Unit {
@@ -560,7 +561,13 @@ func xiaoxiaoMediaParameters(capability string, fields []xiaoxiaoParameter, cont
 
 func xiaoxiaoProjectMediaParameters(public map[string]any, params map[string]pricing.ParameterSpec) {
 	for name, spec := range params {
-		if name == "count" {
+		if spec.Boolean {
+			value := map[string]any{"type": "boolean", "required": !spec.Optional && spec.Default == ""}
+			if spec.Default != "" {
+				value["default"] = spec.Default == "true"
+			}
+			public[name] = value
+		} else if name == "count" {
 			value := map[string]any{"minimum": spec.Minimum, "maximum": spec.Maximum, "required": spec.Default == ""}
 			if spec.Step != 0 {
 				value["step"] = spec.Step

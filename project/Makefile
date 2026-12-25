@@ -1,4 +1,4 @@
-.PHONY: test test-deploy vet build web-build check migrate package deploy deploy-api deploy-web smoke dev-api
+.PHONY: deploy-user deploy-admin deploy-website website-build test test-deploy vet build web-build check migrate package deploy deploy-api deploy-web smoke dev-api
 
 test:
 	go test ./...
@@ -35,3 +35,10 @@ deploy deploy-api deploy-web:
 
 smoke:
 	python3 scripts/deploy.py smoke
+
+# Independent frontend and public website releases. VERSION follows the same Git tag rule.
+deploy-user deploy-admin deploy-website:
+	python3 scripts/deploy_partial.py $(patsubst deploy-%,%,$@) --version "$(VERSION)"
+
+website-build:
+	python3 scripts/build_website.py --output bin/website

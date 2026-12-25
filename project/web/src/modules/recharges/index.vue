@@ -224,7 +224,9 @@ function closeReverse() {
     </a-table>
     <a-button v-if="showMore" class="more" :loading="state.busy || wechatLoading" @click="moreRows">加载更多</a-button>
   </a-card>
-  <WechatOrderDetails v-if="state.paymentHistoryAvailable && wechatOrderId" :key="wechatOrderId" :order-id="wechatOrderId" :state="state" :open-refund="wechatOpenRefund" @update="updateWechat" @close="wechatOrderId = ''" />
+  <DialogHost :open="!!(state.paymentHistoryAvailable && !!wechatOrderId)">
+    <WechatOrderDetails v-if="state.paymentHistoryAvailable && wechatOrderId" :key="wechatOrderId" :order-id="wechatOrderId" :state="state" :open-refund="wechatOpenRefund" @update="updateWechat" @close="wechatOrderId = ''" />
+    </DialogHost>
   <a-modal :open="!!detail" title="充值记录详情" :footer="null" @cancel="detail = null">
     <a-descriptions v-if="detail" :column="1" bordered size="small">
       <a-descriptions-item label="记录 ID">{{ detail.id }}</a-descriptions-item>

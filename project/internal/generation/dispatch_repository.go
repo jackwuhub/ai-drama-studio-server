@@ -34,6 +34,9 @@ func (r repository) activationAvailable(ctx context.Context) (bool, error) {
 	return available, err
 }
 
+// The scheduler and the transactional claim must use the same retry interval.
+const xiaoxiaoStatementRetryIntervalSQL = `interval '5 seconds'`
+
 // Whole-row JSON lookups work even before the queried columns were added.
 // Use ->> for presence: -> returns a JSON null for an existing SQL NULL.
 const jobBillingSnapshotSQL = `to_jsonb(j)->'model_billing_snapshot'`
@@ -80,10 +83,10 @@ func (r repository) pendingDispatchLaneForScope(ctx context.Context, after, lane
              EXISTS (SELECT 1 FROM public.wallet_ledger l WHERE l.user_id=j.user_id AND l.source_id=j.id AND l.entry_type='generation_charge')
              AND EXISTS (SELECT 1 FROM public.xiaoxiao_statement_confirmations f WHERE f.call_id=c.id)))
            AND (NOT (` + dispatchStatementPricedSQL + `) OR c.xiaoxiao_statement_checked_at IS NULL OR
-             ((NULLIF(c.upstream_request_id,'') IS NOT NULL OR ` + mediaTaskIDSQL + ` IS NOT NULL) AND c.xiaoxiao_statement_checked_at <= statement_timestamp()-interval '30 seconds')))
+             ((NULLIF(c.upstream_request_id,'') IS NOT NULL OR ` + mediaTaskIDSQL + ` IS NOT NULL) AND c.xiaoxiao_statement_checked_at <= statement_timestamp()-` + xiaoxiaoStatementRetryIntervalSQL + `)))
           OR (j.status='failed' AND (j.error_code='DELIVERY_DEADLINE_EXCEEDED' OR c.status='failed') AND ` + dispatchStatementPricedSQL + `
              AND (NULLIF(c.upstream_request_id,'') IS NOT NULL OR ` + mediaTaskIDSQL + ` IS NOT NULL)
-             AND (c.xiaoxiao_statement_checked_at IS NULL OR c.xiaoxiao_statement_checked_at <= statement_timestamp()-interval '30 seconds')
+             AND (c.xiaoxiao_statement_checked_at IS NULL OR c.xiaoxiao_statement_checked_at <= statement_timestamp()-` + xiaoxiaoStatementRetryIntervalSQL + `)
              AND NOT EXISTS (SELECT 1 FROM public.xiaoxiao_statement_confirmations f WHERE f.call_id=c.id))
           OR (j.status IN ('running','submit_unknown') AND j.capability IN ('video_generation','image_generation','image_edit') AND ` + dispatchStatementPricedSQL + `
              AND ` + mediaTaskIDSQL + ` IS NOT NULL

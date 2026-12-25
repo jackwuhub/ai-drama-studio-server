@@ -160,7 +160,7 @@ func prepareXiaoxiaoMarkupCandidateForMode(ctx context.Context, tx pgx.Tx, targe
 		if retainResponseBilling {
 			base = xiaoxiaoFixedVideoBase(next.Specification, item)
 		}
-		if _, _, ok := xiaoxiaoVideoSelections(*item.VideoContract, xiaoxiaoVideoPricingFields(next.Specification)); !ok ||
+		if _, _, ok := xiaoxiaoVideoPriceSelections(*item.VideoContract, next.Specification); !ok ||
 			item.Protocol != xiaoxiaoStoredRequestProtocol(next.Specification) {
 			return next, nil, "configuration_not_comparable", nil
 		}
@@ -180,7 +180,7 @@ func prepareXiaoxiaoMarkupCandidateForMode(ctx context.Context, tx pgx.Tx, targe
 	}
 	if fixedVideo && !retainResponseBilling {
 		if tariffs := xiaoxiaoCompositeVideoTariffs(item); len(tariffs) > 0 {
-			params, _, ok := xiaoxiaoVideoSelections(*item.VideoContract, xiaoxiaoVideoPricingFields(next.Specification))
+			params, _, ok := xiaoxiaoVideoPriceSelections(*item.VideoContract, next.Specification)
 			if !ok {
 				return next, nil, "configuration_not_comparable", nil
 			}

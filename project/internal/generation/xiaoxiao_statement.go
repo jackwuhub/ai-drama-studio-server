@@ -211,12 +211,12 @@ func (c *xiaoxiaoStatusCache) verify(ctx context.Context, panel XiaoxiaoStatemen
 }
 
 func verifiesXiaoxiaoStatement(d dispatchRecord, e xiaoxiao.BillingEvidence) bool {
-	return e.Source == xiaoxiao.BillingEvidenceLog && e.LogType == 2 && e.LogID > 0 && e.Quota >= 0 &&
-		e.RefundQuota >= 0 && e.ConsumeQuota >= e.RefundQuota && e.ConsumeQuota-e.RefundQuota == e.Quota &&
-		(e.BillingSource == "wallet" || e.BillingSource == "" && d.Capability == "video_generation" &&
-			d.TaskID != "" && e.TaskID == d.TaskID && e.HasVideoTaskEvidence()) &&
-		d.RequestID != "" && e.RequestID == d.RequestID && e.ModelName == d.Model &&
-		(e.TaskID == "" || e.TaskID == d.TaskID)
+	// The request ID binds the statement. Model, task and usage are the
+	// provider's billed facts and may differ from the original request.
+	return e.Source == xiaoxiao.BillingEvidenceLog && e.LogType == 2 && e.LogID > 0 &&
+		e.Quota >= 0 && e.RefundQuota >= 0 && e.ConsumeQuota >= e.RefundQuota &&
+		e.ConsumeQuota-e.RefundQuota == e.Quota && e.ModelName != "" &&
+		d.RequestID != "" && e.RequestID == d.RequestID
 }
 
 func (s *Service) reconcileXiaoxiaoStatement(ctx context.Context, owner string, d dispatchRecord, o observedGeneration, t xiaoxiaoStatementTerms, clients UpstreamClients) error {

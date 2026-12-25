@@ -129,7 +129,8 @@ async function deletePackage(item: PaymentPackage) {
     </a-table>
     <a-button v-if="cursor" class="more" :loading="loading" :disabled="actionsDisabled" @click="loadPackages(true)">加载更多</a-button>
   </a-card>
-  <a-modal v-if="editing" :open="true" :width="860" :title="editing.id ? '编辑套餐' : '新增套餐'" :footer="null" :mask-closable="!saving" :closable="!saving" :keyboard="!saving" @cancel="!saving && (editing = null)">
+  <a-modal :open="!!editing" :width="860" :title="editing?.id ? '编辑套餐' : '新增套餐'" :footer="null" :mask-closable="!saving" :closable="!saving" :keyboard="!saving" @cancel="!saving && (editing = null)">
+    <template v-if="editing">
     <div class="package-editor">
     <a-form layout="vertical" :disabled="saving" @submit.prevent="saveEditor" @input="error = ''">
       <a-form-item label="套餐名称" required><a-input v-model:value="editing.name" maxlength="60" /></a-form-item>
@@ -154,6 +155,7 @@ async function deletePackage(item: PaymentPackage) {
       <a-alert v-if="!editing.enabled" type="info" message="停用时，用户端不会显示此卡片。" show-icon />
     </section>
     </div>
+    </template>
   </a-modal>
 </template>
 

@@ -1020,12 +1020,15 @@ defineExpose({ save, canSave, canTest, currentTestTemplate, clearError, error, s
               <div class="settings-grid">
                 <a-form-item label="配置名称"><a-input v-model:value="current.label" /></a-form-item>
                 <a-form-item label="请求适配器"><a-select :value="current.adapter" :options="adapterOptions" :disabled="!!pilot || !!saveConfiguration && !createConfiguration" @change="setAdapter" /></a-form-item>
-                <a-form-item v-if="supportsMediaTransport(current)" label="发送给上游的素材方式">
+                <a-form-item v-if="xiaoxiaoVideo && supportsMediaTransport(current)" label="发送给上游的素材方式">
+                  <span>临时 HTTPS 链接（固定）</span>
+                </a-form-item>
+                <a-form-item v-else-if="supportsMediaTransport(current)" label="发送给上游的素材方式">
                   <a-select :value="current.media_input_transport ?? 'multipart'" :options="mediaTransportOptions" @change="setMediaTransport" />
                 </a-form-item>
               </div>
                 <p v-if="current.id === 'video_upscale'" class="muted">视频超分固定使用临时 HTTPS 链接。</p>
-              <p v-else-if="current.media_input_transport === 'url'" class="muted">需要服务端配置公网 HTTPS 临时素材托管。</p>
+              <p v-else-if="xiaoxiaoVideo && supportsMediaTransport(current) || current.media_input_transport === 'url'" class="muted">需要服务端配置公网 HTTPS 临时素材托管。</p>
               <p v-for="route in routes" :key="route.path" class="route-note">POST <code>{{ route.path }}</code><template v-if="route.condition">（{{ route.condition }}）</template></p>
                  <h3 v-if="!pilot && !catalogVideoContract && current.id === 'video_generation' || current.rules.length" class="pane-heading">组合规则</h3>
                  <a-button v-if="!pilot && !catalogVideoContract && current.id === 'video_generation'" class="add-rule" :disabled="busy || fieldOptions.length < 2 || current.rules.length >= 8" @click="addVideoRule">添加组合规则</a-button>

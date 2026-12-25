@@ -63,7 +63,7 @@ const projectViews = computed(() => projectGroups.map(group => {
 const resolvedVideo = computed(() => videoChoice.value === 'auto' ? wailsVideoProfile(provider.value, model.value) : videoChoice.value.replace(/^video_profile\./, ''))
 const configured = computed(() => ({ ...project, video_profile: resolvedVideo.value ? `video_profile.${resolvedVideo.value}` : '' } as Record<string, string>))
 const selectedOptions = computed(() => options.value.filter(option => configured.value[option.kind] === option.id))
-const remoteOptions = computed(() => scene.value.stage === 'entities' ? [] : selectedOptions.value)
+const remoteOptions = computed(() => selectedOptions.value)
 const videoUnavailable = computed(() => scene.value.stage === 'video_prompt' && (!resolvedVideo.value || !selectedOptions.value.some(option => option.kind === 'video_profile')))
 const unsupported = computed(() => [...new Set(options.value.map(option => option.kind))].filter(kind => configured.value[kind] && !selectedOptions.value.some(option => option.kind === kind)))
 const videos = computed(() => [{ value: 'auto', label: '自动（跟随媒体供应商和型号）' }, ...options.value.filter(item => item.kind === 'video_profile').map(item => ({ value: item.id, label: item.label }))])
@@ -151,7 +151,7 @@ onBeforeUnmount(() => { query?.abort(); preview?.abort() })
           <a-form-item v-if="scene.stage === 'video_prompt' && videoChoice === 'auto'" label="媒体型号" html-for="skill-preview-model"><a-input id="skill-preview-model" v-model:value="model" placeholder="例如 seedance-2.0" /></a-form-item>
         </a-form>
         <p v-if="scene.stage === 'video_prompt' && videoChoice === 'auto'">{{ resolvedVideo ? '按已填供应商和型号匹配协议。' : '未能解析协议。请输入可识别的供应商或型号，或手动选择；此处不查询桌面中转站。' }}</p>
-        <p v-if="scene.stage === 'entities'">桌面在用户消息中保留题材、画风媒介和时代。本次只预览服务器提供的基础实体设计手册。</p>
+        <p v-if="scene.stage === 'entities'">按当前题材、画风和时代预览基础实体设计的远程装配。</p>
         <p v-if="catalogLoading">正在查询此场景支持的配置…</p>
         <a-space v-else wrap><span>本次远程选项：</span><a-tag v-for="item in remoteOptions" :key="item.id">{{ item.label }}</a-tag><span v-if="!remoteOptions.length">无手选项</span></a-space>
         <a-alert v-if="unsupported.length" type="warning" message="当前配置在此场景的手册不可用，请重新选择。" show-icon />
@@ -159,6 +159,17 @@ onBeforeUnmount(() => { query?.abort(); preview?.abort() })
         <a-space wrap><a-button type="primary" :loading="busy" :disabled="catalogLoading || optionsFailed || Boolean(unsupported.length) || videoUnavailable" @click="run">预览手册引用</a-button><span class="preview-note">不调用模型、不扣费、不写调用记录。</span></a-space>
         <div v-if="result" class="preview-content" aria-live="polite">
           <p>{{ result.manuals.length ? `将引用 ${result.manuals.length} 份手册` : '此场景不注入额外手册' }} · 装配 {{ result.assembled_bytes }} 字节</p>
+          <section class="preview-content" aria-label="回执预览">
+            <h3 class="receipt-heading">回执预览</h3>
+            <template v-if="result.manifest && result.manifest_headers">
+              <pre class="receipt-value">{{ JSON.stringify(result.manifest, null, 2) }}</pre>
+              <details>
+                <summary>响应头原值</summary>
+                <pre class="receipt-value">{{ Object.entries(result.manifest_headers).map(([name, value]) => `${name}: ${value}`).join('\n') }}</pre>
+              </details>
+            </template>
+            <p v-else>此场景没有画风回执。请选择支持画风的场景和画风包。</p>
+          </section>
           <ul v-if="result.manuals.length" class="preview-results">
             <li v-for="manual in result.manuals" :key="manual.path">
               <a-button type="link" @click="library = { path: manual.path }">{{ manual.path }}</a-button>
@@ -168,7 +179,9 @@ onBeforeUnmount(() => { query?.abort(); preview?.abort() })
         </div>
       </div>
     </section>
+    <DialogHost :open="!!(library)">
     <SkillLibraryModal v-if="library" :api="state.api" :initial-path="library.path" @close="library = undefined" />
+    </DialogHost>
   </div>
 </template>
 
@@ -187,4 +200,6 @@ onBeforeUnmount(() => { query?.abort(); preview?.abort() })
 .preview-results { display: grid; gap: 8px; padding: 0; margin: 0; list-style: none; }
 .preview-results li { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px; overflow-wrap: anywhere; }
 .preview-results :deep(.ant-btn-link) { white-space: normal; height: auto; padding-inline: 0; text-align: start; overflow-wrap: anywhere; }
+.receipt-heading { margin: 0; font-size: inherit; font-weight: 600; }
+.receipt-value { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 </style>

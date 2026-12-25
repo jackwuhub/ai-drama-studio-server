@@ -176,7 +176,6 @@ func TestBillingEvidenceRejectsConflictsAndIncompleteLogsWithoutFallback(t *test
 		response []string
 		want     error
 	}{
-		{"wrong case model", []string{billingPage(1, 1, 1, strings.Replace(row, "Exact-Model", "exact-model", 1))}, ErrBillingEvidenceAmbiguous},
 		{"refund", []string{billingPage(1, 1, 1, strings.Replace(row, `"type":2`, `"type":6`, 1))}, ErrBillingEvidenceAmbiguous},
 		{"duplicate later page", []string{billingPage(1, 1, 2, row), billingPage(2, 1, 2, row)}, ErrBillingEvidenceAmbiguous},
 		{"invalid tier", []string{billingPage(1, 1, 1, strings.Replace(row, `"standard"`, `"invalid tier"`, 1))}, ErrResponse},
@@ -369,7 +368,7 @@ func TestBillingConsumptionForTaskRequiresExactWalletLog(t *testing.T) {
 		wantError         bool
 	}{
 		{"exact", "Exact-Model", "task_1", false},
-		{"wrong model", "Other-Model", "task_1", true},
+		{"different billed model", "Other-Model", "task_1", false},
 		{"wrong task", "Exact-Model", "task_other", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -385,5 +384,18 @@ func TestBillingConsumptionForTaskRequiresExactWalletLog(t *testing.T) {
 				t.Fatalf("evidence=%+v err=%v", evidence, err)
 			}
 		})
+	}
+}
+
+func TestBillingConsumptionAcceptsPerRequestWithoutBillableSeconds(t *testing.T) {
+	detail := `{"billing_mode":"tiered_expr","matched_tier":"per_request","is_task":true,"task_id":"task_1","model_price":0,"group_ratio":1,"usage_facts":{"output_count":1,"resolution":"720p","seconds":15,"videos":1}}`
+	row := fmt.Sprintf(billingLogFixture, detail)
+	panel := billingPanelFixture(t, func(*http.Request) (*http.Response, error) {
+		return fixtureResponse(200, billingPage(1, 100, 1, row)), nil
+	})
+	e, err := panel.BillingConsumption(t.Context(), "req_1", "original-model")
+	if err != nil || e.MatchedTier != "per_request" || e.VideoUsage == nil || e.VideoUsage.BillableSeconds != nil ||
+		e.VideoUsage.Videos == nil || *e.VideoUsage.Videos != 1 || e.Rates == nil || (*e.Rates)["group_ratio"] != "1" {
+		t.Fatalf("billed per-request facts rejected: %+v %v", e, err)
 	}
 }

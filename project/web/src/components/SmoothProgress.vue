@@ -19,7 +19,11 @@ const value = computed(() => typeof props.percent === 'number' && Number.isFinit
   height: var(--progress-height, 7px);
   overflow: hidden;
   border-radius: 999px;
-  background: var(--pro-control-line);
+  background: var(--material-option-track, var(--pro-subtle));
+  background-image: var(--material-sheen, none);
+  box-shadow: inset 0 0 0 1px var(--material-edge, var(--pro-control-line)),
+    inset 0 1px 2px var(--material-depth, transparent),
+    inset 0 -1px var(--material-control-edge, transparent);
 }
 .progress-fill {
   width: 100%;
@@ -43,8 +47,11 @@ const value = computed(() => typeof props.percent === 'number' && Number.isFinit
   .progress-fill { transition: none; }
   .indeterminate .progress-fill { animation: none; transform: translateX(158%); will-change: auto; }
 }
+@media (prefers-reduced-transparency: reduce) {
+  .smooth-progress { background: var(--pro-subtle); box-shadow: inset 0 0 0 1px var(--pro-control-line); }
+}
 @media (forced-colors: active) {
-  .smooth-progress { border: 1px solid CanvasText; background: Canvas; }
+  .smooth-progress { border: 1px solid CanvasText; background: Canvas; box-shadow: none; }
   .progress-fill { background: Highlight; forced-color-adjust: none; }
 }
 </style>

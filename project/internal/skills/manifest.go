@@ -39,15 +39,50 @@ func primaryMediaIdentity(body string) string {
 	return ""
 }
 
+// Surface language is declared by the selected art manual, never inferred
+// from the generated text or from another style.
+func declaredSurfaceLanguage(body string) string {
+	lines := strings.Split(strings.ReplaceAll(strings.TrimSpace(body), "\r\n", "\n"), "\n")
+	if len(lines) < 3 || strings.TrimSpace(lines[0]) != "---" {
+		return ""
+	}
+	var surface string
+	var found bool
+	for _, line := range lines[1:] {
+		line = strings.TrimSpace(line)
+		if line == "---" {
+			return surface
+		}
+		if value, ok := strings.CutPrefix(line, "asset_surface:"); ok {
+			if found {
+				return ""
+			}
+			found = true
+			surface = strings.TrimSpace(value)
+		}
+	}
+	return ""
+}
+
 // ManifestHeaders returns a single RawURL-encoded manifest and the SHA-256
 // of its UTF-8 JSON bytes. Only selected manuals actually assembled are included.
 func (trace *SkillTrace) ManifestHeaders() map[string]string {
 	if trace == nil || len(trace.primaryMedia) == 0 {
 		return nil
 	}
+	// Wails permits one art option per request. Bind the receipt to the
+	// actually assembled option, whose ID also indexes the legacy field.
+	if len(trace.primaryMedia) != 1 {
+		return nil
+	}
+	styles := make(map[string]imageStyleReceipt, len(trace.primaryMedia))
+	for id, identity := range trace.primaryMedia {
+		styles[id] = imageStyleReceipt{StyleTags: identity, AssetSurface: trace.surfaceLanguage[id]}
+	}
 	data, err := json.Marshal(struct {
-		PrimaryMedia map[string]string `json:"primary_media"`
-	}{trace.primaryMedia})
+		ImageStyle   map[string]imageStyleReceipt `json:"image_style"`
+		PrimaryMedia map[string]string            `json:"primary_media"`
+	}{styles, trace.primaryMedia})
 	if err != nil {
 		return nil
 	}
@@ -60,4 +95,9 @@ func (trace *SkillTrace) ManifestHeaders() map[string]string {
 		"X-Skill-Manifest":        encoded,
 		"X-Skill-Manifest-Sha256": hex.EncodeToString(digest[:]),
 	}
+}
+
+type imageStyleReceipt struct {
+	StyleTags    string `json:"style_tags_en"`
+	AssetSurface string `json:"asset_surface"`
 }

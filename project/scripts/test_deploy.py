@@ -153,13 +153,15 @@ class PackageTests(unittest.TestCase):
             self.assertIn(f"location {location} {{ proxy_read_timeout 24h;", sites["api.conf"])
         self.assertEqual(sites["api.conf"].count("proxy_read_timeout"), 5)
 
-    def test_sites_share_one_request_body_limit_without_route_overrides(self):
+    def test_sites_share_request_body_limit_with_client_upload_exception(self):
         config = Path(__file__).resolve().parents[1] / "config"
         sites = load_nginx(config, {"deploy_dir": "/srv/test", "api_port": 8081, "service_name": "test-api"})
         for filename, hosts in (("api.conf", ("api",)), ("web.conf", ("console", "ops"))):
             for host in hosts:
                 self.assertIn(f"server_name {host}.yuchuangworks.com;\n    client_max_body_size 100m;", sites[filename])
-            self.assertEqual(sites[filename].count("client_max_body_size"), len(hosts))
+            self.assertEqual(sites[filename].count("client_max_body_size"), len(hosts) + (filename == "web.conf"))
+        self.assertIn("location = /api/v1/admin/client-releases {\n        client_max_body_size 513m;",
+                      sites["web.conf"])
 
     def test_temporary_asset_reads_use_only_the_api_gateway(self):
         config = Path(__file__).resolve().parents[1] / "config"

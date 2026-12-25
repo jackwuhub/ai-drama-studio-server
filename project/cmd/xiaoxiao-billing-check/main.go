@@ -25,11 +25,11 @@ func main() {
 	defer cancel()
 	if len(os.Args) == 3 {
 		evidence, err := client.BillingConsumption(ctx, os.Args[1], os.Args[2])
-		if err != nil || evidence.Source != xiaoxiao.BillingEvidenceLog || evidence.BillingSource != "wallet" {
-			fmt.Fprintln(os.Stderr, "exact wallet consumption record could not be verified")
+		if err != nil || evidence.Source != xiaoxiao.BillingEvidenceLog || evidence.LogType != 2 {
+			fmt.Fprintln(os.Stderr, "exact consumption record could not be verified")
 			os.Exit(1)
 		}
-		fmt.Println("GET /api/log/self: exact wallet consumption record verified")
+		fmt.Println("GET /api/log/self: exact consumption record verified")
 	} else {
 		if err := client.VerifyBillingAccess(ctx); err != nil {
 			fmt.Fprintln(os.Stderr, "panel consumption-log access or response validation failed")

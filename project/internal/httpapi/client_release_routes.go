@@ -1,0 +1,111 @@
+package httpapi
+
+import (
+	"errors"
+	"mime"
+	"net/http"
+	"path/filepath"
+	"strings"
+
+	"ai-drama-studio-server/internal/clientreleases"
+	"github.com/gin-gonic/gin"
+)
+
+func clientReleaseError(c *gin.Context, err error) {
+	switch {
+	case errors.Is(err, clientreleases.ErrInvalid):
+		authError(c, 400, "INVALID_CLIENT_RELEASE", "版本、架构或文件格式无效")
+	case errors.Is(err, clientreleases.ErrNotFound):
+		authError(c, 404, "CLIENT_RELEASE_NOT_FOUND", "客户端版本不存在")
+	case errors.Is(err, clientreleases.ErrConflict):
+		authError(c, 409, "CLIENT_RELEASE_EXISTS", "该版本和架构已存在")
+	default:
+		authError(c, 503, "CLIENT_RELEASE_UNAVAILABLE", "客户端版本服务暂不可用")
+	}
+}
+
+func registerClientReleasePublic(r *gin.Engine, s *clientreleases.Service) {
+	if s == nil {
+		return
+	}
+	group := r.Group("/api/v1/public/client-releases")
+	group.GET("", func(c *gin.Context) {
+		rows, err := s.Repo.List(c.Request.Context(), true)
+		if err != nil {
+			clientReleaseError(c, err)
+			return
+		}
+		c.Header("Cache-Control", "no-cache")
+		c.JSON(200, gin.H{"items": rows})
+	})
+	group.GET("/:id/download", func(c *gin.Context) {
+		release, file, err := s.File(c.Request.Context(), c.Param("id"))
+		if err != nil {
+			clientReleaseError(c, err)
+			return
+		}
+		defer file.Close()
+		c.Header("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": release.Filename}))
+		c.Header("Content-Type", "application/octet-stream")
+		c.Header("X-Content-Type-Options", "nosniff")
+		c.Header("Cache-Control", "private, no-store")
+		http.ServeContent(c.Writer, c.Request, release.Filename, release.CreatedAt, file)
+	})
+}
+
+func registerClientReleaseAdmin(admin *gin.RouterGroup, s *clientreleases.Service) {
+	if s == nil {
+		return
+	}
+	group := admin.Group("/client-releases")
+	group.GET("", func(c *gin.Context) {
+		rows, err := s.Repo.List(c.Request.Context(), false)
+		if err != nil {
+			clientReleaseError(c, err)
+			return
+		}
+		c.JSON(200, gin.H{"items": rows})
+	})
+	group.POST("", func(c *gin.Context) {
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, clientreleases.MaxBytes+(1<<20))
+		if err := c.Request.ParseMultipartForm(1 << 20); err != nil {
+			clientReleaseError(c, clientreleases.ErrInvalid)
+			return
+		}
+		defer c.Request.MultipartForm.RemoveAll()
+		file, header, err := c.Request.FormFile("file")
+		if err != nil {
+			clientReleaseError(c, clientreleases.ErrInvalid)
+			return
+		}
+		defer file.Close()
+		if filepath.Base(header.Filename) != header.Filename {
+			clientReleaseError(c, clientreleases.ErrInvalid)
+			return
+		}
+		row, err := s.Upload(c.Request.Context(), strings.TrimSpace(c.PostForm("version")), c.PostForm("architecture"), header.Filename, c.PostForm("notes"), file)
+		if err != nil {
+			clientReleaseError(c, err)
+			return
+		}
+		c.JSON(201, row)
+	})
+	group.POST("/:id/:action", func(c *gin.Context) {
+		status := ""
+		switch c.Param("action") {
+		case "publish":
+			status = "published"
+		case "withdraw":
+			status = "withdrawn"
+		default:
+			clientReleaseError(c, clientreleases.ErrInvalid)
+			return
+		}
+		row, err := s.SetStatus(c.Request.Context(), c.Param("id"), status)
+		if err != nil {
+			clientReleaseError(c, err)
+			return
+		}
+		c.JSON(200, row)
+	})
+}

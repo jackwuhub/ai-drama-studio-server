@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -192,7 +193,15 @@ func registerSkillWorkbenchCatalog(admin *gin.RouterGroup, reader workbenchCatal
 				return
 			}
 			c.Header("Cache-Control", "no-store")
-			c.JSON(http.StatusOK, gin.H{"stage": input.Stage, "phase": input.Phase, "manuals": trace.Manuals, "recognition": trace.Recognition, "assembled_bytes": len(prompt)})
+			headers := trace.ManifestHeaders()
+			var manifest json.RawMessage
+			if encoded := headers["X-Skill-Manifest"]; encoded != "" {
+				if decoded, err := base64.RawURLEncoding.DecodeString(encoded); err == nil {
+					manifest = decoded
+				}
+			}
+			c.JSON(http.StatusOK, gin.H{"stage": input.Stage, "phase": input.Phase, "manuals": trace.Manuals, "recognition": trace.Recognition, "assembled_bytes": len(prompt),
+				"manifest_headers": headers, "manifest": manifest})
 		})
 	}
 	if library, ok := reader.(workbenchLibraryReader); ok {

@@ -180,7 +180,7 @@ const upstreamChanges = ref<Awaited<ReturnType<typeof api.upstreamModelChanges>>
 let upstreamCatalogEpoch = 0
 let upstreamOfferingRefresh = 0
 const tabs = computed(() => admin
-  ? ['我的账户', '用户管理', '充值记录', '积分套餐', '激活码', '邀请关系', 'Skill 工作台', '生成任务', '模型配置']
+  ? ['我的账户', '用户管理', '充值记录', '积分套餐', '激活码', '邀请关系', 'Skill 工作台', '生成任务', '模型配置', '客户端版本']
   : ['我的账户', '积分钱包', '购买积分', '我的充值记录', '邀请码', '模型目录', 'API Key', '生成任务'])
 const displayName = computed(() => String(profile.value?.account ?? profile.value?.username ?? account.value))
 watch(() => profile.value?.id, async (owner, _, onCleanup) => {

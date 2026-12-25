@@ -403,9 +403,11 @@ const popupContainer = (trigger?: HTMLElement) => trigger?.closest<HTMLElement>(
       </div>
     </a-config-provider>
   </a-modal>
-  <OperatorModelTestDialog v-if="testTemplate" :state="state" :model-id="testTemplate.model_id" :legacy-model-id="offering?.public_model_id"
+  <DialogHost :open="!!(testTemplate)">
+    <OperatorModelTestDialog v-if="testTemplate" :state="state" :model-id="testTemplate.model_id" :legacy-model-id="offering?.public_model_id"
     :blocker="blocker" :preferred-mode="preferredMode" :candidate-channel="newModel?.channel.id"
     :editing-template="testTemplate" :video-contract="videoContract" :xiaoxiao="xiaoxiao" @cancel="testTemplate = undefined" />
+    </DialogHost>
 </template>
 
 <style scoped>

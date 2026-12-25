@@ -15,7 +15,11 @@ func TestAdminBillingSettlementReasonAndEvidence(t *testing.T) {
 	} {
 		e := adminBillingEvidence{unit: "tiered", statement: true, input: "13031", output: "58", settlementStatus: tc.state, hasDue: tc.due}
 		b, reason := e.project("text", tc.request, tc.confirmed, "standard")
-		if reason != tc.want || b == nil || b.PricingMode != "tiered" || b.BillingBasis != "original_statement" || b.UsageSource != "response" || *b.TotalTokens != 13089 || b.StatementConfirmed != tc.confirmed || (b.MatchedTier == "standard") != tc.confirmed {
+		source := "response"
+		if tc.confirmed {
+			source = "statement"
+		}
+		if reason != tc.want || b == nil || b.PricingMode != "tiered" || b.BillingBasis != "original_statement" || b.UsageSource != source || *b.TotalTokens != 13089 || b.StatementConfirmed != tc.confirmed || (b.MatchedTier == "standard") != tc.confirmed {
 			t.Fatalf("%+v: %s, %+v", tc, reason, b)
 		}
 	}

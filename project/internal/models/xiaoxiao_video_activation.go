@@ -60,6 +60,21 @@ func xiaoxiaoVideoSelections(c xiao.VideoContract, fields []xiaoxiaoParameter) (
 				spec.Default = seconds.Default
 			}
 			params["count"] = spec
+		case "audio":
+			// This is a dispatch setting, not a price dimension. Validate its
+			// wire type when building the execution contract.
+			if f.Type != "boolean" || len(f.Options) != 0 || hasBounds {
+				return nil, nil, false
+			}
+			spec := pricing.ParameterSpec{Boolean: true, Optional: !f.Required && f.Default == nil}
+			if f.Default != nil {
+				var value bool
+				if json.Unmarshal(f.Default, &value) != nil || string(f.Default) == "null" {
+					return nil, nil, false
+				}
+				spec.Default = strconv.FormatBool(value)
+			}
+			params["audio"] = spec
 		case "resolution", "aspect_ratio":
 			if f.Type != "enum" || hasBounds || len(f.Options) == 0 {
 				return nil, nil, false
@@ -190,7 +205,26 @@ func xiaoxiaoVideoPricingFields(raw []byte) []xiaoxiaoParameter {
 	if json.Unmarshal(raw, &doc) != nil || len(doc.Capabilities) != 1 {
 		return nil
 	}
-	return doc.Capabilities[0].Parameters
+	// Resolution selects a catalog tariff. Duration, aspect ratio, prompt
+	// and switches belong to execution validation and cannot change whether
+	// the catalog price is comparable.
+	var fields []xiaoxiaoParameter
+	for _, field := range doc.Capabilities[0].Parameters {
+		if field.Name == "resolution" {
+			fields = append(fields, field)
+		}
+	}
+	return fields
+}
+
+func xiaoxiaoVideoPriceSelections(c xiao.VideoContract, raw []byte) (map[string]pricing.ParameterSpec, []pricing.ParameterPairRule, bool) {
+	// A request-priced contract has one rate regardless of resolution.
+	// Execution still validates the selected resolution independently.
+	var fields []xiaoxiaoParameter
+	if c.BillingUnit == pricing.Second {
+		fields = xiaoxiaoVideoPricingFields(raw)
+	}
+	return xiaoxiaoVideoSelections(c, fields)
 }
 
 func xiaoxiaoFixedVideoBase(spec []byte, evidence XiaoxiaoPriceEvidence) *pricing.Rule {
@@ -199,7 +233,7 @@ func xiaoxiaoFixedVideoBase(spec []byte, evidence XiaoxiaoPriceEvidence) *pricin
 		return nil
 	}
 	c := *evidence.VideoContract
-	params, _, ok := xiaoxiaoVideoSelections(c, xiaoxiaoVideoPricingFields(spec))
+	params, _, ok := xiaoxiaoVideoPriceSelections(c, spec)
 	if !ok {
 		return nil
 	}

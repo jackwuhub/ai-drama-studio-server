@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>API 接入指南 · 禹创工坊</title>
+<meta name="description" content="禹创工坊开发者文档，了解文本、图片和视频模型接口、任务查询与下载。">
+<link rel="canonical" href="https://www.yuchuangworks.com/docs.html">
+<meta property="og:type" content="website">
+<meta property="og:title" content="API 接入指南 · 禹创工坊">
+<meta property="og:description" content="禹创工坊开发者文档，了解文本、图片和视频模型接口、任务查询与下载。">
+<meta property="og:url" content="https://www.yuchuangworks.com/docs.html">
+<meta property="og:image" content="https://www.yuchuangworks.com/yuchuang.webp">
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "WebPage", "name": "API 接入指南 · 禹创工坊", "description": "禹创工坊开发者文档，了解文本、图片和视频模型接口、任务查询与下载。", "url": "https://www.yuchuangworks.com/docs.html"}</script><link rel="stylesheet" href="/site.css"><link rel="stylesheet" href="/docs.css">
+<script src="/docs.js" defer></script><link rel="stylesheet" href="/resource-glass.css"><link rel="stylesheet" href="/header-glass.css"></head><body class="docs-page resource-page">
+<a class="doc-skip" href="#main">跳至正文</a>
+<header class="header"><nav class="nav wrap" aria-label="主导航"><a class="brand" href="/"><img class="brand-mark" src="/yuchuang.webp" width="42" height="42" alt=""><span>禹创工坊<small>YUCHUANG WORKS</small></span></a>
+<div class="links"><a href="/">产品功能</a><a href="/docs.html" aria-current="page">API 文档</a><a href="/downloads.html">下载中心</a></div>
+<a class="nav-button" href="https://console.yuchuangworks.com/">进入工作台 ↗</a></nav></header>
+<div class="docs-layout wrap"><aside class="doc-sidebar"><nav aria-label="文档目录"><strong>开发者文档</strong><a href="#start">快速开始</a><a href="#models">模型目录</a><a href="#text">文本生成</a><a href="#images">图片生成</a><a href="#videos">视频生成</a><a href="#tasks">任务查询与下载</a><a href="#errors">计费与错误处理</a></nav></aside>
+<main id="main" class="doc-main"><div class="doc-intro"><div class="eyebrow">DEVELOPER DOCUMENTATION</div>
+<h1>API 接入指南</h1><p>通过统一接口调用文本、图片和视频模型，查询任务并下载生成结果。</p><div class="base-url"><span>API 地址</span><code>https://api.yuchuangworks.com</code></div>
+</div>
+
+<section id="start" class="doc-section"><h2>快速开始</h2><p>登录用户工作台，在 API Key 页面创建密钥并授权模型。服务端使用平台 Key 查询模型和生成内容。登录 Token 用于账户管理，两种凭证不能互换。</p>
+<div class="code-block"><div class="code-head"><span>Bash</span><button type="button" data-copy>复制</button></div>
+<pre><code>export PLATFORM_API_KEY=&quot;你的平台 API Key&quot;
+export API_BASE=&quot;https://api.yuchuangworks.com&quot;
+curl &quot;$API_BASE/v1/models&quot; -H &quot;Authorization: Bearer $PLATFORM_API_KEY&quot;</code></pre></div>
+
+<aside class="doc-note">只在可信服务端保存 API Key。请勿将密钥写入浏览器代码、公开仓库或日志。</aside></section>
+
+<section id="models" class="doc-section"><h2>模型目录</h2>
+<div class="endpoint"><b>GET</b><code>/v1/models</code></div>
+<p>返回当前 Key 可访问的模型列表。使用 data 中的 id 作为生成请求的 model。</p>
+<div class="doc-table" tabindex="0" role="region" aria-label="参数与字段表"><table><thead><tr><th scope="col">字段</th><th scope="col">类型</th><th scope="col">说明</th></tr>
+</thead>
+<tbody><tr><td><code>data[].id</code></td><td>string</td><td>公开 API 调用名</td></tr>
+<tr><td><code>modes</code></td><td>string[]</td><td>模型支持的生成模式</td></tr>
+<tr><td><code>api</code></td><td>object[]</td><td>协议、端点、流式与异步能力</td></tr>
+<tr><td><code>parameters</code></td><td>object</td><td>公开参数的可选值、范围和默认值</td></tr>
+<tr><td><code>parameter_pairs</code></td><td>object[]</td><td>若提供，表示参数组合限制</td></tr>
+<tr><td><code>price</code></td><td>object</td><td>公开参考价格及计费单位，最终以结算为准</td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="endpoint"><b>GET</b><code>/v1/models/{id}</code></div>
+
+<div class="code-block"><div class="code-head"><span>Bash</span><button type="button" data-copy>复制</button></div>
+<pre><code>curl &quot;$API_BASE/v1/models/$MODEL_ID&quot; -H &quot;Authorization: Bearer $PLATFORM_API_KEY&quot;</code></pre></div>
+
+
+</section>
+
+<section id="text" class="doc-section"><h2>文本生成</h2>
+<div class="endpoint"><b>POST</b><code>/v1/chat/completions</code></div>
+
+<div class="doc-table" tabindex="0" role="region" aria-label="参数与字段表"><table><thead><tr><th scope="col">参数</th><th scope="col">类型</th><th scope="col">必填</th><th scope="col">说明</th></tr>
+</thead>
+<tbody><tr><td><code>model</code></td><td>string</td><td>是</td><td>模型调用名</td></tr>
+<tr><td><code>messages</code></td><td>object[]</td><td>是</td><td>消息列表，每项包含 role 和 content</td></tr>
+<tr><td><code>stream</code></td><td>boolean</td><td>否</td><td>模型支持时设为 true 接收 SSE</td></tr>
+<tr><td><code>temperature</code></td><td>number</td><td>否</td><td>采样温度，范围以模型配置为准</td></tr>
+<tr><td><code>max_tokens</code></td><td>integer</td><td>否</td><td>输出 Token 上限，按模型协议支持情况填写</td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="code-block"><div class="code-head"><span>Bash</span><button type="button" data-copy>复制</button></div>
+<pre><code>curl &quot;$API_BASE/v1/chat/completions&quot; \
+  -H &quot;Authorization: Bearer $PLATFORM_API_KEY&quot; \
+  -H &quot;Content-Type: application/json&quot; \
+  -d &#x27;{&quot;model&quot;:&quot;MODEL_ID&quot;,&quot;messages&quot;:[{&quot;role&quot;:&quot;user&quot;,&quot;content&quot;:&quot;写一句故事开场白&quot;}],&quot;stream&quot;:false}&#x27;</code></pre></div>
+
+<div class="code-block"><div class="code-head"><span>JSON · 响应示意</span><button type="button" data-copy>复制</button></div>
+<pre><code>{&quot;choices&quot;:[{&quot;message&quot;:{&quot;role&quot;:&quot;assistant&quot;,&quot;content&quot;:&quot;故事的开场白……&quot;}}]}</code></pre></div>
+
+<aside class="doc-note">流式请求设置 stream: true，按 SSE 逐段读取。非流式读取 choices[0].message.content。模型也可能提供 Responses、Claude 或 Gemini 协议，请按 api 中的协议组织请求。</aside>
+<div class="doc-table" tabindex="0" role="region" aria-label="参数与字段表"><table><thead><tr><th scope="col">协议</th><th scope="col">路径</th><th scope="col">结果读取</th></tr>
+</thead>
+<tbody><tr><td>OpenAI Responses</td><td><code>/v1/responses</code></td><td>output[]</td></tr>
+<tr><td>Claude Messages</td><td><code>/v1/messages</code></td><td>content[]，使用 x-api-key 与 anthropic-version</td></tr>
+<tr><td>Gemini</td><td><code>/v1beta/models/{id}:generateContent</code></td><td>使用 x-goog-api-key，按 Gemini 响应读取</td></tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<section id="images" class="doc-section"><h2>图片生成</h2>
+<div class="endpoint"><b>POST</b><code>/v1/images/generations</code></div>
+
+<div class="doc-table" tabindex="0" role="region" aria-label="参数与字段表"><table><thead><tr><th scope="col">参数</th><th scope="col">类型</th><th scope="col">必填</th><th scope="col">说明</th></tr>
+</thead>
+<tbody><tr><td><code>model</code></td><td>string</td><td>是</td><td>支持文生图的模型调用名</td></tr>
+<tr><td><code>prompt</code></td><td>string</td><td>是</td><td>画面描述</td></tr>
+<tr><td><code>n</code></td><td>integer</td><td>否</td><td>输出数量，依模型支持情况填写</td></tr>
+<tr><td><code>size</code></td><td>string</td><td>否</td><td>尺寸，如 1024x1024，以模型配置为准</td></tr>
+<tr><td><code>quality</code></td><td>string</td><td>否</td><td>仅在模型公布质量选项时传入</td></tr>
+<tr><td><code>response_format</code></td><td>string</td><td>否</td><td>支持 url 或 b64_json 的协议可选择结果包装</td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="code-block"><div class="code-head"><span>Bash</span><button type="button" data-copy>复制</button></div>
+<pre><code>curl &quot;$API_BASE/v1/images/generations&quot; \
+  -H &quot;Authorization: Bearer $PLATFORM_API_KEY&quot; \
+  -H &quot;Content-Type: application/json&quot; \
+  -d &#x27;{&quot;model&quot;:&quot;IMAGE_MODEL_ID&quot;,&quot;prompt&quot;:&quot;雨中的老车站&quot;,&quot;n&quot;:1}&#x27;</code></pre></div>
+
+<div class="endpoint"><b>POST</b><code>/v1/images/edits</code></div>
+<p>图生图使用 multipart 上传原图。支持的文件格式和大小以对应接口的 image_upload 为准。</p>
+<div class="doc-table" tabindex="0" role="region" aria-label="参数与字段表"><table><thead><tr><th scope="col">字段</th><th scope="col">类型</th><th scope="col">说明</th></tr>
+</thead>
+<tbody><tr><td><code>model</code></td><td>string</td><td>支持图生图的模型调用名</td></tr>
+<tr><td><code>prompt</code></td><td>string</td><td>修改描述</td></tr>
+<tr><td><code>image</code></td><td>file</td><td>上传原图文件</td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="code-block"><div class="code-head"><span>Bash</span><button type="button" data-copy>复制</button></div>
+<pre><code>curl &quot;$API_BASE/v1/images/edits&quot; \
+  -H &quot;Authorization: Bearer $PLATFORM_API_KEY&quot; \
+  -F &quot;model=$IMAGE_EDIT_MODEL_ID&quot; -F &quot;prompt=改为黄昏光线&quot; \
+  -F &quot;image=@./source.png&quot;</code></pre></div>
+
+<aside class="doc-note">文生图发送 JSON。需要参考原图时使用编辑端点并上传文件。收到 202 时保存 task_id，按任务接口查询。</aside></section>
+
+<section id="videos" class="doc-section"><h2>视频生成</h2>
+<div class="endpoint"><b>POST</b><code>/v1/videos</code></div>
+
+<div class="doc-table" tabindex="0" role="region" aria-label="参数与字段表"><table><thead><tr><th scope="col">参数</th><th scope="col">类型</th><th scope="col">必填</th><th scope="col">说明</th></tr>
+</thead>
+<tbody><tr><td><code>model</code></td><td>string</td><td>是</td><td>视频模型调用名</td></tr>
+<tr><td><code>prompt</code></td><td>string</td><td>按模型</td><td>画面及动作描述</td></tr>
+<tr><td><code>seconds</code></td><td>integer</td><td>按模型</td><td>输出时长，整数秒；部分协议支持 duration，二选一</td></tr>
+<tr><td><code>resolution</code></td><td>string</td><td>按模型</td><td>分辨率，例如 720p</td></tr>
+<tr><td><code>aspect_ratio</code></td><td>string</td><td>按模型</td><td>画面比例，例如 16:9</td></tr>
+<tr><td><code>images</code></td><td>file[]</td><td>按模式</td><td>参考图片，multipart 文件</td></tr>
+<tr><td><code>videos</code></td><td>file[]</td><td>按模式</td><td>源视频，multipart 文件</td></tr>
+<tr><td><code>audios</code></td><td>file[]</td><td>按模式</td><td>参考音频，需模型支持</td></tr>
+</tbody>
+</table>
+</div>
+<h3>文生视频</h3><p>无参考素材时发送 JSON。</p>
+<div class="code-block"><div class="code-head"><span>Bash</span><button type="button" data-copy>复制</button></div>
+<pre><code>curl &quot;$API_BASE/v1/videos&quot; \
+  -H &quot;Authorization: Bearer $PLATFORM_API_KEY&quot; \
+  -H &quot;Content-Type: application/json&quot; \
+  -d &#x27;{&quot;model&quot;:&quot;VIDEO_MODEL_ID&quot;,&quot;prompt&quot;:&quot;镜头缓慢推进&quot;,&quot;seconds&quot;:5}&#x27;</code></pre></div>
+<h3>图生视频与视频生视频</h3><p>上传文件时使用 multipart。按模型公布的 video_uploads 选择素材字段，首尾帧字段与普通参考图字段不可随意互换。</p>
+<div class="code-block"><div class="code-head"><span>Bash</span><button type="button" data-copy>复制</button></div>
+<pre><code>curl &quot;$API_BASE/v1/videos&quot; \
+  -H &quot;Authorization: Bearer $PLATFORM_API_KEY&quot; \
+  -F &quot;model=$VIDEO_MODEL_ID&quot; -F &quot;prompt=镜头缓慢推进&quot; \
+  -F &quot;seconds=5&quot; -F &quot;images=@./scene.png&quot;</code></pre></div>
+
+<div class="code-block"><div class="code-head"><span>Bash</span><button type="button" data-copy>复制</button></div>
+<pre><code>curl &quot;$API_BASE/v1/videos&quot; \
+  -H &quot;Authorization: Bearer $PLATFORM_API_KEY&quot; \
+  -F &quot;model=$VIDEO_TO_VIDEO_MODEL_ID&quot; -F &quot;prompt=改为夜景&quot; \
+  -F &quot;seconds=5&quot; -F &quot;videos=@./source.mp4&quot;</code></pre></div>
+
+<div class="code-block"><div class="code-head"><span>JSON · 异步响应示意</span><button type="button" data-copy>复制</button></div>
+<pre><code>{&quot;task_id&quot;:&quot;TASK_ID&quot;,&quot;id&quot;:&quot;TASK_ID&quot;,&quot;object&quot;:&quot;video&quot;,&quot;status&quot;:&quot;queued&quot;,&quot;progress&quot;:0}</code></pre></div>
+
+<aside class="doc-note">示例时长和素材须在所选模型的支持范围内。图片数量使用 n，视频时长使用 seconds，不使用 count。</aside></section>
+
+<section id="tasks" class="doc-section"><h2>任务查询与下载</h2>
+<div class="doc-table" tabindex="0" role="region" aria-label="参数与字段表"><table><thead><tr><th scope="col">用途</th><th scope="col">方法与路径</th></tr>
+</thead>
+<tbody><tr><td>图片任务状态</td><td><code>GET /v1/images/generations/{id}</code></td></tr>
+<tr><td>图片下载</td><td><code>GET /v1/images/generations/{id}/content</code></td></tr>
+<tr><td>视频任务状态</td><td><code>GET /v1/videos/{id}</code></td></tr>
+<tr><td>视频下载</td><td><code>GET /v1/videos/{id}/content</code></td></tr>
+</tbody>
+</table>
+</div>
+<p>将响应中的 task_id 作为 id。状态为 succeeded 后下载内容，按响应 Content-Type 保存文件。图片同步返回时也可直接读取 data 中的结果。</p>
+<div class="code-block"><div class="code-head"><span>Bash</span><button type="button" data-copy>复制</button></div>
+<pre><code>curl &quot;$API_BASE/v1/videos/$TASK_ID&quot; -H &quot;Authorization: Bearer $PLATFORM_API_KEY&quot;
+curl &quot;$API_BASE/v1/videos/$TASK_ID/content&quot; -H &quot;Authorization: Bearer $PLATFORM_API_KEY&quot; -o result.mp4</code></pre></div>
+
+
+
+<aside class="doc-note">交付与结算独立更新。结果可下载时无需等待最终账单。</aside></section>
+
+<section id="errors" class="doc-section"><h2>计费与错误处理</h2>
+<div class="doc-table" tabindex="0" role="region" aria-label="参数与字段表"><table><thead><tr><th scope="col">状态码</th><th scope="col">处理方式</th></tr>
+</thead>
+<tbody><tr><td><code>401</code></td><td>检查平台 Key 是否有效，勿使用登录 Token 替代。</td></tr>
+<tr><td><code>404</code></td><td>检查模型名或任务 ID，以及当前 Key 的访问权限。</td></tr>
+<tr><td><code>413</code></td><td>请求体超过平台限制。生成请求总大小上限为 100 MiB，素材另有单文件限制。</td></tr>
+<tr><td><code>422</code></td><td>检查错误信息、请求格式和必填字段。</td></tr>
+<tr><td><code>502 / 超时</code></td><td>保留原幂等键，先查询原任务，避免重复提交产生费用。</td></tr>
+</tbody>
+</table>
+</div>
+<p>媒体请求先预占积分，文本按实际用量和账单结算。参考价格不代表最终扣费。建议每次新生成携带唯一的 Idempotency-Key，同一请求发生网络异常时保留原键。</p>
+<div class="code-block"><div class="code-head"><span>HTTP header</span><button type="button" data-copy>复制</button></div>
+<pre><code>-H &quot;Idempotency-Key: 你的本次请求 UUID&quot;</code></pre></div>
+</section>
+</main></div>
+
+
+<footer class="footer"><div class="wrap">禹创工坊 <a href="/">返回首页</a></div>
+</footer></body></html>

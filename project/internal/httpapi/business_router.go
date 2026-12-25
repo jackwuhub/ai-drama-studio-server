@@ -11,6 +11,7 @@ import (
 	"ai-drama-studio-server/internal/adminview"
 	"ai-drama-studio-server/internal/apikey"
 	"ai-drama-studio-server/internal/auth"
+	"ai-drama-studio-server/internal/clientreleases"
 	"ai-drama-studio-server/internal/creatorinsights"
 	"ai-drama-studio-server/internal/creatorstats"
 	"ai-drama-studio-server/internal/generation"
@@ -32,6 +33,7 @@ import (
 )
 
 type BusinessServices struct {
+	ClientReleases      *clientreleases.Service
 	TemporaryAssets     *tempassets.Store
 	ResultAssets        *tempassets.Store
 	ModelTemplates      *modeltemplate.Service
@@ -97,6 +99,7 @@ func NewBusinessRouter(logger *slog.Logger, ping func(context.Context) error, au
 		c.Header("Cache-Control", "no-store")
 		c.JSON(http.StatusOK, gin.H{"status": "ready"})
 	})
+	registerClientReleasePublic(router, services.ClientReleases)
 	registerTemporaryAssetRoutes(router, services.TemporaryAssets, tempassets.PublicPath)
 	registerTemporaryAssetRoutes(router, services.ResultAssets, tempassets.ResultPath)
 	registerChannelRoutes(router, authentication, services.XiaoxiaoCatalog != nil)
@@ -156,6 +159,7 @@ func RegisterUserAdminDomainRoutes(router *gin.Engine, authentication *auth.Serv
 	user.Use(func(c *gin.Context) { c.Header("Cache-Control", "no-store") }, RequireUser(authentication))
 	admin := router.Group("/api/v1/admin")
 	admin.Use(func(c *gin.Context) { c.Header("Cache-Control", "no-store") }, RequireOperator(authentication))
+	registerClientReleaseAdmin(admin, services.ClientReleases)
 	RegisterAdminViewRoutes(admin, services.AdminViews, services.Wallet)
 	registerXiaoxiaoCostRoute(admin, services.Jobs, services.XiaoxiaoPanel)
 	if service, ok := services.Generation.(*generation.Service); ok && service != nil {

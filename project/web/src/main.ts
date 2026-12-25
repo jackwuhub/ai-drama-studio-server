@@ -3,6 +3,7 @@ import Antd from 'ant-design-vue'
 import dayjs from 'dayjs'
 import 'dayjs/locale/zh-cn'
 import App from './App.vue'
+import { DialogHost, RetainedModal, RetainedDrawer } from './components/dialog-presence'
 import 'ant-design-vue/dist/reset.css'
 import './styles/app.css'
 import './styles/liquid-glass.css'
@@ -15,4 +16,5 @@ if (!root || (domain !== 'user' && domain !== 'admin')) throw new Error('Invalid
 document.documentElement.setAttribute('data-workspace-glass', '')
 dayjs.locale('zh-cn')
 const app = createApp(App, { domain }).use(Antd)
+app.component('DialogHost', DialogHost).component('AModal', RetainedModal).component('ADrawer', RetainedDrawer)
 app.mount(root)

@@ -235,7 +235,7 @@ test('test panel renders real receipt fields and provides only read-only ambiguo
   assert.match(source, /persist\(current\)[\s\S]*api\.startOperatorModelTest\(/)
   assert.match(source, /current\.id \? await props\.state\.api\.operatorModelTest\(current\.id, signal\) : await props\.state\.api\.operatorModelTestAttempt\(current\.key, signal\)/)
   assert.equal(source.match(/api\.startOperatorModelTest\(/g).length, 1)
-  assert.match(source, /class="test-stage" role="status"[\s\S]*<progress v-if="isRunning \|\| test\?\.status === 'succeeded'" :value="test\?\.status === 'succeeded' \? 100 : progress\.percent"/)
+  assert.match(source, /class="test-stage" role="status"[\s\S]*<SmoothProgress v-if="isRunning \|\| test\?\.status === 'succeeded'"[^>]*:percent="test\?\.status === 'succeeded' \? 100 : progress\.percent"/)
   assert.match(source, /v-if="issue"[^>]*:message="issue\.message" :description="issue\.description \|\| undefined"/)
   assert.match(source, /\{\{ progress\.label \}\}/)
   assert.match(source, /<CapabilityFields[^>]*:capability="capability"/)

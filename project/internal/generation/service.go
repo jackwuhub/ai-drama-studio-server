@@ -806,6 +806,7 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 	if err != nil {
 		return SubmitResult{}, err
 	}
+	admission.textStream = req.Capability == "text" && bytes.Equal(body["stream"], []byte("true"))
 	if exit, ok := s.upstreamClients(models.XiaoxiaoCatalogScope); ok && exit.XiaoxiaoStatement != nil {
 		admission.xiaoxiaoQuotaPerCNY = exit.XiaoxiaoQuotaPerCNY
 		// A transient startup check failure must not disable all subsequent
@@ -843,7 +844,7 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 	var job PostpayJob
 	// Text with no hold and an unlimited Key can admit concurrently. If the
 	// contract or Key requires exclusive accounting, restart before any write.
-	if tx == nil && req.Capability == "text" && req.KeyID != "" {
+	if tx == nil && req.Capability == "text" && req.KeyID != "" && !admission.textStream {
 		release, wait, gateErr := s.parallelAdmissions.acquire(ctx)
 		if gateErr != nil {
 			return SubmitResult{}, gateErr

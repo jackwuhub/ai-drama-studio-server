@@ -470,7 +470,9 @@ async function acknowledgeChange(id: string) {
 
 <template>
   <div class="model-config">
+    <DialogHost :open="!!(addingChannelModel)">
     <AddChannelModelModal v-if="addingChannelModel" :state="state" @close="addingChannelModel = false" @configure="configureAddedModel" />
+    </DialogHost>
     <a-modal :open="!!draftToRemove" title="移除模型记录" ok-text="确认移除" cancel-text="取消"
       :ok-button-props="{ danger: true }" :confirm-loading="!!draftToRemove && removingOfferings.has(draftToRemove.offering_id)"
       :closable="!draftToRemove || !removingOfferings.has(draftToRemove.offering_id)" :mask-closable="false"
@@ -699,6 +701,7 @@ async function acknowledgeChange(id: string) {
       </template>
     </a-drawer>
 
+    <DialogHost :open="!!(operationsEditor)">
     <ModelOperationsModal v-if="operationsEditor" :key="operationsEditor.modelId" :state="state" v-bind="operationsEditor"
       :blocker="modelTestBlocker(operationsOffering)" :offering="operationsOffering" :upstream-description="operationsUpstreamDescription"
       @public-description-saved="publicDescriptionSaved"
@@ -707,6 +710,7 @@ async function acknowledgeChange(id: string) {
         <a-tag color="green">{{ savedConfigurationStatus === 'published' ? '配置已生效' : '配置已保存' }}</a-tag>
       </template>
     </ModelOperationsModal>
+    </DialogHost>
   </div>
 </template>
 

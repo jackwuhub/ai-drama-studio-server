@@ -21,8 +21,8 @@ export default defineConfig(({ mode }) => ({
   build: {
     rollupOptions: {
       input: {
-        user: fileURLToPath(new URL('./index.html', import.meta.url)),
-        admin: fileURLToPath(new URL('./admin/index.html', import.meta.url)),
+        ...(process.env.VITE_BUILD_TARGET !== 'admin' ? { user: fileURLToPath(new URL('./index.html', import.meta.url)) } : {}),
+        ...(process.env.VITE_BUILD_TARGET !== 'user' ? { admin: fileURLToPath(new URL('./admin/index.html', import.meta.url)) } : {}),
       },
     },
   },

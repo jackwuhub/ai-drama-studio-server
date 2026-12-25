@@ -11,7 +11,7 @@ const { PGlite } = await import(spec(process.env.PGLITE_MODULE, '@electric-sql/p
 const { PGLiteSocketServer } = await import(spec(process.env.PGLITE_SOCKET_MODULE, '@electric-sql/pglite-socket'))
 const db = new PGlite()
 const socketDir = await mkdtemp(join(tmpdir(), 'model-current-xiaoxiao-'))
-const server = new PGLiteSocketServer({ db, path: join(socketDir, '.s.PGSQL.5432'), maxConnections: 1 })
+const server = new PGLiteSocketServer({ db, path: join(socketDir, '.s.PGSQL.5432'), maxConnections: 5 })
 const passthrough = process.argv.includes('--passthrough')
 const full = process.argv.includes('--full') || passthrough
 async function run(packagePath, pattern) {
@@ -41,7 +41,7 @@ try {
     await run('./internal/modeltemplate', '^TestOperatorModelConfigurationPG$/^saved_Gemini_Omni_markup')
     await run('./internal/generation', passthrough ? '^TestXiaoxiaoNativeVideoPassthroughPostgres$' : '^TestXiaoxiaoPublishedVideoEndToEndPostgres$')
   }
-  if (!passthrough) await run('./internal/generation', '^TestXiaoxiaoHeldVideoSettlementPostgres$')
+  if (!passthrough) await run('./internal/generation', '^TestXiaoxiao(HeldVideoSettlement|FinalStatement)Postgres$')
 } finally {
   try {
     await server.stop()

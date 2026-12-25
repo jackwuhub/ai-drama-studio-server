@@ -3,15 +3,15 @@ import TableAction from '../../components/TableAction.vue'
 import { AppstoreOutlined, FundOutlined, ThunderboltOutlined, WalletOutlined } from '@ant-design/icons-vue'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ApiError, formatActualCharge } from '../../api/client'
-import type { Generation, UsageDashboard, UsageDetailFilter, UsageDetailItem, UsageWindow, Wallet } from '../../api/types'
+import type { Generation, UsageDashboard, UsageWindow, Wallet } from '../../api/types'
 import ModelIcon from '../../components/ModelIcon.vue'
 import type { WorkspaceState } from '../../workspace/use-workspace'
 import { formatBusinessNumber } from '../../shared/business-number.ts'
 import { BUSINESS_TIME_ZONE, toBusinessWallTime } from '../../shared/business-time.ts'
-import { generationStatusLabel, inProgressStatuses, taskDeliveryProgressLabel, taskSettlementLabel } from '../generations/status'
+import { inProgressStatuses, taskDeliveryProgressLabel, taskSettlementLabel } from '../generations/status'
 import UsageCharts from './UsageCharts.vue'
 import { otherModel } from './presentation'
-import { dashboardBucketLabel, dashboardTimestamp, periodChange, sumPointValues } from './dashboard-format'
+import { dashboardBucketLabel, periodChange, sumPointValues } from './dashboard-format'
 
 const props = defineProps<{ state: WorkspaceState }>()
 const loading = ref(false)
@@ -28,13 +28,6 @@ const selectedModel = ref<string | null>(null)
 const trendsLoading = ref(false)
 const trendsError = ref('')
 let trendRequest: AbortController | undefined
-let detailRequest: AbortController | undefined
-const details = ref<UsageDetailFilter | null>(null)
-const detailModel = ref('')
-const detailItems = ref<UsageDetailItem[]>([])
-const detailCursor = ref('')
-const detailError = ref('')
-const detailLoading = ref(false)
 const timezone = BUSINESS_TIME_ZONE
 const knownBucketLabel = (start: string) => dashboardBucketLabel(start, range.value, timezone)
 const modelNames = computed(() => new Map(report.value?.series.map(row => [row.model_id ?? otherModel, row.model_name])))
@@ -111,7 +104,6 @@ async function loadTrends(nextRange = range.value) {
   const rangeChanged = range.value !== nextRange
   range.value = nextRange
   if (rangeChanged) {
-    closeDetails()
     selectedModel.value = null
     report.value = null
   }
@@ -128,52 +120,6 @@ async function loadTrends(nextRange = range.value) {
   } finally {
     if (!request.signal.aborted) trendsLoading.value = false
   }
-}
-
-function closeDetails() {
-  detailRequest?.abort()
-  details.value = null
-  detailModel.value = ''
-  detailItems.value = []; detailCursor.value = ''; detailError.value = ''; detailLoading.value = false
-}
-
-async function readDetails(append = false) {
-  if (!details.value || detailLoading.value) return
-  detailRequest?.abort()
-  const request = new AbortController()
-  detailRequest = request
-  detailLoading.value = true
-  detailError.value = ''
-  try {
-    const page = await props.state.api.usageDetails(details.value, append ? detailCursor.value : '', request.signal)
-    if (!request.signal.aborted) {
-      detailItems.value = append ? [...detailItems.value, ...page.items] : page.items
-      detailCursor.value = page.next_cursor ?? ''
-    }
-  } catch (error) {
-    if (!request.signal.aborted) detailError.value = error instanceof Error ? error.message : '明细加载失败'
-  } finally {
-    if (!request.signal.aborted) detailLoading.value = false
-  }
-}
-
-function openBucket(selection: { bucket: string; model?: string; keyId?: string; source: 'key-trend' | 'model-net' }) {
-  if (selection.model === otherModel) return
-  const data = report.value
-  const bucket = data?.current.trend.find(row => row.start === selection.bucket)
-  if (!data || !bucket || bucket.source === 'missing') return
-  const modelFilter = selection.model ? data.series.find(row => row.model_id === selection.model)?.model_filter : undefined
-  if (selection.model && !modelFilter) return
-  closeDetails()
-  detailModel.value = selection.model ?? ''
-  details.value = {
-    kind: selection.source === 'key-trend' ? 'calls' : 'points', start: bucket.start,
-    end: Date.parse(bucket.end) <= Date.parse(data.as_of) ? bucket.end : data.as_of,
-    ...(modelFilter ? { model_filter: modelFilter } : {}),
-    ...(selection.keyId ? { key_id: selection.keyId } : {}),
-  }
-  if (Date.parse(details.value.end) <= Date.parse(bucket.start)) { closeDetails(); return }
-  void readDetails()
 }
 
 async function load() {
@@ -205,7 +151,7 @@ async function load() {
 }
 
 onMounted(load)
-onBeforeUnmount(() => { epoch++; trendRequest?.abort(); detailRequest?.abort() })
+onBeforeUnmount(() => { epoch++; trendRequest?.abort() })
 </script>
 
 <template>
@@ -245,41 +191,11 @@ onBeforeUnmount(() => { epoch++; trendRequest?.abort(); detailRequest?.abort() }
       <template v-else>
         <a-alert v-if="report && !report.current.complete" type="info" show-icon message="历史汇总尚未全部就绪；缺失时段不计为零。" />
         <UsageCharts :model-calls="modelCalls" :key-trend="keyTrend" :key-trends="keyTrends" :model-net="modelNet" :selected-model="selectedModel" :compare="compare" :loading="trendsLoading" :has-data="!!report" :range-key="range"
-          @select-model="selectedModel = $event" @select-bucket="openBucket" />
+          @select-model="selectedModel = $event" />
       </template>
     </section>
 
-    <a-drawer :open="!!details" :width="'min(100vw, 550px)'" :title="details?.kind === 'calls' ? 'API Key 调用明细' : '积分入账明细'" @close="closeDetails">
-      <template v-if="details">
-        <a-space wrap class="detail-filters">
-          <a-tag>{{ dashboardTimestamp(details.start, timezone) }} – {{ dashboardTimestamp(details.end, timezone) }}</a-tag>
-          <a-tag v-if="detailModel">
-            <span class="model-identity">
-              <ModelIcon :model-id="detailModel" size="small" />
-              <span>{{ modelNames.get(detailModel) || detailModel }}</span>
-            </span>
-          </a-tag>
-          <a-tag>{{ details.kind === 'points' ? '全部渠道' : '全部 API Key' }}</a-tag>
-        </a-space>
-        <a-alert v-if="detailError" show-icon type="error" :message="detailError"><template #action><a-button size="small" @click="readDetails(!!detailItems.length)">重试</a-button></template></a-alert>
-        <a-spin :spinning="detailLoading">
-          <a-empty v-if="!detailItems.length && !detailError && !detailLoading" description="该时段没有符合条件的明细" />
-          <ul v-if="detailItems.length" class="detail-list">
-            <li v-for="(item, i) in detailItems" :key="`${item.job_id}-${item.occurred_at}-${i}`">
-              <div>
-                <strong class="model-identity">
-                  <ModelIcon v-if="item.model_id" :model-id="item.model_id" size="small" />
-                  <span>{{ item.model || item.model_id || '未归属模型' }}</span>
-                </strong>
-                <span class="muted">{{ dashboardTimestamp(item.occurred_at, timezone) }} · {{ item.key_alias || (item.job_id ? '非 Key 调用' : '无任务归属') }}</span>
-              </div>
-              <div class="detail-amount"><strong v-if="item.entry_type">{{ item.entry_type === 'refund' ? '退还' : '实扣' }} {{ formatBusinessNumber(item.entry_type === 'refund' ? item.points?.replace(/^-/, '') : item.points) }}</strong><span v-else>{{ item.status ? generationStatusLabel(item.status) : '—' }}</span></div>
-            </li>
-          </ul>
-          <a-button v-if="detailCursor && !detailError" :loading="detailLoading" @click="readDetails(true)">加载更多</a-button>
-        </a-spin>
-      </template>
-    </a-drawer>
+
 
     <a-card class="recent-section" title="最近生成 · 图片与视频" :loading="loading && !tasks.length && !errors.tasks">
       <template #extra><a-button type="link" :disabled="state.busy" @click="allTasks">全部任务 →</a-button></template>
@@ -337,11 +253,6 @@ onBeforeUnmount(() => { epoch++; trendRequest?.abort(); detailRequest?.abort() }
 .summary-comparison { align-self: flex-start; padding: 2px 7px; border-radius: 6px; background: var(--pro-info-bg); color: var(--pro-info-text); font-size: 12px; }
 .trend-section { display: grid; gap: 14px; }
 .range-buttons { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
-.detail-filters { margin-bottom: 12px; }
-.detail-filters :deep(.ant-tag) { white-space: normal; }
-.detail-list { margin: 0 0 16px; padding: 0; list-style: none; }
-.detail-list li { padding: 12px 0; border-bottom: 1px solid var(--pro-line); display: flex; justify-content: space-between; align-items: center; gap: 12px; overflow-wrap: anywhere; }
-.detail-amount { white-space: nowrap; }
 .recent-section { min-width: 0; box-shadow: var(--pro-shadow); }
 .model-identity { display: flex; align-items: center; gap: 8px; overflow-wrap: anywhere; }
 @media (max-width: 1100px) { .summary-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }

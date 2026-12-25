@@ -47,6 +47,7 @@ type PostpayRequest struct {
 	videoUpscale                                   string
 	legacyRequestFingerprint                       string // compare only for same-offering replay; never write
 	parallelText                                   bool   // internal, only for no-hold unlimited-Key admissions
+	textStream                                     bool   // client requested streaming; fixed wallet hold
 	xiaoxiaoQuotaPerCNY                            uint64 // trusted server setting for new dispatches only
 }
 
@@ -101,6 +102,9 @@ func (s Store) AdmitPostpayTx(ctx context.Context, tx pgx.Tx, req PostpayRequest
 	req.UserID, req.KeyID, req.QuoteID = strings.ToLower(req.UserID), strings.ToLower(req.KeyID), strings.ToLower(req.QuoteID)
 	r := repository{tx: tx}
 	if req.parallelText {
+		if req.textStream {
+			return job, errSerialAdmission
+		}
 		if req.Capability != "text" || req.KeyID == "" || req.QuoteID != "" {
 			return job, ErrStoreInput
 		}
@@ -286,6 +290,14 @@ func (s Store) AdmitPostpayTx(ctx context.Context, tx pgx.Tx, req PostpayRequest
 		if err != nil {
 			return PostpayJob{}, err
 		}
+		if req.textStream {
+			// The fixed hold is independent of the model's token price.
+			required, err = wallet.ParseAmount("1")
+			if err != nil {
+				return PostpayJob{}, err
+			}
+			quoted = required.String()
+		}
 	} else {
 		ledgerPriced := job.priceSource.PriceMultiplier != "" && job.priceSource.BillingMode != models.BillingResponseUsage
 		canSettle := models.SupportsDispatchBilling(req.Capability, job.Price.Rule.Unit, ledgerPriced) ||
@@ -340,6 +352,9 @@ func (s Store) AdmitPostpayTx(ctx context.Context, tx pgx.Tx, req PostpayRequest
 		}
 	}
 	hold := postpayWalletHold(job.Price.Rule.Unit, job.priceSource.PriceMultiplier != "", false, required)
+	if req.Capability == "text" && req.textStream {
+		hold = required
+	}
 	if req.Capability != "text" {
 		hold = required
 	}

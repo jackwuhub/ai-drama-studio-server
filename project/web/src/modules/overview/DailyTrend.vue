@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import type { UserOverviewDay } from '../../api/types'
 import { formatBusinessNumber } from '../../shared/business-number.ts'
 import { taskSeries, trendPlot } from './trend'
+import { moveChartIndex } from './chart-paint'
 
 const props = defineProps<{ days: UserOverviewDay[]; kind: 'tasks' | 'points'; busy?: boolean }>()
 const emit = defineEmits<{ open: [] }>()
@@ -23,7 +24,8 @@ const dayTicks = computed(() => [...new Set([0, Math.floor(props.days.length / 2
       <span v-for="series in taskSeries" :key="series.key"><i :style="{ background: series.color }" />{{ series.label }}</span>
     </div>
     <div v-else class="chart-legend"><span><i class="point-dot" />净消耗（实扣 − 退还）</span></div>
-    <div v-if="activeDay" class="plot-layout" aria-hidden="true">
+    <div v-if="activeDay" class="plot-layout" tabindex="0" role="group" aria-label="每日趋势，使用左右方向键查看日期"
+      @keydown="moveChartIndex($event, activeIndex, days.length, i => activeIndex = i)">
       <div class="plot-scale">
         <span v-for="tick in plot.ticks" :key="tick.position" :style="{ top: `${tick.position}%` }" :title="formatBusinessNumber(tick.label)">{{ formatBusinessNumber(tick.label) }}</span>
       </div>
@@ -44,11 +46,7 @@ const dayTicks = computed(() => [...new Set([0, Math.floor(props.days.length / 2
       <div class="chart-dates"><span v-for="i in dayTicks" :key="i">{{ days[i].date.slice(5) }}</span></div>
     </div>
     <div v-if="activeDay" class="chart-focus">
-      <label>
-        查看日期
-        <input v-model.number="activeIndex" type="range" min="0" :max="days.length - 1" :aria-valuetext="activeDay.date" />
-      </label>
-      <div class="chart-values">
+      <div class="chart-values" aria-live="polite">
         <strong>{{ activeDay.date }}</strong>
         <template v-if="isTask"><span v-for="series in taskSeries" :key="series.key">{{ series.label }} {{ formatBusinessNumber(activeDay[series.key]) }}</span></template>
         <template v-else><span>净消耗 {{ formatBusinessNumber(activeDay.net_points) }}</span><span>实扣 {{ formatBusinessNumber(activeDay.charged_points) }}</span><span>已退 {{ formatBusinessNumber(activeDay.refunded_points) }}</span></template>
@@ -83,8 +81,7 @@ const dayTicks = computed(() => [...new Set([0, Math.floor(props.days.length / 2
 .chart-line { stroke: var(--pro-primary); stroke-width: 2.2; stroke-linejoin: round; stroke-linecap: round; }
 .chart-dates { grid-column: 2; justify-content: space-between; }
 .chart-focus { display: grid; gap: 7px; margin-top: 14px; background: var(--pro-subtle); border-radius: 8px; padding: 8px 10px; }
-.chart-focus label { display: flex; align-items: center; gap: 8px; color: var(--pro-muted); font-size: 12px; }
-.chart-focus input { flex: 1; min-width: 0; accent-color: var(--pro-primary); }
+.plot-layout:focus-visible { outline: 2px solid var(--pro-primary); outline-offset: 3px; }
 .data-toggle { border: 0; background: none; color: var(--pro-primary); padding: 6px 0 0; cursor: pointer; font: inherit; font-size: 12px; }
 .trend-table { width: 100%; margin-top: 8px; font-size: 12px; font-variant-numeric: tabular-nums; }
 .trend-table th, .trend-table td { padding: 4px 5px; text-align: start; border-bottom: 1px solid var(--pro-line); overflow-wrap: anywhere; }

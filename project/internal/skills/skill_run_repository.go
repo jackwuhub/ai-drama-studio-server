@@ -20,10 +20,11 @@ type SkillManualRef struct {
 }
 
 type SkillTrace struct {
-	Recognition  SkillRecognition `json:"recognition"`
-	Manuals      []SkillManualRef `json:"manuals"`
-	selectedArt  map[string]string
-	primaryMedia map[string]string
+	Recognition     SkillRecognition `json:"recognition"`
+	Manuals         []SkillManualRef `json:"manuals"`
+	selectedArt     map[string]string
+	primaryMedia    map[string]string
+	surfaceLanguage map[string]string
 }
 
 func (trace *SkillTrace) add(m Manual) {
@@ -34,6 +35,12 @@ func (trace *SkillTrace) add(m Manual) {
 				trace.primaryMedia = make(map[string]string)
 			}
 			trace.primaryMedia[id] = m.primaryMedia
+			if m.surfaceLanguage != "" {
+				if trace.surfaceLanguage == nil {
+					trace.surfaceLanguage = make(map[string]string)
+				}
+				trace.surfaceLanguage[id] = m.surfaceLanguage
+			}
 		}
 	}
 }

@@ -51,14 +51,21 @@ type BillingEvidence struct {
 	CacheTokens      *int64
 	TaskStatus       string
 	IsTask           bool
+	Rates            *BillingRates
 	VideoUsage       *VideoUsageFacts
 }
+
+// BillingRates preserves only numeric price fields supplied by the panel.
+type BillingRates map[string]json.Number
 
 // VideoUsageFacts are reported by the supplier's consumption log. Seconds
 // and billable seconds are distinct; neither is inferred from the other.
 type VideoUsageFacts struct {
 	Resolution      string   `json:"resolution"`
 	OutputCount     *uint64  `json:"output_count"`
+	Videos          *uint64  `json:"videos"`
+	Images          *uint64  `json:"images"`
+	Requests        *uint64  `json:"requests"`
 	Seconds         *float64 `json:"seconds"`
 	BillableSeconds *float64 `json:"billable_seconds"`
 	UpstreamCredits *float64 `json:"upstream_credits"`
@@ -131,7 +138,7 @@ func (c *PanelClient) billingLog(ctx context.Context, requestID, modelName strin
 		if json.Unmarshal(raw, &row) != nil || row.ID <= 0 {
 			return BillingEvidence{}, ErrResponse
 		}
-		if row.ModelName != modelName || row.Type != consumeLogType && row.Type != refundLogType {
+		if !validModelID(row.ModelName) || row.Type != consumeLogType && row.Type != refundLogType {
 			return BillingEvidence{}, ErrBillingEvidenceAmbiguous
 		}
 		if row.Quota == nil || negativeTokens(row.PromptTokens) || negativeTokens(row.CompletionTokens) {
@@ -146,7 +153,7 @@ func (c *PanelClient) billingLog(ctx context.Context, requestID, modelName strin
 			return BillingEvidence{}, err
 		}
 		if row.Type == refundLogType {
-			if *row.Quota > 0 || detail.BillingSource != "" && detail.BillingSource != "wallet" {
+			if *row.Quota > 0 {
 				return BillingEvidence{}, ErrBillingEvidenceAmbiguous
 			}
 			refundQuota.Sub(refundQuota, big.NewInt(*row.Quota))
@@ -157,9 +164,9 @@ func (c *PanelClient) billingLog(ctx context.Context, requestID, modelName strin
 			LogID: row.ID, LogType: row.Type, Quota: *row.Quota, ConsumeQuota: *row.Quota, PromptTokens: row.PromptTokens,
 			CompletionTokens: row.CompletionTokens, MatchedTier: detail.MatchedTier, BillingMode: detail.BillingMode,
 			BillingUnit: detail.BillingUnit, BillingSource: detail.BillingSource, CacheTokens: detail.CacheTokens,
-			IsTask: detail.IsTask, VideoUsage: detail.VideoUsage,
+			IsTask: detail.IsTask, VideoUsage: detail.VideoUsage, Rates: detail.Rates,
 		}
-		if *row.Quota < 0 || detail.BillingSource != "wallet" && !(detail.BillingSource == "" && out.HasVideoTaskEvidence()) {
+		if *row.Quota < 0 {
 			return BillingEvidence{}, ErrBillingEvidenceAmbiguous
 		}
 		consumeQuota.SetInt64(*row.Quota)
@@ -177,6 +184,7 @@ func (c *PanelClient) billingLog(ctx context.Context, requestID, modelName strin
 }
 
 type billingLogDetail struct {
+	Rates         *BillingRates    `json:"-"`
 	MatchedTier   string           `json:"matched_tier"`
 	BillingMode   string           `json:"billing_mode"`
 	BillingUnit   string           `json:"billing_unit"`
@@ -221,6 +229,24 @@ func billingDetails(other json.RawMessage) (billingLogDetail, error) {
 		v.Seconds != nil && *v.Seconds < 0 || v.BillableSeconds != nil && *v.BillableSeconds < 0 ||
 		v.UpstreamCredits != nil && *v.UpstreamCredits < 0) {
 		return billingLogDetail{}, ErrResponse
+	}
+	// The panel may return additional metadata, including private content.
+	// Retain only bounded numeric rate fields and never the raw expression.
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(other, &fields) == nil {
+		rates := BillingRates{}
+		for _, key := range []string{"model_price", "group_ratio", "model_ratio", "completion_ratio", "cache_ratio", "input_price", "output_price"} {
+			raw := bytes.TrimSpace(fields[key])
+			if len(raw) == 0 || len(raw) > 32 || raw[0] < '0' || raw[0] > '9' || bytes.ContainsAny(raw, "eE") {
+				continue
+			}
+			if value, ok := new(big.Rat).SetString(string(raw)); ok && value.Sign() >= 0 {
+				rates[key] = json.Number(raw)
+			}
+		}
+		if len(rates) > 0 {
+			detail.Rates = &rates
+		}
 	}
 	return detail, nil
 }
@@ -399,7 +425,7 @@ func (c *PanelClient) BillingConsumptionForTask(ctx context.Context, taskID, mod
 		if detail.TaskID != taskID || row.Type != consumeLogType {
 			return BillingEvidence{}, nil
 		}
-		if row.ModelName != modelName || !safeID.MatchString(row.RequestID) || row.ID <= 0 {
+		if !validModelID(row.ModelName) || !safeID.MatchString(row.RequestID) || row.ID <= 0 {
 			return BillingEvidence{}, ErrBillingEvidenceAmbiguous
 		}
 		return BillingEvidence{Source: BillingEvidenceLog, RequestID: row.RequestID, TaskID: taskID}, nil

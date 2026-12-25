@@ -98,8 +98,10 @@ const mediaDetailColumns = `,
  COALESCE(CASE WHEN jsonb_typeof(d.observed_result->'actual_seconds')='number' THEN d.observed_result->>'actual_seconds' END,'')`
 
 const userDetailSQL = `SELECT ` + generationColumns + `,
- COALESCE(CASE WHEN jsonb_typeof(d.observed_result->'input_tokens')='number' THEN d.observed_result->>'input_tokens' END,''),
- COALESCE(CASE WHEN jsonb_typeof(d.observed_result->'output_tokens')='number' THEN d.observed_result->>'output_tokens' END,''),
+ COALESCE(CASE WHEN u.usage_dimensions ? 'xiaoxiao_statement' THEN u.usage_dimensions #>> '{xiaoxiao_statement,prompt_tokens}'
+ WHEN jsonb_typeof(d.observed_result->'input_tokens')='number' THEN d.observed_result->>'input_tokens' END,''),
+ COALESCE(CASE WHEN u.usage_dimensions ? 'xiaoxiao_statement' THEN u.usage_dimensions #>> '{xiaoxiao_statement,completion_tokens}'
+ WHEN jsonb_typeof(d.observed_result->'output_tokens')='number' THEN d.observed_result->>'output_tokens' END,''),
  COALESCE(CASE WHEN jsonb_typeof(t.uncached)='number' THEN t.uncached #>> '{}' END,''),
  COALESCE(CASE WHEN jsonb_typeof(t.output)='number' THEN t.output #>> '{}' END,''),
  COALESCE(CASE WHEN jsonb_typeof(t.cache_read)='number' THEN t.cache_read #>> '{}' END,''),
@@ -107,10 +109,10 @@ const userDetailSQL = `SELECT ` + generationColumns + `,
  LEFT JOIN public.usage_records u ON j.capability='text' AND u.job_id=j.id AND u.upstream_call_id=d.id AND u.sequence_no=1
    AND u.source IN ('upstream_response','upstream_log') AND d.status='succeeded' AND j.status IN ('succeeded','settlement_pending')
  LEFT JOIN LATERAL (SELECT
-   COALESCE(u.usage_dimensions->'uncached_input',d.observed_result #> '{Usage,UncachedInput}') AS uncached,
-   COALESCE(u.usage_dimensions->'output',d.observed_result #> '{Usage,Output}') AS output,
-   COALESCE(u.usage_dimensions->'cache_read',d.observed_result #> '{Usage,CacheRead}') AS cache_read,
-   COALESCE(u.usage_dimensions->'cache_write',d.observed_result #> '{Usage,CacheWrite}') AS cache_write
+   CASE WHEN u.usage_dimensions ? 'xiaoxiao_statement' THEN u.usage_dimensions->'uncached_input' ELSE COALESCE(u.usage_dimensions->'uncached_input',d.observed_result #> '{Usage,UncachedInput}') END AS uncached,
+   CASE WHEN u.usage_dimensions ? 'xiaoxiao_statement' THEN u.usage_dimensions->'output' ELSE COALESCE(u.usage_dimensions->'output',d.observed_result #> '{Usage,Output}') END AS output,
+   CASE WHEN u.usage_dimensions ? 'xiaoxiao_statement' THEN u.usage_dimensions->'cache_read' ELSE COALESCE(u.usage_dimensions->'cache_read',d.observed_result #> '{Usage,CacheRead}') END AS cache_read,
+   CASE WHEN u.usage_dimensions ? 'xiaoxiao_statement' THEN u.usage_dimensions->'cache_write' ELSE COALESCE(u.usage_dimensions->'cache_write',d.observed_result #> '{Usage,CacheWrite}') END AS cache_write
  ) t ON true` + detailOwnerScopeSQL
 
 const adminMediaDetailSQL = `SELECT j.id::text,j.capability` + mediaDetailColumns + ` FROM public.generation_jobs j` + mediaDetailJoins + `
@@ -168,7 +170,7 @@ const adminBillingStageSQL = `(CASE
  WHEN job_state.settlement_status='failed' THEN 'failed'
  WHEN state_evidence.statement_billing AND job_state.settlement_status='settled' AND NOT EXISTS (
    SELECT 1 FROM public.xiaoxiao_statement_confirmations f WHERE f.call_id=state_call.id
-     AND f.request_id=(to_jsonb(state_call)->>('upstream_'||'request_id')) AND f.provider_model=state_call.upstream_model_id
+     AND f.request_id=(to_jsonb(state_call)->>('upstream_'||'request_id'))
  ) THEN 'awaiting_accounting'
  WHEN job_state.settlement_status='settled' THEN 'settled'
  WHEN job_state.settlement_status='not_applicable' THEN 'not_applicable'

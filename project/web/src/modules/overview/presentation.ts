@@ -1,3 +1,5 @@
+import { chartRankTones } from '../../shared/chart-palette.ts'
+
 export interface ModelCallSeries {
   model: string
   label?: string
@@ -30,7 +32,7 @@ export type UsageBucketSelection =
   | { bucket: string; source: 'key-trend'; keyId?: string; model?: never }
   | { bucket: string; source: 'model-net'; model?: string; keyId?: never }
 
-const colors = Array.from({ length: 8 }, (_, index) => `var(--pro-data-${index + 1})`)
+const colors = chartRankTones
 export const otherColor = 'var(--pro-data-other)'
 export const otherModel = '__other__'
 

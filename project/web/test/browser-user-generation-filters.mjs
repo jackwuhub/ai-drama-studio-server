@@ -1,0 +1,58 @@
+import assert from 'node:assert/strict'
+import { createRequire } from 'node:module'
+import { fileURLToPath } from 'node:url'
+import { createServer } from 'vite'
+import vue from '@vitejs/plugin-vue'
+
+const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_MODULE ?? 'playwright')
+const root = fileURLToPath(new URL('..', import.meta.url))
+const fixture = `
+import { createApp, h, reactive } from 'vue'
+import Antd, { ConfigProvider, theme } from 'ant-design-vue'
+import 'ant-design-vue/dist/reset.css'
+import '/src/styles/app.css'
+import '/src/styles/liquid-glass.css'
+import Page from '/src/modules/user-generations/index.vue'
+const dark = new URL(location.href).searchParams.get('theme') === 'dark'
+document.documentElement.setAttribute('data-workspace-glass','')
+document.documentElement.setAttribute('data-theme',dark ? 'dark' : 'light')
+const state = reactive({
+  generationType:'',generationStatus:'',generationDownloadable:false,generationUnfinished:false,
+  generations:[],busy:false,
+  selectGenerationStatus(v){state.generationStatus=v;state.generationDownloadable=false;state.generationUnfinished=false},
+  selectGenerationDownloadable(v){state.generationDownloadable=v;state.generationUnfinished=false},
+  selectGenerationUnfinished(v){state.generationUnfinished=v;state.generationDownloadable=false},
+  selectGenerationType(v){state.generationType=v}
+})
+createApp({render:()=>h(ConfigProvider,{componentSize:'small',theme:{algorithm:dark ? theme.darkAlgorithm : theme.defaultAlgorithm}},()=>h(Page,{state}))}).use(Antd).mount('#app')
+`
+let server, browser
+try {
+  server = await createServer({root,configFile:false,envFile:false,logLevel:'error',plugins:[vue(),{
+    name:'task-filter-fixture',configureServer(server) {
+      server.middlewares.use((req,res,next)=>{
+        if(req.url?.split('?')[0] !== '/filter-test') return next()
+        res.setHeader('Content-Type','text/html; charset=utf-8')
+        res.end('<!doctype html><html><meta name="viewport" content="width=device-width,initial-scale=1"><main class="pro-content"><div id="app"></div></main><script type="module" src="/filter-fixture.js"></script></html>')
+      })
+    },resolveId(id){if(id === '/filter-fixture.js') return id},load(id){if(id === '/filter-fixture.js') return fixture}
+  }],server:{host:'127.0.0.1',port:0,hmr:false}})
+  await server.listen()
+  browser = await chromium.launch({executablePath:process.env.CHROME_BIN})
+  for (const width of [1280,390]) for (const theme of ['light','dark']) {
+    const page = await browser.newPage({viewport:{width,height:900},reducedMotion:'reduce'})
+    await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/filter-test?theme=${theme}`)
+    await page.getByText('任务类型',{exact:true}).waitFor()
+    assert.equal(await page.locator('.task-filters').count(),0)
+    await page.locator('.ant-select').filter({has:page.locator('#generation-status-filter')}).click()
+    await page.getByText('可下载',{exact:true}).click()
+    await page.locator('.ant-select').filter({has:page.locator('#generation-status-filter')}).click()
+    await page.getByText('未完成',{exact:true}).click()
+    await page.locator('.ant-select').filter({has:page.locator('#generation-type-filter')}).click()
+    await page.getByText('图片',{exact:true}).click()
+    assert.equal(await page.locator('.ant-select-selection-item').count(),2)
+    await page.waitForFunction(()=>document.documentElement.scrollWidth <= innerWidth)
+    await page.close()
+  }
+  console.log('Task filters verified at 1280/390, light/dark.')
+} finally { await browser?.close(); await server?.close() }

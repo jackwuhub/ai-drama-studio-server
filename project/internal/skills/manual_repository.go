@@ -49,12 +49,13 @@ var (
 
 // Manual is a resolved manual. Revision belongs to the chosen source, not the other source.
 type Manual struct {
-	Path         string
-	Body         string
-	Source       string
-	Revision     int64
-	Part         string
-	primaryMedia string
+	Path            string
+	Body            string
+	Source          string
+	Revision        int64
+	Part            string
+	primaryMedia    string
+	surfaceLanguage string
 }
 
 type manualDB interface {
@@ -335,6 +336,7 @@ func (s ManualStore) AssembleTextSystem(ctx context.Context, req StageRequest) (
 	}
 	req.Trace.selectedArt = make(map[string]string)
 	req.Trace.primaryMedia = nil
+	req.Trace.surfaceLanguage = nil
 	for _, id := range req.OptionIDs {
 		if req.Stage != "entities" && req.Stage != "asset_prompt" {
 			break
@@ -757,6 +759,7 @@ func (s ManualStore) getStage(ctx context.Context, keys []string, stage string) 
 			return nil, nil, err
 		}
 		m.primaryMedia = primaryMediaIdentity(m.Body)
+		m.surfaceLanguage = declaredSurfaceLanguage(m.Body)
 		if !legacy[m.Path] {
 			if !validManualStages(m.Path, []string{stage}) {
 				continue

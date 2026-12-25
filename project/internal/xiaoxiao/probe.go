@@ -9,6 +9,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"reflect"
 	"strings"
 
 	"ai-drama-studio-server/internal/requestlimit"
@@ -20,6 +21,24 @@ const (
 	maxProbeSSEBytes = 8 << 20
 	maxProbeSSEFrame = 256 << 10
 )
+
+// Compare the entire usage object, including cache and billing details.
+// Object key order is immaterial. Preserve JSON numbers without float rounding.
+func sameChatUsage(a, b *textstream.Usage) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	decode := func(raw []byte) (any, error) {
+		decoder := json.NewDecoder(bytes.NewReader(raw))
+		decoder.UseNumber()
+		var value any
+		err := decoder.Decode(&value)
+		return value, err
+	}
+	left, leftErr := decode(a.Raw)
+	right, rightErr := decode(b.Raw)
+	return leftErr == nil && rightErr == nil && reflect.DeepEqual(left, right)
+}
 
 // probeFields checks transport shape only. Unlike production generation, these
 // operator diagnostics do not apply a published model's billing contract.
@@ -237,10 +256,11 @@ func (c *Client) readChatSSE(ctx context.Context, raw []byte, model string, emit
 				choiceSeen = choiceSeen || len(output.Choices) > 0
 				if hasError(output.Usage) {
 					nextUsage := chatUsage(output.Usage)
-					// Ignore ambiguous usage without discarding diagnostic text.
-					if nextUsage == nil || usage != nil || usageAmbiguous {
+					// Some upstreams repeat the same usage in the finish and final
+					// frames. Keep identical evidence once, while rejecting conflicts.
+					if nextUsage == nil || usageAmbiguous || usage != nil && !sameChatUsage(usage, nextUsage) {
 						usageAmbiguous, usage = true, nil
-					} else {
+					} else if usage == nil {
 						usage = nextUsage
 					}
 				}

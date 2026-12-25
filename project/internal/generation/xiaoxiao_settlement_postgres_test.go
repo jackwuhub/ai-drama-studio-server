@@ -29,6 +29,7 @@ func TestXiaoxiaoHeldVideoSettlementPostgres(t *testing.T) {
 		if configErr != nil || cfg.Host != socket || len(cfg.Fallbacks) != 0 || len(socket) == 0 || socket[0] != '/' {
 			t.Fatal("requires isolated Unix socket")
 		}
+		cfg.DefaultQueryExecMode = pgx.QueryExecModeDescribeExec
 		conn, connErr := pgx.ConnectConfig(ctx, cfg)
 		if connErr != nil {
 			t.Fatal(connErr)
@@ -36,7 +37,7 @@ func TestXiaoxiaoHeldVideoSettlementPostgres(t *testing.T) {
 		defer conn.Close(context.Background())
 		var marker bool
 		if err := conn.QueryRow(ctx, `SELECT isolated FROM public.xiaoxiao_video_test_marker`).Scan(&marker); err != nil || !marker {
-			t.Fatal("requires isolated Xiaoxiao video test marker")
+			t.Fatalf("requires isolated Xiaoxiao video test marker: %v", err)
 		}
 		tx, err = conn.Begin(ctx)
 	} else {
@@ -76,7 +77,7 @@ func TestXiaoxiaoHeldVideoSettlementPostgres(t *testing.T) {
 			reserved_points numeric, result_reference text, result_expires_at timestamptz, error_code text, completed_at timestamptz, updated_at timestamptz)`,
 		`CREATE TEMP TABLE upstream_calls (id uuid PRIMARY KEY, job_id uuid, sequence_no int DEFAULT 1, status text,
 			provider text, credential_scope text, request_fingerprint text DEFAULT 'same', upstream_request_id text, upstream_task_id text,
-			dispatch_constraints jsonb, consume_raw numeric, refund_raw numeric, reconciliation_status text, completed_at timestamptz, observed_result jsonb)`,
+			dispatch_constraints jsonb, consume_raw numeric, refund_raw numeric, reconciliation_status text, completed_at timestamptz, observed_result jsonb, xiaoxiao_statement_quota_per_cny bigint)`,
 		`CREATE TEMP TABLE usage_records (id uuid PRIMARY KEY, job_id uuid, upstream_call_id uuid, sequence_no int, source text,
 			upstream_request_id text, upstream_event_id text, usage_dimensions jsonb, upstream_consume numeric, upstream_refund numeric,
 			reconciliation_status text, occurred_at timestamptz, user_charged_points numeric DEFAULT 0, UNIQUE(job_id,sequence_no))`,
@@ -234,23 +235,43 @@ func TestXiaoxiaoHeldVideoSettlementPostgres(t *testing.T) {
 }
 
 func TestXiaoxiaoFinalStatementPostgres(t *testing.T) {
-	url := os.Getenv("GENERATION_TEST_DATABASE_URL")
-	if url == "" {
-		t.Skip("GENERATION_TEST_DATABASE_URL not configured")
-	}
-	if err := testdb.Validate(url); err != nil {
-		t.Fatal(err)
-	}
 	ctx := t.Context()
-	pool, err := pgxpool.New(ctx, url)
-	if err != nil {
-		t.Fatal(err)
+	var tx pgx.Tx
+	var err error
+	if socket := os.Getenv("XIAOXIAO_VIDEO_TEST_SOCKET_DIR"); socket != "" {
+		cfg, configErr := pgx.ParseConfig("host=" + socket + " port=5432 user=postgres dbname=postgres sslmode=disable")
+		if configErr != nil || cfg.Host != socket || len(cfg.Fallbacks) != 0 || socket[0] != '/' {
+			t.Fatal("requires isolated Unix socket")
+		}
+		cfg.DefaultQueryExecMode = pgx.QueryExecModeDescribeExec
+		conn, connErr := pgx.ConnectConfig(ctx, cfg)
+		if connErr != nil {
+			t.Fatal(connErr)
+		}
+		defer conn.Close(context.Background())
+		var marker bool
+		if err := conn.QueryRow(ctx, `SELECT isolated FROM public.xiaoxiao_video_test_marker`).Scan(&marker); err != nil || !marker {
+			t.Fatalf("requires isolated Xiaoxiao video test marker: %v", err)
+		}
+		tx, err = conn.Begin(ctx)
+	} else {
+		url := os.Getenv("GENERATION_TEST_DATABASE_URL")
+		if url == "" {
+			t.Skip("isolated database not configured")
+		}
+		if err := testdb.Validate(url); err != nil {
+			t.Fatal(err)
+		}
+		pool, poolErr := pgxpool.New(ctx, url)
+		if poolErr != nil {
+			t.Fatal(poolErr)
+		}
+		defer pool.Close()
+		if err := testdb.VerifyConnected(ctx, pool); err != nil {
+			t.Fatal(err)
+		}
+		tx, err = pool.Begin(ctx)
 	}
-	defer pool.Close()
-	if err := testdb.VerifyConnected(ctx, pool); err != nil {
-		t.Fatal(err)
-	}
-	tx, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -264,12 +285,12 @@ func TestXiaoxiaoFinalStatementPostgres(t *testing.T) {
 		`CREATE TEMP TABLE price_versions (id uuid PRIMARY KEY,offering_id uuid,billing_unit text,pricing_rule jsonb,upstream_reference jsonb)`,
 		`CREATE TEMP TABLE generation_jobs (id uuid PRIMARY KEY,user_id uuid,api_key_id uuid,reservation_id uuid,capability text,offering_id uuid,price_version_id uuid,status text,
 		 request_fingerprint text DEFAULT 'same',upstream_request_id text,upstream_task_id text,due_points numeric(20,6),charged_points numeric(20,6) DEFAULT 0,
-		 reserved_points numeric(20,6) DEFAULT 0,result_reference text,result_expires_at timestamptz,error_code text,completed_at timestamptz,
+		 refunded_points numeric(20,6) DEFAULT 0,reserved_points numeric(20,6) DEFAULT 0,result_reference text,result_expires_at timestamptz,error_code text,completed_at timestamptz,
 		 updated_at timestamptz,task_completed_at timestamptz,billing_pending_since timestamptz,created_at timestamptz DEFAULT now(),validated_parameters jsonb,
 		 model_billing_snapshot jsonb DEFAULT '{}')`,
 		`CREATE TEMP TABLE upstream_calls (id uuid PRIMARY KEY,job_id uuid,sequence_no int DEFAULT 1,status text,provider text,credential_scope text,
 		 upstream_model_id text,request_fingerprint text DEFAULT 'same',upstream_request_id text,upstream_task_id text,dispatch_constraints jsonb,dispatch_pricing jsonb,
-		 consume_raw numeric(30,12) DEFAULT 0,refund_raw numeric(30,12) DEFAULT 0,reconciliation_status text,completed_at timestamptz,submitted_at timestamptz,
+		 consume_raw numeric(30,12) DEFAULT 0,refund_raw numeric(30,12) DEFAULT 0,reconciliation_status text DEFAULT 'pending',completed_at timestamptz,submitted_at timestamptz,
 		 observed_result jsonb,dispatch_review_id uuid,xiaoxiao_statement_quota_per_cny bigint,xiaoxiao_statement_checked_at timestamptz)`,
 		`CREATE TEMP TABLE usage_records (id uuid PRIMARY KEY,job_id uuid,upstream_call_id uuid,sequence_no int,source text,
 		 upstream_request_id text,upstream_event_id text,usage_dimensions jsonb,upstream_consume numeric,upstream_refund numeric,reconciliation_status text,
@@ -335,8 +356,8 @@ func TestXiaoxiaoFinalStatementPostgres(t *testing.T) {
 				(call_id,request_id,provider_model,log_id,quota,quota_per_cny,markup_percent,final_points,matched_tier)
 				VALUES ('95000000-0000-4000-8000-000000000101','prior-request','h3-video',1,10,500000,25,0.000025,'prior')`)
 			got, err := r.readDispatch(ctx, testUser, testKey, testJob, true)
-			if err != nil || !got.Downloadable || got.Status != "settlement_pending" || got.XiaoxiaoTerms == nil || got.XiaoxiaoTerms.Markup != "25" {
-				t.Fatalf("delivery should already be available: %+v / %v", got, err)
+			if err != nil || !got.Downloadable || got.Status != "succeeded" || got.XiaoxiaoTerms == nil || got.XiaoxiaoTerms.Markup != "25" {
+				t.Fatalf("delivery should already be available: status=%s downloadable=%t err=%v", got.Status, got.Downloadable, err)
 			}
 			for range 2 {
 				if _, err := r.postXiaoxiaoProvisional(ctx, testUser, d); err != nil {
@@ -344,7 +365,7 @@ func TestXiaoxiaoFinalStatementPostgres(t *testing.T) {
 				}
 			}
 			var provisional bool
-			err = fixture.QueryRow(ctx, `SELECT j.status='settlement_pending' AND j.reserved_points=0 AND j.charged_points=2
+			err = fixture.QueryRow(ctx, `SELECT j.status='succeeded' AND j.reserved_points=0 AND j.charged_points=2
               AND w.available_points=$1::text::numeric-2 AND w.reserved_points=0 AND k.consumed_points=2
               AND (SELECT count(*) FROM pg_temp.wallet_ledger WHERE entry_type='generation_charge')=1
               FROM pg_temp.generation_jobs j JOIN pg_temp.wallets w ON w.user_id=j.user_id JOIN pg_temp.api_keys k ON k.id=j.api_key_id`, tc.initialWallet).Scan(&provisional)
@@ -357,9 +378,18 @@ func TestXiaoxiaoFinalStatementPostgres(t *testing.T) {
 			if claimed, _, err := r.claimXiaoxiaoStatement(ctx, testUser, d); claimed || err != nil {
 				t.Fatalf("replay claim = %t / %v", claimed, err)
 			}
-			evidence := xiaoxiao.BillingEvidence{Source: xiaoxiao.BillingEvidenceLog, RequestID: d.RequestID, ModelName: d.Model, LogType: 2, LogID: 1, Quota: tc.quota, BillingSource: "wallet", MatchedTier: "standard"}
-			if tc.charge == "0" || tc.charge == "0.000030" || tc.charge == "1" {
+			exec(`UPDATE pg_temp.upstream_calls SET xiaoxiao_statement_checked_at=statement_timestamp()-interval '4 seconds'`)
+			if claimed, _, err := r.claimXiaoxiaoStatement(ctx, testUser, d); claimed || err != nil {
+				t.Fatalf("early claim = %t / %v", claimed, err)
+			}
+			exec(`UPDATE pg_temp.upstream_calls SET xiaoxiao_statement_checked_at=statement_timestamp()-interval '5 seconds'`)
+			if claimed, _, err := r.claimXiaoxiaoStatement(ctx, testUser, d); !claimed || err != nil {
+				t.Fatalf("retry claim = %t / %v", claimed, err)
+			}
+			evidence := xiaoxiao.BillingEvidence{Source: xiaoxiao.BillingEvidenceLog, RequestID: d.RequestID, ModelName: d.Model, LogType: 2, LogID: 1, Quota: tc.quota, ConsumeQuota: tc.quota, BillingSource: "wallet", MatchedTier: "standard"}
+			if tc.charge == "0" || tc.charge == "0.000030" {
 				evidence.RefundQuota = 1
+				evidence.ConsumeQuota++
 			}
 			if tc.charge == "3" && (tc.initialWallet == "2.5" || tc.initialKey == "2.5") {
 				attempt, err := fixture.Begin(ctx)
@@ -380,8 +410,23 @@ func TestXiaoxiaoFinalStatementPostgres(t *testing.T) {
 			if err := r.applyXiaoxiaoStatement(ctx, testUser, d, *got.XiaoxiaoTerms, nil); err != nil {
 				t.Fatal(err)
 			}
+			exec(`UPDATE pg_temp.usage_records SET usage_dimensions='{}'::jsonb`)
+			changed, err := r.refreshXiaoxiaoStatementDimensions(ctx, testUser, d, evidence)
+			if err != nil || !changed {
+				t.Fatalf("refresh billed dimensions: changed=%t err=%v", changed, err)
+			}
+			changed, err = r.refreshXiaoxiaoStatementDimensions(ctx, testUser, d, evidence)
+			if err != nil || changed {
+				t.Fatalf("refresh replay: changed=%t err=%v", changed, err)
+			}
+			other := evidence
+			other.Quota++
+			other.ConsumeQuota++
+			if _, err := r.refreshXiaoxiaoStatementDimensions(ctx, testUser, d, other); err == nil {
+				t.Fatal("changed monetary statement must not be treated as a dimensions refresh")
+			}
 			var final bool
-			err = fixture.QueryRow(ctx, `SELECT j.status='succeeded' AND j.reserved_points=0 AND j.charged_points=$1::text::numeric
+			err = fixture.QueryRow(ctx, `SELECT j.status='succeeded' AND j.reserved_points=0 AND j.charged_points-j.refunded_points=$1::text::numeric
 			 AND w.reserved_points=0 AND w.available_points=$2::text::numeric AND k.consumed_points=$1::text::numeric
 			 AND (SELECT count(*) FROM pg_temp.xiaoxiao_statement_confirmations WHERE matched_tier='standard')=1
 			 AND (SELECT count(*) FROM pg_temp.wallet_ledger WHERE entry_type='generation_charge')=1

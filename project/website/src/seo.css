@@ -1,0 +1,13 @@
+ .guide-layout{max-width:900px;margin:0 auto;padding:clamp(36px,7vw,96px) 24px 64px}
+.guide-breadcrumb,.guide-related{display:flex;flex-wrap:wrap;gap:12px 20px}
+.guide-breadcrumb{font-size:.9rem;color:#b7c8e4;margin-bottom:28px}
+.guide-layout h1{font-size:clamp(2rem,5vw,3.5rem);line-height:1.18;margin:12px 0 18px}
+.guide-lead{font-size:1.15rem;line-height:1.8;color:#c4d2e8}
+.guide-layout section{margin-top:36px;border-top:1px solid #34415b;padding-top:20px}
+.guide-layout section h2{font-size:1.55rem;margin:0 0 10px}
+.guide-layout section p{line-height:1.9;color:#c4d2e8;margin:0}
+.guide-related{margin-top:24px}
+.guide-related a,.guide-breadcrumb a,.seo-links a{color:#b9ccff;text-decoration:underline;text-underline-offset:4px}
+.seo-links{display:flex;flex-wrap:wrap;gap:12px 22px;align-items:center}
+.seo-guide{background:#0b101e;color:#edf3ff;min-height:100vh}
+.final-guide-end .seo-links{justify-content:center;text-align:center;font-size:14px;max-width:760px}

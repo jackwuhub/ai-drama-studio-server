@@ -108,22 +108,22 @@
 }
 :root[data-workspace-glass] :is(.pro-content, .pro-auth-content, .ant-modal, .ant-drawer, .ant-popover) :is(
   .ant-btn-default, .ant-btn-dashed, .ant-btn-primary, .ant-segmented,
-  .filter-pill, .detail-action, .data-toggle, .billing-toggle, .live-help, .links-grid button
+  .filter-pill, .data-toggle, .billing-toggle, .live-help, .links-grid button
 ) {
   border-radius: 999px;
   box-shadow: var(--material-control-shadow);
 }
 :root[data-workspace-glass] :is(.pro-content, .pro-auth-content, .ant-modal, .ant-drawer, .ant-popover) :is(
-  .ant-btn-default, .ant-btn-dashed, .ant-segmented, .filter-pill, .detail-action, .data-toggle, .billing-toggle, .live-help, .links-grid button
+  .ant-btn-default, .ant-btn-dashed, .ant-segmented, .filter-pill, .data-toggle, .billing-toggle, .live-help, .links-grid button
 ):not(:is(:disabled, .ant-btn-disabled)) {
   background: var(--material-control-fill);
   border-color: var(--material-edge);
 }
 :root[data-workspace-glass] :is(.pro-content, .pro-auth-content, .ant-modal, .ant-drawer, .ant-popover) :is(
-  .ant-btn-default, .ant-btn-dashed, .filter-pill, .detail-action, .data-toggle, .billing-toggle, .live-help, .links-grid button
+  .ant-btn-default, .ant-btn-dashed, .filter-pill, .data-toggle, .billing-toggle, .live-help, .links-grid button
 ):not(:is(:disabled, .ant-btn-disabled)):hover { background-color: var(--material-control-hover); }
 :root[data-workspace-glass] :is(.pro-content, .pro-auth-content, .ant-modal, .ant-drawer, .ant-popover) :is(
-  .ant-btn-default, .ant-btn-dashed, .filter-pill, .detail-action, .data-toggle, .billing-toggle, .live-help, .links-grid button
+  .ant-btn-default, .ant-btn-dashed, .filter-pill, .data-toggle, .billing-toggle, .live-help, .links-grid button
 ):not(:is(:disabled, .ant-btn-disabled)):active { background-color: var(--material-control-pressed); }
 /* Selection controls: a quiet shared track and one floating glass capsule. */
 :root[data-workspace-glass] :is(.pro-content, .pro-auth-content, .ant-modal, .ant-drawer, .ant-popover) :is(.ant-segmented, .ant-radio-group:has(> .ant-radio-button-wrapper)) {

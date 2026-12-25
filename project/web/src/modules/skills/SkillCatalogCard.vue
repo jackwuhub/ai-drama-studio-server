@@ -76,7 +76,7 @@ onBeforeUnmount(() => {
         <a-button size="small" danger :disabled="busy">删除</a-button>
       </a-popconfirm>
     </div>
-    <a-modal v-if="imageUrl" :open="previewOpen" :title="`${item.label} · 图片预览`" :footer="null" width="min(880px, calc(100vw - 32px))" @cancel="previewOpen = false">
+    <a-modal :open="!!imageUrl && previewOpen" :title="`${item.label} · 图片预览`" :footer="null" width="min(880px, calc(100vw - 32px))" @cancel="previewOpen = false">
       <img v-if="previewOpen" class="catalog-full-image" :src="imageUrl" :alt="`${item.label}示例图`" @error="imageFailed" />
     </a-modal>
   </article>

@@ -18,6 +18,42 @@ const productionChunk = "data: {\"object\":\"chat.completion.chunk\",\"model\":\
 const productionFinish = "data: {\"object\":\"chat.completion.chunk\",\"model\":\"gpt-6.2-sol\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n"
 const productionUsage = "data: {\"object\":\"chat.completion.chunk\",\"model\":\"gpt-6.2-sol\",\"choices\":[],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":2,\"total_tokens\":7}}\n\n"
 
+func TestNativeChatRepeatedUsage(t *testing.T) {
+	const usage = `"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7},`
+	finish := strings.Replace(productionFinish, `"choices":`, usage+`"choices":`, 1)
+	for _, tc := range []struct {
+		name  string
+		final string
+		want  bool
+	}{
+		{"identical", productionUsage, true},
+		{"conflicting", strings.Replace(productionUsage, `"prompt_tokens":5`, `"prompt_tokens":6`, 1), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wire := productionChunk + finish + tc.final + probeChatDone
+			c := fixtureClient(t, nil, func(*http.Request) (*http.Response, error) {
+				r := fixtureResponse(200, wire)
+				r.Header.Set("Content-Type", "text/event-stream")
+				return r, nil
+			})
+			var forwarded bytes.Buffer
+			result, err := c.Native(t.Context(), []byte(productionStreamBody), false, true, func(frame []byte) error {
+				_, err := forwarded.Write(frame)
+				return err
+			})
+			if err != nil || !result.Complete || (result.Usage != nil) != tc.want {
+				t.Fatalf("unexpected result %+v: %v", result, err)
+			}
+			if tc.want && result.Usage.TotalTokens != 7 {
+				t.Fatalf("unexpected token count: %+v", result.Usage)
+			}
+			if !strings.Contains(forwarded.String(), finish) || !strings.Contains(forwarded.String(), tc.final) {
+				t.Fatal("upstream frames were not preserved")
+			}
+		})
+	}
+}
+
 func TestNativeChatStreamsBeforeUpstreamFinishes(t *testing.T) {
 	requestBody := strings.TrimSuffix(productionStreamBody, "}") + `,"store":false,"tools":[{"type":"function","function":{"name":"fixture"}}],"future_option":{"enabled":true}}`
 	first := make(chan struct{})

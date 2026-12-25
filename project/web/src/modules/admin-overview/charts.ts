@@ -3,6 +3,7 @@ import type { AdminOverviewAiPressure, AdminOverviewDay, AdminOverviewModel, Adm
 import { formatBusinessNumber } from '../../shared/business-number.ts'
 import { toBusinessWallTime } from '../../shared/business-time.ts'
 import { queueStages, percent, percentValue, ratioPercent, validCount } from './presentation.ts'
+import { chartColor, chartCyan as cyan, chartBlue as blue, chartViolet as violet, chartAmber as amber, chartRankTones as colors, chartFill as coloredFill, chartSwatch } from '../../shared/chart-palette.ts'
 
 export const rankMetrics = [
   { key: 'calls', label: '调用量', unit: '次' },
@@ -16,18 +17,9 @@ export const capabilityNames: Record<string, string> = {
 }
 export const capabilityName = (key: string) => Object.hasOwn(capabilityNames, key) ? capabilityNames[key] : key
 
-const chartColor = (name: string) => `var(--pro-chart-${name})`
-const cyan = chartColor('cyan'), blue = chartColor('blue'), violet = chartColor('violet'), amber = chartColor('amber')
-const colors = [cyan, violet, amber, blue, ...[5, 2, 6, 8, 10, 9].map(index => `var(--pro-data-${index})`)]
 const rankTone = (index: number) => colors[index % colors.length]
 const capabilityTones = colors.filter(tone => tone !== blue)
-const depth = new Map([[cyan, chartColor('cyan-depth')], [blue, chartColor('blue-depth')], [violet, chartColor('violet-depth')], [amber, chartColor('amber-depth')]])
-const gradient = (from: string, to: string, x2: number, y2: number) => ({
-  type: 'linear' as const, x: 0, y: 0, x2, y2,
-  colorStops: [{ offset: 0, color: from }, { offset: 1, color: to }],
-})
-const coloredFill = (tone: string, x2: number, y2: number) => gradient(tone, depth.get(tone) ?? chartColor('blue-depth'), x2, y2)
-export const rankSwatch = (index: number) => `linear-gradient(135deg, ${rankTone(index)}, ${depth.get(rankTone(index)) ?? chartColor('blue-depth')})`
+export const rankSwatch = (index: number) => chartSwatch(rankTone(index))
 const base: EChartsCoreOption = { animation: true, animationDuration: 0, animationDurationUpdate: 350, animationEasingUpdate: 'cubicOut', color: colors }
 // Rich text tooltips don't inject model names or other server strings as HTML.
 const tooltip = { trigger: 'axis', renderMode: 'richText', confine: true, axisPointer: { type: 'shadow', shadowStyle: { color: chartColor('hover') } }, valueFormatter: formatBusinessNumber }
@@ -50,7 +42,7 @@ const linePaint = (tone: string) => ({
   lineStyle: { color: tone, width: 2, shadowColor: chartColor('halo'), shadowBlur: 6 },
   itemStyle: { color: tone },
 })
-const areaPaint = { color: gradient(chartColor('wash'), chartColor('clear'), 0, 1) }
+const areaPaint = { color: { type: 'linear' as const, x: 0, y: 0, x2: 0, y2: 1, colorStops: [{ offset: 0, color: chartColor('wash') }, { offset: 1, color: chartColor('clear') }] } }
 function daily(dates: string[], series: Series[], yAxis: unknown = countAxis): EChartsCoreOption | null {
   if (!series.some(item => item.values.some(value => value !== null))) return null
   return {

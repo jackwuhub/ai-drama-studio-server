@@ -52,10 +52,7 @@ func TestXiaoxiaoStatementExactPointsAndIdentity(t *testing.T) {
 	for _, mutate := range []func(*xiaoxiao.BillingEvidence){
 		func(e *xiaoxiao.BillingEvidence) { e.Source = xiaoxiao.BillingEvidenceTask },
 		func(e *xiaoxiao.BillingEvidence) { e.RequestID = "different" },
-		func(e *xiaoxiao.BillingEvidence) { e.ModelName = "EXACT-MODEL" },
-		func(e *xiaoxiao.BillingEvidence) { e.TaskID = "unrelated-task" },
 		func(e *xiaoxiao.BillingEvidence) { e.LogID = 0 },
-		func(e *xiaoxiao.BillingEvidence) { e.BillingSource = "" },
 		func(e *xiaoxiao.BillingEvidence) { e.Quota = -1 },
 	} {
 		copy := e
@@ -66,32 +63,32 @@ func TestXiaoxiaoStatementExactPointsAndIdentity(t *testing.T) {
 	}
 }
 
-func TestXiaoxiaoVideoTaskStatementRequiresExactTask(t *testing.T) {
-	seconds, count := 4.0, uint64(1)
-	d := dispatchRecord{RequestID: "req", Model: "h3-video", TaskID: "task", Capability: "video_generation"}
-	e := xiaoxiao.BillingEvidence{
-		Source: xiaoxiao.BillingEvidenceLog, RequestID: "req", ModelName: "h3-video", TaskID: "task",
-		LogID: 1, LogType: 2, Quota: 36986, ConsumeQuota: 36986, IsTask: true, MatchedTier: "480p",
-		VideoUsage: &xiaoxiao.VideoUsageFacts{Resolution: "480p", OutputCount: &count, BillableSeconds: &seconds},
-	}
-	if !verifiesXiaoxiaoStatement(d, e) {
-		t.Fatal("exact video task consumption was rejected")
-	}
-	for _, mutate := range []func(*xiaoxiao.BillingEvidence){
-		func(e *xiaoxiao.BillingEvidence) { e.TaskID = "other" },
-		func(e *xiaoxiao.BillingEvidence) { e.RequestID = "other" },
-		func(e *xiaoxiao.BillingEvidence) { e.IsTask = false },
-		func(e *xiaoxiao.BillingEvidence) { e.VideoUsage = nil },
-	} {
-		copy := e
-		mutate(&copy)
-		if verifiesXiaoxiaoStatement(d, copy) {
-			t.Fatal("incomplete or mismatched video evidence was accepted")
+func TestXiaoxiaoStatementUsesBilledFactsForEveryCapability(t *testing.T) {
+	for _, capability := range []string{"text", "image_generation", "image_edit", "video_generation"} {
+		d := dispatchRecord{RequestID: "req", Model: "original", TaskID: "original-task", Capability: capability}
+		e := xiaoxiao.BillingEvidence{Source: xiaoxiao.BillingEvidenceLog, RequestID: "req",
+			ModelName: "billed-model", TaskID: "billed-task", LogID: 1, LogType: 2,
+			Quota: 247000, ConsumeQuota: 247000, MatchedTier: "per_request", IsTask: true}
+		if !verifiesXiaoxiaoStatement(d, e) {
+			t.Fatalf("%s: exact request statement rejected", capability)
+		}
+		e.RequestID = "other"
+		if verifiesXiaoxiaoStatement(d, e) {
+			t.Fatalf("%s: unrelated statement accepted", capability)
 		}
 	}
-	d.Capability = "text"
-	if verifiesXiaoxiaoStatement(d, e) {
-		t.Fatal("video task evidence cannot authorize text billing")
+}
+
+func TestXiaoxiaoStatementDimensionsUseOnlyBilledFacts(t *testing.T) {
+	seconds, count := 15.0, uint64(1)
+	e := xiaoxiao.BillingEvidence{LogID: 1, ModelName: "billed", Quota: 247000,
+		VideoUsage: &xiaoxiao.VideoUsageFacts{Resolution: "720p", Seconds: &seconds, OutputCount: &count}}
+	dims := xiaoxiaoStatementDimensions(e)
+	if dims["seconds"] != seconds || dims["output_count"] != count {
+		t.Fatalf("missing billed dimensions: %+v", dims)
+	}
+	if _, ok := dims["uncached_input"]; ok {
+		t.Fatal("missing token usage must not be invented")
 	}
 }
 

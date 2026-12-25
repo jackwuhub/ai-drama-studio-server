@@ -34,7 +34,7 @@ func TestBillingQueueExcludesFinalStatement(t *testing.T) {
 		"AND NOT (" + dispatchStatementPricedSQL + " AND " + dispatchStatementFinalSQL + ")",
 		"f.call_id=c.id", "l.source_id=j.id AND l.entry_type='generation_charge'",
 		"NOT EXISTS (SELECT 1 FROM public.xiaoxiao_statement_confirmations",
-		"interval '30 seconds'",
+		"interval '5 seconds'",
 	} {
 		if !strings.Contains(q.sql, fragment) {
 			t.Errorf("billing query missing %q", fragment)
@@ -42,5 +42,15 @@ func TestBillingQueueExcludesFinalStatement(t *testing.T) {
 	}
 	if strings.Contains(q.sql, "interval '30 minutes'") {
 		t.Fatal("final statements must not be scheduled for refund rechecks")
+	}
+}
+
+func TestXiaoxiaoBillingRetryUsesSharedInterval(t *testing.T) {
+	q := &pendingQueryCapture{}
+	if _, err := (repository{tx: q}).pendingDispatchLaneForScope(t.Context(), "", "billing", ""); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(q.sql, xiaoxiaoStatementRetryIntervalSQL) != 2 {
+		t.Fatal("both pending billing branches must use the shared retry interval")
 	}
 }

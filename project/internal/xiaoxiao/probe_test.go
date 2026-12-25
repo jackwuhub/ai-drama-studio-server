@@ -115,12 +115,20 @@ func TestProductionChatReportsIncompleteStreamStage(t *testing.T) {
 
 func TestProbeChatStreamingUsageAndDeliveryFailure(t *testing.T) {
 	const usage = "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":2,\"total_tokens\":7}}\n\n"
+	const reordered = "data: {\"choices\":[],\"usage\":{\"total_tokens\":7,\"completion_tokens\":2,\"prompt_tokens\":5}}\n\n"
+	const conflicting = "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":6,\"completion_tokens\":2,\"total_tokens\":8}}\n\n"
+	const cacheChanged = "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":2,\"total_tokens\":7,\"prompt_tokens_details\":{\"cached_tokens\":1}}}\n\n"
+	const invalid = "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":5}}\n\n"
 	for _, tc := range []struct {
 		frames     string
 		wantTokens int64
 	}{
 		{probeChatChunk + usage + probeChatDone, 7},
-		{probeChatChunk + usage + usage + probeChatDone, 0},
+		{probeChatChunk + usage + usage + probeChatDone, 7},
+		{probeChatChunk + usage + reordered + probeChatDone, 7},
+		{probeChatChunk + usage + conflicting + usage + probeChatDone, 0},
+		{probeChatChunk + usage + cacheChanged + probeChatDone, 0},
+		{probeChatChunk + invalid + usage + probeChatDone, 0},
 	} {
 		c := fixtureClient(t, nil, func(*http.Request) (*http.Response, error) {
 			resp := fixtureResponse(200, tc.frames)

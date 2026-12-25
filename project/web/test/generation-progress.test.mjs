@@ -12,6 +12,7 @@ const js = ts.transpileModule(script, { compilerOptions: { module: ts.ModuleKind
 const linked = js.replaceAll('from \'vue\'', `from '${import.meta.resolve('vue')}'`)
   .replace('from \'../../shared/business-number.ts\'', `from '${new URL('../src/shared/business-number.ts', import.meta.url)}'`)
   .replace('from \'./status.ts\'', `from '${new URL('../src/modules/generations/status.ts', import.meta.url)}'`)
+  .replace("import SmoothProgress from '../../components/SmoothProgress.vue';", 'const SmoothProgress = {};')
 const { default: component } = await import(`data:text/javascript,${encodeURIComponent(linked)}`)
 const renderer = createRenderer({ createComment: () => ({}), insert() {}, remove() {} })
 function mount(options = {}) {
@@ -36,7 +37,7 @@ test('only supplied valid percentages produce determinate generation progress', 
       assert.equal(view.percent, undefined)
     }
     assert.match(descriptor.template.content, /\{\{ formatBusinessPercent\(percent\) \}\}/)
-    assert.match(descriptor.template.content, /<progress[^>]*:value="percent"[^>]*max="100"[^>]*:aria-label="label"/)
+    assert.match(descriptor.template.content, /<SmoothProgress[^>]*:percent="percent"[^>]*:label="label"/)
   } finally { app.unmount() }
 })
 

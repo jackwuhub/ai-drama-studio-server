@@ -242,6 +242,37 @@ func TestPostpayTokenTextDoesNotHoldWalletFunds(t *testing.T) {
 	}
 }
 
+func TestStreamingTokenTextHoldsOnePoint(t *testing.T) {
+	req := PostpayRequest{ReserveRequest: storeRequest(), ModelID: "public-text", Capability: "text", Endpoint: "chat", textStream: true}
+	req.QuoteID = ""
+	for _, balance := range []string{"0.999999", "1.000000"} {
+		steps := append(initialStoreSteps(),
+			admissionSchemaStep(false, false, true),
+			rowStep("public.model_offerings", testOffering),
+			rowStep("public.user_activation_entitlements", time.Now()),
+			rowStep("FOR SHARE OF p,c,t", testPrice, testOffering, []byte(`{"unit":"token","per_1000_uncached_input":"1","per_1000_output":"2","per_1000_cache_read":"0","per_1000_cache_write":"0"}`), "scope"),
+			rowStep("WITH eligible AS", "upstream-text", testReview, "scope", []byte(`{}`), "99.000000", []byte(`{}`), models.PriceSource{PriceMultiplier: "2"}),
+			walletFundingStep(t, "1", balance),
+		)
+		if balance == "1.000000" {
+			steps = append(steps, rowStep("INSERT INTO public.generation_jobs", testJob), rowStep("INSERT INTO public.upstream_calls", testCall))
+			steps = append(steps, postpayWalletSteps(balance)...)
+			steps = append(steps, writeStep("UPDATE public.wallets"), storeStep{sql: "INSERT INTO public.wallet_ledger", exec: func(args []any) (pgconn.CommandTag, error) {
+				if args[2] != "generation_reserve" || args[4] != "-1.000000" || args[5] != "1.000000" {
+					t.Fatalf("wrong streaming hold: %v", args)
+				}
+				return pgconn.NewCommandTag("INSERT 0 1"), nil
+			}})
+		}
+		tx := &storeTx{t: t, steps: steps}
+		job, err := (Store{}).AdmitPostpayTx(t.Context(), tx, req)
+		if balance == "0.999999" && !errors.Is(err, wallet.ErrInsufficientPoints) ||
+			balance == "1.000000" && (err != nil || job.JobID != testJob) || len(tx.steps) != 0 {
+			t.Fatalf("balance=%s job=%+v err=%v remaining=%d", balance, job, err, len(tx.steps))
+		}
+	}
+}
+
 func TestPostpayLegacyRequestPricedMediaMustCoverVerifiedQuote(t *testing.T) {
 	const capability = "image_generation"
 	const modelID = "legacy-request-priced-image"

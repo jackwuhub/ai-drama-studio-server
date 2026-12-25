@@ -514,34 +514,6 @@ onBeforeUnmount(() => {
 .ops-dashboard {
   display: grid;
   gap: 16px;
-  --pro-chart-cyan: #087d9c;
-  --pro-chart-cyan-depth: #2457c7;
-  --pro-chart-blue: #275cbe;
-  --pro-chart-blue-depth: #213c9f;
-  --pro-chart-violet: #814ac2;
-  --pro-chart-violet-depth: #5937a3;
-  --pro-chart-amber: #a35b1a;
-  --pro-chart-amber-depth: #854319;
-  --pro-chart-grid: #627daa40;
-  --pro-chart-hover: #406bc312;
-  --pro-chart-halo: #466cf52a;
-  --pro-chart-wash: #4378e845;
-  --pro-chart-clear: #4378e800;
-}
-:global(:root[data-theme='dark']) .ops-dashboard {
-  --pro-chart-cyan: #59e2fc;
-  --pro-chart-cyan-depth: #3567ef;
-  --pro-chart-blue: #9ab8ff;
-  --pro-chart-blue-depth: #5368f3;
-  --pro-chart-violet: #c4a0ff;
-  --pro-chart-violet-depth: #7346db;
-  --pro-chart-amber: #ffcb81;
-  --pro-chart-amber-depth: #ce7137;
-  --pro-chart-grid: #91b6fa33;
-  --pro-chart-hover: #7c9dff17;
-  --pro-chart-halo: #5482ff54;
-  --pro-chart-wash: #467cff59;
-  --pro-chart-clear: #467cff00;
 }
 .chart-stage { background: transparent; }
 .ops-heading, .section-heading { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; }

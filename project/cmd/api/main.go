@@ -15,6 +15,7 @@ import (
 	"ai-drama-studio-server/internal/adminview"
 	"ai-drama-studio-server/internal/apikey"
 	"ai-drama-studio-server/internal/auth"
+	"ai-drama-studio-server/internal/clientreleases"
 	"ai-drama-studio-server/internal/config"
 	"ai-drama-studio-server/internal/creatorinsights"
 	"ai-drama-studio-server/internal/creatorstats"
@@ -156,7 +157,8 @@ func main() {
 	server := &http.Server{
 		Addr: cfg.HTTPAddr,
 		Handler: httpapi.NewBusinessRouter(logger, pool.Ping, authentication, httpapi.BusinessServices{
-			Invitations: authentication.Invitations(), Wallet: wallet.NewService(pool),
+			ClientReleases: clientreleases.New(clientreleases.NewRepository(pool), os.Getenv("APP_CLIENT_RELEASE_DIR")),
+			Invitations:    authentication.Invitations(), Wallet: wallet.NewService(pool),
 			Payments: paymentService, PaymentHistory: paymentstorage.New(pool),
 			APIPressure: apiPressure,
 			Activation:  activationService, Keys: keyService,

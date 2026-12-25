@@ -21,11 +21,12 @@ func (r repository) closeUnbilledBadGateway(ctx context.Context, owner string, d
 		return false, err
 	}
 	var callID string
-	err := r.tx.QueryRow(ctx, `SELECT c.id::text FROM public.generation_jobs j
+	var heldText string
+	err := r.tx.QueryRow(ctx, `SELECT c.id::text,j.reserved_points::text FROM public.generation_jobs j
 	 JOIN public.upstream_calls c ON c.job_id=j.id AND c.sequence_no=1
 	 WHERE j.id=$1 AND j.user_id=$2 AND c.id=$3 AND j.capability='text'
 	 AND j.status='failed' AND j.error_code=$4 AND j.reservation_id IS NULL
-	 AND j.reserved_points=0 AND j.charged_points=0 AND j.refunded_points=0 AND j.due_points IS NULL
+	 AND j.reserved_points IN (0,1) AND j.charged_points=0 AND j.refunded_points=0 AND j.due_points IS NULL
 	 AND j.result_reference IS NULL AND j.task_completed_at IS NULL
 	 AND c.provider='xiaoxiao' AND c.credential_scope='channel:xiaoxiao'
 	 AND c.status='failed' AND c.reconciliation_status='pending'
@@ -36,15 +37,27 @@ func (r repository) closeUnbilledBadGateway(ctx context.Context, owner string, d
 	 AND c.completed_at <= statement_timestamp()-interval '30 minutes'
 	 AND NOT EXISTS (SELECT 1 FROM public.usage_records u WHERE u.job_id=j.id)
 	 AND NOT EXISTS (SELECT 1 FROM public.xiaoxiao_statement_confirmations f WHERE f.call_id=c.id)
-	 AND NOT EXISTS (SELECT 1 FROM public.wallet_ledger l WHERE l.user_id=j.user_id AND l.source_id=j.id)
+	 AND NOT EXISTS (SELECT 1 FROM public.wallet_ledger l WHERE l.user_id=j.user_id AND l.source_id=j.id AND l.entry_type<>'generation_reserve')
 	 AND NOT EXISTS (SELECT 1 FROM public.unconfirmed_submission_checks a WHERE a.call_id=c.id
 	   AND (a.matched_at IS NOT NULL OR a.consume_amount IS NOT NULL OR a.refund_amount IS NOT NULL))
-	 FOR UPDATE OF j,c`, d.JobID, owner, d.CallID, upstreamBadGatewayCode, d.RequestID, d.Model).Scan(&callID)
+	 FOR UPDATE OF j,c`, d.JobID, owner, d.CallID, upstreamBadGatewayCode, d.RequestID, d.Model).Scan(&callID, &heldText)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
+	}
+	held, err := wallet.ParseAmount(heldText)
+	if err != nil {
+		return false, err
+	}
+	if err = wallet.ReleasePostpayTx(ctx, r.tx, owner, d.JobID, held); err != nil {
+		return false, err
+	}
+	if held.Sign() > 0 {
+		if _, err = r.tx.Exec(ctx, `UPDATE public.generation_jobs SET reserved_points=0,updated_at=clock_timestamp() WHERE id=$1`, d.JobID); err != nil {
+			return false, err
+		}
 	}
 	if _, err = r.tx.Exec(ctx, `UPDATE public.upstream_calls SET reconciliation_status='not_required' WHERE id=$1`, callID); err != nil {
 		return false, err
@@ -53,7 +66,7 @@ func (r repository) closeUnbilledBadGateway(ctx context.Context, owner string, d
 	 (id,actor_type,action,resource_type,resource_id,outcome,metadata)
 	 VALUES(gen_random_uuid(),'system','generation.billing_wait_closed','generation_job',$1,'succeeded',
 	 jsonb_build_object('reason','bad_gateway_no_matching_bill_after_30_minutes',
-	   'upstream_cost_verified',false,'wallet_changed',false))`, d.JobID)
+	   'upstream_cost_verified',false,'wallet_changed',$2::boolean))`, d.JobID, held.Sign() > 0)
 	return err == nil, err
 }
 
@@ -71,7 +84,7 @@ func (r repository) claimXiaoxiaoStatement(ctx context.Context, owner string, d 
 	 AND EXISTS (SELECT 1 FROM public.xiaoxiao_statement_confirmations f WHERE f.call_id=c.id))
 	 AND COALESCE(c.upstream_request_id,'')=$4 AND c.upstream_model_id=$5 AND COALESCE(`+mediaTaskIDSQL+`,'')=$6
 	 AND (c.xiaoxiao_statement_checked_at IS NULL OR ( (NULLIF(c.upstream_request_id,'') IS NOT NULL OR `+mediaTaskIDSQL+` IS NOT NULL) AND
-	      c.xiaoxiao_statement_checked_at <= statement_timestamp()-interval '30 seconds'))
+	      c.xiaoxiao_statement_checked_at <= statement_timestamp()-`+xiaoxiaoStatementRetryIntervalSQL+`))
 	 RETURNING EXISTS (SELECT 1 FROM public.xiaoxiao_statement_confirmations f WHERE f.call_id=c.id)`, d.JobID, owner, d.CallID, d.RequestID, d.Model, d.TaskID).Scan(&confirmed)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, false, nil
@@ -130,8 +143,20 @@ func (r repository) postXiaoxiaoProvisional(ctx context.Context, owner string, d
 		return decision, err
 	}
 	decision.PriceVersion = j.priceVersion
-	if j.request != d.RequestID || j.model != d.Model || j.task != d.TaskID {
+	if j.request != d.RequestID || j.model == "" || j.task != d.TaskID {
 		return decision, ErrEvidence
+	}
+	// A streaming text hold protects the wallet until the original statement
+	// is confirmed. Do not replace it with a provisional response charge.
+	if j.capability == "text" {
+		held, err := wallet.ParseAmount(j.held)
+		if err != nil {
+			return decision, err
+		}
+		if held.Sign() > 0 {
+			decision.Reason = "awaiting_statement"
+			return decision, nil
+		}
 	}
 	if _, valid := j.price.XiaoxiaoStatementPercent(); !valid {
 		return decision, ErrEvidence
@@ -209,7 +234,7 @@ func (r repository) applyXiaoxiaoStatement(ctx context.Context, owner string, d 
 		return err
 	}
 	markup, ok := j.price.XiaoxiaoStatementPercent()
-	if !ok || !t.valid() || markup != t.Markup || j.quotaPerCNY != int64(t.QuotaPerCNY) || j.request != d.RequestID || j.model != d.Model || j.task != d.TaskID {
+	if !ok || !t.valid() || markup != t.Markup || j.quotaPerCNY != int64(t.QuotaPerCNY) || j.request != d.RequestID || j.model == "" || j.task != d.TaskID {
 		return ErrEvidence
 	}
 	var postedAndConfirmed bool
@@ -239,12 +264,12 @@ func (r repository) applyXiaoxiaoStatement(ctx context.Context, owner string, d 
 			 VALUES ($1,$2,$3,$4,$5,$6,$7::text::numeric,$8::text::numeric,NULLIF($9,''),$10)`, d.CallID, req, model, candidate.LogID, quota, j.quotaPerCNY, t.Markup, points, candidate.MatchedTier, refundQuota); err != nil {
 			return err
 		}
-		if err = r.recordXiaoxiaoStatement(ctx, d, j, quota, refundQuota, charge); err != nil {
+		if err = r.recordXiaoxiaoStatement(ctx, d, j, *candidate, charge); err != nil {
 			return err
 		}
 	} else if err != nil {
 		return err
-	} else if j.due == nil || *j.due != points || req != d.RequestID || model != d.Model ||
+	} else if j.due == nil || *j.due != points || req != d.RequestID || model == "" ||
 		(candidate != nil && (candidate.LogID != logID || candidate.Quota != quota)) {
 		return ErrEvidence
 	}
@@ -279,7 +304,13 @@ func (r repository) applyXiaoxiaoStatement(ctx context.Context, owner string, d 
 		return err
 	}
 	if posted == nil {
-		err = wallet.SettleHeldPostpayStrictTx(ctx, r.tx, owner, d.JobID, hold, charge, chargeKey)
+		if j.capability == "text" && hold.String() == "1.000000" {
+			// Streaming text keeps its fixed hold until the statement arrives.
+			// The verified charge may take the wallet balance below zero.
+			err = wallet.SettleHeldPostpayTx(ctx, r.tx, owner, d.JobID, hold, charge, chargeKey)
+		} else {
+			err = wallet.SettleHeldPostpayStrictTx(ctx, r.tx, owner, d.JobID, hold, charge, chargeKey)
+		}
 	} else {
 		previous, parseErr := wallet.ParseAmount(*posted)
 		if parseErr != nil || previous.Sign() < 0 || hold.Sign() != 0 {
@@ -289,27 +320,12 @@ func (r repository) applyXiaoxiaoStatement(ctx context.Context, owner string, d 
 		if deltaErr != nil {
 			return deltaErr
 		}
-		if delta.Sign() < 0 && refundQuota == 0 {
-			// A lower statement alone is not evidence of a provider refund.
-			// Retain the acknowledged charge until an explicit refund arrives.
-			charge, gross, delta = previous, previous, wallet.Amount{}
-		}
+		// The verified statement replaces the provisional price in either
+		// direction. Keep the original charge and post only the difference.
 		if delta.Sign() < 0 {
-			// A difference between the catalog estimate and the statement is
-			// not a refund. Return at most the explicitly reported refund.
-			limit, limitErr := xiaoxiaoStatementCost(t, refundQuota)
-			if limitErr != nil {
-				return limitErr
-			}
-			if delta.Neg().Cmp(limit) > 0 {
-				delta = limit.Neg()
-				charge, err = previous.Add(delta)
-				if err != nil {
-					return err
-				}
-			}
 			gross, refund = previous, delta.Neg()
 		}
+
 		if delta.Sign() != 0 {
 			var adjustmentID string
 			if err = r.tx.QueryRow(ctx, `INSERT INTO public.xiaoxiao_billing_adjustments
@@ -356,8 +372,61 @@ func (r repository) applyXiaoxiaoStatement(ctx context.Context, owner string, d 
 	return err
 }
 
-func (r repository) recordXiaoxiaoStatement(ctx context.Context, d dispatchRecord, j xiaoxiaoSettlementJob, quota, refundQuota int64, charge wallet.Amount) error {
-	usage, err := json.Marshal(quoteUsage(j.observation.Usage))
+// Only provider-reported quantities are stored here. Missing fields stay
+// missing, even when the original request supplied a value.
+func xiaoxiaoStatementDimensions(e xiaoxiao.BillingEvidence) map[string]any {
+	statement := map[string]any{
+		"log_id": e.LogID, "model": e.ModelName, "consume_quota": e.ConsumeQuota,
+		"refund_quota": e.RefundQuota, "net_quota": e.Quota,
+	}
+	for k, v := range map[string]string{"task_id": e.TaskID, "matched_tier": e.MatchedTier,
+		"billing_mode": e.BillingMode, "billing_unit": e.BillingUnit, "billing_source": e.BillingSource} {
+		if v != "" {
+			statement[k] = v
+		}
+	}
+	if e.Rates != nil {
+		statement["rates"] = e.Rates
+	}
+	dimensions := map[string]any{"xiaoxiao_statement": statement}
+	if e.PromptTokens != nil {
+		statement["prompt_tokens"] = *e.PromptTokens
+		if e.CacheTokens != nil && *e.CacheTokens <= *e.PromptTokens {
+			dimensions["uncached_input"] = *e.PromptTokens - *e.CacheTokens
+			dimensions["cache_read"] = *e.CacheTokens
+		}
+	}
+	if e.CompletionTokens != nil {
+		statement["completion_tokens"] = *e.CompletionTokens
+		dimensions["output"] = *e.CompletionTokens
+	}
+	if e.CacheTokens != nil {
+		statement["cache_tokens"] = *e.CacheTokens
+	}
+	if e.VideoUsage != nil {
+		statement["usage_facts"] = e.VideoUsage
+		if e.VideoUsage.Seconds != nil {
+			dimensions["seconds"] = *e.VideoUsage.Seconds
+		}
+		if e.VideoUsage.OutputCount != nil {
+			dimensions["output_count"] = *e.VideoUsage.OutputCount
+		}
+		if e.VideoUsage.Images != nil {
+			dimensions["images"] = *e.VideoUsage.Images
+		}
+		if e.VideoUsage.Requests != nil {
+			dimensions["requests"] = *e.VideoUsage.Requests
+		}
+		if e.VideoUsage.Videos != nil {
+			dimensions["videos"] = *e.VideoUsage.Videos
+		}
+	}
+	return dimensions
+}
+
+func (r repository) recordXiaoxiaoStatement(ctx context.Context, d dispatchRecord, j xiaoxiaoSettlementJob, evidence xiaoxiao.BillingEvidence, charge wallet.Amount) error {
+	quota, refundQuota := evidence.Quota, evidence.RefundQuota
+	usage, err := json.Marshal(xiaoxiaoStatementDimensions(evidence))
 	if err != nil {
 		return err
 	}
@@ -368,14 +437,64 @@ func (r repository) recordXiaoxiaoStatement(ctx context.Context, d dispatchRecor
 	 refund_raw=trunc(($5::bigint::numeric*1000000000000)/$3::bigint::numeric,0)/1000000000000,completed_at=CASE WHEN $4 IN ('settlement_pending','succeeded') THEN COALESCE(completed_at,clock_timestamp()) ELSE completed_at END WHERE id=$1`, d.CallID, quota, j.quotaPerCNY, j.status, refundQuota); err != nil {
 		return err
 	}
-	if _, err = r.tx.Exec(ctx, `INSERT INTO public.usage_records (id,job_id,upstream_call_id,sequence_no,source,upstream_request_id,upstream_event_id,
+	tag, err := r.tx.Exec(ctx, `INSERT INTO public.usage_records (id,job_id,upstream_call_id,sequence_no,source,upstream_request_id,upstream_event_id,
 	 usage_dimensions,upstream_consume,upstream_refund,reconciliation_status,occurred_at)
 	 SELECT gen_random_uuid(),$1,id,1,'upstream_log',upstream_request_id,upstream_request_id,$3::jsonb,
-	 trunc(consume_raw,6),trunc(refund_raw,6),'matched',clock_timestamp() FROM public.upstream_calls WHERE id=$2`, d.JobID, d.CallID, usage); err != nil {
+	 trunc(consume_raw,6),trunc(refund_raw,6),'matched',clock_timestamp() FROM public.upstream_calls WHERE id=$2
+	 ON CONFLICT (job_id,sequence_no) DO UPDATE SET source=EXCLUDED.source,
+	 upstream_request_id=EXCLUDED.upstream_request_id,upstream_event_id=EXCLUDED.upstream_event_id,
+	 usage_dimensions=EXCLUDED.usage_dimensions,upstream_consume=EXCLUDED.upstream_consume,
+	 upstream_refund=EXCLUDED.upstream_refund,reconciliation_status='matched'
+	 WHERE usage_records.upstream_call_id=EXCLUDED.upstream_call_id AND usage_records.source IN ('upstream_response','upstream_log')`, d.JobID, d.CallID, usage)
+	if err != nil {
 		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return ErrStoreConflict
 	}
 	_, err = r.tx.Exec(ctx, `UPDATE public.generation_jobs SET due_points=$2::text::numeric,updated_at=clock_timestamp() WHERE id=$1`, d.JobID, charge.String())
 	return err
+}
+
+// Refresh only the billed dimensions of an already posted, identical
+// statement. A changed monetary statement requires the adjustment workflow.
+func (r repository) refreshXiaoxiaoStatementDimensions(ctx context.Context, owner string, d dispatchRecord, e xiaoxiao.BillingEvidence) (bool, error) {
+	if !verifiesXiaoxiaoStatement(d, e) {
+		return false, ErrEvidence
+	}
+	j, err := r.lockXiaoxiaoSettlement(ctx, owner, d)
+	if err != nil {
+		return false, err
+	}
+	var identical bool
+	err = r.tx.QueryRow(ctx, `SELECT EXISTS (
+ SELECT 1 FROM public.xiaoxiao_statement_confirmations f
+ JOIN public.wallet_ledger l ON l.user_id=$2 AND l.source_id=$3 AND l.entry_type='generation_charge'
+ WHERE f.call_id=$1 AND f.request_id=$4 AND f.provider_model=$5
+ AND f.log_id=$6 AND f.quota=$7 AND f.refund_quota=$8
+ AND f.quota_per_cny=$9 AND f.final_points=j.due_points
+ ) FROM public.generation_jobs j WHERE j.id=$3`, d.CallID, owner, d.JobID, e.RequestID, e.ModelName, e.LogID, e.Quota, e.RefundQuota, j.quotaPerCNY).Scan(&identical)
+	if err != nil {
+		return false, err
+	}
+	if !identical {
+		return false, ErrEvidence
+	}
+	usage, err := json.Marshal(xiaoxiaoStatementDimensions(e))
+	if err != nil {
+		return false, err
+	}
+	var exists bool
+	if err = r.tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM public.usage_records WHERE job_id=$1 AND upstream_call_id=$2 AND sequence_no=1 AND source='upstream_log')`, d.JobID, d.CallID).Scan(&exists); err != nil {
+		return false, err
+	}
+	if !exists {
+		return false, ErrEvidence
+	}
+	tag, err := r.tx.Exec(ctx, `UPDATE public.usage_records SET usage_dimensions=$3::jsonb
+ WHERE job_id=$1 AND upstream_call_id=$2 AND sequence_no=1 AND source='upstream_log'
+ AND usage_dimensions IS DISTINCT FROM $3::jsonb`, d.JobID, d.CallID, usage)
+	return err == nil && tag.RowsAffected() == 1, err
 }
 
 // Bind a request identity recovered from an exact task-scoped wallet log.
