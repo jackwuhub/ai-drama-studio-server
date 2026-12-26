@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 
-	"ai-drama-studio-server/internal/media"
 	"ai-drama-studio-server/internal/requestlimit"
 	"ai-drama-studio-server/internal/upstreammedia"
 	xiao "ai-drama-studio-server/internal/xiaoxiao/contract"
@@ -225,7 +224,7 @@ func (c *Client) getVideoContent(ctx context.Context, model, id string) ([]byte,
 	if x.Status != "succeeded" {
 		return nil, ErrResponse
 	}
-	b, mime, err := c.fetchMedia(ctx, model, media.VideoGeneration, x.Outputs[0].DownloadURL, c.mediaHosts)
+	b, mime, err := c.fetchVideoResult(ctx, model, x.Outputs[0].DownloadURL)
 	if err != nil || mime != "video/mp4" {
 		return nil, ErrResponse
 	}

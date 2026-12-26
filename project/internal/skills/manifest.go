@@ -67,12 +67,12 @@ func declaredSurfaceLanguage(body string) string {
 // ManifestHeaders returns a single RawURL-encoded manifest and the SHA-256
 // of its UTF-8 JSON bytes. Only selected manuals actually assembled are included.
 func (trace *SkillTrace) ManifestHeaders() map[string]string {
-	if trace == nil || len(trace.primaryMedia) == 0 {
+	if trace == nil || len(trace.primaryMedia) == 0 && trace.contextManuals == nil {
 		return nil
 	}
 	// Wails permits one art option per request. Bind the receipt to the
 	// actually assembled option, whose ID also indexes the legacy field.
-	if len(trace.primaryMedia) != 1 {
+	if len(trace.primaryMedia) > 1 && trace.contextManuals == nil {
 		return nil
 	}
 	styles := make(map[string]imageStyleReceipt, len(trace.primaryMedia))
@@ -82,7 +82,8 @@ func (trace *SkillTrace) ManifestHeaders() map[string]string {
 	data, err := json.Marshal(struct {
 		ImageStyle   map[string]imageStyleReceipt `json:"image_style"`
 		PrimaryMedia map[string]string            `json:"primary_media"`
-	}{styles, trace.primaryMedia})
+		Manuals      *map[string]string           `json:"manuals,omitempty"`
+	}{styles, trace.primaryMedia, trace.manualManifest()})
 	if err != nil {
 		return nil
 	}

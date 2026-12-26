@@ -25,10 +25,14 @@ type SkillTrace struct {
 	selectedArt     map[string]string
 	primaryMedia    map[string]string
 	surfaceLanguage map[string]string
+	contextManuals  map[string]string
 }
 
 func (trace *SkillTrace) add(m Manual) {
 	if trace != nil {
+		if trace.contextManuals != nil {
+			trace.contextManuals[CanonicalManualKey(m.Path)] = contentHash(m.Body)
+		}
 		trace.Manuals = append(trace.Manuals, SkillManualRef{Path: m.Path, Source: m.Source, Revision: m.Revision, Part: m.Part})
 		if id := trace.selectedArt[CanonicalManualKey(m.Path)]; id != "" && m.primaryMedia != "" {
 			if trace.primaryMedia == nil {

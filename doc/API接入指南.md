@@ -413,6 +413,36 @@ Content-Type: application/json
 
 实体设定与资产提示词选中且实际装配了有效画风媒介身份时，Chat 的 JSON 和 SSE 响应均返回单值 `X-Skill-Manifest` 和 `X-Skill-Manifest-Sha256`。前者为无填充 Base64URL 编码的 UTF-8 JSON，后者为解码后 JSON 字节的 SHA-256 十六进制值。解码后 `image_style` 以所选画风包 ID（如 `art.guofeng-3d`）为键，每项包含 `style_tags_en` 和 `asset_surface`，分别为该画风手册的同名字段原文。兼容字段 `primary_media` 同样以画风 ID 为键。手册未声明表面语言时 `asset_surface` 为空字符串。无有效媒介身份时不返回这两个头。模型生成的 `media_render` 按原输出契约透传，客户端负责与媒介原文核对。运营端可在 Skill 场景预览运行装配后查看回执和响应头原值。
 
+### 创作上下文透传 v1
+
+仅 `POST /v1/chat/completions` 支持可选顶层 `context_attributes`。普通 Chat 可单独发送，已有 `skill` 保持兼容。示例
+
+```json
+{
+  "model": "<公开文字模型ID>",
+  "messages": [{"role": "user", "content": "<本集原文和任务契约>"}],
+  "context_attributes": {
+    "version": 1,
+    "operation": "script",
+    "stage": "script",
+    "episode": 1,
+    "selections": {"aspect_ratio": "16:9"},
+    "user_inputs": {"requirements": "保留原对白"},
+    "signals": {"entity_labels": {"character_1": "主角"}},
+    "custom": {"project_tag": "试播"},
+    "skill_paths": ["core/15_prose_policy.md", "library/story/wuxia/narrative"]
+  }
+}
+```
+
+`version` 必须为 1。操作、场景、阶段、集号及各数据对象按实际存在的值发送。项目补充要求、选项、信号和自定义 JSON 作为创作上下文数据参与编排，原始剧本及任务契约继续放在 `messages`。自定义字段不控制模型、权限或供应商协议。网关剥离平台字段，供应商请求不含 `context_attributes` 或 `skill`。其他协议和媒体接口不接受该字段。
+
+`skill_paths` 按顺序从服务端手册目录读取，校验路径和场景，重复手册只装入一次。未提供该字段时继续使用旧 `skill` 的选项装配。显式提供列表时以列表为准，空列表表示不装入旧选项。旧 `skill` 与新对象同时发送时，场景及双方已填写的阶段、集号须一致。列表最多 64 项，手册缺失或不适用于场景时请求失败，不自动回退或重发。未提供场景且有路径时，可从旧 `skill.stage` 获取场景。
+
+JSON 和 SSE 响应的 `X-Skill-Manifest` 使用无填充 Base64URL 编码 UTF-8 JSON，`X-Skill-Manifest-Sha256` 为解码字节的 SHA-256 十六进制值。解码后的 `manuals` 为实际装入的手册路径到手册正文 SHA-256 的映射，旧画风回执字段继续保留。客户端应核对发送路径与回执匹配情况，记录未回显路径。HTTP 200 本身不能证明手册已装入。路径别名可能同时出现规范路径和请求路径。
+
+联调使用同一场景发送两组不同的上下文和路径列表，检查实际回执与原始输出契约。服务端使用现有平台 Key 和模型授权，手册目录没有独立的逐账号授权配置。发布前需按实际账号和目录验证。
+
 同步文本请求没有平台应用层的固定首包或总时限；上游正常返回结束事件或关闭时结束。流式客户端应持续读取，不用短的总请求时限截断正常生成。代理或网络断开仍可能中止交付。客户端断开后，平台短暂读取原请求以保存计费证据；拿到 `X-Generation-Job-Id` 时可查原任务，不自动重发。
 
 仓库的公网 Nginx 配置默认允许 **600 秒**未读到后端响应数据；Chat Completions、Messages、Responses 和 Gemini 标准生成端点仍为 **24 小时**。这是代理读取空闲上限，不是请求总时限；代理超时也不代表上游生成被取消。线上生效值以实际部署配置为准。
@@ -824,4 +854,4 @@ Idempotency-Key: <本次逻辑调用唯一编号>
 交付时列出修改文件、已接入与保留本地的调用点、模拟请求断言、运行过的测试和未实测项。不要把匿名 `401` 或模拟测试写成生产生成验收通过。
 ### 用户工作台成品链接
 
-登录用户可通过 `GET /api/v1/generations/{id}/image-url` 获取本人图片任务的地址。URL 图片由浏览器直接访问上游，Base64 图片返回平台临时签名链接。视频可通过 `/content` 按需获取。
+登录用户可通过 `GET /api/v1/generations/{id}/image-url` 获取本人图片任务的地址。URL 图片由浏览器直接访问上游，Base64 图片返回平台临时签名链接。桌面客户端可继续通过 `/content` 获取图片或视频字节。笑笑官方域名视频由服务端优先鉴权读取，资源不建立结果缓存。

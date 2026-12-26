@@ -118,10 +118,10 @@ func serveTextProtocol(service protocolTextSubmitter, keys protocolKeyAuthentica
 		} else if protocol == generation.TextResponses {
 			id = "resp_" + requestID
 		}
-		out := &protocolOutput{c: c, protocol: protocol, stream: input.stream, includeUsage: input.includeUsage, privateSkill: input.skill != nil, model: publicModel, id: id, created: time.Now().Unix()}
+		out := &protocolOutput{c: c, protocol: protocol, stream: input.stream, includeUsage: input.includeUsage, privateSkill: input.skill != nil || input.creativeContext != nil, model: publicModel, id: id, created: time.Now().Unix()}
 		result, err := service.Submit(c.Request.Context(), generation.SubmitRequest{
 			UserID: actor.UserID, KeyID: actor.ID, ModelID: model.LegacyID, AcceptedModel: model, Capability: "text", IdempotencyKey: idempotencyKey,
-			Body: input.body, TextProtocol: protocol, Skill: input.skill,
+			Body: input.body, TextProtocol: protocol, Skill: input.skill, CreativeContext: input.creativeContext,
 			TextProtocolJob: func(jobID string) { c.Header("X-Generation-Job-Id", jobID) },
 			TextSkillManifest: func(headers map[string]string) {
 				for name, value := range headers {
@@ -250,6 +250,7 @@ type protocolTextInput struct {
 	stream, includeUsage bool
 	body                 json.RawMessage
 	skill                *generation.SkillContext
+	creativeContext      *generation.CreativeContext
 }
 
 func protocolObject(raw []byte) (map[string]json.RawMessage, error) {
@@ -291,6 +292,9 @@ func parseTextProtocolInput(raw []byte, protocol generation.TextProtocol) (proto
 	}
 	if protocol == generation.TextOpenAI {
 		input.skill, err = takeGatewaySkill(body)
+		if err == nil {
+			input.creativeContext, err = takeCreativeContext(body)
+		}
 	} else {
 		err = rejectSkillOutsideChat(body)
 	}

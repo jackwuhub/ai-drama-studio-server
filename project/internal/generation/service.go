@@ -172,6 +172,7 @@ type SubmitRequest struct {
 	AcceptedModel                                               models.AcceptedModel `json:"-"` // ModelID remains the fingerprint input.
 	Body                                                        json.RawMessage
 	Skill                                                       *SkillContext
+	CreativeContext                                             *CreativeContext
 	// TextProtocol selects the standard API Gateway input/output; empty keeps the platform API unchanged.
 	TextProtocol TextProtocol
 	// TextProtocolJob runs after committing admission and before dispatch.
@@ -533,6 +534,12 @@ func prepareGeneration(req SubmitRequest) (map[string]json.RawMessage, PostpayRe
 	if req.ValidationSkillID != "" && (!storeUUID.MatchString(req.ValidationSkillID) || req.KeyID != "" || req.Skill != nil) {
 		return nil, PostpayRequest{}, ErrStoreInput
 	}
+	if req.CreativeContext != nil && (req.TextProtocol != TextOpenAI || req.Capability != "text" || !req.CreativeContext.Valid() ||
+		(req.Skill != nil && (req.CreativeContext.Stage != "" && req.CreativeContext.Stage != req.Skill.Stage ||
+			req.CreativeContext.Phase != "" && req.Skill.Phase != "" && req.CreativeContext.Phase != req.Skill.Phase ||
+			req.CreativeContext.Episode != 0 && req.Skill.Episode != 0 && req.CreativeContext.Episode != req.Skill.Episode))) {
+		return nil, PostpayRequest{}, ErrStoreInput
+	}
 	if req.TextProtocol != "" && (req.Capability != "text" || req.KeyID == "" || req.ValidationSkillID != "" ||
 		!validTextProtocol(req.TextProtocol)) {
 		return nil, PostpayRequest{}, ErrStoreInput
@@ -624,16 +631,18 @@ func prepareGeneration(req SubmitRequest) (map[string]json.RawMessage, PostpayRe
 		return nil, PostpayRequest{}, ErrAdmission
 	}
 	intent := struct {
-		Model, Capability string
-		Body              map[string]json.RawMessage
-		Skill             *SkillContext            `json:"skill,omitempty"`
-		ValidationSkillID string                   `json:"validation_skill_id,omitempty"`
-		TextProtocol      TextProtocol             `json:"text_protocol,omitempty"`
-		RawMedia          RawMediaProtocol         `json:"raw_media_protocol,omitempty"`
-		VideoFiles        []videoUploadFingerprint `json:"video_files,omitempty"`
-		RawGeminiImage    json.RawMessage          `json:"raw_gemini_image,omitempty"`
-		RawVideoForm      bool                     `json:"raw_video_form,omitempty"`
-	}{Model: req.ModelID, Capability: req.Capability, Body: body, Skill: req.Skill, ValidationSkillID: req.ValidationSkillID, TextProtocol: req.TextProtocol, RawMedia: req.rawMedia, VideoFiles: fingerprintVideoUploads(req.videoFiles), RawGeminiImage: req.rawGeminiImageBody, RawVideoForm: req.rawVideoFormExtensions && len(req.videoFiles) == 0}
+		Model, Capability   string
+		Body                map[string]json.RawMessage
+		Skill               *SkillContext            `json:"skill,omitempty"`
+		CreativeContext     *CreativeContext         `json:"context_attributes,omitempty"`
+		ContextPathsPresent bool                     `json:"context_paths_present,omitempty"`
+		ValidationSkillID   string                   `json:"validation_skill_id,omitempty"`
+		TextProtocol        TextProtocol             `json:"text_protocol,omitempty"`
+		RawMedia            RawMediaProtocol         `json:"raw_media_protocol,omitempty"`
+		VideoFiles          []videoUploadFingerprint `json:"video_files,omitempty"`
+		RawGeminiImage      json.RawMessage          `json:"raw_gemini_image,omitempty"`
+		RawVideoForm        bool                     `json:"raw_video_form,omitempty"`
+	}{Model: req.ModelID, Capability: req.Capability, Body: body, Skill: req.Skill, CreativeContext: req.CreativeContext, ContextPathsPresent: req.CreativeContext != nil && req.CreativeContext.SkillPaths != nil, ValidationSkillID: req.ValidationSkillID, TextProtocol: req.TextProtocol, RawMedia: req.rawMedia, VideoFiles: fingerprintVideoUploads(req.videoFiles), RawGeminiImage: req.rawGeminiImageBody, RawVideoForm: req.rawVideoFormExtensions && len(req.videoFiles) == 0}
 	digestIntent := func() string {
 		canonical, _ := json.Marshal(intent)
 		digest := sha256.Sum256(canonical)
@@ -1051,12 +1060,34 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 		return SubmitResult{}, ErrServiceUnavailable
 	}
 	var skillTrace skills.SkillTrace
-	if req.Skill != nil {
+	if req.CreativeContext != nil {
+		skillTrace.EnableContextManifest()
+	}
+	// An explicitly supplied path list is authoritative, including an empty
+	// list. The legacy Skill still supplies stage metadata.
+	useLegacySkill := req.Skill != nil && (req.CreativeContext == nil || req.CreativeContext.SkillPaths == nil)
+	if useLegacySkill {
 		if s.Manuals == nil {
 			return SubmitResult{}, ErrServiceUnavailable
 		}
 		if err := applyGenerationSkill(ctx, skills.ManualStore{DB: tx}, body, req, &skillTrace); err != nil {
 			return SubmitResult{}, err
+		}
+	}
+	if req.CreativeContext != nil {
+		if len(req.CreativeContext.SkillPaths) > 0 && s.Manuals == nil {
+			return SubmitResult{}, ErrServiceUnavailable
+		}
+		stage := req.CreativeContext.Stage
+		if stage == "" && req.Skill != nil {
+			stage = req.Skill.Stage
+		}
+		if err := applyCreativeContext(ctx, skills.ManualStore{DB: tx}, body, req.CreativeContext, stage, &skillTrace); err != nil {
+			return SubmitResult{}, err
+		}
+		// A successful context request must be able to return its receipt.
+		if len(skillTrace.ManifestHeaders()) == 0 {
+			return SubmitResult{}, ErrStoreInput
 		}
 	}
 	if req.ValidationSkillID != "" {
@@ -1229,7 +1260,16 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 			return SubmitResult{}, ErrStoreInput
 		}
 	}
-	if req.Skill != nil {
+	if req.CreativeContext != nil && len(req.CreativeContext.SkillPaths) > 0 {
+		stage := req.CreativeContext.Stage
+		if stage == "" && req.Skill != nil {
+			stage = req.Skill.Stage
+		}
+		if err := skills.SaveSkillRun(ctx, tx, skills.SkillRun{JobID: job.JobID, Stage: stage, SkillTrace: skillTrace}); err != nil {
+			return SubmitResult{}, err
+		}
+	}
+	if useLegacySkill {
 		if err := skills.SaveSkillRun(ctx, tx, skills.SkillRun{
 			JobID: job.JobID, Stage: req.Skill.Stage, OptionIDs: req.Skill.OptionIDs, AssetKind: req.Skill.AssetKind, SkillTrace: skillTrace,
 		}); err != nil {
@@ -1248,7 +1288,7 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 	if req.TextProtocol != "" && req.TextProtocolJob != nil {
 		req.TextProtocolJob(d.JobID)
 	}
-	if req.TextProtocol != "" && req.Skill != nil && req.TextSkillManifest != nil {
+	if req.TextProtocol != "" && (req.Skill != nil || req.CreativeContext != nil) && req.TextSkillManifest != nil {
 		if headers := skillTrace.ManifestHeaders(); len(headers) != 0 {
 			req.TextSkillManifest(headers)
 		}

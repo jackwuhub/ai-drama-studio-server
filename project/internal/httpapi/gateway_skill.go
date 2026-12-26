@@ -75,6 +75,9 @@ func takeGatewaySkill(body map[string]json.RawMessage) (*generation.SkillContext
 
 func rejectSkillOutsideChat(body map[string]json.RawMessage) error {
 	for key := range body {
+		if strings.EqualFold(key, "context_attributes") {
+			return errors.New("context_attributes is only supported on POST /v1/chat/completions.")
+		}
 		if strings.EqualFold(key, "skill") {
 			return errors.New("Skill requests must use POST /v1/chat/completions; send the compiled prompt alone to media endpoints.")
 		}

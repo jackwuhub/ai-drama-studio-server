@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"mime"
 	"mime/multipart"
@@ -15,7 +16,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"time"
 
 	"ai-drama-studio-server/internal/media"
 	"ai-drama-studio-server/internal/requestlimit"
@@ -339,16 +339,7 @@ func (c *Client) downloadProbeVideo(ctx context.Context, model, id string) ([]by
 	if err != nil {
 		return nil, mediaAPIError(err)
 	}
-	b, mimeType, err := c.fetchMedia(ctx, model, media.VideoGeneration, url, c.mediaHosts)
-	// Official-origin results may require the supplier credential. Use the
-	// same TLS-verified transport as the supplier API, without redirects.
-	// Other hosts remain subject to the credentialless pinned downloader.
-	if err != nil && ctx.Err() == nil {
-		if parsed, parseErr := urlpkg.Parse(url); parseErr == nil &&
-			parsed.Scheme == "https" && parsed.Host == "xiaoxiao.lat" && parsed.User == nil && validResultURL(url) {
-			b, mimeType, err = c.downloadOfficialVideo(ctx, url)
-		}
-	}
+	b, mimeType, err := c.fetchVideoResult(ctx, model, url)
 	if err != nil || mimeType != "video/mp4" || media.ValidateVideo(b) != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -356,6 +347,25 @@ func (c *Client) downloadProbeVideo(ctx context.Context, model, id string) ([]by
 		return nil, mediaAPIError(ErrResponse)
 	}
 	return b, nil
+}
+
+func (c *Client) fetchVideoResult(ctx context.Context, model, url string) ([]byte, string, error) {
+	var b []byte
+	var mimeType string
+	var err error
+	parsed, parseErr := urlpkg.Parse(url)
+	if parseErr == nil && parsed.Scheme == "https" && parsed.Host == "xiaoxiao.lat" && parsed.User == nil && validResultURL(url) {
+		// Official results can require authentication. Start with the
+		// credentialed transport to avoid waiting for an anonymous download
+		// to stall before retrying the same URL.
+		b, mimeType, err = c.downloadOfficialVideo(ctx, url)
+		if errors.Is(err, ErrResponse) && ctx.Err() == nil {
+			b, mimeType, err = c.fetchMedia(ctx, model, media.VideoGeneration, url, c.mediaHosts)
+		}
+	} else {
+		b, mimeType, err = c.fetchMedia(ctx, model, media.VideoGeneration, url, c.mediaHosts)
+	}
+	return b, mimeType, err
 }
 
 // downloadOfficialVideo uses the fixed supplier origin only. The API client
@@ -374,7 +384,6 @@ func (c *Client) downloadOfficialVideo(ctx context.Context, raw string) ([]byte,
 	req.Header.Set("Accept", "video/mp4")
 	client := *c.http
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	client.Timeout = 30 * time.Second
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, "", ErrTransport

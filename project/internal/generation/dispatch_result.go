@@ -643,9 +643,15 @@ func (s *Service) Content(ctx context.Context, userID, keyID, jobID string) ([]b
 		if data, mime, err := s.ResultAssets.ReadResult(o.Reference); err == nil {
 			return data, mime, nil
 		}
-		if d.TaskID == "" && (strings.HasPrefix(o.Reference, "https://") || strings.HasPrefix(o.Reference, "http://")) {
-			// A synchronous image may supply an allowed URL without a task ID.
-			// Revalidate the original reference against the frozen host contract.
+		if (d.TaskID == "" || d.Scope == models.XiaoxiaoCatalogScope) &&
+			(strings.HasPrefix(o.Reference, "https://") || strings.HasPrefix(o.Reference, "http://")) {
+			// The recorded observation already contains the verified result URL,
+			// even when the job also has an upstream task ID. Re-fetching the
+			// entire task result can block on a large response before downloading
+			// the same image. Validate the recorded URL before fetching it.
+			if !validObservedImageURL(d.Model, o.Reference, contract.ResultHosts) {
+				return nil, "", jobs.ErrNotFound
+			}
 			var provider any
 			if d.Scope == models.XiaoxiaoCatalogScope {
 				clients, _ := s.upstreamClients(d.Scope)
@@ -713,6 +719,12 @@ func (s *Service) Content(ctx context.Context, userID, keyID, jobID string) ([]b
 		return data, "video/mp4", nil
 	}
 	return nil, "", jobs.ErrNotFound
+}
+
+func validObservedImageURL(model, reference string, hosts []string) bool {
+	registry, err := media.NewRegistry([]media.Contract{{ModelID: model, Endpoint: media.ImageGeneration,
+		Reviewed: true, ContractPassed: true, Fields: map[string]media.Field{"prompt": {Values: []string{"unused"}}}, ResultHosts: hosts}})
+	return err == nil && registry.ValidateResultURL(model, media.ImageGeneration, reference) == nil
 }
 
 func (s *Service) VideoContent(ctx context.Context, userID, keyID, jobID string) ([]byte, error) {
