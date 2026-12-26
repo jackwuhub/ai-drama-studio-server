@@ -18,9 +18,13 @@ import (
 
 const (
 	maxResultBytes = 100 << 20
-	maxRedirects   = 5
-	fetchTimeout   = 30 * time.Second
+	// Generated videos can exceed the input and image limits.
+	MaxGeneratedVideoBytes = 256 << 20
+	maxRedirects           = 5
+	fetchTimeout           = 30 * time.Second
 )
+
+var ErrResultExpired = errors.New("media result expired")
 
 // ResultLookup must retrieve the URL from a trusted task record only AFTER
 // checking the requesting user's ownership and the result's validity window.
@@ -52,7 +56,11 @@ func (d *Downloader) DownloadResult(ctx context.Context, model string, endpoint 
 	if d == nil || d.registry == nil || lookup == nil || ctx == nil {
 		return nil, "", ErrDenied
 	}
-	ctx, cancel := context.WithTimeout(ctx, fetchTimeout)
+	timeout := fetchTimeout
+	if endpoint == VideoGeneration {
+		timeout = 3 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	raw, err := lookup(ctx)
 	if err != nil {
@@ -63,7 +71,11 @@ func (d *Downloader) DownloadResult(ctx context.Context, model string, endpoint 
 	}
 
 	for hop := 0; hop <= maxRedirects; hop++ {
-		body, typ, location, err := d.fetchHop(ctx, raw)
+		limit := int64(maxResultBytes)
+		if endpoint == VideoGeneration {
+			limit = MaxGeneratedVideoBytes
+		}
+		body, typ, location, err := d.fetchHopLimited(ctx, raw, limit)
 		if err != nil {
 			return nil, "", err
 		}
@@ -85,6 +97,10 @@ func (d *Downloader) DownloadResult(ctx context.Context, model string, endpoint 
 // All DNS answers are checked, and the selected validated address is pinned in
 // DialContext, so a second resolution cannot redirect a connection to an intranet.
 func (d *Downloader) fetchHop(ctx context.Context, raw string) ([]byte, string, string, error) {
+	return d.fetchHopLimited(ctx, raw, maxResultBytes)
+}
+
+func (d *Downloader) fetchHopLimited(ctx context.Context, raw string, limit int64) ([]byte, string, string, error) {
 	u, err := url.Parse(raw)
 	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" {
 		return nil, "", "", ErrDenied
@@ -138,6 +154,9 @@ func (d *Downloader) fetchHop(ctx context.Context, raw string) ([]byte, string, 
 		return nil, "", "", ErrDenied
 	}
 	defer resp.Body.Close()
+	if limit == MaxGeneratedVideoBytes && resp.StatusCode == http.StatusGone {
+		return nil, "", "", ErrResultExpired
+	}
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
 		location := resp.Header.Get("Location")
 		if location == "" {
@@ -145,7 +164,7 @@ func (d *Downloader) fetchHop(ctx context.Context, raw string) ([]byte, string, 
 		}
 		return nil, "", location, nil
 	}
-	if resp.StatusCode != http.StatusOK || resp.ContentLength > maxResultBytes {
+	if resp.StatusCode != http.StatusOK || resp.ContentLength > limit {
 		return nil, "", "", ErrDenied
 	}
 	// Never trust a server-declared type for a transformed representation.
@@ -158,9 +177,12 @@ func (d *Downloader) fetchHop(ctx context.Context, raw string) ([]byte, string, 
 	if err != nil || !allowedResultType(typ) {
 		return nil, "", "", ErrDenied
 	}
-	limited := io.LimitReader(resp.Body, maxResultBytes+1)
+	if typ != "video/mp4" {
+		limit = maxResultBytes
+	}
+	limited := io.LimitReader(resp.Body, limit+1)
 	data, err := io.ReadAll(limited)
-	if err != nil || len(data) == 0 || len(data) > maxResultBytes || !validResultData(typ, data) {
+	if err != nil || len(data) == 0 || int64(len(data)) > limit || !validResultData(typ, data) {
 		return nil, "", "", ErrDenied
 	}
 	return data, typ, "", nil
@@ -187,7 +209,7 @@ func ValidateImage(data []byte) (string, error) {
 }
 
 func ValidateVideo(data []byte) error {
-	if len(data) > maxResultBytes || !validMP4(data) {
+	if len(data) > MaxGeneratedVideoBytes || !validMP4(data) {
 		return ErrDenied
 	}
 	return nil

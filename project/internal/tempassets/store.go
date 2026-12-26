@@ -247,104 +247,7 @@ func (s *Store) asset(m Metadata, field string) Asset {
 // PutBatch is internal: the generation adapter must validate actual media bytes
 // before calling it. Fields are kept for upstream assembly, never in filenames.
 func (s *Store) PutBatch(ctx context.Context, owner, job string, files []Upload) ([]Asset, error) {
-	if !jobIDPattern.MatchString(owner) || !jobIDPattern.MatchString(job) || len(files) == 0 || len(files) > 256 {
-		return nil, ErrUnavailable
-	}
-	unlock, err := s.lock(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer unlock()
-	var needed int64
-	for _, file := range files {
-		n := int64(len(file.Data))
-		if n == 0 || n > s.cfg.MaxFileBytes || (!validMIME(file.MIME) && !(s.cfg.Results && file.MIME == "image/gif")) || file.Field == "" {
-			return nil, ErrUnavailable
-		}
-		needed += n
-	}
-	all, err := s.manifests()
-	if err != nil {
-		return nil, err
-	}
-	var total, user int64
-	totalFiles, userFiles := len(all), 0
-	for _, m := range all {
-		total += m.Bytes
-		if m.OwnerID == owner {
-			user += m.Bytes
-			userFiles++
-		}
-	}
-	// Count orphan data too, so a crash cannot free accounting while consuming disk.
-	entries, err := os.ReadDir(s.cfg.Dir)
-	if err != nil {
-		return nil, ErrUnavailable
-	}
-	known := map[string]bool{}
-	for _, m := range all {
-		known[m.ID] = true
-	}
-	for _, entry := range entries {
-		if strings.HasSuffix(entry.Name(), ".bin") && !known[strings.TrimSuffix(entry.Name(), ".bin")] {
-			info, e := entry.Info()
-			if e != nil {
-				return nil, ErrUnavailable
-			}
-			total += info.Size()
-			totalFiles++
-		}
-	}
-	if totalFiles+len(files) > s.cfg.MaxTotalFiles || userFiles+len(files) > s.cfg.MaxUserFiles || total > s.cfg.MaxTotalBytes-needed || user > s.cfg.MaxUserBytes-needed {
-		return nil, ErrQuota
-	}
-	out := make([]Asset, 0, len(files))
-	created := []string{}
-	cleanup := func() {
-		for _, id := range created {
-			_ = os.Remove(filepath.Join(s.cfg.Dir, id+".bin"))
-			_ = os.Remove(filepath.Join(s.cfg.Dir, id+".json"))
-			_ = os.Remove(filepath.Join(s.cfg.Dir, id+".json.partial"))
-		}
-	}
-	for _, file := range files {
-		if ctx.Err() != nil {
-			cleanup()
-			return nil, ctx.Err()
-		}
-		var random [16]byte
-		if _, err = rand.Read(random[:]); err != nil {
-			cleanup()
-			return nil, ErrUnavailable
-		}
-		id := hex.EncodeToString(random[:])
-		f, e := os.OpenFile(filepath.Join(s.cfg.Dir, id+".bin"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-		if e != nil {
-			cleanup()
-			return nil, ErrUnavailable
-		}
-		created = append(created, id)
-		_, e = f.Write(file.Data)
-		if e == nil {
-			e = f.Sync()
-		}
-		closeErr := f.Close()
-		if e == nil {
-			e = closeErr
-		}
-		if e != nil {
-			cleanup()
-			return nil, ErrUnavailable
-		}
-		now := s.now().UTC()
-		m := Metadata{ID: id, OwnerID: owner, JobID: job, MIME: file.MIME, Bytes: int64(len(file.Data)), CreatedAt: now, ExpiresAt: now.Add(s.cfg.TTL).Truncate(time.Second)}
-		if s.writeMetadata(m) != nil {
-			cleanup()
-			return nil, ErrUnavailable
-		}
-		out = append(out, s.asset(m, file.Field))
-	}
-	return out, nil
+	return s.putBatch(ctx, owner, job, files, time.Time{})
 }
 
 // Discard removes staged inputs when the generation transaction did not commit.
@@ -487,6 +390,11 @@ func (s *Store) NewResultStore() (*Store, error) {
 	cfg := s.cfg
 	cfg.Dir = filepath.Join(cfg.Dir, "generated-results")
 	cfg.Results = true
+	// Generated video results can be larger than uploaded inputs. Keep the
+	// configured user and total quotas as independent bounds.
+	if cfg.MaxFileBytes == 100<<20 {
+		cfg.MaxFileBytes = min(int64(media.MaxGeneratedVideoBytes), cfg.MaxUserBytes)
+	}
 	cfg.TTL = 72 * time.Hour
 	cfg.Grace = time.Minute
 	return New(cfg)
@@ -516,4 +424,140 @@ func (s *Store) ReadResult(raw string) ([]byte, string, error) {
 		return nil, "", ErrUnavailable
 	}
 	return data, m.MIME, nil
+}
+
+func (s *Store) PutResultUntil(ctx context.Context, owner, job string, file Upload, deadline time.Time) ([]Asset, error) {
+	if s == nil || !s.cfg.Results || !deadline.After(s.now()) {
+		return nil, ErrUnavailable
+	}
+	return s.putBatch(ctx, owner, job, []Upload{file}, deadline)
+}
+
+func (s *Store) putBatch(ctx context.Context, owner, job string, files []Upload, deadline time.Time) ([]Asset, error) {
+	if !jobIDPattern.MatchString(owner) || !jobIDPattern.MatchString(job) || len(files) == 0 || len(files) > 256 {
+		return nil, ErrUnavailable
+	}
+	unlock, err := s.lock(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	var needed int64
+	for _, file := range files {
+		n := int64(len(file.Data))
+		if n == 0 || n > s.cfg.MaxFileBytes || (!validMIME(file.MIME) && !(s.cfg.Results && file.MIME == "image/gif")) || file.Field == "" {
+			return nil, ErrUnavailable
+		}
+		needed += n
+	}
+	all, err := s.manifests()
+	if err != nil {
+		return nil, err
+	}
+	var total, user int64
+	totalFiles, userFiles := len(all), 0
+	for _, m := range all {
+		total += m.Bytes
+		if m.OwnerID == owner {
+			user += m.Bytes
+			userFiles++
+		}
+	}
+	// Count orphan data too, so a crash cannot free accounting while consuming disk.
+	entries, err := os.ReadDir(s.cfg.Dir)
+	if err != nil {
+		return nil, ErrUnavailable
+	}
+	known := map[string]bool{}
+	for _, m := range all {
+		known[m.ID] = true
+	}
+	for _, entry := range entries {
+		if strings.HasSuffix(entry.Name(), ".bin") && !known[strings.TrimSuffix(entry.Name(), ".bin")] {
+			info, e := entry.Info()
+			if e != nil {
+				return nil, ErrUnavailable
+			}
+			total += info.Size()
+			totalFiles++
+		}
+	}
+	if totalFiles+len(files) > s.cfg.MaxTotalFiles || userFiles+len(files) > s.cfg.MaxUserFiles || total > s.cfg.MaxTotalBytes-needed || user > s.cfg.MaxUserBytes-needed {
+		return nil, ErrQuota
+	}
+	out := make([]Asset, 0, len(files))
+	created := []string{}
+	cleanup := func() {
+		for _, id := range created {
+			_ = os.Remove(filepath.Join(s.cfg.Dir, id+".bin"))
+			_ = os.Remove(filepath.Join(s.cfg.Dir, id+".json"))
+			_ = os.Remove(filepath.Join(s.cfg.Dir, id+".json.partial"))
+		}
+	}
+	for _, file := range files {
+		if ctx.Err() != nil {
+			cleanup()
+			return nil, ctx.Err()
+		}
+		var random [16]byte
+		if _, err = rand.Read(random[:]); err != nil {
+			cleanup()
+			return nil, ErrUnavailable
+		}
+		id := hex.EncodeToString(random[:])
+		f, e := os.OpenFile(filepath.Join(s.cfg.Dir, id+".bin"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		if e != nil {
+			cleanup()
+			return nil, ErrUnavailable
+		}
+		created = append(created, id)
+		_, e = f.Write(file.Data)
+		if e == nil {
+			e = f.Sync()
+		}
+		closeErr := f.Close()
+		if e == nil {
+			e = closeErr
+		}
+		if e != nil {
+			cleanup()
+			return nil, ErrUnavailable
+		}
+		now := s.now().UTC()
+		m := Metadata{ID: id, OwnerID: owner, JobID: job, MIME: file.MIME, Bytes: int64(len(file.Data)), CreatedAt: now, ExpiresAt: now.Add(s.cfg.TTL).Truncate(time.Second)}
+		if !deadline.IsZero() && deadline.Before(m.ExpiresAt) {
+			m.ExpiresAt = deadline.Truncate(time.Second)
+		}
+		if s.writeMetadata(m) != nil {
+			cleanup()
+			return nil, ErrUnavailable
+		}
+		out = append(out, s.asset(m, file.Field))
+	}
+	return out, nil
+}
+
+func (s *Store) ResultForJob(ctx context.Context, owner, job, mime string) (Asset, error) {
+	if s == nil || !s.cfg.Results || !jobIDPattern.MatchString(owner) || !jobIDPattern.MatchString(job) {
+		return Asset{}, ErrNotFound
+	}
+	unlock, err := s.lock(ctx)
+	if err != nil {
+		return Asset{}, err
+	}
+	defer unlock()
+	items, err := s.manifests()
+	if err != nil {
+		return Asset{}, err
+	}
+	var latest Metadata
+	for _, item := range items {
+		if item.OwnerID == owner && item.JobID == job && item.MIME == mime && s.now().Before(item.ExpiresAt) && item.DeleteAfter == nil && item.CreatedAt.After(latest.CreatedAt) {
+			latest = item
+		}
+	}
+	if latest.ID == "" {
+		return Asset{}, ErrNotFound
+	}
+	return s.asset(latest, "result"), nil
 }

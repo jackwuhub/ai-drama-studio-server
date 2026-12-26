@@ -58,6 +58,23 @@ func RegisterKeyRawMediaRoutes(group *gin.RouterGroup, service RawMediaService) 
 	group.GET("/images/generations/:id/content", rawMediaDownload(service, generation.RawImageGeneration))
 	group.GET("/videos/:id", rawMediaStatus(service, generation.RawVideo))
 	group.GET("/videos/:id/content", rawMediaDownload(service, generation.RawVideo))
+	if links, ok := service.(interface {
+		MediaURL(context.Context, string, string, string) (string, error)
+	}); ok {
+		group.GET("/media/:id/url", func(c *gin.Context) {
+			user, key, ok := rawMediaActor(c)
+			if !ok || !requiredID(c, c.Param("id")) {
+				return
+			}
+			link, err := links.MediaURL(c.Request.Context(), user, key, c.Param("id"))
+			if err != nil {
+				generationError(c, err)
+				return
+			}
+			c.Header("Cache-Control", "no-store")
+			c.JSON(http.StatusOK, gin.H{"url": link})
+		})
+	}
 }
 
 func RegisterKeyRawGeminiImageRoute(group *gin.RouterGroup, service RawMediaService) {
@@ -639,6 +656,9 @@ func writeRawMedia(c *gin.Context, service RawMediaService, userID, keyID string
 		result["id"], result["object"], result["progress"] = res.JobID, "video", progress
 		if phase == "succeeded" && available.Download {
 			result["result_url"] = "/v1/videos/" + res.JobID + "/content"
+			if res.VideoURL != "" {
+				result["result_url"] = res.VideoURL
+			}
 		}
 	} else if phase == "succeeded" && available.Download {
 		if protocol != generation.RawGeminiImage && responseFormat != "b64_json" {

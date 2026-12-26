@@ -213,6 +213,7 @@ type SubmitResult struct {
 	InlineImage  []byte   `json:"-"`
 	InlineImages [][]byte `json:"-"`
 	ImageURLs    []string `json:"-"`
+	VideoURL     string   `json:"-"`
 }
 
 type dispatchContract struct {
@@ -1785,6 +1786,12 @@ func (d dispatchRecord) result(replayed bool) SubmitResult {
 	result := SubmitResult{JobID: d.JobID, Status: d.Status, Replayed: replayed}
 	if d.Downloadable {
 		result.Output = json.RawMessage(`{"download_available":true}`)
+		if d.Capability == "video_generation" {
+			var observation observedGeneration
+			if json.Unmarshal(d.Observation, &observation) == nil && observation.HostedExpires != nil && observation.HostedExpires.After(time.Now()) {
+				result.VideoURL = observation.HostedURL
+			}
+		}
 	}
 	return result
 }

@@ -49,7 +49,7 @@ func ImageSize(data []byte, mime string) (width, height uint32) {
 // a single unambiguous video track. It never estimates from the request,
 // applies to complete MP4s only, and does not decode media samples.
 func VideoMetadata(data []byte) (seconds float64, width, height uint32) {
-	if len(data) > maxResultBytes {
+	if len(data) > MaxGeneratedVideoBytes {
 		return 0, 0, 0
 	}
 	mvhd, valid := mp4MovieHeader(data)

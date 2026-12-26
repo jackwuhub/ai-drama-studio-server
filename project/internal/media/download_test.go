@@ -472,3 +472,18 @@ func TestDownloadHTTPResultWithoutCredentials(t *testing.T) {
 		t.Fatal("HTTP result unavailable", err)
 	}
 }
+
+func TestGeneratedVideoAboveInputLimit(t *testing.T) {
+	base := fixtureMP4()
+	video := make([]byte, (101<<20)+len(base))
+	copy(video, base)
+	// Append a structurally valid free box without allocating another buffer.
+	binary.BigEndian.PutUint32(video[len(base):], uint32(len(video)-len(base)))
+	copy(video[len(base)+4:], "free")
+	if err := ValidateVideo(video); err != nil {
+		t.Fatalf("generated video above input limit rejected: %v", err)
+	}
+	if _, err := ValidateVideoSource(video); err == nil {
+		t.Fatal("input video limit unexpectedly expanded")
+	}
+}

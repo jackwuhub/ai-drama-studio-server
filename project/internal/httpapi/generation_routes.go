@@ -108,6 +108,24 @@ func generationActor(c *gin.Context) (userID, keyID string) {
 
 func RegisterGenerationRoutes(user *gin.RouterGroup, service GenerationService) {
 	if links, ok := service.(interface {
+		MediaURL(context.Context, string, string, string) (string, error)
+	}); ok {
+		user.GET("/generations/:id/url", func(c *gin.Context) {
+			id := c.Param("id")
+			if !requiredID(c, id) {
+				return
+			}
+			owner, key := generationActor(c)
+			link, err := links.MediaURL(c.Request.Context(), owner, key, id)
+			if err != nil {
+				generationError(c, err)
+				return
+			}
+			c.Header("Cache-Control", "no-store")
+			c.JSON(http.StatusOK, gin.H{"url": link})
+		})
+	}
+	if links, ok := service.(interface {
 		ImageURL(context.Context, string, string, string) (string, error)
 	}); ok {
 		user.GET("/generations/:id/image-url", func(c *gin.Context) {

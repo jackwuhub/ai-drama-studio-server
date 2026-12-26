@@ -19,12 +19,13 @@ const (
 )
 
 var (
-	ErrCredential = errors.New("upstream media credential unavailable or invalid")
-	ErrTransport  = errors.New("upstream media request failed")
-	ErrStatus     = errors.New("upstream media returned an unsuccessful status")
-	ErrResponse   = errors.New("upstream media response invalid or too large")
-	ErrImageInput = errors.New("upstream image input invalid or too large")
-	ErrVideoInput = errors.New("upstream video input invalid or too large")
+	ErrCredential         = errors.New("upstream media credential unavailable or invalid")
+	ErrTransport          = errors.New("upstream media request failed")
+	ErrStatus             = errors.New("upstream media returned an unsuccessful status")
+	ErrResponse           = errors.New("upstream media response invalid or too large")
+	ErrImageInput         = errors.New("upstream image input invalid or too large")
+	ErrVideoInput         = errors.New("upstream video input invalid or too large")
+	ErrVideoResultExpired = errors.New("upstream video result expired")
 
 	// ErrImageRequestTooLarge classifies an image input rejected by the request size limit.
 	ErrImageRequestTooLarge = fmt.Errorf("%s: %w", ImageRequestTooLargeMessage, ErrImageInput)

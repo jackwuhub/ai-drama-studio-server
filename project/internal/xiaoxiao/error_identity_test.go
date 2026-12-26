@@ -5,12 +5,14 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"image"
 	"image/png"
 	"net/http"
 	"testing"
 
 	"ai-drama-studio-server/internal/media"
+	"ai-drama-studio-server/internal/upstreammedia"
 )
 
 func TestMediaErrorRetainsExplicitTaskIdentity(t *testing.T) {
@@ -123,5 +125,21 @@ func TestOfficialVideoDownloadRestrictsCredentialsAndRedirects(t *testing.T) {
 	}
 	if _, _, err := c.downloadOfficialVideo(t.Context(), "https://xiaoxiao.lat/result?signature=fixture"); err == nil || calls != 1 {
 		t.Fatal("redirect followed or unexpected response")
+	}
+}
+
+func TestVideoContentPreservesExplicitExpiry(t *testing.T) {
+	c := fixtureClient(t, nil, func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path == probeVideoPath+"/video-1" {
+			return fixtureResponse(200, `{"id":"video-1","status":"completed","video_url":"https://xiaoxiao.lat/result"}`), nil
+		}
+		return fixtureResponse(http.StatusGone, ""), nil
+	})
+	c.fetchMedia = func(context.Context, string, media.Endpoint, string, []string) ([]byte, string, error) {
+		t.Fatal("expired official result must not fall back to anonymous download")
+		return nil, "", ErrResponse
+	}
+	if _, err := c.ProbeVideoContent(t.Context(), "video-1"); !errors.Is(err, upstreammedia.ErrVideoResultExpired) {
+		t.Fatalf("expiry lost: %v", err)
 	}
 }

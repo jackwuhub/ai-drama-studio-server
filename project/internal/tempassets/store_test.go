@@ -243,3 +243,17 @@ func TestGeneratedResultsRetainUntilExpiryAndUseSeparateSignatures(t *testing.T)
 		t.Fatal("expired result not removed", err)
 	}
 }
+
+func TestResultStoreAllowsLargerGeneratedVideos(t *testing.T) {
+	inputs, err := New(configForTest(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	results, err := inputs.NewResultStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if inputs.cfg.MaxFileBytes != 100<<20 || results.cfg.MaxFileBytes < 128<<20 {
+		t.Fatalf("unexpected input/result limits %d/%d", inputs.cfg.MaxFileBytes, results.cfg.MaxFileBytes)
+	}
+}

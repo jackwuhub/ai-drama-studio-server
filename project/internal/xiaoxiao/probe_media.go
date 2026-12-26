@@ -340,6 +340,9 @@ func (c *Client) downloadProbeVideo(ctx context.Context, model, id string) ([]by
 		return nil, mediaAPIError(err)
 	}
 	b, mimeType, err := c.fetchVideoResult(ctx, model, url)
+	if errors.Is(err, media.ErrResultExpired) || errors.Is(err, upstreammedia.ErrVideoResultExpired) {
+		return nil, upstreammedia.ErrVideoResultExpired
+	}
 	if err != nil || mimeType != "video/mp4" || media.ValidateVideo(b) != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -389,7 +392,10 @@ func (c *Client) downloadOfficialVideo(ctx context.Context, raw string) ([]byte,
 		return nil, "", ErrTransport
 	}
 	defer resp.Body.Close()
-	const maxVideoBytes = 100 << 20
+	const maxVideoBytes = media.MaxGeneratedVideoBytes
+	if resp.StatusCode == http.StatusGone {
+		return nil, "", upstreammedia.ErrVideoResultExpired
+	}
 	if resp.StatusCode != http.StatusOK || resp.ContentLength > maxVideoBytes {
 		return nil, "", ErrResponse
 	}
