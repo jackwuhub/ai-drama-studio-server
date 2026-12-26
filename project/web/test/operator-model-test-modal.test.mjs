@@ -48,7 +48,7 @@ test('operator test submission, read-only recovery, status and media all use the
   const client = new ApiClient('admin', async (url, opts) => {
     requests.push({ ...opts, url, headers: new Headers(opts.headers) })
     if (url.endsWith('options?model_id=configured%2Fmodel')) return Response.json(configuredOptions(['video_image_to_video']))
-    if (url.endsWith('/content')) return new Response('fixture-mp4', { headers: { 'Content-Type': 'video/mp4' } })
+    if (url.endsWith('/url')) return Response.json({ url: 'https://assets.example.test/video.mp4' })
     if (opts.method === 'POST') throw new TypeError('connection lost after submit')
     return Response.json(receipt)
   }, 'https://api.example.test/gateway', undefined, false)
@@ -62,13 +62,13 @@ test('operator test submission, read-only recovery, status and media all use the
   await assert.rejects(client.startOperatorModelTest(submission, { first_frame: [image, another], audios: [audio] }, 'my attempt', signal), error => error instanceof ApiError && error.status === 0)
   assert.deepEqual(await client.operatorModelTestAttempt('my attempt', signal), receipt)
   assert.deepEqual(await client.operatorModelTest(receipt.id, signal), receipt)
-  assert.equal((await client.operatorModelTestMedia(receipt.id, 'video', signal)).type, 'video/mp4')
+  assert.equal((await client.operatorModelTestURL(receipt.id, signal)).url, 'https://assets.example.test/video.mp4')
   assert.deepEqual(requests.map(({ url, method }) => [url, method]), [
     ['https://api.example.test/gateway/api/v1/admin/model-tests/options?model_id=configured%2Fmodel', 'GET'],
     ['https://api.example.test/gateway/api/v1/admin/model-tests', 'POST'],
     ['https://api.example.test/gateway/api/v1/admin/model-tests?attempt_key=my+attempt', 'GET'],
     ['https://api.example.test/gateway/api/v1/admin/model-tests/test-id', 'GET'],
-    ['https://api.example.test/gateway/api/v1/admin/model-tests/test-id/content', 'GET'],
+    ['https://api.example.test/gateway/api/v1/admin/model-tests/test-id/url', 'GET'],
   ])
   assert.equal(requests[0].cache, 'no-store')
   assert.ok(requests[1].body instanceof FormData)
@@ -133,16 +133,16 @@ test('diagnostic skill catalog is authenticated and only selected IDs are submit
   assert.deepEqual(readOperatorTestAttempt({ getItem: () => JSON.stringify(saved) }, 'key'), saved)
 })
 
-test('authenticated media fetch rejects wrong media kind and empty payload', async () => {
-  let response = new Response('html', { headers: { 'Content-Type': 'text/html' } })
+test('authenticated media URL rejects invalid addresses', async () => {
+  let response = Response.json({ url: 'javascript:alert(1)' })
   const client = new ApiClient('admin', async () => response, '', undefined, false)
-  await assert.rejects(client.operatorModelTestMedia('a/b', 'image'), error => error instanceof ApiError && error.status === 401)
+  await assert.rejects(client.operatorModelTestURL('a/b'), error => error instanceof ApiError && error.status === 401)
   client.setToken('operator')
-  await assert.rejects(client.operatorModelTestMedia('a/b', 'image'), /无效的测试结果文件/)
-  response = new Response(null, { headers: { 'Content-Type': 'video/mp4' } })
-  await assert.rejects(client.operatorModelTestMedia('test-id', 'video'), /无效的测试结果文件/)
-  response = new Response('fixture-image', { headers: { 'Content-Type': 'image/png' } })
-  assert.equal((await client.operatorModelTestMedia('test-id', 'image')).type, 'image/png')
+  await assert.rejects(client.operatorModelTestURL('a/b'), /无效的测试结果地址/)
+  response = Response.json({ url: '' })
+  await assert.rejects(client.operatorModelTestURL('test-id'), /无效的测试结果地址/)
+  response = Response.json({ url: 'https://assets.example.test/image.png' })
+  assert.equal((await client.operatorModelTestURL('test-id')).url, 'https://assets.example.test/image.png')
 })
 
 test('generation is separate from billing, and ambiguous attempts never enable a new charge', () => {
@@ -212,15 +212,16 @@ test('a persisted receipt key survives modal remount even before an id is known'
   assert.throws(() => readOperatorTestAttempt(session, key))
 })
 
-test('test actions are in the Ant modal footer outside the form', () => {
+test('test actions can be embedded in the configuration tab or used in a standalone dialog', () => {
   const read = path => readFileSync(new URL(path, import.meta.url), 'utf8')
   const source = read('../src/modules/model-diagnostics/OperatorModelTestModal.vue')
   const dialog = read('../src/modules/model-diagnostics/OperatorModelTestDialog.vue')
-  const owner = read('../src/modules/model-diagnostics/ModelOperationsModal.vue')
-  assert.match(source, /defineExpose\(\{ showStart, startDisabled, showReload, canRetest, retestDisabled, startTest, prepareAnother, reloadOptions \}\)/)
+  const owner = read('../src/modules/model-diagnostics/ModelOperationsPage.vue')
+  assert.match(source, /defineExpose\(\{ hasAttempt, showStart, startDisabled, showReload, canRetest, retestDisabled, startTest, prepareAnother, reloadOptions \}\)/)
   assert.doesNotMatch(source, /<footer/)
   assert.match(dialog, /<template #footer>[\s\S]*@click="controls.startTest"[\s\S]*@click="controls.prepareAnother"/)
-  assert.match(owner, /<OperatorModelTestDialog[^>]+:editing-template="testTemplate"/)
+  assert.match(owner, /<OperatorModelTestModal[\s\S]*:editing-template="testTemplate"[\s\S]*embedded current-only/)
+  assert.match(source, /v-if="embedded && \(showStart \|\| canRetest\)"[\s\S]*@click="startTest"[\s\S]*@click="prepareAnother"/)
   assert.doesNotMatch(source, /\.operator-test pre \{[^}]*(?:overflow:|max-height:)/)
 })
 
@@ -243,11 +244,11 @@ test('test panel renders real receipt fields and provides only read-only ambiguo
   assert.match(source, /将测试的接口：<code>\{\{ selectedRoute.method \}\} \{\{ selectedRoute.path \}\}/)
   assert.match(source, /label="实际测试接口"><code>\{\{ test.route.method \}\} \{\{ test.route.path \}\}/)
   assert.doesNotMatch(source, /operator-model-test-scope|其他售价版本/)
-  assert.match(source, /v-if="!blocker && !attempt && modes.length > 1"[\s\S]*v-else-if="!blocker && !attempt && capability">\{\{ capability.label/)
+  assert.doesNotMatch(source, /<strong v-else-if="!blocker && !attempt && capability">/)
   assert.doesNotMatch(source, /FixtureUrl|固定样例/)
   assert.match(source, /<pre>\{\{ test\.text \}\}<\/pre>/)
-  assert.match(source, /URL\.createObjectURL\(blob\)/)
-  assert.match(source, /URL\.revokeObjectURL\(mediaUrl\.value\)/)
+  assert.match(source, /operatorModelTestURL\(current\.id/)
+  assert.doesNotMatch(source, /URL\.createObjectURL|URL\.revokeObjectURL/)
   assert.match(source, /<video v-if="mediaUrl && mediaType === 'video'" :src="mediaUrl" controls/)
 })
 
@@ -387,7 +388,7 @@ test('optional Skill selection resets on mode change and keeps only a marker in 
       return { id: 'skill-only', model_id: modelId, mode: body.mode, template_version: 1, status: 'succeeded', skill_applied: true,
         media_ready: false, billing: { status: 'unavailable' } }
     },
-    async operatorModelTestMedia() { assert.fail('private media must not be requested') },
+    async operatorModelTestURL() { assert.fail('private media must not be requested') },
   } }
   const prior = globalThis.window
   globalThis.window = { sessionStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) } }

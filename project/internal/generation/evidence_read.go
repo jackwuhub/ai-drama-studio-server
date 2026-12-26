@@ -54,7 +54,7 @@ func VerifyQuoteEvidence(ctx context.Context, reader QuoteEvidenceReader, in Quo
 		return ErrQuoteEvidence
 	}
 	state, err := reader.ReadQuoteEvidence(ctx, in.QuoteID, in.OfferingID)
-	if err != nil || state.PublicationStatus != "published" || state.CurrentPrice != in.Price ||
+	if err != nil || state.PublicationStatus != "published" || !state.CurrentPrice.Equal(in.Price) ||
 		state.Consumed || pricing.ValidateQuoteUse(in.Quote, in.Price, in.OfferingID, in.Now, state.Consumed) != nil {
 		return ErrQuoteEvidence
 	}

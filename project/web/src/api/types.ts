@@ -410,7 +410,7 @@ export const AICOST_PRIMARY_SCOPE = 'primary-token'
 export const XIAOXIAO_SCOPE = 'channel:xiaoxiao'
 export interface UpstreamModelSnapshot { id: string; catalog_version: string; source_scope: string; sha256: string; model_count: number; fetched_at: string }
 export type UpstreamSyncExit = 'text' | 'image' | 'video' | 'xiaoxiao'
-export interface UpstreamSyncResult { snapshot_id: string; catalog_version: string; model_count: number; published_automatically: false }
+export interface UpstreamSyncResult { snapshot_id?: string; catalog_version?: string; model_count: number; added_ids?: string[]; removed_ids?: string[]; published_automatically: false }
 
 export type PricingUnit = 'request' | 'image' | 'second' | 'token' | 'tiered'
 export interface PricingRule {
@@ -424,6 +424,8 @@ export interface PricingRule {
   per_1000_cache_write?: string
   per_1000000_input?: string
   per_1000000_output?: string
+  media_prices?: { fields: string[]; rows: { values: Record<string, string>; rate: string }[] }
+  additive_prices?: { dimensions: { field: string; unit: PricingUnit; rates?: Record<string, string>; rate?: string }[] }
 }
 export type UpstreamModelType = 'text' | 'video' | 'image' | 'other'
 export type OperatorConfiguredTestMode = import('./model-templates').ModelCapability['id']
@@ -479,7 +481,7 @@ export interface UpstreamChannelPrice {
   group: string
   group_ratio?: string
   fixed_override?: boolean
-  usd_rates?: Partial<Record<Exclude<keyof PricingRule, 'unit'>, string>>
+  usd_rates?: Partial<Record<Exclude<keyof PricingRule, 'unit' | 'media_prices' | 'additive_prices'>, string>>
 }
 export interface UpstreamCatalogModel {
   model_id: string
@@ -602,6 +604,7 @@ export interface UpstreamChannel {
   name: string
   adapter: string
   credential_scope: string
+  configured?: boolean
 }
 export interface PriceDraftInput {
   reuse_price_source?: boolean

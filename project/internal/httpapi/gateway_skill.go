@@ -73,6 +73,48 @@ func takeGatewaySkill(body map[string]json.RawMessage) (*generation.SkillContext
 	return &skill, nil
 }
 
+// legacyGenerationSkill translates the desktop's original generations envelope
+// into the same validated scene contract used by Chat. The old wire format
+// omitted phase for photography and video refinement. Ambiguous selections
+// are rejected before admission or billing.
+func legacyGenerationSkill(raw json.RawMessage) (*generation.SkillContext, error) {
+	invalid := errors.New("invalid legacy skill scene")
+	fields, err := protocolObject(raw)
+	if err != nil {
+		return nil, invalid
+	}
+	var stage string
+	if json.Unmarshal(fields["stage"], &stage) != nil {
+		return nil, invalid
+	}
+	if _, present := fields["phase"]; !present {
+		switch stage {
+		case "storyboard":
+			var options []string
+			if value, ok := fields["option_ids"]; ok && json.Unmarshal(value, &options) != nil {
+				return nil, invalid
+			}
+			phase := "draft"
+			if len(options) > 0 {
+				for _, id := range options {
+					if !strings.HasPrefix(id, "cinema.") {
+						return nil, invalid
+					}
+				}
+				phase = skills.WailsPhotographyPhase
+			}
+			fields["phase"], _ = json.Marshal(phase)
+		case "video_prompt":
+			fields["phase"], _ = json.Marshal(skills.WailsLockedVideoPhase)
+		}
+	}
+	encoded, err := json.Marshal(fields)
+	if err != nil {
+		return nil, invalid
+	}
+	return takeGatewaySkill(map[string]json.RawMessage{"skill": encoded})
+}
+
 func rejectSkillOutsideChat(body map[string]json.RawMessage) error {
 	for key := range body {
 		if strings.EqualFold(key, "context_attributes") {

@@ -3,6 +3,7 @@ package models
 import (
 	"encoding/json"
 	"math/big"
+	"reflect"
 	"regexp"
 	"strings"
 
@@ -154,7 +155,7 @@ func xiaoxiaoFollowRule(base pricing.Rule, markup string) (pricing.Rule, bool) {
 	if _, ok := normalizeXiaoxiaoMarkup(markup); !ok {
 		return pricing.Rule{}, false
 	}
-	if base.Unit != pricing.Request && base.Unit != pricing.Second && base.Unit != pricing.Token {
+	if base.Unit != pricing.Request && base.Unit != pricing.Second && base.Unit != pricing.Token && base.Unit != pricing.Image {
 		return pricing.Rule{}, false
 	}
 	if _, err := pricing.Calculate(base, pricing.Usage{}); err != nil {
@@ -162,6 +163,8 @@ func xiaoxiaoFollowRule(base pricing.Rule, markup string) (pricing.Rule, bool) {
 	}
 	factor := xiaoxiaoMarkupFactor(markup)
 	result := base
+	media := base.MediaPrices
+	result.MediaPrices = nil
 	if base.IsTwoRateToken() {
 		for _, dst := range []*string{&result.Per1000000Input, &result.Per1000000Output} {
 			amount, _ := new(big.Rat).SetString(*dst)
@@ -175,6 +178,40 @@ func xiaoxiaoFollowRule(base pricing.Rule, markup string) (pricing.Rule, bool) {
 	} else {
 		markUpLegacyXiaoxiaoRates(&result, factor)
 	}
+	if media != nil {
+		prices := &pricing.MediaPrices{Fields: append([]string(nil), media.Fields...)}
+		if media.DefaultRate != "" {
+			rate := pricing.Rule{Unit: pricing.Request, PerRequest: media.DefaultRate}
+			markUpLegacyXiaoxiaoRates(&rate, factor)
+			prices.DefaultRate = rate.PerRequest
+		}
+		for _, row := range media.Rows {
+			rate := pricing.Rule{Unit: pricing.Request, PerRequest: row.Rate}
+			markUpLegacyXiaoxiaoRates(&rate, factor)
+			prices.Rows = append(prices.Rows, pricing.MediaPriceRow{Values: row.Values, Rate: rate.PerRequest})
+		}
+		result.MediaPrices = prices
+	}
+	if base.AdditivePrices != nil {
+		result.AdditivePrices = &pricing.AdditivePrices{}
+		for _, dimension := range base.AdditivePrices.Dimensions {
+			d := pricing.AdditiveDimension{Field: dimension.Field, Unit: dimension.Unit}
+			if dimension.Rate != "" {
+				rate := pricing.Rule{Unit: pricing.Request, PerRequest: dimension.Rate}
+				markUpLegacyXiaoxiaoRates(&rate, factor)
+				d.Rate = rate.PerRequest
+			}
+			if len(dimension.Rates) > 0 {
+				d.Rates = map[string]string{}
+				for value, amount := range dimension.Rates {
+					rate := pricing.Rule{Unit: pricing.Request, PerRequest: amount}
+					markUpLegacyXiaoxiaoRates(&rate, factor)
+					d.Rates[value] = rate.PerRequest
+				}
+			}
+			result.AdditivePrices.Dimensions = append(result.AdditivePrices.Dimensions, d)
+		}
+	}
 	if _, err := pricing.Calculate(result, pricing.Usage{}); err != nil {
 		return pricing.Rule{}, false
 	}
@@ -182,7 +219,7 @@ func xiaoxiaoFollowRule(base pricing.Rule, markup string) (pricing.Rule, bool) {
 }
 
 func markUpLegacyXiaoxiaoRates(result *pricing.Rule, factor *big.Rat) {
-	for _, dst := range []*string{&result.PerRequest, &result.PerSecond,
+	for _, dst := range []*string{&result.PerRequest, &result.PerSecond, &result.PerImage,
 		&result.Per1000UncachedInput, &result.Per1000Output, &result.Per1000CacheRead, &result.Per1000CacheWrite} {
 		if *dst == "" {
 			continue
@@ -203,7 +240,7 @@ func equalXiaoxiaoRules(a, b pricing.Rule) bool {
 		return false
 	}
 	b, ok = xiaoxiaoFollowRule(b, "0")
-	return ok && a == b
+	return ok && reflect.DeepEqual(a, b)
 }
 
 func xiaoxiaoPolicyRule(raw json.RawMessage) *pricing.Rule {

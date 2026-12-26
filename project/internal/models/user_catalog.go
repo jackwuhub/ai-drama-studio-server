@@ -151,8 +151,8 @@ func (row userDirectoryRow) applyMediaReadiness(item *PublicModel) {
 	callable := SupportsDispatchBilling(item.Capability, unit, ledger)
 	if row.xiaoxiao {
 		_, statement := source.XiaoxiaoStatementPercent()
-		callable = statement && SupportsResponseBilling(item.Capability, unit)
-		if item.Capability == "image_generation" || item.Capability == "image_edit" {
+		callable = (statement || row.platformOwned && source.BillingMode == BillingResponseUsage) && SupportsResponseBilling(item.Capability, unit)
+		if !row.platformOwned && (item.Capability == "image_generation" || item.Capability == "image_edit") {
 			callable = callable && XiaoxiaoConfirmedImageReservation(row.upstreamModel, item.Capability, source.Specification)
 			// A combined upstream endpoint doesn't prove that the generation
 			// tariff also covers edits. Match the request-side reserve gate.
@@ -253,6 +253,9 @@ func pinnedScalarMediaRate(rule pricing.Rule) string {
 }
 
 func pinnedMediaStartingRate(contract pricing.Contract, rule pricing.Rule) string {
+	if lowest := lowestMediaPrice(rule); lowest != "" {
+		return lowest
+	}
 	if len(contract.CatalogVideoTariffs) != 0 {
 		return "" // A single unit rate cannot represent a composite tariff.
 	}

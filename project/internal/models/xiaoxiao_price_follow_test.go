@@ -6,6 +6,25 @@ import (
 	"ai-drama-studio-server/internal/pricing"
 )
 
+func TestPlatformMediaScheduleMarkup(t *testing.T) {
+	base := pricing.Rule{Unit: pricing.Second, PerSecond: "0.3", MediaPrices: &pricing.MediaPrices{
+		DefaultRate: "0.2", Fields: []string{"resolution", "duration_seconds"},
+		Rows: []pricing.MediaPriceRow{
+			{Values: map[string]string{"resolution": "720p", "duration_seconds": "5"}, Rate: "0.1"},
+			{Values: map[string]string{"resolution": "1080p", "duration_seconds": "10"}, Rate: "0.3"},
+		},
+	}}
+	sale, ok := xiaoxiaoFollowRule(base, "10")
+	if !ok || sale.PerSecond != "0.33" || sale.MediaPrices.Rows[0].Rate != "0.11" ||
+		sale.MediaPrices.Rows[1].Rate != "0.33" || sale.MediaPrices.DefaultRate != "0.22" || base.MediaPrices.Rows[0].Rate != "0.1" {
+		t.Fatalf("unexpected marked-up schedule: %+v", sale)
+	}
+	selected, err := pricing.SelectMediaRule(sale, []byte(`{"resolution":"720p","count":5}`))
+	if err != nil || selected.PerSecond != "0.11" {
+		t.Fatalf("unexpected selected rate: %+v, %v", selected, err)
+	}
+}
+
 func TestXiaoxiaoFollowRule(t *testing.T) {
 	for _, test := range []struct{ percent, want string }{
 		{"0", "0"}, {"1.000000", "1"}, {"0.000001", "0.000001"}, {"10000.000000", "10000"},

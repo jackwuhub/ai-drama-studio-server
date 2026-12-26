@@ -841,3 +841,82 @@ func TestOperatorModelConfigurationPG(t *testing.T) {
 		t.Fatalf("already adopted model accepted stale legacy token: %v", err)
 	}
 }
+
+func TestXiaoxiaoManualVideoPricePG(t *testing.T) {
+	dir := os.Getenv("MODEL_CURRENT_TEST_SOCKET_DIR")
+	if dir == "" {
+		t.Skip("run scripts/check-model-current-configuration.mjs")
+	}
+	info, err := os.Stat(dir)
+	if err != nil || !filepath.IsAbs(dir) || !strings.HasPrefix(filepath.Base(dir), "model-current-") || !info.IsDir() || info.Mode().Perm() != 0700 {
+		t.Fatal("expected a private disposable socket directory")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	config, err := pgxpool.ParseConfig("postgres://postgres@localhost/postgres?sslmode=disable&pool_max_conns=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.ConnConfig.Host = dir
+	pool, err := pgxpool.NewWithConfig(ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	var marker bool
+	if err := pool.QueryRow(ctx, `SELECT true FROM model_current_test_marker`).Scan(&marker); err != nil || !marker {
+		t.Fatalf("not the isolated database: %v", err)
+	}
+	const operator = "95000000-0000-4000-8000-000000000001"
+	const scope = "channel:disposable-first-save"
+	store := models.NewCatalogStore(pool).WithUpstreamVisibility(func(context.Context, string, string) error { return nil })
+	service := New(pool).PlatformOnly()
+	const upstreamID = "happywan-seconds-fixture"
+	raw := []byte(`{"currency":"CNY","count":1,"data":[{"id":"happywan-seconds-fixture","category":"video","endpoint":"POST /v1/videos · GET /v1/videos/{id}"}]}`)
+	snapshot, err := models.ImportXiaoxiaoSnapshot(raw, models.XiaoxiaoCatalogScope, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshotID, err := store.SaveSnapshot(ctx, snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := Template{SchemaVersion: 1, PlatformOwned: true, Capabilities: []Capability{{
+		ID: "video_generation", Label: "视频生成", Adapter: "aicost_video",
+		Parameters: []Field{{Name: "prompt", Type: "text", Label: "提示词", Required: true},
+			{Name: "resolution", Type: "enum", Label: "分辨率", Options: []string{"480P", "720P", "1080P"}}},
+	}}}
+	created, err := service.CreateOperatorModel(ctx, store, operator, models.XiaoxiaoCatalogScope, CreateOperatorModelInput{
+		ModelID: upstreamID, RequestProtocol: "openai_videos", SnapshotID: snapshotID, Template: template,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	template.ModelID = created.View.OfferingID
+	markup := "10"
+	rule := pricing.Rule{Unit: pricing.Second, PerSecond: "0", AdditivePrices: &pricing.AdditivePrices{
+		Dimensions: []pricing.AdditiveDimension{{Field: "resolution", Unit: pricing.Second,
+			Rates: map[string]string{"480P": "12", "720P": "12", "1080P": "12"}}},
+	}}
+	invalidEdit := UpdateOperatorModelInput{
+		ExpectedRevision: created.View.Revision, ExpectedStatus: created.View.Status,
+		ExpectedConfigToken: created.View.ConfigToken, Template: template,
+		PriceMode: models.XiaoxiaoPriceFixed, MarkupPercent: &markup, PricingRule: &rule,
+	}
+	if _, err := service.UpdateOperatorModel(ctx, operator, created.View.OfferingID, invalidEdit); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("fixed price must not accept a markup: %v", err)
+	}
+	saved, err := service.UpdateOperatorModel(ctx, operator, created.View.OfferingID, UpdateOperatorModelInput{
+		ExpectedRevision: created.View.Revision, ExpectedStatus: created.View.Status,
+		ExpectedConfigToken: created.View.ConfigToken, Template: template,
+		PriceMode: models.XiaoxiaoPriceFollow, MarkupPercent: &markup, PricingRule: &rule,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.PricingRule == nil || saved.PricingRule.PerSecond != "0" || saved.PricingRule.AdditivePrices == nil ||
+		saved.PricingRule.AdditivePrices.Dimensions[0].Rates["720P"] != "13.2" ||
+		saved.ReferenceRule == nil || saved.ReferenceRule.AdditivePrices.Dimensions[0].Rates["720P"] != "12" {
+		t.Fatalf("unexpected saved video pricing: %+v", saved)
+	}
+}

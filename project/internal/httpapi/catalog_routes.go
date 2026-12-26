@@ -44,6 +44,14 @@ func registerCatalogRoutes(router *gin.Engine, authentication *auth.Service, sto
 	store = store.WithUpstreamVisibility(verifyVisibility)
 	group := router.Group("/api/v1/admin/upstream/models")
 	group.Use(func(c *gin.Context) { c.Header("Cache-Control", "no-store") }, RequireOperator(authentication))
+	group.GET("/model-ids", func(c *gin.Context) {
+		ids, err := store.ReadXiaoxiaoModelIDs(c.Request.Context())
+		if err != nil {
+			catalogError(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, ids)
+	})
 	group.GET("/:offering_id/price-follow", func(c *gin.Context) {
 		policy, err := store.XiaoxiaoPricePolicy(c.Request.Context(), OperatorID(c), c.Param("offering_id"))
 		if err != nil {
@@ -69,7 +77,7 @@ func registerCatalogRoutes(router *gin.Engine, authentication *auth.Service, sto
 		imports.Use(rejectModelImport)
 	}
 	if templates != nil {
-		imports.POST("/configurations", func(c *gin.Context) {
+		group.POST("/configurations", func(c *gin.Context) {
 			var input struct {
 				ModelID                 string                 `json:"model_id"`
 				RequestProtocol         string                 `json:"request_protocol"`
@@ -85,6 +93,10 @@ func registerCatalogRoutes(router *gin.Engine, authentication *auth.Service, sto
 				PublicDescription       *string                `json:"public_description,omitempty"`
 			}
 			if !decodeTemplate(c, &input) {
+				return
+			}
+			if importsDisabled && !input.Template.PlatformOwned {
+				rejectModelImport(c)
 				return
 			}
 			if models.OperatorRequestCapability(input.RequestProtocol) == "" {
@@ -106,16 +118,12 @@ func registerCatalogRoutes(router *gin.Engine, authentication *auth.Service, sto
 		})
 	}
 	group.GET("", func(c *gin.Context) {
-		if importsDisabled {
-			c.JSON(http.StatusOK, gin.H{"items": []models.CatalogSummary{}, "configured_exits": configuredExits, "has_primary": false, "published_automatically": false, "imports_disabled": true})
-			return
-		}
 		items, err := store.ListOperatorXiaoxiaoSummaries(c.Request.Context(), OperatorID(c), 100)
 		if err != nil {
 			catalogError(c, err)
 			return
 		}
-		c.JSON(http.StatusOK, gin.H{"items": items, "configured_exits": configuredExits, "has_primary": false, "published_automatically": false})
+		c.JSON(http.StatusOK, gin.H{"items": items, "configured_exits": configuredExits, "has_primary": false, "published_automatically": false, "imports_disabled": importsDisabled})
 	})
 	imports.GET("/changes", func(c *gin.Context) {
 		changes, err := store.OperatorXiaoxiaoCatalogChanges(c.Request.Context(), OperatorID(c))
@@ -132,7 +140,7 @@ func registerCatalogRoutes(router *gin.Engine, authentication *auth.Service, sto
 		}
 		c.Status(http.StatusNoContent)
 	})
-	imports.GET("/snapshots/:snapshot_id", func(c *gin.Context) {
+	group.GET("/snapshots/:snapshot_id", func(c *gin.Context) {
 		items, err := store.OperatorXiaoxiaoModelGroups(c.Request.Context(), OperatorID(c), c.Param("snapshot_id"))
 		if err != nil {
 			catalogError(c, err)
@@ -140,7 +148,7 @@ func registerCatalogRoutes(router *gin.Engine, authentication *auth.Service, sto
 		}
 		c.JSON(http.StatusOK, items)
 	})
-	imports.GET("/snapshots/:snapshot_id/price-evidence", func(c *gin.Context) {
+	group.GET("/snapshots/:snapshot_id/price-evidence", func(c *gin.Context) {
 		items, sequence, err := store.XiaoxiaoCatalogPriceEvidenceWithSequence(c.Request.Context(), OperatorID(c), c.Param("snapshot_id"))
 		if err != nil {
 			operatorConfigurationError(c, err)
@@ -211,7 +219,7 @@ func registerCatalogRoutes(router *gin.Engine, authentication *auth.Service, sto
 		}
 		c.JSON(http.StatusOK, gin.H{"model_ids": ids, "source_scope": models.XiaoxiaoCatalogScope, "publishable": false})
 	})
-	imports.POST("/sync", func(c *gin.Context) {
+	group.POST("/sync", func(c *gin.Context) {
 		if !requireXiaoxiaoCatalogClient(c, client) {
 			return
 		}
@@ -219,14 +227,17 @@ func registerCatalogRoutes(router *gin.Engine, authentication *auth.Service, sto
 			authError(c, 422, "INVALID_INPUT", "同步无需请求体")
 			return
 		}
-		id, snapshot, err := refreshXiaoxiaoCatalog(c.Request.Context(), client, store)
+		ids, err := client.FetchModelIDs(c.Request.Context())
 		if err != nil {
 			catalogError(c, err)
 			return
 		}
-		// Catalog import never lists a model. An enrolled offering's sale rate
-		// may still change independently as a result of this price check.
-		c.JSON(http.StatusCreated, gin.H{"snapshot_id": id, "catalog_version": snapshot.CatalogVersion, "model_count": len(snapshot.Models), "association_summary": snapshot.RequestAssociations.Summary, "association_parser_version": models.RequestAssociationVersion, "published_automatically": false, "price_follow_checked": true})
+		observed, err := store.ObserveXiaoxiaoModelIDs(c.Request.Context(), ids)
+		if err != nil {
+			catalogError(c, err)
+			return
+		}
+		c.JSON(http.StatusCreated, gin.H{"model_count": len(ids), "added_ids": observed.Added, "removed_ids": observed.Removed, "published_automatically": false})
 	})
 }
 

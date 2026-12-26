@@ -65,7 +65,7 @@ func (s *Service) hostVideoResult(ctx context.Context, owner, job string, observ
 	if err != nil || len(data) == 0 {
 		return err
 	}
-	assets, err := s.ResultAssets.PutResultUntil(ctx, owner, job, tempassets.Upload{Field: "video", MIME: "video/mp4", Data: data}, time.Now().Add(time.Hour))
+	assets, err := s.ResultAssets.PutBatch(ctx, owner, job, []tempassets.Upload{{Field: "video", MIME: "video/mp4", Data: data}})
 	if err != nil {
 		return err
 	}

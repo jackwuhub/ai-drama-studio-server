@@ -154,6 +154,19 @@ func (r repository) generationAdmissionTime(ctx context.Context, userID, keyID s
 	return now, err
 }
 
+// A zero-priced media request requires an existing wallet without a hold.
+func (r repository) requireMediaWalletFunds(ctx context.Context, userID string, minimum wallet.Amount) error {
+	if minimum.Sign() != 0 {
+		return r.requireWalletFunds(ctx, userID, minimum)
+	}
+	var exists bool
+	err := r.tx.QueryRow(ctx, `SELECT true FROM public.wallets WHERE user_id=$1 FOR UPDATE`, userID).Scan(&exists)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return wallet.ErrInsufficientPoints
+	}
+	return err
+}
+
 func (r repository) requireWalletFunds(ctx context.Context, userID string, minimum wallet.Amount) error {
 	var funded bool
 	err := r.tx.QueryRow(ctx, `SELECT available_points>0 AND available_points >= $2::text::numeric

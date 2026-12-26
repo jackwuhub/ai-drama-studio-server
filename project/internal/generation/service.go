@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"ai-drama-studio-server/internal/channelmap"
 	"ai-drama-studio-server/internal/jobs"
 	"ai-drama-studio-server/internal/media"
 	"ai-drama-studio-server/internal/models"
@@ -217,6 +218,8 @@ type SubmitResult struct {
 }
 
 type dispatchContract struct {
+	PlatformOwned           bool                    `json:"platform_owned"`
+	ChannelMapping          *channelmap.Config      `json:"channel_mapping,omitempty"`
 	BillingMode             string                  `json:"billing_mode"`
 	ResponseUnit            pricing.Unit            `json:"response_billing_unit"`
 	XiaoxiaoStatement       *xiaoxiaoStatementTerms `json:"xiaoxiao_statement,omitempty"`
@@ -274,6 +277,9 @@ func readDispatchContract(d dispatchRecord, diagnostic bool) (dispatchContract, 
 	if json.Unmarshal(d.Constraints, &contract) != nil {
 		return contract, models.AICostUSDPricing{}, ErrAdmission
 	}
+	if contract.ChannelMapping != nil && (!contract.PlatformOwned || contract.ChannelMapping.Validate() != nil) {
+		return contract, models.AICostUSDPricing{}, ErrAdmission
+	}
 	if d.BillingMode != "" {
 		contract.BillingMode = d.BillingMode
 	}
@@ -324,25 +330,25 @@ func readDispatchContract(d dispatchRecord, diagnostic bool) (dispatchContract, 
 			return contract, models.AICostUSDPricing{}, ErrAdmission
 		}
 		contract.ResponseUnit = contract.XiaoxiaoVideo.BillingUnit
-	} else if statement {
+	} else if statement && !contract.PlatformOwned {
 		contract.ResponseUnit = models.XiaoxiaoExecutionBillingUnit(d.Capability)
 	}
 	if contract.XiaoxiaoFlexibleVideo && (!statement || d.Capability != "video_generation" ||
 		!(contract.XiaoxiaoConfiguredVideo || contract.XiaoxiaoVideo != nil && contract.XiaoxiaoVideo.Flexible)) {
 		return contract, models.AICostUSDPricing{}, ErrAdmission
 	}
-	if contract.XiaoxiaoConfiguredVideo && (!statement || d.Capability != "video_generation" || contract.XiaoxiaoVideo != nil ||
+	if contract.XiaoxiaoConfiguredVideo && ((!statement && !contract.PlatformOwned) || d.Capability != "video_generation" || contract.XiaoxiaoVideo != nil ||
 		contract.PlatformVideoPrompt == "" || contract.MediaInputTransport != "url") {
 		return contract, models.AICostUSDPricing{}, ErrAdmission
 	}
-	if (localResponse || statement) && d.Capability == "video_generation" && contract.XiaoxiaoVideo == nil && !contract.XiaoxiaoConfiguredVideo && d.Model != xiao.LegacyVideoModel {
+	if (localResponse || statement) && d.Capability == "video_generation" && contract.XiaoxiaoVideo == nil && !contract.XiaoxiaoConfiguredVideo && !contract.PlatformOwned && d.Model != xiao.LegacyVideoModel {
 		return contract, models.AICostUSDPricing{}, ErrAdmission
 	}
-	if localResponse && (contract.XiaoxiaoVideo == nil && models.XiaoxiaoExecutionProtocol(d.Model, d.Capability, d.Catalog) == "" ||
-		contract.ResponseUnit != "" && contract.ResponseUnit != contract.xiaoxiaoBillingUnit(d.Capability)) {
+	if localResponse && ((!contract.PlatformOwned && contract.XiaoxiaoVideo == nil && models.XiaoxiaoExecutionProtocol(d.Model, d.Capability, d.Catalog) == "") ||
+		!contract.PlatformOwned && contract.ResponseUnit != "" && contract.ResponseUnit != contract.xiaoxiaoBillingUnit(d.Capability)) {
 		return contract, models.AICostUSDPricing{}, ErrAdmission
 	}
-	if statement && !contract.XiaoxiaoConfiguredVideo && models.XiaoxiaoStatementExecutionProtocol(d.Model, d.Capability, d.Catalog) == "" {
+	if statement && !contract.PlatformOwned && !contract.XiaoxiaoConfiguredVideo && models.XiaoxiaoStatementExecutionProtocol(d.Model, d.Capability, d.Catalog) == "" {
 		return contract, models.AICostUSDPricing{}, ErrAdmission
 	}
 	if !localResponse && !statement && (contract.Billing.Group == "" || contract.Billing.QuotaPerUSD == 0 || !models.MatchesAICostExitScope(d.Scope, d.Capability, contract.Billing.Group)) {
@@ -354,7 +360,7 @@ func readDispatchContract(d dispatchRecord, diagnostic bool) (dispatchContract, 
 	if temp := contract.XiaoxiaoTemperatureDefault; temp != nil && (!localResponse && !statement || d.Capability != "text" || *temp < 0 || *temp > 2) {
 		return contract, models.AICostUSDPricing{}, ErrAdmission
 	}
-	if (localResponse || statement) && d.Capability == "image_generation" {
+	if (localResponse || statement) && d.Capability == "image_generation" && !contract.PlatformOwned {
 		if err := readXiaoxiaoImageQualityContract(d, &contract); err != nil {
 			return contract, models.AICostUSDPricing{}, err
 		}
@@ -444,6 +450,9 @@ func readDispatchContract(d dispatchRecord, diagnostic bool) (dispatchContract, 
 }
 
 func (c dispatchContract) xiaoxiaoBillingUnit(capability string) pricing.Unit {
+	if c.PlatformOwned && c.ResponseUnit != "" {
+		return c.ResponseUnit
+	}
 	if capability == "video_generation" && c.XiaoxiaoVideo != nil {
 		return c.XiaoxiaoVideo.BillingUnit
 	}
@@ -547,6 +556,39 @@ func prepareGeneration(req SubmitRequest) (map[string]json.RawMessage, PostpayRe
 	}
 	if len(req.Body) > requestlimit.GenerationBytes || json.Unmarshal(req.Body, &body) != nil || body == nil || body["model"] != nil {
 		return nil, PostpayRequest{}, ErrStoreInput
+	}
+	if body["reference_video"] != nil || body["reference_video_seconds"] != nil ||
+		body["first_frame"] != nil || body["last_frame"] != nil || body["reference_image"] != nil || body["reference_audio"] != nil {
+		return nil, PostpayRequest{}, ErrStoreInput
+	}
+	referenceVideoPresent := false
+	materialPricePresence := map[string]bool{}
+	if req.Capability == "video_generation" {
+		for name, raw := range body {
+			if dimension := models.VideoMaterialPriceDimension(name); dimension != "" {
+				var single string
+				var list []json.RawMessage
+				present := json.Unmarshal(raw, &single) == nil && strings.TrimSpace(single) != "" ||
+					json.Unmarshal(raw, &list) == nil && len(list) > 0
+				materialPricePresence[dimension] = materialPricePresence[dimension] || present
+			}
+			if kind, list := models.VideoMaterialSlot(name); kind == "video" {
+				if list {
+					var values []json.RawMessage
+					referenceVideoPresent = referenceVideoPresent || json.Unmarshal(raw, &values) == nil && len(values) > 0
+				} else {
+					var value string
+					referenceVideoPresent = referenceVideoPresent || json.Unmarshal(raw, &value) == nil && strings.TrimSpace(value) != ""
+				}
+			}
+		}
+		for _, file := range req.videoFiles {
+			kind, _ := models.VideoMaterialSlot(file.Field)
+			referenceVideoPresent = referenceVideoPresent || kind == "video"
+			if dimension := models.VideoMaterialPriceDimension(file.Field); dimension != "" {
+				materialPricePresence[dimension] = true
+			}
+		}
 	}
 	params := make(map[string]json.RawMessage)
 	endpoint := req.Capability
@@ -659,7 +701,7 @@ func prepareGeneration(req SubmitRequest) (map[string]json.RawMessage, PostpayRe
 		fingerprint, legacy = req.validationDigest, ""
 	}
 	parameters, _ := json.Marshal(params)
-	return body, PostpayRequest{ModelID: req.ModelID, AcceptedModel: req.AcceptedModel, Capability: req.Capability, Endpoint: endpoint, autoQuote: req.autoQuote && upscale == "", rawMedia: req.rawMedia != "", rawGeminiImage: req.rawMedia == RawGeminiImage, videoUpscale: upscale, legacyRequestFingerprint: legacy, ReserveRequest: ReserveRequest{
+	return body, PostpayRequest{ModelID: req.ModelID, AcceptedModel: req.AcceptedModel, Capability: req.Capability, Endpoint: endpoint, referenceVideoPresent: referenceVideoPresent, materialPricePresence: materialPricePresence, autoQuote: req.autoQuote && upscale == "", rawMedia: req.rawMedia != "", rawGeminiImage: req.rawMedia == RawGeminiImage, videoUpscale: upscale, legacyRequestFingerprint: legacy, ReserveRequest: ReserveRequest{
 		UserID: req.UserID, KeyID: req.KeyID, QuoteID: req.QuoteID, IdempotencyKey: req.IdempotencyKey,
 		RequestFingerprint: fingerprint, RequestParameters: parameters,
 	}}, nil
@@ -817,6 +859,21 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 	if err != nil {
 		return SubmitResult{}, err
 	}
+	var referenceSnapshots map[string][]byte
+	if admission.referenceVideoPresent {
+		enabled, err := s.referenceDurationTariff(ctx, admission)
+		if err != nil {
+			return SubmitResult{}, err
+		}
+		if enabled {
+			admission.referenceVideoSeconds, referenceSnapshots, err = measureReferenceVideos(ctx, body, req.videoFiles)
+			if err != nil {
+				// Duration is provisional. Missing media metadata must not
+				// prevent submission or final supplier-statement reconciliation.
+				admission.referenceVideoSeconds, referenceSnapshots = 0, nil
+			}
+		}
+	}
 	admission.textStream = req.Capability == "text" && bytes.Equal(body["stream"], []byte("true"))
 	if exit, ok := s.upstreamClients(models.XiaoxiaoCatalogScope); ok && exit.XiaoxiaoStatement != nil {
 		admission.xiaoxiaoQuotaPerCNY = exit.XiaoxiaoQuotaPerCNY
@@ -931,7 +988,7 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 		}
 		return d.result(true), nil
 	}
-	if s.XiaoxiaoOnly && (job.CredentialScope != models.XiaoxiaoCatalogScope || job.priceSource.BillingMode != models.BillingXiaoxiaoStatement) {
+	if s.XiaoxiaoOnly && job.CredentialScope != models.XiaoxiaoCatalogScope {
 		return SubmitResult{}, ErrAdmission
 	}
 	var validationPrompt string
@@ -946,6 +1003,10 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 		LedgerPriced: job.priceSource.PriceMultiplier != "" && job.priceSource.BillingMode != models.BillingResponseUsage,
 		BillingMode:  job.priceSource.BillingMode, XiaoxiaoTerms: job.xiaoxiaoTerms}
 	contract, upstreamPrice, err := readContract(d)
+	if s.XiaoxiaoOnly && job.priceSource.BillingMode != models.BillingXiaoxiaoStatement &&
+		!(contract.PlatformOwned && job.priceSource.BillingMode == models.BillingResponseUsage) {
+		return SubmitResult{}, ErrAdmission
+	}
 	responseBilling := contract.BillingMode == models.BillingResponseUsage
 	statementBilling := contract.XiaoxiaoStatement != nil
 	contract.ResponseUnit = job.Price.Rule.Unit
@@ -1007,6 +1068,14 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 			return SubmitResult{}, err
 		}
 	}
+	if contract.PlatformOwned && job.Price.Rule.Unit == pricing.Image {
+		var frozen map[string]json.RawMessage
+		if json.Unmarshal(job.rawParameters, &frozen) != nil || frozen["count"] == nil {
+			return SubmitResult{}, ErrAdmission
+		}
+		body["n"] = frozen["count"]
+		delete(body, "count")
+	}
 	if req.rawMedia != "" {
 		req.rawMediaPassthrough = d.Scope == models.XiaoxiaoCatalogScope && req.rawMedia != RawGeminiImage
 		req.rawSourceResolver = s.rawSourceResolver
@@ -1061,7 +1130,7 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 		return SubmitResult{}, ErrServiceUnavailable
 	}
 	var skillTrace skills.SkillTrace
-	if req.CreativeContext != nil {
+	if req.CreativeContext != nil || req.Skill != nil && req.TextProtocol != "" {
 		skillTrace.EnableContextManifest()
 	}
 	// An explicitly supplied path list is authoritative, including an empty
@@ -1090,6 +1159,9 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 		if len(skillTrace.ManifestHeaders()) == 0 {
 			return SubmitResult{}, ErrStoreInput
 		}
+	}
+	if req.Skill != nil && req.TextProtocol != "" && len(skillTrace.ManifestHeaders()) == 0 {
+		return SubmitResult{}, ErrStoreInput
 	}
 	if req.ValidationSkillID != "" {
 		if req.Capability == "text" {
@@ -1181,7 +1253,7 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 			return SubmitResult{}, err
 		}
 	}
-	if d.Scope == models.XiaoxiaoCatalogScope && d.Capability == "text" {
+	if d.Scope == models.XiaoxiaoCatalogScope && d.Capability == "text" && !contract.PlatformOwned {
 		if err := validateXiaoxiaoProductionChat(d.Model, req.TextProtocol, textWire, statementBilling, body); err != nil {
 			return SubmitResult{}, err
 		}
@@ -1206,8 +1278,15 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 			}
 		}
 	}()
+	if len(referenceSnapshots) > 0 {
+		if s.TemporaryAssets != nil {
+			stagedInputIDs, _ = stageReferenceSnapshots(ctx, s.TemporaryAssets, req.UserID, job.JobID, body, referenceSnapshots)
+		}
+	}
 	if (contract.MediaInputTransport == "url" && d.Capability != "text" || req.rawMediaPassthrough && d.Capability == "video_generation") && !(req.rawMediaPassthrough && d.Capability == "image_edit") {
-		stagedInputIDs, err = stageHostedInputs(ctx, s.TemporaryAssets, req.UserID, job.JobID, d.Capability, body, req.videoFiles, reference, extension)
+		var additional []string
+		additional, err = stageHostedInputs(ctx, s.TemporaryAssets, req.UserID, job.JobID, d.Capability, body, req.videoFiles, reference, extension)
+		stagedInputIDs = append(stagedInputIDs, additional...)
 		if err != nil {
 			return SubmitResult{}, err
 		}
@@ -1312,7 +1391,12 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 		work, cancel = context.WithTimeout(context.WithoutCancel(ctx), 3*time.Minute)
 	}
 	defer cancel()
+	if contract.ChannelMapping != nil {
+		work = channelmap.With(work, *contract.ChannelMapping)
+	}
 	if req.rawMediaPassthrough {
+		work = upstreammedia.WithImageBatch(work, 16)
+	} else if job.Price.Rule.Unit == pricing.Image {
 		work = upstreammedia.WithImageBatch(work, 16)
 	} else if contract.XiaoxiaoImageBatchMax > 0 {
 		work = upstreammedia.WithImageBatch(work, contract.XiaoxiaoImageBatchMax)
@@ -1491,20 +1575,28 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 				"cause", mediaSubmissionDiagnostic(submitErr), "has_upstream_request_id", d.RequestID != "", "has_upstream_task_id", d.TaskID != "")
 		}
 	}
-	var hostedImage bool
+	var hostedImage, imageHostingFailed bool
 	if submitErr == nil && d.Scope == models.XiaoxiaoCatalogScope && (d.Capability == "image_generation" || d.Capability == "image_edit") {
 		if stored, storeErr := s.storeGeneratedImages(work, req.UserID, d.JobID, img); storeErr == nil {
 			hostedImage = len(img.ImageBytes()) > 0
 			img = stored
-		} else if len(img.ImageBytes()) > 0 {
-			// Preserve the original response if hosting is unavailable.
-			slog.WarnContext(work, "generated image hosting unavailable", "job_id", d.JobID)
+		} else {
+			imageHostingFailed = len(img.ImageBytes()) > 0
+			for _, output := range img.AdditionalImages() {
+				imageHostingFailed = imageHostingFailed || len(output.Bytes) > 0
+			}
+			if imageHostingFailed {
+				slog.WarnContext(work, "generated image hosting unavailable", "job_id", d.JobID)
+			}
 		}
 	}
 	var observation *observedGeneration
 	var observationErr error
 	if submitErr == nil && !failedUpstream(upstreamStatus) {
 		observation, observationErr = synchronousObservation(d, contract, job.Price.Rule, img, text, req.rawMedia != "")
+		if imageHostingFailed {
+			observation, observationErr = nil, ErrEvidence
+		}
 		if observation != nil && d.Capability == "text" {
 			streaming := req.TextProtocol == "" || textWire.streaming
 			observation.Stream = &streaming
@@ -1530,7 +1622,7 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 				observation, observationErr = nil, ErrEvidence
 			} else {
 				observation.ResultWidth, observation.ResultHeight = width, height
-				if contract.XiaoxiaoImageBatchMax > 0 && req.rawMedia != "" {
+				if (contract.XiaoxiaoImageBatchMax > 0 || job.Price.Rule.Unit == pricing.Image) && req.rawMedia != "" {
 					batchImages = append(batchImages, result)
 					total := len(result)
 					for _, output := range img.AdditionalImages() {
@@ -1672,10 +1764,10 @@ func synchronousObservation(d dispatchRecord, contract dispatchContract, rule pr
 		if u := text.Usage; validTextUsageTotals(u) {
 			observation.InputTokens, observation.OutputTokens = &u.PromptTokens, &u.CompletionTokens
 		}
-		if d.LedgerPriced {
-			if rule.Unit == pricing.Request {
-				observation.Usage = pricing.Usage{Requests: 1}
-			} else if usage, usageErr := textUsage(text); usageErr == nil {
+		if rule.Unit == pricing.Request {
+			observation.Usage = pricing.Usage{Requests: 1}
+		} else if d.LedgerPriced {
+			if usage, usageErr := textUsage(text); usageErr == nil {
 				observation.Usage = usage
 			}
 		} else {
@@ -1703,6 +1795,9 @@ func synchronousObservation(d dispatchRecord, contract dispatchContract, rule pr
 		observation, err = imageObservation(d, contract, img)
 		if err != nil {
 			return nil, err
+		}
+		if rule.Unit == pricing.Image {
+			observation.Usage = pricing.Usage{Images: uint64(1 + len(img.AdditionalImages()))}
 		}
 		if d.TaskID == "" && observation.Reference == "inline-image" {
 			// Without a task or URL, only the original native response can

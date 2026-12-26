@@ -64,7 +64,7 @@ func (s *Service) MediaURL(ctx context.Context, owner, key, job string) (string,
 	if mime != "video/mp4" || media.ValidateVideo(data) != nil {
 		return "", ErrEvidence
 	}
-	assets, err := s.ResultAssets.PutResultUntil(ctx, owner, job, tempassets.Upload{Field: "video", MIME: mime, Data: data}, time.Now().Add(time.Hour))
+	assets, err := s.ResultAssets.PutBatch(ctx, owner, job, []tempassets.Upload{{Field: "video", MIME: mime, Data: data}})
 	if err != nil {
 		return "", err
 	}

@@ -85,6 +85,7 @@ func storedOperatorRequestProtocol(raw []byte) string {
 }
 
 func marshalOperatorTemplate(template Template, requestProtocol string) ([]byte, error) {
+	template.PlatformOwned = true
 	return json.Marshal(struct {
 		Template
 		Protocol string `json:"operator_request_protocol,omitempty"`

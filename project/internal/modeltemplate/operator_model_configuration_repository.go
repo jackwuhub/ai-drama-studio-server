@@ -40,6 +40,7 @@ type OperatorModelConfigurationView struct {
 	Template              Template                     `json:"template"`
 	PublicDescription     string                       `json:"public_description"`
 	BillingUnit           string                       `json:"billing_unit,omitempty"`
+	ReferenceRule         *pricing.Rule                `json:"reference_rule,omitempty"`
 	PricingRule           *pricing.Rule                `json:"pricing_rule,omitempty"`
 	PublicationReady      bool                         `json:"publication_ready"`
 	PricePreview          *models.OperatorPricePreview `json:"price_preview,omitempty"`
@@ -90,6 +91,7 @@ func operatorModelView(ctx context.Context, tx pgx.Tx, id operatorModelIdentity,
 			v.Template.Capabilities = []Capability{}
 		}
 	}
+	v.ReferenceRule = models.PlatformReferencePrice(c.UpstreamReference)
 	v.RequestProtocol, v.RequestProtocols = requestProtocolsForView(v.Template, c.Specification)
 	if v.RequestProtocols == nil {
 		v.RequestProtocols = []string{}
@@ -188,7 +190,7 @@ func (s *Service) UpdateOperatorModel(ctx context.Context, operator, publicModel
 	if s == nil || s.pool == nil {
 		return OperatorModelConfigurationView{}, ErrStorage
 	}
-	if input.ExpectedRevision < 0 || input.MarkupPercent != nil && input.PricingRule != nil ||
+	if input.ExpectedRevision < 0 || input.MarkupPercent != nil && input.PricingRule != nil && input.PriceMode != models.XiaoxiaoPriceFollow ||
 		input.ExpectedCatalogSequence < 0 || input.ExpectedCatalogSequence != 0 && input.MarkupPercent == nil ||
 		(input.ExpectedRevision == 0) != (input.LegacyPriceVersionID != "") ||
 		(input.ExpectedStatus != "draft" && input.ExpectedStatus != "unpublished" && input.ExpectedStatus != "published") {

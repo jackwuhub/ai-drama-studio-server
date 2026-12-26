@@ -211,20 +211,25 @@ func (s *Service) Lookup(operator, key string) (Receipt, error) {
 }
 
 func (s *Service) Content(operator, id string) ([]byte, string, error) {
+	data, mime, _, err := s.Preview(operator, id)
+	return data, mime, err
+}
+
+func (s *Service) Preview(operator, id string) ([]byte, string, time.Time, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	j, err := s.read(operator, id)
 	if err != nil {
-		return nil, "", err
+		return nil, "", time.Time{}, err
 	}
 	if j.SkillApplied || !j.MediaReady {
-		return nil, "", ErrNotFound
+		return nil, "", time.Time{}, ErrNotFound
 	}
 	data, err := os.ReadFile(s.path(operator, id) + ".media")
 	if err != nil {
-		return nil, "", ErrNotFound
+		return nil, "", time.Time{}, ErrNotFound
 	}
-	return data, j.MIME, nil
+	return data, j.MIME, j.Expires, nil
 }
 
 func (s *Service) Start(ctx context.Context, operator, key, model, mode string) (Receipt, error) {

@@ -32,6 +32,15 @@ func WailsRemoteStages() []WailsStage {
 	return stages
 }
 
+func wailsRemoteStage(id string) (WailsStage, bool) {
+	for _, stage := range WailsRemoteStages() {
+		if stage.ID == id {
+			return stage, true
+		}
+	}
+	return WailsStage{}, false
+}
+
 var wailsSourceHeadings = map[string]string{
 	"novel": "小说 / 故事改编", "idea": "一句话灵感", "poem": "诗歌 / 歌词",
 	"news": "新闻 / 真实事件", "sequel": "续写 / 下一季", "script": "成品剧本",
@@ -96,27 +105,49 @@ func (s ManualStore) WailsRemoteOptions(ctx context.Context, stage, phase, mode,
 	if stage == "video_prompt" || phase == WailsPhotographyPhase {
 		return s.WailsSceneOptions(ctx, stage, phase, assetKind)
 	}
-	out := []WailsOption{}
-	var keys []string
-	for _, option := range wailsOptions() {
-		if wailsRemoteKind(stage, mode, option.Kind) {
-			out, keys = append(out, option), append(keys, option.key)
-		}
+	if stage == "storyboard" || stage == "derivatives" || mode == "script" {
+		return []WailsOption{}, nil
 	}
-	if len(out) == 0 {
+	if stage == "entities" {
+		remote, _ := wailsRemoteStage(stage)
+		builtin, err := s.builtinWailsOptions(ctx)
+		if err != nil {
+			return nil, err
+		}
+		custom, err := s.customWailsOptions(ctx)
+		if err != nil {
+			return nil, err
+		}
+		candidates := append(builtin, custom...)
+		var keys []string
+		for _, option := range candidates {
+			if !option.custom && option.supportsStage(remote) {
+				keys = append(keys, option.key)
+			}
+		}
+		found, err := s.availableManualKeys(ctx, keys)
+		if err != nil {
+			return nil, err
+		}
+		out := []WailsOption{}
+		for _, option := range candidates {
+			if option.supportsStage(remote) && (option.custom || found[option.key]) {
+				out = append(out, option)
+			}
+		}
 		return out, nil
 	}
-	found, err := s.availableManualKeys(ctx, keys)
+	options, err := s.WailsSceneOptions(ctx, stage, phase, assetKind)
 	if err != nil {
 		return nil, err
 	}
-	available := out[:0]
-	for _, option := range out {
-		if found[option.key] {
-			available = append(available, option)
+	out := []WailsOption{}
+	for _, option := range options {
+		if wailsRemoteKind(stage, mode, option.Kind) {
+			out = append(out, option)
 		}
 	}
-	return available, nil
+	return out, nil
 }
 
 func (s ManualStore) assembleWailsRemote(ctx context.Context, req StageRequest) (string, error) {
@@ -127,6 +158,9 @@ func (s ManualStore) assembleWailsRemote(ctx context.Context, req StageRequest) 
 		return "", ErrInvalidManual
 	}
 	if len(req.OptionIDs) > 4 {
+		return "", ErrInvalidManual
+	}
+	if req.Stage == "storyboard" && req.Phase == "draft" && len(req.OptionIDs) != 0 {
 		return "", ErrInvalidManual
 	}
 	if req.Stage == "asset_prompt" || req.Stage == "video_prompt" {
@@ -193,14 +227,21 @@ func (s ManualStore) assembleWailsRemote(ctx context.Context, req StageRequest) 
 	var labelOptions []WailsOption
 	var storyPath string
 	picks := map[string]WailsOption{}
+	stage, _ := wailsRemoteStage(req.Stage)
 	for _, id := range req.OptionIDs {
-		opt, ok := wailsOption(id)
-		if !ok || picks[opt.Kind].ID != "" || !wailsRemoteKind(req.Stage, mode, opt.Kind) {
+		opt, err := s.resolveWailsOption(ctx, id)
+		if err != nil {
+			return "", err
+		}
+		if !opt.supportsStage(stage) || picks[opt.Kind].ID != "" || !wailsRemoteKind(req.Stage, mode, opt.Kind) {
 			return "", ErrInvalidManual
 		}
 		picks[opt.Kind] = opt
+		if opt.Kind == "art" && req.Trace != nil && req.Trace.selectedArt != nil {
+			req.Trace.selectedArt[CanonicalManualKey(opt.key)] = id
+		}
 	}
-	if pick := picks["story"]; pick.ID != "" {
+	if pick := picks["story"]; pick.ID != "" && !pick.custom {
 		storyPath = strings.TrimSuffix(pick.key, "/narrative")
 	}
 	creative := (req.Stage == "outline" || req.Stage == "script") && mode != "script"
@@ -231,6 +272,8 @@ func (s ManualStore) assembleWailsRemote(ctx context.Context, req StageRequest) 
 		if storyPath != "" {
 			keys = append(keys, storyPath+"/narrative")
 			required = append(required, storyPath+"/narrative")
+		} else if pick := picks["story"]; pick.custom {
+			keys, required = append(keys, pick.key), append(required, pick.key)
 		}
 		if mode == "idea" {
 			keys = append(keys, idea)
@@ -303,7 +346,9 @@ func (s ManualStore) assembleWailsRemote(ctx context.Context, req StageRequest) 
 		}
 		if req.Stage == "entities" {
 			if key == picks["art"].key {
-				m.Body, m.Part = wailsMedium(m.Body), "asset_medium"
+				if medium := wailsMedium(m.Body); medium != "" {
+					m.Body, m.Part = medium, "asset_medium"
+				}
 			} else if key == picks["story"].key {
 				m.Body, m.Part = wailsOpeningLines(m.Body), "genre_intro"
 			}

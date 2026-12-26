@@ -2,6 +2,9 @@ package httpapi
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -58,7 +61,7 @@ func TestSkillSceneHTTP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `UPDATE public.wallets SET available_points=10 WHERE user_id=$1`, user.ID); err != nil {
+	if _, err := pool.Exec(ctx, `UPDATE public.wallets SET available_points=1000 WHERE user_id=$1`, user.ID); err != nil {
 		t.Fatal(err)
 	}
 	seedSkillSceneModel(t, ctx, pool, operator.ID)
@@ -80,6 +83,16 @@ func TestSkillSceneHTTP(t *testing.T) {
 		"core/15_prose_policy":                      "## 大纲与剧本的语体\nPRIVATE_WRITER_TONE\n## 其他\nPRIVATE_NOT_WRITER_TONE",
 		"core/12_source_modes":                      "## 小说 / 故事改编\nPRIVATE_NOVEL_RULE\n## 新闻 / 真实事件\nPRIVATE_NEWS_RULE",
 		"core/30_screenwriter":                      "PRIVATE_SCREENWRITER",
+		"core/10_outline_architect":                 "PRIVATE_OUTLINE",
+		"core/13_idea_development.md":               "PRIVATE_IDEA",
+		"core/16_script_ingest":                     "PRIVATE_INGEST",
+		"core/17_script_split":                      "PRIVATE_SPLIT",
+		"core/entity_character_design":              "PRIVATE_ENTITIES",
+		"core/25_derivative_assets":                 "PRIVATE_DERIVATIVES",
+		"vprompt/generic":                           "## 定稿提示词精修\nPRIVATE_VIDEO_GENERIC",
+		"vprompt/kling":                             "## 定稿提示词精修\nPRIVATE_VIDEO_KLING",
+		"vprompt/performance":                       "## 定稿提示词精修\nPRIVATE_VIDEO_PERFORMANCE",
+		"library/combat/action-staging.md":          "PRIVATE_STAGING",
 		"library/directing/opening-rules.md":        "PRIVATE_FIRST_EPISODE",
 		"library/cinema/_base":                      baseMotion + "\n\n## 附录 C\n" + baseStill,
 		"library/cinema/_nature":                    "PRIVATE_CAMERA_NATURE",
@@ -102,6 +115,7 @@ func TestSkillSceneHTTP(t *testing.T) {
 		return skillSceneTransport(func(req *http.Request) (*http.Response, error) {
 			var body struct {
 				Model    string
+				Stream   bool
 				Skill    json.RawMessage
 				Messages []struct{ Role, Content string }
 			}
@@ -109,10 +123,22 @@ func TestSkillSceneHTTP(t *testing.T) {
 				t.Fatal(err)
 			}
 			if req.Method != http.MethodPost || req.URL.Path != "/v1/chat/completions" || body.Model != "scene-upstream" || len(body.Skill) != 0 ||
-				len(body.Messages) != 2 || body.Messages[0].Role != "system" || body.Messages[1].Role != "user" || body.Messages[1].Content != userPrompt {
+				len(body.Messages) < 1 || body.Messages[len(body.Messages)-1].Role != "user" || body.Messages[len(body.Messages)-1].Content != userPrompt {
 				t.Fatalf("incorrect outbound request: %s %s %+v", req.Method, req.URL.Path, body)
 			}
-			dispatched = append(dispatched, body.Messages[0].Content)
+			var system string
+			for _, message := range body.Messages[:len(body.Messages)-1] {
+				if message.Role != "system" {
+					t.Fatalf("unexpected message role: %s", message.Role)
+				}
+				system += message.Content
+			}
+			dispatched = append(dispatched, system)
+			if body.Stream {
+				response := "data: {\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"mock completion\"}}]}\n\n" +
+					"data: {\"object\":\"chat.completion.chunk\",\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":20,\"total_tokens\":30}}\n\ndata: [DONE]\n\n"
+				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(response))}, nil
+			}
 			response := `{"id":"mock-response","object":"chat.completion","model":"scene-upstream","choices":[{"index":0,"message":{"role":"assistant","content":"mock completion"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":20,"total_tokens":30}}`
 			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(response))}, nil
 		})
@@ -124,9 +150,12 @@ func TestSkillSceneHTTP(t *testing.T) {
 	router := NewBusinessRouter(slog.New(slog.NewTextHandler(io.Discard, nil)), pool.Ping, authn, BusinessServices{
 		Manuals: &manuals, Keys: keys, Generation: service, PublicModels: models.NewPublicStore(pool),
 	})
+	requestNumber := 0
 	request := func(method, path, token, body string, status int) *httptest.ResponseRecorder {
 		t.Helper()
+		requestNumber++
 		r := httptest.NewRequest(method, path, strings.NewReader(body)).WithContext(ctx)
+		r.Header.Set("Idempotency-Key", "skill-scene-"+strconv.Itoa(requestNumber))
 		if token != "" {
 			r.Header.Set("Authorization", "Bearer "+token)
 		}
@@ -174,6 +203,11 @@ func TestSkillSceneHTTP(t *testing.T) {
 		}
 	}
 	request(http.MethodGet, "/api/v1/skills?stage=asset_prompt&phase=photography", userToken, "", http.StatusUnprocessableEntity)
+	request(http.MethodGet, "/api/v1/skills/stages", userToken, "", http.StatusOK)
+	w := request(http.MethodGet, "/api/v1/skills/options?stage=storyboard", userToken, "", http.StatusOK)
+	if !strings.Contains(w.Body.String(), cameraID) || strings.Contains(w.Body.String(), "PRIVATE_") {
+		t.Fatal("legacy catalog did not return safe photography options")
+	}
 
 	const library = "/api/v1/admin/skill-library"
 	detail := library + "?path=" + url.QueryEscape(standalonePath)
@@ -181,7 +215,7 @@ func TestSkillSceneHTTP(t *testing.T) {
 		request(http.MethodGet, path, "", "", http.StatusUnauthorized)
 		request(http.MethodGet, path, userToken, "", http.StatusUnauthorized)
 	}
-	w := request(http.MethodGet, library, operatorToken, "", http.StatusOK)
+	w = request(http.MethodGet, library, operatorToken, "", http.StatusOK)
 	var list skills.ManualLibrary
 	decode(w, &list)
 	if w.Header().Get("Cache-Control") != "no-store" || strings.Contains(w.Body.String(), "PRIVATE_") || strings.Contains(w.Body.String(), `"body"`) ||
@@ -247,6 +281,76 @@ func TestSkillSceneHTTP(t *testing.T) {
 			if strings.Contains(dispatched[i], marker) {
 				t.Errorf("%s: unrelated content in outbound system prompt: %s", tc.selection, marker)
 			}
+		}
+	}
+
+	// Exercise every published scene through authentication, database-backed
+	// assembly, the gateway and a local upstream in both response modes.
+	for _, tc := range []struct {
+		name, skill, marker string
+	}{
+		{"outline novel", `{"stage":"outline","source_mode":"novel","option_ids":["story.wuxia"]}`, "PRIVATE_OUTLINE"},
+		{"outline idea", `{"stage":"outline","source_mode":"idea"}`, "PRIVATE_IDEA"},
+		{"outline script", `{"stage":"outline","source_mode":"script"}`, "PRIVATE_SPLIT"},
+		{"script first", `{"stage":"script","source_mode":"novel","episode":1,"option_ids":["story.wuxia","art.ink-wash","era.tang","cinema.ozu-low-angle"]}`, "PRIVATE_FIRST_EPISODE"},
+		{"script later", `{"stage":"script","source_mode":"novel","episode":2}`, "PRIVATE_SCREENWRITER"},
+		{"script idea", `{"stage":"script","source_mode":"idea"}`, "PRIVATE_IDEA"},
+		{"script poem", `{"stage":"script","source_mode":"poem"}`, "PRIVATE_SCREENWRITER"},
+		{"script news", `{"stage":"script","source_mode":"news"}`, "PRIVATE_SCREENWRITER"},
+		{"script sequel", `{"stage":"script","source_mode":"sequel"}`, "PRIVATE_SCREENWRITER"},
+		{"script ingest", `{"stage":"script","source_mode":"script"}`, "PRIVATE_INGEST"},
+		{"entities", `{"stage":"entities","option_ids":["story.wuxia","art.ink-wash","era.tang"]}`, "PRIVATE_ENTITIES"},
+		{"derivatives", `{"stage":"derivatives"}`, "PRIVATE_DERIVATIVES"},
+		{"draft", `{"stage":"storyboard","phase":"draft"}`, ""},
+		{"photography", `{"stage":"storyboard","phase":"photography","option_ids":["cinema.ozu-low-angle"]}`, camera},
+		{"direct photography", `{"stage":"storyboard","phase":"direct_photography","option_ids":["cinema.ozu-low-angle"]}`, camera},
+		{"character", `{"stage":"asset_prompt","asset_kind":"character","option_ids":["art.ink-wash","era.tang"]}`, "PRIVATE_ASSET_FIDELITY"},
+		{"scene", `{"stage":"asset_prompt","asset_kind":"scene","option_ids":["art.ink-wash","cinema.ozu-low-angle"]}`, sceneArt},
+		{"prop", `{"stage":"asset_prompt","asset_kind":"prop","option_ids":["art.ink-wash"]}`, "PRIVATE_ASSET_FIDELITY"},
+		{"video generic", `{"stage":"video_prompt","phase":"locked_refinement"}`, "PRIVATE_VIDEO_GENERIC"},
+		{"video selected", `{"stage":"video_prompt","phase":"locked_refinement","option_ids":["video_profile.kling"]}`, "PRIVATE_VIDEO_KLING"},
+	} {
+		for _, stream := range []bool{false, true} {
+			before := len(dispatched)
+			body := `{"model":"scene-public","stream":` + strconv.FormatBool(stream) + `,"messages":[{"role":"user","content":"` + userPrompt + `"}],"skill":` + tc.skill + `}`
+			w := request(http.MethodPost, "/v1/chat/completions", key.Secret, body, http.StatusOK)
+			if len(dispatched) != before+1 || tc.marker != "" && !strings.Contains(dispatched[before], tc.marker) ||
+				strings.Contains(w.Body.String(), "PRIVATE_") || !strings.Contains(w.Body.String(), "mock completion") {
+				t.Fatalf("%s stream=%v: incorrect dispatch or response", tc.name, stream)
+			}
+			if stream && !strings.Contains(w.Body.String(), "data: [DONE]") {
+				t.Fatalf("%s: missing SSE completion: %s", tc.name, w.Body)
+			}
+			raw, err := base64.RawURLEncoding.DecodeString(w.Header().Get("X-Skill-Manifest"))
+			digest := sha256.Sum256(raw)
+			if err != nil || !json.Valid(raw) || w.Header().Get("X-Skill-Manifest-Sha256") != hex.EncodeToString(digest[:]) {
+				t.Fatalf("%s stream=%v: invalid manifest", tc.name, stream)
+			}
+		}
+	}
+	for _, invalid := range []string{
+		`{"stage":"storyboard","phase":"draft","option_ids":["cinema.ozu-low-angle"]}`,
+		`{"stage":"asset_prompt","asset_kind":"character","option_ids":["cinema.ozu-low-angle"]}`,
+		`{"stage":"script","source_mode":"script","option_ids":["story.wuxia"]}`,
+		`{"stage":"video_prompt","phase":"locked_refinement","option_ids":["art.ink-wash"]}`,
+	} {
+		before := len(dispatched)
+		body := `{"model":"scene-public","messages":[{"role":"user","content":"` + userPrompt + `"}],"skill":` + invalid + `}`
+		request(http.MethodPost, "/v1/chat/completions", key.Secret, body, http.StatusBadRequest)
+		if len(dispatched) != before {
+			t.Fatal("invalid scene was dispatched")
+		}
+	}
+	for _, skill := range []string{
+		`{"stage":"script","source_mode":"script"}`,
+		`{"stage":"storyboard","option_ids":["cinema.ozu-low-angle"]}`,
+		`{"stage":"video_prompt","option_ids":["video_profile.kling"]}`,
+	} {
+		before := len(dispatched)
+		body := `{"model_id":"scene-public","capability":"text","body":{"stream":true,"messages":[{"role":"user","content":"` + userPrompt + `"}]},"skill":` + skill + `}`
+		w := request(http.MethodPost, "/v1/generations", key.Secret, body, http.StatusOK)
+		if len(dispatched) != before+1 || !strings.Contains(w.Body.String(), "event: result") || !strings.Contains(w.Body.String(), "mock completion") {
+			t.Fatalf("legacy stream failed for %s", skill)
 		}
 	}
 }

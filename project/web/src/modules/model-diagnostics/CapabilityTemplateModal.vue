@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { singleVideoReferenceFields, videoReferenceGroups, videoReferenceKind } from '../../shared/video-reference-fields.ts'
 import { computed, onMounted, ref, watch } from 'vue'
-import type { ApiClient } from '../../api/client'
-import type { CapabilityField, CapabilityInput, CapabilityRule, CapabilitySaveStatus, CapabilitySuggestion, CapabilityTemplate, CreateOperatorModelResult, ModelCapability, OperatorModelConfiguration, OperatorModelStatus } from '../../api/model-templates'
+import { FileImageOutlined, FileTextOutlined, PictureOutlined, PlaySquareOutlined, VideoCameraOutlined, AppstoreOutlined } from '@ant-design/icons-vue'
+import { ApiError, type ApiClient } from '../../api/client'
+import type { CapabilityField, CapabilityInput, CapabilitySaveStatus, CapabilitySuggestion, CapabilityTemplate, CreateOperatorModelResult, ModelCapability, OperatorModelConfiguration, OperatorModelStatus } from '../../api/model-templates'
 import type { UpstreamCatalogModel, UpstreamModelType } from '../../api/types'
 import { formatBusinessNumber } from '../../shared/business-number'
 import { withoutTextImageFields } from './text-model-fields'
+import { isImageBatchField } from './image-price-unit'
 import { xiaoxiaoChoices, xiaoxiaoFields, xiaoxiaoNumericLimits, xiaoxiaoPilot, xiaoxiaoPilotCapability } from './xiaoxiao-pilot'
 import { xiaoxiaoDraftParameters, xiaoxiaoDraftVideoInputs, xiaoxiaoParameterEvidence, xiaoxiaoVideoContract, xiaoxiaoVideoContractFields, xiaoxiaoVideoContractInputs, xiaoxiaoVideoSlot, xiaoxiaoVideoSlots, type XiaoxiaoVideoSlot } from './xiaoxiao-catalog'
 
@@ -14,7 +16,7 @@ const props = defineProps<{
   modelId: string; modelType?: UpstreamModelType; snapshotId?: string; importModelId?: string; published?: boolean; embedded?: boolean; publicDescription?: string
   loadConfiguration?: () => Promise<OperatorModelConfiguration>; saveConfiguration?: (template: CapabilityTemplate) => Promise<OperatorModelConfiguration>
   createConfiguration?: (template: CapabilityTemplate) => Promise<CreateOperatorModelResult>; initialProtocol?: string; saveBlocked?: boolean
-  xiaoxiaoModelId?: string; catalogModel?: UpstreamCatalogModel
+  xiaoxiaoModelId?: string; catalogModel?: UpstreamCatalogModel; platformConfigured?: boolean
 }>()
 const emit = defineEmits<{ busy: [busy: boolean]; saved: [status: CapabilitySaveStatus, description?: string]; created: [result: CreateOperatorModelResult]; cancel: [] }>()
 const { modelId, snapshotId } = props
@@ -28,7 +30,7 @@ const unsaved = ref(false), savedModelType = ref<UpstreamModelType>()
 const savedStatus = ref<OperatorModelStatus>()
 const savedProtocol = ref<string>()
 const creationCommitted = ref(false)
-const unrestrictedEditor = computed(() => !!(props.saveConfiguration || props.createConfiguration))
+const unrestrictedEditor = computed(() => !!props.platformConfigured)
 const requestProtocol = computed(() => props.initialProtocol ?? savedProtocol.value)
 const catalogVideoHint = computed(() => xiaoxiaoVideoContract(props.catalogModel, props.xiaoxiaoModelId, requestProtocol.value))
 const descriptionRules = computed(() => xiaoxiaoParameterEvidence(props.catalogModel))
@@ -47,6 +49,11 @@ const modelType = computed(() => savedModelType.value ?? props.modelType ?? cata
 const showHistoricalEvidence = computed(() => !!snapshotId && snapshotId !== catalogDefault.value?.snapshot_id)
 const catalogEvidence = computed(() => suggestion.value ?? catalogDefault.value)
 const modelTypeLabels: Record<UpstreamModelType, string> = { text: '文本模型', image: '图片模型', video: '视频模型', other: '类型待确认' }
+const modelTypeIcons = { text: FileTextOutlined, image: PictureOutlined, video: VideoCameraOutlined, other: AppstoreOutlined }
+const modeIcons: Record<string, typeof FileTextOutlined> = {
+  '文生图': PictureOutlined, '图生图': FileImageOutlined, '文生视频': VideoCameraOutlined,
+  '图生视频': FileImageOutlined, '视频生视频': PlaySquareOutlined, '参考素材生视频': AppstoreOutlined,
+}
 const capabilityIds: Record<UpstreamModelType, ModelCapability['id'][]> = {
   text: ['text_chat', 'text_responses', 'text_claude', 'text_gemini'], image: ['image_generation'], video: ['video_generation'], other: [],
 }
@@ -70,7 +77,7 @@ const catalogImageParameters = computed(() => xiaoxiaoImage.value && props.catal
   : [])
 const catalogImageField = (name: string) => catalogImageParameters.value.find(field => field.name === name)
 const legacyPilotImageSize = (name: string) => name === 'size' && !!pilot.value && !props.catalogModel?.upstream_spec.parameter_evidence
-const xiaoxiaoVideo = computed(() => !!props.xiaoxiaoModelId && current.value?.id === 'video_generation')
+const xiaoxiaoVideo = computed(() => !props.platformConfigured && !!props.xiaoxiaoModelId && current.value?.id === 'video_generation')
 const xiaoxiaoVideoInputs = computed(() => {
   if (catalogVideoHint.value?.frames_only) {
     return new Map<XiaoxiaoVideoSlot, CapabilityInput>(xiaoxiaoVideoContractInputs(catalogVideoHint.value)
@@ -107,7 +114,18 @@ function capabilityModes(capability: ModelCapability) {
   return labels
 }
 function editableCapability(c: ModelCapability): ModelCapability {
-  return withoutTextImageFields({ ...c, parameters: c.parameters ?? [], inputs: c.inputs ?? [], rules: c.rules ?? [] })
+  const editable = withoutTextImageFields({ ...c, parameters: c.parameters ?? [], inputs: c.inputs ?? [], rules: c.rules ?? [] })
+  if (!props.platformConfigured) return editable
+  const parameters = new Set(availableParameters(editable).map(([name]) => name as string))
+  const inputs = new Set(allowedInputNames(editable.id))
+  const keptParameters = editable.parameters.filter(field => parameters.has(field.name) ||
+    field.name === 'reference_mode' || editable.id.startsWith('image_') && isImageBatchField(field))
+  const keptInputs = editable.inputs.filter(input => inputs.has(input.name))
+    .map(input => editable.id.startsWith('image_') ? { ...input, max_count: 1 } : input)
+  const retained = new Set([...keptParameters, ...keptInputs].map(field => field.name))
+  return { ...editable, parameters: keptParameters, inputs: keptInputs,
+    rules: editable.rules.filter(rule => rule.fields.every(field => retained.has(field))),
+    field_order: editable.field_order?.filter(field => retained.has(field)) }
 }
 function editableTemplate(value: CapabilityTemplate): CapabilityTemplate {
   return { ...value, capabilities: (value.capabilities ?? []).map(editableCapability) }
@@ -138,8 +156,9 @@ function allowedInputNames(id?: ModelCapability['id']): string[] {
   }
   if (pilot.value) return []
   switch (id) {
+    case 'text_chat': case 'text_responses': return props.platformConfigured ? ['images'] : []
     case 'image_generation': case 'image_edit': return ['images']
-    case 'video_generation': return [...videoReferenceKind.keys()]
+    case 'video_generation': return props.platformConfigured ? ['start_frame', 'end_frame', 'reference_images', 'reference_videos', 'reference_audios'] : [...videoReferenceKind.keys()]
     case 'video_image_to_video': return imageInputs
     case 'video_to_video': case 'video_upscale': return ['videos']
     default: return []
@@ -258,14 +277,21 @@ function issueLabel(issue: string) {
 async function run(action: () => Promise<void>) {
   if (busy.value) return
   busy.value = true; error.value = ''; success.value = ''
-  try { await action() } catch (e) { error.value = e instanceof Error ? e.message : '操作失败' }
+  try { await action() } catch (e) {
+    error.value = e instanceof ApiError && e.code === 'INVALID_CAPABILITY_TEMPLATE' && e.message === '模型能力模板无效'
+      ? '模型配置未通过服务端校验，服务端未返回具体字段。请检查模型配置后重试。'
+      : e instanceof Error ? e.message : '操作失败'
+  }
   finally { busy.value = false }
 }
 function emptyCapability(preset: ModelCapability) {
   // A new video setup includes the preset upload; an image model only gets
   // its initial reference slot from model-specific catalog evidence.
   const upscale = preset.id === 'video_upscale'
-  return editableCapability({ ...copy(preset), parameters: upscale ? copy(preset.parameters ?? []) : [], inputs: upscale || preset.id === 'video_generation' && !props.xiaoxiaoModelId ? copy(preset.inputs ?? []) : [], rules: [], field_order: undefined })
+  const prompt = preset.parameters?.find(field => field.name === 'prompt')
+  const parameters = upscale ? copy(preset.parameters ?? []) : props.platformConfigured
+    ? [prompt ? copy(prompt) : { name: 'prompt', label: '提示词', type: 'text' as const, required: true }] : []
+  return editableCapability({ ...copy(preset), parameters, inputs: upscale || preset.id === 'video_generation' && !props.xiaoxiaoModelId ? copy(preset.inputs ?? []) : [], rules: [], field_order: undefined })
 }
 function selectInitial(addMediaPreset = true) {
   const preset = mediaPreset.value
@@ -282,7 +308,11 @@ function seedNewProtocol() {
   const suggestion = eligibleDefaults.value.find(c => c.id === id && c.adapter === preset.adapter)
   const base = props.xiaoxiaoModelId ? { ...preset, parameters: [{ name: 'prompt', label: '提示词', type: 'text' as const, required: true }], inputs: [] } : preset
   const capability = editableCapability(copy(existing ?? suggestion ?? base))
-  if (!existing && id === 'video_generation' && catalogVideoHint.value) {
+  if (props.platformConfigured && !existing && id === 'video_generation') {
+    const duration = capability.parameters.find(field => field.name === 'duration_seconds')
+    if (duration && !duration.allowed_values?.length) setInitialDurationChoices(duration)
+  }
+  if (!props.platformConfigured && !existing && id === 'video_generation' && catalogVideoHint.value) {
     capability.parameters = copy(xiaoxiaoVideoContractFields(catalogVideoHint.value))
     capability.inputs = catalogVideoHint.value.frames_only
       ? copy(xiaoxiaoVideoContractInputs(catalogVideoHint.value))
@@ -350,7 +380,7 @@ onMounted(() => {
         template.value.capabilities.push(capability)
       }
       if (!selected.value) selectInitial(canSeed)
-      if (canSeed && props.createConfiguration && props.xiaoxiaoModelId && (!pilot.value || xiaoxiaoImage.value)) prefillCatalogHints()
+      if (!props.platformConfigured && canSeed && props.createConfiguration && props.xiaoxiaoModelId && (!pilot.value || xiaoxiaoImage.value)) prefillCatalogHints()
       loaded.value = true
       return
     }
@@ -395,14 +425,23 @@ function removeCapability(id: string) {
   if (selected.value === id) selected.value = mediaPreset.value?.id ?? template.value.capabilities[0]?.id ?? ''
 }
 
+const hiddenPlatformFields = new Set(['quality', 'output_format', 'moderation', 'reference_mode'])
+const platformImageFields = new Set(['prompt', 'resolution', 'size', 'aspect_ratio'])
 function availableParameters(c: ModelCapability) {
+  return declaredParameters(c).filter(([name]) => !props.platformConfigured ||
+    (c.id.startsWith('image_') ? platformImageFields.has(name) : !hiddenPlatformFields.has(name)))
+}
+function declaredParameters(c: ModelCapability) {
+  if (props.platformConfigured && c.id.startsWith('image_')) {
+    return mediaParameterOptions.filter(([name]) => platformImageFields.has(name))
+  }
   if (catalogVideoContract.value && c.id === 'video_generation') return catalogVideoFields.value.map(field => [field.name, field.label, field.type] as const)
   if (xiaoxiaoImage.value && c.id.startsWith('image_') && !unrestrictedEditor.value) {
     return mediaParameterOptions.filter(([name]) => name === 'prompt' || catalogImageField(name) ||
       legacyPilotImageSize(name))
   }
   if (pilot.value) return xiaoxiaoFields(pilot.value).map(field => [field.name, field.label, field.type] as const)
-  if (c.id.startsWith('text_')) return textParameterOptions.filter(([name]) => !(name === 'temperature' && c.id === 'text_responses'))
+  if (c.id.startsWith('text_')) return props.platformConfigured ? [promptOption] : textParameterOptions.filter(([name]) => !(name === 'temperature' && c.id === 'text_responses'))
   const available = c.id === 'video_upscale' ? ['resolution', 'fps']
     : c.id.startsWith('video_') ? ['prompt', 'duration_seconds', 'resolution', 'aspect_ratio', 'size', 'quality', 'reference_mode', 'audio']
     : c.adapter === 'gemini_image' ? ['prompt', c.parameters.some(field => field.name === 'size') ? 'size' : 'resolution', 'aspect_ratio']
@@ -465,6 +504,7 @@ const lockedField = (name: string) => pilot.value && !!activeField(name) && xiao
 const fileCountLimit = (name: string) => {
   const c = current.value
   if (singleVideoReferenceFields.has(name) || c?.id === 'video_upscale') return 1
+  if (props.platformConfigured && c?.id.startsWith('image_')) return 1
   if (c?.id.startsWith('image_')) return !props.xiaoxiaoModelId && c.adapter === 'openai_image' && c.media_input_transport !== 'url' ? 5 : 1
   return 100
 }
@@ -488,18 +528,22 @@ function addField(name: string) {
       mime_types: name === 'videos' || videoReferenceGroups.video.some(field => field === name) ? ['video/mp4']
         : ['audios', 'audio_reference'].includes(name) || videoReferenceGroups.audio.some(field => field === name) ? ['audio/wav', 'audio/mpeg'] : ['image/png', 'image/jpeg'],
     })
+    if (props.platformConfigured && c.id.startsWith('image_')) c.inputs[c.inputs.length - 1]!.max_count = 1
   } else {
     const option = availableParameters(c).find(([field]) => field === name)
     if (!option) return
     const pilotBase = pilot.value && xiaoxiaoFields(pilot.value).find(f => f.name === name)
     const base = pilotBase || defaults?.parameters.find(f => f.name === name) || preset?.parameters.find(f => f.name === name)
-    const catalogField = catalogImageField(name)
+    const catalogField = props.platformConfigured ? undefined : catalogImageField(name)
     const fresh = catalogField ? { ...copy(catalogField), label: capsule.label }
       : base ? { ...copy(base), required: !!pilotBase && pilotBase.required } : {
       name, label: capsule.label, type: option[2], required: false,
       ...(name === 'moderation' ? { options: ['auto'], default: 'auto' } : option[2] === 'enum' ? { options: [] } : {}),
     }
     if (props.xiaoxiaoModelId) delete fresh.default
+    if (name === 'duration_seconds' && !previous) {
+      setInitialDurationChoices(fresh)
+    }
     c.parameters.push(previous && 'type' in previous ? copy(previous) : fresh)
   }
   order.push(name)
@@ -584,6 +628,23 @@ function setCommonDefault(field: CapabilityField, value?: string | number) {
   field.default = value
   syncPilotChoiceRequired(field)
 }
+function updateCommonChoices(field: CapabilityField, values: Array<string | number>) {
+  if (busy.value || fixedVideoOption(field)) return
+  if (field.name === 'duration_seconds' && !field.allowed_values?.length) {
+    field.allowed_values = choices(field).map(Number)
+    delete field.minimum; delete field.maximum; delete field.step
+  }
+  const selected = values.map(value => String(value))
+  for (const value of selected) {
+    if (choices(field).some(option => String(option) === value)) continue
+    optionEntry.value[field.name] = value
+    addOption(field)
+    if (optionErrors.value[field.name]) return
+  }
+  for (const value of [...choices(field)]) {
+    if (!selected.includes(String(value))) removeOption(field, value)
+  }
+}
 function syncPilotChoiceRequired(field: CapabilityField) {
   if (pilot.value && field.name === 'duration_seconds') field.required = field.default === undefined
   if (catalogVideoContract.value) {
@@ -594,7 +655,22 @@ function syncPilotChoiceRequired(field: CapabilityField) {
     }
   }
 }
-function choices(field: CapabilityField): Array<string | number> { return field.type === 'enum' ? field.options ?? [] : numeric(field) ? field.allowed_values ?? [] : [] }
+function setInitialDurationChoices(field: CapabilityField) {
+  const maximum = field.maximum
+  field.allowed_values = [5, 10, 15, 20, 25, 30].filter(value => maximum === undefined || value <= maximum)
+  if (!field.allowed_values.length) return
+  delete field.minimum; delete field.maximum; delete field.step
+  field.default = 5
+}
+function choices(field: CapabilityField): Array<string | number> {
+  if (field.type === 'enum') return field.options ?? []
+  if (field.name === 'duration_seconds' && !field.allowed_values?.length && field.minimum !== undefined && field.maximum !== undefined) {
+    const step = field.step ?? 1
+    if (step > 0 && field.maximum >= field.minimum && (field.maximum - field.minimum) / step < 256)
+      return Array.from({ length: Math.floor((field.maximum - field.minimum) / step) + 1 }, (_, i) => field.minimum! + i * step)
+  }
+  return numeric(field) ? field.allowed_values ?? [] : []
+}
 function addOption(field: CapabilityField, keepDefault = false) {
   if (busy.value) return
   const text = optionEntry.value[field.name]?.trim()
@@ -638,26 +714,6 @@ function removeOption(field: CapabilityField, value: string | number) {
     }
   }
   delete optionErrors.value[field.name]
-}
-function ruleTypeChanged(rule: CapabilityRule) {
-  if (rule.type === 'allowed_pairs') rule.pairs = []
-  else delete rule.pairs
-}
-const fieldOptions = computed(() => fieldRows.value.map(row => ({ value: row.name, label: (row.field ?? row.input).label })))
-function addVideoRule() {
-  const c = current.value
-  if (busy.value || c?.id !== 'video_generation' || c.rules.length >= 8 || fieldOptions.value.length < 2) return
-  c.rules.push({ type: 'requires', fields: ['', ''] })
-}
-function optionsFor(name: string) {
-  const field = activeField(name)
-  if (field?.name === 'duration_seconds' && field.type === 'integer') {
-    if (field.allowed_values?.length) return field.allowed_values.map(value => ({ value: String(value), label: `${value} 秒` }))
-    return Array.from({ length: 11 }, (_, i) => i + 5).filter(value => value >= (field.minimum ?? 5) && value <= (field.maximum ?? 15) &&
-      (!field.step || (value - (field.minimum ?? 0)) % field.step === 0) && (!field.allowed_values?.length || field.allowed_values.includes(value)))
-      .map(value => ({ value: String(value), label: `${value} 秒` }))
-  }
-  return field?.options?.map(value => ({ value, label: value })) ?? []
 }
 const commonInputs = computed(() => xiaoxiaoVideo.value ? [] : [...new Set([
   ...allowedInputNames(current.value?.id),
@@ -715,9 +771,14 @@ const commonParameters = computed(() => {
   if (!c) return []
   const rows = new Map<string, { name: string; label: string; field: CapabilityField | undefined }>()
   for (const [name, label] of availableParameters(c)) {
+    if (name === 'prompt') continue // Prompt is a default field, managed by the capability contract.
     rows.set(name, { name, label, field: activeField(name) })
   }
   for (const field of c.parameters) {
+    if (field.name === 'prompt') continue
+    if (props.platformConfigured && field.name === 'reference_mode') continue
+    if (props.platformConfigured && c.id.startsWith('text_') && field.name !== 'prompt') continue
+    if (props.platformConfigured && c.id.startsWith('image_') && !platformImageFields.has(field.name)) continue
     if (!rows.has(field.name)) rows.set(field.name, { name: field.name, label: field.label, field })
   }
   return [...rows.values()]
@@ -750,16 +811,26 @@ const canAddCommonOption = (name: string) => unrestrictedEditor.value || !catalo
 const standardChoices: Record<string, (string | number)[]> = {
   size: ['1024x1024', '1920x1080', '1080x1920', '2048x2048'],
   resolution: ['720p', '1080p', '1K', '2K'],
-  duration_seconds: [5, 10, 15, 20, 25, 30],
+  aspect_ratio: ['16:9', '9:16', '1:1', '4:3', '3:4', '3:2', '2:3', '21:9'],
+  duration_seconds: [5, 6, 8, 10, 12, 15, 16, 20, 24, 25, 30],
   fps: [30, 60],
 }
+function durationSuggestions(field: CapabilityField) {
+  return (standardChoices.duration_seconds ?? []).filter((value): value is number => {
+    if (typeof value !== 'number' || value < (field.minimum ?? -Infinity) || value > (field.maximum ?? Infinity)) return false
+    if (!field.step) return true
+    const steps = (value - (field.minimum ?? 0)) / field.step
+    return Math.abs(steps - Math.round(steps)) < 1e-8
+  })
+}
 function commonSuggestions(field: CapabilityField) {
+  if (field.name === 'duration_seconds' && !unrestrictedEditor.value) return []
   if (catalogVideoContract.value && numeric(field)) return []
   const exact = catalogImageField(field.name)?.options
-  const common = exact ?? (unrestrictedEditor.value ? standardChoices[field.name] ?? [] : xiaoxiaoImage.value ? legacyPilotImageSize(field.name) ? xiaoxiaoChoices.size : [] :
+  const common = unrestrictedEditor.value ? standardChoices[field.name] ?? [] : exact ?? (xiaoxiaoImage.value ? legacyPilotImageSize(field.name) ? xiaoxiaoChoices.size : [] :
     pilotChoice(field.name) ?? (pilot.value && ['max_output_tokens', 'temperature'].includes(field.name) ? [] : standardChoices[field.name])) ?? []
   return common.filter(value => {
-    if (choices(field).includes(value)) return false
+    if (choices(field).includes(value) || field.default === value) return false
     if (typeof value === 'string') return !numeric(field)
     if (!numeric(field) || value < (field.minimum ?? -Infinity) || value > (field.maximum ?? Infinity)) return false
     if (!field.step) return true
@@ -795,6 +866,10 @@ function choiceLabel(name: string, value: string | number) {
   if (typeof value !== 'number') return value
   return name === 'fps' ? `${value} fps` : name === 'duration_seconds' ? `${value} 秒` : String(value)
 }
+function focusChoiceInput(event: MouseEvent) {
+  const root = event.currentTarget
+  if (root instanceof HTMLElement) root.querySelector<HTMLInputElement>('input.ant-select-selection-search-input')?.focus()
+}
 function addSuggestion(field: CapabilityField, value: string | number) {
   optionEntry.value[field.name] = String(value)
   addCommonOption(field)
@@ -804,14 +879,14 @@ async function save() {
   let created: CreateOperatorModelResult | undefined
   await run(async () => {
     if (props.createConfiguration) {
-      created = await props.createConfiguration({ ...copy(template.value), model_id: '' })
+      created = await props.createConfiguration({ ...copy(editableTemplate(template.value)), model_id: '' })
       creationCommitted.value = true
       unsaved.value = false
       success.value = '模型配置已保存，模型尚未上架。'
       return
     }
     if (props.saveConfiguration) {
-      const saved = await props.saveConfiguration(copy(template.value))
+      const saved = await props.saveConfiguration(copy(editableTemplate(template.value)))
       template.value = editableTemplate(saved.template)
       detachedVideoSlots.value = {}
       savedStatus.value = saved.status
@@ -839,23 +914,23 @@ const canSave = computed(() => (pilot.value ? validTemplate.value && !!enabledCa
 const canTest = computed(() => validTemplate.value && (!props.createConfiguration || !!props.xiaoxiaoModelId) && template.value.capabilities.length > 0)
 function currentTestTemplate() { return canTest.value ? copy(template.value) : undefined }
 function clearError() { error.value = '' }
-defineExpose({ save, canSave, canTest, currentTestTemplate, clearError, error, success })
+defineExpose({ pricingTemplate: template, save, canSave, canTest, currentTestTemplate, clearError, error, success })
 </script>
 
 <template>
   <a-config-provider component-size="small">
-  <div class="capability-workspace">
-    <a-alert v-if="liveEditing && xiaoxiaoModelId" class="live-save-notice" type="info" show-icon message="此模型已上架。保存适用的配置或售价后，已有请求仍使用原配置；目录声明不代表已验证。" />
-    <a-alert v-else-if="liveEditing && modelType === 'image'" class="live-save-notice" type="info" show-icon
+  <div class="capability-workspace" :class="{ 'is-embedded': embedded }">
+    <a-alert v-if="!embedded && liveEditing && xiaoxiaoModelId" class="live-save-notice" type="info" show-icon message="此模型已上架。保存适用的配置或售价后，已有请求仍使用原配置；目录声明不代表已验证。" />
+    <a-alert v-else-if="!embedded && liveEditing && modelType === 'image'" class="live-save-notice" type="info" show-icon
       message="此模型已上架。保存后自动按参考图片设置启用文生图或图生图接口，无需下架。" />
-    <a-alert v-else-if="liveEditing" class="live-save-notice" type="warning" show-icon
+    <a-alert v-else-if="!embedded && liveEditing" class="live-save-notice" type="warning" show-icon
       message="此模型已上架。可直接保存不改变请求接口的配置；更换接口请先下架，再从添加模型重新配置。" />
-    <div ref="editorScroll" class="editor-scroll" aria-label="模型配置内容" role="region" tabindex="0">
+    <div ref="editorScroll" class="editor-scroll" aria-label="模型配置内容" role="region" :tabindex="embedded ? undefined : 0">
     <header class="model-context">
-      <a-tag color="blue">{{ modelTypeLabels[modelType] }}</a-tag>
+      <a-tag color="blue"><component :is="modelTypeIcons[modelType]" aria-hidden="true" />{{ modelTypeLabels[modelType] }}</a-tag>
       <a-tag v-if="unsaved" color="orange">有未保存的修改</a-tag>
       <div v-if="current && capabilityModes(current).length" class="mode-chips" :aria-label="xiaoxiaoVideo ? '已配置的生成模式' : '当前配置支持的生成模式'">
-        <a-tag v-for="mode in capabilityModes(current)" :key="mode">{{ mode }}</a-tag>
+        <a-tag v-for="mode in capabilityModes(current)" :key="mode"><component :is="modeIcons[mode]" aria-hidden="true" />{{ mode }}</a-tag>
       </div>
     </header>
     <slot name="introduction" />
@@ -877,14 +952,14 @@ defineExpose({ save, canSave, canTest, currentTestTemplate, clearError, error, s
       </details>
     </div>
     <section class="common-config" aria-label="常用配置">
-      <h2 class="pane-heading">常用配置</h2>
+      <h2 v-if="!embedded" class="pane-heading">常用配置</h2>
       <p v-if="!loaded" class="muted" role="status">{{ busy ? '正在加载配置…' : '配置未加载' }}</p>
        <template v-else-if="!current">
         <a-empty :description="modelType === 'text' ? '选择文本协议后配置参数' : '当前模型暂无可配置字段'" />
        </template>
         <template v-else>
           <a-alert v-if="xiaoxiaoModelId && !liveEditing" class="capability-issues" type="info" show-icon
-            message="目录声明仅供参考。保存和上架以运营配置为准，实际调用需具备可执行配置和计费依据。" />
+            message="目录声明仅供参考。请根据需要配置平台字段。" />
            <details v-if="xiaoxiaoModelId && (descriptionRules?.conditions?.length || descriptionRules?.capability_claims?.length)" class="advanced-setting catalog-pane">
              <summary>目录中的条件与能力声明</summary>
              <p class="muted">以下内容从上游描述提取，供填写参考。</p>
@@ -919,7 +994,7 @@ defineExpose({ save, canSave, canTest, currentTestTemplate, clearError, error, s
           </p>
           <div v-for="row in visibleVideoInputRows" :key="row.name" class="common-row">
             <strong>{{ row.label }}</strong>
-            <a-switch :checked="!!row.configured.length" :aria-label="`启用${row.label}`"
+              <a-switch size="small" :checked="!!row.configured.length" :aria-label="`启用${row.label}`"
               :disabled="busy || row.configured.length > 1 || row.configured.some(input => videoInputLocked(input.name))"
               @change="(checked: boolean) => toggleVideoInput(row.name, checked)" />
             <div v-if="row.configured.length === 1" class="common-controls">
@@ -953,15 +1028,16 @@ defineExpose({ save, canSave, canTest, currentTestTemplate, clearError, error, s
           <div v-for="name in commonInputs" :key="name" class="common-row">
             <strong>{{ activeInput(name)?.label ?? inputLabels[name] }}</strong>
             <template v-for="input in [activeInput(name)]" :key="name">
-              <a-switch :checked="!!input" :aria-label="`启用${inputLabels[name]}`" :disabled="busy || lockedField(name)" @change="(checked: boolean) => commonToggle(name, checked)" />
+              <a-switch size="small" :checked="!!input" :aria-label="`启用${inputLabels[name]}`" :disabled="busy || lockedField(name)" @change="(checked: boolean) => commonToggle(name, checked)" />
               <div v-if="input" class="common-controls">
-                    <a-select v-if="current.id === 'image_generation' && name === 'images'"
+                    <a-select v-if="!platformConfigured && current.id === 'image_generation' && name === 'images'"
                    :value="input.required ? 'required' : 'optional'" aria-label="参考图片必填设置" :disabled="busy"
                    :options="[{ value: 'optional', label: '选填' }, { value: 'required', label: '必填' }]"
                    @change="(value: string) => input.required = value === 'required'" />
-                 <span v-else class="muted">{{ input.required ? '必填' : '选填' }} ·</span>
+                 <span v-else-if="!(platformConfigured && current.id.startsWith('image_'))" class="muted">{{ input.required ? '必填' : '选填' }} ·</span>
                  <span class="muted">最多</span>
-                <a-input-number :value="input.max_count" :aria-label="`${inputLabels[name]}最多数量`" :min="1" :max="fileCountLimit(name)" :precision="0" :disabled="busy" @change="(value: number | string | null) => setCommonFileCount(name, value)" />
+                <span v-if="platformConfigured && current.id.startsWith('image_')">1</span>
+                <a-input-number v-else :value="input.max_count" :aria-label="`${inputLabels[name]}最多数量`" :min="1" :max="fileCountLimit(name)" :precision="0" :disabled="busy" @change="(value: number | string | null) => setCommonFileCount(name, value)" />
                  <span class="muted">{{ imageInputs.includes(name) || videoReferenceGroups.image.some(field => field === name) ? '张' : '段' }}</span>
               </div>
             </template>
@@ -971,12 +1047,11 @@ defineExpose({ save, canSave, canTest, currentTestTemplate, clearError, error, s
           <h3 class="pane-heading">生成参数</h3>
           <div v-for="{ name, label, field } in commonParameters" :key="name" class="common-row">
             <strong>{{ field?.label ?? label }}</strong>
-             <a-switch :checked="!!field" :aria-label="`启用${label}`" :disabled="busy || !!catalogVideoContract || lockedField(name)" @change="(checked: boolean) => commonToggle(name, checked)" />
-             <div v-if="field" class="common-controls">
-                <span v-if="!xiaoxiaoModelId || field.required" class="muted">{{ field.required ? '必填' : '选填' }}</span>
+             <a-switch size="small" :checked="!!field" :aria-label="`启用${label}`" :disabled="busy || !!catalogVideoContract || lockedField(name)" @change="(checked: boolean) => commonToggle(name, checked)" />
+             <div v-if="field" class="common-controls parameter-controls">
                 <span v-if="catalogVideoContract && (typeof field.default === 'number' || typeof field.default === 'string')" class="muted">默认：{{ choiceLabel(name, field.default) }}</span>
                 <p v-if="pilot && name === 'duration_seconds' && field.allowed_values?.length" class="muted">已使用指定时长；移除全部选项可改用范围。</p>
-              <div v-else-if="pilotLimits(name)" class="pilot-numeric">
+              <div v-else-if="name !== 'duration_seconds' && pilotLimits(name)" class="pilot-numeric">
                 <template v-for="[key, boundLabel] in ([['minimum', '最小值'], ['maximum', '最大值'], ['step', '步长']] as const)" :key="key">
                   <label v-if="(key !== 'step' || name === 'duration_seconds') && (key !== 'minimum' || name !== 'max_output_tokens')">
                     {{ boundLabel }}
@@ -986,7 +1061,7 @@ defineExpose({ save, canSave, canTest, currentTestTemplate, clearError, error, s
                   </label>
                 </template>
               </div>
-              <div v-else-if="xiaoxiaoModelId && !pilot && numeric(field)" class="pilot-numeric">
+              <div v-else-if="name !== 'duration_seconds' && xiaoxiaoModelId && !pilot && numeric(field)" class="pilot-numeric">
                 <label v-for="[key, boundLabel] in numericBounds" :key="key">
                   {{ boundLabel }}
                   <a-input-number :value="field[key]" :aria-label="`${label}${boundLabel}`" :precision="field.type === 'integer' ? 0 : undefined"
@@ -994,28 +1069,37 @@ defineExpose({ save, canSave, canTest, currentTestTemplate, clearError, error, s
                 </label>
               </div>
                <a-select v-if="(!xiaoxiaoModelId || unrestrictedEditor) && field.type === 'boolean'" class="common-default" :value="field.default === true ? 'true' : field.default === false ? 'false' : undefined" :aria-label="`${label}默认值`" :disabled="busy" allow-clear placeholder="默认值" :options="[{ value: 'true', label: '开启' }, { value: 'false', label: '关闭' }]" @change="(value: string | undefined) => field.default = value === undefined ? undefined : value === 'true'" />
-               <template v-if="commonChoiceField(field)">
-                 <div v-if="choices(field).length" class="common-options">
-                   <a-tag v-for="option in choices(field)" :key="option" :closable="!busy && !fixedVideoOption(field)" @close.prevent="removeOption(field, option)">{{ choiceLabel(name, option) }}</a-tag>
+               <div v-if="commonChoiceField(field)" class="parameter-choices">
+                 <a-select class="common-choice-select" :mode="canAddCommonOption(name) ? 'tags' : 'multiple'" :open="false" :show-search="canAddCommonOption(name)"
+                   @mousedown.capture="canAddCommonOption(name) && !busy && focusChoiceInput($event)"
+                   :value="choices(field).map(String)" :aria-label="`${label}选项`"
+                   :disabled="busy || fixedVideoOption(field)" placeholder="选择或输入选项"
+                   :options="choices(field).map(value => ({ value: String(value), label: choiceLabel(name, value) }))"
+                   @change="(values: string[]) => updateCommonChoices(field, values)" />
+                 <div v-if="(!xiaoxiaoModelId || unrestrictedEditor) && choices(field).length" class="parameter-default">
+                 <span class="muted">默认值</span>
+                 <a-select class="common-default" :value="field.default as string | number | undefined" :aria-label="`${label}默认值`" :disabled="busy" allow-clear placeholder="默认值" :options="choices(field).map(value => ({ value, label: choiceLabel(name, value) }))" @change="(value: string | number | undefined) => setCommonDefault(field, value)" />
                  </div>
-                   <template v-if="canAddCommonOption(name)">
-                  <a-input v-model:value="optionEntry[name]" class="common-option-input" :aria-label="`${label}的新选项`" :disabled="busy" placeholder="输入选项" @press-enter.prevent="addCommonOption(field)" />
-                  <a-button :disabled="busy" @click="addCommonOption(field)">添加</a-button>
-                </template>
-                 <a-select v-if="(!xiaoxiaoModelId || unrestrictedEditor) && choices(field).length" class="common-default" :value="field.default as string | number | undefined" :aria-label="`${label}默认值`" :disabled="busy" allow-clear placeholder="默认值" :options="choices(field).map(value => ({ value, label: choiceLabel(name, value) }))" @change="(value: string | number | undefined) => setCommonDefault(field, value)" />
-                 <a-input-number v-else-if="(!xiaoxiaoModelId || unrestrictedEditor) && numeric(field)" class="common-default" :value="field.default as number | undefined" :aria-label="`${label}默认值`" :min="field.minimum" :max="field.maximum" :step="field.step ?? 1" :precision="field.type === 'integer' ? 0 : undefined" :disabled="busy" placeholder="默认值" @change="(value: number | string | null) => setCommonDefault(field, value === null ? undefined : Number(value))" />
-                <div v-if="commonSuggestions(field).length" class="common-suggestions" :aria-label="`${label}常用选项`">
-                   <span class="muted">{{ catalogVideoContract || xiaoxiaoImage && catalogImageField(name) ? '目录选项：' : '常用：' }}</span>
-                  <a-button v-for="value in commonSuggestions(field)" :key="value" size="small" :disabled="busy" @click="addSuggestion(field, value)">＋ {{ choiceLabel(name, value) }}</a-button>
+                 <div v-else-if="(!xiaoxiaoModelId || unrestrictedEditor) && numeric(field)" class="parameter-default">
+                 <span class="muted">默认值</span>
+                 <a-input-number class="common-default" :value="field.default as number | undefined" :aria-label="`${label}默认值`" :min="field.minimum" :max="field.maximum" :step="field.step ?? 1" :precision="field.type === 'integer' ? 0 : undefined" :disabled="busy" placeholder="默认值" @change="(value: number | string | null) => setCommonDefault(field, value === null ? undefined : Number(value))" />
+                 </div>
+                <details v-if="(name === 'duration_seconds' ? durationSuggestions(field) : commonSuggestions(field)).length" class="parameter-suggestions" :aria-label="`${label}常用选项`">
+                  <summary>常用选项参考</summary>
+                  <div class="common-suggestions">
+                  <a-button v-for="value in (name === 'duration_seconds' ? durationSuggestions(field) : commonSuggestions(field))" :key="value" size="small"
+                    :disabled="busy || (name === 'duration_seconds' && (choices(field).includes(value) || !unrestrictedEditor && !!catalogVideoContract))"
+                    @click="addSuggestion(field, value)">{{ name === 'duration_seconds' && choices(field).includes(value) ? '' : '＋ ' }}{{ choiceLabel(name, value) }}</a-button>
                     <small v-if="!pilot && !xiaoxiaoImage && !catalogVideoContract" class="muted">仅供填写参考</small>
-                </div>
+                  </div>
+                </details>
                 <span v-if="optionErrors[name]" class="inline-warning" role="status">{{ optionErrors[name] }}</span>
-              </template>
+               </div>
             </div>
           </div>
         </section>
             <details v-if="!current.id.startsWith('text_') || pilot" class="advanced-setting advanced-pane">
-            <summary>高级设置 <small v-if="current.rules.length">· {{ formatBusinessNumber(current.rules.length) }} 条组合规则</small></summary>
+            <summary>高级设置</summary>
             <a-form layout="vertical" :disabled="busy">
               <div class="settings-grid">
                 <a-form-item label="配置名称"><a-input v-model:value="current.label" /></a-form-item>
@@ -1030,22 +1114,6 @@ defineExpose({ save, canSave, canTest, currentTestTemplate, clearError, error, s
                 <p v-if="current.id === 'video_upscale'" class="muted">视频超分固定使用临时 HTTPS 链接。</p>
               <p v-else-if="xiaoxiaoVideo && supportsMediaTransport(current) || current.media_input_transport === 'url'" class="muted">需要服务端配置公网 HTTPS 临时素材托管。</p>
               <p v-for="route in routes" :key="route.path" class="route-note">POST <code>{{ route.path }}</code><template v-if="route.condition">（{{ route.condition }}）</template></p>
-                 <h3 v-if="!pilot && !catalogVideoContract && current.id === 'video_generation' || current.rules.length" class="pane-heading">组合规则</h3>
-                 <a-button v-if="!pilot && !catalogVideoContract && current.id === 'video_generation'" class="add-rule" :disabled="busy || fieldOptions.length < 2 || current.rules.length >= 8" @click="addVideoRule">添加组合规则</a-button>
-               <a-space v-for="(rule, index) in current.rules" :key="index" class="rule-row" wrap>
-                 <a-select v-model:value="rule.fields[0]" :aria-label="`规则 ${index + 1} 的第一个字段`" :options="fieldOptions" style="width:140px" placeholder="字段" />
-                 <a-select v-model:value="rule.type" :options="[{ value:'requires',label:'有左侧时须提供右侧' },{ value:'exclusive',label:'不能同时提供' },{ value:'allowed_pairs',label:'仅允许以下组合' }]" style="width:150px" @change="ruleTypeChanged(rule)" />
-                 <a-select v-model:value="rule.fields[1]" :aria-label="`规则 ${index + 1} 的第二个字段`" :options="fieldOptions" style="width:140px" placeholder="字段" />
-                <a-button danger type="text" @click="current.rules.splice(index, 1)">删除规则</a-button>
-                <template v-if="rule.type === 'allowed_pairs'">
-                  <a-space v-for="(pair, pairIndex) in rule.pairs" :key="pairIndex" wrap>
-                    <a-select v-model:value="pair[0]" :options="optionsFor(rule.fields[0])" style="width:110px" />
-                    <a-select v-model:value="pair[1]" :options="optionsFor(rule.fields[1])" style="width:110px" />
-                    <a-button type="text" danger @click="rule.pairs?.splice(pairIndex, 1)">移除组合</a-button>
-                  </a-space>
-                  <a-button @click="(rule.pairs ??= []).push(['',''])">添加允许组合</a-button>
-                </template>
-              </a-space>
             </a-form>
           </details>
       </template>
@@ -1079,7 +1147,8 @@ defineExpose({ save, canSave, canTest, currentTestTemplate, clearError, error, s
         </details>
     </section>
     </div>
-    <footer class="editor-footer">
+    <span v-if="embedded" class="sr-only" aria-live="polite">{{ announcement }}</span>
+    <footer v-if="!embedded" class="editor-footer">
       <div class="footer-status" aria-live="polite">
         <span class="sr-only">{{ announcement }}</span>
         <a-alert v-if="error" type="error" show-icon :message="error" />
@@ -1099,15 +1168,35 @@ defineExpose({ save, canSave, canTest, currentTestTemplate, clearError, error, s
 .capability-workspace { --editor-control-height:24px; --editor-control-font:13px; height:100%; display:flex; flex-direction:column; min-width:0; font-size:var(--editor-control-font) }
 .live-save-notice { margin:8px 18px 0 }
 .editor-scroll { flex:1; min-height:0; overflow:auto; overscroll-behavior:contain; scrollbar-gutter:stable }
+.capability-workspace.is-embedded { height:auto }
+.is-embedded .editor-scroll { overflow:visible; overscroll-behavior:auto; scrollbar-gutter:auto }
 .model-context, .protocol-bar { padding:8px 18px }
+.is-embedded .model-context, .is-embedded .protocol-bar { padding-inline:0 }
+.is-embedded .model-context { padding-block:0 8px }
 .model-context, .protocol-list, .mode-chips { display:flex; align-items:center; flex-wrap:wrap; gap:6px }
 .model-context :deep(.ant-tag) { margin:0 }
+.model-context :deep(.ant-tag .anticon) { margin-inline-end:4px; font-size:12px }
 .protocol-bar { border-top:1px solid var(--pro-line) }
 .protocol-list { padding-block:4px }
 .common-config { padding:12px 18px; border-top:1px solid var(--pro-line) }
 .common-section { border:1px solid var(--pro-line); border-radius:8px; padding:8px 12px; margin-bottom:10px }
 .common-section .pane-heading { margin:0 0 4px }
-.common-row { display:grid; grid-template-columns:minmax(85px, 135px) max-content minmax(0, 1fr); align-items:center; gap:6px 10px; padding:6px 0 }
+.common-row, .common-column-head { display:grid; grid-template-columns:minmax(100px, 150px) 48px minmax(0, 1fr); align-items:start; gap:8px 12px }
+.common-row { padding:10px 0 }
+.common-row > strong, .common-row > .ant-switch { margin-top:3px; overflow-wrap:anywhere }
+.common-column-head { color:var(--pro-muted); padding:6px 0; border-bottom:1px solid var(--pro-line) }
+.parameter-controls { display:flex; align-items:center; flex-wrap:wrap; gap:8px 12px }
+.parameter-choices { display:flex; align-items:center; flex-wrap:wrap; gap:8px 12px; min-width:0 }
+.common-choice-select { width:280px; max-width:100% }
+.common-choice-select :deep(.ant-select-selection-search) { min-width:32px; flex:1 }
+.common-choice-select :deep(.ant-select-selection-overflow-item-suffix) { width:32px !important; min-width:32px }
+.common-choice-select :deep(.ant-select-selection-search) { width:100% !important }
+.common-choice-select :deep(.ant-select-selection-search-input) { width:100% }
+.option-entry { display:flex; align-items:center; flex-wrap:wrap; gap:6px }
+.parameter-default { display:flex; align-items:center; flex-wrap:wrap; gap:8px }
+.parameter-suggestions summary { cursor:pointer; color:var(--pro-muted) }
+.parameter-suggestions[open] summary { margin-bottom:8px }
+.parameter-required { display:block }
 .common-row + .common-row { border-top:1px solid var(--pro-line) }
 .common-controls, .common-options { display:flex; flex-wrap:wrap; align-items:center; gap:4px 6px; min-width:0 }
 .common-controls :deep(.ant-tag) { margin:0 }
@@ -1134,8 +1223,6 @@ defineExpose({ save, canSave, canTest, currentTestTemplate, clearError, error, s
 .settings-grid :deep(.ant-input-number) { width:100% }
 .common-config :deep(.ant-space-item), .common-config :deep(.ant-select), .common-config :deep(input) { min-width:0 !important; max-width:100% }
 .route-note { margin-block:4px 10px; color:var(--pro-muted) }
-.rule-row { display:flex; margin-bottom:8px }
-.add-rule { margin-block: 0 14px; }
 .capability-issues { margin-bottom:14px }
 .editor-footer { flex:none; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:14px; padding:8px 16px; border-top:1px solid var(--pro-line) }
 .footer-status { min-width:0; flex:1 1 220px; overflow-wrap:anywhere }
@@ -1145,7 +1232,8 @@ defineExpose({ save, canSave, canTest, currentTestTemplate, clearError, error, s
 @media (max-width:680px) {
   .model-context, .protocol-bar, .editor-footer { padding:8px 10px }
   .common-config { padding:8px 10px }
-  .common-row { grid-template-columns:1fr max-content }
+  .common-row { grid-template-columns:minmax(0, 1fr) 48px }
+  .common-column-head { display:none }
   .common-controls { grid-column:1/-1 }
 }
 </style>

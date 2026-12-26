@@ -24,6 +24,7 @@ func postpayReadSteps(status, callStatus string, due *string, charged string) []
 	return []storeStep{
 		rowStep("FOR NO KEY UPDATE", testUser),
 		rowStep("FOR UPDATE OF j,c", status, callStatus, testKey, "upstream-request", "image", []byte(postpayTestRule), due, &charged, models.PriceSource{}, "0.000000", ""),
+		rowStep("SELECT validated_parameters FROM public.generation_jobs", []byte(`{"count":2}`)),
 	}
 }
 

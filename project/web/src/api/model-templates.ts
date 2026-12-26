@@ -17,7 +17,16 @@ export interface ModelCapability {
   field_order?: string[]
   parameters: CapabilityField[]; inputs: CapabilityInput[]; rules: CapabilityRule[]
 }
-export interface CapabilityTemplate { schema_version: number; model_id: string; capabilities: ModelCapability[] }
+export interface ChannelMapping {
+  version: number
+  request_fields?: Record<string, string>
+  submit_path?: string
+  task_path?: string
+  submit_fields?: Record<string, string>
+  task_fields?: Record<string, string>
+  statuses?: Record<string, string>
+}
+export interface CapabilityTemplate { schema_version: number; model_id: string; capabilities: ModelCapability[]; platform_owned?: boolean; channel_mapping?: ChannelMapping }
 export type CapabilitySaveStatus = 'draft' | 'published'
 export interface CapabilityDraft {
   version: number; status: CapabilitySaveStatus; model_type?: UpstreamModelType; template: CapabilityTemplate; updated_at: string
@@ -41,6 +50,7 @@ export interface OperatorModelConfiguration {
   public_description: string
   billing_unit?: PricingUnit
   pricing_rule?: PricingRule
+  reference_rule?: PricingRule
   price_preview?: OperatorPricePreview
   legacy_price_conversion?: boolean
   markup_percent?: string
@@ -59,12 +69,15 @@ export interface UpdateOperatorModelInput {
   legacy_price_version_id?: string
   template: CapabilityTemplate
   markup_percent?: string
+  price_mode?: 'fixed' | 'follow'
+  pricing_rule?: PricingRule
   expected_catalog_sequence?: number
   public_description?: string
 }
 export type OperatorRequestProtocol = 'openai_chat' | 'openai_responses' | 'anthropic_messages' | 'gemini_generate_content' | 'openai_images' | 'openai_image_edit' | 'openai_videos'
 export interface CreateOperatorModelInput {
   model_id: string; request_protocol: OperatorRequestProtocol; snapshot_id?: string; markup_percent?: string
+  price_mode?: 'fixed' | 'follow'; pricing_rule?: PricingRule
   expected_catalog_sequence?: number
   expected_revision?: number; expected_config_token?: string
   removed_request_protocols?: OperatorRequestProtocol[]

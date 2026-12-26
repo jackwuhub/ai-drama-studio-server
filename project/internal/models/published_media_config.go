@@ -3,6 +3,7 @@ package models
 import (
 	"encoding/json"
 	"slices"
+	"strconv"
 
 	"ai-drama-studio-server/internal/pricing"
 )
@@ -106,6 +107,9 @@ func freezeMediaConfigurationWithOperatorOptions(p *preparedActivation, version 
 		}
 		if len(c.Inputs) == 1 {
 			input := c.Inputs[0]
+			if input.MaxCount != 1 {
+				return block
+			}
 			if input.Name != "images" {
 				return block
 			}
@@ -169,6 +173,18 @@ func freezeMediaConfigurationWithOperatorOptions(p *preparedActivation, version 
 			continue
 		}
 		if operatorOptions && field.Name == "count" && field.Type == "integer" {
+			if configuredImage && p.Activation.Price.Rule.Unit == pricing.Image {
+				lo, hi := uint64(1), uint64(1)
+				if len(field.Minimum) > 0 && json.Unmarshal(field.Minimum, &lo) != nil ||
+					len(field.Maximum) > 0 && json.Unmarshal(field.Maximum, &hi) != nil ||
+					lo < 1 || hi < lo || hi > 16 || len(field.Options)+len(field.Step)+len(field.AllowedValues) != 0 {
+					return block
+				}
+				params["count"] = pricing.ParameterSpec{Minimum: lo, Maximum: hi, Default: strconv.FormatUint(lo, 10)}
+				public["count"] = map[string]any{"minimum": lo, "maximum": hi, "default": lo, "required": false}
+				quote["fixed_maximum"], _ = json.Marshal(hi)
+				continue
+			}
 			// This adapter can account for exactly one image per request.
 			one := func(value json.RawMessage) bool { return len(value) == 0 || string(value) == "1" }
 			if !one(field.Minimum) || !one(field.Maximum) || !one(field.Default) || len(field.Options) > 0 {

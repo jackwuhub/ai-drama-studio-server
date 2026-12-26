@@ -46,6 +46,28 @@ func TestConfiguredVideoProjectionAcceptsOperatorInputsWithoutCatalogSupport(t *
 			Price: pricing.Version{ID: "price", OfferingID: "offering", Rule: rule},
 		}}, params: public, publicRule: label}
 	}
+	t.Run("reference video price projects a private boolean", func(t *testing.T) {
+		p := makeBase()
+		p.Activation.Price.Rule.MediaPrices = &pricing.MediaPrices{
+			Fields: []string{"reference_video"},
+			Rows: []pricing.MediaPriceRow{
+				{Values: map[string]string{"reference_video": "false"}, Rate: "1"},
+				{Values: map[string]string{"reference_video": "true"}, Rate: "2"},
+			},
+		}
+		raw := []byte(`{"schema_version":1,"capabilities":[{"id":"video_generation","adapter":"aicost_video","parameters":[{"name":"prompt","type":"text"}],"inputs":[{"name":"reference_videos","max_count":1,"max_bytes":1048576,"mime_types":["video/mp4"]}]}]}`)
+		if err := freezeConfiguredVideo(&p, 2, raw, true); err != nil {
+			t.Fatal(err)
+		}
+		contract, err := parseQuoteContract(p.Activation.Constraints, "price", pricing.Second, p.Activation.MaxPoints)
+		if err != nil || !contract.AllowedParameters["reference_video"].Boolean {
+			t.Fatalf("missing reference video dimension: %+v %v", contract, err)
+		}
+		selected, err := pricing.SelectMediaRule(p.Activation.Price.Rule, []byte(`{"reference_video":true}`))
+		if err != nil || selected.PerSecond != "2" {
+			t.Fatalf("wrong reference video rate: %+v %v", selected, err)
+		}
+	})
 	t.Run("typed options and distinct material fields", func(t *testing.T) {
 		p := makeBase()
 		raw := []byte(`{"schema_version":1,"capabilities":[{"id":"video_generation","adapter":"aicost_video","parameters":[{"name":"prompt","type":"text"},{"name":"quality","type":"enum","options":["channel-grade"]},{"name":"reference_mode","type":"enum","options":["element"]},{"name":"audio","type":"boolean","default":false}],"inputs":[{"name":"audio_url","max_count":1,"max_bytes":1048576,"mime_types":["audio/wav"]}]}]}`)

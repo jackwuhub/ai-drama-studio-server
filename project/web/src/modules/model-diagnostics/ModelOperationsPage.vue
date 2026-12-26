@@ -2,15 +2,18 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { ApiError } from '../../api/client'
 import { AICOST_PRIMARY_SCOPE } from '../../api/types'
-import type { UpstreamCatalogModel, UpstreamChannel, UpstreamModelType, UpstreamOffering } from '../../api/types'
+import type { PricingRule, UpstreamCatalogModel, UpstreamChannel, UpstreamModelType, UpstreamOffering } from '../../api/types'
 import type { CapabilitySaveStatus, CapabilityTemplate, CreateOperatorModelResult, NewOperatorModelSelection, OperatorModelConfiguration } from '../../api/model-templates'
+import type { ChannelMapping } from '../../api/model-templates'
+import { mergeChannelMapping, xiaoxiaoMappingDefaults } from './channel-mapping-defaults'
 import type { XiaoxiaoPriceEvidence, XiaoxiaoPriceFollow } from '../../api/xiaoxiao-price-follow'
 import ModelIcon from '../../components/ModelIcon.vue'
 import { formatBusinessNumber, formatBusinessPercent, formatPriceEstimate } from '../../shared/business-number'
 import type { WorkspaceState } from '../../workspace/use-workspace'
 import CapabilityTemplateModal from './CapabilityTemplateModal.vue'
-import OperatorModelTestDialog from './OperatorModelTestDialog.vue'
-import XiaoxiaoAdvertisedPrice from './XiaoxiaoAdvertisedPrice.vue'
+import OperatorModelTestModal from './OperatorModelTestModal.vue'
+import PlatformPriceEditor from './PlatformPriceEditor.vue'
+import { hasImageBatch, imagePricePerRequest } from './image-price-unit'
 import { availablePriceFields, currentModelPriceEstimate, displayPriceRate, newModelPriceEstimate, priceFieldLabels, validMarkup } from './pricing'
 import { isXiaoxiaoChannel, XIAOXIAO_SCOPE } from './xiaoxiao-pilot'
 import { xiaoxiaoVideoContract } from './xiaoxiao-catalog'
@@ -19,9 +22,106 @@ import { previewXiaoxiaoRate, uncoveredXiaoxiaoAdvertisedRates, validXiaoxiaoMar
 const props = defineProps<{ state: WorkspaceState; modelId: string; modelType: UpstreamModelType; snapshotId?: string; importModelId?: string; catalogModel?: UpstreamCatalogModel; icon?: unknown;
   blocker: string; offering?: UpstreamOffering; upstreamDescription?: string; preferredMode?: 'text_to_image' | 'image_to_image';
   newModel?: NewOperatorModelSelection; initialTab?: 'configuration' | 'price' }>()
-const emit = defineEmits<{ close: []; configurationSaved: [status: CapabilitySaveStatus]; publicDescriptionSaved: [id: string, description: string]; created: [result: CreateOperatorModelResult] }>()
+const emit = defineEmits<{ close: []; busy: [value: boolean]; configurationSaved: [status: CapabilitySaveStatus]; publicDescriptionSaved: [id: string, description: string]; created: [result: CreateOperatorModelResult] }>()
 const editor = ref<InstanceType<typeof CapabilityTemplateModal>>()
+const priceEditor = ref<InstanceType<typeof PlatformPriceEditor>>()
+const priceMode = ref<'fixed' | 'follow'>('fixed')
+const fixedRule = ref<PricingRule>({ unit: 'request', per_request: '' })
+const fixedPriceTouched = ref(false)
+const referenceRule = ref<PricingRule>({ unit: 'request', per_request: '' })
+const priceTouched = ref(false)
+const priceDraft = computed({ get: () => priceMode.value === 'fixed' ? fixedRule.value : referenceRule.value,
+  set: (rule: PricingRule) => { if (priceMode.value === 'fixed') fixedRule.value = rule; else referenceRule.value = rule; priceTouched.value = true } })
+function acceptPriceSuggestion(rule: PricingRule) {
+  if (priceMode.value === 'fixed') fixedRule.value = rule
+  else referenceRule.value = rule
+}
+function changePriceMode(mode: 'fixed' | 'follow') { priceMode.value = mode; priceTouched.value = true }
+function normalizedPrice(rule: PricingRule): PricingRule {
+  if (rule.additive_prices?.dimensions.some(d => d.field === 'quality')) {
+    const dimensions = rule.additive_prices.dimensions.filter(d => d.field !== 'quality')
+    rule = { ...rule, additive_prices: dimensions.length ? { dimensions } : undefined }
+  }
+  if (rule.unit !== 'token' || rule.per_1000_uncached_input === undefined) return rule
+  return { ...rule, per_1000_cache_read: rule.per_1000_cache_read || rule.per_1000_uncached_input,
+    per_1000_cache_write: rule.per_1000_cache_write || rule.per_1000_uncached_input }
+}
+const legacyImageBatch = computed(() => hasImageBatch(current.value?.template))
+function editorPrice(rule: PricingRule): PricingRule {
+  return props.modelType === 'image' ? imagePricePerRequest(rule, legacyImageBatch.value) : { ...rule }
+}
+function savedImageConversion() {
+  const configuration = current.value
+  if (props.modelType !== 'image' || !configuration || legacyImageBatch.value) return {}
+  const policy = configuration.xiaoxiao_price_policy
+  if (policy?.mode === 'follow' && configuration.reference_rule?.unit === 'image' && validXiaoxiaoMarkup(policy.markup_percent ?? ''))
+    return { price_mode: 'follow' as const, pricing_rule: imagePricePerRequest(configuration.reference_rule, false), markup_percent: policy.markup_percent }
+  if (policy?.mode !== 'follow' && configuration.pricing_rule?.unit === 'image')
+    return { price_mode: 'fixed' as const, pricing_rule: imagePricePerRequest(configuration.pricing_rule, false) }
+  return {}
+}
+const priceDraftValid = computed(() => {
+  const rule = priceDraft.value
+  const rates = rule.media_prices ? rule.media_prices.rows.map(row => row.rate)
+    : rule.unit === 'token' ? (rule.per_1000_uncached_input !== undefined
+      ? [rule.per_1000_uncached_input, rule.per_1000_output, rule.per_1000_cache_read || rule.per_1000_uncached_input, rule.per_1000_cache_write || rule.per_1000_uncached_input]
+      : [rule.per_1000000_input, rule.per_1000000_output])
+    : [rule.unit === 'second' ? rule.per_second : rule.unit === 'image' ? rule.per_image : rule.per_request]
+  const validRate = (v?: string) => !!v && (rule.unit === 'token' && rule.per_1000_uncached_input === undefined
+    ? /^(0|[1-9][0-9]{0,13})(\.[0-9]{1,14})?$/.test(v)
+    : /^(0|[1-9][0-9]*)(\.[0-9]{1,6})?$/.test(v))
+  const media = rule.media_prices
+  const keys = media?.rows.map(row => JSON.stringify(media.fields.map(field => row.values[field])))
+  const additionsValid = !rule.additive_prices || rule.additive_prices.dimensions.every(d =>
+    d.field === 'reference_video_seconds' ? validRate(d.rate || '0') && !!d.rate
+      : !!d.rates && Object.keys(d.rates).length > 0 && Object.values(d.rates).every(v => !!v &&
+        /^(0|[1-9][0-9]*)(\.[0-9]{1,6})?$/.test(v)))
+  return rates.length > 0 && rates.every(validRate) && (!media || media.fields.length > 0 &&
+    media.rows.every(row => media.fields.every(field => !!row.values[field]?.trim())) && new Set(keys).size === keys?.length) &&
+    additionsValid &&
+    (priceMode.value !== 'follow' || validXiaoxiaoMarkup(markupInput.value.trim()))
+})
+const mappingText = ref('{"version": 1}')
+const mappingValid = computed(() => {
+  try {
+    const value = JSON.parse(mappingText.value)
+    return value !== null && typeof value === 'object' && !Array.isArray(value) && value.version === 1
+  } catch { return false }
+})
+function withMapping(template: CapabilityTemplate): CapabilityTemplate {
+  if (!mappingValid.value) throw new Error('渠道映射必须是 version 为 1 的 JSON 对象。')
+  return { ...template, platform_owned: true, channel_mapping: JSON.parse(mappingText.value) }
+}
+const fixedPriceFields = computed(() => fixedRule.value.unit === 'token'
+  ? (fixedRule.value.per_1000_uncached_input !== undefined
+    ? ['per_1000_uncached_input', 'per_1000_output', 'per_1000_cache_read', 'per_1000_cache_write'] as const
+    : ['per_1000000_input', 'per_1000000_output'] as const)
+  : fixedRule.value.unit === 'second' ? ['per_second'] as const : ['per_request'] as const)
+const fixedLabels: Record<string, string> = {
+  per_request: '每次积分', per_second: '每秒积分', per_1000000_input: '每百万输入 Token 积分',
+  per_1000000_output: '每百万输出 Token 积分', per_1000_uncached_input: '每千未缓存输入 Token 积分',
+  per_1000_output: '每千输出 Token 积分', per_1000_cache_read: '每千缓存读取 Token 积分',
+  per_1000_cache_write: '每千缓存写入 Token 积分',
+}
+const fixedPriceValid = computed(() => fixedPriceFields.value.every(field =>
+  new RegExp(`^(0|[1-9][0-9]*)(\\.[0-9]{1,${field.startsWith('per_1000000') ? 14 : 6}})?$`).test(fixedRule.value[field] ?? '')))
+function modelTypeRule(): PricingRule {
+  if (props.modelType === 'text') return { unit: 'token', per_1000000_input: '', per_1000000_output: '' }
+  if (props.modelType === 'video') return { unit: 'second', per_second: '' }
+  return { unit: 'request', per_request: '' }
+}
+const editingFixedPrice = computed(() => xiaoxiao.value && (!!current.value || !!props.newModel) && priceMode.value === 'fixed')
+const newStatementEstimate = computed(() => xiaoxiao.value && !!props.newModel && !props.newModel.existingOffering && !current.value && priceMode.value === 'follow')
+function setFixedUnit(unit: 'second' | 'request') {
+  fixedRule.value = unit === 'second' ? { unit, per_second: '' } : { unit, per_request: '' }
+  fixedPriceTouched.value = true
+}
+function setTextFixedUnit(unit: 'token' | 'request') {
+  fixedRule.value = unit === 'token' ? modelTypeRule() : { unit, per_request: '' }
+  fixedPriceTouched.value = true
+}
 const draftBusy = ref(false)
+watch(draftBusy, value => emit('busy', value), { immediate: true })
 const evidenceLoading = ref(false)
 const evidenceFailed = ref(false)
 const staleEvidence = ref(false)
@@ -30,8 +130,8 @@ const evidence = ref<XiaoxiaoPriceEvidence>()
 const evidenceSequence = ref<number>()
 const priceSnapshotId = ref(props.newModel?.snapshotId)
 const refreshedPolicy = ref<XiaoxiaoPriceFollow>()
-const activeTab = ref<'configuration' | 'price' | 'description'>(props.initialTab ?? 'configuration')
 const testTemplate = ref<CapabilityTemplate>()
+const testControls = ref<InstanceType<typeof OperatorModelTestModal>>()
 const publicDescriptionInput = ref('')
 const savedDescription = ref('')
 const current = ref<OperatorModelConfiguration>()
@@ -47,6 +147,15 @@ const channelName = computed(() => {
   return channels.value.find(channel => channel.credential_scope === scope)?.name || scope.replace(/^channel:/, '')
 })
 const xiaoxiao = computed(() => props.newModel ? isXiaoxiaoChannel(props.newModel.channel) : props.offering?.credential_scope === XIAOXIAO_SCOPE)
+function suggestedMapping(saved?: ChannelMapping) {
+  const defaults = xiaoxiao.value
+    ? xiaoxiaoMappingDefaults(props.modelType, props.newModel?.requestProtocol ?? current.value?.request_protocol ?? props.offering?.request_protocol)
+    : { version: 1 }
+  return mergeChannelMapping(defaults, saved)
+}
+watch(() => [xiaoxiao.value, props.modelType, props.newModel?.requestProtocol, current.value?.request_protocol], () => {
+  mappingText.value = JSON.stringify(suggestedMapping(current.value?.template.channel_mapping), null, 2)
+}, { immediate: true })
 const pilotModelId = computed(() => xiaoxiao.value ? props.newModel?.modelId ?? current.value?.upstream_model_id ?? props.offering?.model_id : undefined)
 const localCatalog = ref<{ id: string; row?: UpstreamCatalogModel }>()
 const findCatalogModel = (catalog: WorkspaceState['upstreamCatalog'], id?: string) =>
@@ -56,10 +165,12 @@ const useWorkspaceCatalog = computed(() => props.state.upstreamSnapshot?.source_
 const activeCatalog = computed(() => props.newModel?.catalogModel ?? props.catalogModel ?? (xiaoxiao.value
   ? (useWorkspaceCatalog.value ? findCatalogModel(props.state.upstreamCatalog, pilotModelId.value) : undefined)
     ?? (localCatalog.value?.id === pilotModelId.value ? localCatalog.value?.row : undefined) : undefined))
-watch([activeTab, pilotModelId, () => current.value?.model_type ?? props.modelType], async ([tab, id, type]) => {
-  const needsCatalogFields = type === 'image' || type === 'video'
-  if (!id || !xiaoxiao.value || activeCatalog.value || localCatalog.value?.id === id ||
-      tab !== 'description' && !needsCatalogFields) return
+const upstreamParameters = computed(() => activeCatalog.value?.upstream_spec.parameters)
+const upstreamParameterText = computed(() => upstreamParameters.value == null ? '' :
+  typeof upstreamParameters.value === 'string' ? upstreamParameters.value : JSON.stringify(upstreamParameters.value, null, 2))
+const currentBillingLabel = computed(() => ({ token: '按 Token', request: '每次', second: '每秒', image: '每张', tiered: '阶梯计费' }[current.value?.pricing_rule?.unit ?? fixedRule.value.unit]))
+watch(pilotModelId, async id => {
+  if (!id || !xiaoxiao.value || activeCatalog.value || localCatalog.value?.id === id) return
   localCatalog.value = { id }
   try {
     const snapshot = props.newModel?.snapshotId ?? props.snapshotId ?? props.state.upstreamSnapshots?.find(item => item.source_scope === XIAOXIAO_SCOPE)?.id ??
@@ -142,8 +253,13 @@ async function loadPriceEvidence() {
   finally { evidenceLoading.value = false }
 }
 onMounted(async () => {
+  if (props.initialTab === 'price') activeTab.value = 'pricing'
   if (props.newModel) {
-    if (xiaoxiao.value && !props.newModel.existingOffering) await loadPriceEvidence()
+    if (!props.newModel.existingOffering) {
+      fixedRule.value = modelTypeRule()
+      referenceRule.value = modelTypeRule()
+      if (xiaoxiao.value) priceMode.value = 'follow'
+    }
     return
   }
   try { channels.value = (await props.state.api.upstreamChannels()).items }
@@ -189,8 +305,13 @@ const priceEstimate = computed(() => {
   if (props.newModel && !props.newModel.existingOffering) return newModelPriceEstimate(props.newModel, markupInput.value.trim())
   return current.value ? currentModelPriceEstimate(current.value, markupInput.value.trim(), props.offering) : []
 })
+const footerPriceSummary = computed(() => xiaoxiao.value
+  ? priceEditor.value?.footerSummary ?? '暂无价格汇总'
+  : priceEstimate.value.map(row => `${priceFieldLabels[row.field]} ${formatPriceEstimate(displayPriceRate(row.field, row.estimated))}`).join('，') || '暂无价格汇总')
 const readOnlyReason = computed(() => current.value && !canEdit.value ? '此历史模型没有可编辑的当前配置，不能在此处改写。' : '')
-const saveBlocked = computed(() => !canEdit.value || priceReloadConflict.value || !markupValid.value || !!xiaoxiaoMarkupToSave.value && (staleEvidence.value || evidenceLoading.value || evidenceFailed.value) || descriptionLength.value > 1000)
+const saveBlocked = computed(() => !canEdit.value || !mappingValid.value || priceReloadConflict.value ||
+  (xiaoxiao.value ? priceTouched.value && !priceDraftValid.value
+    : !markupValid.value) || descriptionLength.value > 1000)
 watch(() => props.offering?.offering_id, () => {
   if (props.newModel || current.value) return
   savedDescription.value = props.offering?.public_description ?? ''
@@ -199,8 +320,18 @@ watch(() => props.offering?.offering_id, () => {
 function applyConfiguration(configuration: OperatorModelConfiguration) {
   refreshedPolicy.value = undefined
   current.value = configuration
-  // A new billing basis requires an explicit operator decision, never a prefilled save.
-  markupInput.value = xiaoxiao.value ? (policy.value?.mode === 'follow' && policy.value.reason !== 'follow_operator_inactive' && !(changedDimensions.value && canApplyMarkup.value) ? policy.value.markup_percent ?? '' : '') : configuration.markup_percent ?? ''
+  mappingText.value = JSON.stringify(suggestedMapping(configuration.template.channel_mapping), null, 2)
+  // Start with manual upstream pricing when there is no saved platform reference.
+  // Opening the editor alone never changes the active tariff.
+  priceMode.value = xiaoxiao.value && !configuration.reference_rule ? 'follow'
+    : configuration.xiaoxiao_price_policy?.mode === 'follow' ? 'follow' : 'fixed'
+  fixedRule.value = configuration.pricing_rule ? editorPrice(configuration.pricing_rule) : modelTypeRule()
+  fixedPriceTouched.value = false
+  priceTouched.value = false
+  const savedPolicy = configuration.xiaoxiao_price_policy
+  referenceRule.value = configuration.reference_rule ? editorPrice(configuration.reference_rule) : modelTypeRule()
+  // Only the platform's saved reference is editable. Catalog prices are never copied here.
+  markupInput.value = xiaoxiao.value ? savedPolicy?.markup_percent ?? '' : configuration.markup_percent ?? ''
   publicDescriptionInput.value = configuration.public_description
 }
 async function loadConfiguration() {
@@ -217,9 +348,13 @@ async function saveConfiguration(template: CapabilityTemplate) {
     const saved = await props.state.api.saveModelConfiguration(configuration.offering_id || props.modelId, {
       expected_revision: configuration.revision, expected_status: configuration.status,
       ...(configuration.config_token ? { expected_config_token: configuration.config_token } : {}),
-      legacy_price_version_id: configuration.legacy_price_version_id, template,
-      markup_percent: xiaoxiao.value ? xiaoxiaoMarkupToSave.value : supportsMarkup.value && markup !== configuration.markup_percent ? markup : undefined,
-      expected_catalog_sequence: expectedPriceSequence.value,
+      legacy_price_version_id: configuration.legacy_price_version_id, template: withMapping(template),
+      ...(xiaoxiao.value && priceTouched.value
+        ? priceMode.value === 'fixed' ? { price_mode: 'fixed' as const, pricing_rule: normalizedPrice(fixedRule.value) }
+          : { price_mode: 'follow' as const, pricing_rule: normalizedPrice(referenceRule.value), markup_percent: markup }
+        : xiaoxiao.value && Object.keys(savedImageConversion()).length ? savedImageConversion()
+          : { markup_percent: xiaoxiao.value ? xiaoxiaoMarkupToSave.value : supportsMarkup.value && markup !== configuration.markup_percent ? markup : undefined,
+            expected_catalog_sequence: expectedPriceSequence.value }),
       public_description: descriptionChange.value,
     })
     applyConfiguration(saved)
@@ -245,9 +380,10 @@ async function createConfiguration(template: CapabilityTemplate) {
   }
   const removed = current.value?.request_protocols?.filter(protocol => !kept.has(protocol))
   try { return await props.state.api.createModelConfiguration({ model_id: modelId, request_protocol: requestProtocol,
-    snapshot_id: xiaoxiao.value ? priceSnapshotId.value : snapshotId, template, public_description: descriptionChange.value,
-    ...(xiaoxiao.value ? { markup_percent: xiaoxiaoMarkupToSave.value,
-      expected_catalog_sequence: expectedPriceSequence.value } : {}),
+    snapshot_id: xiaoxiao.value ? priceSnapshotId.value : snapshotId, template: withMapping(template), public_description: descriptionChange.value,
+    ...(xiaoxiao.value ? !priceTouched.value ? savedImageConversion() : priceMode.value === 'fixed'
+      ? { price_mode: 'fixed' as const, pricing_rule: normalizedPrice(fixedRule.value) }
+      : { price_mode: 'follow' as const, pricing_rule: normalizedPrice(referenceRule.value), markup_percent: enteredMarkup.value } : {}),
     ...(existingOffering ? { expected_revision: current.value?.revision, expected_config_token: current.value?.config_token ?? current.value?.legacy_price_version_id,
        ...(removed?.length ? { removed_request_protocols: removed } : {}) }
       : xiaoxiao.value ? {} : { markup_percent: enteredMarkup.value || undefined }) }, channel.id)
@@ -265,20 +401,29 @@ function configurationSaved(status: CapabilitySaveStatus, description?: string) 
   emit('configurationSaved', status)
 }
 function close() { if (!draftBusy.value) emit('close') }
-function openTest() {
-  if (draftBusy.value || testBlocker.value) return
+function prepareTest() {
+  if (draftBusy.value || testBlocker.value || testControls.value?.hasAttempt) return
   const template = editor.value?.currentTestTemplate()
-  if (template) testTemplate.value = { ...template, model_id: props.newModel?.modelId ?? props.offering?.offering_id ?? props.modelId }
+  if (!template) return
+  const next = { ...template, model_id: props.newModel?.modelId ?? props.offering?.offering_id ?? props.modelId }
+  if (JSON.stringify(next) !== JSON.stringify(testTemplate.value)) testTemplate.value = next
 }
-const popupContainer = (trigger?: HTMLElement) => trigger?.closest<HTMLElement>('.ant-modal-content') ?? document.body
+const activeTab = ref('description')
+watch(activeTab, tab => { if (tab === 'test') prepareTest() })
+const footerMessage = computed(() => editor.value?.error || readOnlyReason.value ||
+  (!markupValid.value ? '请检查计费配置。' : '') ||
+  (descriptionLength.value > 1000 ? '下游说明不能超过 1000 字。' : '') || editor.value?.success || '')
+defineExpose({ save: () => editor.value?.save(), canSave: computed(() => !!editor.value?.canSave && !saveBlocked.value),
+  busy: draftBusy, message: footerMessage, priceSummary: footerPriceSummary })
+const popupContainer = () => document.body
 </script>
 
 <template>
-  <a-modal :open="true" centered :title="newModel ? '添加模型 · 配置' : '模型测试与配置'" width="min(1120px, calc(100vw - 24px))" wrap-class-name="model-operations-wrap"
-    :footer="null" :mask-closable="false" :closable="!draftBusy" :keyboard="!draftBusy" @cancel="close">
+  <main class="operations-page">
     <a-config-provider :get-popup-container="popupContainer">
       <div class="operations-workspace">
         <div class="operations-identity">
+          <div class="operations-identity-main">
           <ModelIcon :model-id="offering?.model_id || modelId" :upstream="xiaoxiao ? undefined : newModel?.icon ?? icon" />
           <div class="operations-model">
             <strong>{{ modelName }}</strong>
@@ -287,74 +432,43 @@ const popupContainer = (trigger?: HTMLElement) => trigger?.closest<HTMLElement>(
               <span>渠道：{{ channelName }}</span>
             </div>
           </div>
-          <div class="operations-actions">
+          </div>
+          <div v-if="$slots.actions && !newModel" class="operations-actions">
             <slot v-if="!newModel" name="actions" />
-            <a-tooltip :title="testBlocker || undefined"><span><a-button :disabled="draftBusy || !!testBlocker" @click="openTest">连通性测试</a-button></span></a-tooltip>
           </div>
         </div>
-        <a-tabs class="operations-tabs" v-model:active-key="activeTab" :destroy-inactive-tab-pane="false">
+        <a-tabs v-model:active-key="activeTab" class="operations-tabs">
+          <a-tab-pane key="description" tab="说明" force-render>
+        <section id="model-description" class="operations-section">
+          <section class="model-copy" aria-label="平台说明">
+            <label for="model-downstream-description">平台下游说明</label>
+            <a-textarea id="model-downstream-description" v-model:value="publicDescriptionInput" :rows="5" :disabled="!canEdit || draftBusy"
+            />
+            <span :class="descriptionLength > 1000 ? 'inline-warning' : 'muted'">{{ formatBusinessNumber(descriptionLength) }} / {{ formatBusinessNumber(1000) }} 字</span>
+          </section>
+        </section>
+          </a-tab-pane>
           <a-tab-pane key="configuration" tab="模型配置" force-render>
-            <CapabilityTemplateModal ref="editor" embedded :api="state.api" :model-id="modelId" :model-type="modelType" :snapshot-id="snapshotId || newModel?.snapshotId" :import-model-id="importModelId"
+        <section id="model-capabilities" class="operations-section capability-section">
+            <CapabilityTemplateModal ref="editor" class="operations-capability-editor" embedded platform-configured :api="state.api" :model-id="modelId" :model-type="modelType" :snapshot-id="snapshotId || newModel?.snapshotId" :import-model-id="importModelId"
               :published="offering?.status === 'published'" :load-configuration="!newModel || newModel.existingOffering ? loadConfiguration : undefined" :save-configuration="newModel ? undefined : saveConfiguration"
               :create-configuration="newModel ? createConfiguration : undefined" :initial-protocol="newModel?.requestProtocol" :save-blocked="saveBlocked" :xiaoxiao-model-id="pilotModelId"
               :catalog-model="activeCatalog"
               @busy="draftBusy = $event" @saved="configurationSaved" @created="emit('created', $event)" />
+        </section>
           </a-tab-pane>
-          <a-tab-pane key="price" tab="平台售价">
+          <a-tab-pane key="pricing" tab="价格配置" force-render>
+        <section id="model-pricing" class="operations-section">
+          <p v-if="!xiaoxiao" class="muted">当前计费规则：{{ currentBillingLabel }}。保存配置后生效。</p>
             <section class="description-pane" aria-label="平台售价">
-                <div v-if="xiaoxiao" class="xiaoxiao-pricing">
-                  <p v-if="modelType === 'video'" class="muted">支持弹性视频请求的配置会转发时长、分辨率和参考素材，实际支持情况由上游确认。保存后可生效。</p>
-                  <p v-if="savedMarkup != null" :title="`${savedMarkup}%`">已保存加价：{{ formatBusinessPercent(savedMarkup) }}</p>
-                  <p v-if="noEffectiveTariff" class="muted">暂无可用于计费的平台售价。</p>
-                  <a-alert v-if="publicationIssue" type="warning" show-icon message="暂不可上架" :description="publicationIssue" />
-                  <a-form v-if="supportsMarkup" layout="vertical" class="xiaoxiao-price-form" @submit.prevent="editor?.save()">
-                   <a-form-item label="加价百分比" html-for="model-price-markup" :validate-status="markupValid ? undefined : 'error'"
-                     :help="!markupValid ? '请输入 0–10000，最多 6 位小数。0% 也需明确填写。' : undefined">
-                      <a-input id="model-price-markup" v-model:value="markupInput" class="markup-control" inputmode="decimal" suffix="%"
-                        :disabled="draftBusy" />
-                    </a-form-item>
-                  </a-form>
-                 <p v-if="evidenceLoading" class="muted" role="status">正在读取目录报价…</p>
-                  <a-alert v-if="evidenceFailed" type="warning" show-icon message="无法读取目录报价。请重试后保存加价，或留空仅保存其他配置。" />
-                 <a-button v-if="evidenceFailed" class="retry-evidence" :disabled="draftBusy" @click="loadPriceEvidence">重试读取</a-button>
-                 <a-alert v-else-if="priceReloadConflict" type="warning" show-icon message="模型配置已变化，请重新打开窗口后再编辑。" />
-                 <a-button v-else-if="staleEvidence" class="retry-evidence" :disabled="draftBusy || evidenceLoading" @click="loadPriceEvidence">重新读取参考成本</a-button>
-                  <p v-if="changedDimensions && supportsMarkup && canApplyMarkup && !statementPricing" class="muted">目录计费维度已变更。填写并保存加价百分比可采用新报价；留空保留现价。</p>
-                  <p v-else-if="!statementPricing && !evidenceLoading && !evidenceFailed && !staleEvidence && (newModel || current) && pendingPrice" class="muted">{{ matchIssue || pendingPriceNote }}</p>
-                  <p v-else-if="supportsMarkup && policy?.status === 'held'" class="muted">{{ matchIssue || (statementPricing ? '价格跟随已暂停，已保存的参考价不变。' : '自动调价已暂停，当前售价不变。') }}</p>
-                  <p v-if="savedStatement && !statementEstimate && !evidenceLoading" class="muted">当前没有可用于更新参考价的目录报价。</p>
-                    <table v-if="!statementPricing && (xiaoxiaoRows.length || (!advertisedRates.length && !resolutionPrices.length && (newModel || current) && !evidenceLoading))" class="price-estimate" aria-label="价格参考估算">
-                   <thead><tr><th scope="col">计费维度</th><th scope="col">目录报价（元）</th><th v-if="liveRule && !changedDimensions" scope="col">当前售价（积分）</th><th scope="col">预估售价（积分）</th></tr></thead>
-                   <tbody v-if="xiaoxiaoRows.length"><tr v-for="row in xiaoxiaoRows" :key="row.field">
-                     <th scope="row">{{ priceFieldLabels[row.field] }}</th><td>{{ displayPriceRate(row.field, row.cost) ?? '—' }}</td><td v-if="liveRule && !changedDimensions">{{ displayPriceRate(row.field, row.current) ?? '—' }}</td><td>{{ displayPriceRate(row.field, row.preview) ?? '—' }}</td>
-                   </tr></tbody>
-                   <tbody v-else><tr><th scope="row">暂无可计算费率</th><td>—</td><td>—</td></tr></tbody>
-                 </table>
-                  <p v-if="rawPrice && !advertisedRates.length && !resolutionPrices.length && (!reportedCost || xiaoxiaoRows.some(row => row.cost === undefined))" class="muted">{{ policy?.evidence_reason === 'catalog_not_current' ? '上次同步原始报价' : '同步原始报价' }}：{{ rawPrice }}</p>
-                  <div v-if="compositePricing && compositeComponents?.length" class="muted">
-                    <p>目录计费组成参考，实际扣费以核实账单为准。</p>
-                    <p v-for="(component, index) in compositeComponents" :key="index">{{ component.resolution ? `${component.resolution} · ` : '' }}{{ componentLabels[component.quantity] ?? component.quantity }} · ¥{{ component.rate }}/{{ component.unit === 'second' ? '秒' : '次' }} · 预估 {{ previewXiaoxiaoRate(component.rate, previewMarkup ?? '') ?? '—' }} 积分/{{ component.unit === 'second' ? '秒' : '次' }}</p>
-                  </div>
-                  <a-descriptions v-if="!savedStatement && previousPriceRows.length" title="当前售价（积分）" :column="{ xs: 1, sm: 2 }">
-                  <a-descriptions-item v-for="row in previousPriceRows" :key="row.field" :label="priceFieldLabels[row.field]">{{ displayPriceRate(row.field, row.current) ?? '—' }}</a-descriptions-item>
-                </a-descriptions>
-                  <XiaoxiaoAdvertisedPrice v-if="advertisedRates.length" :rates="advertisedRates" :markup="previewMarkup" :raw-price="rawPrice"
-                    :historical="policy?.evidence_reason === 'catalog_not_current'" />
-                   <section v-else-if="resolutionPrices.length" class="resolution-pricing" aria-labelledby="resolution-price-heading">
-                    <h3 id="resolution-price-heading">{{ policy?.evidence_reason === 'catalog_not_current' ? '上次分辨率报价' : '上游分辨率报价' }}</h3>
-                    <p class="muted">{{ policy?.evidence_reason === 'catalog_not_current' ? '目录已失效，以下为上次报价及加价预估。' : '分档报价仅供参考，不代表生效售价。' }}</p>
-                    <p v-if="videoContract?.billing_unit === 'second' && !canApplyMarkup" class="muted">如所选分辨率的单价不同，请在模型配置中只保留价格相同的选项，再保存配置和加价。</p>
-                   <a-table row-key="resolution" :data-source="resolutionPrices" :pagination="false">
-                     <a-table-column key="resolution" data-index="resolution" title="分辨率" />
-                     <a-table-column key="per_second" data-index="per_second" title="目录单价（元/秒）" align="right" />
-                     <a-table-column key="preview" title="加价预览（积分/秒）" align="right">
-                       <template #default="{ record }">{{ record.preview ?? '—' }}</template>
-                     </a-table-column>
-                  </a-table>
-                </section>
+              <div v-if="xiaoxiao" class="xiaoxiao-pricing">
+                <p v-if="current && !priceTouched && priceMode === 'follow' && current.xiaoxiao_price_policy?.mode !== 'follow'" class="muted">当前生效的是原固定价格。填写上游价格和加价并保存后切换为账单加价。</p>
+                <PlatformPriceEditor ref="priceEditor" :active="activeTab === 'pricing'" :show-errors="priceTouched" :capabilities="editor?.pricingTemplate?.capabilities ?? []" :model-type="modelType" :mode="priceMode" :rule="priceDraft" :markup="markupInput"
+                  :disabled="draftBusy || !canEdit" @suggest="acceptPriceSuggestion" @update:mode="changePriceMode" @update:rule="priceDraft = $event"
+                  @update:markup="markupInput = $event; priceTouched = true" />
               </div>
               <div v-else class="model-copy">
-                <p v-if="newModel" class="muted">{{ newModel.existingOffering ? '重新配置接口不会改变已保存的售价或加价。' : '使用可核实的目录参考价。缺少有效报价时仍可保存未上架配置。' }}</p>
+                <p v-if="newModel" class="muted">{{ newModel.existingOffering ? '重新配置接口不会改变已保存的售价或加价。' : '平台售价由运营配置。' }}</p>
                 <p v-else-if="!current" class="muted">等待读取当前报价。</p>
                  <p v-if="current?.legacy_price_conversion" class="muted">此版本仍用旧换算。保存时按 1 元 = 1 积分重算，不改历史任务。</p>
                 <label v-if="supportsMarkup" for="model-price-markup">加价百分比</label>
@@ -364,72 +478,55 @@ const popupContainer = (trigger?: HTMLElement) => trigger?.closest<HTMLElement>(
                   {{ markupValid ? '与模型能力和下游说明一起保存。已保存的价源不会因调整加价而替换。' : '请输入有效的非负加价百分比。' }}
                 </p>
                   <p v-else-if="current" class="muted">{{ current.markup_percent != null ? `当前加价 ${formatBusinessPercent(current.markup_percent)}；` : '' }}当前价源不支持修改加价。</p>
-                <table v-if="priceEstimate.length" class="price-estimate" aria-label="价格参考估算">
-                  <thead><tr><th scope="col">计费维度</th><th scope="col">上游参考成本（元）</th><th scope="col">新平台预估（积分）</th></tr></thead>
-                  <tbody><tr v-for="row in priceEstimate" :key="row.field" data-workspace-data-row>
-                      <th scope="row">{{ priceFieldLabels[row.field] }}</th><td>{{ formatPriceEstimate(displayPriceRate(row.field, row.upstream)) }}</td><td>{{ formatPriceEstimate(displayPriceRate(row.field, row.estimated)) }}</td>
-                  </tr></tbody>
-                </table>
-                 <p v-if="priceEstimate.length && current?.price_preview?.tiered_sample" class="muted">示例按 {{ formatBusinessNumber(current.price_preview.tiered_sample.requests) }} 次请求计算，每次输入 {{ formatBusinessNumber(current.price_preview.tiered_sample.input_tokens_per_request) }} Token、输出 {{ formatBusinessNumber(current.price_preview.tiered_sample.output_tokens_per_request) }} Token，不计缓存。</p>
-                <p v-else-if="!priceEstimate.length && (newModel || current) && markupValid" class="muted">当前价源没有足够的可核实费率，暂无法预估；不代表免费。</p>
+                <p v-if="!supportsMarkup && !current" class="muted">请在模型配置中保存平台售价。</p>
               </div>
             </section>
+        </section>
           </a-tab-pane>
-          <a-tab-pane key="description" tab="下游说明">
-            <div class="description-pane">
-              <section class="model-copy" aria-label="模型说明">
-                <h3>上游说明</h3>
-                <p class="upstream-copy" :class="{ muted: !(newModel?.upstreamDescription || upstreamDescription || activeCatalog?.upstream_spec.description) }">{{ newModel?.upstreamDescription || upstreamDescription || activeCatalog?.upstream_spec.description || '上游未提供说明' }}</p>
-                <label for="model-downstream-description">下游说明</label>
-                <p class="muted" id="model-downstream-description-help">用于用户端模型卡片和详情。点击「保存配置」一并更新；留空则清除。</p>
-                <a-textarea id="model-downstream-description" v-model:value="publicDescriptionInput" :rows="5" :disabled="!canEdit || draftBusy"
-                  aria-describedby="model-downstream-description-help" placeholder="例如：适合长文摘要、中文写作和代码解释。" />
-                 <span :class="descriptionLength > 1000 ? 'inline-warning' : 'muted'">{{ formatBusinessNumber(descriptionLength) }} / {{ formatBusinessNumber(1000) }} 字</span>
-              </section>
-            </div>
+          <a-tab-pane key="test" tab="配置测试" force-render>
+            <section class="operations-section">
+              <OperatorModelTestModal v-if="testTemplate" ref="testControls" :state="state" :model-id="testTemplate.model_id"
+                :legacy-model-id="offering?.public_model_id" :blocker="testBlocker" :preferred-mode="preferredMode"
+                :candidate-channel="newModel?.channel.id" :editing-template="testTemplate" :video-contract="videoContract" :xiaoxiao="xiaoxiao" embedded current-only />
+              <a-alert v-else type="info" show-icon :message="testBlocker || '请先完成有效的模型配置。'" />
+            </section>
           </a-tab-pane>
         </a-tabs>
-        <footer class="operations-footer">
-           <div v-if="(activeTab !== 'configuration' && (editor?.error || editor?.success)) || readOnlyReason || !markupValid || descriptionLength > 1000" class="save-status" aria-live="polite">
-            <span v-if="activeTab !== 'configuration' && editor?.error" class="inline-warning">{{ editor.error }}</span>
-            <span v-else-if="readOnlyReason">{{ readOnlyReason }}</span>
-             <span v-else-if="!markupValid" class="inline-warning">请检查「平台售价」中的加价百分比。</span>
-            <span v-else-if="descriptionLength > 1000" class="inline-warning">下游说明不能超过 1000 字。</span>
-            <span v-else-if="activeTab !== 'configuration' && editor?.success">{{ editor.success }}</span>
-          </div>
-          <a-space class="operations-save-actions" wrap><a-button :disabled="draftBusy" @click="close">关闭</a-button>
-            <a-button type="primary" :loading="draftBusy" :disabled="!editor?.canSave || saveBlocked" @click="editor?.save()">保存配置</a-button></a-space>
-        </footer>
       </div>
     </a-config-provider>
-  </a-modal>
-  <DialogHost :open="!!(testTemplate)">
-    <OperatorModelTestDialog v-if="testTemplate" :state="state" :model-id="testTemplate.model_id" :legacy-model-id="offering?.public_model_id"
-    :blocker="blocker" :preferred-mode="preferredMode" :candidate-channel="newModel?.channel.id"
-    :editing-template="testTemplate" :video-contract="videoContract" :xiaoxiao="xiaoxiao" @cancel="testTemplate = undefined" />
-    </DialogHost>
+  </main>
+
 </template>
 
 <style scoped>
-:global(.model-operations-wrap .ant-modal) { max-width:calc(100vw - 24px); margin-block:0; padding-bottom:0 }
-:global(.model-operations-wrap .ant-modal-content) { overflow:hidden; padding:0 }
-:global(.model-operations-wrap .ant-modal-header) { margin:0; padding:14px 48px 8px 20px }
-:global(.model-operations-wrap .ant-modal-close) { top:10px; right:12px }
-.operations-workspace { height:min(700px, calc(100dvh - 76px)); display:flex; flex-direction:column; min-width:0 }
+.operations-page, .operations-workspace { display:grid; gap:20px; min-width:0 }
+.operations-section-nav { display:flex; align-items:center; flex-wrap:wrap; gap:14px }
+.operations-section h3, .operations-section p { margin:0 }
+.operations-section { display:grid; gap:16px; min-width:0; padding:20px; border:1px solid var(--pro-line); border-radius:var(--pro-radius, 8px); background:var(--pro-surface, transparent); scroll-margin-top:16px }
+.operations-section-nav { padding:8px 20px; border-bottom:1px solid var(--pro-line) }
+.operations-capability-editor { height:auto }
+.operations-capability-editor :deep(.editor-scroll) { overflow:visible; scrollbar-gutter:auto; overscroll-behavior:auto }
+.operations-section .description-pane { height:auto; overflow:visible; padding:0 }
+.operations-section :deep(.test-skill-panel),
+.operations-section :deep(.addition-summary),
+.operations-section :deep(.operator-test pre) { background:transparent }
+.operations-identity { min-width:0 }
+.operations-footer { position:sticky; bottom:0; background:var(--pro-elevated, var(--pro-surface)); }
 .operations-identity { display:flex; flex-wrap:wrap; align-items:center; gap:8px; padding:0 20px 4px; overflow-wrap:anywhere }
+.operations-identity-main { display:flex; align-items:center; gap:8px; flex:1 1 260px; min-width:0 }
 .operations-model { min-width:0; display:grid; gap:2px }
 .operations-model-meta { display:flex; flex-wrap:wrap; gap:2px 12px; color:var(--pro-muted); font-size:12px }
 .operations-actions { margin-inline-start:auto; display:flex; flex-wrap:wrap; align-items:center; gap:8px }
-.operations-tabs { flex:1; min-height:0 }
-.operations-tabs :deep(.ant-tabs-nav) { margin-bottom:0; padding-inline:20px }
-.operations-tabs :deep(.ant-tabs-content-holder) { flex:1; min-height:0; overflow:hidden }
-.operations-tabs :deep(.ant-tabs-content), .operations-tabs :deep(.ant-tabs-tabpane) { min-height:0; height:100% }
 .description-pane { height:100%; overflow:auto; padding:16px 20px }
 .model-copy { display:grid; gap:8px; max-width:760px; }
-.model-copy h3, .model-copy label { font-size:14px; font-weight:600; margin:0 }
+.comparison-columns { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:20px }
+.model-copy h4, .model-copy label { font-size:14px; font-weight:600; margin:0 }
 .model-copy p { margin:0 }
+.model-copy details { min-width:0 }
+.model-copy summary { cursor:pointer; color:var(--pro-muted) }
+.model-copy pre { margin:8px 0 0; font:inherit }
 .markup-control { width:10rem; max-width:100%; justify-self:start }
-.xiaoxiao-pricing, .xiaoxiao-price-form { display:grid; gap:14px; max-width:760px; overflow-wrap:anywhere }
+.xiaoxiao-pricing, .xiaoxiao-price-form { display:grid; gap:14px; max-width:1100px; overflow-wrap:anywhere }
 .resolution-pricing { display:grid; gap:14px; min-width:0 }
 .xiaoxiao-pricing p, .xiaoxiao-price-form :deep(.ant-form-item), .resolution-pricing h3 { margin:0; min-width:0 }
 .retry-evidence { justify-self:start }
@@ -441,4 +538,5 @@ const popupContainer = (trigger?: HTMLElement) => trigger?.closest<HTMLElement>(
 .operations-save-actions { justify-self:end }
 .save-status { min-width:0; overflow-wrap:anywhere }
 @media (max-width:680px) { .operations-identity, .operations-tabs :deep(.ant-tabs-nav), .description-pane, .operations-footer { padding-inline:12px } }
+@media (max-width:760px) { .comparison-columns { grid-template-columns:minmax(0, 1fr) } .operations-section { padding:14px } }
 </style>

@@ -109,7 +109,7 @@ func (s *Service) runMonitoredReconciliation(ctx context.Context, logger *slog.L
 	defer logger.Info("generation reconciliation worker stopped")
 	runReconciliationScheduler(ctx, ticker.C, reconciliationScheduler{
 		concurrency: reconciliationConcurrency, capacity: reconciliationBatchSize,
-		timeout: 15 * time.Second, monitor: deliveryMonitor,
+		timeout: 10 * time.Minute, monitor: deliveryMonitor,
 		manual: manual,
 		onManual: func() {
 			select {

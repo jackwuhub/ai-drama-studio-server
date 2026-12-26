@@ -801,14 +801,12 @@ test('generation submits the quoted media payload with the same idempotency key 
   assert.equal(calls.length, 2)
 })
 
-test('generation preserves authenticated SSE and video bytes and rejects non-video responses', async () => {
+test('generation preserves authenticated SSE and requests result URLs', async () => {
   const stream = 'event: result\ndata: {"job_id":"job-1"}\n\n'
-  const video = new Uint8Array([0, 0, 0, 24])
   const replies = [
     new Response(stream, { headers: { 'Content-Type': 'text/event-stream; charset=utf-8' } }),
     new Response(null, { status: 204 }),
-    new Response(video, { headers: { 'Content-Type': 'video/mp4' } }),
-    new Response('{}', { headers: { 'Content-Type': 'application/json' } }),
+    new Response('{"url":"https://assets.example.com/video.mp4"}', { headers: { 'Content-Type': 'application/json' } }),
   ]
   const calls = []
   const client = new ApiClient('user', async (url, init) => { calls.push({ url, ...init }); return replies.shift() })
@@ -820,13 +818,11 @@ test('generation preserves authenticated SSE and video bytes and rejects non-vid
   assert.equal(calls[0].signal, signal)
   assert.equal(calls[0].headers['Idempotency-Key'], 'text-key')
   await client.refreshGeneration('job/1')
-  assert.deepEqual(new Uint8Array(await (await client.generationVideo('job/1')).arrayBuffer()), video)
-  await assert.rejects(client.generationVideo('job/1'), /无法下载的视频/)
+  assert.deepEqual(await client.generationURL('job/1'), { url: 'https://assets.example.com/video.mp4' })
   assert.deepEqual(calls.map(call => [call.method, call.url, call.headers.Accept]), [
     ['POST', '/api/v1/generations', 'text/event-stream'],
     ['POST', '/api/v1/generations/job%2F1/refresh', 'application/json'],
-    ['GET', '/api/v1/generations/job%2F1/content', 'video/mp4'],
-    ['GET', '/api/v1/generations/job%2F1/content', 'video/mp4'],
+    ['GET', '/api/v1/generations/job%2F1/url', 'application/json'],
   ])
   for (const call of calls) assert.equal(call.headers.Authorization, 'Bearer user-session')
 })

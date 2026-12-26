@@ -16,6 +16,7 @@ import (
 
 	"ai-drama-studio-server/internal/config"
 	"ai-drama-studio-server/internal/database"
+	"ai-drama-studio-server/internal/models"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -91,6 +92,12 @@ func migrate(ctx context.Context, pool *pgxpool.Pool, directory string) error {
 		if _, err := tx.Exec(ctx, item.sql, pgx.QueryExecModeSimpleProtocol); err != nil {
 			tx.Rollback(ctx) //nolint:errcheck
 			return fmt.Errorf("execute migration %d: %w", item.version, err)
+		}
+		if item.version == 124 {
+			if err := models.ProjectSavedPlatformConfigurations(ctx, tx); err != nil {
+				tx.Rollback(ctx) //nolint:errcheck
+				return fmt.Errorf("project saved platform model settings: %w", err)
+			}
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO public.schema_migrations(version,name,checksum)
 			VALUES($1,$2,$3)

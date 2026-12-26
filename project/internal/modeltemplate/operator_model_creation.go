@@ -58,7 +58,7 @@ func (s *Service) CreateOperatorModel(ctx context.Context, catalog models.Catalo
 	if input.RequestProtocol != "" {
 		if input.ExpectedRevision != nil && (*input.ExpectedRevision < 0 || *input.ExpectedRevision > 0 && input.ExpectedToken == "") ||
 			input.ExpectedRevision == nil && len(input.RemovedProtocols) != 0 ||
-			input.CatalogPrice != nil || input.OperatorDeclared != nil || input.MarkupPercent != nil && input.PricingRule != nil {
+			input.CatalogPrice != nil || input.OperatorDeclared != nil || input.MarkupPercent != nil && input.PricingRule != nil && input.PriceMode != "follow" {
 			return result, ErrInvalid
 		}
 		candidate, err = catalog.PrepareExplicitOperatorModelCreation(ctx, operator, scope, input.ModelID, input.SnapshotID, input.RequestProtocol, input.ExpectedRevision != nil)

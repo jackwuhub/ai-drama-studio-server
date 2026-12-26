@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -14,7 +13,6 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"ai-drama-studio-server/internal/generation"
@@ -55,9 +53,7 @@ func RegisterKeyRawMediaRoutes(group *gin.RouterGroup, service RawMediaService) 
 	group.POST("/images/edits", rawMediaSubmit(service, generation.RawImageEdit))
 	group.POST("/videos", rawMediaSubmit(service, generation.RawVideo))
 	group.GET("/images/generations/:id", rawMediaStatus(service, generation.RawImageGeneration))
-	group.GET("/images/generations/:id/content", rawMediaDownload(service, generation.RawImageGeneration))
 	group.GET("/videos/:id", rawMediaStatus(service, generation.RawVideo))
-	group.GET("/videos/:id/content", rawMediaDownload(service, generation.RawVideo))
 	if links, ok := service.(interface {
 		MediaURL(context.Context, string, string, string) (string, error)
 	}); ok {
@@ -538,27 +534,6 @@ func rawMediaStatus(service RawMediaService, protocol generation.RawMediaProtoco
 	}
 }
 
-func rawMediaDownload(service RawMediaService, protocol generation.RawMediaProtocol) gin.HandlerFunc {
-	return func(c *gin.Context) {
-		userID, keyID, ok := rawMediaActor(c)
-		if !ok {
-			return
-		}
-		id := c.Param("id")
-		if !requiredID(c, id) {
-			return
-		}
-		data, mime, err := service.RawMediaContent(c.Request.Context(), userID, keyID, id, protocol)
-		if err != nil {
-			generationError(c, err)
-			return
-		}
-		c.Header("Content-Type", mime)
-		c.Header("X-Content-Type-Options", "nosniff")
-		http.ServeContent(c.Writer, c.Request, "", time.Time{}, bytes.NewReader(data))
-	}
-}
-
 func writeImageSizeError(c *gin.Context, jobID string) {
 	writeImageSizeMessage(c, jobID, upstreammedia.ImageRequestTooLargeMessage)
 }
@@ -655,29 +630,29 @@ func writeRawMedia(c *gin.Context, service RawMediaService, userID, keyID string
 	if protocol == generation.RawVideo {
 		result["id"], result["object"], result["progress"] = res.JobID, "video", progress
 		if phase == "succeeded" && available.Download {
-			result["result_url"] = "/v1/videos/" + res.JobID + "/content"
-			if res.VideoURL != "" {
-				result["result_url"] = res.VideoURL
+			link := res.VideoURL
+			if link == "" {
+				var ok bool
+				link, ok = rawResultURL(c, service, userID, keyID, res.JobID)
+				if !ok {
+					return
+				}
 			}
+			result["result_url"] = link
 		}
 	} else if phase == "succeeded" && available.Download {
 		if protocol != generation.RawGeminiImage && responseFormat != "b64_json" {
 			urls := res.ImageURLs
 			if len(urls) == 0 {
-				if links, ok := service.(interface {
-					ImageURL(context.Context, string, string, string) (string, error)
-				}); ok {
-					if link, err := links.ImageURL(c.Request.Context(), userID, keyID, res.JobID); err == nil {
-						urls = []string{link}
-					}
+				link, ok := rawResultURL(c, service, userID, keyID, res.JobID)
+				if !ok {
+					return
 				}
+				urls = []string{link}
 			}
 			data := make([]gin.H, 0, len(urls))
 			for _, link := range urls {
 				data = append(data, gin.H{"url": link})
-			}
-			if len(data) == 0 {
-				data = append(data, gin.H{"url": "/v1/images/generations/" + res.JobID + "/content"})
 			}
 			result["data"] = data
 		} else {
@@ -695,6 +670,22 @@ func writeRawMedia(c *gin.Context, service RawMediaService, userID, keyID string
 		}
 	}
 	c.JSON(status, result)
+}
+
+func rawResultURL(c *gin.Context, service RawMediaService, user, key, job string) (string, bool) {
+	links, ok := service.(interface {
+		MediaURL(context.Context, string, string, string) (string, error)
+	})
+	if !ok {
+		generationError(c, generation.ErrServiceUnavailable)
+		return "", false
+	}
+	link, err := links.MediaURL(c.Request.Context(), user, key, job)
+	if err != nil {
+		generationError(c, err)
+		return "", false
+	}
+	return link, true
 }
 
 func writeEncodedImage(result gin.H, protocol generation.RawMediaProtocol, data []byte, contentType string) {

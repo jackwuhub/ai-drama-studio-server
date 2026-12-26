@@ -516,30 +516,27 @@ export class ApiClient implements PaymentApi {
     if (stage) query.set('stage', stage)
     return this.request<OperatorModelTestSkillOptions>(`/admin/model-tests/skill-options?${query}`, 'GET', undefined, true, undefined, signal, 'no-store')
   }
-  async operatorModelTestMedia(id: string, type: 'image' | 'video', signal?: AbortSignal) {
-    const allowed = type === 'image' ? ['image/png', 'image/jpeg', 'image/webp', 'image/gif'] : ['video/mp4']
-    const response = await this.send(`/admin/model-tests/${encodeURIComponent(id)}/content`, 'GET', undefined, true, undefined, allowed.join(', '), signal)
-    const blob = await response.blob()
-    if (!allowed.includes(blob.type) || !blob.size) throw new ApiError('服务器返回了无效的测试结果文件', response.status)
-    return blob
+  async operatorModelTestURL(id: string, signal?: AbortSignal) {
+    const result = await this.request<{ url: string }>(`/admin/model-tests/${encodeURIComponent(id)}/url`, 'GET', undefined, true, undefined, signal, 'no-store')
+    try {
+      const url = new URL(result.url)
+      if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) throw new Error()
+    } catch {
+      throw new ApiError('服务器返回了无效的测试结果地址', 502)
+    }
+    return result
   }
 
   refreshGeneration(id: string, signal?: AbortSignal) { return this.request<void>(`/generations/${encodeURIComponent(id)}/refresh`, 'POST', undefined, true, undefined, signal) }
-  generationImageURL(id: string, signal?: AbortSignal) {
-    return this.request<{ url: string }>(`/generations/${encodeURIComponent(id)}/image-url`, 'GET', undefined, true, undefined, signal, 'no-store')
-  }
-  async generationImage(id: string, signal?: AbortSignal) {
-    const allowed = ['image/png', 'image/jpeg', 'image/webp', 'image/gif']
-    const response = await this.send(`/generations/${encodeURIComponent(id)}/content`, 'GET', undefined, true, undefined, allowed.join(', '), signal)
-    const image = await response.blob()
-    if (!allowed.includes(image.type) || !image.size) throw new ApiError('服务器返回了无法下载的图片', response.status)
-    return image
-  }
-  async generationVideo(id: string, signal?: AbortSignal) {
-    const response = await this.send(`/generations/${encodeURIComponent(id)}/content`, 'GET', undefined, true, undefined, 'video/mp4', signal)
-    const video = await response.blob()
-    if (video.type !== 'video/mp4' || !video.size) throw new ApiError('服务器返回了无法下载的视频', response.status)
-    return video
+  async generationURL(id: string, signal?: AbortSignal) {
+    const result = await this.request<{ url: string }>(`/generations/${encodeURIComponent(id)}/url`, 'GET', undefined, true, undefined, signal, 'no-store')
+    try {
+      const url = new URL(result.url)
+      if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) throw new Error()
+    } catch {
+      throw new ApiError('服务器返回了无效的结果地址', 502)
+    }
+    return result
   }
   adminOverview(days = 7, signal?: AbortSignal) {
     return this.request<AdminOverview>(`/admin/overview?${new URLSearchParams({ days: String(days) })}`, 'GET', undefined, true, undefined, signal)
@@ -604,6 +601,7 @@ export class ApiClient implements PaymentApi {
     const query = `?${new URLSearchParams({ exit: channel })}`
     return this.request<CreateOperatorModelResult>(`/admin/upstream/models/configurations${query}`, 'POST', input)
   }
+  upstreamModelIDs() { return this.request<{ model_ids: string[] | null; added_ids: string[] | null; removed_ids: string[] | null }>('/admin/upstream/models/model-ids') }
   upstreamModelCatalog(id: string) { return this.request<UpstreamCatalog>(`/admin/upstream/models/snapshots/${encodeURIComponent(id)}`) }
   xiaoxiaoCatalogPriceEvidence(id: string) {
     return this.request<{ items: Record<string, XiaoxiaoPriceEvidence>; catalog_sequence?: number }>(`/admin/upstream/models/snapshots/${encodeURIComponent(id)}/price-evidence`, 'GET', undefined, true, undefined, undefined, 'no-store')

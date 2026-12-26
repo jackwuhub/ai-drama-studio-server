@@ -17,7 +17,7 @@ const (
 	catalogNoticeWriteTimeout   = 2 * time.Second
 )
 
-// RunXiaoxiaoCatalogSync refreshes the active catalog at startup and every 30 minutes.
+// RunXiaoxiaoCatalogSync observes model IDs only. Operator configuration is never imported.
 func RunXiaoxiaoCatalogSync(ctx context.Context, logger *slog.Logger, client *xiaoxiao.Client, store models.CatalogStore) {
 	if client == nil || !store.Available() {
 		return
@@ -26,7 +26,10 @@ func RunXiaoxiaoCatalogSync(ctx context.Context, logger *slog.Logger, client *xi
 	defer ticker.Stop()
 	for ctx.Err() == nil {
 		work, cancel := context.WithTimeout(ctx, catalogSyncTimeout)
-		_, _, err := refreshXiaoxiaoCatalog(work, client, store)
+		ids, err := client.FetchModelIDs(work)
+		if err == nil {
+			_, err = store.ObserveXiaoxiaoModelIDs(work, ids)
+		}
 		cancel()
 		if err != nil && ctx.Err() == nil && !errors.Is(err, models.ErrCatalogSnapshotStale) {
 			logger.Warn("upstream catalog refresh failed", "scope", models.XiaoxiaoCatalogScope, "error", err)
@@ -58,10 +61,6 @@ func refreshXiaoxiaoCatalog(ctx context.Context, client upstream.Catalog, store 
 		recordFailure()
 		return "", models.Snapshot{}, err
 	}
-	if _, err := models.ParseXiaoxiaoPriceEvidence(raw); err != nil {
-		recordFailure()
-		return "", models.Snapshot{}, xiaoxiao.ErrResponse
-	}
 	snapshot, err := models.ImportXiaoxiaoSnapshot(raw, scope, fetchedAt)
 	if err != nil {
 		recordFailure()
@@ -69,7 +68,7 @@ func refreshXiaoxiaoCatalog(ctx context.Context, client upstream.Catalog, store 
 	}
 	id, err := store.SaveSnapshot(ctx, snapshot)
 	if err == nil {
-		err = store.ApplyXiaoxiaoCatalogPrices(ctx, id, snapshot, raw)
+		err = store.ObserveXiaoxiaoDirectory(ctx, id, snapshot, raw)
 	}
 	if err != nil && !errors.Is(err, models.ErrCatalogSnapshotStale) && !errors.Is(err, models.ErrCatalogCoverageUnverified) {
 		recordFailure()

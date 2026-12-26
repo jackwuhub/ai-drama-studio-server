@@ -248,6 +248,16 @@ func freezeConfiguredVideo(p *preparedActivation, version int64, raw []byte, opt
 	if len(pairs) > 0 {
 		quote["parameter_pairs"], _ = json.Marshal(pairs)
 	}
+	if p.Activation.Price.Rule.MediaPrices != nil && slices.Contains(p.Activation.Price.Rule.MediaPrices.Fields, "reference_video") {
+		if c.ID != "video_generation" || !slices.ContainsFunc(c.Inputs, func(i VideoUploadInput) bool { kind, _ := VideoMaterialSlot(i.Name); return kind == "video" }) {
+			return block("参考视频分档需要启用参考视频素材。")
+		}
+		params["reference_video"] = pricing.ParameterSpec{Boolean: true, Optional: true}
+	}
+	if pricing.HasReferenceVideoSeconds(p.Activation.Price.Rule) &&
+		!slices.ContainsFunc(c.Inputs, func(i VideoUploadInput) bool { kind, _ := VideoMaterialSlot(i.Name); return kind == "video" }) {
+		return block("参考视频时长计价需要启用参考视频素材。")
+	}
 	quote["parameters"], _ = json.Marshal(params)
 	frozen["quote_contract"], _ = json.Marshal(quote)
 	frozen["platform_media_config_version"], _ = json.Marshal(version)

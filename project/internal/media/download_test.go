@@ -46,6 +46,21 @@ func fixtureMP4() []byte {
 	}, nil)
 }
 
+func TestGeneratedVideoAboveInputLimit(t *testing.T) {
+	base := fixtureMP4()
+	video := make([]byte, (101<<20)+len(base))
+	copy(video, base)
+	// Append a structurally valid free box without allocating another buffer.
+	binary.BigEndian.PutUint32(video[len(base):], uint32(len(video)-len(base)))
+	copy(video[len(base)+4:], "free")
+	if err := ValidateVideo(video); err != nil {
+		t.Fatalf("generated video above input limit rejected: %v", err)
+	}
+	if _, err := ValidateVideoSource(video); err == nil {
+		t.Fatal("input video limit unexpectedly expanded")
+	}
+}
+
 func TestValidateVideoSourceMP4AndMOV(t *testing.T) {
 	mp4 := fixtureMP4()
 	mov := bytes.Clone(mp4)
@@ -470,20 +485,5 @@ func TestDownloadHTTPResultWithoutCredentials(t *testing.T) {
 	data, typ, err := d.DownloadResult(t.Context(), "image-v1", ImageEdit, func(context.Context) (string, error) { return "http://example.com/image", nil })
 	if err != nil || typ != "image/png" || !bytes.Equal(data, fixture) {
 		t.Fatal("HTTP result unavailable", err)
-	}
-}
-
-func TestGeneratedVideoAboveInputLimit(t *testing.T) {
-	base := fixtureMP4()
-	video := make([]byte, (101<<20)+len(base))
-	copy(video, base)
-	// Append a structurally valid free box without allocating another buffer.
-	binary.BigEndian.PutUint32(video[len(base):], uint32(len(video)-len(base)))
-	copy(video[len(base)+4:], "free")
-	if err := ValidateVideo(video); err != nil {
-		t.Fatalf("generated video above input limit rejected: %v", err)
-	}
-	if _, err := ValidateVideoSource(video); err == nil {
-		t.Fatal("input video limit unexpectedly expanded")
 	}
 }

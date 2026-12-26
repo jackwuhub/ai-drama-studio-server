@@ -12,7 +12,7 @@ import { canStartAnotherTest, configuredModeLabels, editingTestForms, modeLabels
 import { withoutTextImageFields } from './text-model-fields'
 import { xiaoxiaoVideoTestInputIssue, type XiaoxiaoVideoContract } from './xiaoxiao-catalog'
 
-const props = defineProps<{ state: WorkspaceState; modelId: string; legacyModelId?: string; blocker: string; preferredMode?: 'text_to_image' | 'image_to_image'; draftRevision?: number; editingTemplate?: CapabilityTemplate; currentOnly?: boolean; candidateChannel?: string; xiaoxiao?: boolean; nonStreamingOnly?: boolean; videoContract?: XiaoxiaoVideoContract }>()
+const props = defineProps<{ state: WorkspaceState; modelId: string; legacyModelId?: string; blocker: string; preferredMode?: 'text_to_image' | 'image_to_image'; draftRevision?: number; editingTemplate?: CapabilityTemplate; currentOnly?: boolean; candidateChannel?: string; xiaoxiao?: boolean; nonStreamingOnly?: boolean; videoContract?: XiaoxiaoVideoContract; embedded?: boolean }>()
 const emit = defineEmits<{ useSaved: [] }>()
 const preferred = computed(() => props.preferredMode === 'text_to_image' ? 'image_generation' : props.preferredMode === 'image_to_image' ? 'image_edit' : undefined)
 const capabilities = ref<ModelCapability[]>([])
@@ -68,7 +68,8 @@ const startDisabled = computed(() => busy.value || checkingModes.value || storag
 const showReload = computed(() => showStart.value && !checkingModes.value && !capability.value)
 const retestDisabled = computed(() => busy.value || mediaLoading.value || storageBlocked.value)
 function reloadOptions() { optionsRevision.value++ }
-defineExpose({ showStart, startDisabled, showReload, canRetest, retestDisabled, startTest, prepareAnother, reloadOptions })
+const hasAttempt = computed(() => !!attempt.value)
+defineExpose({ hasAttempt, showStart, startDisabled, showReload, canRetest, retestDisabled, startTest, prepareAnother, reloadOptions })
 const needsStatus = computed(() => !!attempt.value && !pollPaused.value && (!test.value || pollOperatorTest(test.value)))
 const isRunning = computed(() => !!attempt.value && !pollPaused.value && !error.value &&
   (!test.value || ['submitting', 'running', 'reconciling'].includes(test.value.status)))
@@ -94,9 +95,13 @@ function persist(next: OperatorTestAttempt | null) {
 
 function clearTimer() { clearTimeout(pollTimer); pollTimer = undefined }
 function clearMedia() {
-  if (mediaUrl.value) URL.revokeObjectURL(mediaUrl.value)
   mediaUrl.value = ''
   mediaError.value = ''
+}
+
+function mediaPreviewFailed() {
+  mediaUrl.value = ''
+  mediaError.value = '暂时无法加载测试结果，请重新读取。'
 }
 
 onBeforeUnmount(() => { lifecycle.abort(); clearTimer(); clearMedia() })
@@ -241,9 +246,9 @@ async function loadMedia() {
   mediaLoading.value = true
   mediaError.value = ''
   try {
-    const blob = await props.state.api.operatorModelTestMedia(current.id, type, requestSignal(90_000))
+    const { url } = await props.state.api.operatorModelTestURL(current.id, requestSignal(90_000))
     if (lifecycle.signal.aborted || test.value?.id !== current.id) return
-    mediaUrl.value = URL.createObjectURL(blob)
+    mediaUrl.value = url
   } catch (failure) {
     if (!lifecycle.signal.aborted && test.value?.id === current.id) mediaError.value = props.state.explain(failure)
   } finally {
@@ -382,7 +387,7 @@ function prepareAnother() {
 <template>
   <div class="test-layout">
     <div class="operator-test">
-      <a-alert v-if="!attempt && !blocker" type="info" show-icon
+      <a-alert v-if="!currentOnly && !attempt && !blocker" type="info" show-icon
         :message="editingTemplate ? '本次仅测试进入表单时的配置，不会保存配置或改变上架状态。' : '使用最新已保存的能力配置测试，结果不改变模型上架状态。'" />
       <a-button v-if="editingTemplate && !attempt && !currentOnly" size="small" @click="emit('useSaved')">改用已保存配置</a-button>
       <a-alert v-if="recovering && attempt" type="info" show-icon message="上一笔请求仍在确认，确认前不会重复提交。" />
@@ -396,7 +401,7 @@ function prepareAnother() {
         <a-descriptions-item v-if="test" label="测试任务编号">{{ test.id }}</a-descriptions-item>
       </a-descriptions>
 
-      <p v-else-if="!blocker && !attempt">开始测试会发起真实上游请求，可能产生计费，不改变模型上架状态。</p>
+      <p v-else-if="!currentOnly && !blocker && !attempt">开始测试会发起真实上游请求，可能产生计费，不改变模型上架状态。</p>
       <a-alert v-if="blocker" type="info" show-icon :message="blocker" />
       <a-alert v-if="error" type="error" show-icon :message="error" :description="errorDetails || undefined" />
       <a-alert v-if="optionsError && !attempt" type="warning" show-icon :message="optionsError" />
@@ -409,7 +414,6 @@ function prepareAnother() {
         <a-select id="operator-model-test-mode" v-model:value="mode" :disabled="checkingModes || storageBlocked"
           :options="capabilities.map(item => ({ value: item.id, label: item.label || configuredModeLabels[item.id] }))" />
       </div>
-      <strong v-else-if="!blocker && !attempt && capability">{{ capability.label || configuredModeLabels[capability.id] }}</strong>
       <p v-if="!blocker && !attempt && selectedRoute">将测试的接口：<code>{{ selectedRoute.method }} {{ selectedRoute.path }}</code></p>
 
       <div v-if="!blocker && !attempt && capability" class="test-form" :class="{ 'with-skill-panel': canApplySkill }">
@@ -475,14 +479,21 @@ function prepareAnother() {
         </section>
         <section v-if="!test.skill_applied && (test.media_ready || test.status === 'succeeded') && mediaType" aria-label="媒体生成结果">
           <strong>生成结果</strong>
-          <img v-if="mediaUrl && mediaType === 'image'" :src="mediaUrl" alt="测试模型生成的图片" />
-          <video v-if="mediaUrl && mediaType === 'video'" :src="mediaUrl" controls playsinline preload="metadata" aria-label="测试模型生成的视频" />
+          <img v-if="mediaUrl && mediaType === 'image'" :src="mediaUrl" alt="测试模型生成的图片" @error="mediaPreviewFailed" />
+          <video v-if="mediaUrl && mediaType === 'video'" :src="mediaUrl" controls playsinline preload="metadata" aria-label="测试模型生成的视频" @error="mediaPreviewFailed" />
           <p v-if="mediaLoading" aria-live="polite">正在读取生成结果…</p>
           <p v-if="!test.media_ready">服务端未提供可预览的结果，文件可能已过期。</p>
-          <a-alert v-if="mediaError" type="warning" show-icon :message="mediaError" />
-          <a-button v-if="mediaError" size="small" @click="loadMedia">重新读取结果</a-button>
+          <div v-if="mediaError" class="test-media-feedback">
+            <a-alert type="warning" show-icon :message="mediaError" />
+            <a-button size="small" @click="loadMedia">重新读取结果</a-button>
+          </div>
         </section>
       </template>
+       <div v-if="embedded && (showStart || canRetest)" class="test-actions">
+        <a-button v-if="showReload" @click="reloadOptions">重新读取能力配置</a-button>
+        <a-button v-if="showStart" type="primary" :disabled="startDisabled" @click="startTest">开始测试</a-button>
+        <a-button v-if="canRetest" type="primary" :disabled="retestDisabled" @click="prepareAnother">再次测试</a-button>
+      </div>
        <a-alert v-if="pollPaused" type="info" show-icon message="已停止等待本次结果。旧请求可能仍在处理；再次测试只返回表单，不会自动提交。" />
     </div>
   </div>
@@ -490,8 +501,10 @@ function prepareAnother() {
 
 <style scoped>
 .test-layout { min-width: 0; }
+.test-actions { display:flex; flex-wrap:wrap; gap:8px; justify-content:flex-start; }
 .operator-test { display: grid; gap: 14px; min-width: 0; container-type: inline-size; }
 .operator-test section { min-width: 0; }
+.test-media-feedback { display: grid; justify-items: start; gap: 14px; }
 .operator-test p { margin: 6px 0; }
 .operator-test pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: 6px 0; padding: 8px; background: var(--pro-subtle); }
 .operator-test section > img, .operator-test section > video { display: block; max-width: 100%; max-height: 380px; margin: 6px auto; }

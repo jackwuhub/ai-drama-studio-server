@@ -14,6 +14,7 @@
 !**/.env.example
 /project/config/deploy.json
 /project/config/app.env
+/project/config/app.local.env
 /project/config/app.ecs.env
 /project/config/app.production.env
 /project/config/app.product.env

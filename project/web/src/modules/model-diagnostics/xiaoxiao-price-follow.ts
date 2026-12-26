@@ -83,7 +83,7 @@ export function previewXiaoxiaoRate(value: string | undefined, markup: string, f
   return `${calculated / denominator}${fraction ? `.${fraction}` : ''}`
 }
 
-type RateField = Exclude<keyof PricingRule, 'unit'>
+type RateField = Exclude<keyof PricingRule, 'unit' | 'media_prices' | 'additive_prices'>
 export function xiaoxiaoPriceFields(rule: PricingRule | undefined): readonly RateField[] {
   if (rule?.unit === 'token' && inputOutputPriceFields.some(field => rule[field] !== undefined)) return inputOutputPriceFields
   return availablePriceFields(rule)

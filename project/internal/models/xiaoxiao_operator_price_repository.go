@@ -205,7 +205,7 @@ func prepareXiaoxiaoExecution(c activationCandidate, next CurrentConfiguration, 
 	} else if fixedVideo && !statement && !xiaoxiaoPromptVideoOptionalInputs(selected.Inputs) {
 		return invalid, &ActivationBlocker{Reason: "此型号已接通文生视频，参考素材的上游字段尚未接通。"}
 	}
-	if !isImage && len(selected.Inputs) != 0 && !fixedVideo {
+	if !isImage && capability != "text" && len(selected.Inputs) != 0 && !fixedVideo {
 		return invalid, &ActivationBlocker{Reason: "此平台执行配置尚未接通参考素材。"}
 	}
 	if selected.Transport != "" && !(isImage && selected.Transport == "multipart") && !(fixedVideo && statement && selected.Transport == "url") || len(selected.Rules) != 0 && !(fixedVideo && statement) {

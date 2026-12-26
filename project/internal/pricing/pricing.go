@@ -7,6 +7,7 @@ package pricing
 import (
 	"errors"
 	"math/big"
+	"reflect"
 	"regexp"
 	"time"
 
@@ -37,16 +38,19 @@ const (
 // Historical token prices use four separate per-thousand rates.
 // The ledger-only Tiered marker has no local prices.
 type Rule struct {
-	Unit                 Unit   `json:"unit"`
-	PerRequest           string `json:"per_request,omitempty"`
-	PerImage             string `json:"per_image,omitempty"`
-	PerSecond            string `json:"per_second,omitempty"`
-	Per1000UncachedInput string `json:"per_1000_uncached_input,omitempty"`
-	Per1000Output        string `json:"per_1000_output,omitempty"`
-	Per1000CacheRead     string `json:"per_1000_cache_read,omitempty"`
-	Per1000CacheWrite    string `json:"per_1000_cache_write,omitempty"`
-	Per1000000Input      string `json:"per_1000000_input,omitempty"`
-	Per1000000Output     string `json:"per_1000000_output,omitempty"`
+	Unit                 Unit            `json:"unit"`
+	PerRequest           string          `json:"per_request,omitempty"`
+	PerImage             string          `json:"per_image,omitempty"`
+	PerSecond            string          `json:"per_second,omitempty"`
+	Per1000UncachedInput string          `json:"per_1000_uncached_input,omitempty"`
+	Per1000Output        string          `json:"per_1000_output,omitempty"`
+	Per1000CacheRead     string          `json:"per_1000_cache_read,omitempty"`
+	Per1000CacheWrite    string          `json:"per_1000_cache_write,omitempty"`
+	Per1000000Input      string          `json:"per_1000000_input,omitempty"`
+	Per1000000Output     string          `json:"per_1000000_output,omitempty"`
+	MediaPrices          *MediaPrices    `json:"media_prices,omitempty"`
+	AdditivePrices       *AdditivePrices `json:"additive_prices,omitempty"`
+	submissionFee        string          // Resolved per-request surcharge, never persisted.
 }
 
 // IsTiered reports whether r is a ledger-only marker with no local rates.
@@ -66,6 +70,15 @@ type Version struct {
 	EffectiveAt time.Time
 	RetiredAt   time.Time // zero means still available for new quotes
 	Rule        Rule
+}
+
+// Equal compares the complete frozen version, including any media schedule.
+func (v Version) Equal(other Version) bool {
+	if !reflect.DeepEqual(v.Rule, other.Rule) {
+		return false
+	}
+	v.Rule, other.Rule = Rule{}, Rule{}
+	return v == other
 }
 
 // Usage consists of independently verified chargeable units; callers must
@@ -132,6 +145,12 @@ func within(a, b Usage) bool {
 }
 
 func validRule(r Rule) bool {
+	if !r.validMediaPrices() || !r.validAdditivePrices() {
+		return false
+	}
+	r.MediaPrices = nil
+	r.AdditivePrices = nil
+	r.submissionFee = ""
 	if r.Per1000000Input != "" || r.Per1000000Output != "" {
 		return r.IsTwoRateToken()
 	}
@@ -152,6 +171,13 @@ func validRule(r Rule) bool {
 // Calculate retains the exact rational sum across all charge dimensions and
 // truncates toward zero only once, at the six-decimal posting boundary.
 func Calculate(r Rule, u Usage) (wallet.Amount, error) {
+	if r.AdditivePrices != nil {
+		var err error
+		r, err = maximumAdditiveRule(r)
+		if err != nil {
+			return wallet.Amount{}, err
+		}
+	}
 	if !validRule(r) {
 		return wallet.Amount{}, ErrRule
 	}
@@ -200,6 +226,13 @@ func Calculate(r Rule, u Usage) (wallet.Amount, error) {
 		}
 		term := new(big.Rat).Mul(rate, new(big.Rat).SetInt(new(big.Int).SetUint64(item.count)))
 		total.Add(total, term.Quo(term, big.NewRat(item.denominator, 1)))
+	}
+	if r.submissionFee != "" && u != (Usage{}) {
+		fee, err := price(r.submissionFee)
+		if err != nil {
+			return wallet.Amount{}, err
+		}
+		total.Add(total, fee)
 	}
 	// Quotient of positive integers is exactly truncation toward zero. Check the
 	// numeric(20,6) bound before converting to a bounded wallet amount.

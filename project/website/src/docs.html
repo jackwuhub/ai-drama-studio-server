@@ -170,16 +170,16 @@ curl &quot;$API_BASE/v1/models&quot; -H &quot;Authorization: Bearer $PLATFORM_AP
 <div class="doc-table" tabindex="0" role="region" aria-label="参数与字段表"><table><thead><tr><th scope="col">用途</th><th scope="col">方法与路径</th></tr>
 </thead>
 <tbody><tr><td>图片任务状态</td><td><code>GET /v1/images/generations/{id}</code></td></tr>
-<tr><td>图片下载</td><td><code>GET /v1/images/generations/{id}/content</code></td></tr>
+<tr><td>图片地址</td><td><code>GET /v1/media/{id}/url</code></td></tr>
 <tr><td>视频任务状态</td><td><code>GET /v1/videos/{id}</code></td></tr>
-<tr><td>视频下载</td><td><code>GET /v1/videos/{id}/content</code></td></tr>
+<tr><td>视频地址</td><td><code>GET /v1/media/{id}/url</code></td></tr>
 </tbody>
 </table>
 </div>
-<p>将响应中的 task_id 作为 id。状态为 succeeded 后下载内容，按响应 Content-Type 保存文件。图片同步返回时也可直接读取 data 中的结果。</p>
+<p>将响应中的 task_id 作为 id。状态为 succeeded 后获取 JSON 中的 url，直接访问该地址保存文件。图片同步返回时也可读取 data 中的地址。</p>
 <div class="code-block"><div class="code-head"><span>Bash</span><button type="button" data-copy>复制</button></div>
 <pre><code>curl &quot;$API_BASE/v1/videos/$TASK_ID&quot; -H &quot;Authorization: Bearer $PLATFORM_API_KEY&quot;
-curl &quot;$API_BASE/v1/videos/$TASK_ID/content&quot; -H &quot;Authorization: Bearer $PLATFORM_API_KEY&quot; -o result.mp4</code></pre></div>
+curl &quot;$API_BASE/v1/media/$TASK_ID/url&quot; -H &quot;Authorization: Bearer $PLATFORM_API_KEY&quot;</code></pre></div>
 
 
 

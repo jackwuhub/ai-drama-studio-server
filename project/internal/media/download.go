@@ -49,6 +49,23 @@ func NewDownloader(registry *Registry) *Downloader {
 	return &Downloader{registry: registry, lookupIP: net.DefaultResolver.LookupIPAddr, checkIP: ValidateResolvedIP}
 }
 
+// FetchInputVideo retrieves a caller's public video for a platform-owned
+// duration tariff. Redirects are refused and DNS answers are pinned.
+func FetchInputVideo(ctx context.Context, raw string) ([]byte, error) {
+	u, err := url.Parse(raw)
+	if err != nil || u == nil || u.User != nil || u.Port() != "" || u.Fragment != "" ||
+		u.Scheme != "https" || ValidateURL(raw, []string{u.Hostname()}) != nil {
+		return nil, ErrDenied
+	}
+	ctx, cancel := context.WithTimeout(ctx, fetchTimeout)
+	defer cancel()
+	data, typ, redirect, err := (&Downloader{}).fetchHop(ctx, raw)
+	if err != nil || typ != "video/mp4" || redirect != "" {
+		return nil, ErrDenied
+	}
+	return data, nil
+}
+
 // DownloadResult returns a bounded media object. The caller must enforce task
 // ownership and result expiry in lookup, before this function makes any request.
 // A failure is never interpreted as permission to bypass those checks.

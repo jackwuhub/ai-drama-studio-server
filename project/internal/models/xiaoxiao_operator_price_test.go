@@ -145,3 +145,22 @@ func TestXiaoxiaoConfigurationProjectsOnlyExecutableOptions(t *testing.T) {
 		}
 	})
 }
+
+func TestXiaoxiaoTextImageInputUsesPlatformConfiguration(t *testing.T) {
+	t.Setenv("XIAOXIAO_MEDIA_HOSTS", "media.example.net")
+	const id = "95000000-0000-4000-8000-000000000001"
+	rule := pricing.Rule{Unit: pricing.Token, Per1000UncachedInput: "0.002", Per1000Output: "0.004", Per1000CacheRead: "0.002", Per1000CacheWrite: "0.002"}
+	source := PriceSource{Provider: xiaoxiaoPriceProvider, ModelID: "glm-5.3-flash", BillingMode: BillingResponseUsage}
+	candidate := activationCandidate{OfferingID: id, PriceID: id, Scope: XiaoxiaoCatalogScope, UpstreamModel: source.ModelID, Capability: "text"}
+	config := CurrentConfiguration{Revision: 1, Specification: []byte(`{"schema_version":1,"operator_request_protocol":"openai_chat","capabilities":[{"id":"text_chat","adapter":"openai_chat","parameters":[{"name":"prompt","type":"text"}],"inputs":[{"name":"images","label":"参考图片","required":false,"max_count":2,"max_bytes":4096,"mime_types":["image/png"]}]}]}`)}
+	prepared, err := prepareXiaoxiaoExecution(candidate, config, source, rule)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var contract struct {
+		Images map[string]TextImageInput `json:"platform_text_images"`
+	}
+	if json.Unmarshal(prepared.Activation.Constraints, &contract) != nil || contract.Images["openai_chat"].MaxCount != 2 {
+		t.Fatalf("missing configured image input: %s", prepared.Activation.Constraints)
+	}
+}

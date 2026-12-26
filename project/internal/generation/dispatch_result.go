@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"ai-drama-studio-server/internal/channelmap"
 	"ai-drama-studio-server/internal/jobs"
 	"ai-drama-studio-server/internal/media"
 	"ai-drama-studio-server/internal/models"
@@ -49,6 +50,9 @@ type observedGeneration struct {
 	RequestedSeconds  uint64     `json:"requested_seconds,omitempty"`
 	ActualSeconds     float64    `json:"actual_seconds,omitempty"`
 	ResultResolution  string     `json:"result_resolution,omitempty"`
+	ResultSize        string     `json:"result_size,omitempty"`
+	ResultQuality     string     `json:"result_quality,omitempty"`
+	ResultAspectRatio string     `json:"result_aspect_ratio,omitempty"`
 	InputTokens       *int64     `json:"input_tokens,omitempty"`
 	OutputTokens      *int64     `json:"output_tokens,omitempty"`
 	ResultWidth       uint32     `json:"result_width,omitempty"`
@@ -61,6 +65,9 @@ type observedGeneration struct {
 
 func imageObservation(d dispatchRecord, contract dispatchContract, img upstreammedia.ImageResult) (observedGeneration, error) {
 	o := observedGeneration{Usage: pricing.Usage{Requests: 1}, Reference: img.ResultReference()}
+	o.ResultSize = safePriceOption(img.PriceParameters.Size)
+	o.ResultQuality = safePriceOption(img.PriceParameters.Quality)
+	o.ResultAspectRatio = safePriceOption(img.PriceParameters.AspectRatio)
 	if o.Reference != "" {
 		registry, err := media.NewRegistry([]media.Contract{{ModelID: d.Model, Endpoint: media.ImageGeneration,
 			Reviewed: true, ContractPassed: true, Fields: map[string]media.Field{"prompt": {Values: []string{"unused"}}}, ResultHosts: contract.ResultHosts}})
@@ -236,7 +243,7 @@ func matchesResponseTokenUsage(usage pricing.Usage, input, output uint64) bool {
 func (s *Service) settleObserved(ctx context.Context, userID string, d dispatchRecord, o observedGeneration, usage pricing.Usage, evidence PostpayEvidence) (dispatchRecord, error) {
 	var status Phase
 	err := s.updateDispatch(ctx, func(r repository) error {
-		result, err := (Store{}).SettlePostpayTx(ctx, r.tx, PostpaySettlementRequest{UserID: userID, JobID: d.JobID, CallID: d.CallID, Usage: usage, Evidence: &evidence})
+		result, err := (Store{}).SettlePostpayTx(ctx, r.tx, PostpaySettlementRequest{UserID: userID, JobID: d.JobID, CallID: d.CallID, Usage: usage, Evidence: &evidence, observation: &o})
 		status = result.Status
 		return err
 	})
@@ -315,6 +322,9 @@ func (s *Service) refreshDispatch(ctx context.Context, userID, keyID string, d d
 	}
 	var o observedGeneration
 	if len(d.Observation) == 0 {
+		if lane == "billing" && d.Scope == models.XiaoxiaoCatalogScope && d.Capability == "video_generation" {
+			return d, nil // Video delivery must finish hosting before non-statement settlement.
+		}
 		if lane == "billing" && d.XiaoxiaoTerms != nil && d.RequestID != "" {
 			return d, s.reconcileXiaoxiaoStatement(ctx, userID, d, observedGeneration{}, *d.XiaoxiaoTerms, clients)
 		}
@@ -525,6 +535,7 @@ func xiaoxiaoVideoObservation(d dispatchRecord, contract dispatchContract, video
 		seconds, _ := requestedVideoSeconds(d.RequestParameters)
 		return observedGeneration{Reference: "xiaoxiao-video:" + d.TaskID, RequestedSeconds: seconds,
 			ActualSeconds: float64(video.DurationSeconds), ResultResolution: videoResultResolution(video),
+			ResultWidth: positiveVideoDimension(video.Width), ResultHeight: positiveVideoDimension(video.Height),
 			Usage: pricing.Usage{Seconds: video.DurationSeconds}, UsageUnavailable: video.DurationSeconds == 0}, nil
 	}
 	spec := contract.XiaoxiaoVideo
@@ -555,7 +566,15 @@ func xiaoxiaoVideoObservation(d dispatchRecord, contract dispatchContract, video
 	}
 	return observedGeneration{Reference: "xiaoxiao-video:" + d.TaskID, RequestedSeconds: settings.Seconds,
 		ActualSeconds: float64(video.DurationSeconds), ResultResolution: videoResultResolution(video),
+		ResultWidth: positiveVideoDimension(video.Width), ResultHeight: positiveVideoDimension(video.Height),
 		Usage: usage, UsageUnavailable: unavailable}, nil
+}
+
+func positiveVideoDimension(n int) uint32 {
+	if n <= 0 || n > 65535 {
+		return 0
+	}
+	return uint32(n)
 }
 
 // Prefer the provider's reported tier. Pixel metadata can identify a tier
@@ -575,6 +594,19 @@ func videoResultResolution(video upstreammedia.VideoStatus) string {
 }
 
 func videoReaders(upstream operatorProbeMedia, contract dispatchContract) (func(context.Context, string) (upstreammedia.VideoStatus, error), func(context.Context, string) ([]byte, error), error) {
+	status, content, err := videoReadersUnmapped(upstream, contract)
+	if err != nil || contract.ChannelMapping == nil {
+		return status, content, err
+	}
+	mapping := *contract.ChannelMapping
+	return func(ctx context.Context, id string) (upstreammedia.VideoStatus, error) {
+			return status(channelmap.With(ctx, mapping), id)
+		}, func(ctx context.Context, id string) ([]byte, error) {
+			return content(channelmap.With(ctx, mapping), id)
+		}, nil
+}
+
+func videoReadersUnmapped(upstream operatorProbeMedia, contract dispatchContract) (func(context.Context, string) (upstreammedia.VideoStatus, error), func(context.Context, string) ([]byte, error), error) {
 	if contract.XiaoxiaoConfiguredVideo {
 		client, ok := upstream.(xiaoxiaoConfiguredVideoUpstream)
 		if !ok {
@@ -709,7 +741,7 @@ func (s *Service) Content(ctx context.Context, userID, keyID, jobID string) ([]b
 		}
 		return downloadImage(ctx, d.Model, reference, contract.ResultHosts)
 	case "video_generation":
-		if o.HostedURL != "" && o.HostedExpires != nil && o.HostedExpires.After(time.Now()) {
+		if o.HostedURL != "" {
 			data, mime, err := s.ResultAssets.ReadResult(o.HostedURL)
 			if err != nil || mime != "video/mp4" || media.ValidateVideo(data) != nil {
 				return nil, "", jobs.ErrNotFound
@@ -738,7 +770,8 @@ func (s *Service) Content(ctx context.Context, userID, keyID, jobID string) ([]b
 				return nil, "", jobs.ErrNotFound
 			}
 		}
-		// Historical results without a hosted copy can still be read from the original task.
+		// The user explicitly requested the media bytes: stream the upstream
+		// task content through memory and the response, but never persist it.
 		if contract.XiaoxiaoVideo != nil {
 			if _, err := xiaoxiaoVideoObservation(d, contract, state); err != nil &&
 				!(contract.XiaoxiaoStatement != nil && state.DurationSeconds == 0 && state.Width == 0 && state.Height == 0) {

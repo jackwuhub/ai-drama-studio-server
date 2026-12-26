@@ -79,7 +79,16 @@ func xiaoxiaoProvisionalCost(d dispatchRecord, rule pricing.Rule, o observedGene
 	if protocol == "" {
 		protocol = models.XiaoxiaoExecutionProtocol(d.Model, d.Capability, d.Catalog)
 	}
+	selected, err := selectObservedPrice(rule, d.RequestParameters, &o)
+	if err != nil {
+		return wallet.Amount{}, false
+	}
+	rule = selected
 	switch rule.Unit {
+	case pricing.Image:
+		if (d.Capability != "image_generation" && d.Capability != "image_edit") || o.Usage.Images == 0 || o.Usage != (pricing.Usage{Images: o.Usage.Images}) {
+			return wallet.Amount{}, false
+		}
 	case pricing.Request:
 		switch d.Capability {
 		case "video_generation":

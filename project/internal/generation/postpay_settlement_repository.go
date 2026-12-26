@@ -2,9 +2,11 @@ package generation
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 
 	"ai-drama-studio-server/internal/models"
+	"ai-drama-studio-server/internal/pricing"
 	"ai-drama-studio-server/internal/wallet"
 	"github.com/jackc/pgx/v5"
 )
@@ -13,6 +15,7 @@ type postpayJob struct {
 	status, callStatus, keyID, requestID, billingUnit string
 	due, charged                                      *string
 	priceRule                                         []byte
+	parameters                                        []byte
 	priceSource                                       models.PriceSource
 	hold, executionGroup                              string
 }
@@ -40,9 +43,9 @@ func (r repository) lockPostpayJob(ctx context.Context, req PostpaySettlementReq
 		LEFT JOIN public.price_versions p ON `+dispatchPriceJoinSQL+`
 		WHERE j.id=$1 AND j.user_id=$2 AND c.id=$3 AND j.reservation_id IS NULL
 		AND `+dispatchPriceAvailableSQL+` AND (j.reserved_points=0 OR (j.capability='text' AND j.reserved_points=1) OR `+dispatchLedgerPricedSQL+` OR COALESCE(p.billing_unit,`+jobBillingSnapshotSQL+`->>'billing_unit')='request'
-			OR (c.provider='xiaoxiao' AND c.credential_scope='channel:xiaoxiao' AND j.capability='video_generation'
+			OR (c.provider='xiaoxiao' AND c.credential_scope='channel:xiaoxiao' AND j.capability IN ('video_generation','image_generation','image_edit')
 			AND `+dispatchPriceSourceSQL+`->>'provider'='xiaoxiao' AND `+dispatchResponsePricedSQL+`
-			AND COALESCE(p.billing_unit,`+jobBillingSnapshotSQL+`->>'billing_unit')='second'))
+			AND COALESCE(p.billing_unit,`+jobBillingSnapshotSQL+`->>'billing_unit') IN ('second','image')))
 		AND c.request_fingerprint=j.request_fingerprint
 		AND (c.upstream_request_id IS NULL OR j.upstream_request_id IS NULL OR c.upstream_request_id=j.upstream_request_id)
 		AND (c.upstream_task_id IS NULL OR j.upstream_task_id IS NULL OR c.upstream_task_id=j.upstream_task_id)
@@ -50,6 +53,14 @@ func (r repository) lockPostpayJob(ctx context.Context, req PostpaySettlementReq
 		Scan(&j.status, &j.callStatus, &j.keyID, &j.requestID, &j.billingUnit, &j.priceRule, &j.due, &j.charged, &j.priceSource, &j.hold, &j.executionGroup)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return j, ErrTransition
+	}
+	if err != nil {
+		return j, err
+	}
+	var rule pricing.Rule
+	if json.Unmarshal(j.priceRule, &rule) == nil && (rule.MediaPrices != nil || rule.AdditivePrices != nil ||
+		rule.Unit == pricing.Image && (j.priceSource.PriceMultiplier == "" || j.priceSource.BillingMode == models.BillingResponseUsage)) {
+		err = r.tx.QueryRow(ctx, `SELECT validated_parameters FROM public.generation_jobs WHERE id=$1`, req.JobID).Scan(&j.parameters)
 	}
 	return j, err
 }

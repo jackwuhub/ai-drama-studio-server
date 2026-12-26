@@ -23,6 +23,49 @@ type wailsSkillPreviews interface {
 
 func registerWailsSkillRoutes(group *gin.RouterGroup, catalog wailsSkillOptionReader, previews wailsSkillPreviews) {
 	uploads, _ := catalog.(uploadedPreviewReader)
+	// Older desktop builds use these paths. Keep their wire format while
+	// resolving options through the same scene catalog as the current API.
+	group.GET("/skills/stages", func(c *gin.Context) {
+		if len(c.Request.URL.Query()) != 0 {
+			authError(c, 422, "INVALID_INPUT", "Skill 目录查询参数无效")
+			return
+		}
+		c.Header("Cache-Control", "no-store")
+		c.JSON(http.StatusOK, gin.H{"items": skills.WailsRemoteStages()})
+	})
+	group.GET("/skills/options", func(c *gin.Context) {
+		query := c.Request.URL.Query()
+		stage := c.Query("stage")
+		if len(query) != 1 || len(query["stage"]) != 1 || stage == "" {
+			authError(c, 422, "INVALID_INPUT", "请选择有效的 Skill 阶段")
+			return
+		}
+		phase, asset := legacySkillScene(stage)
+		if phase == "!" {
+			authError(c, 422, "INVALID_INPUT", "请选择有效的 Skill 阶段")
+			return
+		}
+		items, err := catalog.WailsRemoteOptions(c.Request.Context(), stage, phase, "", asset)
+		if errors.Is(err, skills.ErrInvalidManual) {
+			authError(c, 422, "INVALID_INPUT", "请选择有效的 Skill 阶段")
+			return
+		}
+		if err != nil {
+			authError(c, 500, "INTERNAL_ERROR", "Skill 目录暂不可用")
+			return
+		}
+		if items == nil {
+			items = []skills.WailsOption{}
+		}
+		for i := range items {
+			if previews.Has(items[i].ID) || items[i].HasUploadedPreview() {
+				items[i].PreviewURL = group.BasePath() + "/skills/previews/" + items[i].ID
+			}
+		}
+		c.Header("Cache-Control", "no-store")
+		c.JSON(http.StatusOK, gin.H{"items": items})
+	})
+	group.GET("/skills/previews/:id", skillPreviewHandler(previews, uploads))
 	group.GET("/skills", func(c *gin.Context) {
 		c.Header("Cache-Control", "no-store")
 		if !validSkillQuery(c, true) {
@@ -55,6 +98,23 @@ func registerWailsSkillRoutes(group *gin.RouterGroup, catalog wailsSkillOptionRe
 		}
 		serveSkillOptions(c, catalog, previews, group.BasePath()+"/skills?preview=")
 	})
+}
+
+// legacySkillScene is used only when an older client cannot send a phase.
+// New clients must specify the actual scene explicitly.
+func legacySkillScene(stage string) (phase, asset string) {
+	switch stage {
+	case "outline", "script", "entities", "derivatives":
+		return "", ""
+	case "storyboard":
+		return skills.WailsPhotographyPhase, ""
+	case "asset_prompt":
+		return "", "scene" // Includes the art and era choices used by old clients.
+	case "video_prompt":
+		return skills.WailsLockedVideoPhase, ""
+	default:
+		return "!", ""
+	}
 }
 
 func validSkillQuery(c *gin.Context, allowPreview bool) bool {

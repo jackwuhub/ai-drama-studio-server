@@ -14,7 +14,7 @@ import 'ant-design-vue/dist/reset.css'
 import '/src/styles/app.css'
 import '/src/styles/liquid-glass.css'
 import { ApiError } from '/src/api/client.ts'
- import Panel from '/src/modules/model-diagnostics/ModelOperationsModal.vue'
+ import Panel from '/src/modules/model-diagnostics/ModelOperationsPage.vue'
  import Picker from '/src/modules/model-diagnostics/AddChannelModelModal.vue'
  import { observeWorkspaceDataMotion } from '/src/layouts/workspace-data-motion.ts'
 import PublicPrice from '/src/modules/public-models/ModelPrice.vue'
@@ -235,7 +235,7 @@ try {
     const url = `${origin}/price-follow-test?appearance=${width === 390 ? 'dark' : 'light'}`
     const submit = page.getByRole('button', { name: '保存配置' })
     await page.goto(`${url}&view=flex-new`)
-    await page.getByRole('tab', { name:'模型配置' }).click()
+    await page.getByRole('link', { name:'模型能力' }).click()
     const uploads = page.getByRole('region', { name:'上传素材' })
     const audio = uploads.getByRole('switch', { name:'启用参考音频', exact:true })
     await audio.waitFor()
@@ -250,7 +250,7 @@ try {
     assert.deepEqual(await page.evaluate(() => window.writes[0].template.capabilities[0].inputs.map(i => i.name)), ['reference_audios'])
 
     await page.goto(`${url}&view=flex-existing`)
-    await page.getByRole('tab', { name:'模型配置' }).click()
+    await page.getByRole('link', { name:'模型能力' }).click()
     const images = uploads.getByRole('switch', { name:'启用参考图片', exact:true })
     await images.waitFor()
     assert.equal(await images.isDisabled(), true)
@@ -266,7 +266,7 @@ try {
     await page.getByText(/1080p：3–11 秒/).waitFor()
     assert.equal(await uploads.count(), 0, 'advisory image descriptions do not enable unsupported uploads')
     assert.equal(await page.getByRole('switch', { name:'启用生成音轨' }).count(), 0)
-    await page.getByRole('tab', { name:'平台售价' }).click()
+    await page.getByRole('link', { name:'计费设置' }).click()
     await page.getByRole('table', { name:'价格参考估算' }).getByText('0.67', { exact:true }).first().waitFor()
     await page.getByLabel('加价百分比', { exact:true }).fill('0')
     await submit.click()
@@ -305,7 +305,7 @@ try {
     await max.press('Tab')
     assert.equal(await page.getByRole('switch', { name:'启用参考图片', exact:true }).getAttribute('aria-checked'), 'false')
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `Configuration wraps at ${width}px`)
-    await page.getByRole('tab', { name:'平台售价' }).click()
+    await page.getByRole('link', { name:'计费设置' }).click()
     await page.getByText('此报价暂不能用于计费，可以先保存加价。').waitFor()
     assert.equal(await page.getByLabel('加价百分比', { exact:true }).count(), 1, 'edit percent even without executable evidence')
     assert.deepEqual(await page.evaluate(() => window.writes), [])
@@ -348,7 +348,7 @@ try {
     await page.getByRole('textbox', { name:'搜索可添加的模型' }).fill('gpt-image-2.6')
     await page.getByRole('radio', { name:'选择 gpt-image-2.6' }).check()
     await page.getByRole('button', { name:'打开现有配置' }).click()
-    await page.getByRole('dialog', { name:'模型测试与配置' }).waitFor()
+    await page.getByRole('heading', { name:'模型配置' }).waitFor()
     await page.waitForFunction(() => window.reads.includes('published-gpt'))
     assert.deepEqual(await page.evaluate(() => window.writes), [])
     await page.goto(url)
@@ -356,7 +356,7 @@ try {
     await page.getByRole('button', { name:'＋ 9:16' }).click()
     assert.equal(await page.getByRole('region', { name:'上传素材' }).count(), 0)
     assert.equal(await page.getByRole('button', { name:/720p|1080p/ }).count(), 0)
-    await page.getByRole('tab', { name:'平台售价' }).click()
+    await page.getByRole('link', { name:'计费设置' }).click()
     assert.equal(await page.getByRole('radiogroup', { name: '定价方式' }).count(), 0)
     assert.deepEqual(await page.evaluate(() => window.writes), [])
     const markup = page.getByLabel('加价百分比', { exact: true })
@@ -394,7 +394,7 @@ try {
     await page.getByRole('cell', { name:'0.75375' }).waitFor()
     assert.equal(await submit.isDisabled(), false)
     await page.goto(`${url}&scenario=read-error`)
-    await page.getByRole('tab', { name:'平台售价' }).click()
+    await page.getByRole('link', { name:'计费设置' }).click()
     await page.getByText(/无法读取目录报价/).waitFor()
     assert.equal(await markup.count(), 1)
     assert.equal(await submit.isDisabled(), false, 'catalog read failure still permits an unpriced draft')
@@ -542,7 +542,7 @@ try {
         assert.equal(await temperature.getAttribute('aria-checked'), 'true', 'v2 parameter evidence can prefill the supported explicit temperature range')
         assert.equal(await page.getByRole('switch', { name:'启用最大输出 Token 数' }).getAttribute('aria-checked'), 'false', 'no fabricated limits for the unbounded integer')
         assert.equal(await page.getByText(/原始目录声明|描述证据/).count(), 0)
-        await page.getByRole('tab', { name:'平台售价' }).click()
+        await page.getByRole('link', { name:'计费设置' }).click()
       }
       const advisory = page.getByRole('region', { name:'上游目录报价' })
       const note = advisory.getByText(/不代表生效售价/)

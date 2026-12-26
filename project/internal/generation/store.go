@@ -6,6 +6,7 @@ import (
 	"errors"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 
 	"ai-drama-studio-server/internal/apikey"
@@ -44,6 +45,9 @@ type PostpayRequest struct {
 	autoQuote                                      bool
 	rawMedia                                       bool
 	rawGeminiImage                                 bool
+	referenceVideoPresent                          bool   // derived from submitted media
+	referenceVideoSeconds                          uint64 // measured from the exact submitted media
+	materialPricePresence                          map[string]bool
 	videoUpscale                                   string
 	legacyRequestFingerprint                       string // compare only for same-offering replay; never write
 	parallelText                                   bool   // internal, only for no-hold unlimited-Key admissions
@@ -180,7 +184,13 @@ func (s Store) AdmitPostpayTx(ctx context.Context, tx pgx.Tx, req PostpayRequest
 		}
 	} else {
 		if req.autoQuote {
-			if req.rawMedia {
+			var platform struct {
+				Owned bool `json:"platform_owned"`
+			}
+			if configured && json.Unmarshal(activation.Constraints, &platform) != nil {
+				return job, ErrAdmission
+			}
+			if req.rawMedia || platform.Owned {
 				contract, _, _, err := models.ReadReservationQuoteModelByOffering(ctx, tx, offeringID, now)
 				if err != nil {
 					return job, err
@@ -188,8 +198,9 @@ func (s Store) AdmitPostpayTx(ctx context.Context, tx pgx.Tx, req PostpayRequest
 				var media struct {
 					VideoPrompt   string          `json:"platform_video_prompt"`
 					XiaoxiaoVideo json.RawMessage `json:"xiaoxiao_video_contract"`
+					PlatformOwned bool            `json:"platform_owned"`
 				}
-				if configured && req.Capability == "video_generation" && json.Unmarshal(activation.Constraints, &media) != nil {
+				if configured && json.Unmarshal(activation.Constraints, &media) != nil {
 					return job, ErrAdmission
 				}
 				if req.rawGeminiImage {
@@ -220,12 +231,26 @@ func (s Store) AdmitPostpayTx(ctx context.Context, tx pgx.Tx, req PostpayRequest
 				_, quality := contract.AllowedParameters["quality"]
 				useConfiguredDefaults := media.VideoPrompt != "" || configured &&
 					activation.CredentialScope == models.XiaoxiaoCatalogScope && (req.Capability == "image_generation" && quality || len(media.XiaoxiaoVideo) != 0)
-				if activation.CredentialScope == models.XiaoxiaoCatalogScope && !req.rawGeminiImage {
+				if media.PlatformOwned && job.Price.Rule.Unit == pricing.Image {
+					var fields map[string]json.RawMessage
+					if json.Unmarshal(req.RequestParameters, &fields) != nil || fields == nil || fields["n"] != nil && fields["count"] != nil {
+						return job, ErrStoreInput
+					}
+					if fields["n"] != nil {
+						fields["count"] = fields["n"]
+						delete(fields, "n")
+					}
+					req.RequestParameters, _ = json.Marshal(fields)
+				}
+				if activation.CredentialScope == models.XiaoxiaoCatalogScope && !req.rawGeminiImage && !media.PlatformOwned {
 					req.RequestParameters, err = xiaoxiaoMediaQuoteParameters(req.RequestParameters, contract)
 				} else {
-					req.RequestParameters, err = normalizeRawMediaQuoteParameters(req.Capability, req.RequestParameters, contract.AllowedParameters, useConfiguredDefaults)
+					req.RequestParameters, err = normalizeRawMediaQuoteParameters(req.Capability, req.RequestParameters, contract.AllowedParameters, useConfiguredDefaults || media.PlatformOwned)
 				}
 				if err != nil {
+					return job, err
+				}
+				if err := bindReferenceVideoPrice(&req, job.Price.Rule); err != nil {
 					return job, err
 				}
 				job.rawParameters = req.RequestParameters
@@ -235,6 +260,11 @@ func (s Store) AdmitPostpayTx(ctx context.Context, tx pgx.Tx, req PostpayRequest
 				return job, err
 			}
 			req.QuoteID = quote.ID
+		}
+		if !req.autoQuote {
+			if err := bindReferenceVideoPrice(&req, job.Price.Rule); err != nil {
+				return job, err
+			}
 		}
 		quote, err := r.lockQuote(ctx, req.ReserveRequest)
 		if err != nil {
@@ -250,7 +280,7 @@ func (s Store) AdmitPostpayTx(ctx context.Context, tx pgx.Tx, req PostpayRequest
 		if err != nil {
 			return job, err
 		}
-		if configured && verified.Price != job.Price {
+		if configured && !verified.Price.Equal(job.Price) {
 			return job, ErrQuoteEvidence
 		}
 		job.Price, job.QuotedUsage = verified.Price, verified.StoredExpected
@@ -268,7 +298,7 @@ func (s Store) AdmitPostpayTx(ctx context.Context, tx pgx.Tx, req PostpayRequest
 	}
 	// Legacy response-priced jobs may still settle, but admitting a new
 	// Xiaoxiao job requires explicitly saved statement pricing.
-	if job.CredentialScope == models.XiaoxiaoCatalogScope {
+	if job.CredentialScope == models.XiaoxiaoCatalogScope && job.priceSource.BillingMode == models.BillingXiaoxiaoStatement {
 		if err := job.freezeXiaoxiaoStatement(req.xiaoxiaoQuotaPerCNY); err != nil {
 			return job, err
 		}
@@ -301,8 +331,9 @@ func (s Store) AdmitPostpayTx(ctx context.Context, tx pgx.Tx, req PostpayRequest
 	} else {
 		ledgerPriced := job.priceSource.PriceMultiplier != "" && job.priceSource.BillingMode != models.BillingResponseUsage
 		canSettle := models.SupportsDispatchBilling(req.Capability, job.Price.Rule.Unit, ledgerPriced) ||
+			job.priceSource.BillingMode == models.BillingResponseUsage && models.SupportsResponseBilling(req.Capability, job.Price.Rule.Unit) ||
 			job.xiaoxiaoTerms != nil && models.SupportsResponseBilling(req.Capability, job.Price.Rule.Unit)
-		if !canSettle || job.xiaoxiaoTerms != nil && (req.Capability == "image_generation" || req.Capability == "image_edit") &&
+		if !canSettle || job.xiaoxiaoTerms != nil && !configured && (req.Capability == "image_generation" || req.Capability == "image_edit") &&
 			!models.XiaoxiaoConfirmedImageReservation(job.UpstreamModel, req.Capability, job.priceSource.Specification) {
 			return PostpayJob{}, ErrAdmission
 		}
@@ -340,6 +371,8 @@ func (s Store) AdmitPostpayTx(ctx context.Context, tx pgx.Tx, req PostpayRequest
 	// need a positive balance. Replays do not dispatch or charge again.
 	if req.parallelText {
 		err = r.requireSharedWalletFunds(ctx, req.UserID, required)
+	} else if req.Capability != "text" {
+		err = r.requireMediaWalletFunds(ctx, req.UserID, required)
 	} else {
 		err = r.requireWalletFunds(ctx, req.UserID, required)
 	}
@@ -378,7 +411,7 @@ func videoDurationAbsent(parameters json.RawMessage) bool {
 // Fixed request fees are held regardless of billing provenance. The other
 // supported hold is ledger-priced, quoted seconds (not source-video upscaling).
 func postpayWalletHold(unit pricing.Unit, ledgerPriced, upscale bool, required wallet.Amount) wallet.Amount {
-	if !upscale && (unit == pricing.Request || unit == pricing.Second && ledgerPriced) {
+	if !upscale && (unit == pricing.Request || unit == pricing.Image || unit == pricing.Second && ledgerPriced) {
 		return required
 	}
 	return wallet.Amount{}
@@ -511,4 +544,53 @@ func (s Store) ReserveTx(ctx context.Context, tx pgx.Tx, req ReserveRequest) (Re
 		return ReservedJob{}, err
 	}
 	return job, nil
+}
+
+// bindReferenceVideoPrice adds a server-derived pricing dimension after
+// normalization. The dispatch body never accepts this synthetic field.
+func bindReferenceVideoPrice(req *PostpayRequest, rule pricing.Rule) error {
+	if rule.AdditivePrices != nil {
+		var fields map[string]json.RawMessage
+		for _, dimension := range rule.AdditivePrices.Dimensions {
+			if !pricing.IsMaterialPresencePrice(dimension.Field) {
+				continue
+			}
+			if req.Capability != "video_generation" {
+				return ErrAdmission
+			}
+			if fields == nil && (json.Unmarshal(req.RequestParameters, &fields) != nil || fields == nil) {
+				return ErrStoreInput
+			}
+			fields[dimension.Field], _ = json.Marshal(req.materialPricePresence[dimension.Field])
+		}
+		if fields != nil {
+			req.RequestParameters, _ = json.Marshal(fields)
+		}
+	}
+	if pricing.HasReferenceVideoSeconds(rule) {
+		if req.Capability != "video_generation" {
+			return ErrAdmission
+		}
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(req.RequestParameters, &fields) != nil || fields == nil {
+			return ErrStoreInput
+		}
+		if req.referenceVideoSeconds > 0 && req.referenceVideoSeconds <= pricing.MaxReferenceVideoSeconds {
+			fields["reference_video_seconds"], _ = json.Marshal(req.referenceVideoSeconds)
+		}
+		req.RequestParameters, _ = json.Marshal(fields)
+	}
+	if rule.MediaPrices == nil || !slices.Contains(rule.MediaPrices.Fields, "reference_video") {
+		return nil
+	}
+	if req.Capability != "video_generation" {
+		return ErrAdmission
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(req.RequestParameters, &fields) != nil || fields == nil {
+		return ErrStoreInput
+	}
+	fields["reference_video"], _ = json.Marshal(req.referenceVideoPresent)
+	req.RequestParameters, _ = json.Marshal(fields)
+	return nil
 }

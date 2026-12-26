@@ -16,12 +16,18 @@ test('package form reserves space between conditional validation feedback and ac
   assert.match(dialog, /\.package-form-ending\s*\{[^}]*display:\s*grid;[^}]*gap:\s*14px/)
 })
 
-test('model pricing keeps long validation feedback separated from wrapped save actions', () => {
-  const modal = read('../src/modules/model-diagnostics/ModelOperationsModal.vue')
-  assert.match(modal, /<footer class="operations-footer">[\s\S]*!markupValid[\s\S]*class="operations-save-actions" wrap/)
-  assert.match(modal, /\.operations-footer\s*\{[^}]*display:\s*grid;[^}]*gap:\s*14px/)
-  assert.match(modal, /\.save-status\s*\{[^}]*overflow-wrap:\s*anywhere/)
-  assert.match(modal, /\.xiaoxiao-pricing, \.xiaoxiao-price-form\s*\{[^}]*gap:\s*14px[^}]*overflow-wrap:\s*anywhere/)
+test('model pricing places validation beside fields and separates wrapped save actions', () => {
+  const modal = read('../src/modules/model-diagnostics/ModelOperationsPage.vue')
+  const dialog = read('../src/modules/model-diagnostics/ModelOperationsDialog.vue')
+  const page = read('../src/modules/model-diagnostics/index.vue')
+  assert.match(dialog, /<template #footer><slot name="footer"/)
+  assert.match(page, /class="operations-dialog-footer"[\s\S]*role="status"[\s\S]*class="operations-dialog-actions"/)
+  assert.match(page, /\.operations-dialog-footer\s*\{[^}]*flex-wrap:wrap;[^}]*gap:14px/)
+  const editor = read('../src/modules/model-diagnostics/PlatformPriceEditor.vue')
+  assert.match(modal, /:show-errors="priceTouched"/)
+  assert.match(editor, /v-if="invalidTokenLabels.length" class="field-error" role="status"/)
+  assert.match(editor, /\.token-prices\s*\{[^}]*gap:14px/)
+
 })
 
 test('shared overlay spacing covers both alert-to-text and text-to-alert boundaries', () => {

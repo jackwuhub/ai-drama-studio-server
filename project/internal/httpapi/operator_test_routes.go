@@ -2,8 +2,10 @@ package httpapi
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"mime/multipart"
@@ -17,10 +19,11 @@ import (
 	"ai-drama-studio-server/internal/modeltemplate"
 	"ai-drama-studio-server/internal/operatortest"
 	"ai-drama-studio-server/internal/requestlimit"
+	"ai-drama-studio-server/internal/tempassets"
 	"github.com/gin-gonic/gin"
 )
 
-func registerOperatorTestRoutes(admin *gin.RouterGroup, service *operatortest.Service) {
+func registerOperatorTestRoutes(admin *gin.RouterGroup, service *operatortest.Service, stores ...*tempassets.Store) {
 	if service == nil {
 		// A missing feature route misleadingly looks like an unknown model.
 		unavailable := func(c *gin.Context) {
@@ -31,7 +34,7 @@ func registerOperatorTestRoutes(admin *gin.RouterGroup, service *operatortest.Se
 		admin.POST("/model-tests", unavailable)
 		admin.GET("/model-tests", unavailable)
 		admin.GET("/model-tests/:id", unavailable)
-		admin.GET("/model-tests/:id/content", unavailable)
+		admin.GET("/model-tests/:id/url", unavailable)
 		return
 	}
 	admin.GET("/model-tests/options", func(c *gin.Context) {
@@ -127,16 +130,32 @@ func registerOperatorTestRoutes(admin *gin.RouterGroup, service *operatortest.Se
 		}
 		c.JSON(http.StatusOK, result)
 	})
-	admin.GET("/model-tests/:id/content", func(c *gin.Context) {
-		data, mime, err := service.Content(OperatorID(c), c.Param("id"))
+	admin.GET("/model-tests/:id/url", func(c *gin.Context) {
+		if len(stores) == 0 || stores[0] == nil {
+			authError(c, http.StatusServiceUnavailable, "MODEL_TEST_STORAGE_UNAVAILABLE", "测试结果链接托管未配置")
+			return
+		}
+		owner, id := OperatorID(c), c.Param("id")
+		data, mime, expires, err := service.Preview(owner, id)
 		if err != nil {
 			operatorTestError(c, err)
 			return
 		}
-		c.Header("Content-Type", mime)
+		// Journal IDs are hashes. Use a separate deterministic UUID for the
+		// signed asset namespace, after checking the operator's journal access.
+		hash := sha256.Sum256([]byte("operator-preview:" + id))
+		job := fmt.Sprintf("%x-%x-%x-%x-%x", hash[0:4], hash[4:6], hash[6:8], hash[8:10], hash[10:16])
+		asset, err := stores[0].ResultForJob(c.Request.Context(), owner, job, mime)
+		if err != nil {
+			assets, putErr := stores[0].PutResultUntil(c.Request.Context(), owner, job, tempassets.Upload{Field: "preview", MIME: mime, Data: data}, expires)
+			if putErr != nil {
+				generationError(c, generation.ErrServiceUnavailable)
+				return
+			}
+			asset = assets[0]
+		}
 		c.Header("Cache-Control", "private, no-store")
-		c.Header("X-Content-Type-Options", "nosniff")
-		http.ServeContent(c.Writer, c.Request, "", time.Time{}, bytes.NewReader(data))
+		c.JSON(http.StatusOK, gin.H{"url": asset.URL})
 	})
 }
 

@@ -89,7 +89,20 @@ func publicCatalogPrice(price PublicPrice, rawRule []byte) PublicPrice {
 		return price
 	}
 	var rule pricing.Rule
-	if len(rawRule) > 4096 || strictJSON(rawRule, &rule) != nil || hasDuplicateJSONKeys(rawRule) || string(rule.Unit) != price.Unit {
+	if len(rawRule) > 128<<10 || strictJSON(rawRule, &rule) != nil || hasDuplicateJSONKeys(rawRule) || string(rule.Unit) != price.Unit {
+		return price
+	}
+	if rule.AdditivePrices != nil {
+		low, high, err := pricing.AdditiveRange(rule)
+		if err == nil {
+			label := map[pricing.Unit]string{pricing.Request: "次", pricing.Image: "张", pricing.Second: "秒"}[rule.Unit]
+			price.Rule = "约 " + low.String() + "–" + high.String() + " 积分 / " + label + "基础用量；按参数累计"
+		}
+		return price
+	}
+	if lowest := lowestMediaPrice(rule); lowest != "" {
+		label := map[pricing.Unit]string{pricing.Request: "次", pricing.Image: "张", pricing.Second: "秒"}[rule.Unit]
+		price.Rule = "约 " + lowest + " 积分 / " + label + " 起；按参数分档结算"
 		return price
 	}
 	var rate, label string
@@ -107,6 +120,24 @@ func publicCatalogPrice(price PublicPrice, rawRule []byte) PublicPrice {
 		price.Rule = "约 " + rate + " 积分 / " + label + "；按实际用量结算"
 	}
 	return price
+}
+
+func lowestMediaPrice(rule pricing.Rule) string {
+	if rule.MediaPrices == nil {
+		return ""
+	}
+	if _, err := pricing.Calculate(rule, pricing.Usage{}); err != nil {
+		return ""
+	}
+	var lowest *big.Rat
+	var result string
+	for _, row := range rule.MediaPrices.Rows {
+		rate, ok := new(big.Rat).SetString(row.Rate)
+		if ok && (lowest == nil || rate.Cmp(lowest) < 0) {
+			lowest, result = rate, row.Rate
+		}
+	}
+	return result
 }
 
 func publicStatementCatalogPrice(price PublicPrice, row publicModelRow) PublicPrice {

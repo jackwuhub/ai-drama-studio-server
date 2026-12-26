@@ -55,10 +55,10 @@ func TestDispatchAndSettlementSelectFrozenBilling(t *testing.T) {
 	}
 }
 
-func TestDispatchExpiryUsesThreeDayPlatformWindow(t *testing.T) {
+func TestDispatchExpiryUsesOneHourPlatformWindow(t *testing.T) {
 	want := time.Date(2026, 12, 22, 8, 0, 0, 0, time.UTC)
 	tx := &storeTx{t: t, steps: []storeStep{{
-		sql: "clock_timestamp() + interval '3 days'",
+		sql: "clock_timestamp() + interval '1 hour'",
 		row: storeRow{values: []any{want}},
 	}}}
 

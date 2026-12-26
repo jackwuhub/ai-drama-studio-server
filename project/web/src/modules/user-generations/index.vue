@@ -53,7 +53,7 @@ function chargedWithoutDelivery(task: Generation) {
     /^\d+(?:\.\d+)?$/.test(actual) && /[1-9]/.test(actual)
 }
 
-const preview = shallowRef<{ url: string; blob?: Blob } | null>(null)
+const preview = shallowRef<{ url: string } | null>(null)
 const previewMetadata = shallowRef<GenerationDetails>()
 const previewState = shallowRef<'idle' | 'loading' | 'ready' | 'error'>('idle')
 const generationDetails = computed(() => ({ ...previewMetadata.value, ...props.state.selectedGeneration?.details }))
@@ -61,7 +61,6 @@ let previewRequest: AbortController | null = null
 function clearPreview() {
   previewRequest?.abort()
   previewRequest = null
-  if (preview.value?.blob) URL.revokeObjectURL(preview.value.url)
   preview.value = null
   previewMetadata.value = undefined
   previewState.value = 'idle'
@@ -74,16 +73,9 @@ async function loadPreview() {
   previewRequest = request
   previewState.value = 'loading'
   try {
-    if (task.type === 'image') {
-      const { url } = await state.api.generationImageURL(task.id, request.signal)
-      if (previewRequest !== request) return
-      preview.value = { url }
-      previewState.value = 'ready'
-      return
-    }
-    const blob = await state.api.generationVideo(task.id, request.signal)
+    const { url } = await state.api.generationURL(task.id, request.signal)
     if (previewRequest !== request) return
-    preview.value = { blob, url: URL.createObjectURL(blob) }
+    preview.value = { url }
     previewState.value = 'ready'
   } catch {
     if (previewRequest === request) previewState.value = 'error'
@@ -199,7 +191,7 @@ onScopeDispose(clearPreview)
           </div>
           <p v-else-if="state.selectedGeneration.result_state === 'expired'" class="muted result-expiry">结果已超过下载有效期，无法预览或下载。</p>
           <div v-if="canSave(state.selectedGeneration) || canRefresh(state.selectedGeneration)" class="detail-actions">
-            <a-button v-if="canSave(state.selectedGeneration)" type="primary" :disabled="state.busy || previewState === 'loading'" @click="state.downloadGeneration(state.selectedGeneration, preview?.blob)"><template #icon><DownloadOutlined /></template>下载结果</a-button>
+            <a-button v-if="canSave(state.selectedGeneration)" type="primary" :disabled="state.busy || previewState === 'loading'" @click="state.downloadGeneration(state.selectedGeneration)"><template #icon><DownloadOutlined /></template>下载结果</a-button>
             <a-button v-if="canSave(state.selectedGeneration) && (previewState === 'error' || (state.selectedGeneration.type === 'video' && previewState === 'idle'))" @click="loadPreview"><template #icon><EyeOutlined /></template>{{ previewState === 'error' ? '重试预览' : '加载视频预览' }}</a-button>
             <a-button v-if="canRefresh(state.selectedGeneration)" :disabled="state.busy" @click="state.refreshGenerationProgress(state.selectedGeneration)"><template #icon><ReloadOutlined /></template>刷新状态</a-button>
           </div>

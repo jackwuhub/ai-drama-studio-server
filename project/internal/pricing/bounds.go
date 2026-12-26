@@ -159,7 +159,7 @@ func DeriveBounds(c Contract, v Version, normalizedJSON []byte) (Bounds, error) 
 			name == "count" && c.Unit != Request && (spec.Maximum == 0 || spec.Optional && !c.OptionalSeconds) ||
 			(spec.Step != 0 || len(spec.Numbers) != 0) && spec.Maximum == 0 ||
 			spec.Minimum > spec.Maximum || (!spec.Boolean && (spec.Maximum == 0) == (len(spec.Values) == 0)) ||
-			spec.Boolean && (name != "audio" || spec.Maximum != 0 || len(spec.Values) != 0) {
+			spec.Boolean && ((name != "audio" && name != "reference_video" && !IsMaterialPresencePrice(name)) || spec.Maximum != 0 || len(spec.Values) != 0) {
 			return failure, ErrBounds
 		}
 		if spec.Default != "" {
@@ -356,7 +356,7 @@ func flexibleVideoQuote(c Contract, v Version, raw []byte) (Contract, error) {
 		usage = Usage{Seconds: c.FixedMaximum}
 	}
 	maximum, err := Calculate(v.Rule, usage)
-	if err != nil || maximum.Sign() <= 0 {
+	if err != nil || maximum.Sign() < 0 {
 		return c, ErrBounds
 	}
 	c.ReviewMaxPoints = maximum.String()
@@ -388,6 +388,17 @@ func NewBoundedQuote(c Contract, v Version, normalizedJSON []byte, now, expires 
 // is absent, the frozen scalar upper bound remains the reservation rate.
 func MediaReservation(c Contract, v Version, normalizedJSON []byte, expected, maximum Usage) (wallet.Amount, error) {
 	var zero wallet.Amount
+	if v.Rule.MediaPrices != nil || v.Rule.AdditivePrices != nil {
+		rule, err := SelectMediaRule(v.Rule, normalizedJSON)
+		if err == ErrUsage && v.Rule.MediaPrices != nil {
+			rule, err = v.Rule, nil
+			rule.MediaPrices = nil // A legacy schedule has no recoverable base rate.
+		}
+		if err != nil {
+			return zero, err
+		}
+		v.Rule = rule
+	}
 	if c.FlexibleVideo {
 		var err error
 		c, err = flexibleVideoQuote(c, v, normalizedJSON)
@@ -431,7 +442,7 @@ func MediaReservation(c Contract, v Version, normalizedJSON []byte, expected, ma
 		usage.Seconds = maximum.Seconds
 	}
 	scalar, err := Calculate(v.Rule, usage)
-	if err != nil || scalar.Sign() <= 0 {
+	if err != nil || scalar.Sign() < 0 {
 		return zero, ErrBounds
 	}
 	if len(c.CatalogVideoTariffs) != 0 {
@@ -466,7 +477,7 @@ func MediaReservation(c Contract, v Version, normalizedJSON []byte, expected, ma
 			return zero, ErrBounds
 		}
 		amount, err := videoTariffAmount(tariff, usage.Seconds, 0, c.CatalogQuoteMarkup, true)
-		if err != nil || amount.Sign() <= 0 || amount.Cmp(scalar) > 0 {
+		if err != nil || amount.Sign() < 0 || amount.Cmp(scalar) > 0 {
 			return zero, ErrBounds
 		}
 		return amount, nil
@@ -500,9 +511,10 @@ func MediaReservation(c Contract, v Version, normalizedJSON []byte, expected, ma
 		}
 	}
 	var selected wallet.Amount
+	selectedFound := false
 	for _, resolution := range resolutions {
 		rate, ok := mediaReservationDecimal(c.CatalogVideoQuoteRates[resolution])
-		if !ok || rate.Sign() <= 0 {
+		if !ok || rate.Sign() < 0 {
 			return zero, ErrBounds
 		}
 		rate.Mul(rate, markup)
@@ -512,9 +524,10 @@ func MediaReservation(c Contract, v Version, normalizedJSON []byte, expected, ma
 		}
 		if resolution == selection {
 			selected = amount
+			selectedFound = true
 		}
 	}
-	if selected.Sign() == 0 {
+	if !selectedFound {
 		return scalar, nil // Allowed omission; reserve the frozen highest tier.
 	}
 	return selected, nil
@@ -537,7 +550,7 @@ func mediaReservationAmount(rate *big.Rat, units uint64, ceiling wallet.Amount) 
 	}
 	unitRate := new(big.Rat).SetFrac(micros, big.NewInt(1_000_000)).FloatString(6)
 	held, err := Calculate(Rule{Unit: Second, PerSecond: unitRate}, Usage{Seconds: units})
-	if err != nil || held.Sign() <= 0 || held.Cmp(ceiling) > 0 {
+	if err != nil || held.Sign() < 0 || held.Cmp(ceiling) > 0 {
 		return wallet.Amount{}, ErrBounds
 	}
 	return held, nil

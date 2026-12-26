@@ -325,6 +325,6 @@ func (r repository) markDispatchFailure(ctx context.Context, d dispatchRecord, c
 
 func (r repository) dispatchExpiry(ctx context.Context) (time.Time, error) {
 	var expiry time.Time
-	err := r.tx.QueryRow(ctx, `SELECT clock_timestamp() + interval '3 days'`).Scan(&expiry)
+	err := r.tx.QueryRow(ctx, `SELECT clock_timestamp() + interval '1 hour'`).Scan(&expiry)
 	return expiry, err
 }

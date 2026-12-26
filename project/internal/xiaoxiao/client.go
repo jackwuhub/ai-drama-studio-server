@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"ai-drama-studio-server/internal/channelmap"
 	"ai-drama-studio-server/internal/upstream"
 )
 
@@ -120,6 +121,21 @@ func (c *Client) requestWithContentType(ctx context.Context, method, path, conte
 	if ctx == nil {
 		return nil, "", ErrTransport
 	}
+	originalPath := path
+	mapping, mapped := channelmap.From(ctx)
+	if mapped {
+		path = mapping.Route(path)
+		if payload != nil && len(mapping.Request) > 0 {
+			if contentType != "application/json" {
+				return nil, "", ErrUnsupported
+			}
+			var err error
+			payload, err = mapping.RequestBody(payload)
+			if err != nil {
+				return nil, "", ErrResponse
+			}
+		}
+	}
 	var r io.Reader
 	if payload != nil {
 		r = bytes.NewReader(payload)
@@ -128,13 +144,13 @@ func (c *Client) requestWithContentType(ctx context.Context, method, path, conte
 	if e != nil {
 		return nil, "", ErrTransport
 	}
-	if path != catalogPath {
+	if originalPath != catalogPath {
 		req.Header.Set("Authorization", "Bearer "+c.token)
 	}
 	if payload != nil {
 		req.Header.Set("Content-Type", contentType)
 	}
-	if path == "/v1/chat/completions" && method == http.MethodPost {
+	if originalPath == "/v1/chat/completions" && method == http.MethodPost {
 		req.Header.Set("Accept", "application/json, text/event-stream")
 	} else {
 		req.Header.Set("Accept", "application/json")
@@ -144,8 +160,8 @@ func (c *Client) requestWithContentType(ctx context.Context, method, path, conte
 	}
 	client := *c.http
 	switch {
-	case path == "/v1/chat/completions": // Existing non-streaming protocol owns the caller's deadline.
-	case path == imageGenerationPath || path == imageEditPath:
+	case originalPath == "/v1/chat/completions": // Existing non-streaming protocol owns the caller's deadline.
+	case originalPath == imageGenerationPath || originalPath == imageEditPath:
 		// Synchronous images may take a long time before sending any bytes.
 		client.Timeout = 0
 	default:
@@ -198,6 +214,13 @@ func (c *Client) requestWithContentType(ctx context.Context, method, path, conte
 			return nil, requestID, ctx.Err()
 		}
 		return nil, requestID, ErrResponse
+	}
+	if mapped && (method == http.MethodPost || strings.HasPrefix(originalPath, "/v1/videos/")) {
+		var err error
+		b, err = mapping.ResponseBody(b, method == http.MethodGet)
+		if err != nil {
+			return nil, requestID, ErrResponse
+		}
 	}
 	return b, requestID, nil
 }

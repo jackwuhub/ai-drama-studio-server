@@ -290,12 +290,22 @@ type PriceSource struct {
 	// preserves the historical AiCost behavior.
 	BillingMode string `json:"billing_mode,omitempty"`
 	// Frozen on the immutable price version. Never read the live policy to settle a generation.
-	XiaoxiaoStatementMarkup string `json:"xiaoxiao_statement_markup_percent,omitempty"`
+	XiaoxiaoStatementMarkup string        `json:"xiaoxiao_statement_markup_percent,omitempty"`
+	PlatformReferenceRule   *pricing.Rule `json:"platform_reference_rule,omitempty"`
 	// Exact directory CNY/second by resolution; used only for a provisional quote.
 	XiaoxiaoCatalogVideoRates   map[string]string              `json:"xiaoxiao_catalog_video_rates,omitempty"`
 	XiaoxiaoCatalogVideoTariffs map[string]pricing.VideoTariff `json:"xiaoxiao_catalog_video_tariffs,omitempty"`
 	XiaoxiaoCatalogTokenTiers   *XiaoxiaoTokenTiers            `json:"xiaoxiao_catalog_token_tiers,omitempty"`
 	VideoDurationPolicy         string                         `json:"video_duration_policy,omitempty"`
+}
+
+// PlatformReferencePrice returns the operator-entered reference, when saved.
+func PlatformReferencePrice(raw []byte) *pricing.Rule {
+	var source PriceSource
+	if json.Unmarshal(raw, &source) != nil {
+		return nil
+	}
+	return source.PlatformReferenceRule
 }
 
 type PriceDraft struct {

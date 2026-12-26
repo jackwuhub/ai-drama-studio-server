@@ -19,12 +19,13 @@ const (
 )
 
 var (
-	ErrCredential         = errors.New("upstream media credential unavailable or invalid")
-	ErrTransport          = errors.New("upstream media request failed")
-	ErrStatus             = errors.New("upstream media returned an unsuccessful status")
-	ErrResponse           = errors.New("upstream media response invalid or too large")
-	ErrImageInput         = errors.New("upstream image input invalid or too large")
-	ErrVideoInput         = errors.New("upstream video input invalid or too large")
+	ErrCredential = errors.New("upstream media credential unavailable or invalid")
+	ErrTransport  = errors.New("upstream media request failed")
+	ErrStatus     = errors.New("upstream media returned an unsuccessful status")
+	ErrResponse   = errors.New("upstream media response invalid or too large")
+	ErrImageInput = errors.New("upstream image input invalid or too large")
+	ErrVideoInput = errors.New("upstream video input invalid or too large")
+	// ErrVideoResultExpired means the refreshed source explicitly returned Gone.
 	ErrVideoResultExpired = errors.New("upstream video result expired")
 
 	// ErrImageRequestTooLarge classifies an image input rejected by the request size limit.
@@ -59,13 +60,19 @@ type ImageResult struct {
 	TaskID    string
 	Status    string
 	// Progress is an explicitly supplied percentage; nil means unavailable.
-	Progress    *float64
-	FailureCode string // fixed allowlist; no upstream error text
-	HTTPStatus  int
-	ErrorBody   []byte
-	reference   string
-	image       []byte
-	additional  []ImageOutput
+	Progress        *float64
+	FailureCode     string // fixed allowlist; no upstream error text
+	HTTPStatus      int
+	ErrorBody       []byte
+	PriceParameters MediaPriceParameters
+	reference       string
+	image           []byte
+	additional      []ImageOutput
+}
+
+// MediaPriceParameters contains optional provider-reported output settings.
+type MediaPriceParameters struct {
+	Size, Quality, AspectRatio string
 }
 
 // ImageOutput is a validated synchronous image payload or private reference.

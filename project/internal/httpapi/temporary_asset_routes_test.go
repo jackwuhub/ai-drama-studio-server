@@ -58,3 +58,31 @@ func TestTemporaryInputSupportsSignedGetHeadAndRange(t *testing.T) {
 		t.Fatal("deleted file was served")
 	}
 }
+
+func TestGeneratedResultDownloadDisposition(t *testing.T) {
+	inputs, err := tempassets.New(tempassets.Config{Dir: filepath.Join(t.TempDir(), "assets"), PublicOrigin: "https://assets.example.com", Secret: bytes.Repeat([]byte("k"), 32)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := inputs.NewResultStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	assets, err := store.PutBatch(t.Context(), "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222", []tempassets.Upload{{Field: "video", MIME: "video/mp4", Data: []byte("video")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, _ := url.Parse(assets[0].URL)
+	r := gin.New()
+	registerTemporaryAssetRoutes(r, store, tempassets.ResultPath)
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest("GET", u.RequestURI()+"&download=1", nil))
+	if rec.Code != 200 || !strings.Contains(rec.Header().Get("Content-Disposition"), "attachment") || !strings.Contains(rec.Header().Get("Content-Disposition"), ".mp4") {
+		t.Fatalf("download response: %d %v", rec.Code, rec.Header())
+	}
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest("GET", u.RequestURI()+"&download=1&download=1", nil))
+	if rec.Code != 404 {
+		t.Fatal("duplicate download option accepted")
+	}
+}

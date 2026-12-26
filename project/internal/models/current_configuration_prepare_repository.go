@@ -35,6 +35,7 @@ const currentConfigurationIdentitySQL = `SELECT o.id::text,o.capability,COALESCE
 // The trusted editor supplies PriceSource; this is not a request DTO.
 const currentConfigurationVerifySourceSQL = `SELECT COALESCE(s.source_scope=$2 AND s.fetch_status='succeeded' AND $4::jsonb->>'model_name'=$3 AND (
 	 (s.manual_spec_digest IS NOT NULL AND s.manual_spec_digest=sha256(convert_to(($4::jsonb)::text,'UTF8')))
+	 OR (s.catalog_version='platform-owned-v1' AND $4::jsonb=jsonb_build_object('model_name',$3::text))
 	 OR (s.manual_spec_digest IS NULL AND EXISTS (SELECT 1 FROM public.upstream_catalog_snapshots u
 	  CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(u.payload #> '{data,models}')='array'
 	  THEN u.payload #> '{data,models}' ELSE '[]'::jsonb END) spec(model)
@@ -89,6 +90,12 @@ func prepareCurrentConfiguration(ctx context.Context, db quoteReader, current, n
 			return CurrentConfiguration{}, &ActivationBlocker{Reason: "请先保存有效的平台售价，再上架或更新已上架模型。"}
 		}
 		return next, nil
+	}
+	if platformOwnedSpecification(next.Specification) {
+		var rule pricing.Rule
+		if strictJSON(next.PricingRule, &rule) != nil || !validatePlatformMediaTotal(c.Capability, rule) {
+			return CurrentConfiguration{}, &ActivationBlocker{Reason: "图片和视频的计价规则无效，请检查价格配置。"}
+		}
 	}
 	// The price identity expected by the legacy projection helpers is used
 	// only for in-memory validation. It is not a price_version key or the
@@ -165,7 +172,9 @@ func deriveCurrentConfiguration(c activationCandidate, current, next CurrentConf
 	configuredVideo := c.Capability == "video_generation" && len(next.Specification) > 0
 	var prepared preparedActivation
 	var err error
-	if (editor || c.Scope == XiaoxiaoCatalogScope) && len(next.Specification) > 0 {
+	if platformOwnedSpecification(next.Specification) {
+		prepared, err = preparePlatformExecution(c, current, next, source)
+	} else if (editor || c.Scope == XiaoxiaoCatalogScope) && len(next.Specification) > 0 {
 		prepared, err = prepareOperatorExecution(c, next, source, configuredVideo)
 	} else {
 		prepared, err = c.preparePublicationForTemplate(configuredVideo)

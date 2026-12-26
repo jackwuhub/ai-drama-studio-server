@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"strings"
 
+	"ai-drama-studio-server/internal/channelmap"
 	"ai-drama-studio-server/internal/requestlimit"
 	"ai-drama-studio-server/internal/textstream"
 )
@@ -153,7 +154,21 @@ func (c *Client) readChatSSE(ctx context.Context, raw []byte, model string, emit
 	if c == nil || c.http == nil || c.token == "" {
 		return result, textstream.ErrCredential
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, BaseURL+probeChatPath, bytes.NewReader(raw))
+	path := probeChatPath
+	if mapping, ok := channelmap.From(ctx); ok {
+		// Streaming frames have a different wire format. Reject response
+		// mappings rather than delivering unconverted frames.
+		if len(mapping.Submit) != 0 || len(mapping.Statuses) != 0 {
+			return result, textstream.ErrRequest
+		}
+		path = mapping.Route(path)
+		var err error
+		raw, err = mapping.RequestBody(raw)
+		if err != nil {
+			return result, textstream.ErrRequest
+		}
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, BaseURL+path, bytes.NewReader(raw))
 	if err != nil {
 		return result, textstream.ErrRequest
 	}

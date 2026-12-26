@@ -14,6 +14,20 @@ import (
 	"time"
 )
 
+func TestResultStoreAllowsLargerGeneratedVideos(t *testing.T) {
+	inputs, err := New(configForTest(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	results, err := inputs.NewResultStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if inputs.cfg.MaxFileBytes != 100<<20 || results.cfg.MaxFileBytes < 128<<20 {
+		t.Fatalf("unexpected input/result limits %d/%d", inputs.cfg.MaxFileBytes, results.cfg.MaxFileBytes)
+	}
+}
+
 const owner = "11111111-1111-4111-8111-111111111111"
 const job = "22222222-2222-4222-8222-222222222222"
 
@@ -217,7 +231,13 @@ func TestGeneratedResultsRetainUntilExpiryAndUseSeparateSignatures(t *testing.T)
 		t.Fatal(err)
 	}
 	link := files[0]
-	if !strings.Contains(link.URL, ResultPath) || link.ExpiresAt.Sub(now) != 72*time.Hour {
+	if cached, err := results.ResultForJob(t.Context(), owner, job, "image/png"); err != nil || cached.URL != link.URL {
+		t.Fatal("owned result not found", err)
+	}
+	if _, err := results.ResultForJob(t.Context(), job, owner, "image/png"); !errors.Is(err, ErrNotFound) {
+		t.Fatal("cross-owner result lookup accepted", err)
+	}
+	if !strings.Contains(link.URL, ResultPath) || link.ExpiresAt.Sub(now) != time.Hour {
 		t.Fatal("incorrect result link or retention")
 	}
 	data, typ, err := results.ReadResult(link.URL)
@@ -229,31 +249,20 @@ func TestGeneratedResultsRetainUntilExpiryAndUseSeparateSignatures(t *testing.T)
 	if _, _, err = inputs.Open(link.ID, q.Get("expires"), q.Get("signature")); !errors.Is(err, ErrNotFound) {
 		t.Fatal("result signature accepted for input")
 	}
-	now = now.Add(time.Hour)
+	now = now.Add(time.Minute)
 	n, err := results.Sweep(context.Background(), func(context.Context, string) (string, error) { return "succeeded", nil })
 	if n != 0 || err != nil {
 		t.Fatal("result removed at job completion", err)
 	}
-	now = now.Add(71 * time.Hour)
+	now = now.Add(59 * time.Minute)
+	if _, err := results.ResultForJob(t.Context(), owner, job, "image/png"); !errors.Is(err, ErrNotFound) {
+		t.Fatal("expired result lookup accepted", err)
+	}
 	if _, _, err := results.ReadResult(link.URL); !errors.Is(err, ErrNotFound) {
 		t.Fatal("expired result readable")
 	}
 	n, err = results.Sweep(context.Background(), nil)
 	if n != 1 || err != nil {
 		t.Fatal("expired result not removed", err)
-	}
-}
-
-func TestResultStoreAllowsLargerGeneratedVideos(t *testing.T) {
-	inputs, err := New(configForTest(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	results, err := inputs.NewResultStore()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if inputs.cfg.MaxFileBytes != 100<<20 || results.cfg.MaxFileBytes < 128<<20 {
-		t.Fatalf("unexpected input/result limits %d/%d", inputs.cfg.MaxFileBytes, results.cfg.MaxFileBytes)
 	}
 }

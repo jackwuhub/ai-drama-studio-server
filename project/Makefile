@@ -19,11 +19,11 @@ web-build:
 check: test test-deploy vet build
 
 migrate:
-	go run ./cmd/migrate
+	@set -a; . ./config/app.local.env || exit $$?; set +a; exec go run ./cmd/migrate
 
-# Local trusted environment file; the watcher never runs database migrations.
+# Local environment only; the watcher never runs database migrations.
 dev-api:
-	@set -a; . ./config/app.env || exit $$?; set +a; exec python3 scripts/dev_api.py
+	@set -a; . ./config/app.local.env || exit $$?; set +a; exec python3 scripts/dev_api.py
 
 # 本地生成 Linux 发布包，不连接服务器。
 package:

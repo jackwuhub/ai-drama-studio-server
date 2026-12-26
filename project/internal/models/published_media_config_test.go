@@ -210,3 +210,15 @@ func TestOperatorImageModesUseSavedSlotsNotOfferingCategory(t *testing.T) {
 		}
 	}
 }
+
+func TestOperatorImageRejectsMultipleReferenceImages(t *testing.T) {
+	p := preparedActivation{OfferingConnectivityTarget: OfferingConnectivityTarget{Activation: Activation{
+		Capability: "image_generation", Endpoint: "image_generation", MaxPoints: "1", CurrentConfiguration: true,
+		Price:       pricing.Version{ID: "price", OfferingID: "offering", Rule: pricing.Rule{Unit: pricing.Request, PerRequest: "1"}},
+		Constraints: []byte(`{"quote_contract":{"fixed_maximum":1,"platform_maximum":1,"parameters":{}}}`),
+	}}, params: []byte(`{}`)}
+	spec := []byte(`{"schema_version":1,"capabilities":[{"id":"image_generation","adapter":"openai_image","inputs":[{"name":"images","max_count":2,"max_bytes":4096,"mime_types":["image/png"]}]}]}`)
+	if freezeMediaConfigurationWithOperatorOptions(&p, 2, spec, true) == nil {
+		t.Fatal("multiple reference images accepted for a platform image configuration")
+	}
+}

@@ -30,6 +30,13 @@ type rawMediaRoutesFake struct {
 	queries    int
 }
 
+func (*rawMediaRoutesFake) MediaURL(_ context.Context, user, key, id string) (string, error) {
+	if user != "owner-user" || key != "owner-key" || id != testRawMediaJob {
+		return "", jobs.ErrNotFound
+	}
+	return "https://assets.example.com/result", nil
+}
+
 func (f *rawMediaRoutesFake) SubmitRawMedia(_ context.Context, r generation.RawMediaRequest) (generation.SubmitResult, error) {
 	f.submission = append(f.submission, r)
 	return generation.SubmitResult{JobID: testRawMediaJob, Status: "running"}, nil
@@ -62,7 +69,7 @@ func TestRawMediaStatusPublishesVerifiedResultBeforeSettlement(t *testing.T) {
 		URL      string `json:"result_url"`
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || w.Code != http.StatusOK ||
-		body.Status != "succeeded" || body.Progress != 100 || body.URL != "/v1/videos/"+testRawMediaJob+"/content" {
+		body.Status != "succeeded" || body.Progress != 100 || body.URL != "https://assets.example.com/result" {
 		t.Fatalf("verified video blocked by billing: %d %s", w.Code, w.Body.String())
 	}
 }
@@ -74,7 +81,7 @@ func TestRawImageDefaultsToAuthenticatedContentURL(t *testing.T) {
 		c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", nil)
 		result := generation.SubmitResult{JobID: testRawMediaJob, Status: "settlement_pending", Output: []byte(`{"download_available":true}`)}
 		writeRawMedia(c, &rawMediaRoutesFake{}, "owner-user", "owner-key", protocol, result, nil, "")
-		want := `"url":"/v1/images/generations/` + testRawMediaJob + `/content"`
+		want := `"url":"https://assets.example.com/result"`
 		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), want) || strings.Contains(w.Body.String(), `"b64_json"`) {
 			t.Fatalf("%s did not default to the platform result URL: %d %s", protocol, w.Code, w.Body.String())
 		}
@@ -231,11 +238,17 @@ func TestRawMediaRoutesActorWireIdempotencyAndFixedPaths(t *testing.T) {
 	if w := call("GET", "/v1/videos/"+testRawMediaJob, "cross-key", "", "", nil); w.Code != 404 {
 		t.Fatalf("cross-Key status: %d %s", w.Code, w.Body)
 	}
-	if w := call("GET", "/v1/videos/"+testRawMediaJob, "owner-key", "", "", nil); w.Code != 200 || !strings.Contains(w.Body.String(), "/v1/videos/"+testRawMediaJob+"/content") {
+	if w := call("GET", "/v1/videos/"+testRawMediaJob, "owner-key", "", "", nil); w.Code != 200 || !strings.Contains(w.Body.String(), "https://assets.example.com/result") {
 		t.Fatalf("owner status: %d %s", w.Code, w.Body)
 	}
-	if w := call("GET", "/v1/videos/"+testRawMediaJob+"/content", "owner-key", "", "", map[string]string{"Range": "bytes=0-3"}); w.Code != 206 || w.Body.String() != "test" {
-		t.Fatalf("authenticated byte range: %d %s", w.Code, w.Body)
+	if w := call("GET", "/v1/media/"+testRawMediaJob+"/url", "owner-key", "", "", nil); w.Code != 200 || !strings.Contains(w.Body.String(), "https://assets.example.com/result") {
+		t.Fatalf("result URL: %d %s", w.Code, w.Body)
+	}
+	if w := call("GET", "/v1/media/"+testRawMediaJob+"/url", "cross-key", "", "", nil); w.Code != 404 {
+		t.Fatalf("cross-Key URL: %d %s", w.Code, w.Body)
+	}
+	if w := call("GET", "/v1/videos/"+testRawMediaJob+"/content", "owner-key", "", "", nil); w.Code != 404 {
+		t.Fatalf("removed content route: %d %s", w.Code, w.Body)
 	}
 	if w := call("GET", "/v1/videos/upstream_id", "owner-key", "", "", nil); w.Code != 422 || service.queries != 2 {
 		t.Fatalf("caller-selected upstream ID reached service: %d %s", w.Code, w.Body)

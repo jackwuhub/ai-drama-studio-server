@@ -569,6 +569,11 @@ function openQueueTasks(scope: Pick<AdminGenerationFilters, 'status' | 'settleme
   const next = { ...emptyAdminGenerationFilters(), ...scope }
   openAdminGenerationScope(next.status ?? '', next, { ...next })
 }
+function openModelBillingTasks(offeringId: string) {
+  if (!admin || !profile.value || busy.value || !offeringId) return
+  const filters = { ...emptyAdminGenerationFilters(), offering_id: offeringId }
+  openAdminGenerationScope('', filters, { ...filters })
+}
 function openAdminGenerationScope(status: string, filters: AdminGenerationFilters, draft: AdminGenerationFilters) {
   submittedAdminGenerationFilters.value = filters
   adminGenerationFilters.value = draft
@@ -738,8 +743,8 @@ async function syncUpstream(exit?: UpstreamSyncExit) {
       throw error
     }
     if (epoch !== upstreamCatalogEpoch) return
-    success.value = `已保存上游目录快照（${result.model_count} 个型号）。`
-    await loadUpstreamCatalog(result.snapshot_id)
+    success.value = `已核对上游模型 ID（${result.model_count} 个）。`
+    await loadUpstreamCatalog()
   })
 }
 async function nextInvites() { await run(async () => { const page = await api.inviteCodes(inviteCursor.value); inviteCodes.value.push(...page.items); inviteCursor.value = page.next_cursor || '' }) }
@@ -850,33 +855,21 @@ function openRecentGeneration(id: string) {
   if (admin || !profile.value || busy.value) return
   openDetailTab({ kind: 'task', id }, admin)
 }
-async function downloadGeneration(task: Generation, cachedContent?: Blob) {
+async function downloadGeneration(task: Generation) {
   if (task.type === 'text' || !task.download_available) return
   await run(async () => {
-    if (task.type === 'image') {
-      const { url } = await api.generationImageURL(task.id)
-      const link = document.createElement('a')
-      link.href = url
-      link.target = '_blank'
-      link.rel = 'noopener noreferrer'
-      link.download = `${task.id}.png`
-      document.body.append(link)
-      try { link.click() } finally { link.remove() }
-      return
+    const { url } = await api.generationURL(task.id)
+    const link = document.createElement('a')
+    const target = new URL(url, window.location.href)
+    if (/^\/api\/v1\/generated-images\/[a-f0-9]{32}$/.test(target.pathname) && /^[a-f0-9]{64}$/.test(target.searchParams.get('signature') || '')) {
+      target.searchParams.set('download', '1')
     }
-    const cached = task.result_expires_at && Date.parse(task.result_expires_at) > Date.now() ? cachedContent : undefined
-    const content = cached ?? await api.generationVideo(task.id)
-    const extension = content.type === 'image/jpeg' ? 'jpg' : content.type.split('/')[1]
-    const url = URL.createObjectURL(content)
-    try {
-      const link = document.createElement('a')
-      link.href = url
-      link.download = `${task.id}.${extension}`
-      document.body.append(link)
-      try { link.click() } finally { link.remove() }
-    } finally {
-      window.setTimeout(() => URL.revokeObjectURL(url), 1000)
-    }
+    link.href = target.href
+    link.target = '_blank'
+    link.rel = 'noopener noreferrer'
+    link.download = task.type === 'video' ? `${task.id}.mp4` : task.id
+    document.body.append(link)
+    try { link.click() } finally { link.remove() }
   })
 }
 async function nextAdminGenerations() { if (adminGenerationCursor.value) await run(() => loadAdminGenerationPage(undefined, undefined, true)) }
@@ -1216,7 +1209,7 @@ function modelId(model: Model) { return model.offering_id || '' }
 
   return { adminReferralQueryRevision, readAdminReferralBranch, paymentEnabled, paymentHistoryAvailable, paymentApi, orderAttempt, pendingOrderPackage, orderRecoveryKeys, refundAttempt, pendingRefundAmounts, consumptionFocus, consumptionModel, openConfiguredModelConsumption, openKeyConsumption, clearConsumptionFocus, userRecharges, userRechargeCursor, userRechargeError, refreshUserRecharges, moreUserRecharges, closeUser, openReferralUser, openRecharge, closeRecharge,
     generationCounts, generationSummary, generationStatus, generationDownloadable, generationUnfinished, generationLastChecked, selectGenerationStatus, selectGenerationType, selectGenerationDownloadable, selectGenerationUnfinished, refreshGenerationProgress, loadGenerationPage, openRecentGeneration, downloadGeneration,
-    adminGenerationCounts, adminGenerationStatus, selectAdminGenerationStatus, refreshAdminGenerations, refundAdminGeneration, closeAdminGeneration, openModelFailureTasks, openQueueTasks,
+    adminGenerationCounts, adminGenerationStatus, selectAdminGenerationStatus, refreshAdminGenerations, refundAdminGeneration, closeAdminGeneration, openModelFailureTasks, openQueueTasks, openModelBillingTasks,
   skillTab, skillCatalog, skillCatalogError, chooseSkillTab, viewSkillManuals, updateSkillManual, uploadSkillCatalogItem, updateSkillCatalogItem, removeSkillCatalogItem,
   skillRunPage, skillRunOffset, skillRunStage, loadSkillRuns, turnSkillRunPage, upstreamSnapshots, upstreamConfiguredExits, upstreamHasPrimary, modelImportsDisabled, selectUpstreamSnapshot, refreshUpstreamOfferings, props, api, consumptionFrom, consumptionTo, rechargeSubmittedFilters, rechargeAttempt, activationAttempt, bindingAttempt, reversalAttempt, admin, title, account, password, inviteCode, confirmPassword, mode, profile, restoringSession, currentTab, busy, alert, success, currentPassword, newPassword, newPasswordAgain, newAccount, inviteCodes, inviteCursor, referralCursor, inviteNote, freshInvite, referrals, adminReferrals, adminReferralCursor, adminReferralFilters, submittedReferralFilters, wallet, consumption, consumptionItems, consumptionCursor, consumptionType, operatorCodes, operatorCodeOffset, operatorCodeCursor, operatorCodeHasMore, operatorCodeEpoch, activationDuration, freshActivation, userSearch, userSearchSubmitted, users, userCursor, selectedUser, userActivations, userActivationOffset, userActivationCursor, userActivationHasMore, userActivationDuration, boundActivationCode, rechargeOpen, rechargeRows, rechargeCursor, rechargeFilters, rechargePoints, rechargeReason, rechargeResult, reverseId, reverseReason, keys, models, modelCatalogLoaded, publicModels, publicModelsLoading, publicModelsLoaded, publicModelsError, publicModelsEpoch, publicParameterNames, visibleParameterNames, publicText, freshKey, keyAlias, keyLimit, keyExpiry, selectedModels, selectedKey, keyUsage, keyUsageLoaded, keyUsageError, keyDetailEpoch, closeKey, generations, generationCursor, generationType, selectedGeneration, adminGenerations, adminGenerationCursor, adminGenerationFilters, upstreamSnapshot, upstreamCatalog, upstreamOfferings, upstreamChanges, modelCatalogWarnings, tabs, displayName, clearMessages, explain, run, clearSession, logout, checkAccount, checkPassword, authenticate, refreshProfile, changePassword, rename, chooseTab, loadPublicModels, loadTab, loadOperatorCodes, moreOperatorCodes, queryAdminReferrals, applyRechargeFilters, applyAdminGenerationFilters, loadUpstreamCatalog, saveUpstreamPriceDraft, setUpstreamOfferingEnabled, syncUpstream, nextInvites, nextConsumption, nextGenerations, viewGeneration, nextAdminGenerations, nextReferrals, nextAdminReferrals, makeInvite, makeActivation, nextUsers, nextRecharges, viewUser, moreUserActivations, bindUserActivation, recharge, reverse, makeKey, updateKey, viewKey, modelId, formatTime, formatPoints }
 }

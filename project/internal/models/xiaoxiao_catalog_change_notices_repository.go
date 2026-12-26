@@ -16,7 +16,7 @@ func xiaoxiaoNoticeFields(raw json.RawMessage, price XiaoxiaoPriceEvidence) map[
 	var row map[string]json.RawMessage
 	_ = json.Unmarshal(raw, &row)
 	fields := map[string]json.RawMessage{}
-	for _, key := range []string{"catalog_category", "description", "endpoint", "parameters"} {
+	for _, key := range []string{"catalog_category", "description", "endpoint", "parameters", "pricing_cny"} {
 		if value := row[key]; len(value) != 0 {
 			fields[key] = value
 		}

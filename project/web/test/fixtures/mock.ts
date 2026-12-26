@@ -925,8 +925,7 @@ export function createMockApi(domain: Domain, { canRevealAdminKeys = true } = {}
       if (!item) throw new Error('任务不存在')
       return item
     },
-    generationImage: unavailableGenerationResult,
-    generationVideo: unavailableGenerationResult,
+    generationURL: unavailableGenerationResult,
     async adminOverview() {
       if (domain !== 'admin') throw new ApiError('仅运营人员可查看运营总览', 403)
       // This fixture has no aggregation worker or system sampler.

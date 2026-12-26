@@ -1,14 +1,12 @@
 package httpapi
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
-	"time"
 
 	"ai-drama-studio-server/internal/apikey"
 	"ai-drama-studio-server/internal/generation"
@@ -125,24 +123,6 @@ func RegisterGenerationRoutes(user *gin.RouterGroup, service GenerationService) 
 			c.JSON(http.StatusOK, gin.H{"url": link})
 		})
 	}
-	if links, ok := service.(interface {
-		ImageURL(context.Context, string, string, string) (string, error)
-	}); ok {
-		user.GET("/generations/:id/image-url", func(c *gin.Context) {
-			id := c.Param("id")
-			if !requiredID(c, id) {
-				return
-			}
-			owner, key := generationActor(c)
-			link, err := links.ImageURL(c.Request.Context(), owner, key, id)
-			if err != nil {
-				generationError(c, err)
-				return
-			}
-			c.Header("Cache-Control", "no-store")
-			c.JSON(http.StatusOK, gin.H{"url": link})
-		})
-	}
 	if service == nil {
 		return
 	}
@@ -158,22 +138,6 @@ func RegisterGenerationRoutes(user *gin.RouterGroup, service GenerationService) 
 			return
 		}
 		c.Status(http.StatusNoContent)
-	})
-	user.GET("/generations/:id/content", func(c *gin.Context) {
-		id := c.Param("id")
-		if !requiredID(c, id) {
-			return
-		}
-		userID, keyID := generationActor(c)
-		content, contentType, err := service.Content(c.Request.Context(), userID, keyID, id)
-		if err != nil {
-			generationError(c, err)
-			return
-		}
-		c.Header("Content-Type", contentType)
-		c.Header("Cache-Control", "private, no-store")
-		c.Header("X-Content-Type-Options", "nosniff")
-		http.ServeContent(c.Writer, c.Request, "", time.Time{}, bytes.NewReader(content))
 	})
 }
 
@@ -218,9 +182,19 @@ func submitGenerationFor(c *gin.Context, service GenerationService, userID, keyI
 		authError(c, http.StatusUnprocessableEntity, "INVALID_INPUT", "需要模型、生成类型和请求参数")
 		return
 	}
+	var legacySkill *generation.SkillContext
 	if len(input.Skill) != 0 {
-		authError(c, http.StatusUnprocessableEntity, "INVALID_INPUT", "Skill 调用请使用 POST /v1/chat/completions")
-		return
+		// Only the original platform-key desktop text endpoint accepts this
+		// envelope. Session, operator and media requests keep their boundaries.
+		if c.Request.URL.Path != "/v1/generations" || operatorValidation || keyID == "" || input.Capability != "text" {
+			authError(c, http.StatusUnprocessableEntity, "INVALID_INPUT", "Skill 调用请使用 POST /v1/chat/completions")
+			return
+		}
+		legacySkill, err = legacyGenerationSkill(input.Skill)
+		if err != nil {
+			authError(c, http.StatusUnprocessableEntity, "INVALID_INPUT", "Skill 场景无效，请使用 Chat 并明确指定子阶段")
+			return
+		}
 	}
 	var emit func([]byte) error
 	switch input.Capability {
@@ -252,7 +226,7 @@ func submitGenerationFor(c *gin.Context, service GenerationService, userID, keyI
 	}
 	request := generation.SubmitRequest{
 		UserID: userID, KeyID: keyID, ModelID: model.LegacyID, AcceptedModel: model, Capability: input.Capability,
-		QuoteID: input.QuoteID, IdempotencyKey: key, Body: input.Body,
+		QuoteID: input.QuoteID, IdempotencyKey: key, Body: input.Body, Skill: legacySkill,
 	}
 	if input.SkillID != "" {
 		if !requiredID(c, input.SkillID) {

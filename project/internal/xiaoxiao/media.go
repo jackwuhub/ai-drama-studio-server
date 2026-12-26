@@ -284,7 +284,9 @@ func (c *Client) submitSingleImage(ctx context.Context, path, contentType string
 		}
 	}
 	first := outputs[0]
-	return upstreammedia.NewSynchronousImageResult(id, first.Reference, first.Bytes).WithAdditionalImages(outputs[1:]), nil
+	result := upstreammedia.NewSynchronousImageResult(id, first.Reference, first.Bytes).WithAdditionalImages(outputs[1:])
+	result.PriceParameters = upstreammedia.MediaPriceParameters{Size: stringField(x.Size), Quality: stringField(x.Quality)}
+	return result, nil
 }
 
 // Describe the URL check without recording the URL, hostname or query string.

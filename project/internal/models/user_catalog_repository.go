@@ -13,6 +13,7 @@ type userDirectoryRow struct {
 	catalogPriceEvidence  []byte
 	publicOverride        *string
 	xiaoxiao              bool
+	platformOwned         bool
 	immutablePriceSource  []byte
 	policyReason          string
 }
@@ -44,12 +45,14 @@ func (r readRepository) userDirectoryRows(ctx context.Context, now time.Time, fi
 				AND policy.offering_id IS NOT NULL AND o.capability<>'text' AND ` + xiaoxiaoScope
 	}
 	priceSource := `NULL::jsonb`
+	platformOwned := `false`
 	if currentPricing {
 		joins += ` LEFT JOIN public.model_current_configurations c ON c.offering_id=o.id AND o.capability<>'text'` + currentConfigurationPriceJoin
 		priceSource = `cp.upstream_reference`
+		platformOwned = `COALESCE(c.specification->>'platform_owned'='true',false)`
 	}
 	query := `SELECT o.id::text,o.display_name,COALESCE(o.public_description,''),o.capability,o.published_at,
-		COALESCE(o.upstream_model_id,''),to_jsonb(o)->>'operator_public_description',` + columns + `,` + xiaoxiaoScope + `,` + priceSource + `
+		COALESCE(o.upstream_model_id,''),to_jsonb(o)->>'operator_public_description',` + columns + `,` + xiaoxiaoScope + `,` + priceSource + `,` + platformOwned + `
 		FROM public.model_offerings o` + joins + ` WHERE o.status='published' AND o.published_at<=$1` + filter
 	if r.xiaoxiaoOnly {
 		query += ` AND ` + xiaoxiaoScope
@@ -65,7 +68,7 @@ func (r readRepository) userDirectoryRows(ctx context.Context, now time.Time, fi
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (userDirectoryRow, error) {
 		var item userDirectoryRow
 		err := row.Scan(&item.model.OfferingID, &item.model.Name, &item.model.Description, &item.model.Capability,
-			&item.model.PublishedAt, &item.upstreamModel, &item.publicOverride, &item.markup, &item.catalogPriceEvidence, &item.policyReason, &item.xiaoxiao, &item.immutablePriceSource)
+			&item.model.PublishedAt, &item.upstreamModel, &item.publicOverride, &item.markup, &item.catalogPriceEvidence, &item.policyReason, &item.xiaoxiao, &item.immutablePriceSource, &item.platformOwned)
 		return item, err
 	})
 }

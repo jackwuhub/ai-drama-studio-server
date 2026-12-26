@@ -207,7 +207,7 @@ func TestMediaReservationUsesMatchOrSafeUpperBound(t *testing.T) {
 	}
 }
 
-func TestMediaReservationDoesNotUseZeroPricesOrTextBounds(t *testing.T) {
+func TestMediaReservationAllowsZeroPricesButNotTextBounds(t *testing.T) {
 	c, v := boundedFixture(Request)
 	p := []byte(`{"size":"small"}`)
 	b, err := DeriveBounds(c, v, p)
@@ -218,8 +218,8 @@ func TestMediaReservationDoesNotUseZeroPricesOrTextBounds(t *testing.T) {
 		t.Fatalf("fixed image fee %s err %v", fee.String(), err)
 	}
 	v.Rule.PerRequest = "0"
-	if _, err := MediaReservation(c, v, p, b.Expected, b.Maximum); !errors.Is(err, ErrBounds) {
-		t.Fatalf("zero fee: %v", err)
+	if fee, err := MediaReservation(c, v, p, b.Expected, b.Maximum); err != nil || fee.Sign() != 0 {
+		t.Fatalf("zero fee: %s %v", fee, err)
 	}
 	c.Unit, v.Rule = Token, Rule{Unit: Token}
 	if _, err := MediaReservation(c, v, p, b.Expected, b.Maximum); !errors.Is(err, ErrBounds) {

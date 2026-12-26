@@ -72,6 +72,21 @@ func IsVideoMaterial(name string) bool {
 	return kind != ""
 }
 
+// VideoMaterialPriceDimension groups wire slots by their platform pricing role.
+func VideoMaterialPriceDimension(name string) string {
+	switch name {
+	case "image", "start_frame", "input_reference", "first_frame_image", "image_url":
+		return "first_frame"
+	case "end_frame":
+		return "last_frame"
+	case "images", "reference_images", "image_urls", "reference_image_urls", "style_references", "element_references", "image_reference":
+		return "reference_image"
+	case "audios", "audio_reference", "audio_url", "audio_urls", "reference_audio_urls", "reference_audios", "audio_references":
+		return "reference_audio"
+	}
+	return ""
+}
+
 func (i VideoUploadInput) Valid() bool {
 	return i.valid(false)
 }

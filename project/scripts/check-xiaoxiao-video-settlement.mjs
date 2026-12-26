@@ -17,7 +17,10 @@ const full = process.argv.includes('--full') || passthrough
 async function run(packagePath, pattern) {
   const child = spawn(process.env.GO_BINARY || 'go', ['test', packagePath, '-run', pattern, '-count=1', '-v'], {
     cwd: new URL('../', import.meta.url), stdio: 'inherit', env: { ...process.env, XIAOXIAO_VIDEO_TEST_SOCKET_DIR: socketDir,
-      MODEL_CURRENT_TEST_SOCKET_DIR: socketDir, XIAOXIAO_GENERATION_E2E: full ? '1' : '', XIAOXIAO_NATIVE_PASSTHROUGH_TEST: passthrough ? '1' : '' },
+      MODEL_CURRENT_TEST_SOCKET_DIR: socketDir, XIAOXIAO_GENERATION_E2E: full ? '1' : '',
+      // The video tests use native requests. Seed their published model without
+      // applying the old quote parameter ceiling to the fixture setup.
+      XIAOXIAO_NATIVE_PASSTHROUGH_TEST: (passthrough || packagePath === './internal/modeltemplate') ? '1' : '' },
   })
   const code = await new Promise((resolve, reject) => { child.once('error', reject); child.once('close', resolve) })
   assert.equal(code, 0)

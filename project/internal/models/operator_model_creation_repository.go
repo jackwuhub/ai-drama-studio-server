@@ -274,7 +274,7 @@ func (p PreparedOperatorModelCreation) writeExplicitConfiguration(ctx context.Co
 	var previous CurrentConfiguration
 	expectedSnapshot := p.snapshot
 	if p.scope != XiaoxiaoCatalogScope && (edit.PricingRule != nil || edit.PriceMode != "" || edit.ExpectedCatalogSequence != 0) ||
-		edit.PricingRule != nil && edit.MarkupPercent != nil || edit.ExpectedCatalogSequence < 0 || edit.ExpectedCatalogSequence != 0 && edit.MarkupPercent == nil {
+		edit.PricingRule != nil && edit.MarkupPercent != nil && edit.PriceMode != XiaoxiaoPriceFollow || edit.ExpectedCatalogSequence < 0 || edit.ExpectedCatalogSequence != 0 && edit.MarkupPercent == nil {
 		return current, ErrCatalogInput
 	}
 	// Fresh/retired imports read a snapshot; take that scope lock before any
@@ -351,6 +351,13 @@ func (p PreparedOperatorModelCreation) writeExplicitConfiguration(ctx context.Co
 			return CurrentConfiguration{}, err
 		}
 		current = terms
+		if p.scope == XiaoxiaoCatalogScope && (edit.PriceMode == XiaoxiaoPriceFixed || edit.PriceMode == XiaoxiaoPriceFollow) && edit.PricingRule != nil {
+			snapshot, terms, err = xiaoxiaoPlatformPriceSource(ctx, tx, p.UpstreamModelID(), *edit.PricingRule)
+			if err != nil {
+				return CurrentConfiguration{}, err
+			}
+			current = terms
+		}
 		expectedSnapshot = snapshot
 		if id == "" {
 			id, err = catalogUUID()
@@ -417,6 +424,53 @@ func (p PreparedOperatorModelCreation) writeExplicitConfiguration(ctx context.Co
 		err = finalize(saved)
 	}
 	return saved, err
+}
+
+// A platform declaration identifies the route without asserting that it
+// appears in a supplier directory. The receipt records its platform origin.
+func xiaoxiaoPlatformPriceSource(ctx context.Context, tx pgx.Tx, modelID string, rule pricing.Rule) (string, CurrentConfiguration, error) {
+	var terms CurrentConfiguration
+	if validateListingRule(rule) != nil {
+		return "", terms, ErrCatalogInput
+	}
+	var receipt string
+	err := tx.QueryRow(ctx, `SELECT id::text FROM public.model_source_receipts
+        WHERE source_scope=$1 AND catalog_version='platform-owned-v1' AND fetch_status='succeeded'
+		ORDER BY fetched_at,id LIMIT 1`, XiaoxiaoCatalogScope).Scan(&receipt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		receipt, err = catalogUUID()
+		if err != nil {
+			return "", terms, err
+		}
+		_, err = tx.Exec(ctx, `INSERT INTO public.model_source_receipts(id,source_scope,catalog_version,fetch_status,fetched_at)
+			VALUES($1,$2,'platform-owned-v1','succeeded',clock_timestamp())`, receipt, XiaoxiaoCatalogScope)
+	}
+	if err != nil {
+		return "", terms, err
+	}
+	spec, _ := json.Marshal(map[string]string{"model_name": modelID})
+	source := PriceSource{Provider: xiaoxiaoPriceProvider, SnapshotID: receipt, CatalogVersion: "platform-owned-v1",
+		ModelID: modelID, Specification: spec, BillingMode: BillingResponseUsage}
+	terms.BillingUnit = string(rule.Unit)
+	terms.PricingRule, _ = json.Marshal(rule)
+	terms.UpstreamReference, _ = json.Marshal(source)
+	return receipt, terms, nil
+}
+
+func bindXiaoxiaoPlatformPriceSource(ctx context.Context, tx pgx.Tx, operator, offeringID, modelID string, rule pricing.Rule) (CurrentConfiguration, error) {
+	receipt, terms, err := xiaoxiaoPlatformPriceSource(ctx, tx, modelID, rule)
+	if err != nil {
+		return terms, err
+	}
+	tag, err := tx.Exec(ctx, `UPDATE public.model_offerings SET upstream_snapshot_id=$2,updated_by=$3,updated_at=clock_timestamp()
+		WHERE id=$1 AND channel_scope=$4 AND upstream_model_id=$5`, offeringID, receipt, operator, XiaoxiaoCatalogScope, modelID)
+	if err != nil {
+		return terms, err
+	}
+	if tag.RowsAffected() != 1 {
+		return terms, ErrCatalogInput
+	}
+	return terms, nil
 }
 
 func (p PreparedOperatorModelCreation) explicitCatalogTerms(ctx context.Context, tx pgx.Tx, markup *string) (string, CurrentConfiguration, error) {

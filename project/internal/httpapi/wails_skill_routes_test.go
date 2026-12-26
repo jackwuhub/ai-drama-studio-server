@@ -81,7 +81,7 @@ func TestSkillWorkbenchLibraryAndRehearsal(t *testing.T) {
 
 func (wailsSkillStub) WailsRemoteOptions(_ context.Context, stage, phase, sourceMode, assetKind string) ([]skills.WailsOption, error) {
 	switch {
-	case stage == "storyboard" && phase == "photography" && sourceMode == "" && assetKind == "", stage == "script" && phase == "" && sourceMode == "novel" && assetKind == "":
+	case stage == "storyboard" && phase == "photography" && sourceMode == "" && assetKind == "", stage == "script" && phase == "" && (sourceMode == "novel" || sourceMode == "") && assetKind == "":
 		return []skills.WailsOption{{ID: "story.wuxia", Kind: "story", Label: "武侠"}}, nil
 	case stage == "asset_prompt" && phase == "" && sourceMode == "" && assetKind == "scene":
 		return []skills.WailsOption{{ID: "art.ink-wash", Kind: "art", Label: "水墨"}}, nil
@@ -125,9 +125,13 @@ func TestWailsSkillRouteContract(t *testing.T) {
 		{"/api/v1/skills?stage=invalid", `"INVALID_INPUT"`, 422},
 		{"/api/v1/skills?preview=story.wuxia", "image sample", 200},
 		{"/api/v1/skills?preview=core-contract", `"NOT_FOUND"`, 404},
-		{"/api/v1/skills/stages", "404", 404},
-		{"/api/v1/skills/options", "404", 404},
-		{"/api/v1/skills/previews/story.wuxia", "404", 404},
+		{"/api/v1/skills/stages", `"id":"storyboard"`, 200},
+		{"/api/v1/skills/options", `"INVALID_INPUT"`, 422},
+		{"/api/v1/skills/options?stage=script", `"preview_url":"/api/v1/skills/previews/story.wuxia"`, 200},
+		{"/api/v1/skills/options?stage=invalid", `"INVALID_INPUT"`, 422},
+		{"/api/v1/skills/options?stage=script&stage=storyboard", `"INVALID_INPUT"`, 422},
+		{"/api/v1/skills/previews/story.wuxia", "image sample", 200},
+		{"/api/v1/skills/previews/missing", `"NOT_FOUND"`, 404},
 		{"/v1/skills", "404", 404},
 		{"/api/v1/admin/skill-runs?stage=storyboard&limit=10&offset=20", `"has_more":true`, 200},
 		{"/api/v1/admin/skill-runs?stage=storyboard&limit=10&offset=20", `"job_id":"job-id"`, 200},
@@ -158,7 +162,7 @@ func TestWailsSkillRouteContract(t *testing.T) {
 	}
 }
 
-func TestWailsSkillAuthenticationAndLegacyRemoval(t *testing.T) {
+func TestWailsSkillAuthenticationAndRouteBoundaries(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	store := skills.NewManualStore(&pgxpool.Pool{}) // No queries: retained endpoints reject unauthenticated requests.
 	router := NewBusinessRouter(logger, func(context.Context) error { return nil }, &auth.Service{}, BusinessServices{
@@ -168,8 +172,9 @@ func TestWailsSkillAuthenticationAndLegacyRemoval(t *testing.T) {
 		method, path string
 		status       int
 	}{
-		{"GET", "/api/v1/skills/stages", 404}, {"GET", "/v1/skills/stages", 404},
-		{"GET", "/api/v1/skills/previews/story.wuxia", 404}, {"GET", "/api/v1/admin/skill-runs", 401},
+		{"GET", "/api/v1/skills/stages", 401}, {"GET", "/v1/skills/stages", 404},
+		{"GET", "/api/v1/skills/options?stage=script", 401},
+		{"GET", "/api/v1/skills/previews/story.wuxia", 401}, {"GET", "/api/v1/admin/skill-runs", 401},
 		{"GET", "/api/v1/admin/skill-catalog", 401}, {"GET", "/api/v1/admin/skill-catalog/previews/story.wuxia", 401},
 		{"GET", "/api/v1/admin/skill-catalog/story.wuxia", 401},
 		{"GET", "/api/v1/admin/skill-options?stage=storyboard&phase=photography", 401},

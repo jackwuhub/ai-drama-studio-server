@@ -60,6 +60,10 @@ func xiaoxiaoPolicyViewForEditor(ctx context.Context, tx pgx.Tx, target xiaoxiao
 		return view, nil
 	}
 	view.CanSetMarkup = true
+	if platformOwnedSpecification(current.Specification) && len(current.PricingRule) != 0 {
+		view.CanApplyMarkup = true
+		return view, nil
+	}
 	_, _, reason, err := prepareXiaoxiaoMarkupCandidate(ctx, tx, target, current, observed, "0")
 	view.CanApplyMarkup = err == nil && reason == ""
 	return view, err
@@ -71,9 +75,125 @@ func xiaoxiaoPolicyViewForEditor(ctx context.Context, tx pgx.Tx, target xiaoxiao
 // pending policy. Both saves are atomic under the scope and offering locks.
 func PrepareXiaoxiaoOperatorPricing(ctx context.Context, tx pgx.Tx, operator, modelID, capability string, current, next CurrentConfiguration,
 	mode string, markup *string, manual *pricing.Rule, expectedSnapshot string, expectedSequence int64) (_ CurrentConfiguration, applied bool, finalize func(CurrentConfiguration) error, err error) {
+	if mode == XiaoxiaoPriceFixed && manual != nil && markup == nil && expectedSequence == 0 {
+		unit := XiaoxiaoExecutionBillingUnit(capability)
+		if capability == "text" && manual.Unit == pricing.Request {
+			unit = manual.Unit
+		}
+		if capability == "video_generation" && (manual.Unit == pricing.Second || manual.Unit == pricing.Request) {
+			unit = manual.Unit
+		}
+		if (capability == "image_generation" || capability == "image_edit") && manual.Unit == pricing.Image {
+			unit = pricing.Image
+		}
+		if manual.Unit != unit || validateListingRule(*manual) != nil {
+			return next, false, nil, ErrCatalogInput
+		}
+		var source PriceSource
+		rawSource := current.UpstreamReference
+		if len(rawSource) == 0 {
+			rawSource = next.UpstreamReference
+		}
+		if len(rawSource) == 0 {
+			terms, err := bindXiaoxiaoPlatformPriceSource(ctx, tx, operator, next.OfferingID, modelID, *manual)
+			if err != nil {
+				return next, false, nil, err
+			}
+			rawSource, next.UpstreamReference = terms.UpstreamReference, terms.UpstreamReference
+		}
+		if strictJSON(rawSource, &source) != nil || source.ModelID != modelID || source.Provider != xiaoxiaoPriceProvider {
+			return next, false, nil, ErrCatalogInput
+		}
+		// Keep identity for historical audit. The new sale is an operator price.
+		source.BillingMode = BillingResponseUsage
+		source.XiaoxiaoStatementMarkup = ""
+		source.PlatformReferenceRule = nil
+		source.XiaoxiaoCatalogVideoRates, source.XiaoxiaoCatalogVideoTariffs = nil, nil
+		source.XiaoxiaoCatalogTokenTiers = nil
+		next.BillingUnit = string(manual.Unit)
+		next.PricingRule, _ = json.Marshal(manual)
+		next.UpstreamReference, _ = json.Marshal(source)
+		next, err = PrepareEditableConfiguration(ctx, tx, current, next, true)
+		if err != nil {
+			return next, false, nil, err
+		}
+		previous, err := readXiaoxiaoPolicyRecord(ctx, tx, next.OfferingID)
+		if err != nil {
+			return next, false, nil, err
+		}
+		record := xiaoxiaoPolicyRecord{mode: XiaoxiaoPriceFixed, status: "fixed", authorizedBy: strings.ToLower(operator)}
+		return next, true, func(saved CurrentConfiguration) error {
+			return writeXiaoxiaoPolicyRecord(ctx, tx, saved, previous.mode, record)
+		}, nil
+	}
+	if mode == XiaoxiaoPriceFollow && manual != nil && markup != nil && platformOwnedSpecification(next.Specification) {
+		unit := XiaoxiaoExecutionBillingUnit(capability)
+		if capability == "text" && manual.Unit == pricing.Request || capability == "video_generation" && manual.Unit == pricing.Request {
+			unit = pricing.Request
+		}
+		if (capability == "image_generation" || capability == "image_edit") && manual.Unit == pricing.Image {
+			unit = pricing.Image
+		}
+		percent, valid := normalizeXiaoxiaoMarkup(*markup)
+		estimate, ok := xiaoxiaoFollowRule(*manual, percent)
+		// An unpriced platform draft has no upstream price source yet.
+		// Bind the same platform-owned source used for a fixed-price edit.
+		if len(next.UpstreamReference) == 0 && valid && ok && manual.Unit == unit {
+			terms, err := bindXiaoxiaoPlatformPriceSource(ctx, tx, operator, next.OfferingID, modelID, *manual)
+			if err != nil {
+				return next, false, nil, err
+			}
+			next.UpstreamReference = terms.UpstreamReference
+		}
+		var source PriceSource
+		if manual.Unit != unit || !valid || !ok || strictJSON(next.UpstreamReference, &source) != nil ||
+			source.Provider != xiaoxiaoPriceProvider || source.ModelID != modelID {
+			return next, false, nil, ErrCatalogInput
+		}
+		source.PlatformReferenceRule = manual
+		source.XiaoxiaoCatalogVideoRates, source.XiaoxiaoCatalogVideoTariffs, source.XiaoxiaoCatalogTokenTiers = nil, nil, nil
+		next.BillingUnit = string(estimate.Unit)
+		next.PricingRule, _ = json.Marshal(estimate)
+		next.UpstreamReference, _ = json.Marshal(source)
+		manual = nil
+	}
 	percent, err := requestedXiaoxiaoMarkup(mode, markup, manual)
 	if err != nil {
 		return next, false, nil, err
+	}
+	if markup != nil && platformOwnedSpecification(next.Specification) && len(next.PricingRule) != 0 {
+		// The saved platform price remains the reservation estimate. The
+		// authorized percentage applies to the verified provider statement.
+		// No current catalog match is required to authorize that percentage.
+		var source PriceSource
+		if strictJSON(next.UpstreamReference, &source) != nil || source.Provider != xiaoxiaoPriceProvider ||
+			source.ModelID != modelID || source.AICostBilling != nil || source.PriceMultiplier != "" || source.LedgerOnly {
+			return next, false, nil, ErrCatalogInput
+		}
+		previous, err := readXiaoxiaoPolicyRecord(ctx, tx, next.OfferingID)
+		if err != nil {
+			return next, false, nil, err
+		}
+		source.BillingMode, source.XiaoxiaoStatementMarkup = BillingXiaoxiaoStatement, percent
+		source.XiaoxiaoCatalogVideoRates, source.XiaoxiaoCatalogVideoTariffs, source.XiaoxiaoCatalogTokenTiers = nil, nil, nil
+		next.UpstreamReference, _ = json.Marshal(source)
+		if previous.basis != nil && source.PlatformReferenceRule == nil {
+			if rule, ok := xiaoxiaoFollowRule(previous.basis.Rule, percent); ok && rule.Unit == pricing.Unit(current.BillingUnit) {
+				next.PricingRule, _ = json.Marshal(rule)
+			}
+		}
+		next, err = PrepareEditableConfiguration(ctx, tx, current, next, true)
+		if err != nil {
+			return next, false, nil, err
+		}
+		record := xiaoxiaoPolicyRecord{mode: XiaoxiaoPriceFollow, markup: percent, status: "applied",
+			authorizedBy: strings.ToLower(operator)}
+		if source.PlatformReferenceRule == nil {
+			record.basis = previous.basis
+		}
+		return next, true, func(saved CurrentConfiguration) error {
+			return writeXiaoxiaoPolicyRecord(ctx, tx, saved, previous.mode, record)
+		}, nil
 	}
 	if markup == nil && capability != "video_generation" {
 		return next, false, nil, nil
@@ -365,6 +485,9 @@ func sameXiaoxiaoStatementRepriceExecution(current, next CurrentConfiguration) b
 // saved following tariff incompatible with execution. A catalog hold alone
 // does not make a last-good execution contract invalid.
 func ValidateXiaoxiaoRetainedPricing(ctx context.Context, tx pgx.Tx, capability string, current, next CurrentConfiguration) error {
+	if platformOwnedSpecification(next.Specification) {
+		return nil
+	}
 	if capability == "video_generation" && current.BillingUnit == string(pricing.Second) && xiaoxiaoFixedVideoConstraints(current.ExecutionConstraints) &&
 		!equalCatalogJSON(current.Specification, next.Specification) {
 		old, oldErr := parseQuoteContract(current.ExecutionConstraints, current.Token, pricing.Second, current.MaxPoints)

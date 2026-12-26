@@ -9,6 +9,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -19,8 +20,66 @@ import (
 	"ai-drama-studio-server/internal/models"
 	"ai-drama-studio-server/internal/modeltemplate"
 	"ai-drama-studio-server/internal/operatortest"
+	"ai-drama-studio-server/internal/tempassets"
 	"github.com/gin-gonic/gin"
 )
+
+func TestOperatorMediaURLIsScopedAndExpiresWithPreview(t *testing.T) {
+	const operator = "11111111-1111-4111-8111-111111111111"
+	runner := &configuredHTTPProbe{run: make(chan struct{}), plan: func(_, _, mode string, _ generation.ConfiguredProbeInput) (generation.OperatorProbePlan, error) {
+		return generation.OperatorProbePlan{Mode: mode}, nil
+	}, report: func(update func(generation.OperatorProbeUpdate)) {
+		update(generation.OperatorProbeUpdate{Stage: "succeeded", MIME: "video/mp4", Media: []byte("fixture-video")})
+	}}
+	service, err := operatortest.New(filepath.Join(t.TempDir(), "journal"), runner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inputs, err := tempassets.New(tempassets.Config{Dir: filepath.Join(t.TempDir(), "assets"), PublicOrigin: "https://assets.example.com", Secret: bytes.Repeat([]byte("k"), 32)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := inputs.NewResultStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipt, err := service.StartConfigured(t.Context(), operator, "key", "model", "video_generation", generation.ConfiguredProbeInput{TemplateVersion: 1, Parameters: map[string]json.RawMessage{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-runner.run
+	owner := operator
+	router := gin.New()
+	registerOperatorTestRoutes(router.Group("/admin", func(c *gin.Context) { c.Set(principalKey, auth.Principal{Domain: auth.Operator, ID: owner}) }), service, store)
+	path := "/admin/model-tests/" + receipt.ID + "/url"
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest("GET", path, nil))
+	var body struct {
+		URL string `json:"url"`
+	}
+	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &body) != nil {
+		t.Fatalf("preview URL: %d %s", rec.Code, rec.Body)
+	}
+	data, mime, err := store.ReadResult(body.URL)
+	if err != nil || mime != "video/mp4" || string(data) != "fixture-video" {
+		t.Fatal("invalid hosted preview", err)
+	}
+	u, _ := url.Parse(body.URL)
+	if u == nil || u.Query().Get("expires") == "" {
+		t.Fatal("unsigned preview")
+	}
+	owner = "22222222-2222-4222-8222-222222222222"
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest("GET", path, nil))
+	if rec.Code != 404 {
+		t.Fatalf("cross-operator access: %d", rec.Code)
+	}
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest("GET", "/admin/model-tests/"+receipt.ID+"/content", nil))
+	if rec.Code != 404 {
+		t.Fatal("old content endpoint remains available")
+	}
+}
 
 func TestOperatorModelTestsRequireOperatorSession(t *testing.T) {
 	service, err := operatortest.New(filepath.Join(t.TempDir(), "journal"), &generation.Service{})
@@ -32,7 +91,7 @@ func TestOperatorModelTestsRequireOperatorSession(t *testing.T) {
 		{"POST", "/api/v1/admin/model-tests"}, {"GET", "/api/v1/admin/model-tests/options?model_id=x"},
 		{"GET", "/api/v1/admin/model-tests/skill-options?mode=text_chat"},
 		{"GET", "/api/v1/admin/model-tests/options?model_id=x&price_version_id=11111111-1111-4111-8111-111111111111"},
-		{"GET", "/api/v1/admin/model-tests?attempt_key=same"}, {"GET", "/api/v1/admin/model-tests/xyz/content"},
+		{"GET", "/api/v1/admin/model-tests?attempt_key=same"}, {"GET", "/api/v1/admin/model-tests/xyz/url"},
 	} {
 		req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(`{"model_id":"x","mode":"text","price_version_id":"11111111-1111-4111-8111-111111111111"}`))
 		req.Header.Set("X-Validation-User-Session", "a-user-token")
@@ -556,7 +615,7 @@ func TestDecodeUnsavedTestConfiguration(t *testing.T) {
 func TestUnconfiguredOperatorTestsReturnExplicitServiceError(t *testing.T) {
 	router := gin.New()
 	registerOperatorTestRoutes(router.Group("/admin"), nil)
-	for _, path := range []string{"/admin/model-tests/options?model_id=claude-haiku-5-5", "/admin/model-tests?attempt_key=x", "/admin/model-tests/x", "/admin/model-tests/x/content"} {
+	for _, path := range []string{"/admin/model-tests/options?model_id=claude-haiku-5-5", "/admin/model-tests?attempt_key=x", "/admin/model-tests/x", "/admin/model-tests/x/url"} {
 		res := httptest.NewRecorder()
 		router.ServeHTTP(res, httptest.NewRequest(http.MethodGet, path, nil))
 		if res.Code != http.StatusServiceUnavailable || !strings.Contains(res.Body.String(), "MODEL_TEST_STORAGE_UNAVAILABLE") {

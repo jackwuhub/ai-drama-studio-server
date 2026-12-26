@@ -67,7 +67,7 @@
 :root[data-workspace-glass] :is(.pro-content, .ant-modal, .ant-drawer) :is(
   .filter-form, .stat-tile, .queue-summary-item, .resource-metric,
   .chart-focus, .result-panel, .model-panel, .model-guide, .price-panel, .referral-groups,
-  .test-input-panel, .test-skill-panel, .common-config
+  .test-input-panel, .test-skill-panel
 ) {
   border-color: var(--material-edge);
   border-block-start-color: var(--material-inset-accent, var(--material-edge));

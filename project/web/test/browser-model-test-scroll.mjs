@@ -27,9 +27,9 @@ const fixture = `
   const state = { profile: { id: 'fixture' }, explain: () => '读取失败，请稍后重新读取生成结果。'.repeat(8), api: {
     startOperatorModelTest: async request => ({ id: 'fixture-result', model_id: template.model_id,
       mode: request.mode, status: 'succeeded', unsaved_configuration: true, media_ready: true, billing: { status: 'matched' } }),
-    operatorModelTestMedia: async () => {
+    operatorModelTestURL: async () => {
       if (new URL(location.href).searchParams.has('mediaError')) throw new Error('fixture')
-      return new Blob(['<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="1200"><rect width="100%" height="100%" fill="green"/></svg>'], { type: 'image/svg+xml' })
+      return { url: 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="1200"><rect width="100%" height="100%" fill="green"/></svg>') }
     }
   }}
   createApp({ render: () => h(ConfigProvider, {

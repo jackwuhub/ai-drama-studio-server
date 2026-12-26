@@ -93,7 +93,7 @@ func TestSelectedArtReceiptAtChatGateway(t *testing.T) {
 			Profile: req.Skill.Profile, Stage: req.Skill.Stage, AssetKind: req.Skill.AssetKind, OptionIDs: req.Skill.OptionIDs, Trace: &trace,
 		})
 		if err != nil {
-			t.Fatal(err)
+			t.Fatalf("assemble %+v: %v", req.Skill, err)
 		}
 		req.TextSkillManifest(trace.ManifestHeaders())
 		if err := emit([]byte("data: {\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"}}]}\n\n")); err != nil {
@@ -134,5 +134,36 @@ func TestSelectedArtReceiptAtChatGateway(t *testing.T) {
 			len(manifest.PrimaryMedia) != 1 || manifest.PrimaryMedia["art.guofeng-3d"] != style.StyleTags {
 			t.Fatal("receipt does not match selected art")
 		}
+	}
+}
+
+func TestChatSkillManifestIncludesProjectedManuals(t *testing.T) {
+	router := protocolTestRouter(t, func(ctx context.Context, req generation.SubmitRequest, emit func([]byte) error) (generation.SubmitResult, error) {
+		var trace skills.SkillTrace
+		trace.EnableContextManifest()
+		_, err := (skills.ManualStore{DB: receiptFixtureDB{}}).AssembleTextSystem(ctx, skills.StageRequest{
+			Profile: req.Skill.Profile, Stage: req.Skill.Stage, OptionIDs: req.Skill.OptionIDs, Trace: &trace,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.TextSkillManifest(trace.ManifestHeaders())
+		if err := emit([]byte(`{"object":"chat.completion","choices":[{"message":{"role":"assistant","content":"ok"}}]}`)); err != nil {
+			t.Fatal(err)
+		}
+		return generation.SubmitResult{Status: "succeeded"}, nil
+	})
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, protocolTestRequest("/v1/chat/completions", `{"model":"public-model","messages":[{"role":"user","content":"hi"}],"skill":{"stage":"entities","option_ids":["art.guofeng-3d"]}}`))
+	raw, err := base64.RawURLEncoding.DecodeString(w.Result().Header.Get("X-Skill-Manifest"))
+	var manifest struct {
+		Manuals map[string]string `json:"manuals"`
+	}
+	if w.Code != 200 || err != nil || json.Unmarshal(raw, &manifest) != nil {
+		t.Fatalf("invalid manifest: status=%d error=%v", w.Code, err)
+	}
+	hash := sha256.Sum256([]byte("3D动画"))
+	if manifest.Manuals["library/art/guofeng-3d/style"] != hex.EncodeToString(hash[:]) || manifest.Manuals["core/entity_character_design"] == "" {
+		t.Fatal("manifest does not identify the projected manual bodies")
 	}
 }

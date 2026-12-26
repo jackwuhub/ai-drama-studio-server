@@ -41,7 +41,7 @@ function savedTextListingMarkup(offering: UpstreamOffering, tiered: boolean) {
   return { markup, factor }
 }
 
-export type PriceField = Exclude<keyof PricingRule, 'unit'>
+export type PriceField = Exclude<keyof PricingRule, 'unit' | 'media_prices' | 'additive_prices'>
 export const inputOutputPriceFields = ['per_1000000_input', 'per_1000000_output'] as const
 export const priceFields: Record<PricingUnit, PriceField[]> = {
   request: ['per_request'], image: ['per_image'], second: ['per_second'],

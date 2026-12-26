@@ -591,6 +591,9 @@ func bindRawMediaContract(ctx context.Context, req SubmitRequest, body map[strin
 		return nil
 	}
 	for name, value := range frozen {
+		if name == "reference_video_seconds" {
+			continue // server-measured billing evidence is never forwarded
+		}
 		if req.rawMedia == RawGeminiImage && name == "resolution" && rawStringIn(value, "1024x1024") {
 			continue // The native default already supplies 1K.
 		}

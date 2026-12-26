@@ -14,6 +14,7 @@ import (
 	"strings"
 	"unicode"
 
+	"ai-drama-studio-server/internal/channelmap"
 	"ai-drama-studio-server/internal/models"
 )
 
@@ -60,9 +61,11 @@ type Capability struct {
 	FieldOrder          []string     `json:"field_order,omitempty"`
 }
 type Template struct {
-	SchemaVersion int          `json:"schema_version"`
-	ModelID       string       `json:"model_id"`
-	Capabilities  []Capability `json:"capabilities"`
+	SchemaVersion  int                `json:"schema_version"`
+	PlatformOwned  bool               `json:"platform_owned,omitempty"`
+	ChannelMapping *channelmap.Config `json:"channel_mapping,omitempty"`
+	ModelID        string             `json:"model_id"`
+	Capabilities   []Capability       `json:"capabilities"`
 }
 type PublicCapability struct {
 	ID         string       `json:"id"`
@@ -221,6 +224,9 @@ func ValidateOperatorFields(t Template) error {
 }
 
 func validateTemplate(t Template, editor bool) error {
+	if t.ChannelMapping != nil && t.ChannelMapping.Validate() != nil {
+		return invalid("channel_mapping", "渠道映射格式无效")
+	}
 	if err := validateModelID(t.ModelID); err != nil {
 		return err
 	}

@@ -9,6 +9,7 @@ import { modeSummary, publicModelParameters } from '../src/shared/model-catalog.
 import { filterPickerModels, pickerModelType, pickerRequestInterface, unlistedModels } from '../src/modules/model-diagnostics/model-picker.ts'
 import { XIAOXIAO_SCOPE, xiaoxiaoPilot, xiaoxiaoPilotCapability } from '../src/modules/model-diagnostics/xiaoxiao-pilot.ts'
 import { xiaoxiaoDraftParameters, xiaoxiaoProtocolChoices } from '../src/modules/model-diagnostics/xiaoxiao-catalog.ts'
+import { mergeChannelMapping, xiaoxiaoMappingDefaults } from '../src/modules/model-diagnostics/channel-mapping-defaults.ts'
 
 const publicPage = readFileSync(new URL('../src/modules/public-models/index.vue', import.meta.url), 'utf8')
 const publicCard = readFileSync(new URL('../src/modules/public-models/PublicModelCard.vue', import.meta.url), 'utf8')
@@ -16,18 +17,17 @@ const keyPage = readFileSync(new URL('../src/modules/api-keys/index.vue', import
 const modelPage = readFileSync(new URL('../src/modules/model-diagnostics/index.vue', import.meta.url), 'utf8')
 const modelPicker = readFileSync(new URL('../src/modules/model-diagnostics/AddChannelModelModal.vue', import.meta.url), 'utf8')
 const tieredPreview = readFileSync(new URL('../src/modules/model-diagnostics/TieredPricePreview.vue', import.meta.url), 'utf8')
-const operationsModal = readFileSync(new URL('../src/modules/model-diagnostics/ModelOperationsModal.vue', import.meta.url), 'utf8')
+const operationsModal = readFileSync(new URL('../src/modules/model-diagnostics/ModelOperationsPage.vue', import.meta.url), 'utf8')
 const rowActions = readFileSync(new URL('../src/modules/model-diagnostics/ModelRowActions.vue', import.meta.url), 'utf8')
 const descriptionPreview = readFileSync(new URL('../src/modules/model-diagnostics/ModelDescriptionPreview.vue', import.meta.url), 'utf8')
 const capabilityDetails = readFileSync(new URL('../src/modules/model-diagnostics/ModelCapabilityDetails.vue', import.meta.url), 'utf8')
 
-test('capability drawer shows effective public capabilities, parameters and endpoints in bordered grids', () => {
+test('capability drawer shows platform effective capabilities without duplicate upstream details', () => {
   assert.match(modelPage, /<ModelCapabilityDetails[\s\S]*:offering="officialOffering\(selectedRow\)"/)
-  assert.match(capabilityDetails, /当前已上架生效[\s\S]*published_capability\.parameters/)
-  assert.match(capabilityDetails, /title="公开能力与参数" bordered size="small" :column="\{ xs: 1, sm: 2 \}"/)
-  assert.match(capabilityDetails, /<a-descriptions v-for="route in offering\.api[\s\S]*?bordered size="small"/)
-  assert.doesNotMatch(capabilityDetails, /已保存能力配置|AICost 目录建议|目录声明|capabilityDraft|capabilitySuggestion/)
-  assert.doesNotMatch(modelPage, /平台可配置|当前公开接口/)
+  assert.match(capabilityDetails, /published_capability[\s\S]*visibleParameters/)
+  assert.match(capabilityDetails, /title="平台生效能力与参数"/)
+  assert.doesNotMatch(capabilityDetails, /上游参数参考|上游报价|offering\.api|xiaoxiao_catalog_details/)
+  assert.doesNotMatch(modelPage, /上游声明：|平台可配置|当前公开接口/)
 })
 
 test('channel picker includes unpublished records for reconfiguration but excludes published records', () => {
@@ -138,7 +138,7 @@ test('model table has two listing tabs and keeps category, search and media filt
   assert.match(modelPage, /key="actions" title="操作" fixed="right" :width="190"/)
   assert.equal((modelPage.match(/title="操作" fixed="right" :width="144"/g) ?? []).length, 2)
   assert.match(modelPage, /@container catalog-card[\s\S]*--catalog-model-width: clamp\(/)
-  assert.match(modelPage, /class="model-table model-listing-table"[^>]+:scroll="\{ x: 989 \}"/)
+  assert.match(modelPage, /class="model-table model-listing-table"[^>]+:scroll="\{ x: 921 \}"/)
   assert.doesNotMatch(modelPage, /channel-rates-scroll|\.description-body\s*\{[^}]*overflow/)
 })
 
@@ -154,20 +154,28 @@ test('operator rows keep one status pill and move protocol details into the draw
   assert.doesNotMatch(actionsColumn, /configurableTextWires|配置.*Responses|配置.*Gemini/)
   assert.equal((actionsColumn.match(/@configure="openOperations\(record\)"/g) ?? []).length, 1)
   assert.doesNotMatch(actionsColumn, /open(Test|ImageTest|CapabilityEditor)|测试记录/)
-  assert.equal((operationsModal.match(/<a-modal\b/g) ?? []).length, 1)
-  assert.match(operationsModal, /tab="模型配置"[\s\S]*<CapabilityTemplateModal[^>]+:snapshot-id="snapshotId \|\| newModel\?\.snapshotId"/)
-  assert.match(operationsModal, /tab="下游说明"[\s\S]*v-model:value="publicDescriptionInput"/)
-  assert.match(operationsModal, /<OperatorModelTestDialog[^>]+:editing-template="testTemplate"/)
+  assert.equal((operationsModal.match(/<a-modal\b/g) ?? []).length, 0)
+  assert.match(operationsModal, /id="model-capabilities"[\s\S]*<CapabilityTemplateModal[^>]+:snapshot-id="snapshotId \|\| newModel\?\.snapshotId"/)
+  assert.match(operationsModal, /id="model-description"[\s\S]*v-model:value="publicDescriptionInput"/)
+  assert.match(operationsModal, /<OperatorModelTestModal[\s\S]*:editing-template="testTemplate"/)
   assert.doesNotMatch(operationsModal, /编辑预览|PublicModelCard|tab="连通性测试"|保存说明/)
   assert.doesNotMatch(modelPage, /@readiness-changed/)
   assert.match(operationsModal, /:save-configuration="newModel \? undefined : saveConfiguration"[^>]+@saved="configurationSaved"/)
-  const operationsBlock = modelPage.match(/<ModelOperationsModal v-if="operationsEditor"[\s\S]*?<\/ModelOperationsModal>/)?.[0]
+  const operationsBlock = modelPage.match(/<ModelOperationsPage v-if="operationsEditor"[\s\S]*?<\/ModelOperationsPage>/)?.[0]
   assert.ok(operationsBlock)
   assert.doesNotMatch(operationsBlock, /editManualMarkup|publishOffering|修改加价|>上架</)
   assert.doesNotMatch(operationsModal, /priceVersionId|price-version-id/)
   assert.match(rowActions, /!published && publicationBlocker[^>]*label="上架"[^>]*disabled/)
-  assert.match(operationsModal, /:destroy-inactive-tab-pane="false"/)
+  assert.match(operationsModal, /id="model-description"[\s\S]*id="model-capabilities"[\s\S]*id="model-pricing"/)
+  assert.doesNotMatch(operationsModal, /id="model-integration"/)
   assert.doesNotMatch(actionsColumn, /\{\{ item\.public_model_id \}\}|offeringStatus\(|executionGroup\(/)
+})
+
+test('channel model status and capability actions sit below the model name', () => {
+  const channelColumn = modelPage.match(/<a-table-column key="channel-model"[\s\S]*?<\/a-table-column>/)?.[0] ?? ''
+  assert.match(channelColumn, /:width="210"/)
+  assert.match(channelColumn, /model-identity[\s\S]*model-row-actions[\s\S]*查看能力/)
+  assert.match(modelPage, /\.aligned-summary \{ display:grid; grid-template-columns:minmax\(0, 1fr\)/)
 })
 
 test('model lists keep pricing inside the unified editor instead of the action column', () => {
@@ -176,7 +184,7 @@ test('model lists keep pricing inside the unified editor instead of the action c
   assert.match(rowActions, /label="配置 \/ 测试"[\s\S]*published \? '下架' : '上架'[\s\S]*label="移除模型"/)
   assert.match(rowActions, /\.model-row-actions \{[^}]*flex-wrap: wrap/)
   assert.doesNotMatch(modelPage, /manualPriceEditor|priceEditor|saveUpstreamPriceDraft/)
-  assert.match(operationsModal, /key="price" tab="平台售价"[\s\S]*v-model:value="markupInput"/)
+  assert.match(operationsModal, /id="model-pricing"[\s\S]*v-model:value="markupInput"/)
   assert.match(operationsModal, /expected_revision: configuration\.revision, expected_status: configuration\.status/)
 })
 
@@ -258,7 +266,7 @@ test('Xiaoxiao snapshot cannot feed the legacy AICost model table or primary vis
   state.upstreamChanges.changes.push({ id: 'xiaoxiao-removed', source_scope: XIAOXIAO_SCOPE, kind: 'removed', model_id: 'gone', fields: [] })
   assert.deepEqual(page.pendingChanges.map(change => change.id), ['xiaoxiao-change', 'xiaoxiao-removed'])
   assert.equal(page.changeLabel(page.pendingChanges[1]), '上游目录移除')
-  assert.match(modelPage, /state\.upstreamConfiguredExits\?\.includes\('xiaoxiao'\)[\s\S]*state\.syncUpstream\('xiaoxiao'\)/)
+  assert.doesNotMatch(modelPage, /state\.syncUpstream\('xiaoxiao'\)/)
 })
 
 async function loadSetup(filename, source, props, listeners = {}) {
@@ -306,20 +314,23 @@ test('Xiaoxiao configuration POST uses exact markup and the observed snapshot se
       createModelConfiguration: async (body, channel) => {
       calls.push([JSON.parse(JSON.stringify(body)), channel]); return { status: 'unpublished' }
     } }
-    const modal = await loadSetup('ModelOperationsModal.vue', operationsModal, { state: { api }, modelId, modelType: pilot.modelType, blocker: '', newModel })
+    const modal = await loadSetup('ModelOperationsPage.vue', operationsModal, { state: { api }, modelId, modelType: pilot.modelType, blocker: '', newModel })
     await new Promise(resolve => setImmediate(resolve))
     assert.equal(modal.markupInput, '')
     assert.equal(modal.supportsMarkup, true)
     const template = { schema_version: 1, model_id: '', capabilities: [xiaoxiaoPilotCapability(pilot)] }
     await modal.createConfiguration(template)
-    assert.deepEqual(calls.pop()[0], { model_id: modelId, request_protocol: pilot.protocol, snapshot_id: 'snapshot-x', template }, 'omission does not invent a default')
+    const ownedTemplate = { ...template, platform_owned: true, channel_mapping: mergeChannelMapping(xiaoxiaoMappingDefaults(pilot.modelType, pilot.protocol)) }
+    assert.deepEqual(calls.pop()[0], { model_id: modelId, request_protocol: pilot.protocol, snapshot_id: 'snapshot-x', template: ownedTemplate }, 'omission does not invent a default')
+    modal.changePriceMode('follow')
+    modal.priceDraft = pricingRule
     modal.markupInput = '1e-3'
     await assert.rejects(modal.createConfiguration(template))
     assert.deepEqual(calls, [])
     modal.markupInput = ' 0 '
     assert.equal((await modal.createConfiguration(template)).status, 'unpublished')
-    assert.deepEqual(calls, [[{ model_id: modelId, request_protocol: pilot.protocol, snapshot_id: 'snapshot-x', template,
-      markup_percent: '0', expected_catalog_sequence: 5 }, 'xiaoxiao']])
+    assert.deepEqual(calls, [[{ model_id: modelId, request_protocol: pilot.protocol, snapshot_id: 'snapshot-x', template: ownedTemplate,
+      price_mode: 'follow', pricing_rule: pricingRule, markup_percent: '0' }, 'xiaoxiao']])
   }
 })
 
@@ -339,7 +350,7 @@ test('Xiaoxiao pricing PUT retains exact revision and local edits on conflict', 
          xiaoxiao_price_policy: { ...original.xiaoxiao_price_policy, markup_percent: body.markup_percent ?? '20' } }
     },
   }
-  const modal = await loadSetup('ModelOperationsModal.vue', operationsModal, { state: { api }, modelId: offeringId, modelType: 'video', blocker: '', offering: { model_id: modelId, offering_id: offeringId, credential_scope: XIAOXIAO_SCOPE } })
+  const modal = await loadSetup('ModelOperationsPage.vue', operationsModal, { state: { api }, modelId: offeringId, modelType: 'video', blocker: '', offering: { model_id: modelId, offering_id: offeringId, credential_scope: XIAOXIAO_SCOPE } })
   await modal.loadConfiguration()
   assert.equal(modal.markupInput, '10')
   modal.markupInput = ''
@@ -350,21 +361,22 @@ test('Xiaoxiao pricing PUT retains exact revision and local edits on conflict', 
   await assert.rejects(modal.saveConfiguration(template), /配置已变化/)
   assert.equal(modal.markupInput, '20')
   assert.equal(modal.publicDescriptionInput, '新说明')
-  const expected = { expected_revision: 3, expected_status: 'published', expected_config_token: 'v3', template,
+  const ownedTemplate = { ...template, platform_owned: true, channel_mapping: { version: 1 } }
+  const expected = { expected_revision: 3, expected_status: 'published', expected_config_token: 'v3', template: ownedTemplate,
     markup_percent: '20', expected_catalog_sequence: 12, public_description: '新说明' }
   assert.equal((await modal.saveConfiguration(template)).status, 'published')
   assert.deepEqual(calls, [[offeringId, expected], [offeringId, expected]])
   modal.configurationSaved('published', '新说明')
   modal.markupInput = '20.000000'
   await modal.saveConfiguration(template)
-  assert.deepEqual(calls[2], [offeringId, { expected_revision: 4, expected_status: 'published', expected_config_token: 'v4', template }])
+  assert.deepEqual(calls[2], [offeringId, { expected_revision: 4, expected_status: 'published', expected_config_token: 'v4', template: ownedTemplate }])
   modal.applyConfiguration({ ...original, xiaoxiao_price_policy: { ...original.xiaoxiao_price_policy, can_set_markup: false } })
   assert.equal(modal.supportsMarkup, false, 'a configuration without markup permission cannot edit the percent')
   assert.equal(modal.saveBlocked, false, 'an unavailable current cost does not block configuration-only updates')
 })
 
 test('model settings show the display name and resolve the bound channel by scope', async () => {
-  const mount = (offering, api = {}) => loadSetup('ModelOperationsModal.vue', operationsModal, {
+  const mount = (offering, api = {}) => loadSetup('ModelOperationsPage.vue', operationsModal, {
     state: { api }, modelId: 'platform-id', modelType: 'text', blocker: '', offering,
   })
   const offering = { display_name: '示例模型', model_id: 'upstream-id', credential_scope: 'channel:custom' }
@@ -391,8 +403,7 @@ test('unified editor submits capability, markup and copy in one PUT and advances
       return { ...config, revision: calls.length - 2, legacy_price_version_id: undefined, markup_percent: '15', public_description: '新说明' }
     },
   }
-  const modal = await loadSetup('ModelOperationsModal.vue', operationsModal, { state: { api }, modelId, modelType: 'text', blocker: '', initialTab: 'price' })
-  assert.equal(modal.activeTab, 'price')
+  const modal = await loadSetup('ModelOperationsPage.vue', operationsModal, { state: { api }, modelId, modelType: 'text', blocker: '', initialTab: 'price' })
   assert.equal(modal.canEdit, false)
   await modal.loadConfiguration()
   assert.equal(modal.markupInput, '5')
@@ -405,13 +416,14 @@ test('unified editor submits capability, markup and copy in one PUT and advances
   await assert.rejects(modal.saveConfiguration(template), { message: '配置已变化' })
   assert.equal(modal.markupInput, ' 15 ')
   assert.equal(modal.publicDescriptionInput, ' 新说明 ')
-  const payload = { expected_revision: 0, expected_status: 'draft', legacy_price_version_id: 'legacy-pin', template, markup_percent: '15', public_description: '新说明' }
+  const ownedTemplate = { ...template, platform_owned: true, channel_mapping: { version: 1 } }
+  const payload = { expected_revision: 0, expected_status: 'draft', legacy_price_version_id: 'legacy-pin', template: ownedTemplate, markup_percent: '15', public_description: '新说明' }
   assert.deepEqual(calls[1], ['PUT', config.offering_id, payload])
   const saved = await modal.saveConfiguration(template)
   assert.deepEqual(calls[2], ['PUT', config.offering_id, payload])
   modal.configurationSaved(saved.status, saved.public_description)
   await modal.saveConfiguration(template)
-  assert.deepEqual(calls[3], ['PUT', config.offering_id, { expected_revision: 1, expected_status: 'draft', template }])
+  assert.deepEqual(calls[3], ['PUT', config.offering_id, { expected_revision: 1, expected_status: 'draft', template: ownedTemplate }])
 })
 
 test('the picker hands off only the selected request protocol; markup belongs to the configuration editor', async () => {
@@ -420,24 +432,24 @@ test('the picker hands off only the selected request protocol; markup belongs to
   for (const requestProtocol of ['openai_chat', 'openai_responses']) {
     const newModel = { modelId: 'upstream-id', modelType: 'text', snapshotId: 'snapshot', channel: { id: 'custom', name: '自定义渠道' }, requestProtocol }
     const api = { createModelConfiguration: async (...args) => { calls.push(args); return { public_model_id: 'mdl-new' } } }
-    const modal = await loadSetup('ModelOperationsModal.vue', operationsModal, { state: { api }, modelId: newModel.modelId, modelType: 'text', blocker: '', newModel })
+    const modal = await loadSetup('ModelOperationsPage.vue', operationsModal, { state: { api }, modelId: newModel.modelId, modelType: 'text', blocker: '', newModel })
     assert.equal(modal.channelName, '自定义渠道')
     assert.equal(modal.markupInput, '')
     assert.equal(modal.testBlocker, '请先检查当前配置并启用至少一项能力。')
     modal.editor = { canTest: true, currentTestTemplate: () => template }
     assert.equal(modal.testBlocker, '')
-    modal.openTest()
+    modal.prepareTest()
     assert.deepEqual(modal.testTemplate, { ...template, model_id: newModel.modelId })
     modal.markupInput = ' 15 '
     modal.publicDescriptionInput = ' 用户侧描述 '
     assert.deepEqual(calls, [])
     assert.deepEqual(await modal.createConfiguration(template), { public_model_id: 'mdl-new' })
-    assert.deepEqual(calls.pop(), [{ model_id: 'upstream-id', request_protocol: requestProtocol, snapshot_id: 'snapshot', markup_percent: '15', template, public_description: '用户侧描述' }, 'custom'])
+    assert.deepEqual(calls.pop(), [{ model_id: 'upstream-id', request_protocol: requestProtocol, snapshot_id: 'snapshot', markup_percent: '15', template: { ...template, platform_owned: true, channel_mapping: { version: 1 } }, public_description: '用户侧描述' }, 'custom'])
     assert.equal(Object.hasOwn(newModel, 'price'), false)
   }
 })
 
-test('operator edits user-facing copy in its own tab and saves or clears it with the template', async () => {
+test('operator edits platform copy independently of channel reference', async () => {
   const { createMockApi } = await import('./fixtures/mock.ts')
   const api = createMockApi('admin')
   api.setToken('mock-admin')
@@ -456,7 +468,7 @@ test('operator edits user-facing copy in its own tab and saves or clears it with
   current.upstream_description = '渠道保存的原始说明'
   page.openChannelOperations(current)
   assert.equal(page.operationsUpstreamDescription, '渠道保存的原始说明')
-  const openEditor = () => loadSetup('ModelOperationsModal.vue', operationsModal, {
+  const openEditor = () => loadSetup('ModelOperationsPage.vue', operationsModal, {
     state, modelId: item.public_model_id, modelType: 'text', blocker: '', offering: page.operationsOffering,
   }, { onPublicDescriptionSaved: page.publicDescriptionSaved })
   const description = '适合长文摘要。\n也可以解释代码。'
@@ -480,7 +492,9 @@ test('operator edits user-facing copy in its own tab and saves or clears it with
   assert.equal((await api.publicModel(item.public_model_id)).description, undefined)
   assert.equal(state.upstreamOfferings.find(row => row.offering_id === item.offering_id).status, 'published')
   assert.doesNotMatch(modelPage, /编辑公开说明|添加公开说明/)
-  assert.match(operationsModal, /<h3>上游说明<\/h3>[\s\S]*<label[^>]+>下游说明<\/label>[\s\S]*<a-textarea[\s\S]*>保存配置/)
+  assert.match(operationsModal, /平台下游说明[\s\S]*<a-textarea/)
+  assert.doesNotMatch(operationsModal, /<XiaoxiaoIntegrationDetails|上游说明（只读）/)
+  assert.doesNotMatch(modelPage, /<ChannelReferenceDialog|label="渠道参考"/)
   assert.match(publicCard, /props\.model\.description/)
   assert.match(publicPage, /publicDescription\(selectedModel\.description, 4096\)/)
 })
@@ -991,4 +1005,10 @@ test('mock keeps diagnostics independent of markup and publishes tiered pricing 
   assert.ok(!(await api.models()).items.some(item => item.id === input.model_id))
   await assert.rejects(api.quoteParameters(input.model_id))
   await assert.rejects(api.createQuote({ model_id: input.model_id, parameters: {} }))
+})
+
+test('embedded capability editor leaves save feedback to the operations footer', () => {
+  const editor = readFileSync(new URL('../src/modules/model-diagnostics/CapabilityTemplateModal.vue', import.meta.url), 'utf8')
+  assert.match(editor, /<footer v-if="!embedded" class="editor-footer">/)
+  assert.match(operationsModal, /editor\.value\?\.success/)
 })

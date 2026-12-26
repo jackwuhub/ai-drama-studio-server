@@ -186,7 +186,7 @@ func RegisterUserAdminDomainRoutes(router *gin.Engine, authentication *auth.Serv
 		registerSkillRunRoutes(admin, services.Manuals)
 		registerSkillWorkbenchCatalog(admin, services.Manuals, services.SkillPreviews)
 	}
-	registerOperatorTestRoutes(admin, services.OperatorTests)
+	registerOperatorTestRoutes(admin, services.OperatorTests, services.ResultAssets)
 }
 
 func RegisterActivationRoutesToRouter(router *gin.Engine, authentication *auth.Service, service *activation.Service) {

@@ -1,14 +1,18 @@
 package generation
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"ai-drama-studio-server/internal/models"
+	"ai-drama-studio-server/internal/tempassets"
 	"ai-drama-studio-server/internal/upstreammedia"
 	"ai-drama-studio-server/internal/xiaoxiao"
 	xiao "ai-drama-studio-server/internal/xiaoxiao/contract"
@@ -38,6 +42,18 @@ type exactVideoFixture struct {
 	statements    int
 }
 
+func (f *exactVideoFixture) CreateConfiguredVideo(ctx context.Context, raw json.RawMessage) (upstreammedia.VideoResult, error) {
+	return f.SubmitNativeVideo(ctx, raw)
+}
+
+func (f *exactVideoFixture) GetConfiguredVideoStatus(ctx context.Context, hosts []string, id string) (upstreammedia.VideoStatus, error) {
+	return f.GetVideoStatusWithContract(ctx, omniVideoContract(), hosts, id)
+}
+
+func (f *exactVideoFixture) GetConfiguredVideoContent(ctx context.Context, hosts []string, id string) ([]byte, error) {
+	return f.GetVideoContentWithContract(ctx, omniVideoContract(), hosts, id)
+}
+
 func (f *exactVideoFixture) BillingStatus(context.Context) (xiaoxiao.BillingStatus, error) {
 	return xiaoxiao.BillingStatus{QuotaPerUnit: 500000, QuotaDisplayType: "CNY", DisplayInCurrency: true,
 		USDExchangeRate: "1", CustomCurrencyExchangeRate: "1"}, nil
@@ -45,6 +61,9 @@ func (f *exactVideoFixture) BillingStatus(context.Context) (xiaoxiao.BillingStat
 
 func (f *exactVideoFixture) BillingConsumption(_ context.Context, requestID, model string) (xiaoxiao.BillingEvidence, error) {
 	f.t.Helper()
+	if requestID == "task-failure-request" && model == omniVideoContract().Model {
+		return xiaoxiao.BillingEvidence{}, xiaoxiao.ErrBillingEvidenceNotFound
+	}
 	if requestID != "task-good-request" || model != omniVideoContract().Model || f.statements != 0 {
 		f.t.Fatalf("not a unique exact request lookup: %s %s", requestID, model)
 	}
@@ -68,6 +87,27 @@ func (f *exactVideoFixture) CreateVideoWithContract(_ context.Context, c xiao.Vi
 	}
 	f.posts = append(f.posts, id)
 	return upstreammedia.VideoResult{TaskID: id, RequestID: id + "-request", Status: "queued"}, nil
+}
+
+func (f *exactVideoFixture) SubmitNativeVideo(_ context.Context, raw json.RawMessage) (upstreammedia.VideoResult, error) {
+	f.t.Helper()
+	fields := rawMediaObject(f.t, string(raw))
+	if !rawStringIn(fields["model"], omniVideoContract().Model) || len(f.posts) > 1 {
+		f.t.Fatalf("unexpected native request: %s", raw)
+	}
+	id := "task-good"
+	if rawStringIn(fields["prompt"], "failure") {
+		id = "task-failure"
+	} else if !rawStringIn(fields["prompt"], "success") {
+		f.t.Fatalf("unexpected prompt: %s", raw)
+	}
+	f.posts = append(f.posts, id)
+	return upstreammedia.VideoResult{TaskID: id, RequestID: id + "-request", Status: "queued"}, nil
+}
+
+func (f *exactVideoFixture) SubmitNativeImage(context.Context, json.RawMessage, []upstreammedia.ImageEditReference) (upstreammedia.ImageResult, error) {
+	f.t.Fatal("unexpected image submission")
+	return upstreammedia.ImageResult{}, nil
 }
 
 func (f *exactVideoFixture) GetVideoStatusWithContract(_ context.Context, c xiao.VideoContract, hosts []string, id string) (upstreammedia.VideoStatus, error) {
@@ -130,11 +170,15 @@ func TestXiaoxiaoPublishedVideoEndToEndPostgres(t *testing.T) {
 	}
 	up := &exactVideoFixture{t: t}
 	s := &Service{DB: pool, XiaoxiaoOnly: true, Exits: map[string]UpstreamClients{models.XiaoxiaoCatalogScope: {Media: up, XiaoxiaoStatement: up, XiaoxiaoQuotaPerCNY: 500000}}}
-	in := RawMediaRequest{UserID: buyer, KeyID: key, Protocol: RawVideo, IdempotencyKey: "video-success", AcceptedModel: models.AcceptedModel{OfferingID: offering, LegacyID: offering}}
-	in.Body = json.RawMessage(`{"model":"` + offering + `","prompt":"invalid","seconds":12,"resolution":"1080p"}`)
-	if _, err := s.SubmitRawMedia(ctx, in); err == nil || len(up.posts) != 0 {
-		t.Fatalf("forbidden resolution-duration pair dispatched: %v", err)
+	inputs, err := tempassets.New(tempassets.Config{Dir: filepath.Join(t.TempDir(), "assets"), PublicOrigin: "https://assets.example.com", Secret: bytes.Repeat([]byte("k"), 32)})
+	if err != nil {
+		t.Fatal(err)
 	}
+	s.ResultAssets, err = inputs.NewResultStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := RawMediaRequest{UserID: buyer, KeyID: key, Protocol: RawVideo, IdempotencyKey: "video-success", AcceptedModel: models.AcceptedModel{OfferingID: offering, LegacyID: offering}}
 	in.Body = json.RawMessage(`{"model":"` + offering + `","prompt":"success"}`)
 	one, err := s.SubmitRawMedia(ctx, in)
 	if err != nil || one.JobID == "" || one.Status != "running" || one.Replayed || len(up.posts) != 1 {
@@ -144,9 +188,11 @@ func TestXiaoxiaoPublishedVideoEndToEndPostgres(t *testing.T) {
 		t.Fatalf("refresh successful task: %v", err)
 	}
 	var pending bool
-	if err := pool.QueryRow(ctx, `SELECT status='settlement_pending' AND charged_points=0 AND quoted_points=0.44 AND reserved_points=0.44
+	if err := pool.QueryRow(ctx, `SELECT status='succeeded' AND charged_points=0 AND quoted_points=0.44 AND reserved_points=0.44
 		AND result_reference IS NOT NULL FROM public.generation_jobs WHERE id=$1`, one.JobID).Scan(&pending); err != nil || !pending || up.statements != 0 {
-		t.Fatalf("delivery must preserve the estimate without charging or reading the statement: %v", err)
+		var status, charged, quoted, reserved string
+		_ = pool.QueryRow(ctx, `SELECT status,charged_points::text,quoted_points::text,reserved_points::text FROM public.generation_jobs WHERE id=$1`, one.JobID).Scan(&status, &charged, &quoted, &reserved)
+		t.Fatalf("delivery state %s charged %s quoted %s reserved %s: %v", status, charged, quoted, reserved, err)
 	}
 	items, err := s.pendingReconciliation(ctx, "", "billing")
 	if err != nil || len(items) != 1 || items[0].JobID != one.JobID {
@@ -165,7 +211,17 @@ func TestXiaoxiaoPublishedVideoEndToEndPostgres(t *testing.T) {
 	if err != nil || replayed.JobID != one.JobID || replayed.Status != "succeeded" || !replayed.Replayed || len(up.posts) != 1 || len(up.polls) != 1 || len(up.contents) != 1 || up.statements != 1 {
 		t.Fatalf("result or replay mismatch: %+v %v", replayed, err)
 	}
-	if b, mime, err := s.Content(ctx, buyer, key, one.JobID); err != nil || len(b) == 0 || mime != "video/mp4" || len(up.contents) != 2 {
+	if replayed.VideoURL == "" {
+		t.Fatal("hosted video URL missing")
+	}
+	link, err := s.MediaURL(ctx, buyer, key, one.JobID)
+	if err != nil || link != replayed.VideoURL {
+		t.Fatalf("owned video URL unavailable: %v", err)
+	}
+	if _, err := s.MediaURL(ctx, buyer, "95000000-0000-4000-8000-000000000099", one.JobID); err == nil {
+		t.Fatal("cross-Key video URL was returned")
+	}
+	if b, mime, err := s.Content(ctx, buyer, key, one.JobID); err != nil || len(b) == 0 || mime != "video/mp4" || len(up.contents) != 1 {
 		t.Fatalf("authorized original video not downloadable: %s %v", mime, err)
 	}
 	in.IdempotencyKey = "video-failure"
@@ -177,13 +233,13 @@ func TestXiaoxiaoPublishedVideoEndToEndPostgres(t *testing.T) {
 	if err := s.Refresh(ctx, buyer, key, two.JobID); err != nil {
 		t.Fatalf("refresh failed task: %v", err)
 	}
-	if _, err := s.refreshDispatch(ctx, buyer, key, dispatchRecord{JobID: two.JobID}, "billing"); err != nil {
+	if _, err := s.refreshDispatch(ctx, buyer, key, dispatchRecord{JobID: two.JobID}, "billing"); err != nil && !errors.Is(err, ErrEvidence) {
 		t.Fatal(err)
 	}
 	var ok bool
 	err = pool.QueryRow(ctx, `SELECT one.status='succeeded' AND one.charged_points=0.66 AND one.quoted_points=0.44
-		AND two.status='failed' AND two.charged_points=0 AND two.quoted_points=0.44 AND two.reserved_points=0
-		AND w.available_points=9.34 AND w.reserved_points=0 AND k.consumed_points=0.66 AND k.reserved_points=0
+		AND two.status='failed' AND two.charged_points=0 AND two.quoted_points=0.44 AND two.reserved_points=0.44
+		AND w.available_points=8.90 AND w.reserved_points=0.44 AND k.consumed_points=0.66 AND k.reserved_points=0
 		AND (SELECT count(*) FROM public.wallet_ledger WHERE source_id IN (one.id,two.id) AND entry_type='generation_charge')=1
 		AND (SELECT count(*) FROM public.usage_records WHERE job_id=one.id AND user_charged_points=0.66 AND source='upstream_log')=1
 		FROM public.generation_jobs one JOIN public.generation_jobs two ON two.user_id=one.user_id

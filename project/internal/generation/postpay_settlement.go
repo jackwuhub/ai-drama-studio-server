@@ -27,6 +27,7 @@ type PostpaySettlementRequest struct {
 	UserID, JobID, CallID string
 	Usage                 pricing.Usage
 	Evidence              *PostpayEvidence
+	observation           *observedGeneration
 }
 
 // PostpayEvidence carries optional, sanitized accounting metadata. A result
@@ -87,6 +88,10 @@ func (s Store) SettlePostpayTx(ctx context.Context, tx pgx.Tx, req PostpaySettle
 	if err := json.Unmarshal(job.priceRule, &rule); err != nil || string(rule.Unit) != job.billingUnit {
 		return PostpaySettlementResult{}, pricing.ErrRule
 	}
+	if rule.Unit == pricing.Image && (job.priceSource.PriceMultiplier == "" || job.priceSource.BillingMode == models.BillingResponseUsage) &&
+		!validConfirmedImageCount(job.parameters, req.Usage.Images) {
+		return PostpaySettlementResult{}, ErrEvidence
+	}
 	hold, err := wallet.ParseAmount(job.hold)
 	if err != nil {
 		return PostpaySettlementResult{}, err
@@ -98,7 +103,10 @@ func (s Store) SettlePostpayTx(ctx context.Context, tx pgx.Tx, req PostpaySettle
 	if job.priceSource.PriceMultiplier != "" && job.priceSource.BillingMode != models.BillingResponseUsage {
 		charge, err = ledgerCharge(job, evidence)
 	} else {
-		charge, err = pricing.Calculate(rule, req.Usage)
+		rule, err = selectObservedPrice(rule, job.parameters, req.observation)
+		if err == nil {
+			charge, err = pricing.Calculate(rule, req.Usage)
+		}
 	}
 	if err != nil {
 		return PostpaySettlementResult{}, err
@@ -150,6 +158,20 @@ func (s Store) SettlePostpayTx(ctx context.Context, tx pgx.Tx, req PostpaySettle
 		return PostpaySettlementResult{}, err
 	}
 	return PostpaySettlementResult{Status: Succeeded, DuePoints: charge, ChargedPoints: charge}, nil
+}
+
+func validConfirmedImageCount(parameters []byte, images uint64) bool {
+	var fields struct {
+		Count *uint64 `json:"count"`
+	}
+	if json.Unmarshal(parameters, &fields) != nil {
+		return false
+	}
+	limit := uint64(1)
+	if fields.Count != nil {
+		limit = *fields.Count
+	}
+	return images > 0 && images <= limit && limit <= 16
 }
 
 func postCustomerCharge(ctx context.Context, tx pgx.Tx, req PostpaySettlementRequest, job postpayJob, hold, charge wallet.Amount) error {

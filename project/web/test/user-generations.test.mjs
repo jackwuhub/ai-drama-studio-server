@@ -29,7 +29,8 @@ function mount(options) {
 
 const image = { id: 'image-1', type: 'image', status: 'succeeded', download_available: true, result_state: 'available' }
 const video = { ...image, id: 'video-1', type: 'video' }
-const blob = new Blob(['preview'], { type: 'image/png' })
+const imageLink = { url: 'https://assets.example.com/image.png' }
+const videoLink = { url: 'https://assets.example.com/video.mp4' }
 const turn = () => new Promise(setImmediate)
 
 test('task list result notes do not show a charge badge', () => {
@@ -115,55 +116,49 @@ test('task stage and result availability are independent; exact billing amounts 
   }
 })
 
-test('preview starts images, defers video, retries errors, and revokes local URLs', async () => {
+test('preview uses result URLs, defers video and retries errors', async () => {
   const calls = []
-  const videoBlob = new Blob(['video'], { type: 'video/mp4' })
   const { app, state, view } = mount({
     selectedGeneration: image,
     api: {
-      async generationImage(id, signal) { calls.push({ id, signal }); return blob },
-      async generationVideo(id, signal) {
+      async generationURL(id, signal) {
         calls.push({ id, signal })
         if (calls.length === 2) throw new Error('service unavailable')
-        return videoBlob
+        return id === image.id ? imageLink : videoLink
       },
     },
   })
   try {
     await turn()
     assert.equal(view.previewState, 'ready')
-    assert.equal(view.preview.blob, blob)
+    assert.equal(view.preview.url, imageLink.url)
     const imageUrl = view.preview.url
-    assert.equal((await fetch(imageUrl)).ok, true)
     state.selectedGeneration = { ...image, updated_at: '2026-12-18T00:00:00Z' }
     assert.equal(view.preview.url, imageUrl)
     state.selectedGeneration = video
     assert.equal(view.previewState, 'idle')
     assert.equal(calls.length, 1)
-    await assert.rejects(fetch(imageUrl), TypeError)
     await view.loadPreview()
     assert.equal(view.previewState, 'error')
     await view.loadPreview()
     assert.equal(view.previewState, 'ready')
-    assert.equal(view.preview.blob, videoBlob)
+    assert.equal(view.preview.url, videoLink.url)
     assert.equal(calls.length, 3)
     assert.ok(calls.every(({ signal }) => signal instanceof AbortSignal))
     const videoUrl = view.preview.url
     view.previewFailed({ currentTarget: { getAttribute: () => videoUrl } })
     assert.equal(view.previewState, 'error')
-    await assert.rejects(fetch(videoUrl), TypeError)
     await view.loadPreview()
     const activeUrl = view.preview.url
     state.selectedGeneration = { ...video, result_state: 'expired', download_available: false }
     assert.equal(view.preview, null)
-    await assert.rejects(fetch(activeUrl), TypeError)
     state.selectedGeneration = image
     await turn()
     const shownUrl = view.preview.url
     state.selectedGeneration = null
-    await assert.rejects(fetch(shownUrl), TypeError)
+    assert.equal(shownUrl, imageLink.url)
     assert.match(source, /<video [^>]+controls[^>]+playsinline/)
-    assert.match(source, /state\.downloadGeneration\(state\.selectedGeneration, preview\?\.blob\)/)
+    assert.match(source, /state\.downloadGeneration\(state\.selectedGeneration\)/)
   } finally {
     app.unmount()
   }
@@ -173,28 +168,28 @@ test('replacing or disposing detail aborts pending authenticated media and ignor
   const requests = []
   const { app, state, view } = mount({
     selectedGeneration: image,
-    api: { generationImage: (id, signal) => new Promise(resolve => requests.push({ id, signal, resolve })) },
+    api: { generationURL: (id, signal) => new Promise(resolve => requests.push({ id, signal, resolve })) },
   })
   try {
     assert.equal(view.previewState, 'loading')
     state.selectedGeneration = { ...image, id: 'image-2' }
     assert.equal(requests[0].signal.aborted, true)
-    requests[0].resolve(blob)
+    requests[0].resolve(imageLink)
     await turn()
     assert.equal(view.preview, null)
     assert.equal(view.previewState, 'loading')
-    requests[1].resolve(blob)
+    requests[1].resolve(imageLink)
     await turn()
     assert.equal(view.previewState, 'ready')
     const url = view.preview.url
     state.selectedGeneration = { ...image, id: 'image-3' }
-    await assert.rejects(fetch(url), TypeError)
+    assert.equal(url, imageLink.url)
     assert.equal(requests[2].signal.aborted, false)
   } finally {
     app.unmount()
   }
   assert.equal(requests[2].signal.aborted, true)
-  requests[2].resolve(blob)
+  requests[2].resolve(imageLink)
   await turn()
   assert.equal(view.preview, null)
 })
