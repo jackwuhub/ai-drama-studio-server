@@ -201,7 +201,6 @@ func main() {
 	if temporaryAssets != nil {
 		go temporaryAssets.Run(ctx, logger, tempassets.JobStates(pool))
 		go resultAssets.Run(ctx, logger, nil)
-		go generationService.RunResultCache(ctx, logger)
 	}
 	if !disableModelImports {
 		go httpapi.RunXiaoxiaoCatalogSync(ctx, logger, xiaoxiaoCatalog, catalogStore)

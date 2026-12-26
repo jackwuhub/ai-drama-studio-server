@@ -525,7 +525,9 @@ export class ApiClient implements PaymentApi {
   }
 
   refreshGeneration(id: string, signal?: AbortSignal) { return this.request<void>(`/generations/${encodeURIComponent(id)}/refresh`, 'POST', undefined, true, undefined, signal) }
-  generationLink(id: string, signal?: AbortSignal) { return this.request<{ url: string }>(`/generations/${encodeURIComponent(id)}/link`, 'GET', undefined, true, undefined, signal, 'no-store') }
+  generationImageURL(id: string, signal?: AbortSignal) {
+    return this.request<{ url: string }>(`/generations/${encodeURIComponent(id)}/image-url`, 'GET', undefined, true, undefined, signal, 'no-store')
+  }
   async generationImage(id: string, signal?: AbortSignal) {
     const allowed = ['image/png', 'image/jpeg', 'image/webp', 'image/gif']
     const response = await this.send(`/generations/${encodeURIComponent(id)}/content`, 'GET', undefined, true, undefined, allowed.join(', '), signal)

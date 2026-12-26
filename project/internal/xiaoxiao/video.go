@@ -142,7 +142,6 @@ func (c *Client) GetVideoStatus(ctx context.Context, id string) (upstreammedia.V
 	}
 	status := upstreammedia.VideoStatus{TaskID: x.ID, Status: x.Status, Progress: videoProgress(x.Progress)}
 	if x.Status == "succeeded" {
-		status.ResultURL = x.Outputs[0].DownloadURL
 		metadata := x.Outputs[0].Metadata
 		var resolution string
 		if json.Unmarshal(metadata.Resolution, &resolution) == nil {

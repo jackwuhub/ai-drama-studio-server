@@ -131,7 +131,6 @@ func (r repository) readDispatch(ctx context.Context, userID, keyID, jobID strin
 		NULL::bytea,c.consume_raw::text,c.refund_raw::text,
 		COALESCE(j.capability IN ('image_generation','image_edit','video_generation') AND j.status IN ('succeeded','settlement_pending','running')
 		 AND NULLIF(j.result_reference,'') = (c.observed_result->>'Reference')
-		AND (c.observed_result->>'cache_required' IS DISTINCT FROM 'true' OR NULLIF(c.observed_result->>'local_result','') IS NOT NULL)
 		 AND c.observed_result->>'operator_confirmed' IS DISTINCT FROM 'true'
 		 AND j.result_expires_at > statement_timestamp(),false),
 		`+dispatchLedgerPricedSQL+`,EXISTS (SELECT 1 FROM public.wallet_ledger l
@@ -328,53 +327,4 @@ func (r repository) dispatchExpiry(ctx context.Context) (time.Time, error) {
 	var expiry time.Time
 	err := r.tx.QueryRow(ctx, `SELECT clock_timestamp() + interval '3 days'`).Scan(&expiry)
 	return expiry, err
-}
-
-type resultCacheTask struct{ owner, job string }
-
-func (s *Service) pendingResultCache(ctx context.Context) ([]resultCacheTask, error) {
-	tx, err := s.DB.Begin(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback(context.WithoutCancel(ctx))
-	rows, err := tx.Query(ctx, `SELECT j.user_id::text,j.id::text FROM public.generation_jobs j
- JOIN public.upstream_calls c ON c.job_id=j.id AND c.sequence_no=1
- WHERE j.capability IN ('image_generation','image_edit','video_generation')
- AND c.observed_result->>'cache_required'='true'
- AND NULLIF(c.observed_result->>'local_result','') IS NULL
- AND j.task_completed_at > statement_timestamp()-interval '1 hour'
- AND j.status IN ('succeeded','settlement_pending','running')
- ORDER BY j.task_completed_at LIMIT 1000`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var tasks []resultCacheTask
-	for rows.Next() {
-		var t resultCacheTask
-		if err = rows.Scan(&t.owner, &t.job); err != nil {
-			return nil, err
-		}
-		tasks = append(tasks, t)
-	}
-	return tasks, rows.Err()
-}
-
-func (r repository) saveCachedResult(ctx context.Context, callID, assetURL string, expiry time.Time) error {
-	tag, e := r.tx.Exec(ctx, `WITH saved AS (
-   UPDATE public.upstream_calls SET observed_result=observed_result ||
-    jsonb_build_object('local_result',$2::text,'Expires',$3::timestamptz)
-   WHERE id=$1 AND observed_result->>'cache_required'='true'
-    AND NULLIF(observed_result->>'local_result','') IS NULL
-   RETURNING job_id
-  ) UPDATE public.generation_jobs j SET result_expires_at=$3,updated_at=clock_timestamp()
-   FROM saved WHERE j.id=saved.job_id`, callID, assetURL, expiry)
-	if e != nil {
-		return e
-	}
-	if tag.RowsAffected() != 1 {
-		return ErrReconciliation
-	}
-	return nil
 }

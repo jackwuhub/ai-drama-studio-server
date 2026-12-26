@@ -81,6 +81,21 @@ func TestRawImageDefaultsToAuthenticatedContentURL(t *testing.T) {
 	}
 }
 
+func TestRawImageReturnsUpstreamURL(t *testing.T) {
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", nil)
+	result := generation.SubmitResult{
+		JobID: testRawMediaJob, Status: "succeeded",
+		Output:    []byte(`{"download_available":true}`),
+		ImageURLs: []string{"https://images.example/result.png"},
+	}
+	writeRawMedia(c, &rawMediaRoutesFake{}, "owner-user", "owner-key", generation.RawImageGeneration, result, nil, "url")
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"url":"https://images.example/result.png"`) {
+		t.Fatalf("upstream image URL not returned: %d %s", w.Code, w.Body.String())
+	}
+}
+
 func TestRawImageInlineOnlyIsDeliveredOnPOST(t *testing.T) {
 	var pixels bytes.Buffer
 	if err := png.Encode(&pixels, image.NewRGBA(image.Rect(0, 0, 2, 3))); err != nil {

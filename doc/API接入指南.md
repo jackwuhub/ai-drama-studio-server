@@ -200,7 +200,7 @@ Content-Type: application/json
 
 只传画面描述，不上传源图。下面是 OpenAI Images 格式；有即时图片结果可直接保存，异步任务按第 5 节查询。
 
-新生成的图片和视频在平台保存成功后提供下载，文件保留 1 小时。URL 模式返回平台的任务下载地址。显式请求 `response_format: "b64_json"` 时仍返回 Base64，Gemini 使用 `inlineData`。托管不可用时保留原有内联交付方式。收到 `202` 时按异步任务处理。
+图片 URL 模式返回上游地址，可直接访问。显式请求 `response_format: "b64_json"` 时返回 Base64，Gemini 使用 `inlineData`。Base64 图片可由平台临时保存并生成签名链接。视频内容按需通过平台获取，不建立结果缓存。收到 `202` 时按异步任务处理。
 
 ```http
 POST /v1/images/generations
@@ -824,4 +824,4 @@ Idempotency-Key: <本次逻辑调用唯一编号>
 交付时列出修改文件、已接入与保留本地的调用点、模拟请求断言、运行过的测试和未实测项。不要把匿名 `401` 或模拟测试写成生产生成验收通过。
 ### 用户工作台成品链接
 
-登录用户可通过 `GET /api/v1/generations/{id}/link` 获取本人有效任务的成品地址。新结果保存成功后返回平台签名地址，有效期为保存成功后 1 小时。地址支持 GET、HEAD 和 Range；添加 `download=1` 可请求附件下载。旧任务地址为空时可使用 `/content`。
+登录用户可通过 `GET /api/v1/generations/{id}/image-url` 获取本人图片任务的地址。URL 图片由浏览器直接访问上游，Base64 图片返回平台临时签名链接。视频可通过 `/content` 按需获取。

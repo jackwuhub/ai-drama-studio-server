@@ -17,23 +17,10 @@ import (
 )
 
 const (
-	maxResultBytes      = 100 << 20
-	MaxStoredVideoBytes = 256 << 20
-	maxRedirects        = 5
-	fetchTimeout        = 30 * time.Second
+	maxResultBytes = 100 << 20
+	maxRedirects   = 5
+	fetchTimeout   = 30 * time.Second
 )
-
-type storageDownloadKey struct{}
-
-// WithStorageDownload permits a longer transfer for the bounded background
-// result copy. The caller supplies the overall deadline.
-func WithStorageDownload(ctx context.Context) context.Context {
-	return context.WithValue(ctx, storageDownloadKey{}, true)
-}
-
-func IsStorageDownload(ctx context.Context) bool {
-	return ctx != nil && ctx.Value(storageDownloadKey{}) == true
-}
 
 // ResultLookup must retrieve the URL from a trusted task record only AFTER
 // checking the requesting user's ownership and the result's validity window.
@@ -65,11 +52,7 @@ func (d *Downloader) DownloadResult(ctx context.Context, model string, endpoint 
 	if d == nil || d.registry == nil || lookup == nil || ctx == nil {
 		return nil, "", ErrDenied
 	}
-	timeout := fetchTimeout
-	if IsStorageDownload(ctx) {
-		timeout = 10 * time.Minute
-	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+	ctx, cancel := context.WithTimeout(ctx, fetchTimeout)
 	defer cancel()
 	raw, err := lookup(ctx)
 	if err != nil {
@@ -162,11 +145,7 @@ func (d *Downloader) fetchHop(ctx context.Context, raw string) ([]byte, string, 
 		}
 		return nil, "", location, nil
 	}
-	limit := int64(maxResultBytes)
-	if IsStorageDownload(ctx) && endpointVideoType(resp.Header.Get("Content-Type")) {
-		limit = MaxStoredVideoBytes
-	}
-	if resp.StatusCode != http.StatusOK || resp.ContentLength > limit {
+	if resp.StatusCode != http.StatusOK || resp.ContentLength > maxResultBytes {
 		return nil, "", "", ErrDenied
 	}
 	// Never trust a server-declared type for a transformed representation.
@@ -179,17 +158,12 @@ func (d *Downloader) fetchHop(ctx context.Context, raw string) ([]byte, string, 
 	if err != nil || !allowedResultType(typ) {
 		return nil, "", "", ErrDenied
 	}
-	limited := io.LimitReader(resp.Body, limit+1)
+	limited := io.LimitReader(resp.Body, maxResultBytes+1)
 	data, err := io.ReadAll(limited)
-	if err != nil || len(data) == 0 || int64(len(data)) > limit || !validResultData(typ, data) {
+	if err != nil || len(data) == 0 || len(data) > maxResultBytes || !validResultData(typ, data) {
 		return nil, "", "", ErrDenied
 	}
 	return data, typ, "", nil
-}
-
-func endpointVideoType(contentType string) bool {
-	typ, _, err := mime.ParseMediaType(contentType)
-	return err == nil && typ == "video/mp4"
 }
 
 func allowedResultType(typ string) bool {
@@ -213,7 +187,7 @@ func ValidateImage(data []byte) (string, error) {
 }
 
 func ValidateVideo(data []byte) error {
-	if len(data) > MaxStoredVideoBytes || !validMP4(data) {
+	if len(data) > maxResultBytes || !validMP4(data) {
 		return ErrDenied
 	}
 	return nil

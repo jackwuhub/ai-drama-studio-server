@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import TableAction from '../../components/TableAction.vue'
-import { computed, onMounted, onScopeDispose, shallowRef, watch } from 'vue'
+import { computed, onScopeDispose, shallowRef, watch } from 'vue'
 import { DownloadOutlined, EyeOutlined, ReloadOutlined } from '@ant-design/icons-vue'
 import { formatActualCharge } from '../../api/client'
 import type { Generation, GenerationDetails } from '../../api/types'
@@ -11,16 +11,6 @@ import GenerationParameters from '../generations/GenerationParameters.vue'
 import GenerationProgress from '../generations/GenerationProgress.vue'
 
 const props = defineProps<{ state: WorkspaceState }>()
-const now = shallowRef(Date.now())
-let clock: number | undefined
-onMounted(() => { clock = window.setInterval(() => { now.value = Date.now() }, 1000) })
-onScopeDispose(() => { if (clock !== undefined) window.clearInterval(clock) })
-const remaining = computed(() => {
-  const expires = props.state.selectedGeneration?.result_expires_at
-  if (!expires) return ''
-  const seconds = Math.max(0, Math.floor((Date.parse(expires) - now.value) / 1000))
-  return `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`
-})
 const filters = [
   { key: 'all', label: '全部' },
   { key: 'running', label: '生成中' },
@@ -49,7 +39,6 @@ function typeLabel(type: Generation['type']) { return ({ text: '文字', image: 
 function resultLabel(task: Generation) {
   if (canSave(task)) return '可下载'
   if (task.result_state === 'expired') return '结果已过期'
-  if (task.result_state === 'pending' && task.delivery_status === 'delivered') return '保存结果中'
   if (task.delivery_status === 'closed' || task.delivery_status === 'unconfirmed') return taskDeliveryLabel(task.delivery_status)
   if (task.delivery_status === 'failed') return '暂无可下载结果'
   if (task.status === 'submit_unknown') return '结果待确认'
@@ -64,7 +53,7 @@ function chargedWithoutDelivery(task: Generation) {
     /^\d+(?:\.\d+)?$/.test(actual) && /[1-9]/.test(actual)
 }
 
-const preview = shallowRef<{ url: string; blob?: Blob; remote?: boolean } | null>(null)
+const preview = shallowRef<{ url: string; blob?: Blob } | null>(null)
 const previewMetadata = shallowRef<GenerationDetails>()
 const previewState = shallowRef<'idle' | 'loading' | 'ready' | 'error'>('idle')
 const generationDetails = computed(() => ({ ...previewMetadata.value, ...props.state.selectedGeneration?.details }))
@@ -72,7 +61,7 @@ let previewRequest: AbortController | null = null
 function clearPreview() {
   previewRequest?.abort()
   previewRequest = null
-  if (preview.value && !preview.value.remote) URL.revokeObjectURL(preview.value.url)
+  if (preview.value?.blob) URL.revokeObjectURL(preview.value.url)
   preview.value = null
   previewMetadata.value = undefined
   previewState.value = 'idle'
@@ -85,16 +74,14 @@ async function loadPreview() {
   previewRequest = request
   previewState.value = 'loading'
   try {
-    const link = await state.api.generationLink(task.id, request.signal)
-    if (previewRequest !== request) return
-    if (link.url) {
-      preview.value = { url: link.url, remote: true }
+    if (task.type === 'image') {
+      const { url } = await state.api.generationImageURL(task.id, request.signal)
+      if (previewRequest !== request) return
+      preview.value = { url }
       previewState.value = 'ready'
       return
     }
-    const blob = await (task.type === 'image'
-      ? state.api.generationImage(task.id, request.signal)
-      : state.api.generationVideo(task.id, request.signal))
+    const blob = await state.api.generationVideo(task.id, request.signal)
     if (previewRequest !== request) return
     preview.value = { blob, url: URL.createObjectURL(blob) }
     previewState.value = 'ready'
@@ -198,7 +185,6 @@ onScopeDispose(clearPreview)
              message="此任务已有实扣积分，但尚未交付结果。" />
           <p v-if="state.selectedGeneration.result_expires_at && (canSave(state.selectedGeneration) || state.selectedGeneration.result_state === 'expired')" class="muted result-expiry">
             {{ state.selectedGeneration.result_state === 'expired' ? '过期时间' : state.selectedGeneration.type === 'text' ? '可查看至' : '可下载至' }}：{{ state.formatTime(state.selectedGeneration.result_expires_at) }}
-            <span v-if="canSave(state.selectedGeneration) && remaining"> · 剩余 {{ remaining }}</span>
           </p>
           <div v-if="canSave(state.selectedGeneration)" class="preview-frame">
             <template v-if="preview">

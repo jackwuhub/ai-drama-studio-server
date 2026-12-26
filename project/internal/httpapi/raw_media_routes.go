@@ -623,11 +623,7 @@ func writeRawMedia(c *gin.Context, service RawMediaService, userID, keyID string
 	case "submit_unknown":
 		phase = "submit_unknown"
 	case "succeeded":
-		if available.Download {
-			phase, progress = "succeeded", 100
-		} else {
-			phase = "processing"
-		}
+		phase, progress = "succeeded", 100
 	case "failed", "expired":
 		phase = "failed"
 	}
@@ -646,7 +642,24 @@ func writeRawMedia(c *gin.Context, service RawMediaService, userID, keyID string
 		}
 	} else if phase == "succeeded" && available.Download {
 		if protocol != generation.RawGeminiImage && responseFormat != "b64_json" {
-			result["data"] = []gin.H{{"url": "/v1/images/generations/" + res.JobID + "/content"}}
+			urls := res.ImageURLs
+			if len(urls) == 0 {
+				if links, ok := service.(interface {
+					ImageURL(context.Context, string, string, string) (string, error)
+				}); ok {
+					if link, err := links.ImageURL(c.Request.Context(), userID, keyID, res.JobID); err == nil {
+						urls = []string{link}
+					}
+				}
+			}
+			data := make([]gin.H, 0, len(urls))
+			for _, link := range urls {
+				data = append(data, gin.H{"url": link})
+			}
+			if len(data) == 0 {
+				data = append(data, gin.H{"url": "/v1/images/generations/" + res.JobID + "/content"})
+			}
+			result["data"] = data
 		} else {
 			data, contentType, err := service.RawMediaContent(c.Request.Context(), userID, keyID, res.JobID, protocol)
 			if err != nil {

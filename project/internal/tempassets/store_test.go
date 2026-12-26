@@ -217,7 +217,7 @@ func TestGeneratedResultsRetainUntilExpiryAndUseSeparateSignatures(t *testing.T)
 		t.Fatal(err)
 	}
 	link := files[0]
-	if !strings.Contains(link.URL, ResultPath) || link.ExpiresAt.Sub(now) != time.Hour {
+	if !strings.Contains(link.URL, ResultPath) || link.ExpiresAt.Sub(now) != 72*time.Hour {
 		t.Fatal("incorrect result link or retention")
 	}
 	data, typ, err := results.ReadResult(link.URL)
@@ -229,12 +229,12 @@ func TestGeneratedResultsRetainUntilExpiryAndUseSeparateSignatures(t *testing.T)
 	if _, _, err = inputs.Open(link.ID, q.Get("expires"), q.Get("signature")); !errors.Is(err, ErrNotFound) {
 		t.Fatal("result signature accepted for input")
 	}
-	now = now.Add(30 * time.Minute)
+	now = now.Add(time.Hour)
 	n, err := results.Sweep(context.Background(), func(context.Context, string) (string, error) { return "succeeded", nil })
 	if n != 0 || err != nil {
 		t.Fatal("result removed at job completion", err)
 	}
-	now = now.Add(30 * time.Minute)
+	now = now.Add(71 * time.Hour)
 	if _, _, err := results.ReadResult(link.URL); !errors.Is(err, ErrNotFound) {
 		t.Fatal("expired result readable")
 	}

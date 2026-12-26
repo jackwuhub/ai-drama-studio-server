@@ -42,6 +42,15 @@ func TestXiaoxiaoSettlementRejectsInferredRequestCharge(t *testing.T) {
 	}
 }
 
+func TestImageObservationPreservesURLWithoutDownloading(t *testing.T) {
+	const link = "https://api.xiaoxiao.lat/image.png"
+	img := upstreammedia.NewSynchronousImageResult("request", link, nil)
+	o, err := imageObservation(dispatchRecord{Model: "image-model"}, dispatchContract{ResultHosts: []string{"api.xiaoxiao.lat"}}, img)
+	if err != nil || o.Reference != link || !o.URLDelivered || o.ResultWidth != 0 || o.ResultHeight != 0 {
+		t.Fatalf("unexpected URL observation: %+v, %v", o, err)
+	}
+}
+
 func TestXiaoxiaoGenerationContractDoesNotAuthorizeEditDispatch(t *testing.T) {
 	d := dispatchRecord{
 		Scope: models.XiaoxiaoCatalogScope, Model: "gpt-image-2.6", Capability: "image_generation", BillingMode: models.BillingResponseUsage,

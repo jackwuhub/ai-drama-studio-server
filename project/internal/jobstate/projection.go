@@ -42,8 +42,6 @@ const Join = `
  ) AS posted,
  (jsonb_typeof(state_call.observed_result)='object'
    AND state_call.observed_result->>'operator_confirmed' IS DISTINCT FROM 'true') AS observed,
- (state_call.observed_result->>'cache_required'='true' AND
-  NULLIF(state_call.observed_result->>'local_result','') IS NULL) AS cache_pending,
   COALESCE(state_call.submitted_at,j.created_at) AS submitted_at,
   COALESCE(to_jsonb(state_price)->('upstream_'||'reference'),to_jsonb(j)->'model_billing_snapshot'->('upstream_'||'reference'))->>'billing_mode'='response_usage' AS response_billing,
   COALESCE(to_jsonb(state_price)->>'billing_unit',to_jsonb(j)->'model_billing_snapshot'->>'billing_unit') AS billing_unit,
