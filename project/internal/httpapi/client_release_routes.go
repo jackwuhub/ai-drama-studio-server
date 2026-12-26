@@ -4,12 +4,22 @@ import (
 	"errors"
 	"mime"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 
 	"ai-drama-studio-server/internal/clientreleases"
 	"github.com/gin-gonic/gin"
 )
+
+func serveClientRelease(c *gin.Context, release clientreleases.Release, file *os.File) {
+	c.Header("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": release.Filename}))
+	c.Header("Content-Type", "application/octet-stream")
+	c.Header("X-Content-Type-Options", "nosniff")
+	c.Header("Cache-Control", "private, no-store")
+	c.Header("ETag", `"sha256-`+release.SHA256+`"`)
+	http.ServeContent(c.Writer, c.Request, release.Filename, release.CreatedAt, file)
+}
 
 func clientReleaseError(c *gin.Context, err error) {
 	switch {
@@ -45,11 +55,7 @@ func registerClientReleasePublic(r *gin.Engine, s *clientreleases.Service) {
 			return
 		}
 		defer file.Close()
-		c.Header("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": release.Filename}))
-		c.Header("Content-Type", "application/octet-stream")
-		c.Header("X-Content-Type-Options", "nosniff")
-		c.Header("Cache-Control", "private, no-store")
-		http.ServeContent(c.Writer, c.Request, release.Filename, release.CreatedAt, file)
+		serveClientRelease(c, release, file)
 	})
 }
 
@@ -107,5 +113,12 @@ func registerClientReleaseAdmin(admin *gin.RouterGroup, s *clientreleases.Servic
 			return
 		}
 		c.JSON(200, row)
+	})
+	group.DELETE("/:id", func(c *gin.Context) {
+		if err := s.Delete(c.Request.Context(), c.Param("id")); err != nil {
+			clientReleaseError(c, err)
+			return
+		}
+		c.Status(http.StatusNoContent)
 	})
 }

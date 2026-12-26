@@ -1,3 +1,32 @@
+function architectureName(architecture) {
+  return architecture === 'amd64' ? 'x64（AMD64）' : architecture === 'arm64' ? 'ARM64' : architecture
+}
+
+function architectureDescription(architecture) {
+  return architecture === 'amd64' ? '适用于 Intel、AMD 的 64 位 Windows 电脑。'
+    : architecture === 'arm64' ? '适用于 Snapdragon 等 ARM64 处理器的 Windows 电脑。' : ''
+}
+
+async function windowsArchitecture() {
+  // Browser hints are optional. Never guess from a generic Win64 user agent.
+  if (!navigator.userAgentData || navigator.userAgentData.platform !== 'Windows') return null
+  try {
+    const hints = await navigator.userAgentData.getHighEntropyValues(['architecture', 'bitness'])
+    if (hints.bitness === '64' && hints.architecture === 'x86') return 'amd64'
+    if (hints.bitness === '64' && hints.architecture === 'arm') return 'arm64'
+  } catch { /* Manual selection remains available. */ }
+  return null
+}
+
+function releaseDate(value) {
+  if (!value) return null
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return null
+  return new Intl.DateTimeFormat('zh-CN', {
+    timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit'
+  }).format(date)
+}
+
 async function loadReleases() {
   const list = document.querySelector('[data-releases]')
   const version = document.querySelector('[data-version]')
@@ -10,21 +39,57 @@ async function loadReleases() {
     if (version && items.length) version.textContent = 'Windows 桌面客户端 · 最新发布 ' + items[0].version
     if (!list) return
     list.replaceChildren()
-    if (!items.length) { list.textContent = '暂无已发布的 Windows 版本，请稍后查看。'; return }
+    if (!items.length) {
+      list.textContent = '暂无已上架的 Windows 版本，请稍后查看。'
+      return
+    }
+    const detected = await windowsArchitecture()
+    const recommended = detected && items.find(item => item.architecture === detected)
     for (const item of items) {
-      const panel = document.createElement('article'); panel.className = 'panel release-row'
-      const details = document.createElement('div')
-      const title = document.createElement('h3'); title.textContent = 'Windows ' + item.architecture + ' · ' + item.version
-      const info = document.createElement('p'); info.textContent = (item.size_bytes / 1048576).toFixed(1) + ' MiB'
-      const notes = document.createElement('p'); notes.textContent = item.notes || '暂无更新说明'
-      const hash = document.createElement('small'); hash.textContent = 'SHA-256 ' + item.sha256
-      details.append(title, info, notes, hash)
-      const link = document.createElement('a'); link.className = 'primary'; link.textContent = '下载此版本'
+      const panel = document.createElement('article')
+      panel.className = 'panel download-card'
+      const title = document.createElement('h3')
+      title.textContent = 'Windows ' + architectureName(item.architecture)
+      panel.append(title)
+      if (recommended && recommended.id === item.id) {
+        const badge = document.createElement('span')
+        badge.className = 'download-badge'
+        badge.textContent = '推荐下载'
+        panel.append(badge)
+      }
+      const info = document.createElement('p')
+      info.className = 'release-meta'
+      info.textContent = '版本 ' + item.version + ' · ' + (item.size_bytes / 1048576).toFixed(1) + ' MiB'
+      const updated = document.createElement('p')
+      updated.className = 'release-meta'
+      const date = releaseDate(item.published_at)
+      if (date) {
+        const time = document.createElement('time')
+        time.dateTime = item.published_at
+        time.textContent = date
+        updated.append('更新日期：', time)
+      } else updated.textContent = '更新日期暂无记录'
+      const compatibility = document.createElement('p')
+      compatibility.className = 'release-meta'
+      compatibility.textContent = architectureDescription(item.architecture)
+      const notes = document.createElement('p')
+      notes.className = 'release-notes'
+      notes.textContent = item.notes || '暂无更新说明'
+      const checksum = document.createElement('details')
+      const summary = document.createElement('summary')
+      summary.textContent = '查看 SHA-256 校验值'
+      const hash = document.createElement('code')
+      hash.textContent = item.sha256
+      checksum.append(summary, hash)
+      const link = document.createElement('a')
+      link.className = 'primary'
+      link.textContent = '下载 ' + architectureName(item.architecture)
       link.href = '/api/v1/public/client-releases/' + encodeURIComponent(item.id) + '/download'
-      panel.append(details, link); list.append(panel)
+      panel.append(compatibility, info, updated, notes, checksum, link)
+      list.append(panel)
     }
   } catch {
-    if (list) { list.textContent = '版本列表暂时无法加载，请稍后刷新。'; list.setAttribute('role','status') }
+    if (list) list.textContent = '版本列表暂时无法加载，请稍后刷新。'
   }
 }
 loadReleases()

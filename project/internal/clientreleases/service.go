@@ -8,10 +8,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/jackc/pgx/v5"
 )
 
 const MaxBytes int64 = 512 << 20
@@ -75,15 +78,81 @@ func (s *Service) Upload(ctx context.Context, version, arch, filename, notes str
 		return empty, ErrInvalid
 	}
 	digest := hex.EncodeToString(h.Sum(nil))
-	// Immutable content-addressed files may be shared by multiple versions.
-	if err = os.Link(name, filepath.Join(s.dir, digest)); err != nil && !errors.Is(err, os.ErrExist) {
-		return empty, ErrUnavailable
-	}
 	id, err := newID()
 	if err != nil {
 		return empty, ErrUnavailable
 	}
-	return s.Repo.Create(ctx, Release{ID: id, Version: version, Platform: "windows", Architecture: arch, Filename: filename, SHA256: digest, Size: n, Notes: notes})
+	r := Release{ID: id, Version: version, Platform: "windows", Architecture: arch, Filename: filename, SHA256: digest, Size: n, Notes: notes}
+	// A blob can be referenced by several releases. Serialize linking and
+	// garbage collection using the same database lock.
+	err = s.Repo.blobLock(ctx, digest, func(tx pgx.Tx) error {
+		if err := os.Link(name, filepath.Join(s.dir, digest)); err != nil {
+			if !errors.Is(err, os.ErrExist) || s.verifyFile(r) != nil {
+				return ErrUnavailable
+			}
+		}
+		var err error
+		r, err = create(ctx, tx, r)
+		return err
+	})
+	if err != nil {
+		s.collectBlob(ctx, digest)
+		return empty, err
+	}
+	return r, nil
+}
+
+func (s *Service) verifyFile(r Release) error {
+	_, f, err := s.openFile(r)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil || hex.EncodeToString(h.Sum(nil)) != r.SHA256 {
+		return ErrUnavailable
+	}
+	return nil
+}
+
+func (s *Service) Delete(ctx context.Context, id string) error {
+	r, err := s.Repo.Get(ctx, id)
+	if err != nil {
+		return err
+	}
+	if !hashPattern.MatchString(r.SHA256) || !filepath.IsAbs(s.dir) {
+		return ErrUnavailable
+	}
+	err = s.Repo.blobLock(ctx, r.SHA256, func(tx pgx.Tx) error {
+		return deleteRelease(ctx, tx, id, r.SHA256)
+	})
+	if err != nil {
+		return err
+	}
+	s.collectBlob(ctx, r.SHA256)
+	return nil
+}
+
+// A failed cleanup leaves an unreferenced file for later maintenance.
+// It never removes a blob still referenced by another release.
+func (s *Service) collectBlob(ctx context.Context, hash string) {
+	if !hashPattern.MatchString(hash) || !filepath.IsAbs(s.dir) {
+		return
+	}
+	err := s.Repo.blobLock(ctx, hash, func(tx pgx.Tx) error {
+		referenced, err := blobReferenced(ctx, tx, hash)
+		if err != nil || referenced {
+			return err
+		}
+		err = os.Remove(filepath.Join(s.dir, hash))
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	})
+	if err != nil {
+		slog.Warn("client release blob cleanup failed")
+	}
 }
 func (s *Service) File(ctx context.Context, id string) (Release, *os.File, error) {
 	r, err := s.Repo.Public(ctx, id)
@@ -102,14 +171,8 @@ func (s *Service) SetStatus(ctx context.Context, id, status string) (Release, er
 		if err != nil {
 			return r, err
 		}
-		_, f, err := s.openFile(r)
-		if err != nil {
+		if err := s.verifyFile(r); err != nil {
 			return r, err
-		}
-		defer f.Close()
-		h := sha256.New()
-		if _, err := io.Copy(h, f); err != nil || hex.EncodeToString(h.Sum(nil)) != r.SHA256 {
-			return r, ErrUnavailable
 		}
 	}
 	return s.Repo.SetStatus(ctx, id, status)

@@ -4,6 +4,10 @@
 
 **公网 API 地址：`https://api.yuchuangworks.com`。** 下文路径都拼接到这个地址。只通过证书校验通过的 HTTPS 连接发送密码、Token 或 Key；不要改用 HTTP 或关闭证书校验。示例中的 `<…>` 要替换为实际值。
 
+官网下载中心通过 `GET /api/v1/public/client-releases` 获取已发布版本，使用 `GET /api/v1/public/client-releases/{id}/download` 下载。下载支持 `Range` 和 `If-Range`，ETag 使用文件 SHA-256。文件未变化时可返回 206 继续下载，校验标识变化时返回完整文件。
+
+运营会话可用 `DELETE /api/v1/admin/client-releases/{id}` 永久删除版本，成功返回 204。删除已发布版本后该下载地址失效。
+
 运营会话调用 `GET /api/v1/admin/overview/live` 时，`queue` 为最近成功的任务快照，首次成功前为 `null`。附带的 `queue_snapshot.sampled_at` 是采样开始时间，`stale` 表示刷新失败或快照已超过 15 秒。后台每 5 秒刷新，失败时保留原快照。旧版服务可能不返回 `queue_snapshot`。
 
 `queue.flow_settling` 按任务统计等待账单、计费凭证或入账的数量，包含交付或失败后仍需结算的任务。已结束核账且标记无需核算的任务不计入。Worker 的 `regular_settlement` 活跃数按当前 API 节点正在执行的工作统计，可能包含核查和重试。

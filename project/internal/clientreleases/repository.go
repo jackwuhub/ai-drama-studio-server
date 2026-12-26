@@ -43,14 +43,55 @@ func scan(row scanner) (Release, error) {
 	return r, err
 }
 func (r *Repository) Create(ctx context.Context, v Release) (Release, error) {
-	row := r.db.QueryRow(ctx, `INSERT INTO public.client_releases (id,version,platform,architecture,filename,sha256,size_bytes,notes)
- VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (version,platform,architecture) DO NOTHING RETURNING `+columns,
+	return create(ctx, r.db, v)
+}
+
+type querier interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}
+
+func create(ctx context.Context, db querier, v Release) (Release, error) {
+	row := db.QueryRow(ctx, `INSERT INTO public.client_releases (id,version,platform,architecture,filename,sha256,size_bytes,notes,status,published_at)
+ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'published',now()) ON CONFLICT (version,platform,architecture) DO NOTHING RETURNING `+columns,
 		v.ID, v.Version, v.Platform, v.Architecture, v.Filename, v.SHA256, v.Size, v.Notes)
 	result, err := scan(row)
 	if errors.Is(err, ErrNotFound) {
 		return result, ErrConflict
 	}
 	return result, err
+}
+
+// BlobLock serializes changes to a content-addressed file across API instances.
+func (r *Repository) blobLock(ctx context.Context, hash string, fn func(pgx.Tx) error) error {
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if _, err = tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", "client-release:"+hash); err != nil {
+		return err
+	}
+	if err = fn(tx); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func deleteRelease(ctx context.Context, tx pgx.Tx, id, hash string) error {
+	tag, err := tx.Exec(ctx, "DELETE FROM public.client_releases WHERE id::text=$1 AND sha256=$2", id, hash)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func blobReferenced(ctx context.Context, tx pgx.Tx, hash string) (bool, error) {
+	var referenced bool
+	err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM public.client_releases WHERE sha256=$1)", hash).Scan(&referenced)
+	return referenced, err
 }
 func (r *Repository) List(ctx context.Context, public bool) ([]Release, error) {
 	q := "SELECT " + columns + " FROM public.client_releases"
