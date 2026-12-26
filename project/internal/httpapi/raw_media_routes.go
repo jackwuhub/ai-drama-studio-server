@@ -623,7 +623,11 @@ func writeRawMedia(c *gin.Context, service RawMediaService, userID, keyID string
 	case "submit_unknown":
 		phase = "submit_unknown"
 	case "succeeded":
-		phase, progress = "succeeded", 100
+		if available.Download {
+			phase, progress = "succeeded", 100
+		} else {
+			phase = "processing"
+		}
 	case "failed", "expired":
 		phase = "failed"
 	}

@@ -150,8 +150,9 @@ type VideoResult struct {
 
 // VideoStatus contains the task ID and upstream status from a video poll.
 type VideoStatus struct {
-	TaskID string
-	Status string
+	ResultURL string `json:"-"` // Supplier result URL, never included in status JSON.
+	TaskID    string
+	Status    string
 	// Completed-asset evidence, when supplied by the provider.
 	DurationSeconds uint64
 	Width           int

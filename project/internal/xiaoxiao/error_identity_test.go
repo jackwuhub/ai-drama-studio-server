@@ -30,7 +30,7 @@ func TestOfficialImageDownloadRestrictsCredentialsAndRedirects(t *testing.T) {
 	calls := 0
 	c := fixtureClient(t, []string{"cdn.fixture.com"}, func(req *http.Request) (*http.Response, error) {
 		calls++
-		if req.URL.Host != "xiaoxiao.lat" || req.Header.Get("Authorization") != "Bearer fixture-token" {
+		if req.URL.Host != "xiaoxiao.lat" || req.Header.Get("Authorization") != "" {
 			t.Fatal("credential sent outside supplier origin")
 		}
 		if req.URL.Path == "/redirect" {

@@ -22,11 +22,14 @@ const hasJobBillingSnapshotSQL = `to_jsonb(j)->>'model_billing_snapshot' IS NOT 
 // guessed foreign task ID is indistinguishable from a nonexistent ID.
 const publishedResultSQL = `(j.capability <> 'text' AND j.status IN ('succeeded','settlement_pending','running') AND state_evidence.observed
    AND state_call.observed_result->>'Reference'=j.result_reference AND NULLIF(j.result_reference,'') IS NOT NULL
+   AND state_evidence.cache_pending IS NOT TRUE
  AND j.result_expires_at IS NOT NULL
    AND EXISTS (SELECT 1 FROM public.upstream_calls c WHERE c.job_id=j.id AND c.sequence_no=1
      AND (` + hasJobBillingSnapshotSQL + ` OR c.dispatch_review_id IS NOT NULL OR to_jsonb(c)->>'dispatch_activation_id' IS NOT NULL)))`
 const downloadAvailableSQL = `(` + publishedResultSQL + ` AND j.result_expires_at > statement_timestamp())`
 const resultColumns = `,CASE WHEN j.capability='text' THEN '' WHEN ` + downloadAvailableSQL + ` THEN 'available'
+  WHEN state_evidence.cache_pending
+   AND j.task_completed_at > statement_timestamp()-interval '1 hour' THEN 'pending'
   WHEN ` + publishedResultSQL + ` THEN 'expired' WHEN j.status IN ('succeeded','failed','expired') THEN 'unavailable' ELSE 'pending' END,
   CASE WHEN ` + publishedResultSQL + ` THEN j.result_expires_at END`
 

@@ -479,7 +479,7 @@ func (s *Store) Sweep(ctx context.Context, state JobState) (int, error) {
 	return removed, nil
 }
 
-// NewResultStore keeps generated images separate from temporary inputs.
+// NewResultStore keeps generated media separate from temporary inputs.
 func (s *Store) NewResultStore() (*Store, error) {
 	if s == nil {
 		return nil, nil
@@ -487,8 +487,11 @@ func (s *Store) NewResultStore() (*Store, error) {
 	cfg := s.cfg
 	cfg.Dir = filepath.Join(cfg.Dir, "generated-results")
 	cfg.Results = true
-	cfg.TTL = 72 * time.Hour
+	cfg.TTL = time.Hour
 	cfg.Grace = time.Minute
+	cfg.MaxFileBytes = 256 << 20
+	cfg.MaxTotalBytes = 20 << 30
+	cfg.MaxUserBytes = 5 << 30
 	return New(cfg)
 }
 

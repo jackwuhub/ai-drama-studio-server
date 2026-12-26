@@ -286,6 +286,7 @@ func (c *Client) ProbeVideoStatus(ctx context.Context, id string) (upstreammedia
 	}
 	status := upstreammedia.VideoStatus{TaskID: output.ID, Status: output.Status, Progress: videoProgress(output.Progress)}
 	if output.Status == "succeeded" {
+		status.ResultURL, _ = c.probeVideoURL(output)
 		seconds, width, height := output.Seconds, output.Width, output.Height
 		resolution := output.Resolution
 		if len(output.Outputs) == 1 {
@@ -340,8 +341,7 @@ func (c *Client) downloadProbeVideo(ctx context.Context, model, id string) ([]by
 		return nil, mediaAPIError(err)
 	}
 	b, mimeType, err := c.fetchMedia(ctx, model, media.VideoGeneration, url, c.mediaHosts)
-	// Official-origin results may require the supplier credential. Use the
-	// same TLS-verified transport as the supplier API, without redirects.
+	// Official-origin video results can require the supplier credential.
 	// Other hosts remain subject to the credentialless pinned downloader.
 	if err != nil && ctx.Err() == nil {
 		if parsed, parseErr := urlpkg.Parse(url); parseErr == nil &&
@@ -375,20 +375,26 @@ func (c *Client) downloadOfficialVideo(ctx context.Context, raw string) ([]byte,
 	client := *c.http
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	client.Timeout = 30 * time.Second
+	if media.IsStorageDownload(ctx) {
+		client.Timeout = 10 * time.Minute
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, "", ErrTransport
 	}
 	defer resp.Body.Close()
-	const maxVideoBytes = 100 << 20
-	if resp.StatusCode != http.StatusOK || resp.ContentLength > maxVideoBytes {
+	maxVideoBytes := 100 << 20
+	if media.IsStorageDownload(ctx) {
+		maxVideoBytes = media.MaxStoredVideoBytes
+	}
+	if resp.StatusCode != http.StatusOK || resp.ContentLength > int64(maxVideoBytes) {
 		return nil, "", ErrResponse
 	}
 	typ, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 	if err != nil || typ != "video/mp4" {
 		return nil, "", ErrResponse
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxVideoBytes+1))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, int64(maxVideoBytes)+1))
 	if err != nil || media.ValidateVideo(data) != nil {
 		return nil, "", ErrResponse
 	}

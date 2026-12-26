@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"maps"
 	"net"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -1473,7 +1474,8 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 		if statementBilling && d.Capability == "text" && (textOutputErr != nil || textDeliveryFailed || !textResponseSeen) && !completedXiaoxiaoStream {
 			observation, observationErr = nil, ErrEvidence
 		}
-		if observationErr == nil && observation != nil && d.Scope == models.XiaoxiaoCatalogScope && (d.Capability == "image_generation" || d.Capability == "image_edit") {
+		if observationErr == nil && observation != nil && d.Scope == models.XiaoxiaoCatalogScope && (d.Capability == "image_generation" || d.Capability == "image_edit") &&
+			(req.rawMedia != "" || len(img.ImageBytes()) > 0 || observation.Reference == "") {
 			// Verify the delivered image itself. Providers can return fixed pixel
 			// dimensions even when a different size was requested.
 			result := img.ImageBytes()
@@ -1488,6 +1490,14 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 				observation, observationErr = nil, ErrEvidence
 			} else {
 				observation.ResultWidth, observation.ResultHeight = width, height
+				if req.rawMedia != "" && !hostedImage && s.ResultAssets != nil && len(img.AdditionalImages()) == 0 {
+					assets, err := s.ResultAssets.PutBatch(work, req.UserID, d.JobID, []tempassets.Upload{{Field: "result", MIME: mime, Data: result}})
+					if err == nil {
+						observation.LocalResult = assets[0].URL
+						expiry := assets[0].ExpiresAt
+						observation.Expires = &expiry
+					}
+				}
 				if contract.XiaoxiaoImageBatchMax > 0 && req.rawMedia != "" {
 					batchImages = append(batchImages, result)
 					total := len(result)
@@ -1514,6 +1524,18 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 		// Delivery is complete even while the statement is still pending.
 		d.Status, callStatus = string(Succeeded), "succeeded"
 	}
+	if observation != nil && observation.Reference != "" && (d.Capability == "image_generation" || d.Capability == "image_edit" || d.Capability == "video_generation") {
+		observation.CacheRequired = true
+		if hostedImage && observation.LocalResult == "" {
+			if link, err := url.Parse(observation.Reference); err == nil {
+				values, _ := url.ParseQuery(link.RawQuery)
+				if seconds, err := strconv.ParseInt(values.Get("expires"), 10, 64); err == nil {
+					expiry := time.Unix(seconds, 0).UTC()
+					observation.LocalResult, observation.Expires = observation.Reference, &expiry
+				}
+			}
+		}
+	}
 	persistDispatch, stopDispatch := context.WithTimeout(context.WithoutCancel(work), 10*time.Second)
 	saveErr := s.updateDispatch(persistDispatch, func(r repository) error {
 		raw, err := r.encodeObservation(persistDispatch, observation)
@@ -1533,10 +1555,6 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 		}
 		return d.result(false), ErrReconciliation
 	}
-	if observation != nil {
-		logGenerationResponse(work, d, job.Price.ID, string(job.Price.Rule.Unit), responseAt, observation)
-	}
-
 	if observation != nil {
 		logGenerationResponse(work, d, job.Price.ID, string(job.Price.Rule.Unit), responseAt, observation)
 	}
@@ -1585,7 +1603,8 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 		result.UpstreamHTTPStatus, result.UpstreamErrorBody = upstreamHTTPStatus, bytes.Clone(upstreamErrorBody)
 		return result, err
 	}
-	d.Downloadable = observation != nil && observation.Expires != nil && observation.Expires.After(time.Now())
+	d.Downloadable = observation != nil && observation.Expires != nil && observation.Expires.After(time.Now()) &&
+		(!observation.CacheRequired || observation.LocalResult != "")
 	result := d.result(false)
 	result.UpstreamHTTPStatus, result.UpstreamErrorBody = upstreamHTTPStatus, upstreamErrorBody
 	if textOutputErr != nil {

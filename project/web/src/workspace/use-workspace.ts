@@ -853,6 +853,18 @@ function openRecentGeneration(id: string) {
 async function downloadGeneration(task: Generation, cachedContent?: Blob) {
   if (task.type === 'text' || !task.download_available) return
   await run(async () => {
+    const link = await api.generationLink(task.id)
+    if (link.url) {
+      const anchor = document.createElement('a')
+      const target = new URL(link.url)
+      if (target.pathname.startsWith('/api/v1/generated-images/')) target.searchParams.set('download', '1')
+      anchor.href = target.href
+      anchor.target = '_blank'
+      anchor.rel = 'noopener noreferrer'
+      document.body.append(anchor)
+      try { anchor.click() } finally { anchor.remove() }
+      return
+    }
     const cached = task.result_expires_at && Date.parse(task.result_expires_at) > Date.now() ? cachedContent : undefined
     const content = cached ?? await (task.type === 'image' ? api.generationImage(task.id) : api.generationVideo(task.id))
     const extension = content.type === 'image/jpeg' ? 'jpg' : content.type.split('/')[1]

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -17,8 +18,53 @@ import (
 	xiao "ai-drama-studio-server/internal/xiaoxiao/contract"
 )
 
+// PublicResultLink returns an upstream URL only for an owned, available result.
+// Locally hosted results and task identifiers continue through Content.
+func (s *Service) PublicResultLink(ctx context.Context, userID, keyID, jobID string) (string, error) {
+	d, err := s.lookup(ctx, userID, keyID, jobID, true)
+	if err != nil || !d.Downloadable {
+		return "", jobs.ErrNotFound
+	}
+	var o observedGeneration
+	if json.Unmarshal(d.Observation, &o) != nil || o.OperatorConfirmed || o.Expires == nil || !o.Expires.After(time.Now()) {
+		return "", jobs.ErrNotFound
+	}
+	if o.LocalResult != "" {
+		return o.LocalResult, nil
+	}
+	if d.Capability == "video_generation" && d.TaskID != "" {
+		contract, _, err := readContract(d)
+		clients, ok := s.upstreamClients(d.Scope)
+		if err != nil || !ok || clients.Media == nil {
+			return "", ErrServiceUnavailable
+		}
+		status, _, err := videoReaders(clients.Media, contract)
+		if err != nil {
+			return "", err
+		}
+		result, err := status(ctx, d.TaskID)
+		if err != nil || result.TaskID != d.TaskID || !completedUpstream(result.Status) {
+			return "", jobs.ErrNotFound
+		}
+		o.Reference = result.ResultURL
+	}
+	u, err := url.Parse(o.Reference)
+	if err != nil || u.Scheme != "https" || media.ValidateResultURL(o.Reference) != nil ||
+		strings.HasPrefix(u.Path, "/api/v1/generated-images/") || strings.HasPrefix(u.Path, "/api/v1/temporary-assets/") {
+		return "", nil
+	}
+	// The supplier's official video origin returned 401 without credentials
+	// in the live check. Keep its existing authorized delivery path.
+	if d.Capability == "video_generation" && (u.Host == "xiaoxiao.lat" || u.Host == "api.xiaoxiao.lat") {
+		return "", nil
+	}
+	return o.Reference, nil
+}
+
 type observedGeneration struct {
-	Stream            *bool `json:"stream,omitempty"`
+	CacheRequired     bool   `json:"cache_required,omitempty"`
+	LocalResult       string `json:"local_result,omitempty"`
+	Stream            *bool  `json:"stream,omitempty"`
 	Usage             pricing.Usage
 	UsageUnavailable  bool `json:"usage_unavailable,omitempty"`
 	OperatorConfirmed bool `json:"operator_confirmed,omitempty"`
@@ -82,6 +128,9 @@ func downloadBoundImage(ctx context.Context, model, reference string, hosts []st
 }
 
 func (s *Service) saveObservation(ctx context.Context, d dispatchRecord, o observedGeneration) error {
+	if d.Capability == "image_generation" || d.Capability == "image_edit" || d.Capability == "video_generation" {
+		o.CacheRequired = true
+	}
 	return s.updateDispatch(ctx, func(r repository) error {
 		raw, err := r.encodeObservation(ctx, &o)
 		if err != nil {
@@ -99,12 +148,14 @@ func (r repository) encodeObservation(ctx context.Context, o *observedGeneration
 		if !validPostpayText(o.Reference, 8192) {
 			return nil, ErrEvidence
 		}
-		expiry, err := r.dispatchExpiry(ctx)
-		if err != nil {
-			return nil, err
+		if o.Expires == nil {
+			expiry, err := r.dispatchExpiry(ctx)
+			if err != nil {
+				return nil, err
+			}
+			expiry = expiry.UTC().Truncate(time.Microsecond)
+			o.Expires = &expiry
 		}
-		expiry = expiry.UTC().Truncate(time.Microsecond)
-		o.Expires = &expiry
 	}
 	return json.Marshal(o)
 }
@@ -603,9 +654,17 @@ func (s *Service) Content(ctx context.Context, userID, keyID, jobID string) ([]b
 	if !d.Downloadable {
 		return nil, "", jobs.ErrNotFound
 	}
+	return s.contentForDispatch(ctx, d)
+}
+
+func (s *Service) contentForDispatch(ctx context.Context, d dispatchRecord) ([]byte, string, error) {
 	var o observedGeneration
 	if json.Unmarshal(d.Observation, &o) != nil || o.OperatorConfirmed || o.Expires == nil || !o.Expires.After(time.Now()) {
 		return nil, "", jobs.ErrNotFound
+	}
+	if o.LocalResult != "" {
+		data, mime, err := s.ResultAssets.ReadResult(o.LocalResult)
+		return data, mime, err
 	}
 	switch d.Capability {
 	case "image_generation", "image_edit":

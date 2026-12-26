@@ -111,6 +111,27 @@ func RegisterGenerationRoutes(user *gin.RouterGroup, service GenerationService) 
 		return
 	}
 	user.POST("/generations", func(c *gin.Context) { submitGeneration(c, service) })
+	user.GET("/generations/:id/link", func(c *gin.Context) {
+		id := c.Param("id")
+		if !requiredID(c, id) {
+			return
+		}
+		links, ok := service.(interface {
+			PublicResultLink(context.Context, string, string, string) (string, error)
+		})
+		if !ok {
+			c.JSON(http.StatusOK, gin.H{"url": ""})
+			return
+		}
+		owner, key := generationActor(c)
+		link, err := links.PublicResultLink(c.Request.Context(), owner, key, id)
+		if err != nil {
+			generationError(c, err)
+			return
+		}
+		c.Header("Cache-Control", "private, no-store")
+		c.JSON(http.StatusOK, gin.H{"url": link})
+	})
 	user.POST("/generations/:id/refresh", func(c *gin.Context) {
 		id := c.Param("id")
 		if !requiredID(c, id) {
