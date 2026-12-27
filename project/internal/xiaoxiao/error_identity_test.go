@@ -15,13 +15,13 @@ import (
 	"ai-drama-studio-server/internal/upstreammedia"
 )
 
-func TestOfficialImageDownloadsUseDedicatedNonMultiplexedTransport(t *testing.T) {
+func TestOfficialImageDownloadsUseDedicatedSingleUseTransport(t *testing.T) {
 	c, err := NewClient("fixture-key")
 	if err != nil {
 		t.Fatal(err)
 	}
 	tr := c.imageHTTP.Transport.(*http.Transport)
-	if c.imageHTTP.Transport == c.http.Transport || tr.Proxy != nil || !tr.DisableKeepAlives || !tr.Protocols.HTTP1() || tr.Protocols.HTTP2() {
+	if c.imageHTTP.Transport == c.http.Transport || tr.Proxy != nil || !tr.DisableKeepAlives || !tr.ForceAttemptHTTP2 || tr.Protocols != nil {
 		t.Fatal("hedged image downloads must use isolated HTTPS connections")
 	}
 }

@@ -112,10 +112,8 @@ func newHTTPClientWithOptions(wrap []func(http.RoundTripper) http.RoundTripper, 
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.Proxy = nil
 	if imageDownload {
-		// A hedged file transfer must use a different TCP connection, not
-		// another HTTP/2 stream on the same potentially throttled connection.
-		tr.Protocols = new(http.Protocols)
-		tr.Protocols.SetHTTP1(true)
+		// Keep the CDN's negotiated HTTP protocol but don't reuse a connection
+		// for another attempt. The API transport remains separate.
 		tr.DisableKeepAlives = true
 	}
 	client := &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
