@@ -318,11 +318,59 @@ func TestXiaoxiaoFinalStatementPostgres(t *testing.T) {
 		 quota_per_cny bigint,markup_percent numeric,final_points numeric(20,6),matched_tier text,refund_quota bigint DEFAULT 0)`,
 		`CREATE TEMP TABLE xiaoxiao_billing_adjustments (id uuid DEFAULT gen_random_uuid(),job_id uuid,call_id uuid,request_id text,net_quota bigint,refund_quota bigint,effective_points numeric,delta_points numeric,UNIQUE(call_id,net_quota,refund_quota))`,
 		`CREATE TEMP TABLE skill_continuity_recognitions (child_job_id uuid)`,
+		`CREATE TEMP TABLE audit_events (id uuid,actor_type text,action text,resource_type text,resource_id uuid,request_id text,outcome text,metadata jsonb)`,
+		`CREATE TEMP TABLE unconfirmed_submission_checks (call_id uuid,matched_at timestamptz)`,
 	} {
 		if _, err = tx.Exec(ctx, sql); err != nil {
 			t.Fatal(err)
 		}
 	}
+	t.Run("authorized legacy text posts exact difference and is replay safe", func(t *testing.T) {
+		fixture, err := tx.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer fixture.Rollback(ctx)
+		db := keyLiabilityFixtureTx{fixture}
+		r := repository{tx: db}
+		exec := func(q string, args ...any) {
+			t.Helper()
+			if _, err := db.Exec(ctx, q, args...); err != nil {
+				t.Fatal(err)
+			}
+		}
+		exec(`INSERT INTO public.users VALUES($1)`, testUser)
+		exec(`INSERT INTO public.wallets(user_id,available_points) VALUES($1,9)`, testUser)
+		exec(`INSERT INTO public.price_versions VALUES($1,$2,'token','{"unit":"token","per_1000000_input":"1.1","per_1000000_output":"2.2"}',
+ '{"provider":"xiaoxiao","billing_mode":"response_usage","platform_markup_percent":"10","platform_reference_rule":{"unit":"token","per_1000000_input":"1","per_1000000_output":"2"}}')`, testPrice, testOffering)
+		exec(`INSERT INTO public.generation_jobs(id,user_id,offering_id,price_version_id,capability,status,upstream_request_id,due_points,charged_points) VALUES($1,$2,$3,$4,'text','succeeded','legacy-request',1,1)`, testJob, testUser, testOffering, testPrice)
+		exec(`INSERT INTO public.upstream_calls(id,job_id,status,provider,credential_scope,upstream_model_id,upstream_request_id,dispatch_constraints,observed_result) VALUES($1,$2,'succeeded','xiaoxiao','channel:xiaoxiao','legacy-model','legacy-request','{"platform_owned":true}','{}')`, testCall, testJob)
+		exec(`INSERT INTO public.wallet_ledger(id,entry_type,source_id,user_id,delta_available,delta_reserved) VALUES(gen_random_uuid(),'generation_charge',$1,$2,-1,0)`, testJob, testUser)
+		exec(`INSERT INTO public.usage_records(id,job_id,upstream_call_id,sequence_no,source,user_charged_points) VALUES(gen_random_uuid(),$1,$2,1,'upstream_response',1)`, testJob, testCall)
+		exec(`INSERT INTO public.audit_events(resource_type,resource_id,request_id,action,outcome,actor_type,metadata) VALUES('upstream_call',$1,'legacy-request','xiaoxiao.legacy_statement_cost_verified','succeeded','system','{"log_id":42,"consume_quota":250000,"refund_quota":0,"observed_quota_per_cny":500000}')`, testCall)
+		exec(`INSERT INTO public.unconfirmed_submission_checks VALUES($1,now())`, testCall)
+		d, a, err := r.readLegacyXiaoxiaoAudit(ctx, testJob)
+		if err != nil || a.log != 42 {
+			t.Fatalf("cost audit: %+v %v", a, err)
+		}
+		e := xiaoxiao.BillingEvidence{RequestID: d.RequestID, ModelName: d.Model, LogID: 42, ConsumeQuota: 250000, Quota: 250000}
+		for _, tc := range []struct {
+			apply bool
+			want  string
+		}{{false, "credit"}, {true, "credit"}, {true, "already_final"}} {
+			got, err := r.finalizeLegacyXiaoxiaoText(ctx, a.owner, d, e, 500000, tc.apply)
+			if err != nil || got != tc.want {
+				t.Fatalf("%+v: %s %v", tc, got, err)
+			}
+		}
+		var correct bool
+		if err := db.QueryRow(ctx, `SELECT j.charged_points-j.refunded_points=0.55 AND j.due_points=0.55 AND w.available_points=9.45
+ AND c.xiaoxiao_statement_quota_per_cny IS NULL AND c.reconciliation_status='matched'
+ AND (SELECT count(*) FROM public.xiaoxiao_billing_adjustments)=1
+ FROM public.generation_jobs j JOIN public.upstream_calls c ON c.job_id=j.id JOIN public.wallets w ON w.user_id=j.user_id`).Scan(&correct); err != nil || !correct {
+			t.Fatalf("final amounts not applied: %v %v", correct, err)
+		}
+	})
 	for _, tc := range []struct {
 		name, initialWallet, initialKey, after, charge string
 		quota                                          int64

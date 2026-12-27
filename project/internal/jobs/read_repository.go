@@ -210,9 +210,11 @@ LEFT JOIN LATERAL (
   FROM public.upstream_calls c
   LEFT JOIN public.unconfirmed_submission_checks a ON a.call_id=c.id
     AND (j.capability IN ('image_generation','image_edit','video_generation') OR ` + historicalTextCostSQL + `)
-   LEFT JOIN LATERAL (SELECT c.consume_raw,c.refund_raw
-     WHERE (c.reconciliation_status='matched' OR c.consume_raw<>0 OR c.refund_raw<>0)
-       AND (j.capability<>'text' OR a.matched_at IS NULL)) posted ON true
+    LEFT JOIN LATERAL (SELECT c.consume_raw,c.refund_raw
+      WHERE (c.reconciliation_status='matched' OR c.consume_raw<>0 OR c.refund_raw<>0)
+        AND (j.capability<>'text' OR a.matched_at IS NULL OR (c.id=state_call.id AND ` + jobstate.XiaoxiaoFinalPosted + ` AND EXISTS (
+          SELECT 1 FROM public.usage_records u WHERE u.upstream_call_id=c.id AND u.job_id=j.id
+            AND u.source='upstream_log' AND u.reconciliation_status='matched')))) posted ON true
   WHERE c.job_id=j.id
  ) upstream ON true` + adminListScopeSQL + `
     AND ($7='' OR ` + adminTaskFilterStatusSQL + `=$7 OR ($7 IN ('expired','settlement_pending','queued','reserved') AND j.status=$7))

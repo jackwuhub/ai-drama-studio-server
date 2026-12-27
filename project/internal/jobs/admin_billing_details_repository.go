@@ -94,7 +94,7 @@ func (e adminBillingEvidence) project(typ, requestID, settlementStatus, stage st
 			total := input + output
 			details.InputTokens, details.OutputTokens, details.TotalTokens = &input, &output, &total
 			details.UsageSource = "response"
-			if e.statement && confirmed {
+			if confirmed {
 				details.UsageSource = "statement"
 			}
 		}

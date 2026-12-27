@@ -82,8 +82,8 @@ func TestUnknownValuesEncodeAsNull(t *testing.T) {
 
 func TestRefreshUsesFrozenConversionForCurrentAndLegacyJobs(t *testing.T) {
 	for _, required := range []string{
-		`LEFT JOIN public.price_versions p ON p.id=j.price_version_id AND p.offering_id=j.offering_id`,
-		`CASE WHEN p.id IS NOT NULL THEN p.upstream_reference #>> '{aicost_billing,points_per_usd}'`,
+		`LEFT JOIN public.price_versions state_price ON state_price.id=j.price_version_id AND state_price.offering_id=j.offering_id`,
+		`CASE WHEN state_price.id IS NOT NULL THEN state_price.upstream_reference #>> '{aicost_billing,points_per_usd}'`,
 		`ELSE to_jsonb(j) #>> '{model_billing_snapshot,upstream_reference,aicost_billing,points_per_usd}'`,
 		`WHEN billing.rate ~ '^[0-9]{1,30}(\.[0-9]{1,30})?$'`,
 	} {
@@ -551,6 +551,38 @@ func TestPostgresXiaoxiaoFinance(t *testing.T) {
 	refresh()
 	if finance := read().Finance; deref(finance.MatchedUpstreamUSD) != "7.500000000000" || deref(finance.VerifiedDifferenceUSD) != "10.500000000000" {
 		t.Fatalf("partially matched job included: %+v", finance)
+	}
+	// A null-factor response order still needs explicit settlement authority;
+	// immutable confirmation and matched usage alone cannot attest this job.
+	exec(`INSERT INTO public.price_versions(id,offering_id,version_no,billing_unit,pricing_rule,upstream_reference,currency_or_unit,effective_at,retired_at,created_by)
+	      VALUES ('00000000-0000-0000-0000-000000000054','00000000-0000-0000-0000-000000000003',3,'request','{}','{"billing_mode":"response_usage"}','CNY',now()-interval '1 second',now(),'00000000-0000-0000-0000-000000000002');
+	      INSERT INTO public.generation_jobs(id,user_id,offering_id,price_version_id,capability,status,idempotency_key,request_fingerprint,
+	        validated_parameters,quoted_points,charged_points,created_at,updated_at,upstream_request_id)
+	      VALUES ('00000000-0000-0000-0000-000000000051','00000000-0000-0000-0000-000000000001',
+	        '00000000-0000-0000-0000-000000000003','00000000-0000-0000-0000-000000000054','text','succeeded',
+	        'stats-xiaoxiao-legacy',repeat('a',64),'{}',0,1.5,transaction_timestamp()-interval '1 second',now(),'stats-legacy-request');
+	      INSERT INTO public.wallet_ledger(id,user_id,entry_type,source_id,delta_available,delta_reserved,available_after,reserved_after)
+	      VALUES (gen_random_uuid(),'00000000-0000-0000-0000-000000000001','generation_charge','00000000-0000-0000-0000-000000000051',-1.5,0,0,0);
+	      INSERT INTO public.upstream_calls(id,job_id,sequence_no,provider,credential_scope,upstream_model_id,upstream_request_id,
+	        status,request_fingerprint,consume_raw,refund_raw,reconciliation_status)
+	      VALUES ('00000000-0000-0000-0000-000000000052','00000000-0000-0000-0000-000000000051',1,'xiaoxiao',
+	        'channel:xiaoxiao','test-legacy-requested-model','stats-legacy-request','succeeded',repeat('a',64),0.75,0,'matched');
+	      INSERT INTO public.xiaoxiao_statement_confirmations(call_id,request_id,provider_model,log_id,quota,quota_per_cny,markup_percent,final_points)
+	      VALUES ('00000000-0000-0000-0000-000000000052','stats-legacy-request','test-legacy-billed-model',987654322,375000,500000,100,1.5);
+	      INSERT INTO public.usage_records(id,job_id,upstream_call_id,sequence_no,source,upstream_request_id,upstream_event_id,usage_dimensions,reconciliation_status,occurred_at)
+	      VALUES (gen_random_uuid(),'00000000-0000-0000-0000-000000000051','00000000-0000-0000-0000-000000000052',1,
+	        'upstream_log','stats-legacy-request','stats-legacy-request','{}','matched',now())`)
+	refresh()
+	if finance := read().Finance; deref(finance.MatchedUpstreamUSD) != "7.500000000000" {
+		t.Fatalf("unauthorized legacy job included: %+v", finance)
+	}
+	exec(`INSERT INTO public.audit_events(id,actor_type,action,resource_type,resource_id,request_id,outcome,metadata)
+	      VALUES (gen_random_uuid(),'system','xiaoxiao.legacy_statement_settlement_authorized','upstream_call',
+	        '00000000-0000-0000-0000-000000000052','stats-legacy-request','succeeded',
+	        '{"job_id":"00000000-0000-0000-0000-000000000051","quota_per_cny":500000,"log_id":987654322}')`)
+	refresh()
+	if finance := read().Finance; deref(finance.MatchedUpstreamUSD) != "8.250000000000" || deref(finance.VerifiedDifferenceUSD) != "11.250000000000" {
+		t.Fatalf("authorized and posted legacy statement not included: %+v", finance)
 	}
 }
 

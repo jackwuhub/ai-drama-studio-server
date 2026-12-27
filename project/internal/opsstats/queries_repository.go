@@ -41,8 +41,8 @@ const refreshSQL = `WITH bounds AS (
     END AS rate
   FROM bounds b
   JOIN public.generation_jobs j ON j.created_at >= b.start_at AND j.created_at < b.end_at
-  LEFT JOIN public.price_versions p ON p.id=j.price_version_id AND p.offering_id=j.offering_id
-  CROSS JOIN LATERAL (SELECT CASE WHEN p.id IS NOT NULL THEN p.upstream_reference #>> '{aicost_billing,points_per_usd}'
+  LEFT JOIN public.price_versions state_price ON state_price.id=j.price_version_id AND state_price.offering_id=j.offering_id
+  CROSS JOIN LATERAL (SELECT CASE WHEN state_price.id IS NOT NULL THEN state_price.upstream_reference #>> '{aicost_billing,points_per_usd}'
     ELSE to_jsonb(j) #>> '{model_billing_snapshot,upstream_reference,aicost_billing,points_per_usd}' END AS rate) billing
   LEFT JOIN LATERAL (
     SELECT -(l.delta_available + l.delta_reserved) AS points
@@ -64,23 +64,23 @@ const refreshSQL = `WITH bounds AS (
     WHERE a.job_id=j.id
   ) adjustment ON true
   LEFT JOIN LATERAL (
-    SELECT count(*) AS n, sum(c.consume_raw - c.refund_raw) AS net_usd,
-      bool_and(c.provider='xiaoxiao') AS only_xiaoxiao,
-      bool_and(c.provider='aicost') AS only_aicost,
-      bool_and(COALESCE((c.provider='aicost' OR (c.provider='xiaoxiao'
-        AND c.credential_scope='channel:xiaoxiao' AND EXISTS (
+    SELECT count(*) AS n, sum(state_call.consume_raw - state_call.refund_raw) AS net_usd,
+      bool_and(state_call.provider='xiaoxiao') AS only_xiaoxiao,
+      bool_and(state_call.provider='aicost') AS only_aicost,
+      bool_and(COALESCE((state_call.provider='aicost' OR (state_call.provider='xiaoxiao'
+        AND state_call.credential_scope='channel:xiaoxiao' AND EXISTS (
           SELECT 1 FROM public.xiaoxiao_statement_confirmations f
-          WHERE f.call_id=c.id AND f.request_id=c.upstream_request_id
-            AND f.provider_model=c.upstream_model_id
-            AND f.quota_per_cny=c.xiaoxiao_statement_quota_per_cny
-        ))) AND c.reconciliation_status='matched'
-        AND c.consume_raw >= c.refund_raw AND c.refund_raw >= 0
-        AND c.consume_raw < 'NaN'::numeric AND c.refund_raw < 'NaN'::numeric AND EXISTS (
+          WHERE f.call_id=state_call.id AND f.request_id=state_call.upstream_request_id
+            AND ((f.provider_model=state_call.upstream_model_id AND f.quota_per_cny=state_call.xiaoxiao_statement_quota_per_cny)
+              OR (` + jobstate.XiaoxiaoLegacyAuthorizationMatch + ` AND f.final_points=j.charged_points-COALESCE(adjustment.credits,0)))
+        ))) AND state_call.reconciliation_status='matched'
+        AND state_call.consume_raw >= state_call.refund_raw AND state_call.refund_raw >= 0
+        AND state_call.consume_raw < 'NaN'::numeric AND state_call.refund_raw < 'NaN'::numeric AND EXISTS (
           SELECT 1 FROM public.usage_records u
-          WHERE u.upstream_call_id=c.id AND u.job_id=j.id
+          WHERE u.upstream_call_id=state_call.id AND u.job_id=j.id
           AND u.source='upstream_log' AND u.reconciliation_status='matched'
         ),false)) AS matched_cost
-    FROM public.upstream_calls c WHERE c.job_id=j.id
+    FROM public.upstream_calls state_call WHERE state_call.job_id=j.id
   ) upstream ON true
 ), amounts AS (
   SELECT bucket_start, offering_id, capability, status, net_usd, rate,

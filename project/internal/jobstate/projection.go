@@ -5,14 +5,35 @@ package jobstate
 // the outstanding settlement; it is not evidence of zero upstream cost.
 const SettlementAbortedCode = "DELIVERY_TIMEOUT_SETTLEMENT_ABORTED"
 
+// XiaoxiaoLegacySettlementAuthorized is a per-call audit action used only
+// for explicitly authorized settlement of historical response-priced jobs.
+const XiaoxiaoLegacySettlementAuthorized = "xiaoxiao.legacy_statement_settlement_authorized"
+
 // Match the original request and frozen settlement terms. The billed model
 // can differ from the requested model, so it is not an identity key here.
-// These expressions expect the first upstream call as state_call and the
-// immutable confirmation as f. Historical cost-only checks are not proof.
+// These expressions expect generation_jobs as j, the first upstream call as
+// state_call, the frozen price as state_price, and immutable confirmation as f.
+// Only the separately authorized legacy path can match a call without a
+// frozen quota factor. Historical cost-only checks are not proof.
 const XiaoxiaoStatementMatch = `f.call_id=state_call.id
   AND f.request_id=(to_jsonb(state_call)->>('upstream_'||'request_id'))
-  AND f.quota_per_cny=state_call.xiaoxiao_statement_quota_per_cny
-  AND state_call.reconciliation_status='matched'`
+  AND state_call.reconciliation_status='matched'
+  AND (f.quota_per_cny=state_call.xiaoxiao_statement_quota_per_cny OR ` + XiaoxiaoLegacyAuthorizationMatch + `)`
+
+// XiaoxiaoLegacyAuthorizationMatch supplements, but does not replace, the
+// call/request/reconciliation checks for a statement-backed result.
+const XiaoxiaoLegacyAuthorizationMatch = `(state_call.xiaoxiao_statement_quota_per_cny IS NULL
+    AND state_call.sequence_no=1
+    AND state_call.provider='xiaoxiao' AND state_call.credential_scope='channel:xiaoxiao'
+    AND j.capability='text' AND j.status='succeeded'
+    AND f.request_id=to_jsonb(j)->>('upstream_'||'request_id')
+    AND (to_jsonb(state_price)->('upstream_'||'reference'))->>'billing_mode'='response_usage'
+    AND EXISTS (SELECT 1 FROM public.audit_events a
+      WHERE a.resource_type='upstream_call' AND a.resource_id=state_call.id
+        AND a.actor_type='system' AND a.action='` + XiaoxiaoLegacySettlementAuthorized + `' AND a.outcome='succeeded'
+        AND a.request_id=f.request_id AND a.metadata->>'job_id'=j.id::text
+        AND a.metadata->>'log_id'=f.log_id::text
+        AND a.metadata->>'quota_per_cny'=f.quota_per_cny::text))`
 
 // The base ledger and extra debits are checked by state_evidence.posted.
 // Subtract credits from statement adjustments only, not operator refunds:

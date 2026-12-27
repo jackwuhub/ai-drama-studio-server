@@ -268,6 +268,10 @@ func (r repository) applyXiaoxiaoStatement(ctx context.Context, owner string, d 
 	if recalculated, err := xiaoxiaoStatementCost(t, quota); err != nil || recalculated.Cmp(charge) != 0 {
 		return ErrEvidence
 	}
+	return r.postXiaoxiaoFinalCharge(ctx, owner, d, j, charge, quota, refundQuota)
+}
+
+func (r repository) postXiaoxiaoFinalCharge(ctx context.Context, owner string, d dispatchRecord, j xiaoxiaoSettlementJob, charge wallet.Amount, quota, refundQuota int64) error {
 	hold, err := wallet.ParseAmount(j.held)
 	if err != nil {
 		return err

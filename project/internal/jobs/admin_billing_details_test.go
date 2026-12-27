@@ -60,3 +60,12 @@ func TestAdminBillingDoesNotInventUsageOrProjectUnknownValues(t *testing.T) {
 		t.Fatalf("invalid tier or text usage leaked into media projection: %+v", b)
 	}
 }
+
+func TestAdminBillingLegacyConfirmationPreservesOriginalResponsePricing(t *testing.T) {
+	tier := "standard"
+	e := adminBillingEvidence{unit: "token", basis: "response_usage", input: "31", output: "8", hasDue: true, confirmedTier: &tier}
+	b, reason := e.project("text", "provider-1", "settled", "settled")
+	if b == nil || b.PricingMode != "token" || b.BillingBasis != "response_usage" || !b.StatementConfirmed || b.UsageSource != "statement" || reason != "" {
+		t.Fatalf("incorrect legacy settlement evidence: %+v (%s)", b, reason)
+	}
+}
