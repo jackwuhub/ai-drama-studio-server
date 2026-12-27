@@ -42,9 +42,21 @@ ln -sfn "$next" current-website.next
 mv -Tf current-website.next current-website
 sudo -n nginx -t
 sudo -n systemctl reload nginx
-curl -fsS --noproxy '*' --max-time 15 --resolve www.yuchuangworks.com:443:127.0.0.1 https://www.yuchuangworks.com/ >/dev/null
-redirect=$(curl -sS --noproxy '*' --max-time 15 --resolve yuchuangworks.com:443:127.0.0.1 -o /dev/null -w '%{http_code} %{redirect_url}' 'https://yuchuangworks.com/docs.html?check=1')
-test "$redirect" = '308 https://www.yuchuangworks.com/docs.html?check=1'
+# Reload signals the master before new workers necessarily accept connections.
+ready=0
+for attempt in {1..10}; do
+  if curl -fsS --noproxy '*' --max-time 3 --resolve www.yuchuangworks.com:443:127.0.0.1 https://www.yuchuangworks.com/ >/dev/null &&
+     redirect=$(curl -sS --noproxy '*' --max-time 3 --resolve yuchuangworks.com:443:127.0.0.1 -o /dev/null -w '%{http_code} %{redirect_url}' 'https://yuchuangworks.com/docs.html?check=1') &&
+     test "$redirect" = '308 https://www.yuchuangworks.com/docs.html?check=1'; then
+    ready=1
+    break
+  fi
+  if test "$attempt" -lt 10; then sleep 1; fi
+done
+if test "$ready" != 1; then
+  printf '官网验收失败：裸域名最后一次响应 %s\n' "${redirect:-未取得}" >&2
+  false
+fi
 trap - ERR
 rm -f "$backup"
 echo "官网已激活：$release"
