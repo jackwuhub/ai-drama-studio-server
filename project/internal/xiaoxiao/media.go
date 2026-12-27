@@ -50,7 +50,11 @@ func (c *Client) DownloadImageResult(ctx context.Context, model, raw string, hos
 	}
 	req.Header.Set("Authorization", "Bearer "+c.token)
 	req.Header.Set("Accept", "image/png, image/jpeg, image/webp, image/gif")
-	client := *c.http
+	transport := c.imageHTTP
+	if transport == nil {
+		transport = c.http
+	}
+	client := *transport
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resp, err := client.Do(req)
 	if err != nil {

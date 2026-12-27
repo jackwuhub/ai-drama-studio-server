@@ -15,6 +15,17 @@ import (
 	"ai-drama-studio-server/internal/upstreammedia"
 )
 
+func TestOfficialImageDownloadsUseDedicatedNonMultiplexedTransport(t *testing.T) {
+	c, err := NewClient("fixture-key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := c.imageHTTP.Transport.(*http.Transport)
+	if c.imageHTTP.Transport == c.http.Transport || tr.Proxy != nil || !tr.DisableKeepAlives || !tr.Protocols.HTTP1() || tr.Protocols.HTTP2() {
+		t.Fatal("hedged image downloads must use isolated HTTPS connections")
+	}
+}
+
 func TestMediaErrorRetainsExplicitTaskIdentity(t *testing.T) {
 	c := fixtureClient(t, nil, func(req *http.Request) (*http.Response, error) {
 		return fixtureResponse(http.StatusUnprocessableEntity, `{"task_id":"task_123","error":{"code":"invalid","message":"invalid input"}}`), nil

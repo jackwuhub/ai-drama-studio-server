@@ -54,6 +54,7 @@ func (e HTTPErrorResponse) Unwrap() []error {
 type Client struct {
 	token      string
 	http       *http.Client
+	imageHTTP  *http.Client
 	mediaHosts []string
 	fetchMedia mediaFetcher
 }
@@ -84,7 +85,11 @@ func NewClientWithMediaHosts(token string, hosts []string, wrap ...func(http.Rou
 	if err != nil {
 		return nil, err
 	}
-	return &Client{token: token, mediaHosts: hosts, fetchMedia: downloadMedia, http: client}, nil
+	imageHTTP, err := newHTTPClientWithOptions(wrap, true)
+	if err != nil {
+		return nil, err
+	}
+	return &Client{token: token, mediaHosts: hosts, fetchMedia: downloadMedia, http: client, imageHTTP: imageHTTP}, nil
 }
 
 func validToken(token string) bool {
@@ -100,8 +105,19 @@ func validToken(token string) bool {
 }
 
 func newHTTPClient(wrap []func(http.RoundTripper) http.RoundTripper) (*http.Client, error) {
+	return newHTTPClientWithOptions(wrap, false)
+}
+
+func newHTTPClientWithOptions(wrap []func(http.RoundTripper) http.RoundTripper, imageDownload bool) (*http.Client, error) {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.Proxy = nil
+	if imageDownload {
+		// A hedged file transfer must use a different TCP connection, not
+		// another HTTP/2 stream on the same potentially throttled connection.
+		tr.Protocols = new(http.Protocols)
+		tr.Protocols.SetHTTP1(true)
+		tr.DisableKeepAlives = true
+	}
 	client := &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	if len(wrap) > 0 && wrap[0] != nil {
 		client.Transport = wrap[0](client.Transport)
