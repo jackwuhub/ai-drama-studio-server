@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"ai-drama-studio-server/internal/jobs"
+	"ai-drama-studio-server/internal/models"
+	"ai-drama-studio-server/internal/pricing"
 	"ai-drama-studio-server/internal/wallet"
 	"github.com/jackc/pgx/v5"
 )
@@ -50,6 +52,7 @@ const dispatchProvenanceSQL = `(` + hasJobBillingSnapshotSQL + ` OR c.dispatch_r
 const dispatchPriceJoinSQL = `p.id=j.price_version_id AND p.offering_id=j.offering_id`
 const dispatchPriceAvailableSQL = `(` + hasJobBillingSnapshotSQL + ` OR p.id IS NOT NULL)`
 const dispatchPriceSourceSQL = `COALESCE(p.upstream_reference,` + jobBillingSnapshotSQL + `->'upstream_reference')`
+const dispatchPriceRuleSQL = `COALESCE(p.pricing_rule,` + jobBillingSnapshotSQL + `->'pricing_rule')`
 const dispatchResponsePricedSQL = `COALESCE(` + dispatchPriceSourceSQL + `->>'billing_mode','') = 'response_usage'`
 const dispatchStatementPricedSQL = `(to_jsonb(c)->>'xiaoxiao_statement_quota_per_cny' IS NOT NULL)`
 
@@ -61,6 +64,11 @@ const dispatchLedgerPricedSQL = `(NOT (` + dispatchResponsePricedSQL + `) AND CO
 const needsWorkerBillSQL = `(j.status='settlement_pending' AND NULLIF(c.upstream_request_id,'') IS NOT NULL
 	AND NOT (` + dispatchResponsePricedSQL + ` OR ` + dispatchStatementPricedSQL + `) AND to_regclass('public.unconfirmed_submission_checks') IS NOT NULL)`
 const pendingCacheSQL = `(c.observed_result->>'image_cache_pending'='true' OR c.observed_result->>'video_cache_pending'='true')`
+
+const (
+	responseBillingLane = "response_billing"
+	statementBillLane   = "billing" // Also retains non-Xiaoxiao provider-ledger work.
+)
 
 func (r repository) pendingDispatches(ctx context.Context, after string) ([]pendingDispatch, error) {
 	return r.pendingDispatchLane(ctx, after, "")
@@ -76,41 +84,35 @@ func (r repository) pendingDispatchLaneForScope(ctx context.Context, after, lane
 	switch lane {
 	case "delivery":
 		filter = ` AND (c.observed_result IS NULL OR ` + pendingCacheSQL + `)`
-	case "billing":
-		filter = ` AND (
-          ((c.observed_result IS NOT NULL OR (` + dispatchStatementPricedSQL + `
-             AND NULLIF(c.upstream_request_id,'') IS NOT NULL))
-           AND (NOT (` + dispatchStatementPricedSQL + `) OR NOT (
-             EXISTS (SELECT 1 FROM public.wallet_ledger l WHERE l.user_id=j.user_id AND l.source_id=j.id AND l.entry_type='generation_charge')
-             AND EXISTS (SELECT 1 FROM public.xiaoxiao_statement_confirmations f WHERE f.call_id=c.id)))
-           AND (NOT (` + dispatchStatementPricedSQL + `) OR c.xiaoxiao_statement_checked_at IS NULL OR
-             ((NULLIF(c.upstream_request_id,'') IS NOT NULL OR ` + mediaTaskIDSQL + ` IS NOT NULL) AND c.xiaoxiao_statement_checked_at <= statement_timestamp()-` + xiaoxiaoStatementRetryIntervalSQL + `)))
-          OR (j.status='failed' AND (j.error_code='DELIVERY_DEADLINE_EXCEEDED' OR c.status='failed') AND ` + dispatchStatementPricedSQL + `
-             AND (NULLIF(c.upstream_request_id,'') IS NOT NULL OR ` + mediaTaskIDSQL + ` IS NOT NULL)
-             AND (c.xiaoxiao_statement_checked_at IS NULL OR c.xiaoxiao_statement_checked_at <= statement_timestamp()-` + xiaoxiaoStatementRetryIntervalSQL + `)
-             AND NOT EXISTS (SELECT 1 FROM public.xiaoxiao_statement_confirmations f WHERE f.call_id=c.id))
-          OR (j.status IN ('running','submit_unknown') AND j.capability IN ('video_generation','image_generation','image_edit') AND ` + dispatchStatementPricedSQL + `
-             AND ` + mediaTaskIDSQL + ` IS NOT NULL
-             AND NOT EXISTS (SELECT 1 FROM public.wallet_ledger l WHERE l.user_id=j.user_id AND l.source_id=j.id AND l.entry_type='generation_charge'))
-        ) AND NOT (` + dispatchStatementPricedSQL + ` AND ` + dispatchStatementFinalSQL + `)`
+	case responseBillingLane:
+		filter = ` AND c.observed_result IS NOT NULL AND c.observed_result->>'operator_confirmed' IS DISTINCT FROM 'true'
+		 AND ((` + dispatchStatementPricedSQL + ` AND j.due_points IS NULL
+		   AND NOT EXISTS (SELECT 1 FROM public.xiaoxiao_statement_confirmations f WHERE f.call_id=c.id)
+		   AND NOT EXISTS (SELECT 1 FROM public.wallet_ledger l WHERE l.user_id=j.user_id AND l.source_id=j.id AND l.entry_type='generation_charge'))
+		  OR (NOT ` + dispatchStatementPricedSQL + ` AND (` + dispatchResponsePricedSQL + `) AND ` + pendingCacheSQL + ` IS NOT TRUE))`
 		limit = billingBatchSize
-	}
-	if lane == "billing" {
-		filter += ` AND (` + pendingCacheSQL + ` IS NOT TRUE OR ` + dispatchStatementPricedSQL + `)`
+	case statementBillLane:
+		filter = ` AND ((` + dispatchStatementPricedSQL + `
+		 AND (NULLIF(c.upstream_request_id,'') IS NOT NULL OR ` + mediaTaskIDSQL + ` IS NOT NULL)
+		 AND (c.xiaoxiao_statement_checked_at IS NULL OR c.xiaoxiao_statement_checked_at <= statement_timestamp()-` + xiaoxiaoStatementRetryIntervalSQL + `)
+		 AND NOT ` + dispatchStatementFinalSQL + `)
+		 OR (NOT ` + dispatchStatementPricedSQL + ` AND NOT (` + dispatchResponsePricedSQL + `)
+		  AND c.observed_result IS NOT NULL AND ` + pendingCacheSQL + ` IS NOT TRUE))`
+		limit = billingBatchSize
 	}
 	rows, err := r.tx.Query(ctx, `SELECT j.id::text,j.user_id::text
 		FROM public.generation_jobs j JOIN public.upstream_calls c ON c.job_id=j.id AND c.sequence_no=1
 		LEFT JOIN public.price_versions p ON `+dispatchPriceJoinSQL+`
 		WHERE j.reservation_id IS NULL AND j.error_code IS DISTINCT FROM 'DELIVERY_TIMEOUT_SETTLEMENT_ABORTED'
 		AND NOT (j.status='failed' AND c.reconciliation_status='not_required') AND `+dispatchProvenanceSQL+`
-		AND (j.status IN ('running','settlement_pending','submit_unknown') OR (j.status='succeeded' AND $4='billing' AND `+dispatchStatementPricedSQL+`)
+		AND (j.status IN ('running','settlement_pending','submit_unknown') OR (j.status='succeeded' AND $4 IN ('billing','response_billing') AND `+dispatchStatementPricedSQL+`)
           OR (j.status='succeeded' AND $4='delivery' AND `+pendingCacheSQL+`)
-          OR (j.status='failed' AND (j.error_code='DELIVERY_DEADLINE_EXCEEDED' OR c.status='failed') AND $4='billing' AND `+dispatchStatementPricedSQL+`))
+          OR (j.status='failed' AND (j.error_code='DELIVERY_DEADLINE_EXCEEDED' OR c.status='failed') AND $4 IN ('billing','response_billing') AND `+dispatchStatementPricedSQL+`))
 		AND NOT `+needsWorkerBillSQL+`
 		AND (c.observed_result IS NOT NULL OR (`+mediaTaskIDSQL+` IS NOT NULL AND j.capability <> 'text')
 		 OR (`+dispatchStatementPricedSQL+` AND NULLIF(c.upstream_request_id,'') IS NOT NULL AND $4='billing'))`+filter+`
 		AND (NULLIF($1,'')::uuid IS NULL OR j.id>NULLIF($1,'')::uuid)
-		AND ($3='' OR (c.credential_scope=$3 AND `+dispatchStatementPricedSQL+`))
+		AND ($3='' OR (c.credential_scope=$3 AND (`+dispatchStatementPricedSQL+` OR (`+dispatchResponsePricedSQL+`))))
 		ORDER BY j.id LIMIT $2`, after, limit, scope, lane)
 	if err != nil {
 		return nil, err
@@ -129,10 +131,13 @@ func (r repository) pendingDispatchLaneForScope(ctx context.Context, after, lane
 
 func (r repository) readDispatch(ctx context.Context, userID, keyID, jobID string, _ bool) (dispatchRecord, error) {
 	var d dispatchRecord
+	var responseSource, responseRule json.RawMessage
 	d.JobID = jobID
 	err := r.tx.QueryRow(ctx, `SELECT c.id::text,j.capability,c.upstream_model_id,j.status,
 		COALESCE(NULLIF(c.upstream_request_id,''),NULLIF(j.upstream_request_id,''),''),COALESCE(`+mediaTaskIDSQL+`,''),c.credential_scope,
-		c.dispatch_pricing,CASE WHEN `+dispatchResponsePricedSQL+` THEN c.dispatch_constraints || jsonb_build_object('billing_mode','response_usage','response_billing_unit',COALESCE(to_jsonb(p)->>'billing_unit',`+jobBillingSnapshotSQL+`->>'billing_unit')) ELSE c.dispatch_constraints END,j.validated_parameters,c.observed_result,
+		c.dispatch_pricing,CASE WHEN `+dispatchResponsePricedSQL+` THEN c.dispatch_constraints || jsonb_build_object(
+		 'billing_mode',CASE WHEN `+dispatchStatementPricedSQL+` THEN 'xiaoxiao_statement' ELSE 'response_usage' END,
+		 'response_billing_unit',COALESCE(to_jsonb(p)->>'billing_unit',`+jobBillingSnapshotSQL+`->>'billing_unit')) ELSE c.dispatch_constraints END,j.validated_parameters,c.observed_result,
 		NULL::bytea,c.consume_raw::text,c.refund_raw::text,
 		COALESCE(j.capability IN ('image_generation','image_edit','video_generation') AND j.status IN ('succeeded','settlement_pending','running')
 		 AND NULLIF(j.result_reference,'') = (c.observed_result->>'Reference')
@@ -144,15 +149,34 @@ func (r repository) readDispatch(ctx context.Context, userID, keyID, jobID strin
 		`+needsWorkerBillSQL+`,CASE WHEN `+dispatchStatementPricedSQL+` THEN jsonb_build_object(
 		 'quota_per_cny',to_jsonb(c)->'xiaoxiao_statement_quota_per_cny','markup_percent',`+dispatchPriceSourceSQL+`->>'xiaoxiao_statement_markup_percent',
 		 'configured_provisional',COALESCE(`+dispatchPriceSourceSQL+`->'platform_configured_settlement','false'::jsonb)) END,
-		EXISTS (SELECT 1 FROM public.xiaoxiao_statement_confirmations f WHERE f.call_id=c.id)
+		EXISTS (SELECT 1 FROM public.xiaoxiao_statement_confirmations f WHERE f.call_id=c.id),
+		CASE WHEN (`+dispatchResponsePricedSQL+`) AND `+dispatchStatementPricedSQL+` THEN `+dispatchPriceSourceSQL+` END,
+		CASE WHEN (`+dispatchResponsePricedSQL+`) AND `+dispatchStatementPricedSQL+` THEN `+dispatchPriceRuleSQL+` END
 		FROM public.generation_jobs j JOIN public.upstream_calls c ON c.job_id=j.id AND c.sequence_no=1
 		LEFT JOIN public.price_versions p ON `+dispatchPriceJoinSQL+`
 		WHERE j.id=$1 AND j.user_id=$2 AND ($3::text='' OR j.api_key_id=NULLIF($3,'')::uuid)
 		AND `+dispatchProvenanceSQL+` AND `+dispatchPriceAvailableSQL, jobID, userID, keyID).
 		Scan(&d.CallID, &d.Capability, &d.Model, &d.Status, &d.RequestID, &d.TaskID, &d.Scope,
-			&d.Catalog, &d.Constraints, &d.RequestParameters, &d.Observation, &d.Inline, &d.Consume, &d.Refund, &d.Downloadable, &d.LedgerPriced, &d.BillPosted, &d.NeedsWorkerBill, &d.XiaoxiaoTerms, &d.StatementConfirmed)
+			&d.Catalog, &d.Constraints, &d.RequestParameters, &d.Observation, &d.Inline, &d.Consume, &d.Refund, &d.Downloadable, &d.LedgerPriced, &d.BillPosted, &d.NeedsWorkerBill, &d.XiaoxiaoTerms, &d.StatementConfirmed,
+			&responseSource, &responseRule)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return d, jobs.ErrNotFound
+	}
+	// A response-priced version with frozen call quota is an admitted
+	// statement job. Preserve the immutable price version and validate all
+	// reference/markup evidence before constructing its runtime terms.
+	if err == nil && d.XiaoxiaoTerms != nil && len(responseSource) != 0 {
+		var source models.PriceSource
+		var rule pricing.Rule
+		if json.Unmarshal(responseSource, &source) != nil || json.Unmarshal(responseRule, &rule) != nil {
+			return d, ErrEvidence
+		}
+		source, ok := statementSettlementSource(d.Scope, d.Constraints, source, rule)
+		if !ok {
+			return d, ErrEvidence
+		}
+		d.XiaoxiaoTerms.Markup, _ = source.XiaoxiaoStatementPercent()
+		d.XiaoxiaoTerms.ConfiguredProvisional = source.PlatformConfiguredSettlement
 	}
 	return d, err
 }

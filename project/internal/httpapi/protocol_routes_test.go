@@ -110,6 +110,23 @@ func TestPendingUsageIsNotReportedAsQuotaExhaustion(t *testing.T) {
 	}
 }
 
+func TestUnavailableXiaoxiaoBillingTermsAreNotAnInputError(t *testing.T) {
+	err := generation.ErrXiaoxiaoBillingTermsUnavailable
+	status, code, message := generationErrorDetails(err)
+	if status != http.StatusServiceUnavailable || code != "MODEL_BILLING_UNAVAILABLE" || !strings.Contains(message, "联系运营") {
+		t.Fatalf("unexpected browser error: %d %s %s", status, code, message)
+	}
+	r := protocolTestRouter(t, func(context.Context, generation.SubmitRequest, func([]byte) error) (generation.SubmitResult, error) {
+		return generation.SubmitResult{}, err
+	})
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, protocolTestRequest("/v1/chat/completions", chatRequest))
+	if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), `"code":"model_billing_unavailable"`) ||
+		!strings.Contains(w.Body.String(), "Contact the platform operator") || strings.Contains(w.Body.String(), "reference tariff") {
+		t.Fatalf("unexpected protocol error: %d %s", w.Code, w.Body)
+	}
+}
+
 func TestChatAdapterReportsRejectedField(t *testing.T) {
 	r := protocolTestRouter(t, func(_ context.Context, _ generation.SubmitRequest, _ func([]byte) error) (generation.SubmitResult, error) {
 		return generation.SubmitResult{}, &generation.TextParameterError{Param: "tools", Message: "Tool calling is not supported by this adapter."}

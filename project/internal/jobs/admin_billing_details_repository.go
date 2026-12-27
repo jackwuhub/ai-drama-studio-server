@@ -1,11 +1,9 @@
 package jobs
 
 import (
-	"context"
-	"errors"
 	"regexp"
 
-	"github.com/jackc/pgx/v5"
+	"ai-drama-studio-server/internal/jobstate"
 )
 
 // Select individual scalar facts, never entire snapshots or usage documents.
@@ -31,19 +29,13 @@ const adminBillingColumns = `,
  ELSE COALESCE(d.observed_result->>'input_tokens','') END ELSE '' END,
  CASE WHEN j.capability='text' THEN CASE WHEN ` + adminStatementUsageSQL + ` IS NOT NULL
  THEN COALESCE(` + adminStatementUsageSQL + `->>'completion_tokens','')
- ELSE COALESCE(d.observed_result->>'output_tokens','') END ELSE '' END,
- COALESCE(to_jsonb(d)->>'xiaoxiao_statement_quota_per_cny' IS NOT NULL,false),
- job_state.settlement_status,
- j.due_points IS NOT NULL,
- COALESCE(to_jsonb(d)->>'reconciliation_status'='matched',false),
- COALESCE((SELECT COALESCE(cp.billing_unit,cfg.billing_unit)` + adminCurrentPriceFrom + `), ''),
- COALESCE((SELECT COALESCE(cp.upstream_reference,cfg.upstream_reference)->>'billing_mode'` + adminCurrentPriceFrom + `), '')`
-
-// The confirmation table exists whenever the frozen statement quota column is
-// populated. Match the exact current call and request, never a time window.
-const confirmedStatementTierSQL = `SELECT COALESCE(f.matched_tier,'') FROM public.upstream_calls d
- JOIN public.xiaoxiao_statement_confirmations f ON f.call_id=d.id AND f.request_id=d.upstream_request_id
- WHERE d.job_id=$1::uuid AND d.sequence_no=1`
+  ELSE COALESCE(d.observed_result->>'output_tokens','') END ELSE '' END,
+  COALESCE(to_jsonb(d)->>'xiaoxiao_statement_quota_per_cny' IS NOT NULL,false),
+  j.due_points IS NOT NULL,
+  (SELECT COALESCE(f.matched_tier,'') FROM public.xiaoxiao_statement_confirmations f
+    WHERE ` + jobstate.XiaoxiaoStatementMatch + `),
+  COALESCE((SELECT COALESCE(cp.billing_unit,cfg.billing_unit)` + adminCurrentPriceFrom + `), ''),
+  COALESCE((SELECT COALESCE(cp.upstream_reference,cfg.upstream_reference)->>'billing_mode'` + adminCurrentPriceFrom + `), '')`
 
 type AdminBillingDetails struct {
 	CurrentPricingMode  string  `json:"current_pricing_mode,omitempty"`
@@ -62,17 +54,18 @@ type adminBillingEvidence struct {
 	unit, basis, input, output string
 	currentUnit, currentBasis  string
 	statement                  bool
-	settlementStatus           string
-	hasDue, matched            bool
+	hasDue                     bool
+	confirmedTier              *string
 }
 
 func (e *adminBillingEvidence) scanTargets() []any {
-	return []any{&e.unit, &e.basis, &e.input, &e.output, &e.statement, &e.settlementStatus, &e.hasDue, &e.matched, &e.currentUnit, &e.currentBasis}
+	return []any{&e.unit, &e.basis, &e.input, &e.output, &e.statement, &e.hasDue, &e.confirmedTier, &e.currentUnit, &e.currentBasis}
 }
 
 var billingTier = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`)
 
-func (e adminBillingEvidence) project(typ, requestID string, confirmed bool, tier string) (*AdminBillingDetails, string) {
+func (e adminBillingEvidence) project(typ, requestID, settlementStatus, stage string) (*AdminBillingDetails, string) {
+	confirmed := e.confirmedTier != nil
 	var details AdminBillingDetails
 	switch e.currentUnit {
 	case "request", "image", "second", "token", "tiered":
@@ -108,13 +101,17 @@ func (e adminBillingEvidence) project(typ, requestID string, confirmed bool, tie
 	}
 	if confirmed {
 		details.StatementConfirmed = true
-		if billingTier.MatchString(tier) {
-			details.MatchedTier = tier
+		if billingTier.MatchString(*e.confirmedTier) {
+			details.MatchedTier = *e.confirmedTier
 		}
 	}
 	var reason string
-	switch e.settlementStatus {
-	case "pending", "awaiting_bill", "awaiting_evidence":
+	switch {
+	case stage == "awaiting_accounting" && settlementStatus == "settled":
+		reason = "awaiting_final_verification"
+	case stage == "awaiting_calculation" && confirmed:
+		reason = "awaiting_charge"
+	case settlementStatus == "pending" || settlementStatus == "awaiting_bill" || settlementStatus == "awaiting_evidence":
 		switch {
 		case e.statement && confirmed && e.hasDue:
 			reason = "awaiting_charge"
@@ -130,18 +127,4 @@ func (e adminBillingEvidence) project(typ, requestID string, confirmed bool, tie
 		return nil, reason
 	}
 	return &details, reason
-}
-
-func (r readRepository) projectAdminBilling(ctx context.Context, j *AdminMediaDetail, e adminBillingEvidence) error {
-	var tier string
-	var confirmed bool
-	if e.statement && e.matched && j.UpstreamRequestID != "" {
-		err := r.q.QueryRow(ctx, confirmedStatementTierSQL, j.ID).Scan(&tier)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return err
-		}
-		confirmed = err == nil
-	}
-	j.BillingDetails, j.SettlementReason = e.project(j.Type, j.UpstreamRequestID, confirmed, tier)
-	return nil
 }

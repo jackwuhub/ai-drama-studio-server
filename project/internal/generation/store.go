@@ -17,9 +17,10 @@ import (
 )
 
 var (
-	ErrQuoteUsageUnavailable = errors.New("quote has no independently verified, persisted expected and maximum billable usage")
-	ErrStoreInput            = errors.New("invalid generation reservation input")
-	ErrStoreConflict         = errors.New("generation idempotency key or quote already used")
+	ErrQuoteUsageUnavailable           = errors.New("quote has no independently verified, persisted expected and maximum billable usage")
+	ErrStoreInput                      = errors.New("invalid generation reservation input")
+	ErrStoreConflict                   = errors.New("generation idempotency key or quote already used")
+	ErrXiaoxiaoBillingTermsUnavailable = errors.New("set the saved upstream reference tariff and markup for this Xiaoxiao model")
 )
 
 var storeUUID = regexp.MustCompile(`^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$`)
@@ -155,6 +156,9 @@ func (s Store) AdmitPostpayTx(ctx context.Context, tx pgx.Tx, req PostpayRequest
 		if err := job.useActivation(req, activation, offeringID); err != nil {
 			return job, err
 		}
+		if err := job.freezeNewXiaoxiaoBilling(req.xiaoxiaoQuotaPerCNY); err != nil {
+			return job, err
+		}
 	}
 	if upscale {
 		// This legacy route is billed by source duration. Neither the output
@@ -279,11 +283,7 @@ func (s Store) AdmitPostpayTx(ctx context.Context, tx pgx.Tx, req PostpayRequest
 		if err = r.postpayTarget(ctx, req, &job, now, &legacyMaximum); err != nil {
 			return job, err
 		}
-	}
-	// Legacy response-priced jobs may still settle, but admitting a new
-	// Xiaoxiao job requires explicitly saved statement pricing.
-	if job.CredentialScope == models.XiaoxiaoCatalogScope && job.priceSource.BillingMode == models.BillingXiaoxiaoStatement {
-		if err := job.freezeXiaoxiaoStatement(req.xiaoxiaoQuotaPerCNY); err != nil {
+		if err := job.freezeNewXiaoxiaoBilling(req.xiaoxiaoQuotaPerCNY); err != nil {
 			return job, err
 		}
 	}
@@ -343,6 +343,27 @@ func (s Store) AdmitPostpayTx(ctx context.Context, tx pgx.Tx, req PostpayRequest
 		}
 	}
 	return job, nil
+}
+
+func (job *PostpayJob) freezeNewXiaoxiaoBilling(quotaPerCNY uint64) error {
+	if job.CredentialScope != models.XiaoxiaoCatalogScope {
+		return nil
+	}
+	var platform struct {
+		Owned bool `json:"platform_owned"`
+	}
+	if json.Unmarshal(job.constraints, &platform) != nil {
+		return ErrAdmission
+	}
+	source, ok := job.priceSource.WithXiaoxiaoAdmissionTerms(job.Price.Rule, platform.Owned)
+	if !ok || !job.currentConfig || job.Price.ID == "" || job.Price.ID == job.activationID {
+		return ErrXiaoxiaoBillingTermsUnavailable
+	}
+	// Keep the original price version, its rule and dispatch constraints.
+	// Admission pins the conversion factor on the call; recovery reads the
+	// percentage from that same immutable price version, not current settings.
+	job.priceSource = source
+	return job.freezeXiaoxiaoStatement(quotaPerCNY)
 }
 
 func videoDurationAbsent(parameters json.RawMessage) bool {

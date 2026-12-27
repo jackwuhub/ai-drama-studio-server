@@ -242,8 +242,7 @@ func liveQueueProjection() string {
 	        OR NULLIF(to_jsonb(j)->>'upstream_task_id','') IS NOT NULL)))))
 	    AND state_evidence.statement_billing
 	    AND state_call.reconciliation_status IS DISTINCT FROM 'not_required'
-	    AND NOT (state_evidence.posted AND EXISTS (
-	      SELECT 1 FROM public.xiaoxiao_statement_confirmations f WHERE f.call_id=state_call.id))
+	    AND NOT ` + jobstate.XiaoxiaoFinalPosted + `
 	  THEN CASE WHEN j.due_points IS NOT NULL THEN 'pending'
 	            WHEN state_evidence.has_request THEN 'awaiting_bill' ELSE 'awaiting_evidence' END
 	  WHEN j.due_points IS NOT NULL AND NOT state_evidence.posted THEN 'pending'

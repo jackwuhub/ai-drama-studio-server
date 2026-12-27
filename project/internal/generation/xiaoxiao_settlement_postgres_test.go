@@ -18,6 +18,16 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+type responseFixtureDB struct{ tx pgx.Tx }
+
+func (db responseFixtureDB) Begin(ctx context.Context) (pgx.Tx, error) {
+	tx, err := db.tx.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return keyLiabilityFixtureTx{tx}, nil
+}
+
 // Exercise the real locking, settlement, wallet and Key SQL against temporary
 // relations. This test never sends a generation or provider status request.
 func TestXiaoxiaoHeldVideoSettlementPostgres(t *testing.T) {
@@ -307,6 +317,7 @@ func TestXiaoxiaoFinalStatementPostgres(t *testing.T) {
 		`CREATE TEMP TABLE xiaoxiao_statement_confirmations (call_id uuid PRIMARY KEY,request_id text UNIQUE,provider_model text,log_id bigint,quota bigint,
 		 quota_per_cny bigint,markup_percent numeric,final_points numeric(20,6),matched_tier text,refund_quota bigint DEFAULT 0)`,
 		`CREATE TEMP TABLE xiaoxiao_billing_adjustments (id uuid DEFAULT gen_random_uuid(),job_id uuid,call_id uuid,request_id text,net_quota bigint,refund_quota bigint,effective_points numeric,delta_points numeric,UNIQUE(call_id,net_quota,refund_quota))`,
+		`CREATE TEMP TABLE skill_continuity_recognitions (child_job_id uuid)`,
 	} {
 		if _, err = tx.Exec(ctx, sql); err != nil {
 			t.Fatal(err)
@@ -320,6 +331,7 @@ func TestXiaoxiaoFinalStatementPostgres(t *testing.T) {
 		competingCharges                               bool
 		expiredDelivery                                bool
 		legacyFrozenDue                                bool
+		frozenResponsePrice                            bool
 	}{
 		{name: "refund excess hold", initialWallet: "10", initialKey: "10", after: "9", charge: "1", quota: 400000},
 		{name: "collect top up", initialWallet: "10", initialKey: "10", after: "7", charge: "3", quota: 1200000},
@@ -333,6 +345,7 @@ func TestXiaoxiaoFinalStatementPostgres(t *testing.T) {
 		{name: "resume legacy confirmed but unposted due", initialWallet: "2.5", initialKey: "2.5", after: "-0.5", charge: "3", quota: 1200000, skipProvisional: true, legacyFrozenDue: true},
 		{name: "direct statement leaves pending delivery alone", initialWallet: "2.5", initialKey: "2.5", after: "-0.5", charge: "3", quota: 1200000, skipProvisional: true, pendingDelivery: true},
 		{name: "verified output with expired delivery can bill without restoring delivery", initialWallet: "2.5", initialKey: "2.5", after: "-0.5", charge: "3", quota: 1200000, expiredDelivery: true},
+		{name: "admitted statement from immutable response price", initialWallet: "10", initialKey: "10", after: "7", charge: "3", quota: 1200000, frozenResponsePrice: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture, err := tx.Begin(ctx)
@@ -357,11 +370,17 @@ func TestXiaoxiaoFinalStatementPostgres(t *testing.T) {
 			 VALUES ($1,$2,$3,'video_generation',$4,$5,'running',2.5,'task','request')`, testJob, testUser, testKey, testOffering, testPrice)
 			exec(`INSERT INTO pg_temp.upstream_calls (id,job_id,status,provider,credential_scope,upstream_task_id,upstream_request_id,upstream_model_id,xiaoxiao_statement_quota_per_cny)
 			 VALUES ($1,$2,'running','xiaoxiao','channel:xiaoxiao','task','request','h3-video',500000)`, testCall, testJob)
+			if tc.frozenResponsePrice {
+				exec(`UPDATE pg_temp.price_versions SET upstream_reference='{"provider":"platform","billing_mode":"response_usage",
+				 "platform_markup_percent":"25","platform_reference_rule":{"unit":"second","per_second":"0.4"}}'::jsonb`)
+				exec(`UPDATE pg_temp.upstream_calls SET dispatch_constraints='{"platform_owned":true,"billing_mode":"response_usage","response_billing_unit":"second"}'::jsonb`)
+			}
 			hold, _ := wallet.ParseAmount("2.5")
 			if err := wallet.HoldPostpayTx(ctx, db, testUser, testJob, hold); err != nil {
 				t.Fatal(err)
 			}
 			obs := observedGeneration{Usage: pricing.Usage{Seconds: 4}, RequestedSeconds: 5, Reference: "xiaoxiao-video:task"}
+			obs.VideoCompletionVerified = tc.frozenResponsePrice
 			d := dispatchRecord{JobID: testJob, CallID: testCall, Scope: models.XiaoxiaoCatalogScope, Capability: "video_generation", Model: "h3-video", RequestID: "request", TaskID: "task"}
 			raw, err := r.encodeObservation(ctx, &obs)
 			if err != nil {
@@ -378,6 +397,12 @@ func TestXiaoxiaoFinalStatementPostgres(t *testing.T) {
 			got, err := r.readDispatch(ctx, testUser, testKey, testJob, true)
 			if err != nil || !got.Downloadable || got.Status != "succeeded" || got.XiaoxiaoTerms == nil || got.XiaoxiaoTerms.Markup != "25" {
 				t.Fatalf("delivery should already be available: status=%s downloadable=%t err=%v", got.Status, got.Downloadable, err)
+			}
+			if tc.frozenResponsePrice {
+				contract, _, err := readContract(got)
+				if err != nil || contract.BillingMode != models.BillingXiaoxiaoStatement || !got.XiaoxiaoTerms.ConfiguredProvisional {
+					t.Fatalf("response price with admitted quota lost statement terms: %+v %v", got.XiaoxiaoTerms, err)
+				}
 			}
 			provisionalWallet, otherKeyConsumption := tc.initialWallet, 0
 			if tc.competingCharges {
@@ -524,4 +549,46 @@ func TestXiaoxiaoFinalStatementPostgres(t *testing.T) {
 			}
 		})
 	}
+	t.Run("legacy text uses only frozen response pricing", func(t *testing.T) {
+		fixture, err := tx.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer fixture.Rollback(context.Background())
+		exec := func(sql string, args ...any) {
+			t.Helper()
+			if _, err := fixture.Exec(ctx, sql, args...); err != nil {
+				t.Fatal(err)
+			}
+		}
+		exec(`INSERT INTO pg_temp.users VALUES ($1)`, testUser)
+		exec(`INSERT INTO pg_temp.wallets (user_id,available_points) VALUES ($1,10)`, testUser)
+		exec(`INSERT INTO pg_temp.price_versions VALUES ($1,$2,'token','{"unit":"token","per_1000_uncached_input":"1","per_1000_output":"2","per_1000_cache_read":"0","per_1000_cache_write":"0"}',
+		 '{"provider":"platform","billing_mode":"response_usage","platform_markup_percent":"25"}')`, testPrice, testOffering)
+		exec(`INSERT INTO pg_temp.generation_jobs (id,user_id,capability,offering_id,price_version_id,status,upstream_request_id)
+		 VALUES ($1,$2,'text',$3,$4,'running','frozen-request')`, testJob, testUser, testOffering, testPrice)
+		exec(`INSERT INTO pg_temp.upstream_calls (id,job_id,status,provider,credential_scope,upstream_model_id,upstream_request_id,dispatch_constraints,observed_result)
+		 VALUES ($1,$2,'running','xiaoxiao','channel:xiaoxiao','frozen-model','frozen-request','{"platform_owned":true}',
+		 '{"Usage":{"UncachedInput":500,"Output":250},"input_tokens":500,"output_tokens":250}')`, testCall, testJob)
+		s := &Service{DB: responseFixtureDB{fixture}, XiaoxiaoOnly: true} // No provider exit configured.
+		if items, err := s.pendingReconciliation(ctx, "", statementBillLane); err != nil || len(items) != 0 {
+			t.Fatalf("no statement terms may be inferred for the historical job: %+v %v", items, err)
+		}
+		if items, err := s.pendingReconciliation(ctx, "", responseBillingLane); err != nil || len(items) != 1 || items[0].JobID != testJob {
+			t.Fatalf("response job was missed by the Xiaoxiao-only scan: %+v %v", items, err)
+		}
+		for range 2 {
+			if _, err := s.refreshDispatch(ctx, testUser, "", dispatchRecord{JobID: testJob}, responseBillingLane); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var correct bool
+		err = fixture.QueryRow(ctx, `SELECT j.status='succeeded' AND j.charged_points=1 AND u.source='upstream_response'
+		 AND w.available_points=9 AND (SELECT count(*) FROM pg_temp.wallet_ledger WHERE entry_type='generation_charge')=1
+		 AND NOT EXISTS(SELECT 1 FROM pg_temp.xiaoxiao_statement_confirmations)
+		 FROM pg_temp.generation_jobs j JOIN pg_temp.usage_records u ON u.job_id=j.id JOIN pg_temp.wallets w ON w.user_id=j.user_id`).Scan(&correct)
+		if err != nil || !correct {
+			t.Fatalf("legacy charge should be the frozen rate, not that rate plus markup: %v", err)
+		}
+	})
 }

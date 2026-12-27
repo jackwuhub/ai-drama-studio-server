@@ -379,6 +379,8 @@ func protocolGenerationError(err error) (int, string, string) {
 		return http.StatusBadRequest, "streaming_unavailable", "Streaming Messages requires a model with native Anthropic transport. Set stream to false for this model."
 	case errors.Is(err, generation.ErrModelStreamingUnavailable):
 		return http.StatusBadRequest, "streaming_unavailable", "This model does not support streaming on this endpoint. Set stream to false or select a streaming-capable model."
+	case errors.Is(err, generation.ErrXiaoxiaoBillingTermsUnavailable):
+		return status, "model_billing_unavailable", "The model is temporarily unavailable. Contact the platform operator to verify its billing configuration."
 	case errors.Is(err, generation.ErrAdmission), errors.Is(err, apikey.ErrModel), errors.Is(err, models.ErrPublicModelNotFound):
 		return http.StatusNotFound, "model_not_found", "The model is unavailable for this API key and capability."
 	case code == "SKILL_OPTION_UNAVAILABLE":

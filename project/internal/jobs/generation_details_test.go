@@ -76,11 +76,11 @@ func TestAdminMediaDetailReadScopeAndProjection(t *testing.T) {
 
 func TestAdminGenerationDetailExposesUpstreamIDForText(t *testing.T) {
 	const id = "00000000-0000-0000-0000-000000000010"
-	q := &mockQueryer{detail: mockReadRow{id, "text", "provider-1", true, true, "submit_unknown", "unconfirmed", "response_incomplete", "submission_unconfirmed", "token", "response_usage", "14", "0", false, "awaiting_evidence", false, false, "token", "response_usage"}}
+	q := &mockQueryer{detail: mockReadRow{id, "text", "provider-1", true, true, "submit_unknown", "unconfirmed", "response_incomplete", "submission_unconfirmed", "awaiting_calculation", "awaiting_evidence", "token", "response_usage", "14", "0", false, false, (*string)(nil), "token", "response_usage"}}
 	s := NewWithQueryer(&pgxpool.Pool{}, q)
 	detail, err := s.AdminGenerationDetail(t.Context(), id)
 	if err != nil || q.query != adminUpstreamDetailSQL || q.calls != 1 || detail.UpstreamRequestID != "provider-1" || !detail.CanManuallySettle || !detail.CanClose || detail.Details != nil ||
-		detail.Status != "submit_unknown" || detail.DeliveryStatus != "unconfirmed" || detail.StatusReason != "response_incomplete" || detail.ReviewReason != "submission_unconfirmed" {
+		detail.Status != "submit_unknown" || detail.DeliveryStatus != "unconfirmed" || detail.StatusReason != "response_incomplete" || detail.ReviewReason != "submission_unconfirmed" || detail.BillingStage != "awaiting_calculation" || detail.SettlementStatus != "awaiting_evidence" {
 		t.Fatalf("unexpected text detail: %+v, %v", detail, err)
 	}
 	if b := detail.BillingDetails; b == nil || b.PricingMode != "token" || b.UsageSource != "response" || *b.InputTokens != 14 || *b.OutputTokens != 0 || *b.TotalTokens != 14 || detail.SettlementReason != "awaiting_evidence" {

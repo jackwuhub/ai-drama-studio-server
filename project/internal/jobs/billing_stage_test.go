@@ -32,44 +32,57 @@ func TestAdminBillingStagePostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(context.Background())
-	if _, err := tx.Exec(ctx, "CREATE TEMP TABLE billing_confirmations(call_id integer,request_id text,provider_model text)"); err != nil {
+	if _, err := tx.Exec(ctx, `CREATE TEMP TABLE xiaoxiao_statement_confirmations(call_id int,request_id text,quota_per_cny bigint,final_points numeric);
+	  INSERT INTO xiaoxiao_statement_confirmations VALUES (1,'request',500000,2),(3,'wrong-request',500000,2),(4,'request',400000,2),(5,'request',500000,0);
+	  CREATE TEMP TABLE xiaoxiao_billing_adjustments(id int,job_id int,call_id int,request_id text);
+	  CREATE TEMP TABLE wallet_ledger(source_id int,entry_type text,user_id int,delta_available numeric,delta_reserved numeric);
+	  INSERT INTO xiaoxiao_billing_adjustments VALUES (6,3,1,'request');
+	  INSERT INTO wallet_ledger VALUES (6,'generation_statement_adjustment',1,1,0);`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := tx.Exec(ctx, "INSERT INTO billing_confirmations VALUES (1,'request','model')"); err != nil {
-		t.Fatal(err)
-	}
-	stage := strings.ReplaceAll(adminBillingStageSQL, "public.xiaoxiao_statement_confirmations", "billing_confirmations")
+	const from = ` FROM (SELECT $1::text settlement_status) job_state
+	CROSS JOIN (SELECT $2::boolean posted) state_evidence
+	CROSS JOIN (SELECT $3::integer id,'request'::text upstream_request_id,$4::text provider,$5::bigint xiaoxiao_statement_quota_per_cny,$6::text reconciliation_status) state_call
+	CROSS JOIN (SELECT $7::numeric charged_points, $8::int id, 1 user_id) j`
+	stage := strings.ReplaceAll(adminBillingStageSQL, "public.", "pg_temp.")
+	filter := strings.ReplaceAll(strings.ReplaceAll(adminBillingFilterSQL, "public.", "pg_temp."), "FILTER_PARAM", "$9")
 	for _, tc := range []struct {
-		status    string
-		statement bool
-		call      int
-		want      string
+		status, provider, reconciliation string
+		posted                           bool
+		call, points, job                int
+		quota                            *int64
+		want                             string
 	}{
-		{"processing", false, 1, "awaiting_calculation"},
-		{"awaiting_evidence", false, 1, "awaiting_calculation"},
-		{"awaiting_evidence", true, 2, "awaiting_accounting"},
-		{"awaiting_bill", true, 2, "awaiting_accounting"},
-		{"pending", false, 1, "awaiting_accounting"},
-		{"settled", true, 2, "awaiting_accounting"},
-		{"settled", true, 1, "settled"},
-		{"settled", false, 2, "settled"},
-		{"failed", true, 2, "failed"},
-		{"not_applicable", false, 2, "not_applicable"},
+		{"processing", "aicost", "pending", false, 2, 0, 1, nil, "awaiting_calculation"},
+		{"awaiting_bill", "xiaoxiao", "pending", false, 2, 0, 1, testStatementQuota(), "awaiting_calculation"},
+		{"pending", "xiaoxiao", "matched", false, 1, 0, 1, testStatementQuota(), "awaiting_calculation"},
+		{"pending", "aicost", "pending", false, 2, 0, 1, nil, "awaiting_accounting"},
+		{"settled", "xiaoxiao", "pending", false, 2, 0, 1, testStatementQuota(), "awaiting_calculation"},
+		{"settled", "xiaoxiao", "matched", true, 2, 2, 1, nil, "awaiting_accounting"}, // Historical response debit.
+		{"settled", "xiaoxiao", "matched", true, 1, 2, 1, testStatementQuota(), "settled"},
+		{"settled", "xiaoxiao", "matched", true, 3, 2, 1, testStatementQuota(), "awaiting_accounting"},
+		{"settled", "xiaoxiao", "matched", true, 4, 2, 1, testStatementQuota(), "awaiting_accounting"},
+		{"settled", "xiaoxiao", "pending", true, 1, 2, 1, testStatementQuota(), "awaiting_accounting"},
+		{"settled", "xiaoxiao", "matched", true, 1, 3, 1, testStatementQuota(), "awaiting_accounting"}, // Unposted final credit.
+		{"settled", "xiaoxiao", "matched", true, 1, 3, 3, testStatementQuota(), "settled"},             // Posted final credit.
+		{"settled", "xiaoxiao", "matched", true, 5, 0, 1, testStatementQuota(), "settled"},
+		{"settled", "xiaoxiao", "matched", false, 5, 0, 1, testStatementQuota(), "awaiting_calculation"}, // Zero is not evidence of posting.
+		{"settled", "aicost", "matched", true, 2, 2, 1, nil, "settled"},
+		{"failed", "xiaoxiao", "matched", true, 1, 2, 1, testStatementQuota(), "failed"},
+		{"not_applicable", "xiaoxiao", "not_required", false, 2, 0, 1, nil, "not_applicable"},
 	} {
-		query := `SELECT ` + stage + ` FROM (SELECT $1::text settlement_status) job_state
-   CROSS JOIN (SELECT $2::boolean statement_billing) state_evidence
-   CROSS JOIN (SELECT $3::integer id,'request'::text upstream_request_id,'model'::text upstream_model_id) state_call`
+		args := []any{tc.status, tc.posted, tc.call, tc.provider, tc.quota, tc.reconciliation, tc.points, tc.job}
 		var got string
-		if err := tx.QueryRow(ctx, query, tc.status, tc.statement, tc.call).Scan(&got); err != nil || got != tc.want {
+		if err := tx.QueryRow(ctx, "SELECT "+stage+from, args...).Scan(&got); err != nil || got != tc.want {
 			t.Fatalf("%+v: %s, %v", tc, got, err)
 		}
-		filter := strings.ReplaceAll(strings.ReplaceAll(adminBillingFilterSQL, "public.xiaoxiao_statement_confirmations", "billing_confirmations"), "FILTER_PARAM", "$4")
-		query = "SELECT " + filter + ` FROM (SELECT $1::text settlement_status) job_state
-   CROSS JOIN (SELECT $2::boolean statement_billing) state_evidence
-   CROSS JOIN (SELECT $3::integer id,'request'::text upstream_request_id,'model'::text upstream_model_id) state_call`
-		var matches bool
-		if err := tx.QueryRow(ctx, query, tc.status, tc.statement, tc.call, tc.want).Scan(&matches); err != nil || !matches {
-			t.Fatalf("stage filter %+v: %t, %v", tc, matches, err)
+		for _, choice := range []string{"awaiting_calculation", "awaiting_accounting", "settled", "failed", "not_applicable"} {
+			var matches bool
+			if err := tx.QueryRow(ctx, "SELECT "+filter+from, append(args, choice)...).Scan(&matches); err != nil || matches != (choice == tc.want) {
+				t.Fatalf("stage filter %s %+v: %t, %v", choice, tc, matches, err)
+			}
 		}
 	}
 }
+
+func testStatementQuota() *int64 { v := int64(500000); return &v }

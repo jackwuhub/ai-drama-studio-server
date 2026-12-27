@@ -71,11 +71,8 @@ func (r repository) closeUnbilledBadGateway(ctx context.Context, owner string, d
 }
 
 func (r repository) claimXiaoxiaoStatement(ctx context.Context, owner string, d dispatchRecord) (claimed, confirmed bool, err error) {
-	// This claim and the provisional hold commit together. Preserve the same
-	// owner-before-call lock order as admissions, failure and final settlement.
-	if err = r.lockXiaoxiaoOwner(ctx, owner); err != nil {
-		return false, false, err
-	}
+	// This short, call-only claim throttles the panel lookup, not response
+	// billing. Never hold it (or an owner/settlement lock) across network I/O.
 	err = r.tx.QueryRow(ctx, `UPDATE public.upstream_calls c SET xiaoxiao_statement_checked_at=statement_timestamp()
 	 FROM public.generation_jobs j WHERE j.id=$1 AND j.user_id=$2 AND c.id=$3 AND c.job_id=j.id AND c.sequence_no=1
 	 AND (j.status IN ('running','submit_unknown','settlement_pending','succeeded') OR (j.status='failed' AND (j.error_code='DELIVERY_DEADLINE_EXCEEDED' OR c.status='failed'))) AND c.xiaoxiao_statement_quota_per_cny IS NOT NULL
@@ -116,10 +113,10 @@ func (r repository) lockXiaoxiaoSettlement(ctx context.Context, owner string, d 
 	var raw json.RawMessage
 	err := r.tx.QueryRow(ctx, `SELECT COALESCE(j.api_key_id::text,''),j.reserved_points::text,j.due_points::text,
 	 COALESCE(c.upstream_request_id,''),c.upstream_model_id,COALESCE(`+mediaTaskIDSQL+`,''),j.status,c.xiaoxiao_statement_quota_per_cny,
-	 p.upstream_reference,p.pricing_rule,COALESCE(c.observed_result,'{}'::jsonb),j.capability,c.dispatch_pricing,j.validated_parameters,COALESCE(j.price_version_id::text,''),
+	 `+dispatchPriceSourceSQL+`,`+dispatchPriceRuleSQL+`,COALESCE(c.observed_result,'{}'::jsonb),j.capability,c.dispatch_pricing,j.validated_parameters,COALESCE(j.price_version_id::text,''),
 	 c.dispatch_constraints,c.credential_scope,COALESCE(j.error_code,'')
 	 FROM public.generation_jobs j JOIN public.upstream_calls c ON c.job_id=j.id AND c.sequence_no=1
-	 JOIN public.price_versions p ON `+dispatchPriceJoinSQL+`
+	 LEFT JOIN public.price_versions p ON `+dispatchPriceJoinSQL+`
 	 WHERE j.id=$1 AND j.user_id=$2 AND c.id=$3 AND (j.status IN ('running','submit_unknown','settlement_pending','succeeded') OR (j.status='failed' AND (j.error_code='DELIVERY_DEADLINE_EXCEEDED' OR c.status='failed'))) AND j.reservation_id IS NULL
 	 AND c.provider='xiaoxiao' AND c.credential_scope='channel:xiaoxiao' AND c.xiaoxiao_statement_quota_per_cny IS NOT NULL
 	 AND c.reconciliation_status<>'not_required'
@@ -136,7 +133,27 @@ func (r repository) lockXiaoxiaoSettlement(ctx context.Context, owner string, d 
 	if json.Unmarshal(raw, &j.observation) != nil || j.observation.OperatorConfirmed {
 		return j, ErrEvidence
 	}
+	var ok bool
+	j.price, ok = statementSettlementSource(j.scope, j.constraints, j.price, j.rule)
+	if !ok {
+		return j, ErrEvidence
+	}
 	return j, nil
+}
+
+func statementSettlementSource(scope string, constraints json.RawMessage, source models.PriceSource, rule pricing.Rule) (models.PriceSource, bool) {
+	if scope != models.XiaoxiaoCatalogScope {
+		return source, false
+	}
+	if source.BillingMode != models.BillingResponseUsage {
+		_, ok := source.XiaoxiaoStatementPercent()
+		return source, ok
+	}
+	var contract dispatchContract
+	if json.Unmarshal(constraints, &contract) != nil {
+		return source, false
+	}
+	return source.WithXiaoxiaoAdmissionTerms(rule, contract.PlatformOwned)
 }
 
 func (r repository) postXiaoxiaoProvisional(ctx context.Context, owner string, d dispatchRecord) (billingDecision, error) {
@@ -150,7 +167,7 @@ func (r repository) postXiaoxiaoProvisional(ctx context.Context, owner string, d
 		return decision, nil
 	}
 	decision.PriceVersion = j.priceVersion
-	if j.request != d.RequestID || j.model == "" || j.task != d.TaskID {
+	if (j.request != d.RequestID && !(d.RequestID == "" && j.task != "")) || j.model != d.Model || j.task != d.TaskID {
 		return decision, ErrEvidence
 	}
 	// A streaming text hold protects the wallet until the original statement
@@ -165,26 +182,9 @@ func (r repository) postXiaoxiaoProvisional(ctx context.Context, owner string, d
 			return decision, nil
 		}
 	}
-	if _, valid := j.price.XiaoxiaoStatementPercent(); !valid {
-		return decision, ErrEvidence
-	}
 	d.Capability, d.Model, d.TaskID, d.Scope = j.capability, j.model, j.task, j.scope
 	d.Catalog, d.RequestParameters, d.Constraints = j.catalog, j.parameters, j.constraints
 	points, ok := xiaoxiaoProvisionalCost(d, j.rule, j.observation, j.price)
-	if !ok && len(j.price.XiaoxiaoCatalogVideoTariffs) == 0 && j.status != string(SettlementPending) && j.capability == "video_generation" &&
-		j.rule.Unit == pricing.Request && j.task != "" && j.request == d.RequestID {
-		// A fixed per-request fee needs only the original task acknowledgement.
-		// Per-second fees wait for response usage or the actual statement.
-		contract, _, contractErr := readContract(d)
-		var fields map[string]json.RawMessage
-		if contractErr == nil && !platformOwnedXiaoxiaoVideo(d, contract) && contract.XiaoxiaoVideo != nil && json.Unmarshal(j.parameters, &fields) == nil {
-			_, valid := contract.XiaoxiaoVideo.Settings(fields)
-			if valid && contract.XiaoxiaoVideo.Model == j.model {
-				points, err = pricing.Calculate(j.rule, pricing.Usage{Requests: 1})
-				ok = err == nil
-			}
-		}
-	}
 	if !ok {
 		decision.Reason = provisionalUnavailableReason(j)
 		return decision, nil
@@ -193,9 +193,10 @@ func (r repository) postXiaoxiaoProvisional(ctx context.Context, owner string, d
 	if err != nil {
 		return decision, err
 	}
-	var already bool
+	var already, confirmed bool
 	if err = r.tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM public.wallet_ledger
-	 WHERE source_id=$1 AND user_id=$2 AND entry_type='generation_charge')`, d.JobID, owner).Scan(&already); err != nil || already {
+	 WHERE source_id=$1 AND user_id=$2 AND entry_type='generation_charge'),
+	 EXISTS (SELECT 1 FROM public.xiaoxiao_statement_confirmations WHERE call_id=$3)`, d.JobID, owner, d.CallID).Scan(&already, &confirmed); err != nil || already || confirmed {
 		decision.Reason = "already_posted"
 		return decision, err
 	}
@@ -221,7 +222,7 @@ func (r repository) applyXiaoxiaoStatement(ctx context.Context, owner string, d 
 		return err
 	}
 	markup, ok := j.price.XiaoxiaoStatementPercent()
-	if !ok || !t.valid() || markup != t.Markup || j.quotaPerCNY != int64(t.QuotaPerCNY) || j.request != d.RequestID || j.model == "" || j.task != d.TaskID {
+	if !ok || !t.valid() || markup != t.Markup || j.quotaPerCNY != int64(t.QuotaPerCNY) || j.request != d.RequestID || j.model != d.Model || j.task != d.TaskID {
 		return ErrEvidence
 	}
 	var postedAndConfirmed bool

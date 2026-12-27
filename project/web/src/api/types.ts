@@ -211,8 +211,8 @@ export interface AdminGenerationBillingDetails {
   matched_tier?: string
   statement_confirmed?: boolean
 }
-export type AdminGenerationSettlementReason = 'missing_request_id' | 'awaiting_statement' | 'awaiting_charge' | 'awaiting_evidence'
-export interface AdminMediaDetail extends GenerationResultMeta { id: string; type: 'text' | 'image' | 'video'; details?: GenerationDetails; billing_details?: AdminGenerationBillingDetails; settlement_reason?: AdminGenerationSettlementReason; upstream_request_id?: string; can_close?: boolean; can_manually_settle?: boolean; status?: string; delivery_status?: TaskDeliveryStatus; status_reason?: string; review_reason?: string }
+export type AdminGenerationSettlementReason = 'missing_request_id' | 'awaiting_statement' | 'awaiting_charge' | 'awaiting_evidence' | 'awaiting_final_verification'
+export interface AdminMediaDetail extends GenerationResultMeta { id: string; type: 'text' | 'image' | 'video'; details?: GenerationDetails; billing_details?: AdminGenerationBillingDetails; billing_stage?: AdminBillingStage; settlement_status?: TaskSettlementWireStatus; settlement_reason?: AdminGenerationSettlementReason; upstream_request_id?: string; can_close?: boolean; can_manually_settle?: boolean; status?: string; delivery_status?: TaskDeliveryStatus; status_reason?: string; review_reason?: string }
 export interface GenerationRefund { id: string; refunded_points: string; refund_amount: string; replayed: boolean }
 export interface AdminGenerationClose { id: string; status: 'expired'; status_reason: 'operator_closed'; replayed: boolean }
 export interface AdminGenerationFilters { username?: string; model_id?: string; offering_id?: string; type?: 'text' | 'image' | 'video' | ''; status?: string; from?: string; to?: string; settlement_status?: TaskSettlementStatus | 'awaiting_calculation' | 'awaiting_accounting' | ''; needs_review?: boolean }

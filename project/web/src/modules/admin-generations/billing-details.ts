@@ -4,14 +4,14 @@ import { taskSettlementLabel } from '../generations/status.ts'
 export const adminBillingOptions = [
   { value: '', label: '全部账务状态' },
   { value: 'awaiting_calculation', label: '待计费' },
-  { value: 'awaiting_accounting', label: '待核算' },
+  { value: 'awaiting_accounting', label: '待核实' },
   { value: 'settled', label: '已完成' },
   { value: 'failed', label: '已终止' },
 ] as const
 
 export function adminBillingLabel(task: Pick<AdminGeneration, 'billing_stage' | 'settlement_status'>) {
   const labels: Record<AdminBillingStage, string> = {
-    awaiting_calculation: '待计费', awaiting_accounting: '待核算', settled: '已完成', failed: '已终止', not_applicable: '—',
+    awaiting_calculation: '待计费', awaiting_accounting: '待核实', settled: '已完成', failed: '已终止', not_applicable: '—',
   }
   return task.billing_stage ? labels[task.billing_stage] ?? '—' : taskSettlementLabel(task)
 }
@@ -23,6 +23,7 @@ const reasonLabels = {
   awaiting_statement: '等待核对上游账单',
   awaiting_charge: '账单已核对，尚未扣款',
   awaiting_evidence: '等待核实用量或计费依据',
+  awaiting_final_verification: '积分已入账，尚未完成原单核实结算',
 }
 const tokenFormat = new Intl.NumberFormat('zh-CN')
 

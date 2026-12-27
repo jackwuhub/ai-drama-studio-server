@@ -35,7 +35,7 @@ func TestContentUsesRecordedImageURLEvenWithTaskID(t *testing.T) {
 	catalog := json.RawMessage(`{"model_name":"gpt-image-2.6","catalog_provider":"xiaoxiao","catalog_category":"image","endpoint":"/v1/images/generations · /v1/images/edits","xiaoxiao_execution_basis":"image_sync_single:per_request"}`)
 	constraints := json.RawMessage(`{"billing_mode":"response_usage","platform_image_modes":["image_generation"],"result_hosts":["api.xiaoxiao.lat"]}`)
 	lookup := rowStep("j.api_key_id=NULLIF", testCall, "image_generation", "gpt-image-2.6", "succeeded", "request", "task", models.XiaoxiaoCatalogScope,
-		catalog, constraints, json.RawMessage(`{}`), json.RawMessage(observation), []byte(nil), "0", "0", true, false, true, false, (*xiaoxiaoStatementTerms)(nil), false)
+		catalog, constraints, json.RawMessage(`{}`), json.RawMessage(observation), []byte(nil), "0", "0", true, false, true, false, (*xiaoxiaoStatementTerms)(nil), false, json.RawMessage(nil), json.RawMessage(nil))
 	tx := &storeTx{t: t, steps: []storeStep{rowStep("WHERE child_job_id=$1", false), lookup}}
 	s := Service{DB: rawMediaMockDB{tx: rawMediaLookupTx{tx}}, Exits: map[string]UpstreamClients{
 		models.XiaoxiaoCatalogScope: {Media: observedImageProvider{data: imageData.Bytes()}},

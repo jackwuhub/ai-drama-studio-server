@@ -31,9 +31,8 @@ func TestBillingQueueExcludesFinalStatement(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, fragment := range []string{
-		"AND NOT (" + dispatchStatementPricedSQL + " AND " + dispatchStatementFinalSQL + ")",
+		"AND NOT " + dispatchStatementFinalSQL,
 		"f.call_id=c.id", "l.source_id=j.id AND l.entry_type='generation_charge'",
-		"NOT EXISTS (SELECT 1 FROM public.xiaoxiao_statement_confirmations",
 		"interval '5 seconds'",
 	} {
 		if !strings.Contains(q.sql, fragment) {
@@ -50,7 +49,14 @@ func TestXiaoxiaoBillingRetryUsesSharedInterval(t *testing.T) {
 	if _, err := (repository{tx: q}).pendingDispatchLaneForScope(t.Context(), "", "billing", ""); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Count(q.sql, xiaoxiaoStatementRetryIntervalSQL) != 2 {
-		t.Fatal("both pending billing branches must use the shared retry interval")
+	if strings.Count(q.sql, xiaoxiaoStatementRetryIntervalSQL) != 1 {
+		t.Fatal("statement scan must use the shared claim retry interval")
+	}
+	if _, err := (repository{tx: q}).pendingDispatchLaneForScope(t.Context(), "", responseBillingLane, "channel:xiaoxiao"); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(q.sql, "xiaoxiao_statement_checked_at") || !strings.Contains(q.sql, "c.observed_result IS NOT NULL") ||
+		!strings.Contains(q.sql, "NOT EXISTS (SELECT 1 FROM public.xiaoxiao_statement_confirmations") || !strings.Contains(q.sql, dispatchResponsePricedSQL) {
+		t.Errorf("response scan must ignore the statement claim, skip verified rows and include frozen response pricing: %s", q.sql)
 	}
 }

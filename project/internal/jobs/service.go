@@ -148,6 +148,8 @@ type AdminMediaDetail struct {
 	CanClose          bool                 `json:"can_close,omitempty"`
 	Status            string               `json:"status,omitempty"`
 	DeliveryStatus    string               `json:"delivery_status,omitempty"`
+	BillingStage      string               `json:"billing_stage,omitempty"`
+	SettlementStatus  string               `json:"settlement_status,omitempty"`
 	StatusReason      string               `json:"status_reason,omitempty"`
 	ReviewReason      string               `json:"review_reason,omitempty"`
 	BillingDetails    *AdminBillingDetails `json:"billing_details,omitempty"`

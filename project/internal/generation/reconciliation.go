@@ -54,28 +54,8 @@ func (s *Service) runMonitoredReconciliation(ctx context.Context, logger *slog.L
 	}
 	ticker := time.NewTicker(reconciliationInterval)
 	defer ticker.Stop()
-	billingCtx, cancelBilling := context.WithCancel(context.WithValue(ctx, billingDBSlotsKey{}, make(chan struct{}, billingDBConcurrency)))
-	billingDone := make(chan struct{})
-	billingRequests := make(chan time.Time, 1)
-	go func() {
-		defer close(billingDone)
-		billingTick := time.NewTicker(billingInterval)
-		defer billingTick.Stop()
-		runReconciliationScheduler(billingCtx, billingTick.C, reconciliationScheduler{
-			concurrency: billingConcurrency, capacity: billingBatchSize, timeout: 15 * time.Second, monitor: billingMonitor, manual: billingRequests, priority: s.xiaoxiaoBillingQueue(),
-			scan: func(ctx context.Context, cursor string) ([]pendingDispatch, error) {
-				return s.pendingReconciliation(ctx, cursor, "billing")
-			},
-			refresh: func(ctx context.Context, item pendingDispatch) {
-				if _, err := s.refreshDispatch(ctx, item.UserID, "", dispatchRecord{JobID: item.JobID}, "billing"); err != nil && ctx.Err() == nil &&
-					!errors.Is(err, upstream.ErrUnreconciled) && !errors.Is(err, upstream.ErrUsageRateLimited) && !errors.Is(err, ErrEvidence) {
-					billingMonitor.RecordError(workermetrics.ErrorWorkerTaskFailed, time.Now())
-					logger.Debug("generation billing deferred", "job_id", item.JobID)
-				}
-			},
-		})
-	}()
-	defer func() { cancelBilling(); <-billingDone }()
+	billingRequests := s.startBillingLanes(ctx, logger, billingMonitor)
+	defer billingRequests.stop()
 	deadlineCtx, cancelDeadlines := context.WithCancel(ctx)
 	deadlineDone := make(chan struct{})
 	go func() {
@@ -112,10 +92,7 @@ func (s *Service) runMonitoredReconciliation(ctx context.Context, logger *slog.L
 		timeout: 10 * time.Minute, monitor: deliveryMonitor,
 		manual: manual,
 		onManual: func() {
-			select {
-			case billingRequests <- time.Now():
-			default:
-			}
+			billingRequests.trigger()
 			if auditRequests != nil {
 				select {
 				case auditRequests <- struct{}{}:
@@ -174,6 +151,59 @@ func (s *Service) runMonitoredReconciliation(ctx context.Context, logger *slog.L
 			}
 		},
 	})
+}
+
+type billingLaneControls struct {
+	manual [2]chan time.Time
+	stop   func()
+}
+
+func (c billingLaneControls) trigger() {
+	for _, requests := range c.manual {
+		select {
+		case requests <- time.Now():
+		default:
+		}
+	}
+}
+
+func (s *Service) startBillingLanes(ctx context.Context, logger *slog.Logger, monitor *workermetrics.Reconciliation) billingLaneControls {
+	ctx, cancel := context.WithCancel(ctx)
+	var controls billingLaneControls
+	done := make(chan struct{}, 2)
+	for i, lane := range []string{responseBillingLane, statementBillLane} {
+		controls.manual[i] = make(chan time.Time, 1)
+		manual := controls.manual[i]
+		concurrency := billingConcurrency
+		var priority <-chan pendingDispatch
+		if lane == responseBillingLane {
+			concurrency = 8 // This path uses local receipts, never a provider request.
+			priority = s.xiaoxiaoBillingQueue()
+		}
+		// Reserve DB capacity for each lane. A slow panel or a busy scan cannot
+		// take every response slot (and vice versa). No slot spans network I/O.
+		work := context.WithValue(ctx, billingDBSlotsKey{}, make(chan struct{}, billingDBConcurrency/2))
+		go func() {
+			defer func() { done <- struct{}{} }()
+			tick := time.NewTicker(billingInterval)
+			defer tick.Stop()
+			runReconciliationScheduler(work, tick.C, reconciliationScheduler{
+				concurrency: concurrency, capacity: billingBatchSize, timeout: 15 * time.Second, monitor: monitor, manual: manual, priority: priority,
+				scan: func(ctx context.Context, cursor string) ([]pendingDispatch, error) {
+					return s.pendingReconciliation(ctx, cursor, lane)
+				},
+				refresh: func(ctx context.Context, item pendingDispatch) {
+					if _, err := s.refreshDispatch(ctx, item.UserID, "", dispatchRecord{JobID: item.JobID}, lane); err != nil && ctx.Err() == nil &&
+						!errors.Is(err, upstream.ErrUnreconciled) && !errors.Is(err, upstream.ErrUsageRateLimited) && !errors.Is(err, ErrEvidence) {
+						monitor.RecordError(workermetrics.ErrorWorkerTaskFailed, time.Now())
+						logger.Debug("generation billing deferred", "lane", lane, "job_id", item.JobID)
+					}
+				},
+			})
+		}()
+	}
+	controls.stop = func() { cancel(); <-done; <-done }
+	return controls
 }
 
 func (s *Service) finalizeDeliveryDeadlines(ctx context.Context, logger *slog.Logger, monitor *workermetrics.Reconciliation) {

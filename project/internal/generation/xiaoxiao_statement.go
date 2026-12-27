@@ -11,7 +11,6 @@ import (
 	"sync"
 	"time"
 
-	"ai-drama-studio-server/internal/apikey"
 	"ai-drama-studio-server/internal/models"
 	"ai-drama-studio-server/internal/pricing"
 	"ai-drama-studio-server/internal/wallet"
@@ -293,34 +292,31 @@ func verifiesXiaoxiaoStatement(d dispatchRecord, e xiaoxiao.BillingEvidence) boo
 		d.RequestID != "" && e.RequestID == d.RequestID
 }
 
-func (s *Service) reconcileXiaoxiaoStatement(ctx context.Context, owner string, d dispatchRecord, o observedGeneration, t xiaoxiaoStatementTerms, clients UpstreamClients) error {
-	if o.OperatorConfirmed || (d.Status != string(SettlementPending) && d.Status != string(Running) && d.Status != string(SubmitUnknown) && d.Status != string(Failed) && d.Status != string(Succeeded)) {
+func (s *Service) postXiaoxiaoResponse(ctx context.Context, owner string, d dispatchRecord) error {
+	if len(d.Observation) == 0 || d.BillPosted || d.StatementConfirmed {
+		return nil
+	}
+	var decision billingDecision
+	err := s.updateDispatch(ctx, func(r repository) error {
+		var err error
+		decision, err = r.postXiaoxiaoProvisional(ctx, owner, d)
+		return err
+	})
+	logBillingDecision(ctx, "generation provisional billing decision", d, decision)
+	return err
+}
+
+func (s *Service) reconcileXiaoxiaoStatement(ctx context.Context, owner string, d dispatchRecord, t xiaoxiaoStatementTerms, clients UpstreamClients) error {
+	if !t.valid() || (d.Status != string(SettlementPending) && d.Status != string(Running) && d.Status != string(SubmitUnknown) && d.Status != string(Failed) && d.Status != string(Succeeded)) {
 		return ErrEvidence
 	}
 	var claimed, confirmed bool
 	if err := s.updateDispatch(ctx, func(r repository) error {
 		var err error
 		claimed, confirmed, err = r.claimXiaoxiaoStatement(ctx, owner, d)
-		if err != nil || !claimed || confirmed {
-			return err
-		}
-		return nil
+		return err
 	}); err != nil || !claimed {
 		return err
-	}
-	if t.ConfiguredProvisional && !confirmed {
-		// Post the platform-calculated response charge as soon as evidence is
-		// durable. The statement later replaces it through a delta adjustment.
-		var decision billingDecision
-		err := s.updateDispatch(ctx, func(r repository) error {
-			var err error
-			decision, err = r.postXiaoxiaoProvisional(ctx, owner, d)
-			return err
-		})
-		logBillingDecision(ctx, "generation provisional billing decision", d, decision)
-		if err != nil && !errors.Is(err, wallet.ErrInsufficientPoints) && !errors.Is(err, apikey.ErrLimit) {
-			return err
-		}
 	}
 	var evidence *xiaoxiao.BillingEvidence
 	if !confirmed {
@@ -378,23 +374,6 @@ func (s *Service) reconcileXiaoxiaoStatement(ctx context.Context, owner string, 
 		}
 		cancel()
 		if err != nil || !verifiesXiaoxiaoStatement(d, exact) {
-			var decision billingDecision
-			postErr := s.updateDispatch(ctx, func(r repository) error {
-				var err error
-				decision, err = r.postXiaoxiaoProvisional(ctx, owner, d)
-				return err
-			})
-			decision.StatementStatus = "unmatched"
-			if err != nil {
-				decision.StatementStatus = "unavailable"
-			}
-			if postErr != nil {
-				decision.Reason, decision.Points = billingFailureReason(postErr), ""
-			}
-			logBillingDecision(ctx, "generation provisional billing decision", d, decision)
-			if postErr != nil && !errors.Is(postErr, wallet.ErrInsufficientPoints) && !errors.Is(postErr, apikey.ErrLimit) {
-				return postErr
-			}
 			return errors.Join(ErrEvidence, err)
 		}
 		evidence = &exact

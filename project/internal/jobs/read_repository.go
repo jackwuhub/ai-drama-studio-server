@@ -135,7 +135,8 @@ const adminUpstreamDetailSQL = `SELECT j.id::text,j.capability,
       j.capability='text' AND COALESCE(COALESCE(p.upstream_reference,to_jsonb(j)->'model_billing_snapshot'->'upstream_reference')->>'price_multiplier','') <> ''))
     AND NOT EXISTS (
       SELECT 1 FROM public.wallet_ledger l WHERE l.user_id=j.user_id AND l.source_id=j.id AND l.entry_type='generation_charge'),false), (` + closeEligibleSQL + ` AND job_state.delivery_status<>'delivered'),
-  ` + jobstate.TaskStatus + `,job_state.delivery_status,` + adminStatusReasonSQL + `,job_review.review_reason` + adminBillingColumns + `
+   ` + jobstate.TaskStatus + `,job_state.delivery_status,` + adminStatusReasonSQL + `,job_review.review_reason,
+   ` + adminBillingStageSQL + `,job_state.settlement_status` + adminBillingColumns + `
  FROM public.generation_jobs j LEFT JOIN public.upstream_calls d ON d.job_id=j.id AND d.sequence_no=1
  LEFT JOIN public.price_versions p ON p.id=j.price_version_id AND p.offering_id=j.offering_id` + jobstate.Join + `
  WHERE j.id=$1::uuid`
@@ -172,23 +173,28 @@ const adminStatusReasonSQL = `CASE WHEN job_state.delivery_status='delivered' TH
          WHEN j.status='submit_unknown' AND j.error_code='UPSTREAM_RESPONSE_INCOMPLETE' THEN 'response_incomplete'
           WHEN j.status='submit_unknown' AND j.error_code='UPSTREAM_RESULT_UNTRACEABLE' THEN 'result_unverified' ELSE '' END`
 
-// Keep the original settlement_status for existing clients. The operator's
-// billing stage groups the same evidence into the four visible categories.
+// Keep the original settlement_status and stage filter tokens for existing
+// clients. A Xiaoxiao response debit is posted, but it does not finalize the
+// original statement. Cost-only historical evidence does not finalize it either.
 const adminBillingStageSQL = `(CASE
- WHEN job_state.settlement_status='failed' THEN 'failed'
- WHEN state_evidence.statement_billing AND job_state.settlement_status='settled' AND NOT EXISTS (
-   SELECT 1 FROM public.xiaoxiao_statement_confirmations f WHERE f.call_id=state_call.id
-     AND f.request_id=(to_jsonb(state_call)->>('upstream_'||'request_id'))
- ) THEN 'awaiting_accounting'
+ WHEN job_state.settlement_status IN ('failed','not_applicable') THEN job_state.settlement_status
+ WHEN state_call.provider='xiaoxiao' THEN CASE
+   WHEN ` + jobstate.XiaoxiaoFinalPosted + ` THEN 'settled'
+   WHEN state_evidence.posted THEN 'awaiting_accounting'
+   ELSE 'awaiting_calculation' END
  WHEN job_state.settlement_status='settled' THEN 'settled'
- WHEN job_state.settlement_status='not_applicable' THEN 'not_applicable'
- WHEN state_evidence.statement_billing OR job_state.settlement_status IN ('awaiting_bill','pending') THEN 'awaiting_accounting'
+ WHEN job_state.settlement_status IN ('awaiting_bill','pending') THEN 'awaiting_accounting'
  ELSE 'awaiting_calculation' END)`
 
 const adminBillingFilterSQL = `(FILTER_PARAM='' OR (job_state.settlement_status=FILTER_PARAM
  AND (FILTER_PARAM<>'settled' OR ` + adminBillingStageSQL + `='settled'))
  OR (FILTER_PARAM='processing' AND job_state.settlement_status IN ('awaiting_evidence','awaiting_bill','pending'))
  OR (FILTER_PARAM IN ('awaiting_calculation','awaiting_accounting') AND ` + adminBillingStageSQL + `=FILTER_PARAM))`
+
+const historicalTextCostSQL = `(j.capability='text' AND c.provider='xiaoxiao' AND c.credential_scope='channel:xiaoxiao'
+    AND c.xiaoxiao_statement_quota_per_cny IS NULL AND EXISTS (
+      SELECT 1 FROM public.audit_events e WHERE e.resource_type='upstream_call' AND e.resource_id=c.id
+        AND e.action='xiaoxiao.legacy_statement_cost_verified' AND e.outcome='succeeded'))`
 
 var adminListBodySQL = `SELECT j.id::text,u.account,j.capability,o.display_name,` + adminDisplayStatusSQL + `,j.charged_points::text,j.created_at` + billingColumns + `,
   (j.refunded_points<j.charged_points AND ` + verifiedPostedChargeSQL + `),upstream.consume_raw,upstream.refund_raw,upstream.net_usd` + modelIdentityColumns + `,o.upstream_model_id,` +
@@ -202,8 +208,11 @@ LEFT JOIN LATERAL (
       AND u.source='upstream_log' AND u.reconciliation_status='matched'
     ))) THEN sum(COALESCE(posted.consume_raw-posted.refund_raw,a.consume_amount-a.refund_amount))::text END AS net_usd
   FROM public.upstream_calls c
-  LEFT JOIN public.unconfirmed_submission_checks a ON a.call_id=c.id AND j.capability IN ('image_generation','image_edit','video_generation')
-  LEFT JOIN LATERAL (SELECT c.consume_raw,c.refund_raw WHERE c.reconciliation_status='matched' OR c.consume_raw<>0 OR c.refund_raw<>0) posted ON true
+  LEFT JOIN public.unconfirmed_submission_checks a ON a.call_id=c.id
+    AND (j.capability IN ('image_generation','image_edit','video_generation') OR ` + historicalTextCostSQL + `)
+   LEFT JOIN LATERAL (SELECT c.consume_raw,c.refund_raw
+     WHERE (c.reconciliation_status='matched' OR c.consume_raw<>0 OR c.refund_raw<>0)
+       AND (j.capability<>'text' OR a.matched_at IS NULL)) posted ON true
   WHERE c.job_id=j.id
  ) upstream ON true` + adminListScopeSQL + `
     AND ($7='' OR ` + adminTaskFilterStatusSQL + `=$7 OR ($7 IN ('expired','settlement_pending','queued','reserved') AND j.status=$7))
@@ -302,10 +311,10 @@ func (r readRepository) adminUpstreamDetail(ctx context.Context, id string) (Adm
 	var j AdminMediaDetail
 	var evidence adminBillingEvidence
 	query, targets := adminUpstreamDetailSQL, []any{&j.ID, &j.Type, &j.UpstreamRequestID, &j.CanManuallySettle, &j.CanClose,
-		&j.Status, &j.DeliveryStatus, &j.StatusReason, &j.ReviewReason}
+		&j.Status, &j.DeliveryStatus, &j.StatusReason, &j.ReviewReason, &j.BillingStage, &j.SettlementStatus}
 	err := r.q.QueryRow(ctx, query, id).Scan(append(targets, evidence.scanTargets()...)...)
 	if err == nil {
-		err = r.projectAdminBilling(ctx, &j, evidence)
+		j.BillingDetails, j.SettlementReason = evidence.project(j.Type, j.UpstreamRequestID, j.SettlementStatus, j.BillingStage)
 	}
 	return j, err
 }

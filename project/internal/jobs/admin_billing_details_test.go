@@ -4,13 +4,13 @@ import "testing"
 
 func TestAdminBillingKeepsCurrentConfigurationSeparateFromTaskEvidence(t *testing.T) {
 	e := adminBillingEvidence{currentUnit: "second", currentBasis: "response_usage", unit: "request", statement: true}
-	b, _ := e.project("video_generation", "", false, "")
+	b, _ := e.project("video_generation", "", "", "")
 	if b == nil || b.CurrentPricingMode != "second" || b.CurrentBillingBasis != "response_usage" ||
 		b.PricingMode != "request" || b.BillingBasis != "original_statement" || b.StatementConfirmed {
 		t.Fatalf("current configuration changed historical evidence: %+v", b)
 	}
 	e.currentUnit, e.currentBasis = "unknown", "private"
-	b, _ = e.project("video_generation", "", false, "")
+	b, _ = e.project("video_generation", "", "", "")
 	if b == nil || b.CurrentPricingMode != "" || b.CurrentBillingBasis != "" || b.PricingMode != "request" {
 		t.Fatalf("unknown current configuration leaked: %+v", b)
 	}
@@ -18,17 +18,23 @@ func TestAdminBillingKeepsCurrentConfigurationSeparateFromTaskEvidence(t *testin
 
 func TestAdminBillingSettlementReasonAndEvidence(t *testing.T) {
 	for _, tc := range []struct {
-		state, request string
-		due, confirmed bool
-		want           string
+		state, stage, request string
+		due, confirmed        bool
+		want                  string
 	}{
-		{"awaiting_evidence", "", false, false, "missing_request_id"},
-		{"awaiting_bill", "provider-1", false, false, "awaiting_statement"},
-		{"pending", "provider-1", true, true, "awaiting_charge"},
-		{"settled", "provider-1", false, true, ""},
+		{"awaiting_evidence", "awaiting_calculation", "", false, false, "missing_request_id"},
+		{"awaiting_bill", "awaiting_calculation", "provider-1", false, false, "awaiting_statement"},
+		{"pending", "awaiting_calculation", "provider-1", true, true, "awaiting_charge"},
+		{"settled", "awaiting_calculation", "provider-1", true, true, "awaiting_charge"},
+		{"settled", "awaiting_accounting", "provider-1", false, false, "awaiting_final_verification"},
+		{"settled", "settled", "provider-1", false, true, ""},
 	} {
-		e := adminBillingEvidence{unit: "tiered", statement: true, input: "13031", output: "58", settlementStatus: tc.state, hasDue: tc.due}
-		b, reason := e.project("text", tc.request, tc.confirmed, "standard")
+		e := adminBillingEvidence{unit: "tiered", statement: true, input: "13031", output: "58", hasDue: tc.due}
+		if tc.confirmed {
+			tier := "standard"
+			e.confirmedTier = &tier
+		}
+		b, reason := e.project("text", tc.request, tc.state, tc.stage)
 		source := "response"
 		if tc.confirmed {
 			source = "statement"
@@ -41,14 +47,16 @@ func TestAdminBillingSettlementReasonAndEvidence(t *testing.T) {
 
 func TestAdminBillingDoesNotInventUsageOrProjectUnknownValues(t *testing.T) {
 	e := adminBillingEvidence{unit: "private value", basis: "secret", input: "14", output: ""}
-	if b, _ := e.project("text", "", false, ""); b != nil {
+	if b, _ := e.project("text", "", "", ""); b != nil {
 		t.Fatalf("partial or unsafe evidence was exposed: %+v", b)
 	}
 	e.output = "9007199254740991"
-	if b, _ := e.project("text", "", false, ""); b != nil {
+	if b, _ := e.project("text", "", "", ""); b != nil {
 		t.Fatalf("unsafe integer sum was exposed: %+v", b)
 	}
-	if b, _ := e.project("image_generation", "", true, "private metadata"); b == nil || !b.StatementConfirmed || b.MatchedTier != "" || b.InputTokens != nil {
+	tier := "private metadata"
+	e.confirmedTier = &tier
+	if b, _ := e.project("image_generation", "", "", ""); b == nil || !b.StatementConfirmed || b.MatchedTier != "" || b.InputTokens != nil {
 		t.Fatalf("invalid tier or text usage leaked into media projection: %+v", b)
 	}
 }

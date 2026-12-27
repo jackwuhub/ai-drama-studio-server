@@ -5,6 +5,27 @@ package jobstate
 // the outstanding settlement; it is not evidence of zero upstream cost.
 const SettlementAbortedCode = "DELIVERY_TIMEOUT_SETTLEMENT_ABORTED"
 
+// Match the original request and frozen settlement terms. The billed model
+// can differ from the requested model, so it is not an identity key here.
+// These expressions expect the first upstream call as state_call and the
+// immutable confirmation as f. Historical cost-only checks are not proof.
+const XiaoxiaoStatementMatch = `f.call_id=state_call.id
+  AND f.request_id=(to_jsonb(state_call)->>('upstream_'||'request_id'))
+  AND f.quota_per_cny=state_call.xiaoxiao_statement_quota_per_cny
+  AND state_call.reconciliation_status='matched'`
+
+// The base ledger and extra debits are checked by state_evidence.posted.
+// Subtract credits from statement adjustments only, not operator refunds:
+// an operator refund does not invalidate a previously settled statement.
+const XiaoxiaoFinalPosted = `(state_evidence.posted AND EXISTS (
+  SELECT 1 FROM public.xiaoxiao_statement_confirmations f WHERE ` + XiaoxiaoStatementMatch + `
+  AND f.final_points=j.charged_points-COALESCE((
+    SELECT sum(greatest(a.delta_available+a.delta_reserved,0))
+    FROM public.xiaoxiao_billing_adjustments x JOIN public.wallet_ledger a
+      ON a.source_id=x.id AND a.entry_type='generation_statement_adjustment' AND a.user_id=j.user_id
+    WHERE x.job_id=j.id AND x.call_id=f.call_id AND x.request_id=f.request_id
+  ),0)))`
+
 // TextLedgerDelivery accepts a verified positive net charge on the original
 // synchronous text request. An acceptance ID, unmatched bill or fully refunded
 // bill is not enough, and asynchronous tasks still require a result.

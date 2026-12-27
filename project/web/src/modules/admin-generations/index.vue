@@ -61,12 +61,13 @@ const mediaDetail = ref<AdminMediaDetail | null>(null)
 const mediaDetailState = ref<'idle' | 'loading' | 'ready' | 'error'>('idle')
 const liveTask = computed(() => {
   const task = inspectedTask.value
-  const status = mediaDetail.value?.status
-  if (!task || !status) return task
-  return { ...task, status, delivery_status: mediaDetail.value?.delivery_status ?? task.delivery_status,
-    result_state: mediaDetail.value?.result_state ?? task.result_state, result_expires_at: mediaDetail.value?.result_expires_at ?? task.result_expires_at,
-    delivered_at: mediaDetail.value?.delivered_at ?? task.delivered_at,
-    status_reason: mediaDetail.value?.status_reason, review_reason: mediaDetail.value?.review_reason }
+  const detail = mediaDetail.value
+  if (!task || !detail) return task
+  return { ...task, status: detail.status ?? task.status, delivery_status: detail.delivery_status ?? task.delivery_status,
+    billing_stage: detail.billing_stage ?? task.billing_stage, settlement_status: detail.settlement_status ?? task.settlement_status,
+    result_state: detail.result_state ?? task.result_state, result_expires_at: detail.result_expires_at ?? task.result_expires_at,
+    delivered_at: detail.delivered_at ?? task.delivered_at,
+    status_reason: detail.status ? detail.status_reason : task.status_reason, review_reason: detail.status ? detail.review_reason : task.review_reason }
 })
 const activeDetail = computed(() => ['reserved', 'submitting', 'queued', 'running'].includes(liveTask.value?.status ?? ''))
 const inspectedFailureReason = computed(() => liveTask.value ? failureReason(liveTask.value) : '')

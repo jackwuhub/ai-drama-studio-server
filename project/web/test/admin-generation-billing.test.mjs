@@ -44,6 +44,7 @@ test('detail explains different pending reasons without asserting that missing f
   assert.equal(operatorSettlementReason('awaiting_statement'), '等待核对上游账单')
   assert.equal(operatorSettlementReason('awaiting_charge'), '账单已核对，尚未扣款')
   assert.equal(operatorSettlementReason('awaiting_evidence'), '等待核实用量或计费依据')
+  assert.equal(operatorSettlementReason('awaiting_final_verification'), '积分已入账，尚未完成原单核实结算')
   assert.equal(operatorSettlementReason('unknown'), undefined)
 })
 
@@ -53,11 +54,13 @@ test('drawer keeps media and money in context with a separate retry control', ()
   assert.match(vue, /<GenerationParameters v-if="mediaDetail && inspectedTask\.type !== 'text'"/)
   assert.match(vue, /待扣积分[\s\S]*实扣积分|实扣积分[\s\S]*待扣积分/)
   assert.match(vue, /\.billing-read-error \{[^}]*gap: 14px/)
+  assert.match(vue, /billing_stage: detail\.billing_stage \?\? task\.billing_stage/)
+  assert.match(vue, /settlement_status: detail\.settlement_status \?\? task\.settlement_status/)
 })
 
 test('operator billing stages use the four requested labels', () => {
-  assert.deepEqual(adminBillingOptions.map(option => option.label), ['全部账务状态', '待计费', '待核算', '已完成', '已终止'])
-  for (const [billing_stage, label] of [['awaiting_calculation', '待计费'], ['awaiting_accounting', '待核算'], ['settled', '已完成'], ['failed', '已终止'], ['not_applicable', '—']]) {
+  assert.deepEqual(adminBillingOptions.map(option => option.label), ['全部账务状态', '待计费', '待核实', '已完成', '已终止'])
+  for (const [billing_stage, label] of [['awaiting_calculation', '待计费'], ['awaiting_accounting', '待核实'], ['settled', '已完成'], ['failed', '已终止'], ['not_applicable', '—']]) {
     assert.equal(adminBillingLabel({ billing_stage, settlement_status: 'processing' }), label)
   }
 })

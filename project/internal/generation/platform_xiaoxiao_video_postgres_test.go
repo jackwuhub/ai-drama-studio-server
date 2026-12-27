@@ -29,6 +29,7 @@ type platformVideoFixture struct {
 	receiptReady                        bool
 	finalBill                           bool
 	getContent                          func() ([]byte, error)
+	onStatement                         func(context.Context) error
 }
 
 func (f *platformVideoFixture) SubmitNativeVideo(context.Context, json.RawMessage) (upstreammedia.VideoResult, error) {
@@ -61,8 +62,13 @@ func (f *platformVideoFixture) BillingStatus(context.Context) (xiaoxiao.BillingS
 	return xiaoxiao.BillingStatus{QuotaPerUnit: 500000, QuotaDisplayType: "CNY", DisplayInCurrency: true, USDExchangeRate: "1", CustomCurrencyExchangeRate: "1"}, nil
 }
 
-func (f *platformVideoFixture) BillingConsumption(_ context.Context, id, model string) (xiaoxiao.BillingEvidence, error) {
+func (f *platformVideoFixture) BillingConsumption(ctx context.Context, id, model string) (xiaoxiao.BillingEvidence, error) {
 	f.statements++
+	if f.onStatement != nil {
+		if err := f.onStatement(ctx); err != nil {
+			return xiaoxiao.BillingEvidence{}, err
+		}
+	}
 	if !f.finalBill || id != f.model+"-request" || model != f.model {
 		return xiaoxiao.BillingEvidence{}, xiaoxiao.ErrBillingEvidenceNotFound
 	}
@@ -113,9 +119,11 @@ func TestPlatformXiaoxiaoVideoCompletionBeforeCachePostgres(t *testing.T) {
 		duration    uint64
 		provisional string
 		expired     bool
+		billFirst   bool
 	}{
-		{"request", pricing.Rule{Unit: pricing.Request, PerRequest: "0.4"}, 0, "0.440000", false},
-		{"second", pricing.Rule{Unit: pricing.Second, PerSecond: "0.2"}, 4, "0.880000", true},
+		{"request", pricing.Rule{Unit: pricing.Request, PerRequest: "0.4"}, 0, "0.440000", false, false},
+		{"second", pricing.Rule{Unit: pricing.Second, PerSecond: "0.2"}, 4, "0.880000", true, false},
+		{"statement-first", pricing.Rule{Unit: pricing.Request, PerRequest: "0.4"}, 0, "0.660000", false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			markup := "10"
@@ -173,6 +181,15 @@ func TestPlatformXiaoxiaoVideoCompletionBeforeCachePostgres(t *testing.T) {
 			if up.polls != 0 || up.downloads != 0 || up.statements != 1 {
 				t.Fatalf("billing should only query original statement: %+v", up)
 			}
+			if tc.billFirst {
+				up.finalBill = true
+				billing()
+				assertCharge(tc.provisional)
+				var running bool
+				if err := pool.QueryRow(ctx, `SELECT status='running' AND result_reference IS NULL FROM public.generation_jobs WHERE id=$1`, out.JobID).Scan(&running); err != nil || !running {
+					t.Fatalf("a finalized statement must not finalize delivery: %t, %v", running, err)
+				}
+			}
 			up.receiptReady = true
 			up.getContent = func() ([]byte, error) {
 				if up.downloads == 1 {
@@ -182,7 +199,67 @@ func TestPlatformXiaoxiaoVideoCompletionBeforeCachePostgres(t *testing.T) {
                        FROM public.generation_jobs j JOIN public.upstream_calls c ON c.job_id=j.id WHERE j.id=$1`, out.JobID).Scan(&pending); err != nil || !pending {
 						t.Fatalf("receipt not durable before content download: pending=%t err=%v", pending, err)
 					}
-					billing()
+					response := func() {
+						t.Helper()
+						if _, err := s.refreshDispatch(ctx, owner, "", dispatchRecord{JobID: out.JobID}, responseBillingLane); err != nil {
+							t.Fatal(err)
+						}
+					}
+					if tc.billFirst {
+						response() // Must not replace the already confirmed charge.
+					} else {
+						// Hold the original statement request open. Response billing
+						// must succeed even though the DB permits only one connection
+						// and the exact statement's retry timestamp was just updated.
+						entered, release := make(chan struct{}), make(chan struct{})
+						released := false
+						defer func() {
+							if !released {
+								close(release)
+							}
+						}()
+						up.onStatement = func(ctx context.Context) error {
+							close(entered)
+							select {
+							case <-release:
+								return nil
+							case <-ctx.Done():
+								return ctx.Err()
+							}
+						}
+						if _, err := pool.Exec(ctx, `UPDATE public.upstream_calls SET xiaoxiao_statement_checked_at=NULL WHERE job_id=$1`, out.JobID); err != nil {
+							t.Fatal(err)
+						}
+						done := make(chan error, 1)
+						go func() {
+							_, err := s.refreshDispatch(ctx, owner, "", dispatchRecord{JobID: out.JobID}, statementBillLane)
+							done <- err
+						}()
+						select {
+						case <-entered:
+						case err := <-done:
+							t.Fatalf("statement did not reach upstream: %v", err)
+						case <-ctx.Done():
+							t.Fatal(ctx.Err())
+						}
+						items, err := s.pendingReconciliation(ctx, "", responseBillingLane)
+						if err != nil || len(items) != 1 || items[0].JobID != out.JobID {
+							t.Fatalf("durable response missing from fast lane: %+v %v", items, err)
+						}
+						response()
+						assertCharge(tc.provisional)
+						select {
+						case err := <-done:
+							t.Fatalf("statement finished before response posted: %v", err)
+						default:
+						}
+						close(release)
+						released = true
+						if err := <-done; !errors.Is(err, ErrEvidence) {
+							t.Fatalf("unexpected early statement outcome: %v", err)
+						}
+						up.onStatement = nil
+					}
 					assertCharge(tc.provisional)
 					if _, err := s.MediaURL(ctx, owner, "", out.JobID); !errors.Is(err, jobs.ErrNotFound) {
 						t.Fatalf("pending MediaURL should be hidden: %v", err)

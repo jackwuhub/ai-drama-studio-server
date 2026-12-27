@@ -316,6 +316,8 @@ func generationErrorDetails(err error) (int, string, string) {
 		return http.StatusConflict, "PRIOR_USAGE_PENDING", "该 API Key 有未完成或待核账的任务，请先查看任务状态；这不是额度用完"
 	case errors.Is(err, wallet.ErrInsufficientPoints):
 		return http.StatusPaymentRequired, "INSUFFICIENT_POINTS", "可用积分不足"
+	case errors.Is(err, generation.ErrXiaoxiaoBillingTermsUnavailable):
+		return http.StatusServiceUnavailable, "MODEL_BILLING_UNAVAILABLE", "模型暂不可用，请联系运营确认计费配置"
 	case errors.Is(err, generation.ErrAdmission), errors.Is(err, generation.ErrQuoteUsageUnavailable),
 		errors.Is(err, models.ErrReviewUnavailable), errors.Is(err, models.ErrPublicModelUnavailable), errors.Is(err, models.ErrActivationConfiguration):
 		return http.StatusUnprocessableEntity, "GENERATION_UNAVAILABLE", "模型或报价暂不可用"

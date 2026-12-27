@@ -209,6 +209,11 @@ func (s *Service) reconcile(ctx context.Context, userID string, d dispatchRecord
 				d.Scope != models.XiaoxiaoCatalogScope && (o.RequestedSeconds == 0 || o.Usage.Seconds > o.RequestedSeconds) {
 				return d, ErrEvidence
 			}
+		case pricing.Image:
+			if o.UsageUnavailable || o.Usage.Images == 0 || o.Usage != (pricing.Usage{Images: o.Usage.Images}) ||
+				o.Reference == "" && !o.InlineResponse {
+				return d, ErrEvidence
+			}
 		}
 		return s.settleObserved(ctx, userID, d, o, usage, PostpayEvidence{Source: "upstream_response", ResultReference: o.Reference, ResultExpiresAt: o.Expires})
 	}
@@ -302,17 +307,20 @@ func (s *Service) refreshDispatch(ctx context.Context, userID, keyID string, d d
 	if err != nil {
 		return d, err
 	}
-	// A confirmed statement with a posted charge is final. Delivery can
-	// continue independently, but billing must never query the provider again.
-	if lane == "billing" && d.XiaoxiaoTerms != nil && d.StatementConfirmed && d.BillPosted {
-		return d, nil
+	if lane == responseBillingLane && d.XiaoxiaoTerms != nil {
+		return d, s.postXiaoxiaoResponse(ctx, userID, d)
 	}
-	if lane == "billing" && (d.Status == "failed" || d.Status == "succeeded") && d.XiaoxiaoTerms != nil && (d.RequestID != "" || d.TaskID != "") {
+	if lane == statementBillLane && d.XiaoxiaoTerms != nil {
+		// The statement lane never depends on a response or downloads media.
+		// A confirmed but previously unposted statement can also resume here.
+		if d.StatementConfirmed && d.BillPosted || d.RequestID == "" && d.TaskID == "" {
+			return d, nil
+		}
 		clients, ok := s.upstreamClients(d.Scope)
 		if !ok {
 			return d, ErrServiceUnavailable
 		}
-		return d, s.reconcileXiaoxiaoStatement(ctx, userID, d, observedGeneration{}, *d.XiaoxiaoTerms, clients)
+		return d, s.reconcileXiaoxiaoStatement(ctx, userID, d, *d.XiaoxiaoTerms, clients)
 	}
 	var cacheObservation observedGeneration
 	if json.Unmarshal(d.Observation, &cacheObservation) == nil && cacheObservation.VideoCachePending && lane == "delivery" &&
@@ -323,10 +331,7 @@ func (s *Service) refreshDispatch(ctx context.Context, userID, keyID string, d d
 		if lane == "delivery" {
 			return s.finishImageCache(ctx, userID, d)
 		}
-		if d.XiaoxiaoTerms == nil {
-			return d, ErrReconciliation
-		}
-		// Statement billing remains independent of image delivery.
+		return d, nil
 	}
 	if d.Status == "succeeded" || d.Status == "failed" || d.Status == "expired" || d.Status == "submitting" {
 		return d, nil
@@ -334,28 +339,26 @@ func (s *Service) refreshDispatch(ctx context.Context, userID, keyID string, d d
 	if d.NeedsWorkerBill {
 		return d, nil
 	}
-	// Statement billing never polls or waits for delivery. Query the exact
-	// statement first and use a provisional charge only if it is unavailable.
-	if lane == "billing" && d.XiaoxiaoTerms != nil {
-		if d.RequestID != "" || d.TaskID != "" {
-			clients, ok := s.upstreamClients(d.Scope)
-			if !ok {
-				return d, ErrServiceUnavailable
-			}
-			return d, s.reconcileXiaoxiaoStatement(ctx, userID, d, observedGeneration{}, *d.XiaoxiaoTerms, clients)
-		}
-		return d, ErrEvidence
-	}
-
-	if lane == "delivery" && len(d.Observation) != 0 || lane == "billing" && len(d.Observation) == 0 && d.XiaoxiaoTerms == nil {
-		return d, nil
-	}
-	if d.Status == "submit_unknown" && d.TaskID == "" && len(d.Observation) == 0 {
+	if lane == "delivery" && len(d.Observation) != 0 || lane != "delivery" && len(d.Observation) == 0 ||
+		d.Status == "submit_unknown" && d.TaskID == "" && len(d.Observation) == 0 {
 		return d, nil
 	}
 	contract, p, err := readContract(d)
 	if err != nil {
 		return d, err
+	}
+	if lane == responseBillingLane {
+		if contract.BillingMode != models.BillingResponseUsage || cacheObservation.VideoCachePending {
+			return d, nil
+		}
+		var o observedGeneration
+		if json.Unmarshal(d.Observation, &o) != nil {
+			return d, ErrEvidence
+		}
+		return s.reconcile(ctx, userID, d, o, contract, p, nil, false)
+	}
+	if lane == statementBillLane && contract.BillingMode == models.BillingResponseUsage {
+		return d, nil
 	}
 	clients, ok := s.upstreamClients(d.Scope)
 	if !ok {
@@ -363,12 +366,6 @@ func (s *Service) refreshDispatch(ctx context.Context, userID, keyID string, d d
 	}
 	var o observedGeneration
 	if len(d.Observation) == 0 {
-		if lane == "billing" && d.Scope == models.XiaoxiaoCatalogScope && d.Capability == "video_generation" {
-			return d, nil // Video delivery must finish hosting before non-statement settlement.
-		}
-		if lane == "billing" && d.XiaoxiaoTerms != nil && d.RequestID != "" {
-			return d, s.reconcileXiaoxiaoStatement(ctx, userID, d, observedGeneration{}, *d.XiaoxiaoTerms, clients)
-		}
 		if clients.Media == nil || d.TaskID == "" {
 			return d, ErrReconciliation
 		}
@@ -505,27 +502,18 @@ func (s *Service) refreshDispatch(ctx context.Context, userID, keyID string, d d
 		if contract.XiaoxiaoStatement != nil {
 			d.Status = string(Succeeded)
 		}
-		if lane == "delivery" {
-			return d, nil // Persisted evidence is the billing lane's durable queue.
+		if contract.XiaoxiaoStatement != nil || contract.BillingMode == models.BillingResponseUsage {
+			s.queueXiaoxiaoBilling(userID, d.JobID)
 		}
-		d, err = s.lookup(ctx, userID, keyID, d.JobID, false)
-		if err != nil {
-			return d, err
-		}
+		return d, nil // Persisted evidence is the billing lanes' durable queue.
 	}
 	if json.Unmarshal(d.Observation, &o) != nil || (contract.XiaoxiaoStatement == nil && contract.BillingMode != models.BillingResponseUsage && !d.LedgerPriced && p.Unit() == pricing.Second && o.Usage.Seconds == 0) {
 		return d, ErrReconciliation
 	}
-	if contract.XiaoxiaoStatement != nil {
-		if lane != "billing" {
-			return d, nil
-		}
-		return d, s.reconcileXiaoxiaoStatement(ctx, userID, d, o, *contract.XiaoxiaoStatement, clients)
-	}
 	if d.Capability != "text" {
 		s.recordProgress(ctx, d.JobID, "reconciling", nil, false)
 	}
-	return s.reconcile(ctx, userID, d, o, contract, p, clients.Ledger, lane == "billing")
+	return s.reconcile(ctx, userID, d, o, contract, p, clients.Ledger, lane == statementBillLane)
 }
 
 func (s *Service) recordUpstreamFailure(ctx context.Context, d dispatchRecord, status, code string) (dispatchRecord, error) {

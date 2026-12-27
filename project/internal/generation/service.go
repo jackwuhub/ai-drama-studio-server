@@ -971,7 +971,8 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 			return SubmitResult{}, err
 		}
 	}
-	if s.XiaoxiaoOnly && job.CredentialScope != models.XiaoxiaoCatalogScope {
+	if s.XiaoxiaoOnly && job.CredentialScope != models.XiaoxiaoCatalogScope ||
+		job.CredentialScope == models.XiaoxiaoCatalogScope && job.xiaoxiaoTerms == nil {
 		return SubmitResult{}, ErrAdmission
 	}
 	var validationPrompt string
@@ -986,10 +987,6 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 		LedgerPriced: job.priceSource.PriceMultiplier != "" && job.priceSource.BillingMode != models.BillingResponseUsage,
 		BillingMode:  job.priceSource.BillingMode, XiaoxiaoTerms: job.xiaoxiaoTerms}
 	contract, upstreamPrice, err := readContract(d)
-	if s.XiaoxiaoOnly && job.priceSource.BillingMode != models.BillingXiaoxiaoStatement &&
-		!(contract.PlatformOwned && job.priceSource.BillingMode == models.BillingResponseUsage) {
-		return SubmitResult{}, ErrAdmission
-	}
 	responseBilling := contract.BillingMode == models.BillingResponseUsage
 	statementBilling := contract.XiaoxiaoStatement != nil
 	contract.ResponseUnit = job.Price.Rule.Unit
@@ -1233,7 +1230,7 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 			return SubmitResult{}, err
 		}
 	}
-	platformBilling := contract.PlatformOwned && responseBilling
+	platformBilling := contract.PlatformOwned && (responseBilling || statementBilling)
 	if upstreamWire == wireOpenAIResponses && ((req.TextProtocol != TextResponses && req.TextProtocol != TextOpenAI) || !d.LedgerPriced && !platformBilling) {
 		return SubmitResult{}, ErrAdmission
 	}
