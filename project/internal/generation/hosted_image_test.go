@@ -90,6 +90,34 @@ func TestFetchVerifiedImageRejectsCorruptThenRetries(t *testing.T) {
 	}
 }
 
+func TestBackgroundImageDownloadKeepsSlowTransferBudget(t *testing.T) {
+	ctx := context.WithValue(t.Context(), backgroundImageCacheKey{}, true)
+	good := testCachedPNG(t, 2)
+	var calls atomic.Int32
+	var budget atomic.Int64
+	_, _, err := fetchVerifiedImage(ctx, "source", func(attempt context.Context, _ string) ([]byte, error) {
+		deadline, _ := attempt.Deadline()
+		budget.Store(int64(time.Until(deadline)))
+		if calls.Add(1) == 1 {
+			return nil, errors.New("network failure")
+		}
+		return good, nil
+	})
+	if err != nil || calls.Load() != 2 || time.Duration(budget.Load()) < 2*time.Minute {
+		t.Fatalf("calls=%d budget=%s err=%v", calls.Load(), time.Duration(budget.Load()), err)
+	}
+}
+
+func TestImageCacheFailuresKeepStages(t *testing.T) {
+	_, _, err := fetchVerifiedImage(t.Context(), "source", func(context.Context, string) ([]byte, error) {
+		return []byte("truncated"), nil
+	})
+	var phase imageCacheFailure
+	if !errors.As(err, &phase) || phase.stage != "validate" {
+		t.Fatalf("unexpected result: %v", err)
+	}
+}
+
 func TestCacheImagesPreservesOrderAndReusesAfterCommitGap(t *testing.T) {
 	s := Service{ResultAssets: testImageResultStore(t)}
 	sources := []string{"https://cdn.example/first", "https://cdn.example/second"}
