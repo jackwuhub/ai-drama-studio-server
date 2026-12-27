@@ -60,6 +60,16 @@ func TestActivationTextValidationDoesNotRequireQuote(t *testing.T) {
 	}
 }
 
+func TestPlatformTextUnlimitedValidation(t *testing.T) {
+	a := Activation{Capability: "text", Endpoint: "chat",
+		Constraints: []byte(`{"platform_owned":true,"platform_text_unlimited_output":true}`),
+		Price:       pricing.Version{Rule: pricing.Rule{Unit: pricing.Token}}}
+	validation, err := activationValidationContract(a)
+	if err != nil || !validation.UnlimitedTextOutput || validation.MaxOutputTokens != 0 {
+		t.Fatalf("platform text validation: %+v, %v", validation, err)
+	}
+}
+
 type activationQuoteRow struct{ values []any }
 
 func (r activationQuoteRow) Scan(dest ...any) error {

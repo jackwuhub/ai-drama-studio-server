@@ -403,7 +403,7 @@ func (c *Client) downloadOfficialVideo(ctx context.Context, raw string) ([]byte,
 	if err != nil || typ != "video/mp4" {
 		return nil, "", ErrResponse
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxVideoBytes+1))
+	data, err := io.ReadAll(media.ObserveDownloadBody(ctx, resp, io.LimitReader(resp.Body, maxVideoBytes+1)))
 	if err != nil || media.ValidateVideo(data) != nil {
 		return nil, "", ErrResponse
 	}

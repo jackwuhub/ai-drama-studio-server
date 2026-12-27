@@ -29,6 +29,7 @@ TIMESTAMPED_RELEASE = re.compile(r"r-([0-9]{8}-[0-9]{6})-([0-9a-f]{12})")
 LEGACY_RELEASE = re.compile(r"r-[0-9a-f]{32}")
 GIT_COMMIT = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 PUBLISH_ACTIONS = {"deploy", "deploy-web", "deploy-api"}
+RESOURCE_ORIGIN = "https://static.yuchuangworks.com"
 
 
 def load_config(path):
@@ -192,6 +193,9 @@ def load_release_env(config_dir, api_port):
         if not sep or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key) or key in settings:
             raise ValueError(f"{APP_ENV_FILE} 必须每行只有一个不重复的 KEY=VALUE 配置")
         settings[key] = value
+        # New hosted links use the resource host. Keep custom origins intact.
+        if key == "APP_TEMP_ASSET_ORIGIN" and value == "https://api.yuchuangworks.com":
+            line = key + "=" + RESOURCE_ORIGIN
         # Retired AICost settings must not be carried from a local env forward.
         if key not in {"DB_HOST", "DB_HOST_PRIVATE"} and not key.startswith(("AICOST_", "APP_AICOST_")):
             release_lines.append(line.strip())

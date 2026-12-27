@@ -91,6 +91,16 @@ test('media requests match valid paired settings and upload required local files
 })
 
 const show = (capability, api, parameters = {}) => guideModel({ capability, api, parameters }, value => value)
+
+test('image guide and JSON follow the published image settings', () => {
+  const [image] = show('image_generation', [route('openai_images', '/v1/images/generations')],
+    { size: { values: ['1024x1024', '1536x1024'] }, aspect_ratio: { values: ['1:1', '3:2'] } }).routes
+  assert.deepEqual(image.fields.map(field => field.key), ['prompt', 'size', 'aspect_ratio'])
+  const example = JSON.parse(guideConnection(image, 'achernar-seedream-5.0-pro', PUBLIC_GATEWAY).json)
+  assert.equal(example.size, '1024x1024')
+  assert.equal(example.aspect_ratio, '1:1')
+  assert.equal(Object.hasOwn(example, 'quality'), false)
+})
 const route = (protocol, endpoint, details = {}) => ({ protocol, endpoint, mode: 'native', streaming: false, async: false, ...details })
 
 test('one configured image offering documents both routes with the saved upload limit', () => {

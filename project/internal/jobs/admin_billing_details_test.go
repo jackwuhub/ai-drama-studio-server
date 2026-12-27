@@ -2,6 +2,20 @@ package jobs
 
 import "testing"
 
+func TestAdminBillingKeepsCurrentConfigurationSeparateFromTaskEvidence(t *testing.T) {
+	e := adminBillingEvidence{currentUnit: "second", currentBasis: "response_usage", unit: "request", statement: true}
+	b, _ := e.project("video_generation", "", false, "")
+	if b == nil || b.CurrentPricingMode != "second" || b.CurrentBillingBasis != "response_usage" ||
+		b.PricingMode != "request" || b.BillingBasis != "original_statement" || b.StatementConfirmed {
+		t.Fatalf("current configuration changed historical evidence: %+v", b)
+	}
+	e.currentUnit, e.currentBasis = "unknown", "private"
+	b, _ = e.project("video_generation", "", false, "")
+	if b == nil || b.CurrentPricingMode != "" || b.CurrentBillingBasis != "" || b.PricingMode != "request" {
+		t.Fatalf("unknown current configuration leaked: %+v", b)
+	}
+}
+
 func TestAdminBillingSettlementReasonAndEvidence(t *testing.T) {
 	for _, tc := range []struct {
 		state, request string

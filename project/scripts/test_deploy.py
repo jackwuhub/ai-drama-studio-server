@@ -110,8 +110,31 @@ class ReleaseEnvTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         load_release_env(config, 8080)
 
+    def test_resource_origin_changes_only_in_release_copy(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory)
+            env = config / APP_ENV_FILE
+            env.touch(mode=0o600)
+            base = "HTTP_ADDR=127.0.0.1:8080\nDB_HOST_PRIVATE=private.example.org\nDB_NAME=app\nDB_USER=user\nDB_PASSWORD=test\n"
+            for source, expected in (("https://api.yuchuangworks.com", "https://static.yuchuangworks.com"),
+                                     ("https://custom.example.org", "https://custom.example.org")):
+                content = base + "APP_TEMP_ASSET_ORIGIN=" + source + "\n"
+                env.write_text(content, encoding="utf-8")
+                rendered, _, _ = load_release_env(config, 8080)
+                self.assertIn(("APP_TEMP_ASSET_ORIGIN=" + expected).encode(), rendered)
+                self.assertEqual(env.read_text(encoding="utf-8"), content)
+
 
 class PackageTests(unittest.TestCase):
+    def test_website_redirects_apex_to_canonical_host(self):
+        config = Path(__file__).resolve().parents[1] / "config"
+        site = load_nginx(config, {"deploy_dir": "/srv/test", "api_port": 8081, "service_name": "test-api"}, "website")["website.conf"]
+        self.assertIn("server_name yuchuangworks.com www.yuchuangworks.com;", site)
+        self.assertIn("server_name yuchuangworks.com;", site)
+        self.assertEqual(site.count("return 308 https://www.yuchuangworks.com$request_uri;"), 2)
+        self.assertEqual(site.count("include /etc/nginx/ssl/yuchuangworks/tls.conf;"), 2)
+        self.assertIn("server_name www.yuchuangworks.com;", site)
+
     def test_secret_validation_does_not_accept_placeholders(self):
         from base64 import b64encode
         auth = b"APP_AUTH_SECRET=" + b"a" * 32 + b"\n"
@@ -126,32 +149,33 @@ class PackageTests(unittest.TestCase):
         config = Path(__file__).resolve().parents[1] / "config"
         sites = load_nginx(config, {"deploy_dir": "/srv/test", "api_port": 8081, "service_name": "test-api"})
         self.assertEqual(list(sites), ["api.conf", "web.conf"])
-        self.assertEqual(sites["api.conf"].count("listen 80;"), 1)
+        self.assertEqual(sites["api.conf"].count("listen 80;"), 2)
         self.assertIn("server_name api.yuchuangworks.com;", sites["api.conf"])
         self.assertEqual(sites["web.conf"].count("listen 80;"), 1)
         for label in ("console", "ops"):
             self.assertIn(f"server_name {label}.yuchuangworks.com;", sites["web.conf"])
         self.assertNotRegex(sites["web.conf"], r"server_name\s+(?:dev|admin)\.yuchuangworks\.com\b")
         nginx = "\n".join(sites.values())
-        self.assertEqual(nginx.count("listen 443 ssl;"), 3)
-        self.assertEqual(nginx.count("include /etc/nginx/ssl/yuchuangworks/tls.conf;"), 3)
+        self.assertEqual(nginx.count("listen 443 ssl;"), 4)
+        self.assertEqual(nginx.count("include /etc/nginx/ssl/yuchuangworks/tls.conf;"), 4)
+        self.assertIn("server_name static.yuchuangworks.com;", sites["api.conf"])
         self.assertIn("return 308 https://api.yuchuangworks.com$request_uri;", sites["api.conf"])
         self.assertIn("return 308 https://$host$request_uri;", sites["web.conf"])
         self.assertIn("server 127.0.0.1:8081;", nginx)
         self.assertEqual(nginx.count("access_log /var/log/test-api/nginx/access.log"), 3)
-        self.assertEqual(nginx.count("error_log /var/log/test-api/nginx/error.log"), 3)
+        self.assertEqual(nginx.count("error_log /var/log/test-api/nginx/error.log"), 4)
         self.assertNotIn("ai_drama_http_preview_blocked", nginx)
 
     def test_sites_keep_default_read_timeout_and_standard_text_overrides(self):
         config = Path(__file__).resolve().parents[1] / "config"
         sites = load_nginx(config, {"deploy_dir": "/srv/test", "api_port": 8081, "service_name": "test-api"})
-        self.assertEqual(sites["api.conf"].count("\n    proxy_read_timeout 600s;"), 1)
+        self.assertEqual(sites["api.conf"].count("\n    proxy_read_timeout 600s;"), 2)
         self.assertEqual(sites["web.conf"].count("\n    proxy_read_timeout 600s;"), 2)
         self.assertEqual(sites["web.conf"].count("proxy_read_timeout"), 2)
         for location in ("= /v1/chat/completions", "= /v1/messages", "= /v1/responses",
                          "~ ^/v1beta/models/[^/]+:(generateContent|streamGenerateContent)$"):
             self.assertIn(f"location {location} {{ proxy_read_timeout 24h;", sites["api.conf"])
-        self.assertEqual(sites["api.conf"].count("proxy_read_timeout"), 5)
+        self.assertEqual(sites["api.conf"].count("proxy_read_timeout"), 6)
 
     def test_sites_share_request_body_limit_with_client_upload_exception(self):
         config = Path(__file__).resolve().parents[1] / "config"
@@ -172,6 +196,16 @@ class PackageTests(unittest.TestCase):
                       "        proxy_pass http://ai_drama_studio_api;\n"
                       "    }", sites["api.conf"])
         self.assertEqual(sites["web.conf"].count("location ^~ /api/v1/temporary-assets/ { access_log off; return 404; }"), 2)
+
+    def test_resource_host_only_proxies_readable_resources(self):
+        config = Path(__file__).resolve().parents[1] / "config"
+        api = load_nginx(config, {"deploy_dir": "/srv/test", "api_port": 8081, "service_name": "test-api"})["api.conf"]
+        static = api.split("server_name static.yuchuangworks.com;", 2)[2].split("server_name api.yuchuangworks.com;", 1)[0]
+        self.assertIn("access_log off;", static)
+        for path in ("/api/v1/temporary-assets/", "/api/v1/generated-images/", "/api/v1/public/client-releases/"):
+            self.assertIn(path, static)
+        self.assertEqual(static.count("limit_except GET { deny all; }"), 3)
+        self.assertIn("location / { return 404; }", static)
 
     def test_sites_separate_web_entries_from_the_public_gateway(self):
         config = Path(__file__).resolve().parents[1] / "config"

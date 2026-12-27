@@ -158,7 +158,7 @@ func readActivationWithSchema(ctx context.Context, db quoteReader, modelID strin
 		COALESCE(a.max_points::text,''),a.constraints_json,p.upstream_reference->'upstream_spec',p.pricing_rule,
 		p.id::text,o.id::text,p.version_no,p.effective_at,p.retired_at,p.upstream_reference` + currentActivationFrom + predicate
 	if current {
-		query += missingCurrentConfigurationSQL
+		query += missingCurrentConfigurationSQL + ` AND a.credential_scope<>'channel:xiaoxiao'`
 	}
 	if _, lock := db.(pgx.Tx); lock {
 		query += ` FOR SHARE OF p`
@@ -176,8 +176,9 @@ func readActivationWithSchema(ctx context.Context, db quoteReader, modelID strin
 		}
 		var activated bool
 		if e := db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM public.model_offerings o
-			JOIN public.model_activation_contracts a ON a.offering_id=o.id
-			WHERE `+previous+` AND a.activated_at<=o.published_at)`, modelID).Scan(&activated); e != nil {
+			WHERE `+previous+` AND (to_jsonb(o)->>'channel_scope'='channel:xiaoxiao'
+			OR EXISTS (SELECT 1 FROM public.model_activation_contracts a
+				WHERE a.offering_id=o.id AND a.activated_at<=o.published_at)))`, modelID).Scan(&activated); e != nil {
 			return Activation{}, ErrCatalogStorage
 		}
 		if activated {

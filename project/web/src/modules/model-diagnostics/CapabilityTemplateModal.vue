@@ -4,7 +4,8 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { FileImageOutlined, FileTextOutlined, PictureOutlined, PlaySquareOutlined, VideoCameraOutlined, AppstoreOutlined } from '@ant-design/icons-vue'
 import { ApiError, type ApiClient } from '../../api/client'
 import type { CapabilityField, CapabilityInput, CapabilitySaveStatus, CapabilitySuggestion, CapabilityTemplate, CreateOperatorModelResult, ModelCapability, OperatorModelConfiguration, OperatorModelStatus } from '../../api/model-templates'
-import type { UpstreamCatalogModel, UpstreamModelType } from '../../api/types'
+import type { ModelProtocol, UpstreamCatalogModel, UpstreamModelType } from '../../api/types'
+import { textCapabilitySwitches } from './text-capability-switches'
 import { formatBusinessNumber } from '../../shared/business-number'
 import { withoutTextImageFields } from './text-model-fields'
 import { isImageBatchField } from './image-price-unit'
@@ -16,7 +17,7 @@ const props = defineProps<{
   modelId: string; modelType?: UpstreamModelType; snapshotId?: string; importModelId?: string; published?: boolean; embedded?: boolean; publicDescription?: string
   loadConfiguration?: () => Promise<OperatorModelConfiguration>; saveConfiguration?: (template: CapabilityTemplate) => Promise<OperatorModelConfiguration>
   createConfiguration?: (template: CapabilityTemplate) => Promise<CreateOperatorModelResult>; initialProtocol?: string; saveBlocked?: boolean
-  xiaoxiaoModelId?: string; catalogModel?: UpstreamCatalogModel; platformConfigured?: boolean
+  xiaoxiaoModelId?: string; catalogModel?: UpstreamCatalogModel; platformConfigured?: boolean; textFeatures?: ModelProtocol[]
 }>()
 const emit = defineEmits<{ busy: [busy: boolean]; saved: [status: CapabilitySaveStatus, description?: string]; created: [result: CreateOperatorModelResult]; cancel: [] }>()
 const { modelId, snapshotId } = props
@@ -64,13 +65,15 @@ const capabilityLabels: Partial<Record<ModelCapability['id'], string>> = {
 const legacyMedia = { image_edit: 'image_generation', video_image_to_video: 'video_generation', video_to_video: 'video_generation' } as const
 const imageInputs = ['images', 'start_frame', 'end_frame']
 const xiaoxiaoEditInput: CapabilityInput = { name: 'images', label: '参考图片', required: true, max_count: 1, max_bytes: 764 * 1024, mime_types: ['image/jpeg', 'image/png', 'image/webp'] }
-const allowedIds = computed<ModelCapability['id'][]>(() => pilot.value ? [pilot.value.capability] : modelType.value === 'video' && ['火山-超分-720p', '火山-超分-1080p'].includes(props.importModelId ?? modelId)
+const allowedIds = computed<ModelCapability['id'][]>(() => pilot.value ? [pilot.value.capability] : !props.platformConfigured && modelType.value === 'video' && ['火山-超分-720p', '火山-超分-1080p'].includes(props.importModelId ?? modelId)
   ? ['video_upscale'] : capabilityIds[modelType.value] ?? [])
 const allowedPresets = computed(() => allowedIds.value.flatMap(id => presets.value.filter(preset => preset.id === id)))
 const editorPresets = allowedPresets
 const mediaPreset = computed(() => modelType.value === 'image' || modelType.value === 'video' ? allowedPresets.value[0] : undefined)
 const enabledCapability = (id: string) => template.value.capabilities.find(c => c.id === id)
 const current = computed(() => enabledCapability(selected.value))
+const textSwitches = computed(() => current.value && props.platformConfigured && current.value.id.startsWith('text_')
+  ? textCapabilitySwitches(current.value.id, props.textFeatures) : undefined)
 const xiaoxiaoImage = computed(() => !!props.xiaoxiaoModelId && modelType.value === 'image')
 const catalogImageParameters = computed(() => xiaoxiaoImage.value && props.catalogModel?.model_id === props.xiaoxiaoModelId
   ? xiaoxiaoDraftParameters(props.catalogModel, requestProtocol.value)
@@ -142,7 +145,7 @@ const mediaParameterOptions = [
   ['size', '尺寸', 'enum'], ['count', '生成数量', 'integer'], ['quality', '质量', 'enum'], ['output_format', '输出格式', 'enum'],
   ['fps', '帧率', 'integer'], ['moderation', '内容审核', 'enum'], ['reference_mode', '参考模式', 'enum'], ['audio', '生成音轨', 'boolean'],
 ] as const
-const textParameterOptions = [promptOption, ['max_output_tokens', '最大输出 Token 数', 'integer'], ['temperature', '采样温度', 'number']] as const
+const textParameterOptions = [promptOption, ['max_output_tokens', '最大输出 Token 数', 'integer']] as const
 const inputLabels: Record<string, string> = { images: '参考图片', videos: '源视频', audios: '参考音频（audios）', audio_reference: '参考音频（audio_reference）', start_frame: '首帧', end_frame: '尾帧' }
 for (const [name, kind] of videoReferenceKind) inputLabels[name] ??= `${{ image: '参考图片', video: '参考视频', audio: '参考音频' }[kind]}（${name}）`
 inputLabels.style_references = '风格参考图片（style_references）'
@@ -156,7 +159,7 @@ function allowedInputNames(id?: ModelCapability['id']): string[] {
   }
   if (pilot.value) return []
   switch (id) {
-    case 'text_chat': case 'text_responses': return props.platformConfigured ? ['images'] : []
+    case 'text_chat': case 'text_responses': case 'text_claude': case 'text_gemini': return []
     case 'image_generation': case 'image_edit': return ['images']
     case 'video_generation': return props.platformConfigured ? ['start_frame', 'end_frame', 'reference_images', 'reference_videos', 'reference_audios'] : [...videoReferenceKind.keys()]
     case 'video_image_to_video': return imageInputs
@@ -353,12 +356,12 @@ onMounted(() => {
         savedModelType.value = props.modelType
       }
       const canSeed = !initial
-      if (snapshotId && canSeed && !props.xiaoxiaoModelId) {
+      if (!props.platformConfigured && snapshotId && canSeed && !props.xiaoxiaoModelId) {
         await loadSuggestion()
         if (!props.initialProtocol && !template.value.capabilities.length && eligibleDefaults.value.length) {
           template.value = editableTemplate({ ...template.value, capabilities: copy(eligibleDefaults.value) })
         }
-      } else if (snapshotId && !props.xiaoxiaoModelId) {
+      } else if (!props.platformConfigured && snapshotId && !props.xiaoxiaoModelId) {
         // Existing current configurations do not depend on catalog availability.
         void loadSuggestion()
       }
@@ -407,7 +410,6 @@ function selectProtocol(id: string) {
   if (busy.value || !loaded.value || modelType.value !== 'text') return
   const preset = editorPresets.value.find(p => p.id === id)
   if (!preset) return
-  if (props.saveConfiguration && !props.createConfiguration && !enabledCapability(id)) return
   if (!enabledCapability(id)) {
     const previous = detachedCapabilities.get(id)
     const catalog = props.createConfiguration ? eligibleDefaults.value.find(c => c.id === id) : undefined
@@ -419,7 +421,7 @@ function selectProtocol(id: string) {
 }
 function removeCapability(id: string) {
   const c = enabledCapability(id)
-  if (busy.value || !loaded.value || (!pilot.value && props.saveConfiguration && !props.createConfiguration) || !c || id === mediaPreset.value?.id || id === pilot.value?.capability) return
+  if (busy.value || !loaded.value || (!props.platformConfigured && !pilot.value && props.saveConfiguration && !props.createConfiguration) || !c || id === mediaPreset.value?.id || id === pilot.value?.capability) return
   detachedCapabilities.set(id, copy(c))
   template.value.capabilities = template.value.capabilities.filter(c => c.id !== id)
   if (selected.value === id) selected.value = mediaPreset.value?.id ?? template.value.capabilities[0]?.id ?? ''
@@ -441,7 +443,7 @@ function declaredParameters(c: ModelCapability) {
       legacyPilotImageSize(name))
   }
   if (pilot.value) return xiaoxiaoFields(pilot.value).map(field => [field.name, field.label, field.type] as const)
-  if (c.id.startsWith('text_')) return props.platformConfigured ? [promptOption] : textParameterOptions.filter(([name]) => !(name === 'temperature' && c.id === 'text_responses'))
+  if (c.id.startsWith('text_')) return props.platformConfigured ? [promptOption] : textParameterOptions
   const available = c.id === 'video_upscale' ? ['resolution', 'fps']
     : c.id.startsWith('video_') ? ['prompt', 'duration_seconds', 'resolution', 'aspect_ratio', 'size', 'quality', 'reference_mode', 'audio']
     : c.adapter === 'gemini_image' ? ['prompt', c.parameters.some(field => field.name === 'size') ? 'size' : 'resolution', 'aspect_ratio']
@@ -715,7 +717,7 @@ function removeOption(field: CapabilityField, value: string | number) {
   }
   delete optionErrors.value[field.name]
 }
-const commonInputs = computed(() => xiaoxiaoVideo.value ? [] : [...new Set([
+const commonInputs = computed(() => xiaoxiaoVideo.value || textSwitches.value ? [] : [...new Set([
   ...allowedInputNames(current.value?.id),
   ...(current.value?.inputs.map(input => input.name) ?? []),
 ])])
@@ -828,7 +830,7 @@ function commonSuggestions(field: CapabilityField) {
   if (catalogVideoContract.value && numeric(field)) return []
   const exact = catalogImageField(field.name)?.options
   const common = unrestrictedEditor.value ? standardChoices[field.name] ?? [] : exact ?? (xiaoxiaoImage.value ? legacyPilotImageSize(field.name) ? xiaoxiaoChoices.size : [] :
-    pilotChoice(field.name) ?? (pilot.value && ['max_output_tokens', 'temperature'].includes(field.name) ? [] : standardChoices[field.name])) ?? []
+    pilotChoice(field.name) ?? (pilot.value && field.name === 'max_output_tokens' ? [] : standardChoices[field.name])) ?? []
   return common.filter(value => {
     if (choices(field).includes(value) || field.default === value) return false
     if (typeof value === 'string') return !numeric(field)
@@ -938,10 +940,10 @@ defineExpose({ pricingTemplate: template, save, canSave, canTest, currentTestTem
       <div v-if="modelType === 'text'" class="protocol-list" aria-label="文本协议">
         <strong>文本协议</strong>
         <a-button v-for="preset in editorPresets" :key="preset.id" size="small" :type="selected === preset.id ? 'primary' : 'default'"
-          :aria-pressed="selected === preset.id" :disabled="busy || (!!saveConfiguration && !createConfiguration && !enabledCapability(preset.id))" @click="selectProtocol(preset.id)">
+          :aria-pressed="selected === preset.id" :disabled="busy" @click="selectProtocol(preset.id)">
           {{ adapterLabels[preset.adapter] }} <template v-if="!enabledCapability(preset.id)">＋</template>
         </a-button>
-        <a-button v-if="!pilot && current && allowedIds.includes(current.id) && (!saveConfiguration || createConfiguration)" danger type="link" size="small" :disabled="busy" @click="removeCapability(current.id)">移除此协议</a-button>
+        <a-button v-if="!pilot && current && allowedIds.includes(current.id) && template.capabilities.length > 1" danger type="link" size="small" :disabled="busy" @click="removeCapability(current.id)">移除此协议</a-button>
       </div>
       <details v-if="incompatibleCapabilities.some(item => !editorPresets.some(preset => preset.id === item.id))" class="advanced-warning">
         <summary>有 {{ formatBusinessNumber(incompatibleCapabilities.length) }} 项历史配置需要核对</summary>
@@ -1041,6 +1043,19 @@ defineExpose({ pricingTemplate: template, save, canSave, canTest, currentTestTem
                  <span class="muted">{{ imageInputs.includes(name) || videoReferenceGroups.image.some(field => field === name) ? '张' : '段' }}</span>
               </div>
             </template>
+          </div>
+        </section>
+        <section v-if="textSwitches" class="common-section" aria-label="文本能力">
+          <h3 class="pane-heading">文本能力</h3>
+          <div class="common-row">
+            <strong>流式输出</strong>
+            <a-switch size="small" :checked="textSwitches.stream" disabled aria-label="流式输出" />
+            <span class="muted">{{ textSwitches.stream ? '已启用' : '当前协议暂不支持' }}</span>
+          </div>
+          <div class="common-row">
+            <strong>图片输入</strong>
+            <a-switch size="small" :checked="textSwitches.image" disabled aria-label="图片输入" />
+            <span class="muted">{{ textSwitches.image ? '通过消息内容传入' : '当前协议暂不支持' }}</span>
           </div>
         </section>
         <section v-if="commonParameters.length" class="common-section" aria-label="生成参数">
@@ -1184,6 +1199,7 @@ defineExpose({ pricingTemplate: template, save, canSave, canTest, currentTestTem
 .common-row, .common-column-head { display:grid; grid-template-columns:minmax(100px, 150px) 48px minmax(0, 1fr); align-items:start; gap:8px 12px }
 .common-row { padding:10px 0 }
 .common-row > strong, .common-row > .ant-switch { margin-top:3px; overflow-wrap:anywhere }
+.common-row > .ant-switch { justify-self:start }
 .common-column-head { color:var(--pro-muted); padding:6px 0; border-bottom:1px solid var(--pro-line) }
 .parameter-controls { display:flex; align-items:center; flex-wrap:wrap; gap:8px 12px }
 .parameter-choices { display:flex; align-items:center; flex-wrap:wrap; gap:8px 12px; min-width:0 }

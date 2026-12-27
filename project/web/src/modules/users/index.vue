@@ -12,13 +12,13 @@ defineProps<{ state: WorkspaceState }>()
       <a-row :gutter="12" align="bottom"><a-col :xs="24" :sm="16" :lg="10"><a-form-item label="用户名搜索"><a-input v-model:value="state.userSearch" placeholder="留空查看全部" /></a-form-item></a-col>
       <a-col :xs="24" :sm="8" :lg="4"><a-form-item><a-button type="primary" html-type="submit" :loading="state.busy">查询</a-button></a-form-item></a-col></a-row>
     </a-form>
-    <a-table :data-source="state.users" :loading="state.busy && !state.users.length" :pagination="false" row-key="id" :scroll="state.users.length ? { x: 720 } : undefined">
+    <a-table :data-source="state.users" :loading="state.busy && !state.users.length" :pagination="false" row-key="id" :scroll="state.users.length ? { x: 700 } : undefined" table-layout="fixed">
       <template #emptyText>{{ state.busy ? '正在读取…' : '暂无匹配用户' }}</template>
-      <a-table-column key="username" data-index="username" title="用户名" />
-      <a-table-column key="available_points" title="可用积分"><template #default="{ record }">{{ state.formatPoints(record.available_points) }}</template></a-table-column>
-      <a-table-column key="remaining_effective_keys" title="有效 Key 剩余 / 10"><template #default="{ record }">{{ formatBusinessNumber(record.remaining_effective_keys) }}</template></a-table-column>
-      <a-table-column key="redeemed_activation_codes" title="已用激活码"><template #default="{ record }">{{ formatBusinessNumber(record.redeemed_activation_codes) }}</template></a-table-column>
-      <a-table-column key="created_at" title="注册时间"><template #default="{ record }">{{ state.formatTime(record.created_at) }}</template></a-table-column>
+      <a-table-column key="created_at" title="注册时间" :width="166"><template #default="{ record }">{{ state.formatTime(record.created_at) }}</template></a-table-column>
+      <a-table-column key="username" data-index="username" title="用户名"  ellipsis />
+      <a-table-column key="available_points" title="可用积分" :width="96"><template #default="{ record }">{{ state.formatPoints(record.available_points) }}</template></a-table-column>
+      <a-table-column key="remaining_effective_keys" title="有效 Key 剩余 / 10" :width="128"><template #default="{ record }">{{ formatBusinessNumber(record.remaining_effective_keys) }}</template></a-table-column>
+      <a-table-column key="redeemed_activation_codes" title="已用激活码" :width="96"><template #default="{ record }">{{ formatBusinessNumber(record.redeemed_activation_codes) }}</template></a-table-column>
        <a-table-column key="actions" title="操作" fixed="right" :width="72"><template #default="{ record }"><TableAction label="查看用户详情" text="详情" tone="view" :disabled="state.busy" @click="state.viewUser(record)" /></template></a-table-column>
     </a-table>
     <a-button v-if="state.userCursor" class="more" :disabled="state.busy" @click="state.nextUsers">加载更多</a-button>
@@ -38,12 +38,12 @@ defineProps<{ state: WorkspaceState }>()
       <a-alert v-if="state.userRechargeError" :message="state.userRechargeError" type="error" show-icon class="wallet-note">
         <template #action><a-button size="small" :disabled="state.busy" @click="state.refreshUserRecharges">重新加载</a-button></template>
       </a-alert>
-      <a-table :data-source="state.userRecharges" :loading="state.busy" :pagination="false" row-key="id" :scroll="{ x: 580 }" size="small" :locale="{ emptyText: state.userRechargeError ? '充值记录暂不可用' : '暂无充值记录' }">
-        <a-table-column key="created_at" title="时间" :width="150"><template #default="{ record }">{{ state.formatTime(record.created_at) }}</template></a-table-column>
-        <a-table-column key="points" title="积分"><template #default="{ record }">{{ state.formatPoints(record.points) }}</template></a-table-column>
-        <a-table-column key="source" title="来源"><template #default="{ record }">{{ record.source === 'manual_recharge' ? '手动充值' : record.source }}</template></a-table-column>
-        <a-table-column key="reason" title="备注"><template #default="{ record }"><span class="recharge-note">{{ record.reason || '—' }}</span></template></a-table-column>
-        <a-table-column key="reversal" title="冲正"><template #default="{ record }"><span v-if="record.reversal">已扣回 {{ state.formatPoints(record.reversal.recovered_points) }}，未追回 {{ state.formatPoints(record.reversal.unrecovered_points) }}</span><span v-else>—</span></template></a-table-column>
+      <a-table :data-source="state.userRecharges" :loading="state.busy" :pagination="false" row-key="id" :scroll="{ x: 728 }" size="small" :locale="{ emptyText: state.userRechargeError ? '充值记录暂不可用' : '暂无充值记录' }" table-layout="fixed">
+        <a-table-column key="created_at" title="时间" :width="166"><template #default="{ record }">{{ state.formatTime(record.created_at) }}</template></a-table-column>
+        <a-table-column key="points" title="积分" :width="96"><template #default="{ record }">{{ state.formatPoints(record.points) }}</template></a-table-column>
+        <a-table-column key="source" title="来源" :width="88"><template #default="{ record }">{{ record.source === 'manual_recharge' ? '手动充值' : record.source }}</template></a-table-column>
+        <a-table-column key="reason" title="备注" ellipsis><template #default="{ record }"><span class="recharge-note">{{ record.reason || '—' }}</span></template></a-table-column>
+        <a-table-column key="reversal" title="冲正" :width="200"><template #default="{ record }"><span v-if="record.reversal">已扣回 {{ state.formatPoints(record.reversal.recovered_points) }}，未追回 {{ state.formatPoints(record.reversal.unrecovered_points) }}</span><span v-else>—</span></template></a-table-column>
       </a-table>
       <a-button v-if="state.userRechargeCursor" class="more" :disabled="state.busy" @click="state.moreUserRecharges">加载更多充值记录</a-button>
       <a-divider>用户激活码</a-divider>
@@ -54,13 +54,13 @@ defineProps<{ state: WorkspaceState }>()
       </a-form>
       <a-alert v-if="state.boundActivationCode" type="success" show-icon class="fresh-secret"><template #message>完整激活码仅本次展示，请安全保存</template><template #description><CredentialValue :value="state.boundActivationCode" label="完整激活码" /></template></a-alert>
       <h3 class="user-activation-heading">该用户激活记录</h3>
-      <a-table :data-source="state.userActivations" :loading="state.busy && !state.userActivations.length" :pagination="false" row-key="ID" :scroll="state.userActivations.length ? { x: 650 } : undefined">
+      <a-table :data-source="state.userActivations" :loading="state.busy && !state.userActivations.length" :pagination="false" row-key="ID" :scroll="state.userActivations.length ? { x: 714 } : undefined" table-layout="fixed">
         <template #emptyText>{{ state.busy ? '正在读取…' : '暂无激活记录' }}</template>
-        <a-table-column key="CodePrefix" data-index="CodePrefix" title="码前缀" />
-        <a-table-column key="Duration" data-index="Duration" title="期限" />
-        <a-table-column key="RedeemedAt" title="兑换时间"><template #default="{ record }">{{ state.formatTime(record.RedeemedAt) }}</template></a-table-column>
-        <a-table-column key="EffectiveAt" title="生效时间"><template #default="{ record }">{{ state.formatTime(record.EffectiveAt) }}</template></a-table-column>
-        <a-table-column key="ExpiresAt" title="到期时间"><template #default="{ record }">{{ state.formatTime(record.ExpiresAt) }}</template></a-table-column>
+        <a-table-column key="RedeemedAt" title="兑换时间" :width="166"><template #default="{ record }">{{ state.formatTime(record.RedeemedAt) }}</template></a-table-column>
+        <a-table-column key="CodePrefix" data-index="CodePrefix" title="码前缀"  ellipsis />
+        <a-table-column key="Duration" data-index="Duration" title="期限" :width="76" />
+        <a-table-column key="EffectiveAt" title="生效时间" :width="166"><template #default="{ record }">{{ state.formatTime(record.EffectiveAt) }}</template></a-table-column>
+        <a-table-column key="ExpiresAt" title="到期时间" :width="166"><template #default="{ record }">{{ state.formatTime(record.ExpiresAt) }}</template></a-table-column>
       </a-table>
       <a-button v-if="state.userActivationHasMore" class="more" :disabled="state.busy" @click="state.moreUserActivations">加载更多激活记录</a-button>
     </template>

@@ -1,7 +1,6 @@
 package models
 
 import (
-	"encoding/json"
 	"math/big"
 	"regexp"
 	"strings"
@@ -140,77 +139,10 @@ func lowestMediaPrice(rule pricing.Rule) string {
 	return result
 }
 
+// Display only the saved platform price rule. Legacy catalog schedules in
+// execution constraints must not supply a user-facing price.
 func publicStatementCatalogPrice(price PublicPrice, row publicModelRow) PublicPrice {
-	price = xiaoxiaoStatementPublicPrice(price, row.priceVersionRule)
-	var schedule struct {
-		Rates   json.RawMessage `json:"xiaoxiao_video_quote_rates"`
-		Tariffs json.RawMessage `json:"xiaoxiao_video_tariffs"`
-	}
-	if row.capability == "video_generation" && json.Unmarshal(row.constraints, &schedule) == nil && len(schedule.Tariffs) != 0 {
-		price.Rule = xiaoxiaoStatementDisplay + TieredPublicRule
-		var pinned pricing.Rule
-		if strictJSON(row.priceVersionRule, &pinned) != nil || hasDuplicateJSONKeys(row.priceVersionRule) {
-			return price
-		}
-		contract, err := activationQuoteContract(Activation{ID: row.offeringID, Capability: row.capability, MaxPoints: row.maxPoints,
-			Constraints: row.constraints, Price: pricing.Version{ID: row.offeringID, OfferingID: row.offeringID, Rule: pinned}})
-		if err != nil || len(contract.CatalogVideoTariffs) == 0 {
-			return price
-		}
-		var lines []string
-		for _, res := range contract.AllowedParameters["resolution"].Values {
-			t := contract.CatalogVideoTariffs[res]
-			base, _ := new(big.Rat).SetString(t.Base)
-			factor := xiaoxiaoMarkupFactor(contract.CatalogQuoteMarkup)
-			format := func(n *big.Rat) string {
-				return strings.TrimRight(strings.TrimRight(n.Mul(n, factor).FloatString(14), "0"), ".")
-			}
-			unit := "次"
-			if t.Unit == pricing.Second {
-				unit = "秒"
-			}
-			line := res + " " + format(base) + " 积分/" + unit
-			if t.RequestFee != "" {
-				fee, _ := new(big.Rat).SetString(t.RequestFee)
-				line += " + " + format(fee) + " 积分/次"
-			}
-			if t.ReferencePerSecond != "" {
-				fee, _ := new(big.Rat).SetString(t.ReferencePerSecond)
-				line += " + " + format(fee) + " 积分/参考视频秒"
-			}
-			lines = append(lines, line)
-		}
-		price.Rule = xiaoxiaoStatementDisplay + strings.Join(lines, "；")
-		return price
-	}
-	if row.capability != "video_generation" || json.Unmarshal(row.constraints, &schedule) != nil || len(schedule.Rates) == 0 {
-		return price
-	}
-	// For a resolution schedule the scalar rule is its highest-tier reserve,
-	// not a catalog rate. Never display it, even if the schedule is invalid.
-	price.Rule = xiaoxiaoStatementDisplay + TieredPublicRule
-	var pinned pricing.Rule
-	if price.Unit != string(pricing.Second) || publicationOnly(row.constraints) || reviewedVideoReference(row.constraints) ||
-		strictJSON(row.priceVersionRule, &pinned) != nil || hasDuplicateJSONKeys(row.priceVersionRule) {
-		return price
-	}
-	contract, err := activationQuoteContract(Activation{ID: row.offeringID, Capability: row.capability, MaxPoints: row.maxPoints,
-		Constraints: row.constraints, Price: pricing.Version{ID: row.offeringID, OfferingID: row.offeringID, Rule: pinned}})
-	if err != nil || len(contract.CatalogVideoQuoteRates) == 0 {
-		return price
-	}
-	var lowest *big.Rat
-	for _, resolution := range contract.AllowedParameters["resolution"].Values {
-		rate, _ := new(big.Rat).SetString(contract.CatalogVideoQuoteRates[resolution]) // validated by activationQuoteContract
-		if lowest == nil || rate.Cmp(lowest) < 0 {
-			lowest = rate
-		}
-	}
-	// Six fractional places in the rate and eight in the markup factor.
-	// Keep the exact display product; the hold and quote round separately.
-	points := strings.TrimRight(strings.TrimRight(lowest.Mul(lowest, xiaoxiaoMarkupFactor(contract.CatalogQuoteMarkup)).FloatString(14), "0"), ".")
-	price.Rule = xiaoxiaoStatementDisplay + "最低 " + points + " 积分 / 秒；目录估算按所选分辨率和时长计算。"
-	return price
+	return xiaoxiaoStatementPublicPrice(price, row.priceVersionRule)
 }
 
 func publicTokenRateRule(rule pricing.Rule) string {

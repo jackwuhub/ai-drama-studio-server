@@ -99,6 +99,7 @@ const api = {
       const edit = window.writes.findLast(write => write.id === id)
       const statement = view === 'statement-existing'
       return { ...solDraft, public_description:'', revision:1, config_token:'sol-token', model_type:'text',
+        text_features:[{ protocol:'openai_chat', mode:'native', streaming:statement, image_input:true }],
         publication_ready:false, supports_markup_edit:true, ...(statement ? { pricing_rule:solBase } : {}), template:{ schema_version:1, model_id:id, capabilities:[text] },
         xiaoxiao_price_policy:{ mode:edit ? 'follow' : 'fixed', status:edit ? 'held' : 'fixed', markup_percent:edit?.markup_percent,
           catalog_sequence:8, can_set_markup:true, can_apply_markup:statement, advertised_rates:solRates, raw_price:solRawPrice,
@@ -125,9 +126,10 @@ const api = {
       const edit = window.writes.find(write => write.id === id && write.markup_percent !== undefined)
       return { ...legacyDraft, public_description:'', revision:window.writes.length + 1, config_token:'legacy-token', model_type:'video',
         upstream_model_id:modelId, publication_ready:false, supports_markup_edit:true,
+        ...(view === 'platform-follow' ? { reference_rule:{ unit:'second', per_second:'0.67' } } : {}),
         pricing_rule:{ unit:'second', per_second:edit?.markup_percent === '0' ? '0.67' : '0.737' },
         template:{ schema_version:1, model_id:id, capabilities:[{ ...video, parameters:[prompt, { name:'duration_seconds', label:'时长（秒）', type:'integer', required:true, minimum:4, maximum:30 }] }] },
-        xiaoxiao_price_policy:{ mode:edit ? 'follow' : 'fixed', status:edit ? 'applied' : 'fixed', markup_percent:edit?.markup_percent ?? '10', catalog_sequence:8, cost_reference:cost } }
+        xiaoxiao_price_policy:{ mode:edit || view === 'platform-follow' ? 'follow' : 'fixed', status:edit ? 'applied' : 'fixed', markup_percent:edit?.markup_percent ?? '10', catalog_sequence:8, cost_reference:cost } }
     }
     return { ...published, public_description:'', revision:1, model_type:'image', template:{ schema_version:1, model_id:id, capabilities:[image] } }
   },
@@ -176,7 +178,7 @@ const app = createApp({ setup() { const picked = ref(), catalogModel = ref(); re
        : '以下为起步参考价，不是报价或扣费上限；最终积分以结算为准。最低 0.055500000555 积分 / 秒；目录估算按所选分辨率和时长计算。' } })
    if (view === 'sol-existing' || view === 'statement-existing') return h(Panel, { state, offering:solDraft, modelId:solDraft.offering_id, modelType:'text', blocker:'', initialTab:'price' })
    if (view === 'sol-new' || view === 'statement-new') return h(Panel, { state, newModel:{ ...newModel, modelId:solId, modelType:'text', requestProtocol:'openai_chat', catalogModel:solCatalog }, modelId:solId, modelType:'text', blocker:'', initialTab:view === 'statement-new' ? 'price' : undefined })
-  if (view === 'legacy') return h(Panel, { state, offering:legacyDraft, modelId:legacyDraft.offering_id, modelType:'video', blocker:'', initialTab:'price' })
+  if (view === 'legacy' || view === 'platform-fixed' || view === 'platform-follow') return h(Panel, { state, offering:legacyDraft, modelId:legacyDraft.offering_id, modelType:'video', blocker:'', initialTab:'price' })
    if (view === 'text-basis-change') return h(Panel, { state, offering:textDraft, modelId:textDraft.offering_id, modelType:'text', blocker:'', initialTab:'price' })
    if (view === 'opus-existing') return h(Panel, { state, offering:opusDraft, modelId:opusDraft.offering_id, modelType:'text', blocker:'', initialTab:'price' })
   if (view === 'flex-new') return h(Panel, { state, newModel:{ ...newModel, modelId:flexId, catalogModel:flexCatalog }, modelId:flexId, modelType:'video', blocker:'', initialTab:'price' })
@@ -214,6 +216,50 @@ try {
   for (const width of [1280, 390]) {
     const page = await browser.newPage({ viewport: { width, height: 800 } })
     page.setDefaultTimeout(8000)
+    if (process.env.PRICE_FIXTURE_CASE === 'text-features') {
+      for (const appearance of ['light', 'dark']) {
+        for (const view of ['sol-existing', 'statement-existing']) {
+          await page.goto(`${origin}/price-follow-test?appearance=${appearance}&view=${view}`)
+          await page.getByRole('tab', { name:'模型配置' }).click()
+          const section = page.getByRole('region', { name:'文本能力' })
+          await section.waitFor()
+          const stream = section.getByRole('switch', { name:'流式输出' })
+          const image = section.getByRole('switch', { name:'图片输入' })
+          assert.equal(await stream.isDisabled(), true)
+          assert.equal(await image.isDisabled(), true)
+          assert.equal(await stream.getAttribute('aria-checked'), String(view === 'statement-existing'))
+          assert.equal(await image.getAttribute('aria-checked'), 'true')
+          for (const control of [stream, image]) {
+            const dimensions = await control.evaluate(el => ({
+              width: el.getBoundingClientRect().width,
+              minimum: Number.parseFloat(getComputedStyle(el).minWidth),
+            }))
+            assert.equal(dimensions.width, dimensions.minimum, 'Switch should retain its Ant default width')
+          }
+          assert.equal(await section.evaluate(el => el.getBoundingClientRect().right <= innerWidth), true)
+          if (process.env.TEXT_FEATURE_SCREENSHOT && view === 'statement-existing') {
+            await page.screenshot({ path: `${process.env.TEXT_FEATURE_SCREENSHOT}-${width}-${appearance}.png` })
+          }
+        }
+      }
+      await page.close()
+      console.log(`Text capability switches passed in light/dark at ${width}px`)
+      continue
+    }
+    if (process.env.PRICE_FIXTURE_CASE === 'platform-reference') {
+      for (const appearance of ['light', 'dark']) {
+        for (const [view, label] of [['platform-fixed', '平台固定价格'], ['platform-follow', '上游账单加价']]) {
+          await page.goto(`${origin}/price-follow-test?appearance=${appearance}&view=${view}`)
+          const radio = page.getByRole('radio', { name:label })
+          await radio.waitFor()
+          assert.equal(await radio.isChecked(), true, `${view} at ${width}px`)
+          assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+        }
+      }
+      await page.close()
+      console.log(`Platform price modes passed in light/dark at ${width}px`)
+      continue
+    }
     for (const appearance of ['light', 'dark']) {
       const fixture = `${origin}/price-follow-test?appearance=${appearance}&view=public-video-minimum`
       await page.goto(fixture)

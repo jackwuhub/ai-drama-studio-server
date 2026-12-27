@@ -14,8 +14,8 @@ const listError = ref('')
 const attempt = ref(0)
 
 const columns = [
-  { title: '别名', key: 'alias', dataIndex: 'alias' },
-  { title: '前缀', key: 'prefix', dataIndex: 'prefix' },
+  { title: '别名', key: 'alias', dataIndex: 'alias', width: 120, ellipsis: true },
+  { title: '前缀', key: 'prefix', dataIndex: 'prefix', width: 140, ellipsis: true },
   { title: '状态', key: 'status', width: 90 },
 ]
 const statuses: Record<string, { label: string; color: string }> = {
@@ -55,7 +55,7 @@ watch(() => [props.api, props.operatorId, props.userId, attempt.value] as const,
   <a-alert v-if="listError" :message="listError" type="error" show-icon>
     <template #action><a-button size="small" @click="attempt++">重新加载</a-button></template>
   </a-alert>
-  <a-table v-else :data-source="rows" :columns="columns" :loading="loading" :pagination="false" row-key="key_id" :scroll="{ x: 330 }" size="small" :locale="{ emptyText: '暂无 API Key' }">
+  <a-table v-else :data-source="rows" :columns="columns" :loading="loading" :pagination="false" row-key="key_id" :scroll="{ x: 350 }" table-layout="fixed" size="small" :locale="{ emptyText: '暂无 API Key' }">
     <template #bodyCell="{ column, record }">
       <a-tag v-if="column.key === 'status'" :color="statuses[record.status]?.color">{{ statuses[record.status]?.label ?? record.status }}</a-tag>
     </template>

@@ -78,6 +78,48 @@ test('phases and terminal states take precedence over stale upstream percentages
   } finally { app.unmount() }
 })
 
+test('marked media splits generation and caching; only delivery reaches 100%', () => {
+  const { app, task, view } = mount({ type: 'video', delivery_status: 'pending', progress: { stage: 'generating', cache_required: true, percent: 80 } })
+  try {
+    assert.equal(view.label, '正在生成')
+    assert.equal(view.percent, 40)
+    task.progress = { stage: 'caching_result', cache_required: true, percent: 0 }
+    assert.equal(view.label, '正在缓存结果')
+    assert.equal(view.percent, 50)
+    task.progress.percent = 60
+    assert.equal(view.percent, 80)
+    task.status = 'settlement_pending'
+    assert.equal(view.percent, 80, 'settlement does not hide verified caching progress')
+    task.status = 'succeeded'
+    task.progress.percent = 100
+    assert.equal(view.resultReady, false, 'a succeeded billing state is not media delivery')
+    assert.equal(view.percent, 99.99)
+    task.delivery_status = 'delivered'
+    assert.equal(view.label, '已完成')
+    assert.equal(view.percent, 100)
+    task.status = 'failed'
+    task.delivery_status = 'failed'
+    assert.equal(view.label, '交付失败')
+    assert.equal(view.percent, undefined)
+    assert.equal(view.showBar, false)
+  } finally { app.unmount() }
+})
+
+test('unknown cache size and legacy fetching never show a false cache percentage', () => {
+  const { app, task, view } = mount({ type: 'image', progress: { stage: 'caching_result', cache_required: true } })
+  try {
+    assert.equal(view.label, '正在缓存结果')
+    assert.equal(view.percent, undefined)
+    assert.equal(view.showBar, true)
+    task.progress = { stage: 'fetching_result', cache_required: true, percent: 100 }
+    assert.equal(view.label, '正在缓存结果')
+    assert.equal(view.percent, undefined)
+    task.progress = { stage: 'generating', cache_required: false, percent: 80 }
+    assert.equal(view.label, '处理中')
+    assert.equal(view.percent, 80)
+  } finally { app.unmount() }
+})
+
 test('waiting time uses creation time, hides invalid dates and releases its timer', t => {
   let tick, cleared
   t.mock.method(globalThis, 'setInterval', (callback, delay) => { tick = callback; assert.equal(delay, 1000); return 321 })

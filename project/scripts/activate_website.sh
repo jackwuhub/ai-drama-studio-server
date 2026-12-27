@@ -16,8 +16,8 @@ target=sys.argv[1]; name=""
 for line in sys.stdin:
  m=re.match(r"# configuration file (.*):$",line.strip())
  if m: name=m.group(1)
- if re.search(r"\bserver_name\s+[^;]*\bwww\.yuchuangworks\.com\b",line) and name != target:
-  print("现有 www 站点配置需要先迁移：" + name,file=sys.stderr);sys.exit(1)
+ if re.search(r"\bserver_name\s+[^;]*(?<![\w.-])(?:www\.)?yuchuangworks\.com(?=[\s;])",line) and name != target:
+  print("现有官网域名配置需要先迁移：" + name,file=sys.stderr);sys.exit(1)
 ' "$target"
 previous=''
 if test -L current-website; then previous=$(readlink current-website); fi
@@ -42,7 +42,9 @@ ln -sfn "$next" current-website.next
 mv -Tf current-website.next current-website
 sudo -n nginx -t
 sudo -n systemctl reload nginx
-curl -fsS --max-time 15 --resolve www.yuchuangworks.com:443:127.0.0.1 https://www.yuchuangworks.com/ >/dev/null
+curl -fsS --noproxy '*' --max-time 15 --resolve www.yuchuangworks.com:443:127.0.0.1 https://www.yuchuangworks.com/ >/dev/null
+redirect=$(curl -sS --noproxy '*' --max-time 15 --resolve yuchuangworks.com:443:127.0.0.1 -o /dev/null -w '%{http_code} %{redirect_url}' 'https://yuchuangworks.com/docs.html?check=1')
+test "$redirect" = '308 https://www.yuchuangworks.com/docs.html?check=1'
 trap - ERR
 rm -f "$backup"
 echo "官网已激活：$release"

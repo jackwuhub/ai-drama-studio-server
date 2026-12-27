@@ -16,6 +16,7 @@ type APICapability struct {
 	Endpoint     string                      `json:"endpoint"`
 	Mode         string                      `json:"mode"`
 	Streaming    bool                        `json:"streaming"`
+	ImageInput   bool                        `json:"image_input,omitempty"`
 	Async        bool                        `json:"async"`
 	MediaInputs  map[string]uint             `json:"media_inputs,omitempty"`
 	VideoUploads map[string]VideoUploadInput `json:"video_uploads,omitempty"`
@@ -35,6 +36,22 @@ func publicationOnly(frozen []byte) bool {
 // without rewriting a saved configuration or advertising legacy exits.
 func publishedAPICapabilities(capability, upstreamModel string, frozen []byte) []APICapability {
 	api := apiCapabilities(capability, frozen)
+	if capability == "text" {
+		for i := range api {
+			if api[i].Mode == "native" {
+				switch api[i].Protocol {
+				case "openai_chat", "openai_responses", "anthropic_messages", "gemini_generate_content":
+					api[i].ImageInput = true
+				}
+			}
+		}
+	}
+	var platform struct {
+		Owned bool `json:"platform_owned"`
+	}
+	if json.Unmarshal(frozen, &platform) == nil && platform.Owned {
+		return api
+	}
 	if capability == "text" && xiao.ChatStreamingModel(upstreamModel) && xiaoxiaoStatementConstraints(frozen) {
 		for i := range api {
 			if api[i].Protocol == "openai_chat" && api[i].Mode == "native" {
@@ -45,11 +62,18 @@ func publishedAPICapabilities(capability, upstreamModel string, frozen []byte) [
 	return api
 }
 
+// PublishedTextFeatures reports the executable capabilities of a saved text
+// configuration. The operator editor uses the same routes as the public API.
+func PublishedTextFeatures(upstreamModel string, frozen []byte) []APICapability {
+	return publishedAPICapabilities("text", upstreamModel, frozen)
+}
+
 func apiCapabilities(capability string, frozen []byte) []APICapability {
 	if publicationOnly(frozen) {
 		return []APICapability{}
 	}
 	var contract struct {
+		PlatformOwned  bool                        `json:"platform_owned"`
 		TextWire       string                      `json:"text_wire_protocol"`
 		TextWires      []string                    `json:"text_wire_protocols"`
 		TextVersion    int64                       `json:"platform_text_config_version"`
@@ -67,6 +91,9 @@ func apiCapabilities(capability string, frozen []byte) []APICapability {
 	}
 	if len(frozen) != 0 && json.Unmarshal(frozen, &contract) != nil {
 		return []APICapability{}
+	}
+	if contract.PlatformOwned {
+		contract.TextNonStream = false
 	}
 	switch capability {
 	case "text":

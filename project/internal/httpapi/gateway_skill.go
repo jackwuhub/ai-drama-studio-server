@@ -63,6 +63,16 @@ func takeGatewaySkill(body map[string]json.RawMessage) (*generation.SkillContext
 		}
 		*target = *text
 	}
+	// An unknown Skill is a no-op. The envelope and its field types are
+	// still validated above, so malformed or extra parameters are rejected.
+	if skill.Stage == "" {
+		return nil, invalid
+	}
+	if _, known := map[string]bool{"outline": true, "entities": true, "derivatives": true, "script": true, "storyboard": true, "video_prompt": true, "asset_prompt": true}[skill.Stage]; !known ||
+		(skill.Profile != "" && skill.Profile != skills.WailsRemoteProfile) {
+		delete(body, "skill")
+		return nil, nil
+	}
 	if skill.Profile == "" {
 		skill.Profile = skills.WailsRemoteProfile
 	}

@@ -141,22 +141,52 @@
         <div class="gallery-scene">
           <svg class="gallery-monitor" viewBox="0 0 1672 941" preserveAspectRatio="xMidYMid slice" role="img" aria-label="电脑屏幕中的画风与 Skill 配置概念示意">
             <image href="/editing-room.webp" width="1672" height="941"/>
-            <foreignObject x="0" y="0" width="1672" height="941" overflow="visible">
-              <div xmlns="http://www.w3.org/1999/xhtml" class="monitor-plane">
-                <img class="monitor-image monitor-street" src="/street-film.webp" alt=""/>
-                <img class="monitor-image" data-monitor-style="0" src="/style-forest.webp" alt=""/>
-                <img class="monitor-image" data-monitor-style="1" src="/style-city.webp" alt=""/>
-                <img class="monitor-image" data-monitor-style="2" src="/palace-film.webp" alt=""/>
-                <img class="monitor-image" data-monitor-style="3" src="/style-ink.webp" alt=""/>
-                <div class="monitor-config">
-                  <div><small>画风 Skill</small><strong data-monitor-kind>三维动画质感</strong></div>
-                  <div><small>参考素材</small><strong>角色与场景</strong></div>
-                  <div><small>生成模型</small><strong>按任务选择</strong></div>
-                </div>
-              </div>
-            </foreignObject>
+            <defs>
+              <clipPath id="monitor-boundary"><polygon /></clipPath>
+              <clipPath id="monitor-triangle-0"><polygon /></clipPath>
+              <clipPath id="monitor-triangle-1"><polygon /></clipPath>
+              <clipPath id="monitor-preview-clip"><rect width="890" height="500"/></clipPath>
+              <clipPath id="monitor-reveal-0"><rect width="890" height="500"/></clipPath>
+              <clipPath id="monitor-reveal-1"><rect width="890" height="500"/></clipPath>
+              <clipPath id="monitor-reveal-2"><rect width="890" height="500"/></clipPath>
+              <clipPath id="monitor-reveal-3"><rect width="890" height="500"/></clipPath>
+              <g id="monitor-art">
+                <g clip-path="url(#monitor-preview-clip)">
+                  <image class="monitor-image monitor-street" href="/street-film.webp" width="890" height="500" preserveAspectRatio="none"/>
+                  <image class="monitor-image" data-monitor-style="0" href="/style-forest.webp" width="890" height="500" preserveAspectRatio="none" clip-path="url(#monitor-reveal-0)"/>
+                  <image class="monitor-image" data-monitor-style="1" href="/style-city.webp" width="890" height="500" preserveAspectRatio="none" clip-path="url(#monitor-reveal-1)"/>
+                  <image class="monitor-image" data-monitor-style="2" href="/palace-film.webp" width="890" height="500" preserveAspectRatio="none" clip-path="url(#monitor-reveal-2)"/>
+                  <image class="monitor-image" data-monitor-style="3" href="/style-ink.webp" width="890" height="500" preserveAspectRatio="none" clip-path="url(#monitor-reveal-3)"/>
+                </g>
+                <g class="monitor-svg-config">
+                  <rect x="890" width="190" height="500" fill="#171b2b"/>
+                  <path d="M890 0V500" stroke="#526075" stroke-width="2"/>
+                  <text x="910" y="155" class="monitor-svg-label">画风 Skill</text>
+                  <text x="910" y="190" data-monitor-kind>三维动画质感</text>
+                  <text x="910" y="250" class="monitor-svg-label">参考素材</text>
+                  <text x="910" y="285">角色与场景</text>
+                  <text x="910" y="345" class="monitor-svg-label">生成模型</text>
+                  <text x="910" y="380">按任务选择</text>
+                </g>
+              </g>
+            </defs>
+            <g clip-path="url(#monitor-boundary)" data-monitor-layer>
+              <g clip-path="url(#monitor-triangle-0)"><use href="#monitor-art" data-monitor-mesh="0"/></g>
+              <g clip-path="url(#monitor-triangle-1)"><use href="#monitor-art" data-monitor-mesh="1"/></g>
+            </g>
           </svg>
-          <img class="gallery-full-frame" src="/street-film.webp" alt="" aria-hidden="true" width="1672" height="941">
+          <svg class="gallery-full-frame" aria-hidden="true">
+            <defs>
+              <clipPath id="gallery-boundary"><polygon /></clipPath>
+              <clipPath id="gallery-triangle-0"><polygon /></clipPath>
+              <clipPath id="gallery-triangle-1"><polygon /></clipPath>
+              <image id="gallery-transition-art" href="/street-film.webp" width="1672" height="941" preserveAspectRatio="none"/>
+            </defs>
+            <g clip-path="url(#gallery-boundary)">
+              <g clip-path="url(#gallery-triangle-0)"><use href="#gallery-transition-art" data-gallery-mesh="0"/></g>
+              <g clip-path="url(#gallery-triangle-1)"><use href="#gallery-transition-art" data-gallery-mesh="1"/></g>
+            </g>
+          </svg>
         </div>
         <div class="gallery-stage">
           <div class="story-kicker"><span></span> SKILL / VISUAL STYLE</div>

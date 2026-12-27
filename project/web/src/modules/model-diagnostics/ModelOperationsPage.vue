@@ -1,23 +1,18 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { ApiError } from '../../api/client'
 import { AICOST_PRIMARY_SCOPE } from '../../api/types'
 import type { PricingRule, UpstreamCatalogModel, UpstreamChannel, UpstreamModelType, UpstreamOffering } from '../../api/types'
 import type { CapabilitySaveStatus, CapabilityTemplate, CreateOperatorModelResult, NewOperatorModelSelection, OperatorModelConfiguration } from '../../api/model-templates'
 import type { ChannelMapping } from '../../api/model-templates'
 import { mergeChannelMapping, xiaoxiaoMappingDefaults } from './channel-mapping-defaults'
-import type { XiaoxiaoPriceEvidence, XiaoxiaoPriceFollow } from '../../api/xiaoxiao-price-follow'
 import ModelIcon from '../../components/ModelIcon.vue'
-import { formatBusinessNumber, formatBusinessPercent, formatPriceEstimate } from '../../shared/business-number'
+import { formatBusinessNumber } from '../../shared/business-number'
 import type { WorkspaceState } from '../../workspace/use-workspace'
 import CapabilityTemplateModal from './CapabilityTemplateModal.vue'
 import OperatorModelTestModal from './OperatorModelTestModal.vue'
 import PlatformPriceEditor from './PlatformPriceEditor.vue'
-import { hasImageBatch, imagePricePerRequest } from './image-price-unit'
-import { availablePriceFields, currentModelPriceEstimate, displayPriceRate, newModelPriceEstimate, priceFieldLabels, validMarkup } from './pricing'
+import { validXiaoxiaoMarkup } from './statement-price'
 import { isXiaoxiaoChannel, XIAOXIAO_SCOPE } from './xiaoxiao-pilot'
-import { xiaoxiaoVideoContract } from './xiaoxiao-catalog'
-import { previewXiaoxiaoRate, uncoveredXiaoxiaoAdvertisedRates, validXiaoxiaoMarkup, xiaoxiaoMarkupChange, xiaoxiaoMarkupReference, xiaoxiaoPriceFields, xiaoxiaoPriceRows, xiaoxiaoStatementEstimate, xiaoxiaoMatchIssueLabel } from './xiaoxiao-price-follow'
 
 const props = defineProps<{ state: WorkspaceState; modelId: string; modelType: UpstreamModelType; snapshotId?: string; importModelId?: string; catalogModel?: UpstreamCatalogModel; icon?: unknown;
   blocker: string; offering?: UpstreamOffering; upstreamDescription?: string; preferredMode?: 'text_to_image' | 'image_to_image';
@@ -25,40 +20,19 @@ const props = defineProps<{ state: WorkspaceState; modelId: string; modelType: U
 const emit = defineEmits<{ close: []; busy: [value: boolean]; configurationSaved: [status: CapabilitySaveStatus]; publicDescriptionSaved: [id: string, description: string]; created: [result: CreateOperatorModelResult] }>()
 const editor = ref<InstanceType<typeof CapabilityTemplateModal>>()
 const priceEditor = ref<InstanceType<typeof PlatformPriceEditor>>()
-const priceMode = ref<'fixed' | 'follow'>('fixed')
 const fixedRule = ref<PricingRule>({ unit: 'request', per_request: '' })
-const fixedPriceTouched = ref(false)
-const referenceRule = ref<PricingRule>({ unit: 'request', per_request: '' })
 const priceTouched = ref(false)
-const priceDraft = computed({ get: () => priceMode.value === 'fixed' ? fixedRule.value : referenceRule.value,
-  set: (rule: PricingRule) => { if (priceMode.value === 'fixed') fixedRule.value = rule; else referenceRule.value = rule; priceTouched.value = true } })
-function acceptPriceSuggestion(rule: PricingRule) {
-  if (priceMode.value === 'fixed') fixedRule.value = rule
-  else referenceRule.value = rule
-}
-function changePriceMode(mode: 'fixed' | 'follow') { priceMode.value = mode; priceTouched.value = true }
+const markupInput = ref('0')
+const savedMarkup = ref('0')
+const priceChanged = computed(() => priceTouched.value || markupInput.value.trim() !== savedMarkup.value)
+const validPercent = computed(() => validXiaoxiaoMarkup(markupInput.value.trim()))
+const priceDraft = computed({ get: () => fixedRule.value,
+  set: (rule: PricingRule) => { fixedRule.value = rule; priceTouched.value = true } })
+function acceptPriceSuggestion(rule: PricingRule) { fixedRule.value = rule }
 function normalizedPrice(rule: PricingRule): PricingRule {
-  if (rule.additive_prices?.dimensions.some(d => d.field === 'quality')) {
-    const dimensions = rule.additive_prices.dimensions.filter(d => d.field !== 'quality')
-    rule = { ...rule, additive_prices: dimensions.length ? { dimensions } : undefined }
-  }
   if (rule.unit !== 'token' || rule.per_1000_uncached_input === undefined) return rule
   return { ...rule, per_1000_cache_read: rule.per_1000_cache_read || rule.per_1000_uncached_input,
     per_1000_cache_write: rule.per_1000_cache_write || rule.per_1000_uncached_input }
-}
-const legacyImageBatch = computed(() => hasImageBatch(current.value?.template))
-function editorPrice(rule: PricingRule): PricingRule {
-  return props.modelType === 'image' ? imagePricePerRequest(rule, legacyImageBatch.value) : { ...rule }
-}
-function savedImageConversion() {
-  const configuration = current.value
-  if (props.modelType !== 'image' || !configuration || legacyImageBatch.value) return {}
-  const policy = configuration.xiaoxiao_price_policy
-  if (policy?.mode === 'follow' && configuration.reference_rule?.unit === 'image' && validXiaoxiaoMarkup(policy.markup_percent ?? ''))
-    return { price_mode: 'follow' as const, pricing_rule: imagePricePerRequest(configuration.reference_rule, false), markup_percent: policy.markup_percent }
-  if (policy?.mode !== 'follow' && configuration.pricing_rule?.unit === 'image')
-    return { price_mode: 'fixed' as const, pricing_rule: imagePricePerRequest(configuration.pricing_rule, false) }
-  return {}
 }
 const priceDraftValid = computed(() => {
   const rule = priceDraft.value
@@ -78,8 +52,7 @@ const priceDraftValid = computed(() => {
         /^(0|[1-9][0-9]*)(\.[0-9]{1,6})?$/.test(v)))
   return rates.length > 0 && rates.every(validRate) && (!media || media.fields.length > 0 &&
     media.rows.every(row => media.fields.every(field => !!row.values[field]?.trim())) && new Set(keys).size === keys?.length) &&
-    additionsValid &&
-    (priceMode.value !== 'follow' || validXiaoxiaoMarkup(markupInput.value.trim()))
+    additionsValid
 })
 const mappingText = ref('{"version": 1}')
 const mappingValid = computed(() => {
@@ -92,50 +65,18 @@ function withMapping(template: CapabilityTemplate): CapabilityTemplate {
   if (!mappingValid.value) throw new Error('渠道映射必须是 version 为 1 的 JSON 对象。')
   return { ...template, platform_owned: true, channel_mapping: JSON.parse(mappingText.value) }
 }
-const fixedPriceFields = computed(() => fixedRule.value.unit === 'token'
-  ? (fixedRule.value.per_1000_uncached_input !== undefined
-    ? ['per_1000_uncached_input', 'per_1000_output', 'per_1000_cache_read', 'per_1000_cache_write'] as const
-    : ['per_1000000_input', 'per_1000000_output'] as const)
-  : fixedRule.value.unit === 'second' ? ['per_second'] as const : ['per_request'] as const)
-const fixedLabels: Record<string, string> = {
-  per_request: '每次积分', per_second: '每秒积分', per_1000000_input: '每百万输入 Token 积分',
-  per_1000000_output: '每百万输出 Token 积分', per_1000_uncached_input: '每千未缓存输入 Token 积分',
-  per_1000_output: '每千输出 Token 积分', per_1000_cache_read: '每千缓存读取 Token 积分',
-  per_1000_cache_write: '每千缓存写入 Token 积分',
-}
-const fixedPriceValid = computed(() => fixedPriceFields.value.every(field =>
-  new RegExp(`^(0|[1-9][0-9]*)(\\.[0-9]{1,${field.startsWith('per_1000000') ? 14 : 6}})?$`).test(fixedRule.value[field] ?? '')))
 function modelTypeRule(): PricingRule {
   if (props.modelType === 'text') return { unit: 'token', per_1000000_input: '', per_1000000_output: '' }
   if (props.modelType === 'video') return { unit: 'second', per_second: '' }
   return { unit: 'request', per_request: '' }
 }
-const editingFixedPrice = computed(() => xiaoxiao.value && (!!current.value || !!props.newModel) && priceMode.value === 'fixed')
-const newStatementEstimate = computed(() => xiaoxiao.value && !!props.newModel && !props.newModel.existingOffering && !current.value && priceMode.value === 'follow')
-function setFixedUnit(unit: 'second' | 'request') {
-  fixedRule.value = unit === 'second' ? { unit, per_second: '' } : { unit, per_request: '' }
-  fixedPriceTouched.value = true
-}
-function setTextFixedUnit(unit: 'token' | 'request') {
-  fixedRule.value = unit === 'token' ? modelTypeRule() : { unit, per_request: '' }
-  fixedPriceTouched.value = true
-}
 const draftBusy = ref(false)
 watch(draftBusy, value => emit('busy', value), { immediate: true })
-const evidenceLoading = ref(false)
-const evidenceFailed = ref(false)
-const staleEvidence = ref(false)
-const priceReloadConflict = ref(false)
-const evidence = ref<XiaoxiaoPriceEvidence>()
-const evidenceSequence = ref<number>()
-const priceSnapshotId = ref(props.newModel?.snapshotId)
-const refreshedPolicy = ref<XiaoxiaoPriceFollow>()
 const testTemplate = ref<CapabilityTemplate>()
 const testControls = ref<InstanceType<typeof OperatorModelTestModal>>()
 const publicDescriptionInput = ref('')
 const savedDescription = ref('')
 const current = ref<OperatorModelConfiguration>()
-const markupInput = ref('')
 const channels = ref<UpstreamChannel[]>([])
 const modelName = computed(() => props.newModel?.displayName?.trim() || props.offering?.display_name?.trim() || props.offering?.model_id || props.importModelId || props.modelId)
 const channelName = computed(() => {
@@ -156,109 +97,12 @@ function suggestedMapping(saved?: ChannelMapping) {
 watch(() => [xiaoxiao.value, props.modelType, props.newModel?.requestProtocol, current.value?.request_protocol], () => {
   mappingText.value = JSON.stringify(suggestedMapping(current.value?.template.channel_mapping), null, 2)
 }, { immediate: true })
-const pilotModelId = computed(() => xiaoxiao.value ? props.newModel?.modelId ?? current.value?.upstream_model_id ?? props.offering?.model_id : undefined)
-const localCatalog = ref<{ id: string; row?: UpstreamCatalogModel }>()
-const findCatalogModel = (catalog: WorkspaceState['upstreamCatalog'], id?: string) =>
-  [catalog?.text, catalog?.image, catalog?.video, catalog?.other].flatMap(items => items ?? []).find(item => item.model_id === id)
-const useWorkspaceCatalog = computed(() => props.state.upstreamSnapshot?.source_scope === XIAOXIAO_SCOPE &&
-  ((current.value?.model_type ?? props.modelType) !== 'image' || !props.snapshotId || props.snapshotId === props.state.upstreamSnapshot.id))
-const activeCatalog = computed(() => props.newModel?.catalogModel ?? props.catalogModel ?? (xiaoxiao.value
-  ? (useWorkspaceCatalog.value ? findCatalogModel(props.state.upstreamCatalog, pilotModelId.value) : undefined)
-    ?? (localCatalog.value?.id === pilotModelId.value ? localCatalog.value?.row : undefined) : undefined))
-const upstreamParameters = computed(() => activeCatalog.value?.upstream_spec.parameters)
-const upstreamParameterText = computed(() => upstreamParameters.value == null ? '' :
-  typeof upstreamParameters.value === 'string' ? upstreamParameters.value : JSON.stringify(upstreamParameters.value, null, 2))
-const currentBillingLabel = computed(() => ({ token: '按 Token', request: '每次', second: '每秒', image: '每张', tiered: '阶梯计费' }[current.value?.pricing_rule?.unit ?? fixedRule.value.unit]))
-watch(pilotModelId, async id => {
-  if (!id || !xiaoxiao.value || activeCatalog.value || localCatalog.value?.id === id) return
-  localCatalog.value = { id }
-  try {
-    const snapshot = props.newModel?.snapshotId ?? props.snapshotId ?? props.state.upstreamSnapshots?.find(item => item.source_scope === XIAOXIAO_SCOPE)?.id ??
-      (await props.state.api.upstreamModels()).items.find(item => item.source_scope === XIAOXIAO_SCOPE)?.id
-    if (!snapshot || snapshot === props.state.upstreamSnapshot?.id && props.state.upstreamCatalog) return
-    const catalog = await props.state.api.upstreamModelCatalog(snapshot)
-    if (pilotModelId.value === id) localCatalog.value = { id, row: findCatalogModel(catalog, id) }
-  } catch { /* Missing evidence does not block access to previously saved fields. */ }
-}, { immediate: true })
-const policy = computed(() => refreshedPolicy.value ?? current.value?.xiaoxiao_price_policy)
-const matchIssue = computed(() => current.value
-  ? xiaoxiaoMatchIssueLabel(policy.value?.reason) || xiaoxiaoMatchIssueLabel(policy.value?.match_issue) || xiaoxiaoMatchIssueLabel(policy.value?.evidence_reason)
-  : xiaoxiaoMatchIssueLabel(evidence.value?.match_issue) || xiaoxiaoMatchIssueLabel(evidence.value?.reason))
-const videoContract = computed(() => xiaoxiaoVideoContract(activeCatalog.value, pilotModelId.value, props.newModel?.requestProtocol ?? current.value?.request_protocol))
-const existingOffering = computed(() => props.newModel?.existingOffering ?? props.offering)
-const savedMarkup = computed(() => policy.value?.markup_percent ?? existingOffering.value?.xiaoxiao_markup_percent)
-const publicationIssue = computed(() => {
-  const offering = existingOffering.value
-  if (current.value?.status === 'published' || offering?.status === 'published') return undefined
-  return offering?.can_publish === false ? offering.publication_issue : undefined
-})
-const draftStatementEstimate = computed(() => props.newModel ? xiaoxiaoStatementEstimate(evidence.value, props.newModel.requestProtocol) : undefined)
-const compositePricing = computed(() => current.value ? !!policy.value?.composite_video :
-  evidence.value?.basis === 'composite_video' && evidence.value?.statement_protocol === props.newModel?.requestProtocol &&
-    evidence.value?.execution_protocol === props.newModel?.requestProtocol)
-const canApplyMarkup = computed(() => current.value
-  ? (policy.value?.can_apply_markup ?? !!policy.value?.cost_reference) && (!props.newModel || props.newModel.requestProtocol === current.value.request_protocol)
-  : !!props.newModel && (compositePricing.value || !!(draftStatementEstimate.value ?? (!evidence.value?.statement_protocol &&
-    xiaoxiaoMarkupReference(evidence.value, props.newModel.requestProtocol)))))
-const savedStatement = computed(() => policy.value?.provisional_price === true)
-const statementEstimate = computed(() => !current.value ? draftStatementEstimate.value : canApplyMarkup.value
-  ? (savedStatement.value || policy.value?.provisional_base_rule ? policy.value?.cost_reference ?? policy.value?.provisional_base_rule : undefined)
-  : undefined)
-const statementPricing = computed(() => savedStatement.value || !!statementEstimate.value || compositePricing.value)
-const compositeComponents = computed(() => current.value ? policy.value?.components : evidence.value?.components)
-const executableCost = computed(() => canApplyMarkup.value && !statementPricing.value
-  ? current.value ? policy.value?.cost_reference : evidence.value?.base_rule : undefined)
-const advertisedRates = computed(() => uncoveredXiaoxiaoAdvertisedRates(
-  (current.value ? policy.value?.advertised_rates : evidence.value?.catalog_rates ?? evidence.value?.advertised_rates) ?? [], executableCost.value))
-const reportedCost = computed(() => statementEstimate.value ?? executableCost.value ?? (advertisedRates.value.length ? undefined
-  : current.value ? policy.value?.advertised_base_rule ?? policy.value?.cost_reference : evidence.value?.base_rule ?? evidence.value?.advertised_base_rule))
-const resolutionRows = computed(() => (current.value ? policy.value?.resolution_rates : evidence.value?.resolution_rates) ?? [])
-const rawPrice = computed(() => (current.value ? policy.value?.raw_price : evidence.value?.raw_price)?.trim())
-const componentLabels: Record<string, string> = { output_seconds: '成片秒数', reference_video_seconds: '参考视频秒数',
-  output_and_reference_seconds: '成片与参考视频合计秒数', request: '请求次数' }
-async function loadPriceEvidence() {
-  if (evidenceLoading.value) return
-  evidenceLoading.value = true
-  evidenceFailed.value = false
-  try {
-    if (current.value) {
-      const freshConfig = current.value.revision === 0 ? await props.state.api.modelConfiguration(current.value.offering_id) : undefined
-      const fresh = freshConfig ? freshConfig.xiaoxiao_price_policy : await props.state.api.xiaoxiaoPriceFollow(current.value.offering_id)
-      if (!fresh) { evidenceFailed.value = true; return }
-      // A price-only reload must not silently rebase a configuration draft.
-      if (fresh.revision !== current.value.revision || (freshConfig
-        ? freshConfig.status !== current.value.status || freshConfig.legacy_price_version_id !== current.value.legacy_price_version_id
-        : fresh.config_token !== (current.value.config_token ?? ''))) {
-        priceReloadConflict.value = true
-        return
-      }
-      refreshedPolicy.value = fresh
-      if (props.newModel && fresh.catalog_snapshot_id) priceSnapshotId.value = fresh.catalog_snapshot_id
-    } else if (props.newModel) {
-      const snapshot = staleEvidence.value
-        ? (await props.state.api.upstreamModels()).items.find(item => item.source_scope === XIAOXIAO_SCOPE)?.id
-        : priceSnapshotId.value
-      if (!snapshot) { evidenceFailed.value = staleEvidence.value; return }
-      const result = await props.state.api.xiaoxiaoCatalogPriceEvidence(snapshot)
-      priceSnapshotId.value = snapshot
-      // The scoped endpoint returns an empty, unsequenced response when a
-      // concurrent synchronization supersedes the receipt between reads.
-      if (staleEvidence.value && !result.catalog_sequence) { evidenceFailed.value = true; return }
-      evidence.value = result.items[props.newModel.modelId]
-      evidenceSequence.value = result.catalog_sequence
-    }
-    if (staleEvidence.value) editor.value?.clearError()
-    staleEvidence.value = false
-  } catch { evidenceFailed.value = true }
-  finally { evidenceLoading.value = false }
-}
+const videoContract = computed(() => undefined)
 onMounted(async () => {
   if (props.initialTab === 'price') activeTab.value = 'pricing'
   if (props.newModel) {
     if (!props.newModel.existingOffering) {
       fixedRule.value = modelTypeRule()
-      referenceRule.value = modelTypeRule()
-      if (xiaoxiao.value) priceMode.value = 'follow'
     }
     return
   }
@@ -269,69 +113,35 @@ const descriptionLength = computed(() => Array.from(publicDescriptionInput.value
 const descriptionChange = computed(() => publicDescriptionInput.value.trim() !== savedDescription.value ? publicDescriptionInput.value.trim() : undefined)
 const testBlocker = computed(() => props.blocker || (!props.newModel && !props.offering ? '请先选择模型和渠道。' : !editor.value?.canTest ? '请先检查当前配置并启用至少一项能力。' : ''))
 const canEdit = computed(() => !!props.newModel && !props.newModel.existingOffering || !!current.value && (!!props.newModel || current.value.revision > 0 || !!current.value.legacy_price_version_id))
-const supportsMarkup = computed(() => xiaoxiao.value
-  ? canEdit.value && (!current.value || current.value.supports_markup_edit === true && policy.value?.can_set_markup !== false)
-  : current.value ? current.value.supports_markup_edit === true : !!props.newModel && !props.newModel.existingOffering && !!props.newModel.catalogModel?.billing_unit)
-const enteredMarkup = computed(() => markupInput.value.trim())
-const liveRule = computed(() => current.value?.pricing_rule)
-const changedDimensions = computed(() => !!reportedCost.value && !!liveRule.value && (reportedCost.value.unit !== liveRule.value.unit ||
-  xiaoxiaoPriceFields(reportedCost.value).join(',') !== xiaoxiaoPriceFields(liveRule.value).join(',')))
-const xiaoxiaoMarkupToSave = computed(() => xiaoxiao.value && supportsMarkup.value
-  ? xiaoxiaoMarkupChange(changedDimensions.value && canApplyMarkup.value ? undefined : policy.value, enteredMarkup.value) : undefined)
-const expectedPriceSequence = computed(() => xiaoxiaoMarkupToSave.value ? policy.value?.catalog_sequence ?? evidenceSequence.value : undefined)
-const markupValid = computed(() => xiaoxiao.value
-  ? !supportsMarkup.value || !enteredMarkup.value || validXiaoxiaoMarkup(enteredMarkup.value)
-  : !supportsMarkup.value || (!!props.newModel && !enteredMarkup.value) || validMarkup(enteredMarkup.value))
-const previewMarkup = computed(() => markupValid.value && !staleEvidence.value && !evidenceFailed.value
-  ? (supportsMarkup.value ? enteredMarkup.value : policy.value?.markup_percent) || '0' : undefined)
-const xiaoxiaoRows = computed(() => xiaoxiaoPriceRows({
-  cost_reference: reportedCost.value, pricing_rule: changedDimensions.value ? undefined : liveRule.value,
-}, xiaoxiaoPriceFields(reportedCost.value ?? (advertisedRates.value.length ? undefined : liveRule.value)), previewMarkup.value, !canApplyMarkup.value))
-const previousPriceRows = computed(() => liveRule.value && (statementPricing.value || changedDimensions.value || advertisedRates.value.length && !executableCost.value)
-  ? xiaoxiaoPriceRows({ pricing_rule: liveRule.value }, availablePriceFields(liveRule.value), undefined) : [])
-const resolutionPrices = computed(() => advertisedRates.value.length ? [] : resolutionRows.value.map(row => ({ ...row,
-  preview: previewMarkup.value === undefined ? undefined : previewXiaoxiaoRate(row.per_second, previewMarkup.value, 'per_second', true),
-})))
-const pendingPrice = computed(() => !canApplyMarkup.value || xiaoxiaoRows.value.some(row => row.preview === undefined))
-const pendingPriceNote = computed(() => {
-  if (!supportsMarkup.value) return '此报价暂不能用于计费。'
-  if (policy.value?.mode === 'follow' && !xiaoxiaoMarkupToSave.value) return liveRule.value
-    ? '加价已保存，暂未用于计费，当前售价不变。' : '加价已保存，暂未用于计费。'
-  return liveRule.value ? '此报价暂不能用于计费，保存加价不会改变当前售价。' : '此报价暂不能用于计费，可以先保存加价。'
-})
-const noEffectiveTariff = computed(() => !!current.value && !availablePriceFields(liveRule.value).length && !statementPricing.value)
-const priceEstimate = computed(() => {
-  if (xiaoxiao.value) return []
-  if (props.newModel && !props.newModel.existingOffering) return newModelPriceEstimate(props.newModel, markupInput.value.trim())
-  return current.value ? currentModelPriceEstimate(current.value, markupInput.value.trim(), props.offering) : []
-})
-const footerPriceSummary = computed(() => xiaoxiao.value
-  ? priceEditor.value?.footerSummary ?? '暂无价格汇总'
-  : priceEstimate.value.map(row => `${priceFieldLabels[row.field]} ${formatPriceEstimate(displayPriceRate(row.field, row.estimated))}`).join('，') || '暂无价格汇总')
+const footerPriceSummary = computed(() => priceEditor.value?.saleSummary ?? '暂无价格汇总')
 const readOnlyReason = computed(() => current.value && !canEdit.value ? '此历史模型没有可编辑的当前配置，不能在此处改写。' : '')
-const saveBlocked = computed(() => !canEdit.value || !mappingValid.value || priceReloadConflict.value ||
-  (xiaoxiao.value ? priceTouched.value && !priceDraftValid.value
-    : !markupValid.value) || descriptionLength.value > 1000)
+const saveBlocked = computed(() => !canEdit.value || !mappingValid.value ||
+  ((!current.value || priceChanged.value) && (!priceDraftValid.value || !validPercent.value)) || descriptionLength.value > 1000)
 watch(() => props.offering?.offering_id, () => {
   if (props.newModel || current.value) return
   savedDescription.value = props.offering?.public_description ?? ''
   publicDescriptionInput.value = savedDescription.value
 }, { immediate: true })
+function displaySavedPrice(rule: PricingRule): PricingRule {
+  const trimRate = (value: string) => value.includes('.') ? value.replace(/0+$/, '').replace(/\.$/, '') : value
+  const result = { ...rule }
+  const fields = ['per_request', 'per_image', 'per_second', 'per_1000_uncached_input', 'per_1000_output',
+    'per_1000_cache_read', 'per_1000_cache_write', 'per_1000000_input', 'per_1000000_output'] as const
+  for (const field of fields) if (result[field] !== undefined) result[field] = trimRate(result[field]!)
+  if (rule.media_prices) result.media_prices = { ...rule.media_prices,
+    rows: rule.media_prices.rows.map(row => ({ ...row, rate: trimRate(row.rate) })) }
+  if (rule.additive_prices) result.additive_prices = { dimensions: rule.additive_prices.dimensions.map(d => ({
+    ...d, ...(d.rate !== undefined ? { rate: trimRate(d.rate) } : {}),
+    ...(d.rates ? { rates: Object.fromEntries(Object.entries(d.rates).map(([key, value]) => [key, trimRate(value)])) } : {}),
+  })) }
+  return result
+}
 function applyConfiguration(configuration: OperatorModelConfiguration) {
-  refreshedPolicy.value = undefined
   current.value = configuration
   mappingText.value = JSON.stringify(suggestedMapping(configuration.template.channel_mapping), null, 2)
-  // Start with manual upstream pricing when there is no saved platform reference.
-  // Opening the editor alone never changes the active tariff.
-  priceMode.value = xiaoxiao.value && !configuration.reference_rule ? 'follow'
-    : configuration.xiaoxiao_price_policy?.mode === 'follow' ? 'follow' : 'fixed'
-  fixedRule.value = configuration.pricing_rule ? editorPrice(configuration.pricing_rule) : modelTypeRule()
-  fixedPriceTouched.value = false
+  markupInput.value = savedMarkup.value = configuration.markup_percent ?? '0'
+  fixedRule.value = configuration.reference_rule ? displaySavedPrice(configuration.reference_rule) : modelTypeRule()
   priceTouched.value = false
-  const savedPolicy = configuration.xiaoxiao_price_policy
-  referenceRule.value = configuration.reference_rule ? editorPrice(configuration.reference_rule) : modelTypeRule()
-  // Only the platform's saved reference is editable. Catalog prices are never copied here.
-  markupInput.value = xiaoxiao.value ? savedPolicy?.markup_percent ?? '' : configuration.markup_percent ?? ''
   publicDescriptionInput.value = configuration.public_description
 }
 async function loadConfiguration() {
@@ -343,24 +153,17 @@ async function loadConfiguration() {
 async function saveConfiguration(template: CapabilityTemplate) {
   const configuration = current.value
   if (!configuration || saveBlocked.value) throw new Error('当前配置不可保存。')
-  const markup = markupInput.value.trim()
   try {
     const saved = await props.state.api.saveModelConfiguration(configuration.offering_id || props.modelId, {
       expected_revision: configuration.revision, expected_status: configuration.status,
       ...(configuration.config_token ? { expected_config_token: configuration.config_token } : {}),
       legacy_price_version_id: configuration.legacy_price_version_id, template: withMapping(template),
-      ...(xiaoxiao.value && priceTouched.value
-        ? priceMode.value === 'fixed' ? { price_mode: 'fixed' as const, pricing_rule: normalizedPrice(fixedRule.value) }
-          : { price_mode: 'follow' as const, pricing_rule: normalizedPrice(referenceRule.value), markup_percent: markup }
-        : xiaoxiao.value && Object.keys(savedImageConversion()).length ? savedImageConversion()
-          : { markup_percent: xiaoxiao.value ? xiaoxiaoMarkupToSave.value : supportsMarkup.value && markup !== configuration.markup_percent ? markup : undefined,
-            expected_catalog_sequence: expectedPriceSequence.value }),
+      ...(priceChanged.value ? { price_mode: 'follow' as const, pricing_rule: normalizedPrice(fixedRule.value), markup_percent: markupInput.value.trim() } : {}),
       public_description: descriptionChange.value,
     })
     applyConfiguration(saved)
     return saved
   } catch (error) {
-    if (xiaoxiao.value && error instanceof ApiError && error.code === 'CATALOG_SNAPSHOT_STALE') staleEvidence.value = true
     throw error
   }
 }
@@ -380,15 +183,12 @@ async function createConfiguration(template: CapabilityTemplate) {
   }
   const removed = current.value?.request_protocols?.filter(protocol => !kept.has(protocol))
   try { return await props.state.api.createModelConfiguration({ model_id: modelId, request_protocol: requestProtocol,
-    snapshot_id: xiaoxiao.value ? priceSnapshotId.value : snapshotId, template: withMapping(template), public_description: descriptionChange.value,
-    ...(xiaoxiao.value ? !priceTouched.value ? savedImageConversion() : priceMode.value === 'fixed'
-      ? { price_mode: 'fixed' as const, pricing_rule: normalizedPrice(fixedRule.value) }
-      : { price_mode: 'follow' as const, pricing_rule: normalizedPrice(referenceRule.value), markup_percent: enteredMarkup.value } : {}),
+    snapshot_id: snapshotId, template: withMapping(template), public_description: descriptionChange.value,
+    ...(!existingOffering || priceChanged.value ? { price_mode: 'follow' as const, pricing_rule: normalizedPrice(fixedRule.value), markup_percent: markupInput.value.trim() } : {}),
     ...(existingOffering ? { expected_revision: current.value?.revision, expected_config_token: current.value?.config_token ?? current.value?.legacy_price_version_id,
        ...(removed?.length ? { removed_request_protocols: removed } : {}) }
-      : xiaoxiao.value ? {} : { markup_percent: enteredMarkup.value || undefined }) }, channel.id)
+      : {}) }, channel.id)
   } catch (error) {
-    if (xiaoxiao.value && error instanceof ApiError && error.code === 'CATALOG_SNAPSHOT_STALE') staleEvidence.value = true
     throw error
   }
 }
@@ -411,7 +211,6 @@ function prepareTest() {
 const activeTab = ref('description')
 watch(activeTab, tab => { if (tab === 'test') prepareTest() })
 const footerMessage = computed(() => editor.value?.error || readOnlyReason.value ||
-  (!markupValid.value ? '请检查计费配置。' : '') ||
   (descriptionLength.value > 1000 ? '下游说明不能超过 1000 字。' : '') || editor.value?.success || '')
 defineExpose({ save: () => editor.value?.save(), canSave: computed(() => !!editor.value?.canSave && !saveBlocked.value),
   busy: draftBusy, message: footerMessage, priceSummary: footerPriceSummary })
@@ -452,33 +251,25 @@ const popupContainer = () => document.body
         <section id="model-capabilities" class="operations-section capability-section">
             <CapabilityTemplateModal ref="editor" class="operations-capability-editor" embedded platform-configured :api="state.api" :model-id="modelId" :model-type="modelType" :snapshot-id="snapshotId || newModel?.snapshotId" :import-model-id="importModelId"
               :published="offering?.status === 'published'" :load-configuration="!newModel || newModel.existingOffering ? loadConfiguration : undefined" :save-configuration="newModel ? undefined : saveConfiguration"
-              :create-configuration="newModel ? createConfiguration : undefined" :initial-protocol="newModel?.requestProtocol" :save-blocked="saveBlocked" :xiaoxiao-model-id="pilotModelId"
-              :catalog-model="activeCatalog"
+              :create-configuration="newModel ? createConfiguration : undefined" :initial-protocol="newModel?.requestProtocol" :save-blocked="saveBlocked"
+              :text-features="current?.text_features"
               @busy="draftBusy = $event" @saved="configurationSaved" @created="emit('created', $event)" />
         </section>
           </a-tab-pane>
           <a-tab-pane key="pricing" tab="价格配置" force-render>
         <section id="model-pricing" class="operations-section">
-          <p v-if="!xiaoxiao" class="muted">当前计费规则：{{ currentBillingLabel }}。保存配置后生效。</p>
             <section class="description-pane" aria-label="平台售价">
-              <div v-if="xiaoxiao" class="xiaoxiao-pricing">
-                <p v-if="current && !priceTouched && priceMode === 'follow' && current.xiaoxiao_price_policy?.mode !== 'follow'" class="muted">当前生效的是原固定价格。填写上游价格和加价并保存后切换为账单加价。</p>
-                <PlatformPriceEditor ref="priceEditor" :active="activeTab === 'pricing'" :show-errors="priceTouched" :capabilities="editor?.pricingTemplate?.capabilities ?? []" :model-type="modelType" :mode="priceMode" :rule="priceDraft" :markup="markupInput"
-                  :disabled="draftBusy || !canEdit" @suggest="acceptPriceSuggestion" @update:mode="changePriceMode" @update:rule="priceDraft = $event"
-                  @update:markup="markupInput = $event; priceTouched = true" />
-              </div>
-              <div v-else class="model-copy">
-                <p v-if="newModel" class="muted">{{ newModel.existingOffering ? '重新配置接口不会改变已保存的售价或加价。' : '平台售价由运营配置。' }}</p>
-                <p v-else-if="!current" class="muted">等待读取当前报价。</p>
-                 <p v-if="current?.legacy_price_conversion" class="muted">此版本仍用旧换算。保存时按 1 元 = 1 积分重算，不改历史任务。</p>
-                <label v-if="supportsMarkup" for="model-price-markup">加价百分比</label>
-                 <a-input v-if="supportsMarkup" id="model-price-markup" v-model:value="markupInput" class="markup-control" inputmode="decimal" suffix="%" :disabled="draftBusy"
-                  :status="markupValid ? undefined : 'error'" aria-describedby="model-price-markup-help" />
-                <p v-if="supportsMarkup" id="model-price-markup-help" :class="markupValid ? 'muted' : 'inline-warning'">
-                  {{ markupValid ? '与模型能力和下游说明一起保存。已保存的价源不会因调整加价而替换。' : '请输入有效的非负加价百分比。' }}
+              <div class="xiaoxiao-pricing">
+                <p v-if="current?.pricing_rule && !current.reference_rule" class="muted">
+                  此配置未记录上游参考价。已保存的平台售价仍然生效，如需修改价格，请填写参考价。
                 </p>
-                  <p v-else-if="current" class="muted">{{ current.markup_percent != null ? `当前加价 ${formatBusinessPercent(current.markup_percent)}；` : '' }}当前价源不支持修改加价。</p>
-                <p v-if="!supportsMarkup && !current" class="muted">请在模型配置中保存平台售价。</p>
+                  <a-form-item class="markup-item" label="加价百分比" html-for="platform-price-markup">
+                   <a-input id="platform-price-markup" v-model:value="markupInput" class="markup-control" inputmode="decimal" suffix="%"
+                     :disabled="draftBusy || !canEdit" :status="validPercent ? undefined : 'error'" @update:value="priceTouched = true" />
+                 </a-form-item>
+                 <PlatformPriceEditor ref="priceEditor" :active="activeTab === 'pricing'" :show-errors="priceTouched" :capabilities="editor?.pricingTemplate?.capabilities ?? []" :model-type="modelType" :rule="priceDraft" :markup-percent="markupInput"
+                   :disabled="draftBusy || !canEdit" @suggest="acceptPriceSuggestion" @update:rule="priceDraft = $event" />
+                <p class="muted">运营填写上游参考价和加价比例。平台售价为参考价 ×（1 + 加价比例），渠道同步不会修改配置。</p>
               </div>
             </section>
         </section>
@@ -525,6 +316,7 @@ const popupContainer = () => document.body
 .model-copy details { min-width:0 }
 .model-copy summary { cursor:pointer; color:var(--pro-muted) }
 .model-copy pre { margin:8px 0 0; font:inherit }
+.xiaoxiao-pricing > .markup-item { margin-block-end:0 }
 .markup-control { width:10rem; max-width:100%; justify-self:start }
 .xiaoxiao-pricing, .xiaoxiao-price-form { display:grid; gap:14px; max-width:1100px; overflow-wrap:anywhere }
 .resolution-pricing { display:grid; gap:14px; min-width:0 }

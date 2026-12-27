@@ -416,6 +416,21 @@ button, input, textarea, select { font: inherit; }
 .pro-content .ant-table { font-size: 12px; }
 .pro-content .ant-table-thead > tr > th { color: var(--pro-muted); background: var(--pro-subtle); font-size: 12px; font-weight: 650; }
 .pro-content .ant-table-tbody > tr > td { color: var(--pro-text); }
+/* Sticky cells must cover scrolling content and follow the row's state.
+   Ant's generated fixed-cell styles otherwise retain a different surface. */
+:root[data-workspace-glass] :is(.pro-content, .ant-modal, .ant-drawer) .ant-table-tbody > tr > td:is(.ant-table-cell-fix-left, .ant-table-cell-fix-right) {
+  background-color: var(--pro-surface);
+}
+:root[data-workspace-glass] :is(.pro-content, .ant-modal, .ant-drawer) .ant-table-tbody > tr.ant-table-row:hover > td,
+:root[data-workspace-glass] :is(.pro-content, .ant-modal, .ant-drawer) .ant-table-tbody > tr > td.ant-table-cell-row-hover {
+  background-color: var(--pro-subtle);
+}
+:root[data-workspace-glass] :is(.pro-content, .ant-modal, .ant-drawer) .ant-table-tbody > tr.ant-table-row-selected > td {
+  background-color: var(--pro-tint);
+}
+:root[data-workspace-glass] :is(.pro-content, .ant-modal, .ant-drawer) .ant-table-thead > tr > th:is(.ant-table-cell-fix-left, .ant-table-cell-fix-right) {
+  background-color: var(--pro-subtle);
+}
 .workspace-table-empty { color: var(--pro-muted); }
 .pro-content .ant-descriptions-item-label { color: var(--pro-muted); font-size: 11px; }
 .pro-content .ant-descriptions-item-content { color: var(--pro-text); font-size: 11px; }

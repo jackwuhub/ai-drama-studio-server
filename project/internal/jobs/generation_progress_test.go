@@ -29,10 +29,18 @@ func TestGenerationProgressRejectsInvalidEvidence(t *testing.T) {
 		`{"percent":100,"updated_at":"2026-12-19T00:00:00Z"}`,
 		`{"stage":"queued","updated_at":"2026-12-19T00:00:00Z"}`,
 		`{"stage":"fetching_result","updated_at":"2026-12-19T00:00:00Z"}`,
+		`{"stage":"caching_result","updated_at":"2026-12-19T00:00:00Z","cache_required":true}`,
 	} {
 		if p := generationProgress([]byte(raw)); p == nil {
 			t.Errorf("lost valid progress %s", raw)
 		}
+	}
+}
+
+func TestGenerationCacheProgressProjection(t *testing.T) {
+	p := generationProgress([]byte(`{"stage":"caching_result","updated_at":"2026-12-19T00:00:00Z","percent":60}`))
+	if p == nil || !p.CacheRequired || p.Percent == nil || *p.Percent != 60 {
+		t.Fatalf("missing measured cache progress: %+v", p)
 	}
 }
 
@@ -51,6 +59,7 @@ func TestUserProgressProductionProjectionsAreClosed(t *testing.T) {
 	for range new(detailEvidence).scanTargets() {
 		q.detail = append(q.detail, "")
 	}
+	q.detail[len(q.detail)-2], q.detail[len(q.detail)-1] = []byte("{}"), []byte("{}")
 	detail, err := s.UserDetail(context.Background(), owner, id)
 	if err != nil {
 		t.Fatal(err)

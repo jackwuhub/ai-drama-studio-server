@@ -55,12 +55,12 @@ onMounted(refresh)
 <template>
   <a-card title="客户端版本">
     <template #extra><a-button type="primary" @click="open = true">上传并上架</a-button></template>
-    <a-table :data-source="rows" row-key="id" :loading="loading" :pagination="false" :scroll="{ x: 800 }">
-      <a-table-column title="版本" data-index="version" />
-      <a-table-column title="平台"><template #default="{ record }">Windows · {{ record.architecture }}</template></a-table-column>
+    <a-table :data-source="rows" row-key="id" :loading="loading" :pagination="false" :scroll="{ x: 636 }" table-layout="fixed">
+      <a-table-column title="版本" data-index="version" :width="100" />
+      <a-table-column title="平台" :width="140"><template #default="{ record }">Windows · {{ record.architecture }}</template></a-table-column>
       <a-table-column title="文件"><template #default="{ record }"><div>{{ record.filename }}</div><small>{{ (record.size_bytes / 1048576).toFixed(1) }} MiB</small></template></a-table-column>
-      <a-table-column title="状态"><template #default="{ record }"><a-tag :color="record.status === 'published' ? 'green' : 'default'">{{ labels[record.status as keyof typeof labels] }}</a-tag></template></a-table-column>
-      <a-table-column title="操作" fixed="right" :width="90"><template #default="{ record }">
+      <a-table-column title="状态" :width="90"><template #default="{ record }"><a-tag :color="record.status === 'published' ? 'green' : 'default'">{{ labels[record.status as keyof typeof labels] }}</a-tag></template></a-table-column>
+      <a-table-column title="操作" fixed="right" :width="76"><template #default="{ record }">
         <a-popconfirm :title="record.status === 'published' ? '删除后用户将无法下载此版本，确认删除？' : '确认永久删除此版本？'" ok-text="删除" cancel-text="取消" @confirm="deleteRelease(record)">
           <TableAction label="删除客户端版本" text="删除" tone="danger" />
         </a-popconfirm>

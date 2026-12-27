@@ -21,13 +21,15 @@ const hasJobBillingSnapshotSQL = `to_jsonb(j)->>'model_billing_snapshot' IS NOT 
 // The owner condition is applied in SQL, before ordering and pagination; a
 // guessed foreign task ID is indistinguishable from a nonexistent ID.
 const publishedResultSQL = `(j.capability <> 'text' AND j.status IN ('succeeded','settlement_pending','running') AND state_evidence.observed
+    AND state_call.observed_result->>'image_cache_pending' IS DISTINCT FROM 'true'
+    AND state_call.observed_result->>'video_cache_pending' IS DISTINCT FROM 'true'
    AND state_call.observed_result->>'Reference'=j.result_reference AND NULLIF(j.result_reference,'') IS NOT NULL
  AND j.result_expires_at IS NOT NULL
    AND EXISTS (SELECT 1 FROM public.upstream_calls c WHERE c.job_id=j.id AND c.sequence_no=1
      AND (` + hasJobBillingSnapshotSQL + ` OR c.dispatch_review_id IS NOT NULL OR to_jsonb(c)->>'dispatch_activation_id' IS NOT NULL)))`
 const downloadAvailableSQL = `(` + publishedResultSQL + ` AND j.result_expires_at > statement_timestamp())`
 const resultColumns = `,CASE WHEN j.capability='text' THEN '' WHEN ` + downloadAvailableSQL + ` THEN 'available'
-  WHEN ` + publishedResultSQL + ` THEN 'expired' WHEN j.status IN ('succeeded','failed','expired') THEN 'unavailable' ELSE 'pending' END,
+   WHEN ` + publishedResultSQL + ` THEN 'expired' WHEN j.status IN ('succeeded','failed','expired') AND job_state.delivery_status<>'pending' THEN 'unavailable' ELSE 'pending' END,
   CASE WHEN ` + publishedResultSQL + ` THEN j.result_expires_at END`
 
 const modelIdentityColumns = `,j.offering_id::text,COALESCE(left(CASE WHEN p.id IS NOT NULL THEN p.upstream_reference #>> '{upstream_spec,icon}'
@@ -37,7 +39,8 @@ const modelIdentityColumns = `,j.offering_id::text,COALESCE(left(CASE WHEN p.id 
 const generationColumns = `j.id::text,j.capability,o.display_name,j.status,j.charged_points::text,j.created_at,j.updated_at,` + downloadAvailableSQL + billingColumns + modelIdentityColumns + resultColumns + `,to_jsonb(j)->'progress',job_state.delivery_status,job_state.settlement_status`
 const userJobsFromSQL = ` FROM public.generation_jobs j JOIN public.model_offerings o ON o.id=j.offering_id LEFT JOIN public.price_versions p ON p.id=j.price_version_id AND p.offering_id=j.offering_id` + jobstate.Join
 const typeFilterSQL = ` AND ($2='' OR CASE WHEN $2='image' THEN j.capability IN ('image_generation','image_edit') WHEN $2='video' THEN j.capability='video_generation' WHEN $2='media' THEN j.capability IN ('image_generation','image_edit','video_generation') ELSE j.capability='text' END)`
-const userTypeScopeSQL = ` WHERE j.user_id=$1::uuid AND j.capability IN ('text','image_generation','image_edit','video_generation')` + typeFilterSQL
+const userTypeScopeSQL = ` WHERE j.user_id=$1::uuid
+ AND NOT EXISTS (SELECT 1 FROM public.skill_continuity_recognitions s WHERE s.child_job_id=j.id) AND j.capability IN ('text','image_generation','image_edit','video_generation')` + typeFilterSQL
 const userListScopeSQL = userTypeScopeSQL + ` AND (NOT $3::boolean OR ` + downloadAvailableSQL + `)`
 const runningMediaSQL = `(job_state.delivery_status='pending')`
 const unfinishedMediaSQL = `(job_state.delivery_status IN ('failed','unconfirmed','closed'))`
@@ -55,7 +58,8 @@ const userKeyListSQL = `SELECT ` + generationColumns + userJobsFromSQL + userLis
 
 const baseDetailSQL = `SELECT ` + generationColumns + userJobsFromSQL + detailOwnerScopeSQL
 const detailOwnerScopeSQL = `
- WHERE j.id=$1::uuid AND j.user_id=$2::uuid AND j.capability IN ('text','image_generation','image_edit','video_generation')`
+ WHERE j.id=$1::uuid AND j.user_id=$2::uuid
+ AND NOT EXISTS (SELECT 1 FROM public.skill_continuity_recognitions s WHERE s.child_job_id=j.id) AND j.capability IN ('text','image_generation','image_edit','video_generation')`
 
 const keyDetailSQL = baseDetailSQL + ` AND j.api_key_id=$3::uuid`
 
@@ -95,7 +99,11 @@ const mediaDetailColumns = `,
  COALESCE(CASE WHEN jsonb_typeof(m.media_request->'reference_audio_count')='number' THEN m.media_request->>'reference_audio_count' END,''),
  COALESCE(CASE WHEN jsonb_typeof(d.observed_result->'result_width')='number' THEN d.observed_result->>'result_width' END,''),
  COALESCE(CASE WHEN jsonb_typeof(d.observed_result->'result_height')='number' THEN d.observed_result->>'result_height' END,''),
- COALESCE(CASE WHEN jsonb_typeof(d.observed_result->'actual_seconds')='number' THEN d.observed_result->>'actual_seconds' END,'')`
+ COALESCE(CASE WHEN jsonb_typeof(d.observed_result->'actual_seconds')='number' THEN d.observed_result->>'actual_seconds' END,''),
+ COALESCE((SELECT cfg.specification FROM public.model_current_configurations cfg WHERE cfg.offering_id=j.offering_id),'{}'::jsonb),
+ COALESCE((SELECT jsonb_object_agg(k,v) FROM jsonb_each(CASE WHEN jsonb_typeof(j.validated_parameters)='object'
+   THEN j.validated_parameters ELSE '{}'::jsonb END) AS p(k,v)
+   WHERE jsonb_typeof(v) IN ('number','boolean','string')),'{}'::jsonb)`
 
 const userDetailSQL = `SELECT ` + generationColumns + `,
  COALESCE(CASE WHEN u.usage_dimensions ? 'xiaoxiao_statement' THEN u.usage_dimensions #>> '{xiaoxiao_statement,prompt_tokens}'
@@ -270,7 +278,7 @@ func (r readRepository) userDetail(ctx context.Context, owner, id string) (Gener
 	query := userDetailSQL
 	j, err := scanGeneration(r.q.QueryRow(ctx, query, id, owner), evidence.scanTargets()...)
 	if err == nil {
-		j.Details = generationDetails(j.Type, evidence)
+		j.Details = configuredGenerationDetails(j.Type, evidence)
 	}
 	return j, err
 }
@@ -285,7 +293,7 @@ func (r readRepository) adminMediaDetail(ctx context.Context, id string) (AdminM
 	var evidence detailEvidence
 	err := r.q.QueryRow(ctx, adminMediaDetailSQL, id).Scan(append([]any{&j.ID, &j.Type}, evidence.mediaDetailEvidence.scanTargets()...)...)
 	if err == nil {
-		j.Details = generationDetails(j.Type, evidence)
+		j.Details = configuredGenerationDetails(j.Type, evidence)
 	}
 	return j, err
 }

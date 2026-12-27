@@ -19,6 +19,7 @@ import (
 
 	"ai-drama-studio-server/internal/channelmap"
 	"ai-drama-studio-server/internal/upstream"
+	"ai-drama-studio-server/internal/xiaoxiaocatalog"
 )
 
 const BaseURL = "https://xiaoxiao.lat"
@@ -286,39 +287,14 @@ func (c *Client) FetchModelIDs(ctx context.Context) ([]string, error) {
 	return out, nil
 }
 
-// Catalog contains public discovery metadata, not transport or billing policy.
-type Catalog struct {
-	Currency string         `json:"currency"`
-	BaseURL  string         `json:"base_url"`
-	Count    int            `json:"count"`
-	Data     []CatalogModel `json:"data"`
-}
-type CatalogModel struct {
-	ID          string          `json:"id"`
-	Category    string          `json:"category"`
-	Endpoint    string          `json:"endpoint"`
-	Currency    string          `json:"currency"`
-	PricingCNY  json.RawMessage `json:"pricing_cny"`
-	BillingMode string          `json:"billing_mode"`
-	Description string          `json:"description"`
-	Parameters  json.RawMessage `json:"parameters,omitempty"`
-}
+type Catalog = xiaoxiaocatalog.Catalog
+type CatalogModel = xiaoxiaocatalog.Model
 
 // ParseCatalog validates and extracts public discovery metadata for model import.
 func ParseCatalog(raw []byte) (Catalog, error) {
-	var c Catalog
-	if len(raw) == 0 || len(raw) > maxResponse || json.Unmarshal(raw, &c) != nil || c.Data == nil || len(c.Data) > 10000 {
+	c, err := xiaoxiaocatalog.Parse(raw)
+	if err != nil {
 		return Catalog{}, ErrResponse
-	}
-	if c.Count != 0 && c.Count != len(c.Data) {
-		return Catalog{}, ErrResponse
-	}
-	seen := map[string]bool{}
-	for _, m := range c.Data {
-		if !validModelID(m.ID) || m.Endpoint == "" || seen[m.ID] {
-			return Catalog{}, ErrResponse
-		}
-		seen[m.ID] = true
 	}
 	return c, nil
 }
@@ -326,15 +302,7 @@ func ParseCatalog(raw []byte) (Catalog, error) {
 func validObject(p []byte) bool { return len(p) > 0 && json.Valid(p) && bytes.TrimSpace(p)[0] == '{' }
 
 func validModelID(id string) bool {
-	if id == "" || len(id) > 200 || strings.TrimSpace(id) != id {
-		return false
-	}
-	for _, r := range id {
-		if r < 0x20 || r == 0x7f {
-			return false
-		}
-	}
-	return true
+	return xiaoxiaocatalog.ValidModelID(id)
 }
 
 var safeID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`)

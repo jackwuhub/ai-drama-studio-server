@@ -280,12 +280,12 @@ func TestFindPublicByOfferingUsesIndexedFilterAndPreservesACL(t *testing.T) {
 	allow := map[string]bool{reviewedOfferingUUID: true}
 	item, err := store.FindPublicByOffering(t.Context(), "key", allow, now, reviewedOfferingUUID)
 	if err != nil || item.OfferingID != reviewedOfferingUUID || item.ID != modelID ||
-		strings.Count(db.querySQL, publicOfferingIDFilter) != 3 || !reflect.DeepEqual(db.queryArgs, []any{now, reviewedOfferingUUID}) {
-		t.Fatalf("UUID filter must constrain all three eligibility branches: %+v %v, args=%v, sql=%q", item, err, db.queryArgs, db.querySQL)
+		strings.Count(db.querySQL, publicOfferingIDFilter) != 1 || strings.Contains(db.querySQL, "UNION ALL") || !reflect.DeepEqual(db.queryArgs, []any{now, reviewedOfferingUUID}) {
+		t.Fatalf("UUID filter must constrain the current configuration: %+v %v, args=%v, sql=%q", item, err, db.queryArgs, db.querySQL)
 	}
 	db.rows = rows()
 	if _, err := store.FindPublicByCallName(t.Context(), "key", map[string]bool{"different": true}, now, alias); !errors.Is(err, ErrPublicModelNotFound) ||
-		strings.Count(db.querySQL, publicCallNameFilter) != 3 || !reflect.DeepEqual(db.queryArgs, []any{now, alias}) {
+		strings.Count(db.querySQL, publicCallNameFilter) != 1 || !reflect.DeepEqual(db.queryArgs, []any{now, alias}) {
 		t.Fatalf("name resolution must not bypass the offering ACL: %v, args=%v, sql=%q", err, db.queryArgs, db.querySQL)
 	}
 	db.rows = &publishedReviewRows{}

@@ -31,6 +31,39 @@ func TestResultStoreAllowsLargerGeneratedVideos(t *testing.T) {
 const owner = "11111111-1111-4111-8111-111111111111"
 const job = "22222222-2222-4222-8222-222222222222"
 
+func TestResourceOriginAndExistingSignedResult(t *testing.T) {
+	cfg := configForTest(t)
+	cfg.PublicOrigin = "https://static.yuchuangworks.com"
+	inputs, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if inputs.PublicOrigin() != cfg.PublicOrigin || (*Store)(nil).PublicOrigin() != "" {
+		t.Fatal("unexpected resource origin")
+	}
+	results, err := inputs.NewResultStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	assets, err := results.PutBatch(context.Background(), owner, job, []Upload{{"video", "video/mp4", []byte("video-bytes")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(assets[0].URL, cfg.PublicOrigin+ResultPath) {
+		t.Fatal("new result has wrong origin")
+	}
+	for _, origin := range []string{cfg.PublicOrigin, "https://api.yuchuangworks.com"} {
+		link := strings.Replace(assets[0].URL, cfg.PublicOrigin, origin, 1)
+		data, mime, err := results.ReadResult(link)
+		if err != nil || mime != "video/mp4" || string(data) != "video-bytes" {
+			t.Fatalf("signed result failed: %v", err)
+		}
+	}
+	if _, _, err := results.ReadResult(strings.Replace(assets[0].URL, cfg.PublicOrigin, "https://evil.example.org", 1)); err == nil {
+		t.Fatal("untrusted origin accepted")
+	}
+}
+
 func configForTest(t *testing.T) Config {
 	t.Helper()
 	return Config{Dir: filepath.Join(t.TempDir(), "assets"), PublicOrigin: "https://assets.example.com", Secret: bytes.Repeat([]byte("s"), 32), TTL: time.Hour, Grace: time.Minute}

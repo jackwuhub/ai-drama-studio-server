@@ -1,5 +1,4 @@
 import type { CapabilityDraft, CapabilitySuggestion, CapabilityTemplate, CapabilityValues, CapabilityCheck, CapabilitySaveStatus, CreateOperatorModelInput, CreateOperatorModelResult, ModelCapability, OperatorModelConfiguration, UpdateOperatorModelInput } from './model-templates'
-import type { UpdateXiaoxiaoPriceFollow, XiaoxiaoPriceEvidence, XiaoxiaoPriceFollow } from './xiaoxiao-price-follow'
 import { randomUUID } from '../shared/uuid.ts'
 import { businessFilterISO } from '../shared/business-time.ts'
 import type { PaymentApi, PaymentOrder, PaymentOrderFilters, PaymentPackage, PaymentPackageInput, PaymentRefund } from './payment-types.ts'
@@ -591,21 +590,12 @@ export class ApiClient implements PaymentApi {
   saveModelConfiguration(model: string, input: UpdateOperatorModelInput) {
     return this.request<OperatorModelConfiguration>('/admin/model-configurations/' + encodeURIComponent(model), 'PUT', input)
   }
-  xiaoxiaoPriceFollow(offeringId: string) {
-    return this.request<XiaoxiaoPriceFollow>(`/admin/upstream/models/${encodeURIComponent(offeringId)}/price-follow`, 'GET', undefined, true, undefined, undefined, 'no-store')
-  }
-  saveXiaoxiaoPriceFollow(offeringId: string, input: UpdateXiaoxiaoPriceFollow) {
-    return this.request<XiaoxiaoPriceFollow>(`/admin/upstream/models/${encodeURIComponent(offeringId)}/price-follow`, 'PUT', input)
-  }
   createModelConfiguration(input: CreateOperatorModelInput, channel: string) {
     const query = `?${new URLSearchParams({ exit: channel })}`
     return this.request<CreateOperatorModelResult>(`/admin/upstream/models/configurations${query}`, 'POST', input)
   }
   upstreamModelIDs() { return this.request<{ model_ids: string[] | null; added_ids: string[] | null; removed_ids: string[] | null }>('/admin/upstream/models/model-ids') }
   upstreamModelCatalog(id: string) { return this.request<UpstreamCatalog>(`/admin/upstream/models/snapshots/${encodeURIComponent(id)}`) }
-  xiaoxiaoCatalogPriceEvidence(id: string) {
-    return this.request<{ items: Record<string, XiaoxiaoPriceEvidence>; catalog_sequence?: number }>(`/admin/upstream/models/snapshots/${encodeURIComponent(id)}/price-evidence`, 'GET', undefined, true, undefined, undefined, 'no-store')
-  }
   upstreamModelChanges() { return this.request<UpstreamCatalogChanges>('/admin/upstream/models/changes') }
   acknowledgeModelChange(id: string) { return this.request<void>(`/admin/upstream/models/changes/${encodeURIComponent(id)}/acknowledge`, 'POST') }
   upstreamModelVisibility(exit?: string) {

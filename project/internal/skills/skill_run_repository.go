@@ -9,7 +9,10 @@ import (
 )
 
 type SkillRecognition struct {
-	CombatHint bool `json:"combat_hint"`
+	CombatHint    bool     `json:"combat_hint"`
+	Evaluated     bool     `json:"evaluated,omitempty"`
+	WeaponKinds   []string `json:"weapon_kinds,omitempty"`
+	FormationHint bool     `json:"formation_hint,omitempty"`
 }
 
 type SkillManualRef struct {

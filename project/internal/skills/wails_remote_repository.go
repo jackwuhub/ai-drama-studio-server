@@ -303,8 +303,8 @@ func (s ManualStore) assembleWailsRemote(ctx context.Context, req StageRequest) 
 		keys = append(keys, projectContract, "core/25_derivative_assets")
 		required = append(required, "core/25_derivative_assets")
 	case "storyboard":
-		// Wails direct drafting has no built-in handbook. Keep the caller's
-		// production prompt rather than guessing from words in the screenplay.
+		// Recognition is metadata only; draft still adds no built-in handbooks.
+		req.Trace.Recognition = recognizeStoryboard(req.StoryText)
 		return req.BaseSystem + req.HardRules, nil
 	}
 	if req.Stage == "outline" || req.Stage == "script" || req.Stage == "entities" || req.Stage == "derivatives" {

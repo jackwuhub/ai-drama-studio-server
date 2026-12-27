@@ -99,26 +99,40 @@
   const frame=gallery.querySelector('.gallery-full-frame')
   const buttons=[...gallery.querySelectorAll('[data-style]')]
   const images=[...gallery.querySelectorAll('[data-monitor-style]')]
-  const plane=gallery.querySelector('.monitor-plane')
-  // A projective transform maps a rectangle onto four screen corners.
-  function projection([p0,p1,p2,p3],w,h) {
-    const dx1=p1[0]-p2[0], dx2=p3[0]-p2[0], dx3=p0[0]-p1[0]+p2[0]-p3[0]
-    const dy1=p1[1]-p2[1], dy2=p3[1]-p2[1], dy3=p0[1]-p1[1]+p2[1]-p3[1]
-    const det=dx1*dy2-dx2*dy1
-    const g=(dx3*dy2-dx2*dy3)/det, k=(dx1*dy3-dx3*dy1)/det
-    const a=p1[0]-p0[0]+g*p1[0], b=p3[0]-p0[0]+k*p3[0]
-    const d=p1[1]-p0[1]+g*p1[1], e=p3[1]-p0[1]+k*p3[1]
-    return {
-      css:'matrix3d('+[a/w,d/w,0,g/w,b/h,e/h,0,k/h,0,0,1,0,p0[0],p0[1],0,1].join(',')+')',
-      point(x,y) {
-        const u=x/w,v=y/h,z=g*u+k*v+1
-        return [(a*u+b*v+p0[0])/z,(d*u+e*v+p0[1])/z]
-      }
-    }
+  const screenCorners=[[324,125],[1405,74],[1405,605],[324,582]]
+  const mix=(a,b,t)=>[a[0]+(b[0]-a[0])*t,a[1]+(b[1]-a[1])*t]
+  const previewCorners=[screenCorners[0],mix(screenCorners[0],screenCorners[1],890/1080),
+    mix(screenCorners[3],screenCorners[2],890/1080),screenCorners[3]]
+  // Two clipped affine triangles keep the image inside its four corners
+  // without relying on CSS 3D transforms or SVG foreignObject painting.
+  function mesh(root,prefix,[p0,p1,p2,p3],w,h) {
+    const polygon=points=>points.map(p=>p.join(',')).join(' ')
+    root.querySelector('#'+prefix+'-boundary polygon').setAttribute('points',polygon([p0,p1,p2,p3]))
+    // Overlap the shared diagonal slightly to avoid antialiasing gaps.
+    const dx=p2[0]-p0[0], dy=p2[1]-p0[1], length=Math.hypot(dx,dy)||1
+    const sign=(dx*(p3[1]-p0[1])-dy*(p3[0]-p0[0]))>=0 ? 1 : -1
+    const offset=[-dy/length*sign*1.5,dx/length*sign*1.5]
+    const expand=p=>[p[0]+offset[0],p[1]+offset[1]]
+    const triangles=[[expand(p0),p1,expand(p2)],[p0,p2,p3]]
+    const matrices=[
+      [(p1[0]-p0[0])/w,(p1[1]-p0[1])/w,(p2[0]-p1[0])/h,(p2[1]-p1[1])/h,p0[0],p0[1]],
+      [(p2[0]-p3[0])/w,(p2[1]-p3[1])/w,(p3[0]-p0[0])/h,(p3[1]-p0[1])/h,p0[0],p0[1]]
+    ]
+    triangles.forEach((points,i)=>{
+      root.querySelector('#'+prefix+'-triangle-'+i+' polygon').setAttribute('points',polygon(points))
+      root.querySelector('[data-'+prefix+'-mesh="'+i+'"]').setAttribute('transform','matrix('+matrices[i].join(' ')+')')
+    })
   }
-  const screen=projection([[324,125],[1405,74],[1405,605],[324,582]],1080,500)
-  plane.style.transform=screen.css
-  const previewCorners=[[0,0],[890,0],[890,500],[0,500]].map(([x,y])=>screen.point(x,y))
+  mesh(monitor,'monitor',screenCorners,1080,500)
+  function positionMonitor() {
+    const matrix=monitor.getScreenCTM()
+    if (!matrix) return null
+    const box=scene.getBoundingClientRect()
+    return previewCorners.map(([x,y])=>{
+      const point=new DOMPoint(x,y).matrixTransform(matrix)
+      return [point.x-box.left,point.y-box.top]
+    })
+  }
   const caption=gallery.querySelector('[data-style-kind]')
   const reduced=matchMedia('(prefers-reduced-motion: reduce)')
   const portrait=matchMedia('(max-width: 1100px) and (orientation: portrait)')
@@ -138,7 +152,7 @@
   }
   function update() {
     queued=false
-    if (!driven) {select(active<0?0:active);return}
+    if (!driven) {positionMonitor();select(active<0?0:active);return}
     const rect=gallery.getBoundingClientRect()
     const progress=clamp((header.offsetHeight-rect.top)/Math.max(1,rect.height-stage.offsetHeight))
     const pullback=smooth(0,compact ? .14 : .10,progress)
@@ -153,21 +167,11 @@
     const position=compact && (innerWidth<=600 || portrait.matches) ? .82 : .62
     const left=(box.width-1672*cover)*position, top=(box.height-941*cover)*.5
     const initial=[[left,top],[left+1672*cover,top],[left+1672*cover,top+941*cover],[left,top+941*cover]]
-    const scale=Math.max(box.width/1672,box.height/941)
-    const ox=(box.width-1672*scale)/2, oy=(box.height-941*scale)/2
-    let target
-    if (compact) {
-      const matrix=monitor.getScreenCTM()
-      if (!matrix) return
-      target=previewCorners.map(([x,y])=>{
-        const point=new DOMPoint(x,y).matrixTransform(matrix)
-        return [point.x-box.left,point.y-box.top]
-      })
-    } else {
-      target=previewCorners.map(([x,y])=>[ox+x*scale,oy+y*scale])
-    }
+    const target=positionMonitor()
+    if (!target) return
     const corners=initial.map(([x,y],i)=>[x+(target[i][0]-x)*pullback,y+(target[i][1]-y)*pullback])
-    frame.style.transform=projection(corners,1672,941).css
+    frame.setAttribute('viewBox','0 0 '+box.width+' '+box.height)
+    mesh(frame,'gallery',corners,1672,941)
     // Inherit the pin's visibility until the previous scene has handed off.
     frame.style.visibility=pullback>=1 ? 'hidden' : 'inherit'
     gallery.style.setProperty('--street-ready',pullback>=1 ? '1' : '0')
@@ -181,8 +185,7 @@
       const [start,end]=styleFades[i]
       const reveal=smooth(start,end,progress)
       image.style.opacity=reveal>0 ? '1' : '0'
-      image.style.setProperty('--image-reveal',(-5+reveal*110)+'%')
-      image.classList.toggle('is-revealing',reveal>0 && reveal<1)
+      gallery.querySelector('#monitor-reveal-'+i+' rect').setAttribute('width',String(890*reveal))
     })
     let selected=-1
     styleFades.forEach(([start,end],i) => {
@@ -206,9 +209,8 @@
       gallery.style.setProperty('--street-ready','1')
       images.forEach(image=>{
         image.style.removeProperty('opacity')
-        image.style.removeProperty('--image-reveal')
-        image.classList.remove('is-revealing')
       })
+      images.forEach((_,i)=>gallery.querySelector('#monitor-reveal-'+i+' rect').setAttribute('width','890'))
       controls.inert=false
       stage.style.visibility=''
     }
@@ -222,6 +224,7 @@
   }))
   addEventListener('scroll',schedule,{passive:true})
   addEventListener('resize',configure)
+  window.visualViewport?.addEventListener('resize',schedule)
   reduced.addEventListener('change',configure)
   new ResizeObserver(configure).observe(header)
   configure()

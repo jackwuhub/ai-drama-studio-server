@@ -658,15 +658,6 @@
 
 .final-guide-brand {margin:0;color:#aeb8cf;font-size:14px}
 
-/* Project the preview onto the four corners of the monitor. */
-.monitor-plane {
-  position:absolute;left:0;top:0;width:1080px;height:340px;
-  transform-origin:0 0;overflow:hidden;background:#101521;
-}
-.monitor-plane .monitor-image {
-  position:absolute;inset:0;width:100%;height:100%;object-fit:cover;
-  object-position:center 38%;
-}
 .style-gallery.is-driven .gallery-opening {opacity:var(--opening-opacity,0)}
 .gallery-opening img {transform:none;object-position:center}
 .gallery-person {
@@ -691,7 +682,6 @@
 @media(prefers-reduced-motion:reduce) {
   .final-guide-light i {transition:none;animation:none}
 }
-.monitor-plane .monitor-plate {opacity:1}
 .style-gallery.is-driven .monitor-street {opacity:var(--street-ready,1)}
 .gallery-person {object-fit:cover;object-position:center}
 @media(max-width:850px), (max-width:1100px) and (orientation:portrait) {
@@ -701,18 +691,6 @@
   .final-guide-light i {filter:blur(42px)}
 }
 
-/* The monitor is a single continuous preview, including its configuration area. */
-.monitor-plane {height:500px}
-.monitor-plane .monitor-image {height:340px}
-.monitor-config {
-  position:absolute;left:0;right:0;top:340px;bottom:0;
-  display:grid;grid-template-columns:repeat(3,minmax(0,1fr));align-items:center;
-  gap:18px;padding:20px 32px;background:#171b2b;color:#e5e8ff;
-  border-top:2px solid #526075;font-family:system-ui,sans-serif;
-}
-.monitor-config > div {display:flex;flex-direction:column;gap:8px}
-.monitor-config small {font-size:22px;color:#aaaed0}
-.monitor-config strong {font-size:25px;font-weight:600}
 @media(min-width:851px) and (orientation:landscape) and (min-height:680px) and (prefers-reduced-motion:no-preference), (min-width:1101px) and (min-height:680px) and (prefers-reduced-motion:no-preference) {
   .creation-story.is-driven + .style-gallery.is-driven {
     margin-top:calc(-100svh + var(--creation-header,76px));
@@ -766,29 +744,15 @@
 .final-guide-light i:nth-child(1) {background:#375fae}
 .final-guide-light i:nth-child(2) {background:#186482}
 .final-guide-light i:nth-child(3) {background:#465ba0}
-.monitor-plane .monitor-image {object-position:center top}
 
-/* The full image moves into the preview area of the monitor. */
-.monitor-plane .monitor-image {
-  width:890px;height:500px;object-fit:fill;object-position:center;
-}
-.monitor-config {
-  left:890px;top:0;right:0;bottom:0;display:flex;flex-direction:column;
-  justify-content:center;align-items:stretch;gap:24px;padding:18px;
-  border-top:0;border-left:2px solid #526075;
-}
-.monitor-config small {font-size:18px}
-.monitor-config strong {font-size:20px;overflow-wrap:anywhere}
 .gallery-full-frame {
-  display:none;position:absolute;left:0;top:0;width:1672px;height:941px;
-  max-width:none;transform-origin:0 0;pointer-events:none;
+  display:none;position:absolute;inset:0;width:100%;height:100%;pointer-events:none;
 }
+.monitor-svg-config {font-family:system-ui,sans-serif;font-size:20px;font-weight:600;fill:#e5e8ff}
+.monitor-svg-config .monitor-svg-label {font-size:18px;font-weight:400;fill:#aaaed0}
 .style-gallery.is-driven .gallery-full-frame {display:block}
 .style-gallery.is-driven .monitor-street {opacity:var(--street-ready,0)}
 .style-gallery.is-driven .monitor-image {transition:none}
-.style-gallery.is-driven .monitor-image.is-revealing {
-  mask-image:linear-gradient(to right,#000 0%,#000 calc(var(--image-reveal) - 5%),transparent calc(var(--image-reveal) + 5%));
-}
 @media(max-width:850px), (max-width:1100px) and (orientation:portrait) {
   .style-gallery.is-compact .gallery-scene {
     aspect-ratio:1180/670;

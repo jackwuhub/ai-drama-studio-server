@@ -55,32 +55,47 @@ func (s CatalogStore) ObserveXiaoxiaoModelIDs(ctx context.Context, ids []string)
 		if err := lockCatalogScope(ctx, tx, XiaoxiaoCatalogScope); err != nil {
 			return err
 		}
-		var previous []string
-		var raw []byte
-		err := tx.QueryRow(ctx, `SELECT model_ids FROM public.xiaoxiao_model_id_observations ORDER BY observed_at DESC,id DESC LIMIT 1`).Scan(&raw)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return err
-		}
-		if len(raw) > 0 && json.Unmarshal(raw, &previous) != nil {
-			return ErrCatalogStorage
-		}
-		if previous != nil {
-			for _, id := range ids {
-				if !slices.Contains(previous, id) {
-					result.Added = append(result.Added, id)
-				}
-			}
-			for _, id := range previous {
-				if !slices.Contains(ids, id) {
-					result.Removed = append(result.Removed, id)
-				}
-			}
-		}
-		a, _ := json.Marshal(result.IDs)
-		b, _ := json.Marshal(result.Added)
-		c, _ := json.Marshal(result.Removed)
-		_, err = tx.Exec(ctx, `INSERT INTO public.xiaoxiao_model_id_observations(model_ids,added_ids,removed_ids) VALUES ($1,$2,$3)`, a, b, c)
-		return err
+		return observeXiaoxiaoModelIDsTx(ctx, tx, &result)
 	})
 	return result, err
+}
+
+// The caller holds the catalog scope lock and owns the transaction.
+func observeXiaoxiaoModelIDsTx(ctx context.Context, tx pgx.Tx, result *XiaoxiaoModelIDs) error {
+	var previous []string
+	var raw []byte
+	err := tx.QueryRow(ctx, `SELECT model_ids FROM public.xiaoxiao_model_id_observations ORDER BY observed_at DESC,id DESC LIMIT 1`).Scan(&raw)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	if len(raw) > 0 && json.Unmarshal(raw, &previous) != nil {
+		return ErrCatalogStorage
+	}
+	if previous != nil {
+		for _, id := range result.IDs {
+			if !slices.Contains(previous, id) {
+				result.Added = append(result.Added, id)
+			}
+		}
+		for _, id := range previous {
+			if !slices.Contains(result.IDs, id) {
+				result.Removed = append(result.Removed, id)
+			}
+		}
+	}
+	if len(result.Added) == 0 && len(result.Removed) == 0 && previous != nil {
+		return nil
+	}
+	return replaceXiaoxiaoModelIDsTx(ctx, tx, *result)
+}
+
+func replaceXiaoxiaoModelIDsTx(ctx context.Context, tx pgx.Tx, result XiaoxiaoModelIDs) error {
+	a, _ := json.Marshal(result.IDs)
+	b, _ := json.Marshal(result.Added)
+	c, _ := json.Marshal(result.Removed)
+	if _, err := tx.Exec(ctx, `DELETE FROM public.xiaoxiao_model_id_observations`); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, `INSERT INTO public.xiaoxiao_model_id_observations(model_ids,added_ids,removed_ids) VALUES ($1,$2,$3)`, a, b, c)
+	return err
 }

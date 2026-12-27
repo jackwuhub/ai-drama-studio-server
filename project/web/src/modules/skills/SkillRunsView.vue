@@ -49,13 +49,13 @@ const skillOptions = (record: SkillRun) => recordedSkillOptions(record, optionIn
       :locale="{ emptyText: state.alert && !state.skillRunPage ? '记录加载失败，请刷新数据重试' : '暂无符合条件的调用记录' }"
       :pagination="false"
       size="small"
-      :scroll="{ x: 820 }"
+      :scroll="{ x: 826 }"
       row-key="job_id"
-    >
-      <a-table-column key="created_at" title="提交时间" :width="175">
+     table-layout="fixed">
+      <a-table-column key="created_at" title="提交时间" :width="166">
         <template #default="{ record }">{{ state.formatTime(record.created_at) }}</template>
       </a-table-column>
-      <a-table-column key="stage" title="阶段 / 资产类型" :width="145">
+      <a-table-column key="stage" title="阶段 / 资产类型" :width="120">
         <template #default="{ record }">
           <div>{{ stageLabels.get(record.stage) ?? record.stage }}</div>
           <div v-if="record.asset_kind" class="skill-run-meta">{{ assetLabels.get(record.asset_kind) ?? record.asset_kind }}</div>
@@ -81,7 +81,7 @@ const skillOptions = (record: SkillRun) => recordedSkillOptions(record, optionIn
           <span v-else-if="!record.option_ids?.length">—</span>
         </template>
       </a-table-column>
-      <a-table-column key="job_id" title="任务编号" :width="185">
+      <a-table-column key="job_id" title="任务编号" :width="260">
         <template #default="{ record }"><code class="skill-run-code">{{ record.job_id }}</code></template>
       </a-table-column>
     </a-table>

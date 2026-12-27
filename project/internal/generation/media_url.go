@@ -26,7 +26,7 @@ func (s *Service) MediaURL(ctx context.Context, owner, key, job string) (string,
 		return "", jobs.ErrNotFound
 	}
 	var observation observedGeneration
-	if json.Unmarshal(d.Observation, &observation) != nil || observation.Expires == nil || !observation.Expires.After(time.Now()) {
+	if json.Unmarshal(d.Observation, &observation) != nil || observation.VideoCachePending || observation.Expires == nil || !observation.Expires.After(time.Now()) {
 		return "", jobs.ErrNotFound
 	}
 	if observation.HostedURL != "" && observation.HostedExpires != nil && observation.HostedExpires.After(time.Now()) {

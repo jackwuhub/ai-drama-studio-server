@@ -32,36 +32,6 @@ func (r repository) lockUser(ctx context.Context, userID string) error {
 	return err
 }
 
-// Shared user locks exclude settlement and other exclusive accounting writers.
-// An idempotency lock serializes retries of the same intent across API nodes.
-func (r repository) lockParallelTextUser(ctx context.Context, userID, idempotencyKey string) error {
-	var active bool
-	err := r.tx.QueryRow(ctx, `SELECT status='active' FROM public.users WHERE id=$1 FOR SHARE`, userID).Scan(&active)
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && !active {
-		return ErrAdmission
-	}
-	if err != nil {
-		return err
-	}
-	_, err = r.tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('generation-admission:' || $1::text || ':' || $2::text, 0))`, userID, idempotencyKey)
-	return err
-}
-
-func (r repository) lockUnlimitedKey(ctx context.Context, keyID, userID string) error {
-	var unlimited bool
-	err := r.tx.QueryRow(ctx, `SELECT points_limit IS NULL FROM public.api_keys WHERE id=$1 AND user_id=$2 FOR SHARE`, keyID, userID).Scan(&unlimited)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return ErrAdmission
-	}
-	if err != nil {
-		return err
-	}
-	if !unlimited {
-		return errSerialAdmission
-	}
-	return nil
-}
-
 func (r repository) findReplay(ctx context.Context, req ReserveRequest) (replayRecord, error) {
 	return r.findReplayForOffering(ctx, req, "")
 }
@@ -172,18 +142,6 @@ func (r repository) requireWalletFunds(ctx context.Context, userID string, minim
 	err := r.tx.QueryRow(ctx, `SELECT available_points>0 AND available_points >= $2::text::numeric
 		FROM public.wallets WHERE user_id=$1 FOR UPDATE`, userID, minimum.String()).Scan(&funded)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && !funded) {
-		return wallet.ErrInsufficientPoints
-	}
-	return err
-}
-
-// A no-hold request only needs to verify the balance. Shared locks still
-// exclude wallet updates until the intent has been committed.
-func (r repository) requireSharedWalletFunds(ctx context.Context, userID string, minimum wallet.Amount) error {
-	var funded bool
-	err := r.tx.QueryRow(ctx, `SELECT available_points>0 AND available_points >= $2::text::numeric
-		FROM public.wallets WHERE user_id=$1 FOR SHARE`, userID, minimum.String()).Scan(&funded)
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && !funded {
 		return wallet.ErrInsufficientPoints
 	}
 	return err
@@ -391,9 +349,9 @@ func (r repository) checkKeyLiabilities(ctx context.Context, keyID, userID, offe
 		THEN (k.points_limit IS NULL OR k.consumed_points+k.reserved_points+liabilities.points<k.points_limit)
 		ELSE (k.points_limit IS NULL OR k.consumed_points+k.reserved_points+NULLIF($4,'')::numeric+liabilities.points<=k.points_limit) END
 		FROM public.api_keys k
-		CROSS JOIN LATERAL (SELECT COALESCE(SUM(GREATEST(CASE WHEN `+dispatchStatementPricedSQL+` OR
+		CROSS JOIN LATERAL (SELECT COALESCE(SUM(GREATEST(CASE WHEN j.capability='text' OR `+dispatchStatementPricedSQL+` OR
 			(j.capability IN ('image_generation','image_edit','video_generation') AND j.reserved_points>0) THEN j.reserved_points END, COALESCE(j.due_points, CASE
-			WHEN `+dispatchStatementPricedSQL+` OR (j.capability IN ('image_generation','image_edit','video_generation') AND j.reserved_points>0) THEN NULL
+			WHEN j.capability='text' OR `+dispatchStatementPricedSQL+` OR (j.capability IN ('image_generation','image_edit','video_generation') AND j.reserved_points>0) THEN NULL
 			WHEN j.capability='video_generation' AND j.quoted_points=0
 			 AND c.dispatch_constraints #>> '{quote_contract,optional_seconds}'='true'
 			 AND NOT (COALESCE(j.validated_parameters,'{}'::jsonb) ?| ARRAY['count','duration','seconds']) THEN NULL

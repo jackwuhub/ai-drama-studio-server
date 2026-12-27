@@ -94,11 +94,12 @@ func (r repository) claimXiaoxiaoStatement(ctx context.Context, owner string, d 
 
 type xiaoxiaoSettlementJob struct {
 	keyID, held, request, model, task, status, capability, priceVersion string
+	scope, errorCode                                                    string
 	due                                                                 *string
 	quotaPerCNY                                                         int64
 	price                                                               models.PriceSource
 	rule                                                                pricing.Rule
-	catalog, parameters                                                 json.RawMessage
+	catalog, parameters, constraints                                    json.RawMessage
 	observation                                                         observedGeneration
 }
 
@@ -115,7 +116,8 @@ func (r repository) lockXiaoxiaoSettlement(ctx context.Context, owner string, d 
 	var raw json.RawMessage
 	err := r.tx.QueryRow(ctx, `SELECT COALESCE(j.api_key_id::text,''),j.reserved_points::text,j.due_points::text,
 	 COALESCE(c.upstream_request_id,''),c.upstream_model_id,COALESCE(`+mediaTaskIDSQL+`,''),j.status,c.xiaoxiao_statement_quota_per_cny,
-	 p.upstream_reference,p.pricing_rule,COALESCE(c.observed_result,'{}'::jsonb),j.capability,c.dispatch_pricing,j.validated_parameters,COALESCE(j.price_version_id::text,'')
+	 p.upstream_reference,p.pricing_rule,COALESCE(c.observed_result,'{}'::jsonb),j.capability,c.dispatch_pricing,j.validated_parameters,COALESCE(j.price_version_id::text,''),
+	 c.dispatch_constraints,c.credential_scope,COALESCE(j.error_code,'')
 	 FROM public.generation_jobs j JOIN public.upstream_calls c ON c.job_id=j.id AND c.sequence_no=1
 	 JOIN public.price_versions p ON `+dispatchPriceJoinSQL+`
 	 WHERE j.id=$1 AND j.user_id=$2 AND c.id=$3 AND (j.status IN ('running','submit_unknown','settlement_pending','succeeded') OR (j.status='failed' AND (j.error_code='DELIVERY_DEADLINE_EXCEEDED' OR c.status='failed'))) AND j.reservation_id IS NULL
@@ -126,7 +128,8 @@ func (r repository) lockXiaoxiaoSettlement(ctx context.Context, owner string, d 
 	 AND (j.upstream_request_id IS NULL OR j.upstream_request_id=c.upstream_request_id)
 	 AND (c.upstream_task_id IS NULL OR j.upstream_task_id IS NULL OR j.upstream_task_id=c.upstream_task_id)
 	 FOR UPDATE OF j,c`, d.JobID, owner, d.CallID).
-		Scan(&j.keyID, &j.held, &j.due, &j.request, &j.model, &j.task, &j.status, &j.quotaPerCNY, &j.price, &j.rule, &raw, &j.capability, &j.catalog, &j.parameters, &j.priceVersion)
+		Scan(&j.keyID, &j.held, &j.due, &j.request, &j.model, &j.task, &j.status, &j.quotaPerCNY, &j.price, &j.rule, &raw, &j.capability, &j.catalog, &j.parameters, &j.priceVersion,
+			&j.constraints, &j.scope, &j.errorCode)
 	if err != nil {
 		return j, err
 	}
@@ -139,8 +142,12 @@ func (r repository) lockXiaoxiaoSettlement(ctx context.Context, owner string, d 
 func (r repository) postXiaoxiaoProvisional(ctx context.Context, owner string, d dispatchRecord) (billingDecision, error) {
 	var decision billingDecision
 	j, err := r.lockXiaoxiaoSettlement(ctx, owner, d)
-	if err != nil || (j.status != string(SettlementPending) && j.status != string(Running) && j.status != string(SubmitUnknown) && j.status != string(Succeeded)) || j.due != nil {
+	if err != nil {
 		return decision, err
+	}
+	expiredVideo := j.status == string(Failed) && j.capability == "video_generation" && j.errorCode == "VIDEO_RESULT_EXPIRED" && j.observation.VideoCompletionVerified
+	if (j.status != string(SettlementPending) && j.status != string(Running) && j.status != string(SubmitUnknown) && j.status != string(Succeeded) && !expiredVideo) || j.due != nil {
+		return decision, nil
 	}
 	decision.PriceVersion = j.priceVersion
 	if j.request != d.RequestID || j.model == "" || j.task != d.TaskID {
@@ -148,7 +155,7 @@ func (r repository) postXiaoxiaoProvisional(ctx context.Context, owner string, d
 	}
 	// A streaming text hold protects the wallet until the original statement
 	// is confirmed. Do not replace it with a provisional response charge.
-	if j.capability == "text" {
+	if j.capability == "text" && !j.price.PlatformConfiguredSettlement {
 		held, err := wallet.ParseAmount(j.held)
 		if err != nil {
 			return decision, err
@@ -161,16 +168,16 @@ func (r repository) postXiaoxiaoProvisional(ctx context.Context, owner string, d
 	if _, valid := j.price.XiaoxiaoStatementPercent(); !valid {
 		return decision, ErrEvidence
 	}
-	points, ok := xiaoxiaoProvisionalCost(dispatchRecord{
-		Capability: j.capability, Model: j.model, TaskID: j.task, Catalog: j.catalog, RequestParameters: j.parameters,
-	}, j.rule, j.observation, j.price)
+	d.Capability, d.Model, d.TaskID, d.Scope = j.capability, j.model, j.task, j.scope
+	d.Catalog, d.RequestParameters, d.Constraints = j.catalog, j.parameters, j.constraints
+	points, ok := xiaoxiaoProvisionalCost(d, j.rule, j.observation, j.price)
 	if !ok && len(j.price.XiaoxiaoCatalogVideoTariffs) == 0 && j.status != string(SettlementPending) && j.capability == "video_generation" &&
 		j.rule.Unit == pricing.Request && j.task != "" && j.request == d.RequestID {
 		// A fixed per-request fee needs only the original task acknowledgement.
 		// Per-second fees wait for response usage or the actual statement.
 		contract, _, contractErr := readContract(d)
 		var fields map[string]json.RawMessage
-		if contractErr == nil && contract.XiaoxiaoVideo != nil && json.Unmarshal(j.parameters, &fields) == nil {
+		if contractErr == nil && !platformOwnedXiaoxiaoVideo(d, contract) && contract.XiaoxiaoVideo != nil && json.Unmarshal(j.parameters, &fields) == nil {
 			_, valid := contract.XiaoxiaoVideo.Settings(fields)
 			if valid && contract.XiaoxiaoVideo.Model == j.model {
 				points, err = pricing.Calculate(j.rule, pricing.Usage{Requests: 1})
@@ -195,17 +202,10 @@ func (r repository) postXiaoxiaoProvisional(ctx context.Context, owner string, d
 	var chargeKey func() error
 	if j.keyID != "" {
 		chargeKey = func() error {
-			fits, err := r.xiaoxiaoKeyFits(ctx, owner, j.keyID, d.JobID, points)
-			if err != nil {
-				return err
-			}
-			if !fits {
-				return apikey.ErrLimit
-			}
-			return apikey.ChargePostpayTx(ctx, r.tx, owner, j.keyID, points)
+			return apikey.ChargeAcceptedXiaoxiaoTx(ctx, r.tx, owner, j.keyID, points)
 		}
 	}
-	if err = wallet.SettleHeldPostpayStrictTx(ctx, r.tx, owner, d.JobID, held, points, chargeKey); err != nil {
+	if err = wallet.SettleHeldPostpayTx(ctx, r.tx, owner, d.JobID, held, points, chargeKey); err != nil {
 		return decision, err
 	}
 	_, err = r.tx.Exec(ctx, `UPDATE public.generation_jobs SET reserved_points=0,charged_points=$2::text::numeric WHERE id=$1`, d.JobID, points.String())
@@ -213,19 +213,6 @@ func (r repository) postXiaoxiaoProvisional(ctx context.Context, owner string, d
 		decision.Reason, decision.Points = "posted", points.String()
 	}
 	return decision, err
-}
-
-func (r repository) xiaoxiaoKeyFits(ctx context.Context, owner, keyID, jobID string, amount wallet.Amount) (bool, error) {
-	// Admission, provisional holds, and final settlement share the owner lock;
-	// lock the Key row as well so account changes cannot race this budget check.
-	var fits bool
-	err := r.tx.QueryRow(ctx, `SELECT k.points_limit IS NULL OR k.consumed_points+k.reserved_points+$4::text::numeric+
-	 COALESCE((SELECT SUM(j.reserved_points) FROM public.generation_jobs j
-	 JOIN public.upstream_calls c ON c.job_id=j.id AND c.sequence_no=1
-	 WHERE j.api_key_id=k.id AND j.user_id=k.user_id AND j.id<>$3 AND j.reservation_id IS NULL
-	 AND c.xiaoxiao_statement_quota_per_cny IS NOT NULL),0)<=k.points_limit
-	 FROM public.api_keys k WHERE k.id=$1 AND k.user_id=$2 FOR UPDATE OF k`, keyID, owner, jobID, amount.String()).Scan(&fits)
-	return fits, err
 }
 
 func (r repository) applyXiaoxiaoStatement(ctx context.Context, owner string, d dispatchRecord, t xiaoxiaoStatementTerms, candidate *xiaoxiao.BillingEvidence) error {
@@ -257,7 +244,7 @@ func (r repository) applyXiaoxiaoStatement(ctx context.Context, owner string, d 
 		if err != nil {
 			return err
 		}
-		// First exact evidence is frozen, even if current balances prevent posting.
+		// First exact evidence is frozen and posted in the same transaction.
 		points, req, model, quota, refundQuota = charge.String(), candidate.RequestID, candidate.ModelName, candidate.Quota, candidate.RefundQuota
 		if _, err = r.tx.Exec(ctx, `INSERT INTO public.xiaoxiao_statement_confirmations
 			 (call_id,request_id,provider_model,log_id,quota,quota_per_cny,markup_percent,final_points,matched_tier,refund_quota)
@@ -287,14 +274,7 @@ func (r repository) applyXiaoxiaoStatement(ctx context.Context, owner string, d 
 	var chargeKey func() error
 	if j.keyID != "" {
 		chargeKey = func() error {
-			fits, err := r.xiaoxiaoKeyFits(ctx, owner, j.keyID, d.JobID, charge)
-			if err != nil {
-				return err
-			}
-			if !fits {
-				return apikey.ErrLimit
-			}
-			return apikey.ChargePostpayTx(ctx, r.tx, owner, j.keyID, charge)
+			return apikey.ChargeAcceptedXiaoxiaoTx(ctx, r.tx, owner, j.keyID, charge)
 		}
 	}
 	var posted *string
@@ -304,12 +284,8 @@ func (r repository) applyXiaoxiaoStatement(ctx context.Context, owner string, d 
 		return err
 	}
 	if posted == nil {
-		if j.capability == "text" && hold.String() == "1.000000" {
-			// Streaming text keeps its fixed hold until the statement arrives.
-			// The verified charge may take the wallet balance below zero.
-			err = wallet.SettleHeldPostpayTx(ctx, r.tx, owner, d.JobID, hold, charge, chargeKey)
-		} else {
-			err = wallet.SettleHeldPostpayStrictTx(ctx, r.tx, owner, d.JobID, hold, charge, chargeKey)
+		if err = wallet.SettleHeldPostpayTx(ctx, r.tx, owner, d.JobID, hold, charge, chargeKey); err != nil {
+			return err
 		}
 	} else {
 		previous, parseErr := wallet.ParseAmount(*posted)
@@ -340,35 +316,21 @@ func (r repository) applyXiaoxiaoStatement(ctx context.Context, owner string, d 
 					if delta.Sign() < 0 {
 						return apikey.RefundChargeTx(ctx, r.tx, owner, j.keyID, delta.Neg())
 					}
-					fits, err := r.xiaoxiaoKeyFits(ctx, owner, j.keyID, d.JobID, delta)
-					if err != nil {
-						return err
-					}
-					if !fits {
-						return apikey.ErrLimit
-					}
-					return apikey.ChargePostpayTx(ctx, r.tx, owner, j.keyID, delta)
+					return apikey.ChargeAcceptedXiaoxiaoTx(ctx, r.tx, owner, j.keyID, delta)
 				}
 			}
-			err = wallet.AdjustGenerationStatementTx(ctx, r.tx, owner, adjustmentID, delta, adjustKey)
 			// Roll back the adjustment and confirmation together if it cannot post.
-			if err != nil {
+			if err = wallet.AdjustAcceptedXiaoxiaoStatementTx(ctx, r.tx, owner, adjustmentID, delta, adjustKey); err != nil {
 				return err
 			}
 		}
 	}
-	if errors.Is(err, wallet.ErrInsufficientPoints) || errors.Is(err, apikey.ErrLimit) {
-		return nil // Commit exact evidence and due; wallet/Key were not changed.
-	}
-	if err != nil {
-		return err
-	}
 	if err = r.setPostpayUsageCharge(ctx, PostpaySettlementRequest{JobID: d.JobID, CallID: d.CallID}, charge); err != nil {
 		return err
 	}
-	_, err = r.tx.Exec(ctx, `UPDATE public.generation_jobs SET status=CASE WHEN status='settlement_pending' THEN 'succeeded' ELSE status END,charged_points=$2::text::numeric,refunded_points=$3::text::numeric,
-	 reserved_points=0,completed_at=CASE WHEN status='settlement_pending' THEN COALESCE(task_completed_at,clock_timestamp()) ELSE completed_at END,updated_at=clock_timestamp()
-	 WHERE id=$1`, d.JobID, gross.String(), refund.String())
+	_, err = r.tx.Exec(ctx, `UPDATE public.generation_jobs SET status=CASE WHEN status='settlement_pending' AND NOT $4::boolean THEN 'succeeded' ELSE status END,charged_points=$2::text::numeric,refunded_points=$3::text::numeric,
+	 reserved_points=0,completed_at=CASE WHEN status='settlement_pending' AND NOT $4::boolean THEN COALESCE(task_completed_at,clock_timestamp()) ELSE completed_at END,updated_at=clock_timestamp()
+	 WHERE id=$1`, d.JobID, gross.String(), refund.String(), j.observation.ImageCachePending || j.observation.VideoCachePending)
 	return err
 }
 
@@ -432,9 +394,10 @@ func (r repository) recordXiaoxiaoStatement(ctx context.Context, d dispatchRecor
 	}
 	// The exact rational remains reconstructable from the immutable quota and
 	// denominator. Legacy numeric columns are only truncated cost projections.
-	if _, err := r.tx.Exec(ctx, `UPDATE public.upstream_calls SET status=CASE WHEN $4 IN ('settlement_pending','succeeded') AND status IN ('accepted','running','unknown') THEN 'succeeded' ELSE status END,reconciliation_status='matched',
-	 consume_raw=trunc((($2::bigint::numeric+$5::bigint::numeric)*1000000000000)/$3::bigint::numeric,0)/1000000000000,
-	 refund_raw=trunc(($5::bigint::numeric*1000000000000)/$3::bigint::numeric,0)/1000000000000,completed_at=CASE WHEN $4 IN ('settlement_pending','succeeded') THEN COALESCE(completed_at,clock_timestamp()) ELSE completed_at END WHERE id=$1`, d.CallID, quota, j.quotaPerCNY, j.status, refundQuota); err != nil {
+	if _, err := r.tx.Exec(ctx, `UPDATE public.upstream_calls SET status=CASE WHEN $5::boolean AND status IN ('accepted','running','unknown') THEN 'succeeded' ELSE status END,reconciliation_status='matched',
+	 consume_raw=trunc((($2::bigint::numeric+$4::bigint::numeric)*1000000000000)/$3::bigint::numeric,0)/1000000000000,
+	 refund_raw=trunc(($4::bigint::numeric*1000000000000)/$3::bigint::numeric,0)/1000000000000,completed_at=CASE WHEN $5::boolean THEN COALESCE(completed_at,clock_timestamp()) ELSE completed_at END WHERE id=$1`, d.CallID, quota, j.quotaPerCNY, refundQuota,
+		(j.status == string(SettlementPending) || j.status == string(Succeeded)) && !j.observation.ImageCachePending && !j.observation.VideoCachePending); err != nil {
 		return err
 	}
 	tag, err := r.tx.Exec(ctx, `INSERT INTO public.usage_records (id,job_id,upstream_call_id,sequence_no,source,upstream_request_id,upstream_event_id,

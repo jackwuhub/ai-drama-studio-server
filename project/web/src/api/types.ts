@@ -177,6 +177,7 @@ export interface SkillCatalogUpdate {
 }
 export interface PixelSize { width: number; height: number }
 export interface GenerationDetails {
+  parameters?: { name: string; label: string; value: string }[]
   input_tokens?: number
   output_tokens?: number
   requested_seconds?: number
@@ -194,11 +195,13 @@ export interface GenerationDetails {
   image_size?: PixelSize
   video_resolution?: PixelSize
 }
-export interface GenerationProgress { percent?: number; stage?: string; updated_at?: string }
+export interface GenerationProgress { percent?: number; stage?: string; cache_required?: boolean; updated_at?: string }
 export interface GenerationResultMeta { result_state?: 'pending' | 'available' | 'expired' | 'unavailable'; result_expires_at?: string; delivered_at?: string }
 export interface Generation extends TaskBilling, GenerationResultMeta { id: string; type: 'text' | 'image' | 'video'; model: string; model_id?: string; icon?: string; status: string; status_reason?: string; delivery_status?: TaskDeliveryStatus; charged_points: string; refunded_points?: string; created_at: string; updated_at: string; download_available: boolean; details?: GenerationDetails; progress?: GenerationProgress }
 export interface AdminGeneration extends TaskBilling, GenerationResultMeta { id: string; username: string; type: 'text' | 'image' | 'video'; model: string; model_id?: string; icon?: string; status: string; status_reason?: string; delivery_status?: TaskDeliveryStatus; billing_stage?: AdminBillingStage; review_reason?: string | null; charged_points: string; refunded_points: string; refundable: boolean; created_at: string; upstream_consume_raw: string | null; upstream_refund_raw: string | null; upstream_net_usd?: string | null }
 export interface AdminGenerationBillingDetails {
+  current_pricing_mode?: string
+  current_billing_basis?: 'original_statement' | 'response_usage' | 'provider_ledger'
   pricing_mode?: string
   billing_basis?: 'original_statement' | 'response_usage' | 'provider_ledger'
   usage_source?: 'response' | 'statement'
@@ -503,6 +506,7 @@ export interface ModelProtocol {
   endpoint: string
   mode: 'native' | 'text_subset' | 'adapted' | 'video_upscale'
   streaming: boolean
+  image_input?: boolean
   async: boolean
   media_inputs?: Record<string, number>
   image_upload?: PublishedModelInput
@@ -546,6 +550,8 @@ export type UpstreamCatalog = Record<Exclude<UpstreamModelType, 'other'>, Upstre
 }
 export interface UpstreamMarkup { markup_percent: string; price_multiplier: string }
 export interface UpstreamOffering {
+  reference_price_rule?: PricingRule
+  markup_percent?: string
   published_tiered_estimate?: TieredPriceEstimate
   published_capability?: { modes: string[]; parameters: Record<string, unknown>; max_output_tokens?: number; parameter_pairs?: { fields: string[]; pairs: (string | number)[][] }[] }
   public_description?: string

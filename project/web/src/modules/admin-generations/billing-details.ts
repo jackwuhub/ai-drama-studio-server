@@ -41,7 +41,12 @@ function count(value?: number | null) {
 
 export function operatorBillingRows(type: AdminGeneration['type'], detail?: AdminGenerationBillingDetails) {
   if (!detail && type !== 'text') return []
-  const rows = [{ label: '计费方式', value: knownLabel(pricingLabels, detail?.pricing_mode) ?? '未记录' }]
+  const rows: { label: string; value: string }[] = []
+  const currentMode = knownLabel(pricingLabels, detail?.current_pricing_mode)
+  const currentBasis = knownLabel(billingBasisLabels, detail?.current_billing_basis)
+  if (currentMode) rows.push({ label: '当前模型计费方式', value: currentMode })
+  if (currentBasis) rows.push({ label: '当前模型计费依据', value: currentBasis })
+  rows.push({ label: currentMode ? '任务计费方式' : '计费方式', value: knownLabel(pricingLabels, detail?.pricing_mode) ?? '未记录' })
   const billingBasis = knownLabel(billingBasisLabels, detail?.billing_basis)
   if (billingBasis) rows.push({ label: '结算依据', value: billingBasis })
   if (detail?.statement_confirmed) rows.push({ label: '原单账单', value: '已核对' })

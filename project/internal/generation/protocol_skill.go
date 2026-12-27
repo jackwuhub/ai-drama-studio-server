@@ -32,10 +32,16 @@ func applyGenerationSkill(ctx context.Context, manuals stageAssembler, body map[
 	if err != nil {
 		return err
 	}
+	return prependSkillInstruction(body, req.TextProtocol, prompt)
+}
+
+func prependSkillInstruction(body map[string]json.RawMessage, protocol TextProtocol, prompt string) error {
 	if prompt == "" {
 		return nil
 	}
-	switch req.TextProtocol {
+	switch protocol {
+	case "": // Platform generation uses the same message envelope as Chat.
+		fallthrough
 	case TextOpenAI:
 		var messages []json.RawMessage
 		if json.Unmarshal(body["messages"], &messages) != nil || len(messages) == 0 {

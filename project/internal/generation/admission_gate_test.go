@@ -83,29 +83,3 @@ func TestAdmissionGateSerializesOnlyAdmission(t *testing.T) {
 		t.Fatal("same wallet admissions overlapped")
 	}
 }
-
-func TestParallelAdmissionGateCancelsAndReleases(t *testing.T) {
-	var gate parallelAdmissionGate
-	releases := make([]func(), 0, 12)
-	for i := 0; i < 12; i++ {
-		release, _, err := gate.acquire(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		releases = append(releases, release)
-	}
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
-	defer cancel()
-	if release, _, err := gate.acquire(ctx); !errors.Is(err, context.DeadlineExceeded) || release != nil {
-		t.Fatalf("full gate did not cancel: %v", err)
-	}
-	for _, release := range releases {
-		release()
-		release()
-	}
-	release, _, err := gate.acquire(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	release()
-}

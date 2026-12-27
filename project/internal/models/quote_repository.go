@@ -117,15 +117,16 @@ func readValidationContract(ctx context.Context, tx pgx.Tx, modelID string, now 
 func activationValidationContract(activation Activation) (ValidationContract, error) {
 	if activation.Capability == "text" {
 		var limits struct {
-			MaxOutputTokens uint64 `json:"activation_max_output_tokens"`
-			Unlimited       bool   `json:"xiaoxiao_unlimited_text_output"`
+			MaxOutputTokens   uint64 `json:"activation_max_output_tokens"`
+			Unlimited         bool   `json:"xiaoxiao_unlimited_text_output"`
+			PlatformUnlimited bool   `json:"platform_text_unlimited_output"`
 		}
 		unit := activation.Price.Rule.Unit
 		if activation.Endpoint != "chat" || (unit != pricing.Token && unit != pricing.Request && unit != pricing.Tiered) ||
-			json.Unmarshal(activation.Constraints, &limits) != nil || limits.MaxOutputTokens == 0 && !limits.Unlimited {
+			json.Unmarshal(activation.Constraints, &limits) != nil || limits.MaxOutputTokens == 0 && !limits.Unlimited && !limits.PlatformUnlimited {
 			return ValidationContract{}, ErrReviewUnavailable
 		}
-		return ValidationContract{Capability: activation.Capability, MaxOutputTokens: limits.MaxOutputTokens, UnlimitedTextOutput: limits.Unlimited}, nil
+		return ValidationContract{Capability: activation.Capability, MaxOutputTokens: limits.MaxOutputTokens, UnlimitedTextOutput: limits.Unlimited || limits.PlatformUnlimited}, nil
 	}
 	contract, err := activationQuoteContract(activation)
 	if err != nil {

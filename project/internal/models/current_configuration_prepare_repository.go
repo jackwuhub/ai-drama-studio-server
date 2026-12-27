@@ -81,6 +81,7 @@ func prepareCurrentConfiguration(ctx context.Context, db quoteReader, current, n
 		return CurrentConfiguration{}, err
 	}
 	strict := c.Scope != XiaoxiaoCatalogScope && (forPublication || status == "published")
+
 	clearCurrentConfigurationProjection(&next)
 	if len(next.Specification) > 0 && !isConfigObject(next.Specification) {
 		return CurrentConfiguration{}, ErrCatalogInput
@@ -90,6 +91,16 @@ func prepareCurrentConfiguration(ctx context.Context, db quoteReader, current, n
 			return CurrentConfiguration{}, &ActivationBlocker{Reason: "请先保存有效的平台售价，再上架或更新已上架模型。"}
 		}
 		return next, nil
+	}
+	if platformOwnedSpecification(next.Specification) {
+		var rule pricing.Rule
+		if strictJSON(next.PricingRule, &rule) != nil || string(rule.Unit) != next.BillingUnit || !receiptMatches {
+			return CurrentConfiguration{}, ErrActivationConfiguration
+		}
+		next, err = PlatformPriceTerms(next, rule, c.SnapshotID, c.UpstreamModel)
+		if err != nil {
+			return CurrentConfiguration{}, err
+		}
 	}
 	if platformOwnedSpecification(next.Specification) {
 		var rule pricing.Rule
@@ -106,7 +117,11 @@ func prepareCurrentConfiguration(ctx context.Context, db quoteReader, current, n
 	if err != nil {
 		return CurrentConfiguration{}, &ActivationBlocker{Reason: "售价不完整，或其来源与当前上游模型不一致。"}
 	}
-	if sameCurrentPriceOrigin(current, source) {
+	if platformOwnedSpecification(next.Specification) && receiptMatches {
+		// The receipt identifies the route only. No supplier price or catalog
+		// specification is consulted for a platform-owned price.
+		next.VerifiedChannelScope = c.Scope
+	} else if sameCurrentPriceOrigin(current, source) {
 		next.VerifiedChannelScope = current.VerifiedChannelScope
 	} else {
 		var verified bool

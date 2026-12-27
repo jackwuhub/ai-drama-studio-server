@@ -6,6 +6,43 @@ import (
 	"testing"
 )
 
+func TestNormalizePlatformImageParameters(t *testing.T) {
+	raw := []byte(`{"capabilities":[{"id":"image_generation","parameters":[{"name":"size"},{"name":"quality"},{"name":"output_format"}],"field_order":["quality","size","images"],"rules":[{"fields":["size","quality"]}],"inputs":[{"name":"images"}]}]}`)
+	got, changed, err := NormalizePlatformImageParameters(raw)
+	if err != nil || !changed || string(got) != `{"capabilities":[{"field_order":["size","images"],"id":"image_generation","inputs":[{"name":"images"}],"parameters":[{"name":"size"}],"rules":[]}]}` {
+		t.Fatalf("unexpected normalized configuration: %s changed=%v err=%v", got, changed, err)
+	}
+	if _, changed, err := NormalizePlatformImageParameters(got); changed || err != nil {
+		t.Fatalf("normalization should be idempotent: changed=%v err=%v", changed, err)
+	}
+}
+
+func TestNormalizedImageConfigurationCompilesPublicSettings(t *testing.T) {
+	raw := []byte(`{"schema_version":1,"platform_owned":true,"capabilities":[{"id":"image_generation","adapter":"openai_image","parameters":[{"name":"size","type":"enum","options":["1024x1024","1536x1024"]},{"name":"quality","type":"enum","options":["standard","high"]}]}]}`)
+	specification, _, err := NormalizePlatformImageParameters(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := "95000000-0000-4000-8000-000000000001"
+	current := CurrentConfiguration{OfferingID: id, Specification: specification,
+		PricingRule: []byte(`{"unit":"request","per_request":"0.195"}`)}
+	result, err := preparePlatformExecution(activationCandidate{OfferingID: id, Capability: "image_generation"}, current, current, PriceSource{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := PublicModel{OfferingID: id, Capability: "image_generation",
+		Price: PublicPrice{Unit: "request", MaxPoints: result.Activation.MaxPoints},
+		API:   apiCapabilities("image_generation", result.Activation.Constraints)}
+	if err := json.Unmarshal(result.params, &item.Parameters); err != nil {
+		t.Fatal(err)
+	}
+	projectPublicCapabilities(&item, result.Activation.Constraints, false)
+	if item.Parameters["quality"] != nil || item.Parameters["size"] == nil ||
+		strings.Contains(string(result.Activation.Constraints), "quality") || result.Activation.Price.Rule.PerRequest != "0.195" {
+		t.Fatalf("unexpected compiled image settings: %v", item.Parameters)
+	}
+}
+
 func TestPublishedParameterProjectionRequiresSafeMatchingContractFields(t *testing.T) {
 	var params map[string]any
 	if err := json.Unmarshal([]byte(`{"size":{"values":["1024x1024"],"default":"1024x1024","note":"not for this surface"},"quality":"high","unsupported":"hidden","n":1}`), &params); err != nil {
@@ -44,10 +81,10 @@ func TestPublishedParametersDoNotPromiseIncompatibleVideoSeconds(t *testing.T) {
 
 func TestPublishedTextLimitAndStreamingAreFromFrozenWireOnly(t *testing.T) {
 	frozen := []byte(`{"activation_max_output_tokens":4096,"text_wire_protocols":["openai_chat"],"aicost_billing":{"group":"not for the public"}}`)
-	item := PublicModel{Capability: "text", API: apiCapabilities("text", frozen), Parameters: map[string]any{"stream": true, "max_tokens": 9000}}
+	item := PublicModel{Capability: "text", API: publishedAPICapabilities("text", "", frozen), Parameters: map[string]any{"stream": true, "max_tokens": 9000}}
 	projectPublicCapabilities(&item, frozen, false)
 	got, err := json.Marshal(item)
-	if err != nil || item.MaxOutputTokens != 4096 || len(item.Parameters) != 1 || item.Parameters["stream"] != true || len(item.API) != 2 || item.API[1].Streaming || strings.Contains(string(got), "not for the public") {
+	if err != nil || item.MaxOutputTokens != 4096 || len(item.Parameters) != 2 || item.Parameters["stream"] != true || item.Parameters["image_input"] != true || len(item.API) != 2 || item.API[1].Streaming || item.API[1].ImageInput || strings.Contains(string(got), "not for the public") {
 		t.Fatalf("unexpected text projection: %s %v", got, err)
 	}
 }

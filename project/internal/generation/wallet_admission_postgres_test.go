@@ -83,35 +83,35 @@ func TestConcurrentWalletAdmissionPostgres(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	onePoint, err := wallet.ParseAmount("1")
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		name       string
-		unit       pricing.Unit
-		ledger     bool
 		minimum    wallet.Amount
+		balance    string
 		admitted   int
 		available  string
 		reserved   string
 		ledgerRows int
 	}{
-		{"ledger fee with atomic hold", pricing.Request, true, minimum, 1, "0.000000", "2.000001", 1},
-		{"legacy fee with atomic hold", pricing.Request, false, minimum, 1, "0.000000", "2.000001", 1},
-		{"unknown usage needs positive balance but no hold", pricing.Token, false, wallet.Amount{}, 2, "2.000001", "0.000000", 0},
+		{"legacy fee with atomic hold", minimum, "2.000001", 1, "0.000000", "2.000001", 1},
+		{"text one-point holds fit both requests", onePoint, "2.000001", 2, "0.000001", "2.000000", 2},
+		{"text one-point hold prevents overspending", onePoint, "1.999999", 1, "0.999999", "1.000000", 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if _, err := pool.Exec(ctx, `TRUNCATE wallet_admission_fixture.wallet_ledger, wallet_admission_fixture.wallets`); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := pool.Exec(ctx, `INSERT INTO wallet_admission_fixture.wallets (user_id, available_points) VALUES ($1, 2.000001)`, testUser); err != nil {
+			if _, err := pool.Exec(ctx, `INSERT INTO wallet_admission_fixture.wallets (user_id, available_points) VALUES ($1,$2::text::numeric)`, testUser, tc.balance); err != nil {
 				t.Fatal(err)
 			}
 			admit := func(tx concurrentAdmissionFixtureTx, jobID string) error {
 				if err := (repository{tx: tx}).requireWalletFunds(ctx, testUser, tc.minimum); err != nil {
 					return err
 				}
-				if hold := postpayWalletHold(tc.unit, tc.ledger, false, tc.minimum); hold.Sign() > 0 {
-					return wallet.HoldPostpayTx(ctx, tx, testUser, jobID, hold)
-				}
-				return nil
+				return wallet.HoldPostpayTx(ctx, tx, testUser, jobID, tc.minimum)
 			}
 			first, err := pool.Begin(ctx)
 			if err != nil {
@@ -168,7 +168,7 @@ func TestConcurrentWalletAdmissionPostgres(t *testing.T) {
 			if err != nil || available != tc.available || reserved != tc.reserved || ledgerRows != tc.ledgerRows {
 				t.Fatalf("available=%s reserved=%s ledger=%d err=%v", available, reserved, ledgerRows, err)
 			}
-			if tc.unit == pricing.Request && !tc.ledger {
+			if tc.minimum.Cmp(minimum) == 0 {
 				testLegacyHeldPostpayLifecycle(t, ctx, pool)
 			}
 		})

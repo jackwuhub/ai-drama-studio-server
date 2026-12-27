@@ -27,6 +27,7 @@ test('Xiaoxiao directory aliases use verified local family marks without guessin
     'happywan-pro': 'wan.png', 'happywan-seconds': 'wan.png',
     'castor-midjourney-v7': 'midjourney.svg', 'pixverse-v7': 'pixverse-official.png', 'qwen4-max': 'qwen-official.png',
     'hy4flash-free': 'hunyuan-official.png', 'Muse Video 2.0': 'meta-color.svg', 'XR-h3-video': 'model-generic.svg',
+    'muse-video-2.0': 'meta-color.svg', 'muse-video-2': 'meta-color.svg',
     'sd2.0-unverified': 'model-generic.svg', 'happywan-unverified': 'model-generic.svg',
   }
   for (const [name, asset] of Object.entries(entries)) {
@@ -39,6 +40,10 @@ test('directory icons only use explicitly mapped local tokens', () => {
   assert.equal(catalogModelIcon('Moonshot'), 'moonshot')
   assert.equal(catalogModelIcon('DeepSeek.Color'), 'deepseek-color')
   assert.equal(catalogModelIcon('hailuo'), 'hailuo-official')
+  for (const [token, icon] of Object.entries({ meta: 'meta-color', pixverse: 'pixverse-official', qwen: 'qwen-official',
+    hunyuan: 'hunyuan-official', jimeng: 'dreamina-official' })) {
+    assert.equal(catalogModelIcon(token), icon)
+  }
   for (const icon of ['unmapped', 'constructor', '/public/logo.png', '//www.aicost.me/icon.svg', '/\\outside.test/icon.svg', 'https://else.test/icon.svg', 'https://www.aicost.me/private.svg?secret=x', '/api/private']) {
     assert.equal(catalogModelIcon(icon), undefined, icon)
   }

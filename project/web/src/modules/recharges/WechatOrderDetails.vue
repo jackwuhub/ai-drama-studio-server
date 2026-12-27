@@ -114,12 +114,12 @@ async function confirmAction() {
         <a-descriptions-item v-if="hasPayment(order)" label="退款金额">已退 {{ money(order.refundedFen) }} · 处理中 {{ money(order.pendingRefundFen) }} · 剩余 {{ money(refundable) }}</a-descriptions-item>
       </a-descriptions>
       <h3 v-if="hasPayment(order)" class="wechat-feedback">退款记录</h3>
-      <a-table v-if="order.refunds?.length" :data-source="order.refunds" row-key="id" size="small" :pagination="false" :scroll="{ x: 540 }">
-        <a-table-column title="退款编号" data-index="id" />
-        <a-table-column title="退款金额"><template #default="{ record }">{{ money(record.amountFen) }}</template></a-table-column>
-        <a-table-column title="对应积分"><template #default="{ record }">{{ formatPoints(record.points) }}</template></a-table-column>
-        <a-table-column title="状态"><template #default="{ record }">{{ refundStatuses[record.status as keyof typeof refundStatuses] ?? '未知状态' }}</template></a-table-column>
-        <a-table-column title="申请时间"><template #default="{ record }">{{ formatBusinessTime(record.createdAt) }}</template></a-table-column>
+      <a-table v-if="order.refunds?.length" :data-source="order.refunds" row-key="id" size="small" :pagination="false" :scroll="{ x: 646 }" table-layout="fixed">
+        <a-table-column title="申请时间" :width="166"><template #default="{ record }">{{ formatBusinessTime(record.createdAt) }}</template></a-table-column>
+        <a-table-column title="退款编号" data-index="id" :width="190" />
+        <a-table-column title="退款金额" :width="100"><template #default="{ record }">{{ money(record.amountFen) }}</template></a-table-column>
+        <a-table-column title="对应积分" :width="100"><template #default="{ record }">{{ formatPoints(record.points) }}</template></a-table-column>
+        <a-table-column title="状态" :width="90"><template #default="{ record }">{{ refundStatuses[record.status as keyof typeof refundStatuses] ?? '未知状态' }}</template></a-table-column>
       </a-table>
       <p v-else-if="hasPayment(order)" class="muted">暂无退款记录</p>
       <a-alert v-if="refundable > 0 && !order.canRefund" class="wechat-feedback" type="warning" message="当前订单无法发起退款。" show-icon />

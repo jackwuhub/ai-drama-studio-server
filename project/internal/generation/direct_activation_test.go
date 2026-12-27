@@ -21,15 +21,15 @@ func activationStep(now time.Time, capability, endpoint, maximum string, constra
 		now.Add(-time.Minute), (*time.Time)(nil), models.PriceSource{PriceMultiplier: "1"})
 }
 
-func TestActivationTieredIntentHasNoQuoteOrWalletHold(t *testing.T) {
+func TestActivationTieredIntentUsesOnePointWithoutAQuote(t *testing.T) {
 	now := time.Now().UTC()
 	for _, fits := range []bool{true, false} {
 		req := PostpayRequest{ReserveRequest: storeRequest(), ModelID: "configured-text", Capability: "text", Endpoint: "chat"}
 		req.QuoteID, req.KeyID = "", testKey
 		keyCheck := rowStep("ELSE COALESCE(q.max_points,r.max_points,ac.max_points", fits)
 		keyCheck.queryArgs = func(args []any) {
-			if args[3] != "" {
-				t.Fatalf("unbounded calls must not invent a Key ceiling: %v", args[3])
+			if args[3] != "1.000000" {
+				t.Fatalf("Key admission should only require the fixed hold: %v", args[3])
 			}
 		}
 		steps := append(initialStoreSteps(), admissionSchemaStep(true, false, true), rowStep("public.model_offerings", testOffering),
@@ -39,7 +39,7 @@ func TestActivationTieredIntentHasNoQuoteOrWalletHold(t *testing.T) {
 		if fits {
 			intent := rowStep("INSERT INTO public.generation_jobs", testJob)
 			intent.queryArgs = func(args []any) {
-				if args[2] != "" || args[9] != "0" || args[10] != "0.000000" {
+			if args[2] != "" || args[9] != "1.000000" || args[10] != "1.000000" {
 					t.Fatalf("unexpected quote/hold for ledger-only intent: %v", args)
 				}
 			}
@@ -49,7 +49,8 @@ func TestActivationTieredIntentHasNoQuoteOrWalletHold(t *testing.T) {
 					t.Fatalf("unexpected dispatch provenance: %v", args)
 				}
 			}
-			steps = append(steps, walletFundingStep(t, "0", "0.000001"), intent, call)
+			steps = append(steps, walletFundingStep(t, "1", "1"), intent, call)
+			steps = append(steps, textWalletHoldSteps(t)...)
 		}
 		tx := &storeTx{t: t, steps: steps}
 		job, err := (Store{}).AdmitPostpayTx(t.Context(), tx, req)
@@ -69,14 +70,15 @@ func TestSingleConfigurationAdmissionPinsPriceAndKeepsDispatchEvidence(t *testin
 		rowStep("FOR SHARE OF c", testActivation, "text", "chat", "scope", "upstream", "",
 			[]byte(`{"activation_max_output_tokens":4096,"text_wire_protocol":"openai_chat"}`), []byte(`{"model_name":"upstream"}`), []byte(`{"unit":"tiered"}`),
 			testOffering, 1, now.Add(-time.Minute), []byte(`{"provider":"aicost","price_multiplier":"1"}`), "tiered", true, testPrice, (*time.Time)(nil)),
-		lockKeyForAdmissionStep(), rowStep("model_billing_snapshot", true), walletFundingStep(t, "0", "0.000001"))
+		lockKeyForAdmissionStep(), rowStep("model_billing_snapshot", true), walletFundingStep(t, "1", "1"))
 	intent := rowStep("FROM public.model_current_configurations c WHERE c.offering_id=$4 AND c.config_token=$5", testJob, testCall)
 	intent.queryArgs = func(args []any) {
-		if args[4] != testActivation || args[2] != "" || args[10] != "0.000000" || args[11] != testPrice {
+		if args[4] != testActivation || args[2] != "" || args[10] != "1.000000" || args[11] != testPrice {
 			t.Errorf("unexpected snapshot admission: %v", args)
 		}
 	}
 	steps = append(steps, intent)
+	steps = append(steps, textWalletHoldSteps(t)...)
 	tx := &storeTx{t: t, steps: steps}
 	job, err := (Store{}).AdmitPostpayTx(t.Context(), tx, req)
 	if err != nil || !job.currentConfig || job.JobID != testJob || job.CallID != testCall || len(tx.steps) != 0 {

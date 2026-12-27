@@ -50,6 +50,7 @@ const Join = `
  CROSS JOIN LATERAL (SELECT
   CASE WHEN ` + TextLedgerDelivery + ` THEN 'delivered'
        WHEN j.status='expired' THEN 'closed' WHEN j.status='failed' THEN 'failed'
+        WHEN state_call.observed_result->>'image_cache_pending'='true' OR state_call.observed_result->>'video_cache_pending'='true' THEN 'pending'
        WHEN to_jsonb(j)->>'task_completed_at' IS NOT NULL OR state_evidence.observed OR (j.status='succeeded' AND state_call.observed_result->>'operator_confirmed' IS DISTINCT FROM 'true') THEN 'delivered'
       WHEN j.status IN ('submit_unknown','succeeded') THEN 'unconfirmed' ELSE 'pending' END AS delivery_status,
   CASE WHEN to_jsonb(j)->>'error_code'='` + SettlementAbortedCode + `' THEN 'failed'

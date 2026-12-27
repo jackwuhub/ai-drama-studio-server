@@ -421,11 +421,12 @@ func TestInjectedReaderRunsProductionProjections(t *testing.T) {
 		t.Fatalf("scope mismatch reached queryer: %d -> %d", beforeScoped, q.calls)
 	}
 	q.detail = append(append(mockReadRow{}, pending...), "", "", "", "", "", "", "1024x1024", "", "", "", "", "", "", "", "", "", "", "1024", "1024", "")
+	q.detail = append(q.detail, []byte(`{"capabilities":[{"id":"image_edit","parameters":[{"name":"size","label":"尺寸","type":"enum","options":["1024x1024"]}]}]}`), []byte(`{"size":"1024x1024"}`))
 	detail, err := s.UserDetail(context.Background(), owner, id2)
 	if err != nil || detail.ID != id2 || detail.Type != "image" || q.query != userDetailSQL || !reflect.DeepEqual(q.args, []any{id2, owner}) {
 		t.Fatalf("production detail: %+v, %v, %q, %#v", detail, err, q.query, q.args)
 	}
-	if detail.Details == nil || detail.Details.RequestedImageSize != "1024x1024" || detail.Details.ImageSize == nil || detail.Details.ImageSize.Width != 1024 {
+	if detail.Details == nil || len(detail.Details.Parameters) != 1 || detail.Details.Parameters[0].Value != "1024x1024" || detail.Details.ImageSize == nil || detail.Details.ImageSize.Width != 1024 {
 		t.Fatalf("missing image dimensions: %+v", detail.Details)
 	}
 	for _, task := range []Generation{second.Items[0], detail} {
@@ -435,6 +436,7 @@ func TestInjectedReaderRunsProductionProjections(t *testing.T) {
 	}
 	text := mockReadRow{id2, "text", "model", "succeeded", "2", stamp, stamp, false, &two, "0", &two, "1.000000", "demo-text", "", "", (*time.Time)(nil), []byte(nil), "delivered", "settled"}
 	q.detail = append(append(mockReadRow{}, text...), "", "", "2", "0", "3", "4", "", "", "", "", "", "", "", "", "", "", "", "", "", "")
+	q.detail = append(q.detail, []byte("{}"), []byte("{}"))
 	detail, err = s.UserDetail(context.Background(), owner, id2)
 	if err != nil || detail.Type != "text" || detail.DownloadAvailable || detail.ActualChargedPoints == nil || detail.RefundedPoints != "1.000000" ||
 		!strings.Contains(q.query, "j.capability IN ('text',") || !strings.Contains(q.query, "j.capability <> 'text'") {

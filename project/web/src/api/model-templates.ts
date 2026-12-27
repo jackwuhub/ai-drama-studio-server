@@ -1,4 +1,4 @@
-import type { PricingRule, PricingUnit, UpstreamCatalogModel, UpstreamChannel, UpstreamModelType, UpstreamOffering } from './types'
+import type { ModelProtocol, PricingRule, PricingUnit, UpstreamCatalogModel, UpstreamChannel, UpstreamModelType, UpstreamOffering } from './types'
 import type { XiaoxiaoPriceFollow } from './xiaoxiao-price-follow'
 
 export interface CapabilityField {
@@ -60,6 +60,7 @@ export interface OperatorModelConfiguration {
   legacy_price_version_id?: string
   request_protocol?: OperatorRequestProtocol
   request_protocols?: OperatorRequestProtocol[]
+  text_features?: ModelProtocol[]
   updated_at?: string
 }
 export interface UpdateOperatorModelInput {

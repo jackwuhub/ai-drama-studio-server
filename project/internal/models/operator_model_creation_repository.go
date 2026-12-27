@@ -47,19 +47,11 @@ func (s CatalogStore) PrepareExplicitOperatorModelCreation(ctx context.Context, 
 		validModel = validXiaoxiaoCatalogName(model) && validPublicText(model, 200, true)
 	}
 	if !s.Available() || !validCatalogUUID(operator) || !validModel ||
-		capability == "" || snapshot != "" && !validCatalogUUID(snapshot) || scope != AICostPrimaryScope && (!strings.HasPrefix(scope, "channel:") || len(scope) == len("channel:")) ||
-		scope != XiaoxiaoCatalogScope && VideoUpscaleResolution(model) != "" && (scope != AICostPrimaryScope || protocol != "openai_videos") {
+		capability == "" || snapshot != "" && !validCatalogUUID(snapshot) || scope != AICostPrimaryScope && (!strings.HasPrefix(scope, "channel:") || len(scope) == len("channel:")) {
 		return PreparedOperatorModelCreation{}, ErrCatalogInput
 	}
-	var defaultMarkup Markup
-	if !readd && scope != XiaoxiaoCatalogScope {
-		var err error
-		defaultMarkup, err = s.currentMarkup(ctx)
-		if err != nil {
-			return PreparedOperatorModelCreation{}, err
-		}
-	}
-	return PreparedOperatorModelCreation{operator: operator, scope: scope, snapshot: snapshot, explicit: true, store: s, defaultMarkup: defaultMarkup.Percent,
+
+	return PreparedOperatorModelCreation{operator: operator, scope: scope, snapshot: snapshot, explicit: true, store: s,
 		price: PriceDraft{PublicModelID: ChannelModelID(scope, model), Capability: capability, DisplayName: model, Source: PriceSource{ModelID: model}},
 	}, nil
 }
@@ -272,17 +264,11 @@ type OperatorModelReadd struct {
 func (p PreparedOperatorModelCreation) writeExplicitConfiguration(ctx context.Context, tx pgx.Tx, specification []byte, description string, edit OperatorModelReadd) (CurrentConfiguration, error) {
 	var current CurrentConfiguration
 	var previous CurrentConfiguration
-	expectedSnapshot := p.snapshot
-	if p.scope != XiaoxiaoCatalogScope && (edit.PricingRule != nil || edit.PriceMode != "" || edit.ExpectedCatalogSequence != 0) ||
-		edit.PricingRule != nil && edit.MarkupPercent != nil && edit.PriceMode != XiaoxiaoPriceFollow || edit.ExpectedCatalogSequence < 0 || edit.ExpectedCatalogSequence != 0 && edit.MarkupPercent == nil {
+	var expectedSnapshot string
+	if edit.PriceMode != "follow" && edit.PriceMode != "" || edit.ExpectedCatalogSequence != 0 ||
+		edit.PricingRule != nil && (edit.PriceMode != "follow" || edit.MarkupPercent == nil) ||
+		edit.PricingRule == nil && edit.MarkupPercent != nil {
 		return current, ErrCatalogInput
-	}
-	// Fresh/retired imports read a snapshot; take that scope lock before any
-	// execution/offering lock, matching the catalog repricer's lock order.
-	if edit.ExpectedRevision == nil && p.scope != XiaoxiaoCatalogScope {
-		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('aicost-catalog:' || $1, 0))`, p.scope); err != nil {
-			return current, err
-		}
 	}
 	var id, status string
 	err := tx.QueryRow(ctx, `SELECT id::text,status FROM public.model_offerings
@@ -327,7 +313,7 @@ func (p PreparedOperatorModelCreation) writeExplicitConfiguration(ctx context.Co
 		if legacyPriceID != "" {
 			token = legacyPriceID
 		}
-		if edit.ExpectedRevision == nil || *edit.ExpectedRevision != current.Revision || edit.ExpectedToken != token || p.scope != XiaoxiaoCatalogScope && edit.MarkupPercent != nil {
+		if edit.ExpectedRevision == nil || *edit.ExpectedRevision != current.Revision || edit.ExpectedToken != token {
 			return CurrentConfiguration{}, ErrCurrentConfigurationConflict
 		}
 		if edit.PrepareTemplate != nil {
@@ -346,18 +332,14 @@ func (p PreparedOperatorModelCreation) writeExplicitConfiguration(ctx context.Co
 		if edit.ExpectedRevision != nil || edit.ExpectedToken != "" {
 			return CurrentConfiguration{}, ErrCurrentConfigurationConflict
 		}
-		snapshot, terms, err := p.explicitCatalogTerms(ctx, tx, edit.MarkupPercent)
+		if edit.PricingRule == nil {
+			return CurrentConfiguration{}, ErrCatalogInput
+		}
+		snapshot, terms, err := platformModelPriceSource(ctx, tx, p.scope, p.UpstreamModelID(), *edit.PricingRule, *edit.MarkupPercent)
 		if err != nil {
 			return CurrentConfiguration{}, err
 		}
 		current = terms
-		if p.scope == XiaoxiaoCatalogScope && (edit.PriceMode == XiaoxiaoPriceFixed || edit.PriceMode == XiaoxiaoPriceFollow) && edit.PricingRule != nil {
-			snapshot, terms, err = xiaoxiaoPlatformPriceSource(ctx, tx, p.UpstreamModelID(), *edit.PricingRule)
-			if err != nil {
-				return CurrentConfiguration{}, err
-			}
-			current = terms
-		}
 		expectedSnapshot = snapshot
 		if id == "" {
 			id, err = catalogUUID()
@@ -382,48 +364,41 @@ func (p PreparedOperatorModelCreation) writeExplicitConfiguration(ctx context.Co
 	}
 	next := current
 	next.OfferingID, next.Specification = id, specification
-	var finalize func(CurrentConfiguration) error
-	var retargeted, applied bool
-	if p.scope == XiaoxiaoCatalogScope {
-		oldProtocol, newProtocol := xiaoxiaoStoredRequestProtocol(previous.Specification), xiaoxiaoStoredRequestProtocol(next.Specification)
-		retargeted = (oldProtocol != "" || len(previous.PricingRule) > 0) && oldProtocol != newProtocol ||
-			previous.BillingUnit != "" && p.price.Capability != "video_generation" && previous.BillingUnit != string(xiaoxiaoCapabilityBillingUnit(p.price.Capability))
-		if retargeted {
-			// A different route cannot inherit a price or its authorization.
-			next.BillingUnit, next.PricingRule, next.UpstreamReference = "", nil, nil
-			if edit.MarkupPercent == nil {
-				if err := clearXiaoxiaoPricePolicy(ctx, tx, id); err != nil {
-					return CurrentConfiguration{}, err
-				}
+	if edit.PricingRule != nil {
+		if expectedSnapshot == "" {
+			if err := tx.QueryRow(ctx, `SELECT upstream_snapshot_id::text FROM public.model_offerings WHERE id=$1`, id).Scan(&expectedSnapshot); err != nil {
+				return CurrentConfiguration{}, err
 			}
 		}
-		next, applied, finalize, err = PrepareXiaoxiaoOperatorPricing(ctx, tx, p.operator, p.UpstreamModelID(), p.price.Capability,
-			previous, next, edit.PriceMode, edit.MarkupPercent, edit.PricingRule, expectedSnapshot, edit.ExpectedCatalogSequence)
+		next, err = PlatformReferencePriceTerms(next, *edit.PricingRule, *edit.MarkupPercent, expectedSnapshot, p.UpstreamModelID(), p.scope)
 		if err != nil {
 			return CurrentConfiguration{}, err
 		}
 	}
-	var saved CurrentConfiguration
-	if finalize != nil && !applied && !retargeted {
-		saved, err = WriteXiaoxiaoPendingConfiguration(ctx, tx, p.operator, p.price.Capability, previous, next, true)
-	} else {
-		if !applied {
-			next, err = PrepareEditableConfiguration(ctx, tx, previous, next, true)
-			if err != nil {
-				return CurrentConfiguration{}, err
-			}
-			if p.scope == XiaoxiaoCatalogScope && !retargeted {
-				if err := ValidateXiaoxiaoRetainedPricing(ctx, tx, p.price.Capability, previous, next); err != nil {
-					return CurrentConfiguration{}, err
-				}
-			}
+	next, err = PrepareEditableConfiguration(ctx, tx, previous, next, true)
+	if err != nil {
+		return CurrentConfiguration{}, err
+	}
+	return WriteCurrentConfiguration(ctx, tx, p.operator, previous.Revision, next)
+}
+
+func platformModelPriceSource(ctx context.Context, tx pgx.Tx, scope, model string, rule pricing.Rule, markup string) (string, CurrentConfiguration, error) {
+	var receipt string
+	err := tx.QueryRow(ctx, `SELECT id::text FROM public.model_source_receipts
+		WHERE source_scope=$1 AND catalog_version='platform-owned-v1' AND fetch_status='succeeded'
+		ORDER BY fetched_at,id LIMIT 1`, scope).Scan(&receipt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		receipt, err = catalogUUID()
+		if err == nil {
+			_, err = tx.Exec(ctx, `INSERT INTO public.model_source_receipts(id,source_scope,catalog_version,fetch_status,fetched_at)
+				VALUES($1,$2,'platform-owned-v1','succeeded',clock_timestamp())`, receipt, scope)
 		}
-		saved, err = WriteCurrentConfiguration(ctx, tx, p.operator, previous.Revision, next)
 	}
-	if err == nil && finalize != nil {
-		err = finalize(saved)
+	if err != nil {
+		return "", CurrentConfiguration{}, err
 	}
-	return saved, err
+	terms, err := PlatformReferencePriceTerms(CurrentConfiguration{}, rule, markup, receipt, model, scope)
+	return receipt, terms, err
 }
 
 // A platform declaration identifies the route without asserting that it
@@ -471,97 +446,6 @@ func bindXiaoxiaoPlatformPriceSource(ctx context.Context, tx pgx.Tx, operator, o
 		return terms, ErrCatalogInput
 	}
 	return terms, nil
-}
-
-func (p PreparedOperatorModelCreation) explicitCatalogTerms(ctx context.Context, tx pgx.Tx, markup *string) (string, CurrentConfiguration, error) {
-	var terms CurrentConfiguration
-	if p.scope == XiaoxiaoCatalogScope {
-		// Catalog evidence is optional. Use a matching current receipt when
-		// available for pricing, but never require a catalog match to save.
-		var receipt string
-		err := tx.QueryRow(ctx, `WITH latest AS (SELECT id,payload FROM public.upstream_catalog_snapshots
-			WHERE source_scope=$1 AND fetch_status='succeeded' AND catalog_version IS DISTINCT FROM $2
-			ORDER BY fetched_at DESC,id DESC LIMIT 1)
-			SELECT id::text FROM latest WHERE EXISTS (SELECT 1 FROM jsonb_array_elements(latest.payload#>'{data,models}') m WHERE m->>'model_name'=$3)`,
-			p.scope, manualCatalogVersion, p.UpstreamModelID()).Scan(&receipt)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return "", terms, nil
-		}
-		return receipt, terms, err
-	}
-	var snapshot, version string
-	var spec json.RawMessage
-	err := tx.QueryRow(ctx, `WITH latest AS (SELECT id,catalog_version,payload FROM public.upstream_catalog_snapshots
-		WHERE source_scope=$1 AND fetch_status='succeeded' AND catalog_version IS DISTINCT FROM $2
-		ORDER BY fetched_at DESC,id DESC LIMIT 1)
-		SELECT id::text,catalog_version,(SELECT m FROM jsonb_array_elements(latest.payload#>'{data,models}') m WHERE m->>'model_name'=$3)
-		FROM latest`, p.scope, manualCatalogVersion, p.UpstreamModelID()).Scan(&snapshot, &version, &spec)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", terms, ErrCatalogNotFound
-	}
-	if err != nil {
-		return "", terms, err
-	}
-	if p.snapshot != "" && !strings.EqualFold(p.snapshot, snapshot) {
-		return "", terms, ErrCatalogSnapshotStale
-	}
-	if len(spec) == 0 || string(spec) == "null" {
-		return "", terms, ErrCatalogNotFound
-	}
-	if markup == nil {
-		markup = &p.defaultMarkup
-	}
-	terms, err = p.catalogTermsForExplicitProtocol(snapshot, version, spec, *markup)
-	return snapshot, terms, err
-}
-
-func (p PreparedOperatorModelCreation) catalogTermsForExplicitProtocol(snapshot, version string, spec json.RawMessage, markup string) (CurrentConfiguration, error) {
-	var terms CurrentConfiguration
-	if aicostMarkupFactor(markup) == nil {
-		return terms, ErrCatalogInput
-	}
-	billing := AICostBilling{MarkupPercent: aicostUSDDecimal(aicostCatalogDecimal(markup)), PointsPerUSD: AICostPointsPerYuan, QuotaPerUSD: p.store.quotaPerUSD}
-	multiplier := p.store.priceMultiplier
-	if multiplier == "" {
-		multiplier = "1"
-	}
-	parsed, err := decodeAICostPricingSpec(spec)
-	if err != nil || parsed.ID != p.UpstreamModelID() || parsed.billingUnit() == pricing.Tiered || billing.QuotaPerUSD == 0 {
-		return terms, nil // Do not infer a cost from an uncomparable or incomplete rate.
-	}
-	delete(parsed.enabledGroups, "auto") // Routing-policy pseudo-group, not a real quote.
-	var group string
-	var best AICostUSDPricing
-	for candidate := range parsed.enabledGroups {
-		quote, err := parsed.usdPricing(candidate, billing.QuotaPerUSD)
-		if err != nil || !MatchesAICostExitScope(p.scope, p.price.Capability, candidate) || !SupportsDispatchBilling(p.price.Capability, quote.Unit(), true) {
-			continue
-		}
-		if group == "" || quote.comparisonRate().Cmp(best.comparisonRate()) < 0 || quote.comparisonRate().Cmp(best.comparisonRate()) == 0 && candidate < group {
-			group, best = candidate, quote
-		}
-	}
-	if group == "" {
-		return terms, nil // No inferred or synthetic cost; this is an unpriced draft.
-	}
-	billing.Group = group
-	factor, err := billing.MarkupMultiplier(group, multiplier)
-	if err != nil {
-		return terms, ErrCatalogInput
-	}
-	rule, err := best.pricingRuleForEstimate(AICostPointsPerYuan, factor, true)
-	if err != nil || validateListingRule(rule) != nil {
-		return terms, nil
-	}
-	source := PriceSource{Provider: "aicost", SnapshotID: snapshot, CatalogVersion: version, ModelID: p.UpstreamModelID(), Group: group,
-		Specification: spec, AICostBilling: &billing, PriceMultiplier: multiplier}
-	terms.BillingUnit = string(rule.Unit)
-	terms.PricingRule, err = json.Marshal(rule)
-	if err != nil {
-		return CurrentConfiguration{}, err
-	}
-	terms.UpstreamReference, err = json.Marshal(source)
-	return terms, err
 }
 
 // BindCurrentConfigurationOffering stores the same UUID as the row FK,

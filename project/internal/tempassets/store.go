@@ -53,10 +53,12 @@ type Asset struct {
 	ExpiresAt      time.Time
 }
 type Metadata struct {
+	Staging     bool       `json:"staging,omitempty"`
 	ID          string     `json:"id"`
 	OwnerID     string     `json:"owner_id"`
 	JobID       string     `json:"job_id"`
 	MIME        string     `json:"mime"`
+	Field       string     `json:"field,omitempty"`
 	Bytes       int64      `json:"bytes"`
 	CreatedAt   time.Time  `json:"created_at"`
 	ExpiresAt   time.Time  `json:"expires_at"`
@@ -67,6 +69,14 @@ type Store struct {
 	cfg Config
 	mu  sync.Mutex
 	now func() time.Time
+}
+
+// PublicOrigin returns the configured HTTPS origin for hosted resources.
+func (s *Store) PublicOrigin() string {
+	if s == nil {
+		return ""
+	}
+	return s.cfg.PublicOrigin
 }
 
 func New(cfg Config) (*Store, error) {
@@ -348,7 +358,7 @@ func (s *Store) putBatch(ctx context.Context, owner, job string, files []Upload,
 			return nil, ErrUnavailable
 		}
 		now := s.now().UTC()
-		m := Metadata{ID: id, OwnerID: owner, JobID: job, MIME: file.MIME, Bytes: int64(len(file.Data)), CreatedAt: now, ExpiresAt: now.Add(s.cfg.TTL).Truncate(time.Second)}
+		m := Metadata{ID: id, OwnerID: owner, JobID: job, MIME: file.MIME, Field: file.Field, Bytes: int64(len(file.Data)), CreatedAt: now, ExpiresAt: now.Add(s.cfg.TTL).Truncate(time.Second)}
 		if !deadline.IsZero() && deadline.Before(m.ExpiresAt) {
 			m.ExpiresAt = deadline.Truncate(time.Second)
 		}
@@ -398,7 +408,7 @@ func (s *Store) Open(id, expiry, signature string) (*os.File, Metadata, error) {
 		return nil, Metadata{}, ErrNotFound
 	}
 	m, err := s.metadata(id)
-	if err != nil || m.ExpiresAt.Unix() != exp || m.DeleteAfter != nil && !s.now().Before(*m.DeleteAfter) {
+	if err != nil || m.Staging || m.ExpiresAt.Unix() != exp || m.DeleteAfter != nil && !s.now().Before(*m.DeleteAfter) {
 		return nil, Metadata{}, ErrNotFound
 	}
 	root, err := os.OpenRoot(s.cfg.Dir)
@@ -517,7 +527,12 @@ func (s *Store) ReadResult(raw string) ([]byte, string, error) {
 		return nil, "", ErrNotFound
 	}
 	u, err := url.Parse(raw)
-	if err != nil || u.Scheme+"://"+u.Host != s.cfg.PublicOrigin || !strings.HasPrefix(u.Path, ResultPath) {
+	if err != nil || !strings.HasPrefix(u.Path, ResultPath) {
+		return nil, "", ErrNotFound
+	}
+	origin := u.Scheme + "://" + u.Host
+	// Previously issued API links still identify the same signed local result.
+	if origin != s.cfg.PublicOrigin && !(s.cfg.PublicOrigin == "https://static.yuchuangworks.com" && origin == "https://api.yuchuangworks.com") {
 		return nil, "", ErrNotFound
 	}
 	id := strings.TrimPrefix(u.Path, ResultPath)
@@ -553,8 +568,59 @@ func (s *Store) ResultForJob(ctx context.Context, owner, job, mime string) (Asse
 	}
 	var latest Metadata
 	for _, item := range items {
-		if item.OwnerID == owner && item.JobID == job && item.MIME == mime && s.now().Before(item.ExpiresAt) && item.DeleteAfter == nil && item.CreatedAt.After(latest.CreatedAt) {
+		if !item.Staging && item.OwnerID == owner && item.JobID == job && item.MIME == mime && s.now().Before(item.ExpiresAt) && item.DeleteAfter == nil && item.CreatedAt.After(latest.CreatedAt) {
 			latest = item
+		}
+	}
+	if latest.ID == "" {
+		return Asset{}, ErrNotFound
+	}
+	return s.asset(latest, "result"), nil
+}
+
+// AssetForURL verifies a signed result link and its ownership before reuse.
+func (s *Store) AssetForURL(ctx context.Context, owner, job, raw string) (Asset, error) {
+	if s == nil || !s.cfg.Results || !jobIDPattern.MatchString(owner) || !jobIDPattern.MatchString(job) {
+		return Asset{}, ErrNotFound
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme+"://"+u.Host != s.cfg.PublicOrigin || !strings.HasPrefix(u.Path, ResultPath) {
+		return Asset{}, ErrNotFound
+	}
+	id := strings.TrimPrefix(u.Path, ResultPath)
+	q, err := url.ParseQuery(u.RawQuery)
+	if err != nil || len(q) != 2 || len(q["expires"]) != 1 || len(q["signature"]) != 1 {
+		return Asset{}, ErrNotFound
+	}
+	f, m, err := s.Open(id, q.Get("expires"), q.Get("signature"))
+	if err != nil {
+		return Asset{}, err
+	}
+	f.Close()
+	if m.OwnerID != owner || m.JobID != job {
+		return Asset{}, ErrNotFound
+	}
+	return s.asset(m, "image"), nil
+}
+
+// ResultForField finds a previously committed result for an internal cache key.
+func (s *Store) ResultForField(ctx context.Context, owner, job, field string) (Asset, error) {
+	if s == nil || !s.cfg.Results || !jobIDPattern.MatchString(owner) || !jobIDPattern.MatchString(job) || field == "" {
+		return Asset{}, ErrNotFound
+	}
+	unlock, err := s.lock(ctx)
+	if err != nil {
+		return Asset{}, err
+	}
+	defer unlock()
+	items, err := s.manifests()
+	if err != nil {
+		return Asset{}, err
+	}
+	var latest Metadata
+	for _, m := range items {
+		if !m.Staging && m.OwnerID == owner && m.JobID == job && m.Field == field && m.DeleteAfter == nil && s.now().Before(m.ExpiresAt) && m.CreatedAt.After(latest.CreatedAt) {
+			latest = m
 		}
 	}
 	if latest.ID == "" {

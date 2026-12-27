@@ -150,6 +150,9 @@ func freezeTextConfiguration(frozen []byte, version int64, raw []byte) ([]byte, 
 	var capTokens uint64
 	var unlimited bool
 	_ = json.Unmarshal(contract["xiaoxiao_unlimited_text_output"], &unlimited)
+	if platformOwnedSpecification(raw) {
+		unlimited = true
+	}
 	if !unlimited && (json.Unmarshal(contract["activation_max_output_tokens"], &capTokens) != nil || capTokens == 0) {
 		return nil, unsupported
 	}

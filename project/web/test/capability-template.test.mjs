@@ -467,7 +467,7 @@ test('unified editor only offers presets and input controls for the model type',
       assert.equal(nodes().some(node => node.props['aria-label'] === `启用${foreignParameter}`), false)
       assert.ok(nodes().some(node => node.type === 'summary' && /历史配置/.test(nodeText(node))))
       assert.equal(nodes().some(node => node.props['aria-label'] === '文本协议'), type === 'text')
-      assert.equal(nodes().some(node => node.type === 'a-button' && nodeText(node) === '移除此协议'), false)
+      assert.equal(nodes().some(node => node.type === 'a-button' && nodeText(node) === '移除此协议'), type === 'text')
     } finally { app.unmount() }
   }
 })

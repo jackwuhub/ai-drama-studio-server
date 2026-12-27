@@ -152,3 +152,24 @@ func TestXiaoxiaoProvisionalImageRequiresExactSingleOutputEvidence(t *testing.T)
 		t.Fatal("an image generation tariff is not proof of an edit cost")
 	}
 }
+
+func TestConfiguredProvisionalAndStatementMarkup(t *testing.T) {
+	d := dispatchRecord{Capability: "video_generation", TaskID: "task", RequestParameters: []byte(`{"resolution":"720p"}`)}
+	rule := pricing.Rule{Unit: pricing.Second, PerSecond: "0.2", AdditivePrices: &pricing.AdditivePrices{Dimensions: []pricing.AdditiveDimension{
+		{Field: "resolution", Unit: pricing.Second, Rates: map[string]string{"720p": "0.3"}},
+	}}}
+	o := observedGeneration{Usage: pricing.Usage{Seconds: 4}, ResultResolution: "720p", Reference: "xiaoxiao-video:task"}
+	amount, ok := xiaoxiaoProvisionalCost(d, rule, o, models.PriceSource{PlatformConfiguredSettlement: true, XiaoxiaoStatementMarkup: "10"})
+	if !ok || amount.String() != "2.000000" {
+		t.Fatalf("configured provisional: %s %t", amount.String(), ok)
+	}
+	final, err := xiaoxiaoStatementCost(xiaoxiaoStatementTerms{QuotaPerCNY: 500000, Markup: "10", ConfiguredProvisional: true}, 500000)
+	if err != nil || final.String() != "1.100000" {
+		t.Fatalf("verified charge: %s %v", final.String(), err)
+	}
+	o.ResultResolution = "480p"
+	amount, ok = xiaoxiaoProvisionalCost(d, rule, o, models.PriceSource{PlatformConfiguredSettlement: true})
+	if !ok || amount.String() != "0.800000" {
+		t.Fatalf("unmatched addition: %s %t", amount.String(), ok)
+	}
+}

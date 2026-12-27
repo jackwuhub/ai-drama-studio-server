@@ -133,20 +133,20 @@ const taskTypes: Record<string, string> = { text: '文本', image: '图片', ima
        <template #message>当前仅查看指定 API Key 的积分明细</template>
       <template #action><a-button size="small" :disabled="state.busy" @click="state.clearConsumptionFocus">查看全部</a-button></template>
     </a-alert>
-    <a-table :data-source="state.consumptionItems" :loading="state.busy && !state.consumptionItems.length" :pagination="false" row-key="job_id" :scroll="state.consumptionItems.length ? { x: 940 } : undefined">
+    <a-table :data-source="state.consumptionItems" :loading="state.busy && !state.consumptionItems.length" :pagination="false" row-key="job_id" :scroll="state.consumptionItems.length ? { x: 958 } : undefined" table-layout="fixed">
       <template #emptyText>{{ state.busy ? '正在读取…' : '暂无消耗记录' }}</template>
-      <a-table-column key="called_at" title="时间" :width="180"><template #default="{ record }">{{ state.formatTime(record.called_at) }}</template></a-table-column>
-      <a-table-column key="key_alias" title="令牌" :width="125"><template #default="{ record }">{{ record.key_alias || '非 Key 调用' }}</template></a-table-column>
-      <a-table-column key="model" title="模型" :width="210">
+      <a-table-column key="called_at" title="时间" :width="166"><template #default="{ record }">{{ state.formatTime(record.called_at) }}</template></a-table-column>
+      <a-table-column key="key_alias" title="令牌" :width="108" ellipsis><template #default="{ record }">{{ record.key_alias || '非 Key 调用' }}</template></a-table-column>
+      <a-table-column key="model" title="模型">
         <template #default="{ record }"><span class="model-label"><ModelIcon v-if="record.model || record.icon" :model-id="record.model" :upstream="record.icon" />{{ record.model || '未命名模型' }}</span></template>
       </a-table-column>
-      <a-table-column key="request_mode" title="请求方式" :width="90"><template #default="{ record }">{{ requestMode(record) }}</template></a-table-column>
-      <a-table-column key="usage" title="用量" :width="175"><template #default="{ record }">
+      <a-table-column key="request_mode" title="请求方式" :width="80"><template #default="{ record }">{{ requestMode(record) }}</template></a-table-column>
+      <a-table-column key="usage" title="用量" :width="150"><template #default="{ record }">
         <span class="token-count">{{ usageSummary(record) }}</span>
         <small v-if="record.type === 'text' && record.cache_read" class="token-cache">缓存读取 {{ tokenCount(record.cache_read) }}</small>
       </template></a-table-column>
-      <a-table-column key="actual_charged_points" title="费用（积分）" :width="120"><template #default="{ record }">{{ charge(record) }}</template></a-table-column>
-      <a-table-column key="task_seconds" title="任务耗时" :width="100"><template #default="{ record }">{{ duration(record.task_seconds) }}</template></a-table-column>
+      <a-table-column key="actual_charged_points" title="费用（积分）" :width="104"><template #default="{ record }">{{ charge(record) }}</template></a-table-column>
+      <a-table-column key="task_seconds" title="任务耗时" :width="88"><template #default="{ record }">{{ duration(record.task_seconds) }}</template></a-table-column>
       <a-table-column key="actions" title="详情" fixed="right" :width="76"><template #default="{ record }">
         <TableAction label="查看积分消耗详情" text="详情" tone="view" @click="selectedConsumption = record" />
       </template></a-table-column>

@@ -4,7 +4,7 @@ import { ApiOutlined } from '@ant-design/icons-vue'
 import type { PublicModel } from '../../api/types'
 import ModelIcon from '../../components/ModelIcon.vue'
 import ModelPrice from './ModelPrice.vue'
-import { publicModes, publicProtocols, supplierCopy } from './presentation'
+import { publicModes, publicProtocols, publicTextFeatures, supplierCopy } from './presentation'
 
 const props = defineProps<{ model: PublicModel; publicText: (value: string, limit?: number) => string }>()
 const emit = defineEmits<{ details: [id: string] }>()
@@ -27,7 +27,7 @@ const protocols = computed(() => publicProtocols(props.model.api))
       <ModelIcon :model-id="model.id" :upstream="model.icon" />
       <div class="model-identity"><h3>{{ name }}</h3><code v-if="id && id !== name">{{ id }}</code></div>
     </header>
-    <div class="model-tags"><span v-for="mode in modes" :key="mode" class="capability-tag">{{ mode }}</span><a-tag v-if="model.callable === false">暂不可调用</a-tag><span v-if="protocols.some(item => item.streaming)" class="capability-tag secondary">SSE</span><span v-if="protocols.some(item => item.async)" class="capability-tag secondary">异步</span></div>
+    <div class="model-tags"><span v-for="mode in modes" :key="mode" class="capability-tag">{{ mode }}</span><span v-for="feature in publicTextFeatures(model)" :key="feature" class="capability-tag secondary">{{ feature }}</span><a-tag v-if="model.callable === false">暂不可调用</a-tag><span v-if="model.capability !== 'text' && protocols.some(item => item.streaming)" class="capability-tag secondary">SSE</span><span v-if="protocols.some(item => item.async)" class="capability-tag secondary">异步</span></div>
     <p class="model-description" data-workspace-reveal="content">{{ description }}</p>
     <p class="model-protocols"><ApiOutlined aria-hidden="true" /> <span>{{ protocols.map(item => item.label).join(' · ') || '暂无公开协议说明' }}</span></p>
     <ModelPrice :price="model.price" data-workspace-reveal="content" />

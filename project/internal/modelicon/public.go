@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-var publicIconToken = regexp.MustCompile(`(?i)^(openai|claude|deepseek|gemini|glm|zhipu|moonshot|kimi|grok|xai|kling|minimax|hailuo|jimeng|volcengine|midjourney|wan|magi)(\.color)?$`)
+var publicIconToken = regexp.MustCompile(`(?i)^(openai|claude|deepseek|gemini|glm|zhipu|moonshot|kimi|grok|xai|kling|minimax|hailuo|jimeng|volcengine|midjourney|wan|magi|meta|pixverse|qwen|hunyuan|seedance|seedream|dreamina)(\.color)?$`)
 
 var brandIcons = []struct {
 	pattern *regexp.Regexp
@@ -28,6 +28,12 @@ var brandIcons = []struct {
 	{regexp.MustCompile(`^(wan([-.]|[0-9])|vt-happywan([-.]|$)|happywan-(pro|seconds)$)`), "wan"},
 	{regexp.MustCompile(`^(kl-)?magi([-.]|$)`), "magi"},
 	{regexp.MustCompile(`^(火山|volcengine([-.]|$))`), "volcengine"},
+	{regexp.MustCompile(`^muse[-\s]video[-\s]2(\.0)?($|[-\s])`), "meta"},
+	{regexp.MustCompile(`^pixverse([-.]|$)`), "pixverse"},
+	{regexp.MustCompile(`^qwen([-.]|[0-9]|$)`), "qwen"},
+	{regexp.MustCompile(`^(hunyuan|hy4flash)([-.]|$)`), "hunyuan"},
+	{regexp.MustCompile(`^((achernar|denebola)-)?(seedance|seedream)([-._]|[0-9]|$)`), "jimeng"},
+	{regexp.MustCompile(`^sd2\.0(-fast满血|满血稳定版)$`), "jimeng"},
 }
 
 // ForModel uses the private identifier only to select a known public asset.

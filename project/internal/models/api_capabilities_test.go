@@ -8,6 +8,26 @@ import (
 	"ai-drama-studio-server/internal/pricing"
 )
 
+func TestPublishedTextFeaturesOnlyAdvertiseNativeImageInput(t *testing.T) {
+	routes := publishedAPICapabilities("text", "", []byte(`{"platform_text_config_version":1,"text_wire_protocols":["openai_chat","openai_responses","anthropic_messages","gemini_generate_content"]}`))
+	if len(routes) != 5 {
+		t.Fatalf("routes = %+v", routes)
+	}
+	for _, route := range routes {
+		if !route.ImageInput {
+			t.Fatalf("native route lacks image input: %+v", route)
+		}
+	}
+	bridge := publishedAPICapabilities("text", "", []byte(`{"text_wire_protocol":"openai_responses"}`))
+	if len(bridge) != 2 || bridge[0].ImageInput || !bridge[1].ImageInput {
+		t.Fatalf("bridge image capability = %+v", bridge)
+	}
+	media := publishedAPICapabilities("image_generation", "", nil)
+	if len(media) != 1 || media[0].ImageInput {
+		t.Fatalf("text feature leaked into media: %+v", media)
+	}
+}
+
 func TestPublishedXiaoxiaoChatStreamingIsExactAndStatementPriced(t *testing.T) {
 	const chat = `"platform_text_config_version":1,"platform_text_nonstream_only":true,"text_wire_protocols":["openai_chat"]`
 	for _, tc := range []struct {

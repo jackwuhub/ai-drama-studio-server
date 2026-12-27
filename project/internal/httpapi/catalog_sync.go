@@ -7,17 +7,15 @@ import (
 	"time"
 
 	"ai-drama-studio-server/internal/models"
-	"ai-drama-studio-server/internal/upstream"
 	"ai-drama-studio-server/internal/xiaoxiao"
 )
 
 const (
 	xiaoxiaoCatalogSyncInterval = 30 * time.Minute
 	catalogSyncTimeout          = 20 * time.Second
-	catalogNoticeWriteTimeout   = 2 * time.Second
 )
 
-// RunXiaoxiaoCatalogSync observes model IDs only. Operator configuration is never imported.
+// RunXiaoxiaoCatalogSync compares successive upstream observations only.
 func RunXiaoxiaoCatalogSync(ctx context.Context, logger *slog.Logger, client *xiaoxiao.Client, store models.CatalogStore) {
 	if client == nil || !store.Available() {
 		return
@@ -25,10 +23,15 @@ func RunXiaoxiaoCatalogSync(ctx context.Context, logger *slog.Logger, client *xi
 	ticker := time.NewTicker(xiaoxiaoCatalogSyncInterval)
 	defer ticker.Stop()
 	for ctx.Err() == nil {
+		startedAt := time.Now()
 		work, cancel := context.WithTimeout(ctx, catalogSyncTimeout)
 		ids, err := client.FetchModelIDs(work)
 		if err == nil {
-			_, err = store.ObserveXiaoxiaoModelIDs(work, ids)
+			var catalog []byte
+			catalog, err = client.FetchCatalog(work)
+			if err == nil {
+				_, err = store.ObserveXiaoxiaoUpstreamCatalog(work, ids, catalog, startedAt)
+			}
 		}
 		cancel()
 		if err != nil && ctx.Err() == nil && !errors.Is(err, models.ErrCatalogSnapshotStale) {
@@ -40,38 +43,4 @@ func RunXiaoxiaoCatalogSync(ctx context.Context, logger *slog.Logger, client *xi
 		case <-ticker.C:
 		}
 	}
-}
-
-func refreshXiaoxiaoCatalog(ctx context.Context, client upstream.Catalog, store models.CatalogStore) (string, models.Snapshot, error) {
-	const scope = models.XiaoxiaoCatalogScope
-	fetchedAt := time.Now()
-	recordFailure := func() {
-		// Caller shutdown/cancellation is not an upstream incident. For a fetch
-		// deadline, use a short fresh deadline to record the safe scope alert.
-		if errors.Is(ctx.Err(), context.Canceled) {
-			return
-		}
-		noticeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), catalogNoticeWriteTimeout)
-		defer cancel()
-		// Preserve the original inconsistency/fetch error for the API caller.
-		_ = store.RecordCatalogSyncFailure(noticeCtx, scope, fetchedAt)
-	}
-	raw, err := client.FetchCatalog(ctx)
-	if err != nil {
-		recordFailure()
-		return "", models.Snapshot{}, err
-	}
-	snapshot, err := models.ImportXiaoxiaoSnapshot(raw, scope, fetchedAt)
-	if err != nil {
-		recordFailure()
-		return "", models.Snapshot{}, xiaoxiao.ErrResponse
-	}
-	id, err := store.SaveSnapshot(ctx, snapshot)
-	if err == nil {
-		err = store.ObserveXiaoxiaoDirectory(ctx, id, snapshot, raw)
-	}
-	if err != nil && !errors.Is(err, models.ErrCatalogSnapshotStale) && !errors.Is(err, models.ErrCatalogCoverageUnverified) {
-		recordFailure()
-	}
-	return id, snapshot, err
 }

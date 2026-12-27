@@ -682,6 +682,13 @@ func (r pgCatalogRepository) listOfferingsForScope(ctx context.Context, now time
 		) p(id,version_no,billing_unit,pricing_rule,upstream_reference,effective_at,retired_at,verified_channel_scope) ON true`
 	}
 	args := []any{now}
+	if scope == XiaoxiaoCatalogScope {
+		if !single {
+			return nil, ErrCatalogStorage
+		}
+		query = currentConfigurationPublicQuery(false) + ` AND c.specification->>'platform_owned'='true'`
+		statusFilter += ` AND cfg.specification->>'platform_owned'='true'`
+	}
 	if scope != "" {
 		statusFilter += ` AND COALESCE(to_jsonb(o)->>'channel_scope',s.source_scope,'')=$2`
 		args = append(args, scope)
@@ -744,6 +751,15 @@ func (r pgCatalogRepository) listOfferingsForScope(ctx context.Context, now time
 		item.CredentialScope = candidate.Scope
 		var source PriceSource
 		item.ManualSource = json.Unmarshal(candidate.SourceJSON, &source) == nil && source.CatalogVersion == manualCatalogVersion
+		currentPrice := CurrentConfiguration{BillingUnit: candidate.Unit, PricingRule: item.Rule,
+			UpstreamReference: candidate.SourceJSON, VerifiedChannelScope: currentVerifiedScope}
+		if markup, ok := PlatformPriceMarkup(candidate.SourceJSON); ok {
+			item.MarkupPercent = markup
+		} else if markup, ok := CurrentPriceMarkup(currentPrice); ok {
+			item.MarkupPercent = markup
+		}
+		item.ReferencePriceRule = PlatformReferencePrice(currentPrice.UpstreamReference)
+
 		item.CanPublish = item.PriceReady && (item.Status == "draft" || item.Status == "unpublished")
 		if item.CanPublish && !publicationOnly(prepared.Activation.Constraints) {
 			config.applyIfCompatible(&prepared)
@@ -756,6 +772,7 @@ func (r pgCatalogRepository) listOfferingsForScope(ctx context.Context, now time
 		if item.CurrentConfigurationRevision > 0 {
 			item.PricePreview = CurrentOperatorPricePreview(CurrentConfiguration{BillingUnit: candidate.Unit, PricingRule: item.Rule,
 				UpstreamReference: candidate.SourceJSON, ExecutionConstraints: currentConstraints, VerifiedChannelScope: currentVerifiedScope})
+
 			item.PriceVersionID = "" // The current token is not a model price version.
 			item.PriceReady = currentReady
 			item.CanPublish = currentReady && (item.Status == "draft" || item.Status == "unpublished")
@@ -768,7 +785,6 @@ func (r pgCatalogRepository) listOfferingsForScope(ctx context.Context, now time
 				item.ConfigurationVersion = item.CurrentConfigurationRevision
 			}
 			constraints = currentConstraints
-			item.XiaoxiaoProvisionalPrice = xiaoxiaoStatementConstraints(currentConstraints)
 		} else if single && item.Status != "published" {
 			item.CanPublish = false
 			item.PublicationIssue = "请先保存模型配置。"
@@ -791,24 +807,16 @@ func (r pgCatalogRepository) listOfferingsForScope(ctx context.Context, now time
 		return nil, err
 	}
 	rows.Close()
-	var policyAvailable bool
+	var hasXiaoxiao bool
 	for _, item := range items {
 		if item.CredentialScope == XiaoxiaoCatalogScope {
-			policyAvailable, err = xiaoxiaoPricePolicyAvailable(ctx, tx)
-			if err != nil {
-				return nil, err
-			}
+			hasXiaoxiao = true
 			break
 		}
 	}
-	var xiaoxiaoObservation xiaoxiaoPriceObservation
 	var xiaoxiaoDetails map[string]*XiaoxiaoCatalogDetails
-	if policyAvailable {
-		xiaoxiaoObservation, err = readXiaoxiaoObservation(ctx, tx)
-		if err != nil {
-			return nil, ErrCatalogStorage
-		}
-		xiaoxiaoDetails, err = readXiaoxiaoCatalogDetails(ctx, tx, xiaoxiaoObservation)
+	if hasXiaoxiao {
+		xiaoxiaoDetails, err = readXiaoxiaoCatalogDetails(ctx, tx)
 		if err != nil {
 			return nil, ErrCatalogStorage
 		}
@@ -823,25 +831,6 @@ func (r pgCatalogRepository) listOfferingsForScope(ctx context.Context, now time
 		// readers continue to require a valid serving projection.
 		item.CanPublish = item.Status == "draft" || item.Status == "unpublished"
 		item.PublicationIssue = ""
-		if policyAvailable {
-			policy, err := readXiaoxiaoPolicyRecord(ctx, tx, item.OfferingID)
-			if err != nil {
-				return nil, err
-			}
-			if policy.mode == XiaoxiaoPriceFollow {
-				item.XiaoxiaoMarkupPercent = policy.markup
-				if xiaoxiaoObservation.id != "" {
-					if evidence, found := xiaoxiaoObservation.evidence[item.ModelID]; found {
-						item.XiaoxiaoCatalogRateEstimates = XiaoxiaoCatalogRateEstimates(evidence, policy.markup)
-						if len(item.XiaoxiaoCatalogRateEstimates) == 0 && item.XiaoxiaoCatalogDetails != nil {
-							evidence.CatalogRates = item.XiaoxiaoCatalogDetails.Rates
-							item.XiaoxiaoCatalogRateEstimates = XiaoxiaoCatalogRateEstimates(evidence, policy.markup)
-						}
-						item.XiaoxiaoCatalogPriceStale = !xiaoxiaoObservation.fresh()
-					}
-				}
-			}
-		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
@@ -955,18 +944,17 @@ func publishCurrentOfferingTx(ctx context.Context, tx pgx.Tx, operatorID, offeri
 	if status != "draft" && status != "unpublished" {
 		return ErrOfferingUnavailable
 	}
-	if scope != XiaoxiaoCatalogScope {
-		cfg, err := ReadCurrentConfiguration(ctx, tx, offeringID)
-		if errors.Is(err, pgx.ErrNoRows) || err == nil && !cfg.HasPublicationContract() {
-			return &ActivationBlocker{Reason: "请先保存完整的模型配置和售价，再上架。"}
-		}
-		if err != nil {
-			return err
-		}
-		if verify != nil {
-			if err := verify(ctx, scope, model); err != nil {
-				return &catalogVisibilityError{err: err}
-			}
+	cfg, err := ReadCurrentConfiguration(ctx, tx, offeringID)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && (!cfg.HasPublicationContract() ||
+		scope == XiaoxiaoCatalogScope && !platformOwnedSpecification(cfg.Specification)) {
+		return &ActivationBlocker{Reason: "请先保存完整的模型配置和售价，再上架。"}
+	}
+	if err != nil {
+		return err
+	}
+	if scope != XiaoxiaoCatalogScope && verify != nil {
+		if err := verify(ctx, scope, model); err != nil {
+			return &catalogVisibilityError{err: err}
 		}
 	}
 	_, err = tx.Exec(ctx, `UPDATE public.model_offerings SET status='published',listed_at=NULL,

@@ -62,6 +62,17 @@ func templateProtocols(template Template) map[string]bool {
 	return protocols
 }
 
+func firstTextProtocol(template Template, preferred string) string {
+	protocols := templateProtocols(template)
+	if protocols[preferred] {
+		return preferred
+	}
+	if keys := slices.Sorted(maps.Keys(protocols)); len(keys) > 0 {
+		return keys[0]
+	}
+	return ""
+}
+
 func operatorCapabilityCategory(capability string) string {
 	switch capability {
 	case "image_generation", "image_edit":
@@ -86,10 +97,15 @@ func storedOperatorRequestProtocol(raw []byte) string {
 
 func marshalOperatorTemplate(template Template, requestProtocol string) ([]byte, error) {
 	template.PlatformOwned = true
-	return json.Marshal(struct {
+	raw, err := json.Marshal(struct {
 		Template
 		Protocol string `json:"operator_request_protocol,omitempty"`
 	}{Template: template, Protocol: requestProtocol})
+	if err != nil {
+		return nil, err
+	}
+	normalized, _, err := models.NormalizePlatformImageParameters(raw)
+	return normalized, err
 }
 
 func validateSelectedRequestProtocol(template Template, protocol string) error {

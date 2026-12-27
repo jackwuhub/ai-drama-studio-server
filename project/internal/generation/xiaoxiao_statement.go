@@ -2,6 +2,7 @@ package generation
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"math"
 	"math/big"
@@ -18,8 +19,9 @@ import (
 )
 
 type xiaoxiaoStatementTerms struct {
-	QuotaPerCNY uint64 `json:"quota_per_cny"`
-	Markup      string `json:"markup_percent"`
+	QuotaPerCNY           uint64 `json:"quota_per_cny"`
+	Markup                string `json:"markup_percent"`
+	ConfiguredProvisional bool   `json:"configured_provisional,omitempty"`
 }
 
 var xiaoxiaoStatementPercent = regexp.MustCompile(`^(0|[1-9][0-9]{0,4})(\.[0-9]{1,6})?$`)
@@ -37,7 +39,7 @@ func (j *PostpayJob) freezeXiaoxiaoStatement(quotaPerCNY uint64) error {
 	if !j.currentConfig || !ok || j.Price.ID == "" || j.Price.ID == j.activationID {
 		return ErrAdmission // A legacy price must not admit new statement work.
 	}
-	terms := xiaoxiaoStatementTerms{QuotaPerCNY: quotaPerCNY, Markup: markup}
+	terms := xiaoxiaoStatementTerms{QuotaPerCNY: quotaPerCNY, Markup: markup, ConfiguredProvisional: j.priceSource.PlatformConfiguredSettlement}
 	if !terms.valid() {
 		return ErrServiceUnavailable // No trusted settlement exit configured.
 	}
@@ -67,6 +69,69 @@ func xiaoxiaoMarkedUpCost(base *big.Rat, percent string) (wallet.Amount, error) 
 }
 
 func xiaoxiaoProvisionalCost(d dispatchRecord, rule pricing.Rule, o observedGeneration, source models.PriceSource) (wallet.Amount, bool) {
+	if source.PlatformConfiguredSettlement {
+		if o.UsageUnavailable || o.OperatorConfirmed {
+			return wallet.Amount{}, false
+		}
+		var contract dispatchContract
+		if d.Capability == "video_generation" && json.Unmarshal(d.Constraints, &contract) == nil && platformOwnedXiaoxiaoVideo(d, contract) {
+			if rule.Unit != contract.ResponseUnit {
+				return wallet.Amount{}, false
+			}
+			if !verifiedPlatformXiaoxiaoVideoUsage(d, rule.Unit, o) {
+				// Retain already hosted observations from before the completion
+				// marker was written, but never trust a bare task acknowledgement.
+				if o.VideoCompletionVerified || o.VideoCachePending || o.HostedURL == "" || o.HostedExpires == nil ||
+					d.TaskID == "" || o.Reference != "xiaoxiao-video:"+d.TaskID {
+					return wallet.Amount{}, false
+				}
+			}
+		}
+		switch rule.Unit {
+		case pricing.Token:
+			if d.Capability != "text" || o.InputTokens == nil || o.OutputTokens == nil ||
+				*o.InputTokens < 0 || *o.OutputTokens < 0 ||
+				!matchesResponseTokenUsage(o.Usage, uint64(*o.InputTokens), uint64(*o.OutputTokens)) {
+				return wallet.Amount{}, false
+			}
+		case pricing.Second:
+			if d.Capability != "video_generation" || o.Usage.Seconds == 0 ||
+				o.Usage != (pricing.Usage{Seconds: o.Usage.Seconds}) ||
+				d.TaskID == "" || o.Reference != "xiaoxiao-video:"+d.TaskID {
+				return wallet.Amount{}, false
+			}
+		case pricing.Request, pricing.Image:
+			switch d.Capability {
+			case "image_generation", "image_edit":
+				// The response validation precedes caching; an independently
+				// retryable cache operation is not part of the usage evidence.
+				pending := o.ImageCachePending && len(o.ImageSources) > 0
+				validUsage := rule.Unit == pricing.Request && o.Usage == (pricing.Usage{Requests: 1}) ||
+					rule.Unit == pricing.Image && o.Usage.Images > 0 && o.Usage == (pricing.Usage{Images: o.Usage.Images})
+				if !validUsage || o.Reference == "" && !o.InlineResponse && !pending {
+					return wallet.Amount{}, false
+				}
+			case "video_generation":
+				if rule.Unit != pricing.Request || d.TaskID == "" || o.Usage != (pricing.Usage{Requests: 1}) {
+					return wallet.Amount{}, false
+				}
+			case "text":
+				if rule.Unit != pricing.Request || o.Usage != (pricing.Usage{Requests: 1}) {
+					return wallet.Amount{}, false
+				}
+			default:
+				return wallet.Amount{}, false
+			}
+		default:
+			return wallet.Amount{}, false
+		}
+		selected, err := selectObservedPrice(rule, d.RequestParameters, &o)
+		if err != nil {
+			return wallet.Amount{}, false
+		}
+		amount, err := pricing.Calculate(selected, o.Usage)
+		return amount, err == nil
+	}
 	if len(source.XiaoxiaoCatalogVideoTariffs) != 0 {
 		// A scalar reserve is not an observed composite charge. Wait for the
 		// original supplier statement, including any reference surcharge.
@@ -242,6 +307,20 @@ func (s *Service) reconcileXiaoxiaoStatement(ctx context.Context, owner string, 
 		return nil
 	}); err != nil || !claimed {
 		return err
+	}
+	if t.ConfiguredProvisional && !confirmed {
+		// Post the platform-calculated response charge as soon as evidence is
+		// durable. The statement later replaces it through a delta adjustment.
+		var decision billingDecision
+		err := s.updateDispatch(ctx, func(r repository) error {
+			var err error
+			decision, err = r.postXiaoxiaoProvisional(ctx, owner, d)
+			return err
+		})
+		logBillingDecision(ctx, "generation provisional billing decision", d, decision)
+		if err != nil && !errors.Is(err, wallet.ErrInsufficientPoints) && !errors.Is(err, apikey.ErrLimit) {
+			return err
+		}
 	}
 	var evidence *xiaoxiao.BillingEvidence
 	if !confirmed {

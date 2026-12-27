@@ -172,14 +172,14 @@ onScopeDispose(() => { disposed = true; window.clearInterval(clock); document.re
     <p class="purchase-note" data-workspace-reveal="content">仅展示当前账号的充值记录。人工充值不计为在线实付。</p>
     <a-alert v-if="pageError" class="wallet-note" type="error" :message="pageError" show-icon />
     <a-button v-if="pageError" class="wallet-note" @click="loadPage()">重新加载</a-button>
-    <a-table :loading="loading" :data-source="history" :row-key="(record: RechargeHistoryItem) => `${record.source}:${record.id}`" :pagination="false" :scroll="history.length ? { x: 760 } : undefined">
+    <a-table :loading="loading" :data-source="history" :row-key="(record: RechargeHistoryItem) => `${record.source}:${record.id}`" :pagination="false" :scroll="history.length ? { x: 754 } : undefined" table-layout="fixed">
       <template #emptyText>{{ loading ? '正在读取…' : pageError ? '充值记录暂不可用' : '暂无充值记录' }}</template>
-      <a-table-column key="createdAt" title="充值时间"><template #default="{ record }">{{ formatBusinessTime(record.created_at) }}</template></a-table-column>
-      <a-table-column key="source" title="充值类型"><template #default="{ record }"><RechargeSource :source="record.source" /></template></a-table-column>
-      <a-table-column key="packageName" title="套餐"><template #default="{ record }">{{ record.package_name ?? '—' }}</template></a-table-column>
-      <a-table-column key="points" title="积分" align="right"><template #default="{ record }">{{ state.formatPoints(record.points) }}</template></a-table-column>
-      <a-table-column key="paidAmount" title="实付金额" align="right"><template #default="{ record }">{{ record.paid_fen == null ? '—' : money(record.paid_fen) }}</template></a-table-column>
-      <a-table-column key="status" title="状态">
+      <a-table-column key="createdAt" title="充值时间" :width="166"><template #default="{ record }">{{ formatBusinessTime(record.created_at) }}</template></a-table-column>
+      <a-table-column key="source" title="充值类型" :width="96"><template #default="{ record }"><RechargeSource :source="record.source" /></template></a-table-column>
+      <a-table-column key="packageName" title="套餐" ellipsis><template #default="{ record }">{{ record.package_name ?? '—' }}</template></a-table-column>
+      <a-table-column key="points" title="积分" align="right" :width="96"><template #default="{ record }">{{ state.formatPoints(record.points) }}</template></a-table-column>
+      <a-table-column key="paidAmount" title="实付金额" align="right" :width="96"><template #default="{ record }">{{ record.paid_fen == null ? '—' : money(record.paid_fen) }}</template></a-table-column>
+      <a-table-column key="status" title="状态" :width="80">
         <template #default="{ record }"><a-tag :color="historyStatus(record).color">{{ historyStatus(record).label }}</a-tag><div v-if="record.recovered_points != null" class="muted">扣回 {{ state.formatPoints(record.recovered_points) }}</div></template>
       </a-table-column>
        <a-table-column v-if="hasHistoryActions" key="actions" title="操作" fixed="right" :width="104"><template #default="{ record }">

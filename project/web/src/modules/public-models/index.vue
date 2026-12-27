@@ -9,7 +9,7 @@ import { formatBusinessNumber } from '../../shared/business-number'
 import ModelPrice from './ModelPrice.vue'
 import PublicModelCard from './PublicModelCard.vue'
 import ModelGuide from './ModelGuide.vue'
-import { publicModes, publicProtocols, supplierCopy } from './presentation'
+import { publicModes, publicProtocols, publicTextFeatures, supplierCopy } from './presentation'
 
 const props = defineProps<{ state: WorkspaceState }>()
 const category = ref('all')
@@ -50,7 +50,7 @@ const cards = computed(() => {
     if (category.value !== 'all' && modelCategory(model.capability) !== category.value) return []
     const protocols = publicProtocols(model.api)
     const modes = publicModes(model)
-    if (term && ![publicId(model), modelName(model), ...modes, ...protocols.map(item => item.label)].some(value => value.toLowerCase().includes(term))) return []
+    if (term && ![publicId(model), modelName(model), ...modes, ...publicTextFeatures(model), ...protocols.map(item => item.label)].some(value => value.toLowerCase().includes(term))) return []
     return [model]
   })
 })
@@ -118,7 +118,7 @@ onBeforeUnmount(() => detailRequest?.abort())
         <header class="detail-header">
           <h2><ModelIcon :model-id="selectedModel.id" :upstream="selectedModel.icon" />{{ modelName(selectedModel) }}</h2>
           <p v-if="publicId(selectedModel)" class="detail-id">{{ selectedModel.callable === false ? '模型 ID：' : 'API 调用名：' }}<code>{{ publicId(selectedModel) }}</code></p>
-          <div class="model-tags"><span v-for="mode in publicModes(selectedModel)" :key="mode" class="capability-tag">{{ mode }}</span><a-tag v-if="selectedModel.callable === false">暂不可调用</a-tag></div>
+          <div class="model-tags"><span v-for="mode in publicModes(selectedModel)" :key="mode" class="capability-tag">{{ mode }}</span><span v-for="feature in publicTextFeatures(selectedModel)" :key="feature" class="capability-tag secondary">{{ feature }}</span><a-tag v-if="selectedModel.callable === false">暂不可调用</a-tag></div>
           <p class="full-description">{{ publicDescription(selectedModel.description, 4096) }}</p>
         </header>
         <a-alert v-if="selectedModel.callable === false && selectedModel.unavailable_reason" class="availability-notice" type="warning" show-icon :message="selectedModel.unavailable_reason" />

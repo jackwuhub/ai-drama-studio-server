@@ -178,6 +178,16 @@ func (r writeRepository) chargePostpay(ctx context.Context, keyID, userID, charg
 	return tag.RowsAffected(), err
 }
 
+func (r writeRepository) chargeAcceptedXiaoxiao(ctx context.Context, keyID, userID, charged string) (int64, error) {
+	// Reuse the settled-liability allowance. It is not part of the admission
+	// budget and the database shrinks it as usage or reservations are released.
+	tag, err := r.q.Exec(ctx, `UPDATE public.api_keys SET consumed_points=consumed_points+$3::text::numeric,
+		settled_ledger_limit_overage=CASE WHEN points_limit IS NULL THEN 0
+		ELSE GREATEST(0,consumed_points+reserved_points+$3::text::numeric-points_limit) END
+		WHERE id=$1 AND user_id=$2`, keyID, userID, charged)
+	return tag.RowsAffected(), err
+}
+
 func (r writeRepository) settle(ctx context.Context, keyID, userID, reserved, charged string) (int64, error) {
 	tag, err := r.q.Exec(ctx, settleSQL, keyID, userID, reserved, charged)
 	return tag.RowsAffected(), err

@@ -72,6 +72,9 @@ export function useWorkspaceTableHeader(contentRef: Ref<HTMLElement | null>, slo
         if (columns) mirror.append(columns)
         mirror.append(active.tHead.cloneNode(true))
         mirror.querySelectorAll('[id]').forEach(node => node.removeAttribute('id'))
+        // Page-scoped fixed-column backgrounds can also match the cloned header.
+        // The dock uses the navigation surface for every cell.
+        mirror.querySelectorAll<HTMLElement>('th, td').forEach(cell => { cell.style.background = 'transparent' })
         rail.append(mirror)
         if (wrapper && surface) { surface.append(rail); wrapper.append(surface); slot.replaceChildren(wrapper) }
         else slot.replaceChildren(rail)

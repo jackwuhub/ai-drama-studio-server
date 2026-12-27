@@ -1,12 +1,15 @@
 package wallet
 
-import "github.com/jackc/pgx/v5"
-import "context"
+import (
+	"context"
 
-// AdjustGenerationStatementTx posts a verified difference against an existing
-// generation charge. The caller locks the job and inserts the unique evidence
-// record in the same transaction. Positive points debit the wallet.
-func AdjustGenerationStatementTx(ctx context.Context, tx pgx.Tx, userID, adjustmentID string, points Amount, adjustKey func() error) error {
+	"github.com/jackc/pgx/v5"
+)
+
+// AdjustAcceptedXiaoxiaoStatementTx posts a verified difference against an
+// existing Xiaoxiao charge. The caller locks the job and inserts the unique
+// evidence in the same transaction. A positive difference can incur debt.
+func AdjustAcceptedXiaoxiaoStatementTx(ctx context.Context, tx pgx.Tx, userID, adjustmentID string, points Amount, adjustKey func() error) error {
 	if !validReservationTx(tx) || !validUUID(userID) || !validUUID(adjustmentID) {
 		return ErrInput
 	}
@@ -14,9 +17,6 @@ func AdjustGenerationStatementTx(ctx context.Context, tx pgx.Tx, userID, adjustm
 	available, reserved, err := repo.lockWallet(ctx, userID, false)
 	if err != nil {
 		return err
-	}
-	if points.Sign() > 0 && available.Cmp(points) < 0 {
-		return ErrInsufficientPoints
 	}
 	available, err = available.Add(points.Neg())
 	if err != nil {

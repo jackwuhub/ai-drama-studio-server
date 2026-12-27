@@ -139,10 +139,8 @@ func (r readRepository) listPublic(ctx context.Context, now time.Time, filter, i
 	if r.xiaoxiaoOnly {
 		predicate += ` AND o.channel_scope='channel:xiaoxiao'`
 	}
-	query, err := publicCatalogQueryFiltered(ctx, r.db, true, predicate)
-	if err != nil {
-		return nil, err
-	}
+	// User-facing reads never fall back to an activation or review snapshot.
+	query := currentConfigurationPublicQuery(true) + ` AND c.specification->>'platform_owned'='true'` + predicate + publicModelOrder
 	args := []any{now}
 	if filter != "" {
 		args = append(args, input)

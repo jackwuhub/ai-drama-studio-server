@@ -20,7 +20,7 @@
   --material-mask: #101c303d;
   --material-reading-opacity: 84%;
   --material-float-opacity: 78%;
-  --material-drawer-opacity: 59%;
+  --material-drawer-opacity: 84%;
   --material-sheen: linear-gradient(155deg, #ffffff26, transparent 42%, #ffffff0a);
   --material-reading-sheen: linear-gradient(155deg, #ffffff12, transparent 42%, #ffffff05);
   --material-control-fill: var(--pro-subtle);

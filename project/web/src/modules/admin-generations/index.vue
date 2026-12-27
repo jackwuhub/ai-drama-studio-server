@@ -194,10 +194,11 @@ async function confirmClose() {
       <a-col :xs="24" :sm="12" :xl="3"><a-form-item><a-button type="primary" html-type="submit" :loading="state.busy">查询</a-button></a-form-item></a-col>
     </a-row>
   </a-form>
-    <a-table class="task-table" table-layout="fixed" :data-source="state.adminGenerations" :loading="state.busy" :pagination="false" row-key="id" :scroll="state.adminGenerations.length ? { x: 1320 } : undefined">
+    <a-table class="task-table" table-layout="fixed" :data-source="state.adminGenerations" :loading="state.busy" :pagination="false" row-key="id" :scroll="state.adminGenerations.length ? { x: 1048 } : undefined">
     <template #emptyText>暂无匹配任务</template>
-    <a-table-column key="username" title="用户" :width="136"><template #default="{ record }"><span class="cell-ellipsis" :title="record.username">{{ record.username || '—' }}</span></template></a-table-column>
-    <a-table-column key="model" title="模型" :width="260">
+    <a-table-column key="created_at" title="创建时间" :width="166"><template #default="{ record }"><span class="cell-ellipsis number" :title="state.formatTime(record.created_at)">{{ state.formatTime(record.created_at) }}</span></template></a-table-column>
+    <a-table-column key="username" title="用户" :width="112"><template #default="{ record }"><span class="cell-ellipsis" :title="record.username">{{ record.username || '—' }}</span></template></a-table-column>
+    <a-table-column key="model" title="模型">
       <template #default="{ record }">
         <span v-if="record.model || record.model_id" class="model-identity">
           <ModelIcon :model-id="record.model || record.model_id" :upstream="record.icon" />
@@ -207,19 +208,20 @@ async function confirmClose() {
       </template>
     </a-table-column>
     <a-table-column key="type" title="类型" :width="64"><template #default="{ record }">{{ types[record.type] ?? record.type }}</template></a-table-column>
-    <a-table-column key="status" title="交付" :width="166"><template #default="{ record }">
-       <a-tag>{{ taskDeliveryProgressLabel(record) }}</a-tag>
+    <a-table-column key="status" title="交付" :width="80"><template #default="{ record }">
+      <a-tooltip :title="taskDeliveryProgressLabel(record)" :trigger="['hover', 'focus']">
+        <a-tag class="delivery-tag" tabindex="0">{{ taskDeliveryProgressLabel(record) }}</a-tag>
+      </a-tooltip>
       <a-tooltip v-if="failureReason(record)" :trigger="['hover', 'focus']" placement="topLeft" :overlay-style="{ maxWidth: 'min(360px, calc(100vw - 32px))' }">
         <template #title><div class="failure-tooltip">{{ failureReason(record) }}</div></template>
         <span class="cell-ellipsis failure-reason" tabindex="0">{{ failureReason(record) }}</span>
       </a-tooltip>
-      <div v-if="reviewReason(record)" class="muted">{{ reviewReason(record) }}</div>
+      <div v-if="reviewReason(record)" class="muted cell-ellipsis" :title="reviewReason(record)">{{ reviewReason(record) }}</div>
     </template></a-table-column>
-    <a-table-column key="settlement_status" title="账务" :width="134"><template #default="{ record }">{{ adminBillingLabel(record) }}</template></a-table-column>
-    <a-table-column key="actual_charged_points" title="实扣积分" align="right" :width="116"><template #default="{ record }"><span class="cell-ellipsis number" :title="formatActualCharge(record)">{{ formatActualCharge(record) }}</span></template></a-table-column>
-    <a-table-column key="upstream_net_cost" title="上游净成本（元）" align="right" :width="132"><template #default="{ record }"><span class="cell-ellipsis number" :title="upstreamNetCost(record)">{{ upstreamNetCost(record) }}</span></template></a-table-column>
-    <a-table-column key="created_at" title="创建时间" :width="146"><template #default="{ record }"><span class="cell-ellipsis number" :title="state.formatTime(record.created_at)">{{ state.formatTime(record.created_at) }}</span></template></a-table-column>
-     <a-table-column key="actions" title="操作" fixed="right" :width="166"><template #default="{ record }">
+    <a-table-column key="settlement_status" title="账务" :width="72"><template #default="{ record }">{{ adminBillingLabel(record) }}</template></a-table-column>
+    <a-table-column key="actual_charged_points" title="实扣积分" align="right" :width="96"><template #default="{ record }"><span class="cell-ellipsis number" :title="formatActualCharge(record)">{{ formatActualCharge(record) }}</span></template></a-table-column>
+    <a-table-column key="upstream_net_cost" title="上游净成本（元）" align="right" :width="112"><template #default="{ record }"><span class="cell-ellipsis number" :title="upstreamNetCost(record)">{{ upstreamNetCost(record) }}</span></template></a-table-column>
+     <a-table-column key="actions" title="操作" fixed="right" :width="136"><template #default="{ record }">
        <a-space>
          <TableAction label="查看任务详情" text="详情" tone="view" @click="inspectTask(record)" />
           <TableAction v-if="record.refundable" label="退还积分" text="退还" tone="danger" :disabled="state.busy" @click="openRefund(record)" />
@@ -335,14 +337,10 @@ async function confirmClose() {
 .task-card { min-width: 0; }
 .task-note { margin: 0 0 16px; }
 .task-table :deep(.ant-table-thead > tr > th), .task-table :deep(.ant-table-tbody > tr > td) { white-space: nowrap; vertical-align: middle; }
-/* Keep scrolling cells behind the fixed action column fully covered. */
-.task-table :deep(.ant-table-tbody > tr > td.ant-table-cell-fix-right) { background-color: var(--pro-surface); }
-.task-table :deep(.ant-table-thead > tr > th.ant-table-cell-fix-right) { background-color: var(--pro-subtle); }
-.task-table :deep(.ant-table-tbody > tr:hover > td.ant-table-cell-fix-right),
-.task-table :deep(.ant-table-tbody > tr > td.ant-table-cell-fix-right.ant-table-cell-row-hover) { background-color: var(--pro-raised); }
 .model-identity { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .cell-ellipsis { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .failure-reason { margin-top: 2px; color: var(--pro-muted); font-size: 12px; cursor: help; }
+.delivery-tag { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-right: 0; vertical-align: middle; }
 .failure-tooltip { white-space: normal; overflow-wrap: anywhere; }
 .number { font-variant-numeric: tabular-nums; }
 .task-summary { display: grid; grid-template-columns: minmax(105px, 1fr) minmax(0, 2fr); margin: 0 0 20px; }

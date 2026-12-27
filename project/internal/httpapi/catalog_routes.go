@@ -1,12 +1,10 @@
 package httpapi
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
-	"slices"
 	"time"
 
 	"ai-drama-studio-server/internal/auth"
@@ -18,8 +16,6 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-var errUpstreamModelInvisible = errors.New("upstream model is not visible to the selected credential")
-
 func registerCatalogRoutes(router *gin.Engine, authentication *auth.Service, store models.CatalogStore, client upstream.Catalog, importsDisabled bool, templates *modeltemplate.Service) {
 	if authentication == nil || !store.Available() {
 		return
@@ -28,20 +24,6 @@ func registerCatalogRoutes(router *gin.Engine, authentication *auth.Service, sto
 	if client != nil {
 		configuredExits = []string{"xiaoxiao"}
 	}
-	verifyVisibility := func(ctx context.Context, scope, model string) error {
-		if scope != models.XiaoxiaoCatalogScope || client == nil {
-			return xiaoxiao.ErrCredential
-		}
-		ids, err := client.FetchModelIDs(ctx)
-		if err != nil {
-			return err
-		}
-		if !slices.Contains(ids, model) {
-			return errUpstreamModelInvisible
-		}
-		return nil
-	}
-	store = store.WithUpstreamVisibility(verifyVisibility)
 	group := router.Group("/api/v1/admin/upstream/models")
 	group.Use(func(c *gin.Context) { c.Header("Cache-Control", "no-store") }, RequireOperator(authentication))
 	group.GET("/model-ids", func(c *gin.Context) {
@@ -51,26 +33,6 @@ func registerCatalogRoutes(router *gin.Engine, authentication *auth.Service, sto
 			return
 		}
 		c.JSON(http.StatusOK, ids)
-	})
-	group.GET("/:offering_id/price-follow", func(c *gin.Context) {
-		policy, err := store.XiaoxiaoPricePolicy(c.Request.Context(), OperatorID(c), c.Param("offering_id"))
-		if err != nil {
-			operatorConfigurationError(c, err)
-			return
-		}
-		c.JSON(http.StatusOK, policy)
-	})
-	group.PUT("/:offering_id/price-follow", func(c *gin.Context) {
-		var input models.XiaoxiaoPricePolicyInput
-		if !decodeTemplate(c, &input) {
-			return
-		}
-		policy, err := store.SetXiaoxiaoPricePolicy(c.Request.Context(), OperatorID(c), c.Param("offering_id"), input)
-		if err != nil {
-			operatorConfigurationError(c, err)
-			return
-		}
-		c.JSON(http.StatusOK, policy)
 	})
 	imports := group.Group("")
 	if importsDisabled {
@@ -118,12 +80,7 @@ func registerCatalogRoutes(router *gin.Engine, authentication *auth.Service, sto
 		})
 	}
 	group.GET("", func(c *gin.Context) {
-		items, err := store.ListOperatorXiaoxiaoSummaries(c.Request.Context(), OperatorID(c), 100)
-		if err != nil {
-			catalogError(c, err)
-			return
-		}
-		c.JSON(http.StatusOK, gin.H{"items": items, "configured_exits": configuredExits, "has_primary": false, "published_automatically": false, "imports_disabled": importsDisabled})
+		c.JSON(http.StatusOK, gin.H{"items": []models.CatalogSummary{}, "configured_exits": configuredExits, "has_primary": false, "published_automatically": false, "imports_disabled": importsDisabled})
 	})
 	imports.GET("/changes", func(c *gin.Context) {
 		changes, err := store.OperatorXiaoxiaoCatalogChanges(c.Request.Context(), OperatorID(c))
@@ -139,22 +96,6 @@ func registerCatalogRoutes(router *gin.Engine, authentication *auth.Service, sto
 			return
 		}
 		c.Status(http.StatusNoContent)
-	})
-	group.GET("/snapshots/:snapshot_id", func(c *gin.Context) {
-		items, err := store.OperatorXiaoxiaoModelGroups(c.Request.Context(), OperatorID(c), c.Param("snapshot_id"))
-		if err != nil {
-			catalogError(c, err)
-			return
-		}
-		c.JSON(http.StatusOK, items)
-	})
-	group.GET("/snapshots/:snapshot_id/price-evidence", func(c *gin.Context) {
-		items, sequence, err := store.XiaoxiaoCatalogPriceEvidenceWithSequence(c.Request.Context(), OperatorID(c), c.Param("snapshot_id"))
-		if err != nil {
-			operatorConfigurationError(c, err)
-			return
-		}
-		c.JSON(http.StatusOK, gin.H{"items": items, "catalog_sequence": sequence})
 	})
 	group.GET("/offerings", func(c *gin.Context) {
 		items, err := store.ListOperatorXiaoxiaoOfferings(c.Request.Context(), OperatorID(c), time.Now())
@@ -227,12 +168,18 @@ func registerCatalogRoutes(router *gin.Engine, authentication *auth.Service, sto
 			authError(c, 422, "INVALID_INPUT", "同步无需请求体")
 			return
 		}
+		startedAt := time.Now()
 		ids, err := client.FetchModelIDs(c.Request.Context())
 		if err != nil {
 			catalogError(c, err)
 			return
 		}
-		observed, err := store.ObserveXiaoxiaoModelIDs(c.Request.Context(), ids)
+		catalog, err := client.FetchCatalog(c.Request.Context())
+		if err != nil {
+			catalogError(c, err)
+			return
+		}
+		observed, err := store.ObserveXiaoxiaoUpstreamCatalog(c.Request.Context(), ids, catalog, startedAt)
 		if err != nil {
 			catalogError(c, err)
 			return
@@ -285,8 +232,6 @@ func catalogError(c *gin.Context, err error) {
 		authError(c, 409, "CATALOG_SNAPSHOT_STALE", "已有更新的目录，请刷新后查看")
 	case errors.Is(err, models.ErrCatalogCoverageUnverified):
 		authError(c, 409, "CATALOG_COVERAGE_UNVERIFIED", "上游目录覆盖范围无法确认，已保留上次有效目录。")
-	case errors.Is(err, errUpstreamModelInvisible):
-		authError(c, 409, "UPSTREAM_MODEL_NOT_VISIBLE", "该上游凭据的模型列表中没有此型号")
 	case errors.Is(err, xiaoxiao.ErrCredential):
 		authError(c, 503, "UPSTREAM_UNCONFIGURED", "尚未配置所选的上游目录凭据")
 	case errors.Is(err, models.ErrOfferingUnavailable):

@@ -29,26 +29,19 @@ func LockXiaoxiaoOperatorPricing(ctx context.Context, tx pgx.Tx) error {
 	return lockCatalogScope(ctx, tx, XiaoxiaoCatalogScope)
 }
 
-// ReadXiaoxiaoOperatorPricePolicy reads sanitized evidence in the same DB
-// snapshot as the configuration, including unpriced editable drafts.
+// ReadXiaoxiaoOperatorPricePolicy returns only the platform's saved settings.
 func ReadXiaoxiaoOperatorPricePolicy(ctx context.Context, tx pgx.Tx, upstreamID, capability string, current CurrentConfiguration) (XiaoxiaoPricePolicy, error) {
-	target := xiaoxiaoPriceTarget{modelID: upstreamID, capability: capability, current: current}
-	available, err := xiaoxiaoPricePolicyAvailable(ctx, tx)
-	if err != nil || !available {
-		return xiaoxiaoPolicyView(target, defaultXiaoxiaoPricePolicy(), xiaoxiaoPriceObservation{}), err
-	}
-	record := defaultXiaoxiaoPricePolicy()
-	if current.OfferingID != "" {
-		record, err = readXiaoxiaoPolicyRecord(ctx, tx, current.OfferingID)
-		if err != nil {
-			return XiaoxiaoPricePolicy{}, err
+	view := XiaoxiaoPricePolicy{Mode: XiaoxiaoPriceFollow, Status: "configured",
+		Revision: current.Revision, ConfigToken: current.Token, PricingRule: xiaoxiaoPolicyRule(current.PricingRule)}
+	var source PriceSource
+	if strictJSON(current.UpstreamReference, &source) == nil {
+		if percent, ok := source.XiaoxiaoStatementPercent(); ok {
+			view.MarkupPercent = percent
 		}
 	}
-	observation, err := readXiaoxiaoObservation(ctx, tx)
-	if err != nil {
-		return XiaoxiaoPricePolicy{}, err
-	}
-	return xiaoxiaoPolicyViewForEditor(ctx, tx, target, record, observation)
+	view.CanSetMarkup = platformOwnedSpecification(current.Specification)
+	view.CanApplyMarkup = view.CanSetMarkup && view.PricingRule != nil
+	return view, nil
 }
 
 // Probe the exact saved template even when it has no sale yet. CostReference
@@ -75,56 +68,17 @@ func xiaoxiaoPolicyViewForEditor(ctx context.Context, tx pgx.Tx, target xiaoxiao
 // pending policy. Both saves are atomic under the scope and offering locks.
 func PrepareXiaoxiaoOperatorPricing(ctx context.Context, tx pgx.Tx, operator, modelID, capability string, current, next CurrentConfiguration,
 	mode string, markup *string, manual *pricing.Rule, expectedSnapshot string, expectedSequence int64) (_ CurrentConfiguration, applied bool, finalize func(CurrentConfiguration) error, err error) {
+	// Legacy clients may still send fixed prices. New Xiaoxiao orders always
+	// reconcile against the statement, using the saved percentage or zero.
 	if mode == XiaoxiaoPriceFixed && manual != nil && markup == nil && expectedSequence == 0 {
-		unit := XiaoxiaoExecutionBillingUnit(capability)
-		if capability == "text" && manual.Unit == pricing.Request {
-			unit = manual.Unit
-		}
-		if capability == "video_generation" && (manual.Unit == pricing.Second || manual.Unit == pricing.Request) {
-			unit = manual.Unit
-		}
-		if (capability == "image_generation" || capability == "image_edit") && manual.Unit == pricing.Image {
-			unit = pricing.Image
-		}
-		if manual.Unit != unit || validateListingRule(*manual) != nil {
-			return next, false, nil, ErrCatalogInput
-		}
-		var source PriceSource
-		rawSource := current.UpstreamReference
-		if len(rawSource) == 0 {
-			rawSource = next.UpstreamReference
-		}
-		if len(rawSource) == 0 {
-			terms, err := bindXiaoxiaoPlatformPriceSource(ctx, tx, operator, next.OfferingID, modelID, *manual)
-			if err != nil {
-				return next, false, nil, err
+		percent := "0"
+		var previous PriceSource
+		if strictJSON(current.UpstreamReference, &previous) == nil {
+			if saved, ok := previous.XiaoxiaoStatementPercent(); ok {
+				percent = saved
 			}
-			rawSource, next.UpstreamReference = terms.UpstreamReference, terms.UpstreamReference
 		}
-		if strictJSON(rawSource, &source) != nil || source.ModelID != modelID || source.Provider != xiaoxiaoPriceProvider {
-			return next, false, nil, ErrCatalogInput
-		}
-		// Keep identity for historical audit. The new sale is an operator price.
-		source.BillingMode = BillingResponseUsage
-		source.XiaoxiaoStatementMarkup = ""
-		source.PlatformReferenceRule = nil
-		source.XiaoxiaoCatalogVideoRates, source.XiaoxiaoCatalogVideoTariffs = nil, nil
-		source.XiaoxiaoCatalogTokenTiers = nil
-		next.BillingUnit = string(manual.Unit)
-		next.PricingRule, _ = json.Marshal(manual)
-		next.UpstreamReference, _ = json.Marshal(source)
-		next, err = PrepareEditableConfiguration(ctx, tx, current, next, true)
-		if err != nil {
-			return next, false, nil, err
-		}
-		previous, err := readXiaoxiaoPolicyRecord(ctx, tx, next.OfferingID)
-		if err != nil {
-			return next, false, nil, err
-		}
-		record := xiaoxiaoPolicyRecord{mode: XiaoxiaoPriceFixed, status: "fixed", authorizedBy: strings.ToLower(operator)}
-		return next, true, func(saved CurrentConfiguration) error {
-			return writeXiaoxiaoPolicyRecord(ctx, tx, saved, previous.mode, record)
-		}, nil
+		mode, markup = XiaoxiaoPriceFollow, &percent
 	}
 	if mode == XiaoxiaoPriceFollow && manual != nil && markup != nil && platformOwnedSpecification(next.Specification) {
 		unit := XiaoxiaoExecutionBillingUnit(capability)
@@ -134,8 +88,9 @@ func PrepareXiaoxiaoOperatorPricing(ctx context.Context, tx pgx.Tx, operator, mo
 		if (capability == "image_generation" || capability == "image_edit") && manual.Unit == pricing.Image {
 			unit = pricing.Image
 		}
-		percent, valid := normalizeXiaoxiaoMarkup(*markup)
-		estimate, ok := xiaoxiaoFollowRule(*manual, percent)
+		_, valid := normalizeXiaoxiaoMarkup(*markup)
+		_, priceErr := pricing.Calculate(*manual, pricing.Usage{})
+		ok := priceErr == nil
 		// An unpriced platform draft has no upstream price source yet.
 		// Bind the same platform-owned source used for a fixed-price edit.
 		if len(next.UpstreamReference) == 0 && valid && ok && manual.Unit == unit {
@@ -150,10 +105,10 @@ func PrepareXiaoxiaoOperatorPricing(ctx context.Context, tx pgx.Tx, operator, mo
 			source.Provider != xiaoxiaoPriceProvider || source.ModelID != modelID {
 			return next, false, nil, ErrCatalogInput
 		}
-		source.PlatformReferenceRule = manual
+		source.PlatformReferenceRule = nil
 		source.XiaoxiaoCatalogVideoRates, source.XiaoxiaoCatalogVideoTariffs, source.XiaoxiaoCatalogTokenTiers = nil, nil, nil
-		next.BillingUnit = string(estimate.Unit)
-		next.PricingRule, _ = json.Marshal(estimate)
+		next.BillingUnit = string(manual.Unit)
+		next.PricingRule, _ = json.Marshal(manual)
 		next.UpstreamReference, _ = json.Marshal(source)
 		manual = nil
 	}
@@ -175,80 +130,25 @@ func PrepareXiaoxiaoOperatorPricing(ctx context.Context, tx pgx.Tx, operator, mo
 			return next, false, nil, err
 		}
 		source.BillingMode, source.XiaoxiaoStatementMarkup = BillingXiaoxiaoStatement, percent
+		source.PlatformConfiguredSettlement = true
 		source.XiaoxiaoCatalogVideoRates, source.XiaoxiaoCatalogVideoTariffs, source.XiaoxiaoCatalogTokenTiers = nil, nil, nil
 		next.UpstreamReference, _ = json.Marshal(source)
-		if previous.basis != nil && source.PlatformReferenceRule == nil {
-			if rule, ok := xiaoxiaoFollowRule(previous.basis.Rule, percent); ok && rule.Unit == pricing.Unit(current.BillingUnit) {
-				next.PricingRule, _ = json.Marshal(rule)
-			}
-		}
+
 		next, err = PrepareEditableConfiguration(ctx, tx, current, next, true)
 		if err != nil {
 			return next, false, nil, err
 		}
 		record := xiaoxiaoPolicyRecord{mode: XiaoxiaoPriceFollow, markup: percent, status: "applied",
 			authorizedBy: strings.ToLower(operator)}
-		if source.PlatformReferenceRule == nil {
-			record.basis = previous.basis
-		}
 		return next, true, func(saved CurrentConfiguration) error {
 			return writeXiaoxiaoPolicyRecord(ctx, tx, saved, previous.mode, record)
 		}, nil
 	}
-	if markup == nil && capability != "video_generation" {
-		return next, false, nil, nil
+	// Configuration-only saves never infer or refresh a price from the catalog.
+	if markup != nil {
+		return next, false, nil, ErrCatalogInput
 	}
-	available, err := xiaoxiaoPricePolicyAvailable(ctx, tx)
-	if err != nil {
-		return next, false, nil, err
-	}
-	if !available {
-		if markup == nil {
-			return next, false, nil, nil
-		}
-		return next, false, nil, ErrCatalogStorage
-	}
-	previous, err := readXiaoxiaoPolicyRecord(ctx, tx, next.OfferingID)
-	if err != nil {
-		return next, false, nil, err
-	}
-	if markup == nil {
-		// A previously saved, unpriced video policy can be applied by a
-		// compatible template save without requiring operators to re-enter it.
-		if len(next.PricingRule) != 0 || previous.mode != XiaoxiaoPriceFollow || previous.basis != nil {
-			return next, false, nil, nil
-		}
-		percent = previous.markup
-	}
-	observed, err := readXiaoxiaoObservation(ctx, tx)
-	if err != nil {
-		return next, false, nil, err
-	}
-	if (expectedSnapshot != "" && observed.fresh() && !strings.EqualFold(observed.id, expectedSnapshot)) ||
-		(expectedSequence > 0 && expectedSequence != observed.sequence) {
-		return next, false, nil, ErrCatalogSnapshotStale
-	}
-	target := xiaoxiaoPriceTarget{modelID: modelID, capability: capability, current: next}
-	prepared, basis, reason, err := prepareXiaoxiaoMarkupCandidate(ctx, tx, target, current, observed, percent)
-	if err != nil {
-		return next, false, nil, err
-	}
-	record := xiaoxiaoPolicyRecord{mode: XiaoxiaoPriceFollow, markup: percent, status: "applied", authorizedBy: strings.ToLower(operator), basis: basis}
-	if reason != "" {
-		record.status, record.reason = "held", reason
-		if reason == "awaiting_catalog" {
-			record.status = "waiting"
-		}
-		if len(next.PricingRule) > 0 && equalCatalogJSON(next.UpstreamReference, current.UpstreamReference) &&
-			equalCatalogJSON(next.PricingRule, current.PricingRule) {
-			record.basis = previous.basis // Still describing the prior sale, not this unapplied markup.
-		}
-	} else {
-		next = prepared
-	}
-	return next, reason == "", func(saved CurrentConfiguration) error {
-		return writeXiaoxiaoPolicyRecord(ctx, tx, saved, previous.mode, record)
-	}, nil
+	return next, false, nil, nil
 }
 
 func prepareXiaoxiaoMarkupCandidate(ctx context.Context, tx pgx.Tx, target xiaoxiaoPriceTarget, current CurrentConfiguration,
@@ -388,97 +288,6 @@ func clearXiaoxiaoPricePolicy(ctx context.Context, tx pgx.Tx, offeringID string)
 	}
 	_, err = tx.Exec(ctx, `DELETE FROM public.xiaoxiao_offering_price_policies WHERE offering_id=$1`, offeringID)
 	return err
-}
-
-func repriceXiaoxiaoStatementOffering(ctx context.Context, tx pgx.Tx, target xiaoxiaoPriceTarget, policy xiaoxiaoPolicyRecord,
-	observed xiaoxiaoPriceObservation, evidence XiaoxiaoPriceEvidence) (xiaoxiaoPriceTarget, xiaoxiaoPolicyRecord, error) {
-	current := target.current
-	hold := func(reason string) (xiaoxiaoPriceTarget, xiaoxiaoPolicyRecord, error) {
-		policy.status, policy.reason = "held", reason
-		return target, policy, nil
-	}
-	base := xiaoxiaoStatementBase(target.capability, current.Specification, evidence)
-	if base == nil {
-		return hold("price_unavailable")
-	}
-	previous := xiaoxiaoPolicyRule(current.PricingRule)
-	if previous == nil || previous.Unit != base.Unit || previous.IsTwoRateToken() != base.IsTwoRateToken() {
-		return hold("billing_unit_mismatch") // Do not silently change the displayed tariff shape.
-	}
-	var source PriceSource
-	if strictJSON(current.UpstreamReference, &source) != nil || source.ModelID != target.modelID || source.SnapshotID != target.bindingReceipt {
-		return hold("configuration_not_comparable")
-	}
-	if _, ok := source.XiaoxiaoStatementPercent(); !ok {
-		return hold("configuration_not_comparable")
-	}
-	next, basis, reason, err := prepareXiaoxiaoMarkupCandidate(ctx, tx, target, current, observed, policy.markup)
-	if err != nil {
-		return target, policy, err
-	}
-	if reason != "" {
-		return hold(reason)
-	}
-	// Price follow must not grant new download destinations. The server's
-	// current media defaults may include more hosts than the frozen offering.
-	// Keep the existing allowlist when every existing host is still allowed.
-	if err := retainXiaoxiaoRepriceResultHosts(current, &next); err != nil {
-		return hold("configuration_not_comparable")
-	}
-	if !sameXiaoxiaoStatementRepriceExecution(current, next) {
-		return hold("configuration_not_comparable")
-	}
-	if equalCatalogJSON(current.UpstreamReference, next.UpstreamReference) && equalCatalogJSON(current.PricingRule, next.PricingRule) {
-		policy.status, policy.reason, policy.basis = "unchanged", "", basis
-		return target, policy, nil
-	}
-	previousID, _, err := readCatalogRepriceVersion(ctx, tx, target.offeringID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return hold("configuration_not_comparable")
-	}
-	if err != nil {
-		return target, policy, err
-	}
-	// This is display evidence, not the final usage or account charge.
-	evidence.BaseRule = base
-	return writeXiaoxiaoCatalogPrice(ctx, tx, target, next, policy, observed, basis, evidence, previousID)
-}
-
-func retainXiaoxiaoRepriceResultHosts(current CurrentConfiguration, next *CurrentConfiguration) error {
-	var old, candidate map[string]json.RawMessage
-	if json.Unmarshal(current.ExecutionConstraints, &old) != nil || json.Unmarshal(next.ExecutionConstraints, &candidate) != nil || old == nil || candidate == nil {
-		return ErrActivationConfiguration
-	}
-	if equalCatalogJSON(old["result_hosts"], candidate["result_hosts"]) {
-		return nil
-	}
-	var previous, allowed []string
-	if json.Unmarshal(old["result_hosts"], &previous) != nil || json.Unmarshal(candidate["result_hosts"], &allowed) != nil || len(previous) == 0 || len(allowed) == 0 {
-		return ErrActivationConfiguration
-	}
-	for _, host := range previous {
-		if host == "" || !slices.Contains(allowed, host) {
-			return ErrActivationConfiguration
-		}
-	}
-	candidate["result_hosts"] = old["result_hosts"]
-	next.ExecutionConstraints, _ = json.Marshal(candidate)
-	return nil
-}
-
-func sameXiaoxiaoStatementRepriceExecution(current, next CurrentConfiguration) bool {
-	for _, configuration := range []*CurrentConfiguration{&current, &next} {
-		var fields map[string]json.RawMessage
-		if json.Unmarshal(configuration.ExecutionConstraints, &fields) != nil {
-			return false
-		}
-		// Only this immutable quote projection is price-dependent. The normal
-		// execution comparison still checks every request parameter and bound.
-		delete(fields, "xiaoxiao_video_quote_rates")
-		delete(fields, "xiaoxiao_video_tariffs")
-		configuration.ExecutionConstraints, _ = json.Marshal(fields)
-	}
-	return sameCatalogRepriceExecution(current, next)
 }
 
 // ValidateXiaoxiaoRetainedPricing prevents a template-only edit from making a

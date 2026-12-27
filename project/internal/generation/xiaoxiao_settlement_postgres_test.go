@@ -2,10 +2,12 @@ package generation
 
 import (
 	"context"
+	"errors"
 	"os"
 	"testing"
 	"time"
 
+	"ai-drama-studio-server/internal/apikey"
 	"ai-drama-studio-server/internal/models"
 	"ai-drama-studio-server/internal/pricing"
 	"ai-drama-studio-server/internal/testdb"
@@ -278,7 +280,14 @@ func TestXiaoxiaoFinalStatementPostgres(t *testing.T) {
 	defer tx.Rollback(context.Background())
 	for _, sql := range []string{
 		`CREATE TEMP TABLE users (id uuid PRIMARY KEY)`,
-		`CREATE TEMP TABLE api_keys (id uuid PRIMARY KEY,user_id uuid,points_limit numeric,consumed_points numeric DEFAULT 0,reserved_points numeric DEFAULT 0)`,
+		`CREATE TEMP TABLE api_keys (id uuid PRIMARY KEY,user_id uuid,points_limit numeric,consumed_points numeric DEFAULT 0,reserved_points numeric DEFAULT 0,
+		 settled_ledger_limit_overage numeric NOT NULL DEFAULT 0, CHECK (consumed_points+reserved_points <= points_limit+settled_ledger_limit_overage))`,
+		`CREATE FUNCTION pg_temp.shrink_settled_ledger_key_overage() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+		 NEW.settled_ledger_limit_overage := LEAST(NEW.settled_ledger_limit_overage,CASE WHEN NEW.points_limit IS NULL THEN 0 ELSE
+		 GREATEST(0,NEW.consumed_points+NEW.reserved_points-NEW.points_limit) END); RETURN NEW;
+		 END; $$`,
+		`CREATE TRIGGER api_keys_shrink_ledger_overage BEFORE UPDATE OF consumed_points,reserved_points,points_limit,settled_ledger_limit_overage
+		 ON pg_temp.api_keys FOR EACH ROW EXECUTE FUNCTION pg_temp.shrink_settled_ledger_key_overage()`,
 		`CREATE TEMP TABLE wallets (user_id uuid PRIMARY KEY,available_points numeric DEFAULT 0,reserved_points numeric DEFAULT 0,version int DEFAULT 0,updated_at timestamptz)`,
 		`CREATE TEMP TABLE wallet_ledger (id uuid PRIMARY KEY,entry_type text,source_id uuid,user_id uuid,delta_available numeric,delta_reserved numeric,
 		 available_after numeric,reserved_after numeric,description text,UNIQUE(entry_type,source_id))`,
@@ -297,7 +306,7 @@ func TestXiaoxiaoFinalStatementPostgres(t *testing.T) {
 		 occurred_at timestamptz,user_charged_points numeric DEFAULT 0,UNIQUE(job_id,sequence_no))`,
 		`CREATE TEMP TABLE xiaoxiao_statement_confirmations (call_id uuid PRIMARY KEY,request_id text UNIQUE,provider_model text,log_id bigint,quota bigint,
 		 quota_per_cny bigint,markup_percent numeric,final_points numeric(20,6),matched_tier text,refund_quota bigint DEFAULT 0)`,
-		`CREATE TEMP TABLE xiaoxiao_billing_adjustments (id uuid DEFAULT gen_random_uuid(),job_id uuid,call_id uuid,request_id text,net_quota bigint,refund_quota bigint,effective_points numeric,delta_points numeric)`,
+		`CREATE TEMP TABLE xiaoxiao_billing_adjustments (id uuid DEFAULT gen_random_uuid(),job_id uuid,call_id uuid,request_id text,net_quota bigint,refund_quota bigint,effective_points numeric,delta_points numeric,UNIQUE(call_id,net_quota,refund_quota))`,
 	} {
 		if _, err = tx.Exec(ctx, sql); err != nil {
 			t.Fatal(err)
@@ -306,13 +315,24 @@ func TestXiaoxiaoFinalStatementPostgres(t *testing.T) {
 	for _, tc := range []struct {
 		name, initialWallet, initialKey, after, charge string
 		quota                                          int64
+		skipProvisional                                bool
+		pendingDelivery                                bool
+		competingCharges                               bool
+		expiredDelivery                                bool
+		legacyFrozenDue                                bool
 	}{
-		{"refund excess hold", "10", "10", "9", "1", 400000},
-		{"collect top up", "10", "10", "7", "3", 1200000},
-		{"explicit zero releases all", "2.5", "10", "2.5", "0", 0},
-		{"microcharge from observed token quota applies a percentage once", "10", "10", "9.999970", "0.000030", 12},
-		{"insufficient funds preserve confirmed cost", "2.5", "10", "7", "3", 1200000},
-		{"insufficient Key limit preserves confirmed cost", "10", "2.5", "7", "3", 1200000},
+		{name: "refund excess hold", initialWallet: "10", initialKey: "10", after: "9", charge: "1", quota: 400000},
+		{name: "collect top up", initialWallet: "10", initialKey: "10", after: "7", charge: "3", quota: 1200000},
+		{name: "explicit zero releases all", initialWallet: "2.5", initialKey: "10", after: "2.5", charge: "0"},
+		{name: "microcharge applies a percentage once", initialWallet: "10", initialKey: "10", after: "9.999970", charge: "0.000030", quota: 12},
+		{name: "equal charge writes no adjustment", initialWallet: "10", initialKey: "10", after: "8", charge: "2", quota: 800000},
+		{name: "positive adjustment exceeds wallet and Key", initialWallet: "2.5", initialKey: "2.5", after: "-0.5", charge: "3", quota: 1200000},
+		{name: "provisional and adjustment exceed both gates", initialWallet: "2.5", initialKey: "2.5", after: "-3", charge: "4", quota: 1600000, competingCharges: true},
+		{name: "refund reduces existing Key overage", initialWallet: "2.5", initialKey: "2.5", after: "0", charge: "1", quota: 400000, competingCharges: true},
+		{name: "direct statement exceeds both gates", initialWallet: "2.5", initialKey: "2.5", after: "-0.5", charge: "3", quota: 1200000, skipProvisional: true},
+		{name: "resume legacy confirmed but unposted due", initialWallet: "2.5", initialKey: "2.5", after: "-0.5", charge: "3", quota: 1200000, skipProvisional: true, legacyFrozenDue: true},
+		{name: "direct statement leaves pending delivery alone", initialWallet: "2.5", initialKey: "2.5", after: "-0.5", charge: "3", quota: 1200000, skipProvisional: true, pendingDelivery: true},
+		{name: "verified output with expired delivery can bill without restoring delivery", initialWallet: "2.5", initialKey: "2.5", after: "-0.5", charge: "3", quota: 1200000, expiredDelivery: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture, err := tx.Begin(ctx)
@@ -359,18 +379,39 @@ func TestXiaoxiaoFinalStatementPostgres(t *testing.T) {
 			if err != nil || !got.Downloadable || got.Status != "succeeded" || got.XiaoxiaoTerms == nil || got.XiaoxiaoTerms.Markup != "25" {
 				t.Fatalf("delivery should already be available: status=%s downloadable=%t err=%v", got.Status, got.Downloadable, err)
 			}
-			for range 2 {
-				if _, err := r.postXiaoxiaoProvisional(ctx, testUser, d); err != nil {
-					t.Fatal(err)
+			provisionalWallet, otherKeyConsumption := tc.initialWallet, 0
+			if tc.competingCharges {
+				// Spend part of the wallet on a different order between admission
+				// and response; another accepted charge exhausts most of the Key.
+				provisionalWallet, otherKeyConsumption = "1", 2
+				exec(`UPDATE pg_temp.api_keys SET consumed_points=2`)
+				exec(`UPDATE pg_temp.wallets SET available_points=-1.5`)
+			}
+			finalStatus := "succeeded"
+			if tc.expiredDelivery {
+				finalStatus = "failed"
+				exec(`UPDATE pg_temp.generation_jobs SET status='failed',error_code='VIDEO_RESULT_EXPIRED',result_reference=NULL`)
+				exec(`UPDATE pg_temp.upstream_calls SET status='failed',observed_result=observed_result || '{"video_completion_verified":true}'::jsonb`)
+			}
+			if !tc.skipProvisional {
+				for _, reason := range []string{"posted", "already_posted"} {
+					if decision, err := r.postXiaoxiaoProvisional(ctx, testUser, d); err != nil || decision.Reason != reason {
+						t.Fatalf("provisional: %+v; expected %s: %v", decision, reason, err)
+					}
+				}
+				var provisional bool
+				err = fixture.QueryRow(ctx, `SELECT j.status=$3 AND j.reserved_points=0 AND j.charged_points=2
+				 AND w.available_points=$1::text::numeric-2 AND w.reserved_points=0 AND k.consumed_points=2+$2::int
+				 AND (SELECT count(*) FROM pg_temp.wallet_ledger WHERE entry_type='generation_charge')=1
+				 FROM pg_temp.generation_jobs j JOIN pg_temp.wallets w ON w.user_id=j.user_id JOIN pg_temp.api_keys k ON k.id=j.api_key_id`, provisionalWallet, otherKeyConsumption, finalStatus).Scan(&provisional)
+				if err != nil || !provisional {
+					t.Fatalf("provisional charge mismatch: %v", err)
 				}
 			}
-			var provisional bool
-			err = fixture.QueryRow(ctx, `SELECT j.status='succeeded' AND j.reserved_points=0 AND j.charged_points=2
-              AND w.available_points=$1::text::numeric-2 AND w.reserved_points=0 AND k.consumed_points=2
-              AND (SELECT count(*) FROM pg_temp.wallet_ledger WHERE entry_type='generation_charge')=1
-              FROM pg_temp.generation_jobs j JOIN pg_temp.wallets w ON w.user_id=j.user_id JOIN pg_temp.api_keys k ON k.id=j.api_key_id`, tc.initialWallet).Scan(&provisional)
-			if err != nil || !provisional {
-				t.Fatalf("provisional charge mismatch: %v", err)
+			if tc.pendingDelivery {
+				finalStatus = "settlement_pending"
+				exec(`UPDATE pg_temp.generation_jobs SET status='settlement_pending',task_completed_at=NULL,completed_at=NULL,result_reference=NULL`)
+				exec(`UPDATE pg_temp.upstream_calls SET status='running',completed_at=NULL,observed_result=observed_result || '{"video_cache_pending":true}'::jsonb`)
 			}
 			if claimed, confirmed, err := r.claimXiaoxiaoStatement(ctx, testUser, d); !claimed || confirmed || err != nil {
 				t.Fatalf("claim = %t / %t / %v", claimed, confirmed, err)
@@ -391,20 +432,47 @@ func TestXiaoxiaoFinalStatementPostgres(t *testing.T) {
 				evidence.RefundQuota = 1
 				evidence.ConsumeQuota++
 			}
-			if tc.charge == "3" && (tc.initialWallet == "2.5" || tc.initialKey == "2.5") {
+			candidate := &evidence
+			if tc.legacyFrozenDue {
+				// The previous implementation could commit exact evidence without
+				// posting a direct charge. Resume from that immutable confirmation.
+				exec(`INSERT INTO pg_temp.xiaoxiao_statement_confirmations
+				 (call_id,request_id,provider_model,log_id,quota,quota_per_cny,markup_percent,final_points,matched_tier)
+				 VALUES ($1,'request','h3-video',1,1200000,500000,25,3,'standard')`, testCall)
+				j, err := r.lockXiaoxiaoSettlement(ctx, testUser, d)
+				if err != nil {
+					t.Fatal(err)
+				}
+				charged, _ := wallet.ParseAmount("3")
+				if err := r.recordXiaoxiaoStatement(ctx, d, j, evidence, charged); err != nil {
+					t.Fatal(err)
+				}
+				candidate = nil
+			}
+			if tc.after == "-3" {
 				attempt, err := fixture.Begin(ctx)
 				if err != nil {
 					t.Fatal(err)
 				}
+				if _, err := attempt.Exec(ctx, `ALTER TABLE pg_temp.wallet_ledger ADD CHECK (entry_type <> 'generation_statement_adjustment')`); err != nil {
+					t.Fatal(err)
+				}
 				err = (repository{tx: keyLiabilityFixtureTx{attempt}}).applyXiaoxiaoStatement(ctx, testUser, d, *got.XiaoxiaoTerms, &evidence)
 				if err == nil {
-					t.Fatal("expected insufficient funds or key limit")
+					t.Fatal("expected ledger write failure to abort transaction")
 				}
-				_ = attempt.Rollback(ctx)
-				exec(`UPDATE pg_temp.wallets SET available_points=8`)
-				exec(`UPDATE pg_temp.api_keys SET points_limit=10`)
+				if err := attempt.Rollback(ctx); err != nil {
+					t.Fatal(err)
+				}
+				var unchanged bool
+				if err := fixture.QueryRow(ctx, `SELECT j.due_points IS NULL AND j.charged_points=2 AND w.available_points=-1
+				 AND k.consumed_points=4 AND NOT EXISTS (SELECT 1 FROM pg_temp.xiaoxiao_statement_confirmations WHERE call_id=$1)
+				 AND NOT EXISTS (SELECT 1 FROM pg_temp.xiaoxiao_billing_adjustments)
+				 FROM pg_temp.generation_jobs j JOIN pg_temp.wallets w ON w.user_id=j.user_id JOIN pg_temp.api_keys k ON k.id=j.api_key_id`, testCall).Scan(&unchanged); err != nil || !unchanged {
+					t.Fatalf("failed statement update did not roll back atomically: %v", err)
+				}
 			}
-			if err := r.applyXiaoxiaoStatement(ctx, testUser, d, *got.XiaoxiaoTerms, &evidence); err != nil {
+			if err := r.applyXiaoxiaoStatement(ctx, testUser, d, *got.XiaoxiaoTerms, candidate); err != nil {
 				t.Fatal(err)
 			}
 			if err := r.applyXiaoxiaoStatement(ctx, testUser, d, *got.XiaoxiaoTerms, nil); err != nil {
@@ -426,14 +494,33 @@ func TestXiaoxiaoFinalStatementPostgres(t *testing.T) {
 				t.Fatal("changed monetary statement must not be treated as a dimensions refresh")
 			}
 			var final bool
-			err = fixture.QueryRow(ctx, `SELECT j.status='succeeded' AND j.reserved_points=0 AND j.charged_points-j.refunded_points=$1::text::numeric
-			 AND w.reserved_points=0 AND w.available_points=$2::text::numeric AND k.consumed_points=$1::text::numeric
+			adjustments := 1
+			if tc.skipProvisional || tc.charge == "2" {
+				adjustments = 0
+			}
+			err = fixture.QueryRow(ctx, `SELECT j.status=$3 AND j.reserved_points=0 AND j.charged_points-j.refunded_points=$1::text::numeric
+			 AND j.due_points=$1::text::numeric AND u.user_charged_points=$1::text::numeric
+			 AND (j.status<>'settlement_pending' OR (j.completed_at IS NULL AND c.status='running' AND c.completed_at IS NULL))
+			 AND (j.status<>'failed' OR (j.error_code='VIDEO_RESULT_EXPIRED' AND j.result_reference IS NULL AND c.status='failed'))
+			 AND w.reserved_points=0 AND w.available_points=$2::text::numeric AND k.consumed_points=$1::text::numeric+$4::int
+			 AND k.points_limit=$5::text::numeric AND k.settled_ledger_limit_overage=GREATEST(0,k.consumed_points-k.points_limit)
 			 AND (SELECT count(*) FROM pg_temp.xiaoxiao_statement_confirmations WHERE matched_tier='standard')=1
 			 AND (SELECT count(*) FROM pg_temp.wallet_ledger WHERE entry_type='generation_charge')=1
-			 AND (SELECT count(*) FROM pg_temp.wallet_ledger WHERE entry_type='generation_statement_adjustment')=1
-			 FROM pg_temp.generation_jobs j JOIN pg_temp.wallets w ON w.user_id=j.user_id JOIN pg_temp.api_keys k ON k.id=j.api_key_id`, tc.charge, tc.after).Scan(&final)
+			 AND (SELECT count(*) FROM pg_temp.wallet_ledger WHERE entry_type='generation_statement_adjustment')=$6::int
+			 AND (SELECT count(*) FROM pg_temp.xiaoxiao_billing_adjustments)=$6::int
+			 FROM pg_temp.generation_jobs j JOIN pg_temp.wallets w ON w.user_id=j.user_id JOIN pg_temp.api_keys k ON k.id=j.api_key_id
+			 JOIN pg_temp.upstream_calls c ON c.job_id=j.id JOIN pg_temp.usage_records u ON u.job_id=j.id`, tc.charge, tc.after, finalStatus, otherKeyConsumption, tc.initialKey, adjustments).Scan(&final)
 			if err != nil || !final {
 				t.Fatalf("final, wallet, key or exact-once mismatch: %v", err)
+			}
+			if tc.after == "-3" {
+				// The general strict charge and wallet admission must remain strict.
+				if err := apikey.ChargePostpayTx(ctx, db, testUser, testKey, wallet.Amount{}); !errors.Is(err, apikey.ErrLimit) {
+					t.Fatalf("unrelated strict Key charge ignored limit: %v", err)
+				}
+				if err := wallet.HoldPostpayTx(ctx, db, testUser, testJob, wallet.Amount{}); !errors.Is(err, wallet.ErrInsufficientPoints) {
+					t.Fatalf("wallet debt admitted new job: %v", err)
+				}
 			}
 		})
 	}

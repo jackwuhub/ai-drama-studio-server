@@ -82,18 +82,19 @@ function remaining(key: KeySummary) {
 
 </script>
 <template>
-  <a-card :title="`我的 Key（${keyCount} / 10）`">
+  <a-card class="key-list-card" :title="`我的 Key（${keyCount} / 10）`">
     <template #extra><a-space wrap><a-button :aria-pressed="showDeleted" @click="showDeleted = !showDeleted">{{ showDeleted ? '返回 Key 列表' : '查看已删除 Key' }}</a-button><a-button type="primary" :disabled="state.busy || keyCount >= 10" @click="openCreate">创建 Key</a-button></a-space></template>
     <p v-if="showDeleted">已删除的 Key 无法再调用，但仍可查看历史用量。</p>
     <p v-else>列表默认显示密钥前缀。可点「显示」查看并复制完整密钥，请勿分享给他人。</p>
-    <a-table :data-source="visibleKeys" :loading="state.busy && !visibleKeys.length" :pagination="false" row-key="key_id" :scroll="visibleKeys.length ? { x: 1280 } : undefined">
+    <a-table class="key-list-table" :data-source="visibleKeys" :loading="state.busy && !visibleKeys.length" :pagination="false" row-key="key_id" :scroll="visibleKeys.length ? { x: 1164 } : undefined" table-layout="fixed">
       <template #emptyText>{{ state.busy ? '正在读取…' : showDeleted ? '暂无已删除的 API Key' : '暂无 API Key' }}</template>
-      <a-table-column key="alias" data-index="alias" title="别名" />
-      <a-table-column key="credential" title="API Key" :width="260">
+      <a-table-column key="created_at" title="创建时间" :width="156"><template #default="{ record }">{{ state.formatTime(record.created_at) }}</template></a-table-column>
+      <a-table-column key="alias" data-index="alias" title="别名" :width="100" ellipsis />
+      <a-table-column key="credential" title="API Key" :width="180">
         <template #default="{ record }">
           <div class="key-list-value">
             <div class="key-list-actions">
-              <code v-if="record.prefix && revealedKeyId !== record.key_id" :title="'仅显示密钥前缀'">{{ `${record.prefix}…` }}</code>
+              <code v-if="record.prefix && revealedKeyId !== record.key_id" :title="record.prefix">{{ `${record.prefix}…` }}</code>
               <span v-else-if="!record.prefix && revealedKeyId !== record.key_id">—</span>
               <TableAction v-if="state.profile?.id && record.status !== 'revoked'" :label="revealedKeyId === record.key_id ? '隐藏完整密钥' : '显示完整密钥'"
                 :text="revealedKeyId === record.key_id ? '隐藏' : '显示'" tone="view"
@@ -104,10 +105,10 @@ function remaining(key: KeySummary) {
           </div>
         </template>
       </a-table-column>
-      <a-table-column key="created_at" title="创建时间"><template #default="{ record }">{{ state.formatTime(record.created_at) }}</template></a-table-column><a-table-column key="expires_at" title="到期"><template #default="{ record }">{{ record.expires_at ? state.formatTime(record.expires_at) : '永久' }}</template></a-table-column><a-table-column key="points" title="消耗 / 限额"><template #default="{ record }">{{ state.formatPoints(record.consumed_points) }} / {{ limitLabel(record.points_limit) }}</template></a-table-column><a-table-column key="consumed_this_month" title="本月消耗"><template #default="{ record }">{{ state.formatPoints(record.consumed_this_month) }}</template></a-table-column>
-      <a-table-column key="status" title="状态"><template #default="{ record }"><a-tag :color="record.status === 'active' ? 'green' : record.status === 'paused' ? 'orange' : 'default'">{{ keyStatusLabel[record.status] ?? record.status }}</a-tag></template></a-table-column>
-      <a-table-column key="model_access" title="授权模型"><template #default="{ record }">{{ modelAccessLabel(record) }}</template></a-table-column>
-      <a-table-column key="actions" title="操作" fixed="right" :width="190">
+      <a-table-column key="expires_at" title="到期" :width="156"><template #default="{ record }">{{ record.expires_at ? state.formatTime(record.expires_at) : '永久' }}</template></a-table-column><a-table-column key="points" title="消耗 / 限额" :width="124"><template #default="{ record }">{{ state.formatPoints(record.consumed_points) }} / {{ limitLabel(record.points_limit) }}</template></a-table-column><a-table-column key="consumed_this_month" title="本月消耗" :width="84"><template #default="{ record }">{{ state.formatPoints(record.consumed_this_month) }}</template></a-table-column>
+      <a-table-column key="status" title="状态" :width="80"><template #default="{ record }"><a-tag :color="record.status === 'active' ? 'green' : record.status === 'paused' ? 'orange' : 'default'">{{ keyStatusLabel[record.status] ?? record.status }}</a-tag></template></a-table-column>
+      <a-table-column key="model_access" title="授权模型" :width="88" ellipsis><template #default="{ record }">{{ modelAccessLabel(record) }}</template></a-table-column>
+      <a-table-column key="actions" title="操作" fixed="right" :width="196">
         <template #default="{ record }">
           <div class="key-row-actions">
              <TableAction label="查看 Key 详情" text="详情" tone="view" @click="state.viewKey(record)" />
@@ -179,15 +180,15 @@ function remaining(key: KeySummary) {
       <KeyModels v-if="state.profile?.id" ref="keyModelsPanel" external-edit link-usage :api="state.api" :owner-id="state.profile.id" :key-id="state.selectedKey.key_id" :alias="state.selectedKey.alias" :points-limit="state.selectedKey.points_limit" :revoked="state.selectedKey.status === 'revoked'" :models="state.models" :catalog-loaded="state.modelCatalogLoaded" :catalog-busy="state.busy" @reload-catalog="state.loadTab" @saved="updateKeySettings" @view-usage="state.openConfiguredModelConsumption" />
       <h3>模型积分使用情况</h3>
       <a-alert v-if="state.keyUsageError" :message="state.keyUsageError" type="error" />
-      <a-table v-else :data-source="state.keyUsage" :loading="state.busy && !state.keyUsageLoaded" :pagination="false" row-key="offering_id" :scroll="state.keyUsage.length ? { x: 440 } : undefined">
+      <a-table v-else :data-source="state.keyUsage" :loading="state.busy && !state.keyUsageLoaded" :pagination="false" row-key="offering_id" :scroll="state.keyUsage.length ? { x: 548 } : undefined" table-layout="fixed">
         <template #emptyText>这把 Key 暂无模型调用记录</template>
-        <a-table-column key="public_model_id" title="模型">
+        <a-table-column key="public_model_id" title="模型" ellipsis>
           <template #default="{ record }"><span class="model-label"><ModelIcon v-if="record.public_model_id" :model-id="record.public_model_id" :upstream="modelIcons.get(record.public_model_id)" />{{ usageModelName(record.public_model_id) }}</span></template>
         </a-table-column>
-         <a-table-column key="jobs" title="任务数"><template #default="{ record }">{{ formatBusinessNumber(record.jobs) }}</template></a-table-column>
-        <a-table-column key="charged_points" title="扣费"><template #default="{ record }">{{ state.formatPoints(record.charged_points) }}</template></a-table-column>
-         <a-table-column key="refunded_points" title="退还"><template #default="{ record }">{{ state.formatPoints(record.refunded_points) }}</template></a-table-column>
-         <a-table-column key="usage-actions" title="操作" fixed="right" :width="80"><template #default="{ record }">
+         <a-table-column key="jobs" title="任务数" :width="76"><template #default="{ record }">{{ formatBusinessNumber(record.jobs) }}</template></a-table-column>
+        <a-table-column key="charged_points" title="扣费" :width="100"><template #default="{ record }">{{ state.formatPoints(record.charged_points) }}</template></a-table-column>
+         <a-table-column key="refunded_points" title="退还" :width="100"><template #default="{ record }">{{ state.formatPoints(record.refunded_points) }}</template></a-table-column>
+         <a-table-column key="usage-actions" title="操作" fixed="right" :width="72"><template #default="{ record }">
             <TableAction v-if="record.jobs > 0" label="查看积分明细" text="明细" tone="view" :disabled="state.busy" @click="state.openKeyConsumption(record)" />
          </template></a-table-column>
       </a-table>
@@ -209,8 +210,16 @@ function remaining(key: KeySummary) {
 .key-detail { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
 .key-detail h3 { margin: 8px 0 0; font-size: 14px; font-weight: 600; }
 .key-list-value, .key-detail-credential { display: grid; gap: 6px; min-width: 0; }
-.key-list-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
-.key-row-actions { display: inline-flex; align-items: center; flex-wrap: nowrap; gap: 8px; white-space: nowrap; }
+.key-list-table { max-width: 1164px; }
+.key-list-card { min-width: 0; }
+@media (max-width: 640px) {
+  .key-list-card :deep(.ant-card-head-wrapper) { flex-wrap: wrap; gap: 4px 12px; }
+  .key-list-card :deep(.ant-card-head-title), .key-list-card :deep(.ant-card-extra) { padding-block: 8px; }
+}
+.key-list-actions { display: flex; align-items: center; flex-wrap: nowrap; gap: 4px; min-width: 0; }
+.key-list-actions code { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.key-list-actions :deep(.table-action) { flex: none; }
+.key-row-actions { display: inline-flex; align-items: center; flex-wrap: nowrap; gap: 4px; white-space: nowrap; }
 .key-row-actions :deep(.ant-btn-link) { flex: none; padding-inline: 2px; }
 .key-detail .more { justify-self: start; }
 .model-label { display: inline-flex; align-items: center; gap: 6px; overflow-wrap: anywhere; }

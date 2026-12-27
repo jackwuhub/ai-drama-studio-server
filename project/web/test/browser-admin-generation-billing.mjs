@@ -25,6 +25,7 @@ const fixture = `
     api: { async adminMediaDetail() {
       if (search.get('error') && ++detailCalls === 1) throw new Error('test failure')
       return { id: task.id, type: 'text', settlement_reason: 'missing_request_id', billing_details: {
+        current_pricing_mode: 'token', current_billing_basis: 'response_usage',
         pricing_mode: 'tiered', billing_basis: 'original_statement', usage_source: 'response', input_tokens: 13031, output_tokens: 0,
       } }
     } } }
@@ -67,6 +68,10 @@ try {
       await billing.getByText('未记录', { exact: true }).waitFor()
       await billing.getByText('生成回传', { exact: true }).waitFor()
       await billing.getByText('核实结算', { exact: true }).waitFor()
+      await billing.getByText('当前模型计费方式', { exact: true }).waitFor()
+      await billing.getByText('按 Token 计费', { exact: true }).waitFor()
+      await billing.getByText('任务计费方式', { exact: true }).waitFor()
+      await billing.getByText('分阶梯计费', { exact: true }).waitFor()
       await drawer.getByText('缺少上游请求 ID，无法自动匹配账单', { exact: true }).waitFor()
       assert.ok(await billing.evaluate(el => el.scrollWidth <= el.clientWidth))
       const close = drawer.locator('.ant-drawer-close')

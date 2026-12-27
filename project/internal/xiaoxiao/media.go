@@ -63,7 +63,7 @@ func (c *Client) DownloadImageResult(ctx context.Context, model, raw string, hos
 	if err != nil {
 		return nil, "", ErrResponse
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))
+	data, err := io.ReadAll(media.ObserveDownloadBody(ctx, resp, io.LimitReader(resp.Body, maxResponse+1)))
 	if err != nil || len(data) > maxResponse {
 		return nil, "", ErrResponse
 	}

@@ -75,9 +75,8 @@ func TestPublicCatalogProjectsPinnedPriceWithoutSupplierDetails(t *testing.T) {
 		if err != nil || hasSupplierCopy(string(encoded)) || strings.Contains(string(encoded), "pricing_rule") || strings.Contains(string(encoded), "缓存写入") {
 			t.Fatalf("unexpected public JSON: %s (%v)", encoded, err)
 		}
-		if !strings.Contains(db.query, "p.upstream_reference->'upstream_spec'->>'description'") || strings.Contains(db.query, "s.payload") ||
-			!strings.Contains(db.query, "r.max_points::text, p.pricing_rule") ||
-			activated != strings.Contains(db.query, "COALESCE(a.max_points::text,''), p.pricing_rule") {
+		if !strings.Contains(db.query, "COALESCE(o.public_description,'')") || strings.Contains(db.query, "s.payload") ||
+			!strings.Contains(db.query, currentRuleSQL) || strings.Contains(db.query, "UNION ALL") {
 			t.Fatalf("public read used unexpected price source: %s", db.query)
 		}
 	}
@@ -105,7 +104,7 @@ func TestOperatorDescriptionInPublicListAndDetail(t *testing.T) {
 		db := &publicPriceDB{activated: true, rows: makeRows()}
 		store := NewPublicStore(db)
 		items, err := store.ListPublic(t.Context(), "", nil, time.Now())
-		if err != nil || len(items) != 1 || items[0].Description != tc.want || strings.Count(db.query, "operator_public_description") != 2 {
+		if err != nil || len(items) != 1 || items[0].Description != tc.want || strings.Count(db.query, "operator_public_description") != 1 {
 			t.Fatalf("list should show %q: %+v %v", tc.want, items, err)
 		}
 		db.rows = makeRows()
@@ -168,7 +167,7 @@ func TestPublicCatalogUsesPublishedMarkupExactlyOnce(t *testing.T) {
 	}
 }
 
-func TestPublicVideoCatalogProjectsOnlyMinimumEligibleMarkedUpRate(t *testing.T) {
+func TestPublicVideoCatalogUsesSavedPlatformRateNotLegacySchedule(t *testing.T) {
 	for _, tc := range []struct{ name, resolutions, rates, markup, hold, want string }{
 		{"multiple enabled tiers", `["1080p","720p","768p"]`, `{"720p":"0.0308","768p":"0.0555","1080p":"0.1048"}`, "12.5", "0.1179", "0.03465"},
 		{"single enabled tier and exact small markup", `["768p"]`, `{"768p":"0.0555"}`, "0.000001", "0.055501", "0.055500000555"},
@@ -199,15 +198,12 @@ func TestPublicVideoCatalogProjectsOnlyMinimumEligibleMarkedUpRate(t *testing.T)
 			if err != nil || details.Price != items[0].Price {
 				t.Fatalf("detail price differs from list: %+v (%v)", details.Price, err)
 			}
-			want := xiaoxiaoStatementDisplay + TieredPublicRule
-			if tc.want != "" {
-				want = xiaoxiaoStatementDisplay + "最低 " + tc.want + " 积分 / 秒；目录估算按所选分辨率和时长计算。"
-			}
+			want := xiaoxiaoStatementDisplay + "约 " + tc.hold + " 积分 / 秒"
 			if got := details.Price; got.Rule != want || got.Unit != "second" || !got.Provisional || got.MaxPoints != "" {
 				t.Fatalf("price = %+v; want %q, provisional without accounting ceiling", got, want)
 			}
 			encoded, err := json.Marshal(details.Price)
-			if err != nil || strings.Contains(string(encoded), tc.hold) || strings.Contains(string(encoded), "markup_percent") || hasSupplierCopy(string(encoded)) {
+			if err != nil || strings.Contains(string(encoded), "markup_percent") || hasSupplierCopy(string(encoded)) {
 				t.Fatalf("unexpected public price JSON: %s (%v)", encoded, err)
 			}
 		})

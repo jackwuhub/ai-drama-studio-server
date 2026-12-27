@@ -207,37 +207,46 @@ export function lowestPricedChannel(pricing?: ChannelPricing | null) {
 }
 
 export function listingPriceSummary(offering: UpstreamOffering) {
-  // A followed text model may have catalog tariffs before a platform price is
-  // published. Keep one tier together and label it as a reference.
-  if (offering.credential_scope === 'channel:xiaoxiao' && offering.capability === 'text' &&
-      offering.xiaoxiao_markup_percent != null && !offering.pricing_rule &&
-      offering.xiaoxiao_catalog_rate_estimates?.length) {
-    const candidates = offering.xiaoxiao_catalog_rate_estimates.filter(row => row.unit === 'per_1m_tokens' &&
-      ['input', 'output'].includes(row.dimension) && nonnegativeRate(row.points) !== undefined)
-    const tier = candidates[0]?.tier
-    const rates = candidates.filter(row => row.tier === tier).map(row => ({
-      label: row.dimension === 'input' ? '输入（含缓存）' : '输出', points: row.points,
-    }))
-    if (rates.length) return { rates, unitLabel: '积分 / 百万 Token', note: '仅为目录档位参考。', provisional: true }
-  }
-  // The public catalogue projects these same persisted platform rates. Never
-  // recalculate them from draft markup, catalog groups, or an editor preview.
+  // Only the saved platform sale is used in the listing.
   const rule = offering.pricing_rule
   const rates: { label: string; points: string }[] = []
-  if (offering.xiaoxiao_provisional_price && offering.capability !== 'text') {
-    const starting = catalogStartingPrice(offering)
-    if (starting) return starting
-  }
   if (rule?.unit === 'tiered' || offering.status === 'published' && offering.published_tiered_estimate) {
     const { unitLabel, rates, note } = publicPriceView({ unit: 'tiered', rule: '',
       tiered_estimate: offering.status === 'published' ? offering.published_tiered_estimate : undefined })
     return { unitLabel, rates, note }
   }
-  if (!rule || !Object.hasOwn(priceFields, rule.unit)) return catalogStartingPrice(offering) ?? { rates, unitLabel: '', note: '暂无平台售价' }
+  if (!rule || !Object.hasOwn(priceFields, rule.unit)) return { rates, unitLabel: '', note: '暂无平台售价' }
   const { unit } = rule
   const unitLabel = { request: '积分 / 次', image: '积分 / 张', second: '积分 / 秒', token: '积分 / 百万 Token', tiered: '' }[unit]
   if (isVideoUpscale(offering)) {
     return { rates, unitLabel: '', note: '按实际用量结算' }
+  }
+  if (rule.additive_prices && unit !== 'token') {
+    const base = unit === 'second' ? rule.per_second : unit === 'image' ? rule.per_image : rule.per_request
+    const micros = (s?: string): bigint | undefined => {
+      if (!s || !/^\d+(?:\.\d{1,6})?$/.test(s)) return undefined
+      const [whole, fraction = ''] = s.split('.')
+      return BigInt(whole) * 1000000n + BigInt(fraction.padEnd(6, '0'))
+    }
+    let low = micros(base), high = low
+    if (low !== undefined && high !== undefined) {
+      for (const dimension of rule.additive_prices.dimensions) {
+        if (dimension.field === 'reference_video_seconds') {
+          const rate = micros(dimension.rate)
+          if (rate === undefined) return { rates: [], unitLabel, note: '价格配置未完成' }
+          high += rate * 120n
+        } else {
+          const values = Object.values(dimension.rates ?? {}).map(micros)
+          if (!values.length || values.some(value => value === undefined)) return { rates: [], unitLabel, note: '价格配置未完成' }
+          const valid = values as bigint[]
+          low += valid.reduce((a, b) => a < b ? a : b)
+          high += valid.reduce((a, b) => a > b ? a : b)
+        }
+      }
+      const decimal = (n: bigint) => (n / 1000000n).toString() + '.' + (n % 1000000n).toString().padStart(6, '0')
+      return { rates: [{ label: '最低档', points: decimal(low).replace(/\.?0+$/, '') || '0' }],
+        unitLabel, note: low === high ? '按参数累计' : '按参数累计，最高 ' + decimal(high) }
+    }
   }
   for (const field of availablePriceFields(rule)) {
     const raw = rule[field]
@@ -246,43 +255,61 @@ export function listingPriceSummary(offering: UpstreamOffering) {
     if (points !== undefined) rates.push({ label: unit === 'token' ? priceFieldLabels[field].replace(' / 百万 Token', '') : '参考价', points })
   }
   return rates.length ? { rates, unitLabel, note: '' }
-    : catalogStartingPrice(offering) ?? { rates, unitLabel, note: '按实际用量结算；暂无法提供价格预估' }
+    : { rates, unitLabel, note: '按实际用量结算；暂无法提供价格预估' }
 }
 
-function catalogStartingPrice(offering: UpstreamOffering) {
-  if (!offering.xiaoxiao_catalog_rate_estimates?.length) return
-  const starting = xiaoxiaoCatalogStartingRate(offering)
-  return starting ? { rates: [{ label: '最低档', points: starting.points }], unitLabel: starting.unitLabel,
-    note: '仅为目录最低档参考，不代表已生效售价或本次扣费。', provisional: true, historical: offering.xiaoxiao_catalog_price_stale === true }
-    : undefined
+// Format saved tariffs without rounding away small prices. Dynamic tariffs
+// without a known upper bound retain their existing starting-price display.
+export function listingPriceRange(offering: UpstreamOffering) {
+  const summary = listingPriceSummary(offering)
+  const rule = offering.pricing_rule
+  if (!rule || !summary.unitLabel || rule.unit === 'tiered' || offering.published_tiered_estimate && offering.status === 'published')
+    return { ...summary, range: undefined }
+  const scale = 10n ** 14n
+  function parse(value?: string): bigint | undefined {
+    if (typeof value !== 'string' || !/^\d+(?:\.\d{1,14})?$/.test(value)) return
+    const [whole, fraction = ''] = value.split('.')
+    return BigInt(whole!) * scale + BigInt(fraction.padEnd(14, '0'))
+  }
+  function format(value: bigint) {
+    const fraction = (value % scale).toString().padStart(14, '0').replace(/0+$/, '')
+    return (value / scale).toString() + (fraction ? '.' + fraction : '')
+  }
+  function result(low: bigint, high: bigint) {
+    return { ...summary, range: format(low) + (low === high ? '' : '–' + format(high)) }
+  }
+  const bounds = (values: (bigint | undefined)[]) => {
+    if (!values.length || values.some(value => value === undefined)) return
+    const valid = values as bigint[]
+    return [valid.reduce((a, b) => a < b ? a : b), valid.reduce((a, b) => a > b ? a : b)] as const
+  }
+  if (rule.media_prices?.rows.length) {
+    const pair = bounds(rule.media_prices.rows.map(row => parse(row.rate)))
+    return pair ? result(...pair) : { ...summary, range: undefined }
+  }
+  if (rule.additive_prices && rule.unit !== 'token') {
+    const base = parse(rule.unit === 'second' ? rule.per_second : rule.unit === 'image' ? rule.per_image : rule.per_request)
+    if (base === undefined) return { ...summary, range: undefined }
+    let low = base, high = base
+    for (const dimension of rule.additive_prices.dimensions) {
+      if (dimension.field === 'reference_video_seconds') {
+        const rate = parse(dimension.rate)
+        if (rate === undefined) return { ...summary, range: undefined }
+        high += rate * 120n
+      } else {
+        const pair = bounds(Object.values(dimension.rates ?? {}).map(parse))
+        if (!pair) return { ...summary, range: undefined }
+        low += pair[0]
+        high += pair[1]
+      }
+    }
+    return result(low, high)
+  }
+  const pair = bounds(summary.rates.map(rate => parse(rate.points)))
+  return pair ? result(...pair) : { ...summary, range: undefined }
 }
 
-function xiaoxiaoCatalogStartingRate(offering: UpstreamOffering) {
-  if (offering.credential_scope !== 'channel:xiaoxiao' || offering.capability === 'text' ||
-      !offering.xiaoxiao_markup_percent || !offering.xiaoxiao_catalog_rate_estimates?.length) return
-  const video = offering.capability === 'video_generation'
-  const candidates = offering.xiaoxiao_catalog_rate_estimates.filter(row =>
-    (video ? row.dimension === 'generation' && ['per_second', 'per_request'].includes(row.unit)
-      : (row.dimension === 'image_output' && row.unit === 'per_image') || (row.dimension === 'generation' && row.unit === 'per_request')) &&
-    row.points !== undefined && /^(?:0|[1-9]\d{0,17})(?:\.\d{1,20})?$/.test(row.points) &&
-    /[1-9]/.test(row.points))
-  if (!candidates.length) return
-  // Compare prices only within the same unit. Fixed request fees and
-  // per-second generation rates are separate components.
-  const unit = candidates.some(row => row.unit === 'per_second') ? 'per_second'
-    : candidates.some(row => row.unit === 'per_request') ? 'per_request' : 'per_image'
-  const comparable = candidates.filter(row => row.unit === unit)
-  const points = comparable.reduce((lowest, row) => decimalCompare(row.points, lowest) < 0 ? row.points : lowest, comparable[0]!.points)
-  return { points, unitLabel: `积分 / ${unit === 'per_second' ? '秒' : unit === 'per_request' ? '次' : '张'}` }
-}
 
-function decimalCompare(left: string, right: string) {
-  const [leftWhole, leftFraction = ''] = left.split('.')
-  const [rightWhole, rightFraction = ''] = right.split('.')
-  const a = BigInt(leftWhole!) * 10n ** BigInt(Math.max(leftFraction.length, rightFraction.length)) + BigInt(leftFraction.padEnd(Math.max(leftFraction.length, rightFraction.length), '0') || '0')
-  const b = BigInt(rightWhole!) * 10n ** BigInt(Math.max(leftFraction.length, rightFraction.length)) + BigInt(rightFraction.padEnd(Math.max(leftFraction.length, rightFraction.length), '0') || '0')
-  return a < b ? -1 : a > b ? 1 : 0
-}
 
 export function compareChannelPrices(before?: ChannelPricing | null, after?: ChannelPricing | null) {
   const rates = new Map<string, { group: string; field: PriceField; before?: string; after?: string }>()
@@ -333,9 +360,6 @@ export function publicationBlocker(offering?: UpstreamOffering) {
   if (offering?.credential_scope === 'channel:xiaoxiao' && ['draft', 'unpublished'].includes(offering.status)) return ''
   if (offering?.can_publish === true) return ''
   if (offering?.can_publish === false && offering.publication_issue?.trim()) return offering.publication_issue
-  if (offering?.xiaoxiao_markup_percent != null && !availablePriceFields(offering.pricing_rule).length) {
-    return '加价已保存，尚无可用于上架的售价；请刷新后核对上架状态。'
-  }
   if (!offering?.pricing_rule) return '请先保存平台售价。'
   if ((!offering.current_configuration_revision && !offering.price_version_id) || offering.price_ready !== true) return '平台售价未就绪，请核对并重新保存平台售价。'
   return offering.publication_issue || '服务端尚未确认可上架，请刷新后核对。'

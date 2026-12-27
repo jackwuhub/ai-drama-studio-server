@@ -64,7 +64,6 @@ type Service struct {
 	billingQueue             chan pendingDispatch
 	xiaoxiaoStatus           xiaoxiaoStatusCache
 	admissions               admissionGate
-	parallelAdmissions       parallelAdmissionGate
 }
 
 // Billing notifications are an optimization. The database scan recovers work
@@ -169,6 +168,8 @@ type SkillContext struct {
 }
 
 type SubmitRequest struct {
+	recognitionKey                                              string
+	autoContinuity                                              bool
 	UserID, KeyID, ModelID, Capability, QuoteID, IdempotencyKey string
 	AcceptedModel                                               models.AcceptedModel `json:"-"` // ModelID remains the fingerprint input.
 	Body                                                        json.RawMessage
@@ -241,6 +242,7 @@ type dispatchContract struct {
 	PlatformUpscaleFPS          []int                                 `json:"platform_upscale_fps"`
 	MaxOutputTokens             uint64                                `json:"activation_max_output_tokens"`
 	XiaoxiaoUnlimitedTextOutput bool                                  `json:"xiaoxiao_unlimited_text_output"`
+	PlatformUnlimitedTextOutput bool                                  `json:"platform_text_unlimited_output"`
 	DefaultOutputTokens         uint64                                `json:"platform_text_default_output_tokens"`
 	TextWireProtocol            string                                `json:"text_wire_protocol"`
 	TextWireProtocols           []string                              `json:"text_wire_protocols"`
@@ -294,7 +296,7 @@ func readDispatchContract(d dispatchRecord, diagnostic bool) (dispatchContract, 
 	if statement && (d.Scope != models.XiaoxiaoCatalogScope || d.XiaoxiaoTerms == nil && !diagnostic) {
 		return contract, models.AICostUSDPricing{}, ErrAdmission
 	}
-	localResponse := d.Scope == models.XiaoxiaoCatalogScope && contract.BillingMode == models.BillingResponseUsage
+	localResponse := (d.Scope == models.XiaoxiaoCatalogScope || contract.PlatformOwned) && contract.BillingMode == models.BillingResponseUsage
 	if contract.XiaoxiaoVideo != nil {
 		frameUploads := contract.XiaoxiaoVideo.FramesOnly && contract.MediaInputTransport == "url" &&
 			len(contract.PlatformVideoUploads) > 0 && contract.PlatformVideoUploads["start_frame"].Required &&
@@ -354,7 +356,7 @@ func readDispatchContract(d dispatchRecord, diagnostic bool) (dispatchContract, 
 	if !localResponse && !statement && (contract.Billing.Group == "" || contract.Billing.QuotaPerUSD == 0 || !models.MatchesAICostExitScope(d.Scope, d.Capability, contract.Billing.Group)) {
 		return contract, models.AICostUSDPricing{}, ErrAdmission
 	}
-	if contract.DefaultOutputTokens != 0 && (d.Capability != "text" || contract.PlatformTextVersion < 1 || !contract.XiaoxiaoUnlimitedTextOutput && contract.DefaultOutputTokens > contract.MaxOutputTokens) {
+	if contract.DefaultOutputTokens != 0 && (d.Capability != "text" || contract.PlatformTextVersion < 1 || !contract.XiaoxiaoUnlimitedTextOutput && !contract.PlatformUnlimitedTextOutput && contract.DefaultOutputTokens > contract.MaxOutputTokens) {
 		return contract, models.AICostUSDPricing{}, ErrAdmission
 	}
 	if temp := contract.XiaoxiaoTemperatureDefault; temp != nil && (!localResponse && !statement || d.Capability != "text" || *temp < 0 || *temp > 2) {
@@ -485,7 +487,7 @@ func applyActivationTextLimit(body map[string]json.RawMessage, limit uint64) err
 // is absent the provider chooses its default. Historical activation ceilings
 // are retained in snapshots for audit and do not constrain these requests.
 func applyPlatformTextOutputLimits(scope string, protocol TextProtocol, body map[string]json.RawMessage, contract dispatchContract) (bool, error) {
-	if scope == models.XiaoxiaoCatalogScope {
+	if contract.PlatformUnlimitedTextOutput && contract.MaxOutputTokens == 0 || scope == models.XiaoxiaoCatalogScope && !contract.PlatformOwned {
 		return false, nil
 	}
 	if err := applyPublishedTextDefault(protocol, body, contract.DefaultOutputTokens); err != nil {
@@ -848,6 +850,13 @@ func assembleTextSkill(ctx context.Context, manuals stageAssembler, skill SkillC
 }
 
 func (s *Service) Submit(ctx context.Context, req SubmitRequest, emit func([]byte) error) (SubmitResult, error) {
+	if s != nil && s.DB != nil && needsContinuityRecognition(req) {
+		matched, err := s.recognizeContinuity(ctx, req, emit)
+		if err != nil {
+			return SubmitResult{}, err
+		}
+		req.autoContinuity = matched
+	}
 	return s.submit(ctx, nil, req, emit)
 }
 
@@ -858,6 +867,16 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 	body, admission, err := prepareGeneration(req)
 	if err != nil {
 		return SubmitResult{}, err
+	}
+	if req.CreativeContext != nil {
+		stage := req.CreativeContext.Stage
+		if stage == "" && req.Skill != nil {
+			stage = req.Skill.Stage
+		}
+		req.CreativeContext, err = resolveWailsContext(req.CreativeContext, stage)
+		if err != nil {
+			return SubmitResult{}, err
+		}
 	}
 	var referenceSnapshots map[string][]byte
 	if admission.referenceVideoPresent {
@@ -874,7 +893,6 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 			}
 		}
 	}
-	admission.textStream = req.Capability == "text" && bytes.Equal(body["stream"], []byte("true"))
 	if exit, ok := s.upstreamClients(models.XiaoxiaoCatalogScope); ok && exit.XiaoxiaoStatement != nil {
 		admission.xiaoxiaoQuotaPerCNY = exit.XiaoxiaoQuotaPerCNY
 		// A transient startup check failure must not disable all subsequent
@@ -909,48 +927,10 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 		delete(body, "image")
 	}
 	finishAdmission := func() {}
-	var job PostpayJob
-	// Text with no hold and an unlimited Key can admit concurrently. If the
-	// contract or Key requires exclusive accounting, restart before any write.
-	if tx == nil && req.Capability == "text" && req.KeyID != "" && !admission.textStream {
-		release, wait, gateErr := s.parallelAdmissions.acquire(ctx)
-		if gateErr != nil {
-			return SubmitResult{}, gateErr
-		}
-		started := time.Now()
-		var once sync.Once
-		fastFinish := func() {
-			once.Do(func() {
-				release()
-				s.admissions.observe(req.Capability, wait, time.Since(started))
-			})
-		}
-		fastTx, beginErr := s.DB.Begin(ctx)
-		if beginErr != nil {
-			fastFinish()
-			return SubmitResult{}, beginErr
-		}
-		fastRequest := admission
-		fastRequest.parallelText = true
-		job, err = (Store{}).AdmitPostpayTx(ctx, fastTx, fastRequest)
-		if errors.Is(err, errSerialAdmission) {
-			_ = fastTx.Rollback(context.WithoutCancel(ctx))
-			fastFinish()
-		} else if err != nil {
-			_ = fastTx.Rollback(context.WithoutCancel(ctx))
-			fastFinish()
-			return SubmitResult{}, err
-		} else {
-			tx = fastTx
-			admission = fastRequest
-			finishAdmission = fastFinish
-			defer finishAdmission()
-			defer fastTx.Rollback(context.WithoutCancel(ctx))
-		}
-	}
 	if tx == nil {
 		// Wait before acquiring a pool connection. The database remains the
-		// authority for wallet and key locks across processes.
+		// authority for wallet and key locks across processes. Text admissions
+		// now write a hold, so they also take the exclusive accounting path.
 		release, wait, err := s.admissions.acquire(ctx, strings.ToLower(req.UserID))
 		if err != nil {
 			return SubmitResult{}, err
@@ -971,11 +951,9 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 		}
 		defer tx.Rollback(context.WithoutCancel(ctx))
 	}
-	if !admission.parallelText {
-		job, err = (Store{}).AdmitPostpayTx(ctx, tx, admission)
-		if err != nil {
-			return SubmitResult{}, err
-		}
+	job, err := (Store{}).AdmitPostpayTx(ctx, tx, admission)
+	if err != nil {
+		return SubmitResult{}, err
 	}
 	r := repository{tx: tx}
 	if job.Replayed {
@@ -987,6 +965,11 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 			return SubmitResult{}, ErrAdmission
 		}
 		return d.result(true), nil
+	}
+	if req.recognitionKey != "" {
+		if err := r.attachContinuityChild(ctx, req.recognitionKey, job.JobID); err != nil {
+			return SubmitResult{}, err
+		}
 	}
 	if s.XiaoxiaoOnly && job.CredentialScope != models.XiaoxiaoCatalogScope {
 		return SubmitResult{}, ErrAdmission
@@ -1012,7 +995,11 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 	contract.ResponseUnit = job.Price.Rule.Unit
 	validBilling := models.SupportsDispatchBilling(req.Capability, upstreamPrice.Unit(), d.LedgerPriced)
 	if responseBilling {
-		validBilling = job.Price.Rule.Unit == contract.xiaoxiaoBillingUnit(req.Capability)
+		if contract.PlatformOwned {
+			validBilling = models.SupportsResponseBilling(req.Capability, job.Price.Rule.Unit)
+		} else {
+			validBilling = job.Price.Rule.Unit == contract.xiaoxiaoBillingUnit(req.Capability)
+		}
 	}
 	if statementBilling {
 		validBilling = models.SupportsResponseBilling(req.Capability, job.Price.Rule.Unit) || req.Capability == "text" && job.Price.Rule.Unit == pricing.Tiered
@@ -1116,7 +1103,7 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 	if contract.XiaoxiaoVideo != nil && videoWithContract == nil {
 		return SubmitResult{}, ErrServiceUnavailable
 	}
-	if contract.XiaoxiaoConfiguredVideo {
+	if contract.XiaoxiaoConfiguredVideo || platformOwnedXiaoxiaoVideo(d, contract) {
 		if _, ok := clients.Media.(xiaoxiaoConfiguredVideoUpstream); !ok {
 			return SubmitResult{}, ErrServiceUnavailable
 		}
@@ -1141,6 +1128,11 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 			return SubmitResult{}, ErrServiceUnavailable
 		}
 		if err := applyGenerationSkill(ctx, skills.ManualStore{DB: tx}, body, req, &skillTrace); err != nil {
+			return SubmitResult{}, err
+		}
+	}
+	if req.autoContinuity {
+		if err := prependSkillInstruction(body, req.TextProtocol, continuityInstruction); err != nil {
 			return SubmitResult{}, err
 		}
 	}
@@ -1200,7 +1192,7 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 					return SubmitResult{}, ErrStoreInput
 				}
 			}
-		} else if !contract.XiaoxiaoConfiguredVideo {
+		} else if !contract.XiaoxiaoConfiguredVideo && !platformOwnedXiaoxiaoVideo(d, contract) {
 			validationBody := body
 			if contract.XiaoxiaoVideo != nil && contract.XiaoxiaoVideo.FramesOnly {
 				validationBody = maps.Clone(body)
@@ -1241,10 +1233,11 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 			return SubmitResult{}, err
 		}
 	}
-	if upstreamWire == wireOpenAIResponses && ((req.TextProtocol != TextResponses && req.TextProtocol != TextOpenAI) || !d.LedgerPriced) {
+	platformBilling := contract.PlatformOwned && responseBilling
+	if upstreamWire == wireOpenAIResponses && ((req.TextProtocol != TextResponses && req.TextProtocol != TextOpenAI) || !d.LedgerPriced && !platformBilling) {
 		return SubmitResult{}, ErrAdmission
 	}
-	if upstreamWire == wireGeminiText && ((req.TextProtocol != TextGemini && req.TextProtocol != TextOpenAI) || !d.LedgerPriced || !textstream.ValidGeminiModel(job.UpstreamModel)) {
+	if upstreamWire == wireGeminiText && ((req.TextProtocol != TextGemini && req.TextProtocol != TextOpenAI) || !d.LedgerPriced && !platformBilling || !textstream.ValidGeminiModel(job.UpstreamModel)) {
 		return SubmitResult{}, ErrAdmission
 	}
 	if req.TextProtocol != "" {
@@ -1330,7 +1323,7 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 		}
 	}
 	if upstreamWire == wireAnthropic {
-		if !d.LedgerPriced {
+		if !d.LedgerPriced && !platformBilling {
 			return SubmitResult{}, ErrStoreInput
 		}
 		if !textWire.nativeAnthropic && textstream.ValidateMessages(payload) != nil {
@@ -1415,13 +1408,15 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 		}
 	})
 	var img upstreammedia.ImageResult
-	var batchImages [][]byte
 	var text textstream.Result
 	var videoHTTPStatus int
 	var videoErrorBody []byte
 	var textOutputErr error
 	var upstreamStatus, failureCode string
 	var textResponseSeen, textDeliveryFailed, runningRecorded bool
+	if d.Capability != "text" && s.ResultAssets != nil {
+		s.recordProgress(work, d.JobID, "generating", nil, true)
+	}
 	switch d.Capability {
 	case "text":
 		var onForwarded func()
@@ -1515,7 +1510,7 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 				return SubmitResult{}, ErrServiceUnavailable
 			}
 			video, err = native.SubmitNativeVideo(work, payload)
-		} else if contract.XiaoxiaoConfiguredVideo {
+		} else if contract.XiaoxiaoConfiguredVideo || platformOwnedXiaoxiaoVideo(d, contract) {
 			client, ok := clients.Media.(xiaoxiaoConfiguredVideoUpstream)
 			if !ok {
 				return SubmitResult{}, ErrServiceUnavailable
@@ -1575,10 +1570,9 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 				"cause", mediaSubmissionDiagnostic(submitErr), "has_upstream_request_id", d.RequestID != "", "has_upstream_task_id", d.TaskID != "")
 		}
 	}
-	var hostedImage, imageHostingFailed bool
-	if submitErr == nil && d.Scope == models.XiaoxiaoCatalogScope && (d.Capability == "image_generation" || d.Capability == "image_edit") {
+	var imageHostingFailed bool
+	if submitErr == nil && (d.Capability == "image_generation" || d.Capability == "image_edit") {
 		if stored, storeErr := s.storeGeneratedImages(work, req.UserID, d.JobID, img); storeErr == nil {
-			hostedImage = len(img.ImageBytes()) > 0
 			img = stored
 		} else {
 			imageHostingFailed = len(img.ImageBytes()) > 0
@@ -1607,44 +1601,46 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 		if statementBilling && d.Capability == "text" && (textOutputErr != nil || textDeliveryFailed || !textResponseSeen) && !completedXiaoxiaoStream {
 			observation, observationErr = nil, ErrEvidence
 		}
-		if observationErr == nil && observation != nil && d.Scope == models.XiaoxiaoCatalogScope && (d.Capability == "image_generation" || d.Capability == "image_edit") && len(img.ImageBytes()) > 0 {
-			// Verify the delivered image itself. Providers can return fixed pixel
-			// dimensions even when a different size was requested.
-			result := img.ImageBytes()
-			mime, fetchErr := media.ValidateImage(result)
-			if len(result) == 0 {
-				result, mime, fetchErr = downloadBoundImage(work, d.Model, observation.Reference, contract.ResultHosts, clients.Media)
-			}
-			width, height := media.ImageSize(result, mime)
-			if fetchErr != nil || width == 0 || height == 0 {
-				slog.WarnContext(work, "generation image result unverified", "job_id", d.JobID,
-					"download_failed", fetchErr != nil, "result_width", width, "result_height", height)
-				observation, observationErr = nil, ErrEvidence
-			} else {
-				observation.ResultWidth, observation.ResultHeight = width, height
-				if (contract.XiaoxiaoImageBatchMax > 0 || job.Price.Rule.Unit == pricing.Image) && req.rawMedia != "" {
-					batchImages = append(batchImages, result)
-					total := len(result)
-					for _, output := range img.AdditionalImages() {
-						data := output.Bytes
-						if len(data) == 0 {
-							data, _, fetchErr = downloadBoundImage(work, d.Model, output.Reference, contract.ResultHosts, clients.Media)
-						}
-						total += len(data)
-						if _, err := media.ValidateImage(data); fetchErr != nil || err != nil || total > 64<<20 {
-							observation, observationErr, batchImages = nil, ErrEvidence, nil
-							break
-						}
-						batchImages = append(batchImages, data)
-					}
-				}
-			}
-		}
+
 		if observationErr != nil && d.TaskID == "" {
 			d.Status, callStatus = "submit_unknown", "unknown"
 		}
 	}
-	if statementBilling && observation != nil {
+	// Preserve the verified image response before downloading its resources.
+	// The same pending record lets billing proceed and delivery retry independently.
+	var pendingImage *observedGeneration
+	if observation != nil && (d.Capability == "image_generation" || d.Capability == "image_edit") {
+		sources := imageSources(img)
+		if len(sources) == 0 || len(sources) > 16 {
+			observation, observationErr = nil, ErrEvidence
+		} else if statementBilling {
+			observation.ImageCachePending = true
+			observation.ImageSources = sources
+			observation.Reference, observation.URLDelivered = "", false
+			pendingImage = observation
+		} else {
+			cacheCtx, stopCache := context.WithTimeout(work, 8*time.Second)
+			links, expiry, cacheErr := s.cacheImageOutputs(cacheCtx, req.UserID, d.JobID, sources,
+				func(ctx context.Context, source string) ([]byte, error) {
+					data, _, err := downloadBoundImage(ctx, d.Model, source, contract.ResultHosts, clients.Media)
+					return data, err
+				})
+			stopCache()
+			if cacheErr == nil {
+				observation.setHostedImages(links, expiry)
+				if data, mime, readErr := s.ResultAssets.ReadResult(links[0]); readErr == nil {
+					observation.ResultWidth, observation.ResultHeight = media.ImageSize(data, mime)
+				}
+			} else {
+				observation.ImageCachePending = true
+				observation.ImageSources = sources
+				observation.Reference = ""
+				observation.URLDelivered = false
+				slog.WarnContext(work, "generated image cache deferred", "job_id", d.JobID)
+			}
+		}
+	}
+	if statementBilling && observation != nil && !observation.ImageCachePending {
 		// Delivery is complete even while the statement is still pending.
 		d.Status, callStatus = string(Succeeded), "succeeded"
 	}
@@ -1667,10 +1663,6 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 		}
 		return d.result(false), ErrReconciliation
 	}
-	if observation != nil {
-		logGenerationResponse(work, d, job.Price.ID, string(job.Price.Rule.Unit), responseAt, observation)
-	}
-
 	if observation != nil {
 		logGenerationResponse(work, d, job.Price.ID, string(job.Price.Rule.Unit), responseAt, observation)
 	}
@@ -1706,6 +1698,17 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 	if statementBilling && (d.RequestID != "" || d.TaskID != "") {
 		s.queueXiaoxiaoBilling(req.UserID, d.JobID)
 	}
+	if pendingImage != nil {
+		// Best-effort fast delivery preserves the synchronous image API. The
+		// persisted response already lets the billing worker proceed.
+		cacheCtx, stopCache := context.WithTimeout(work, 8*time.Second)
+		if cached, cacheErr := s.finishPendingImageCache(cacheCtx, req.UserID, d, *pendingImage, contract, clients); cacheErr == nil {
+			observation, d.Status = &cached, string(Succeeded)
+		} else {
+			slog.WarnContext(work, "generated image cache deferred", "job_id", d.JobID)
+		}
+		stopCache()
+	}
 	if submitErr != nil || observationErr != nil {
 		result := d.result(false)
 		result.UpstreamHTTPStatus, result.UpstreamErrorBody = upstreamHTTPStatus, bytes.Clone(upstreamErrorBody)
@@ -1725,27 +1728,28 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 	if textOutputErr != nil {
 		return result, textOutputErr
 	}
-	result.TextProtocolComplete = req.TextProtocol != "" && text.Complete
-	if observation != nil && (d.Capability == "image_generation" || d.Capability == "image_edit") {
-		for _, output := range append([]upstreammedia.ImageOutput{{Reference: img.ResultReference()}}, img.AdditionalImages()...) {
-			if output.Reference != "" {
-				result.ImageURLs = append(result.ImageURLs, output.Reference)
-			}
-		}
+	result.TextProtocolComplete = text.Complete
+	if observation != nil && !observation.ImageCachePending {
+		result.ImageURLs = append(result.ImageURLs, observation.HostedImages...)
 	}
-	if hostedImage && len(img.AdditionalImages()) == 0 && (req.rawMedia == RawImageGeneration || req.rawMedia == RawImageEdit) {
+	if observation != nil && !observation.ImageCachePending &&
+		(req.rawMedia == RawImageGeneration || req.rawMedia == RawImageEdit) {
 		var options map[string]json.RawMessage
 		_ = json.Unmarshal(req.Body, &options)
 		var format string
 		_ = json.Unmarshal(options["response_format"], &format)
-		if format != "b64_json" {
-			batchImages = nil
+		if format == "b64_json" {
+			for _, link := range observation.HostedImages {
+				data, _, readErr := s.ResultAssets.ReadResult(link)
+				if readErr != nil {
+					result.InlineImages = nil
+					return result, readErr
+				}
+				result.InlineImages = append(result.InlineImages, data)
+			}
 		}
 	}
-	if observation != nil && len(batchImages) > 0 {
-		result.InlineImages = batchImages
-	}
-	if observation != nil && observation.InlineResponse {
+	if observation != nil && !observation.ImageCachePending && observation.InlineResponse {
 		result.InlineImage = img.ImageBytes()
 	}
 	// The durable observation is picked up by the reconciliation worker.
@@ -1874,6 +1878,13 @@ func (s *Service) lookup(ctx context.Context, userID, keyID, jobID string, conte
 		return dispatchRecord{}, err
 	}
 	defer tx.Rollback(context.WithoutCancel(ctx))
+	internal, err := (repository{tx: tx}).isContinuityChild(ctx, jobID)
+	if err != nil {
+		return dispatchRecord{}, err
+	}
+	if internal {
+		return dispatchRecord{}, jobs.ErrNotFound
+	}
 	return (repository{tx: tx}).readDispatch(ctx, userID, keyID, jobID, content)
 }
 
@@ -1881,6 +1892,13 @@ func (d dispatchRecord) result(replayed bool) SubmitResult {
 	result := SubmitResult{JobID: d.JobID, Status: d.Status, Replayed: replayed}
 	if d.Downloadable {
 		result.Output = json.RawMessage(`{"download_available":true}`)
+		if d.Capability == "image_generation" || d.Capability == "image_edit" {
+			var observation observedGeneration
+			if json.Unmarshal(d.Observation, &observation) == nil && !observation.ImageCachePending &&
+				observation.HostedExpires != nil && observation.HostedExpires.After(time.Now()) {
+				result.ImageURLs = append(result.ImageURLs, observation.HostedImages...)
+			}
+		}
 		if d.Capability == "video_generation" {
 			var observation observedGeneration
 			if json.Unmarshal(d.Observation, &observation) == nil && observation.HostedExpires != nil && observation.HostedExpires.After(time.Now()) {
@@ -1931,7 +1949,7 @@ func textUsage(result textstream.Result) (pricing.Usage, error) {
 }
 
 // storeGeneratedImages persists decoded images and retains bytes for explicit
-// base64 responses. URLs supplied by the upstream are left unchanged.
+// base64 responses. Remote URLs are subsequently handled by the image cache.
 func (s *Service) storeGeneratedImages(ctx context.Context, owner, job string, img upstreammedia.ImageResult) (upstreammedia.ImageResult, error) {
 	outputs := append([]upstreammedia.ImageOutput{{Reference: img.ResultReference(), Bytes: img.ImageBytes()}}, img.AdditionalImages()...)
 	var uploads []tempassets.Upload

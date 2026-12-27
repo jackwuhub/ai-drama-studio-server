@@ -43,8 +43,9 @@ func (r repository) lockPostpayJob(ctx context.Context, req PostpaySettlementReq
 		LEFT JOIN public.price_versions p ON `+dispatchPriceJoinSQL+`
 		WHERE j.id=$1 AND j.user_id=$2 AND c.id=$3 AND j.reservation_id IS NULL
 		AND `+dispatchPriceAvailableSQL+` AND (j.reserved_points=0 OR (j.capability='text' AND j.reserved_points=1) OR `+dispatchLedgerPricedSQL+` OR COALESCE(p.billing_unit,`+jobBillingSnapshotSQL+`->>'billing_unit')='request'
-			OR (c.provider='xiaoxiao' AND c.credential_scope='channel:xiaoxiao' AND j.capability IN ('video_generation','image_generation','image_edit')
-			AND `+dispatchPriceSourceSQL+`->>'provider'='xiaoxiao' AND `+dispatchResponsePricedSQL+`
+			OR (j.capability IN ('video_generation','image_generation','image_edit')
+			AND (`+dispatchPriceSourceSQL+`->>'provider'='platform' OR
+			 (c.provider='xiaoxiao' AND c.credential_scope='channel:xiaoxiao' AND `+dispatchPriceSourceSQL+`->>'provider'='xiaoxiao')) AND `+dispatchResponsePricedSQL+`
 			AND COALESCE(p.billing_unit,`+jobBillingSnapshotSQL+`->>'billing_unit') IN ('second','image')))
 		AND c.request_fingerprint=j.request_fingerprint
 		AND (c.upstream_request_id IS NULL OR j.upstream_request_id IS NULL OR c.upstream_request_id=j.upstream_request_id)

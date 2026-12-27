@@ -5,6 +5,17 @@ import { adminBillingLabel, adminBillingOptions, operatorBillingRows, operatorSe
 
 const rowsByLabel = (type, detail) => Object.fromEntries(operatorBillingRows(type, detail).map(({ label, value }) => [label, value]))
 
+test('current model configuration is shown separately from historical task evidence', () => {
+  assert.deepEqual(rowsByLabel('video', {
+    current_pricing_mode: 'second', current_billing_basis: 'response_usage',
+    pricing_mode: 'request', billing_basis: 'original_statement', statement_confirmed: true,
+  }), {
+    当前模型计费方式: '按秒计费', 当前模型计费依据: '回传计费',
+    任务计费方式: '按次计费', 结算依据: '核实结算', 原单账单: '已核对',
+  })
+  assert.deepEqual(rowsByLabel('image', { current_pricing_mode: 'unknown', pricing_mode: 'image' }), { 计费方式: '按张计费' })
+})
+
 test('operator detail preserves exact token counts and distinguishes response from statement evidence', () => {
   const detail = { pricing_mode: 'tiered', billing_basis: 'original_statement', usage_source: 'response', input_tokens: 13031, output_tokens: 58, total_tokens: 13089 }
   const initial = rowsByLabel('text', detail)

@@ -101,8 +101,11 @@ func TestOfficialImageDownloadRestrictsCredentialsAndRedirects(t *testing.T) {
 		}
 		resp := fixtureResponse(http.StatusOK, pixels.String())
 		resp.Header.Set("Content-Type", "image/png")
+		resp.ContentLength = int64(pixels.Len())
 		return resp, nil
 	})
+	var received [][2]int64
+	work := media.WithDownloadProgress(t.Context(), func(n, total int64) { received = append(received, [2]int64{n, total}) })
 	hosts := []string{"xiaoxiao.lat", "api.xiaoxiao.lat"}
 	for _, raw := range []string{"http://xiaoxiao.lat/image", "https://xiaoxiao.lat:443/image", "https://user@xiaoxiao.lat/image", "https://cdn.fixture.com/image"} {
 		if _, _, err := c.DownloadImageResult(t.Context(), "model", raw, hosts); err == nil {
@@ -112,11 +115,18 @@ func TestOfficialImageDownloadRestrictsCredentialsAndRedirects(t *testing.T) {
 	if calls != 0 {
 		t.Fatal("invalid origin contacted")
 	}
-	if data, typ, err := c.DownloadImageResult(t.Context(), "model", "https://xiaoxiao.lat/image", hosts); err != nil || typ != "image/png" || !bytes.Equal(data, pixels.Bytes()) {
+	if data, typ, err := c.DownloadImageResult(work, "model", "https://xiaoxiao.lat/image", hosts); err != nil || typ != "image/png" || !bytes.Equal(data, pixels.Bytes()) {
 		t.Fatalf("valid image rejected: %v", err)
 	}
-	if _, _, err := c.DownloadImageResult(t.Context(), "model", "https://xiaoxiao.lat/redirect", hosts); err == nil || calls != 2 {
+	if n := int64(pixels.Len()); len(received) < 2 || received[0] != [2]int64{0, n} || received[len(received)-1] != [2]int64{n, n} {
+		t.Fatalf("missing official image progress: %v", received)
+	}
+	progressCount := len(received)
+	if _, _, err := c.DownloadImageResult(work, "model", "https://xiaoxiao.lat/redirect", hosts); err == nil || calls != 2 {
 		t.Fatal("redirect followed or unexpected response")
+	}
+	if len(received) != progressCount {
+		t.Fatalf("redirect emitted image progress: %v", received)
 	}
 }
 

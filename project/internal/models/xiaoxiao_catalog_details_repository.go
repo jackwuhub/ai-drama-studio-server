@@ -3,6 +3,7 @@ package models
 import (
 	"context"
 	"encoding/json"
+	"errors"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -17,7 +18,7 @@ type XiaoxiaoCatalogDetails struct {
 	Rates      []XiaoxiaoAdvertisedRate    `json:"rates,omitempty"`
 }
 
-func xiaoxiaoCatalogDetailsFromSnapshot(payload []byte, prices map[string]XiaoxiaoPriceEvidence) (map[string]*XiaoxiaoCatalogDetails, error) {
+func xiaoxiaoCatalogDetailsFromSnapshot(payload []byte, _ map[string]XiaoxiaoPriceEvidence) (map[string]*XiaoxiaoCatalogDetails, error) {
 	var snapshot struct {
 		Data struct {
 			Models []json.RawMessage `json:"models"`
@@ -71,30 +72,22 @@ func xiaoxiaoCatalogDetailsFromSnapshot(payload []byte, prices map[string]Xiaoxi
 				detail.Protocols = append(detail.Protocols, protocol)
 			}
 		}
-		if price, found := prices[row.Model]; found {
-			detail.RawPrice, detail.Rates = price.RawPrice, price.CatalogRates
-			if len(detail.Rates) == 0 {
-				if row.Category == "video" {
-					base := xiaoxiaoVideoBasePricing(price, price.RawPrice, xiaoxiaoEvidenceString(row.Description))
-					detail.Rates = xiaoxiaoVideoBaseCatalogRates(base)
-				}
-			}
-			if len(detail.Rates) == 0 {
-				detail.Rates = price.AdvertisedRates
-			}
-		}
+
 		result[row.Model] = detail
 	}
 	return result, nil
 }
 
-func readXiaoxiaoCatalogDetails(ctx context.Context, tx pgx.Tx, observation xiaoxiaoPriceObservation) (map[string]*XiaoxiaoCatalogDetails, error) {
-	if observation.id == "" {
+func readXiaoxiaoCatalogDetails(ctx context.Context, tx pgx.Tx) (map[string]*XiaoxiaoCatalogDetails, error) {
+	var payload []byte
+	err := tx.QueryRow(ctx, `SELECT payload FROM public.upstream_catalog_snapshots
+		WHERE source_scope=$1 AND fetch_status='succeeded' AND catalog_version<>$2
+		ORDER BY fetched_at DESC,id DESC LIMIT 1`, XiaoxiaoCatalogScope, manualCatalogVersion).Scan(&payload)
+	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
-	var payload []byte
-	if err := tx.QueryRow(ctx, `SELECT payload FROM public.upstream_catalog_snapshots WHERE id=$1 AND source_scope=$2`, observation.id, XiaoxiaoCatalogScope).Scan(&payload); err != nil {
+	if err != nil {
 		return nil, err
 	}
-	return xiaoxiaoCatalogDetailsFromSnapshot(payload, observation.evidence)
+	return xiaoxiaoCatalogDetailsFromSnapshot(payload, nil)
 }

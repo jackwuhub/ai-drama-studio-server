@@ -135,23 +135,23 @@ onScopeDispose(clearPreview)
         </div>
         <span class="muted">页面可见时每 5 秒更新<template v-if="state.generationLastChecked"> · 最近检查：{{ state.formatTime(state.generationLastChecked) }}</template></span>
       </div>
-       <a-table class="user-task-table" table-layout="fixed" :data-source="state.generations" :loading="state.busy" :pagination="false" row-key="id" :scroll="{ x: 732 }">
+       <a-table class="user-task-table" table-layout="fixed" :data-source="state.generations" :loading="state.busy" :pagination="false" row-key="id" :scroll="{ x: 692 }">
         <template #emptyText>暂无匹配任务</template>
-        <a-table-column key="model" title="模型与类型" :width="236">
+        <a-table-column key="created" title="创建时间" :width="166"><template #default="{ record }"><span class="task-cell-ellipsis" :title="state.formatTime(record.created_at)">{{ state.formatTime(record.created_at) }}</span></template></a-table-column>
+        <a-table-column key="model" title="模型与类型">
           <template #default="{ record }">
             <strong class="model-label row-model"><ModelIcon :model-id="record.model_id || record.model" :upstream="record.icon" /><span class="task-cell-ellipsis" :title="state.publicText(record.model, 120)">{{ state.publicText(record.model, 120) }}</span></strong>
             <div class="row-secondary"><a-tag>{{ typeLabel(record.type) }}</a-tag></div>
           </template>
         </a-table-column>
-        <a-table-column key="created" title="创建时间" :width="146"><template #default="{ record }"><span class="task-cell-ellipsis" :title="state.formatTime(record.created_at)">{{ state.formatTime(record.created_at) }}</span></template></a-table-column>
-        <a-table-column key="status" title="进度 / 最后更新" :width="190">
+        <a-table-column key="status" title="进度 / 最后更新" :width="166">
           <template #default="{ record }">
             <GenerationProgress :task="record" />
             <a-tag v-if="taskSettlementLabel(record) !== '—'" class="row-secondary">{{ taskSettlementLabel(record) }}</a-tag>
             <div class="muted row-secondary task-cell-ellipsis" :title="state.formatTime(record.updated_at)">{{ state.formatTime(record.updated_at) }}</div>
           </template>
         </a-table-column>
-         <a-table-column key="actions" title="结果操作" fixed="right" :width="154">
+         <a-table-column key="actions" title="结果操作" fixed="right" :width="136">
           <template #default="{ record }">
             <div class="row-actions">
                 <TableAction :label="canSave(record) ? '查看预览' : '查看详情'" :text="canSave(record) ? '预览' : '详情'" tone="view" :disabled="state.busy" @click="state.viewGeneration(record.id)" />

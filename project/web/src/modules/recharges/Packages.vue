@@ -109,13 +109,13 @@ async function deletePackage(item: PaymentPackage) {
     <a-alert v-if="deleteError" class="wallet-note" :message="deleteError" type="error" show-icon />
     <a-alert v-if="loadError" class="wallet-note" :message="loadError" type="error" show-icon />
     <a-button v-if="loadError" class="wallet-note" :disabled="actionsDisabled" @click="loadPackages()">重新加载</a-button>
-    <a-table :loading="loading" :data-source="packages" :pagination="false" row-key="id" :scroll="{ x: 770 }">
+    <a-table :loading="loading" :data-source="packages" :pagination="false" row-key="id"  :scroll="{ x: 732 }" table-layout="fixed">
       <a-table-column title="套餐名称" data-index="name" />
-      <a-table-column title="最终售价"><template #default="{ record }">{{ money(record.priceFen) }}</template></a-table-column>
-      <a-table-column title="到账积分"><template #default="{ record }">{{ formatPoints(record.points) }}</template></a-table-column>
-      <a-table-column title="排序" data-index="sort" />
-      <a-table-column title="状态"><template #default="{ record }"><a-tag :color="record.enabled ? 'green' : 'default'">{{ record.enabled ? '已上架' : '已停用' }}</a-tag></template></a-table-column>
-      <a-table-column title="操作" :width="196" fixed="right">
+      <a-table-column title="最终售价" :width="100"><template #default="{ record }">{{ money(record.priceFen) }}</template></a-table-column>
+      <a-table-column title="到账积分" :width="110"><template #default="{ record }">{{ formatPoints(record.points) }}</template></a-table-column>
+      <a-table-column title="排序" data-index="sort" :width="72" />
+      <a-table-column title="状态" :width="90"><template #default="{ record }"><a-tag :color="record.enabled ? 'green' : 'default'">{{ record.enabled ? '已上架' : '已停用' }}</a-tag></template></a-table-column>
+      <a-table-column title="操作" fixed="right" :width="180">
         <template #default="{ record }">
           <a-space>
             <TableAction :label="`编辑${record.name}`" text="编辑套餐" tone="primary" :disabled="actionsDisabled" @click="openEditor(record)" />

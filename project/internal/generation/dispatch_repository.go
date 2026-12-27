@@ -60,6 +60,7 @@ const dispatchStatementFinalSQL = `(EXISTS (SELECT 1 FROM public.xiaoxiao_statem
 const dispatchLedgerPricedSQL = `(NOT (` + dispatchResponsePricedSQL + `) AND COALESCE(` + dispatchPriceSourceSQL + `->>'price_multiplier','') <> '')`
 const needsWorkerBillSQL = `(j.status='settlement_pending' AND NULLIF(c.upstream_request_id,'') IS NOT NULL
 	AND NOT (` + dispatchResponsePricedSQL + ` OR ` + dispatchStatementPricedSQL + `) AND to_regclass('public.unconfirmed_submission_checks') IS NOT NULL)`
+const pendingCacheSQL = `(c.observed_result->>'image_cache_pending'='true' OR c.observed_result->>'video_cache_pending'='true')`
 
 func (r repository) pendingDispatches(ctx context.Context, after string) ([]pendingDispatch, error) {
 	return r.pendingDispatchLane(ctx, after, "")
@@ -74,7 +75,7 @@ func (r repository) pendingDispatchLaneForScope(ctx context.Context, after, lane
 	limit := reconciliationBatchSize
 	switch lane {
 	case "delivery":
-		filter = ` AND c.observed_result IS NULL`
+		filter = ` AND (c.observed_result IS NULL OR ` + pendingCacheSQL + `)`
 	case "billing":
 		filter = ` AND (
           ((c.observed_result IS NOT NULL OR (` + dispatchStatementPricedSQL + `
@@ -94,12 +95,16 @@ func (r repository) pendingDispatchLaneForScope(ctx context.Context, after, lane
         ) AND NOT (` + dispatchStatementPricedSQL + ` AND ` + dispatchStatementFinalSQL + `)`
 		limit = billingBatchSize
 	}
+	if lane == "billing" {
+		filter += ` AND (` + pendingCacheSQL + ` IS NOT TRUE OR ` + dispatchStatementPricedSQL + `)`
+	}
 	rows, err := r.tx.Query(ctx, `SELECT j.id::text,j.user_id::text
 		FROM public.generation_jobs j JOIN public.upstream_calls c ON c.job_id=j.id AND c.sequence_no=1
 		LEFT JOIN public.price_versions p ON `+dispatchPriceJoinSQL+`
 		WHERE j.reservation_id IS NULL AND j.error_code IS DISTINCT FROM 'DELIVERY_TIMEOUT_SETTLEMENT_ABORTED'
 		AND NOT (j.status='failed' AND c.reconciliation_status='not_required') AND `+dispatchProvenanceSQL+`
 		AND (j.status IN ('running','settlement_pending','submit_unknown') OR (j.status='succeeded' AND $4='billing' AND `+dispatchStatementPricedSQL+`)
+          OR (j.status='succeeded' AND $4='delivery' AND `+pendingCacheSQL+`)
           OR (j.status='failed' AND (j.error_code='DELIVERY_DEADLINE_EXCEEDED' OR c.status='failed') AND $4='billing' AND `+dispatchStatementPricedSQL+`))
 		AND NOT `+needsWorkerBillSQL+`
 		AND (c.observed_result IS NOT NULL OR (`+mediaTaskIDSQL+` IS NOT NULL AND j.capability <> 'text')
@@ -132,11 +137,13 @@ func (r repository) readDispatch(ctx context.Context, userID, keyID, jobID strin
 		COALESCE(j.capability IN ('image_generation','image_edit','video_generation') AND j.status IN ('succeeded','settlement_pending','running')
 		 AND NULLIF(j.result_reference,'') = (c.observed_result->>'Reference')
 		 AND c.observed_result->>'operator_confirmed' IS DISTINCT FROM 'true'
+		 AND `+pendingCacheSQL+` IS NOT TRUE
 		 AND j.result_expires_at > statement_timestamp(),false),
 		`+dispatchLedgerPricedSQL+`,EXISTS (SELECT 1 FROM public.wallet_ledger l
 		 WHERE l.entry_type='generation_charge' AND l.user_id=j.user_id AND l.source_id=j.id),
 		`+needsWorkerBillSQL+`,CASE WHEN `+dispatchStatementPricedSQL+` THEN jsonb_build_object(
-		 'quota_per_cny',to_jsonb(c)->'xiaoxiao_statement_quota_per_cny','markup_percent',`+dispatchPriceSourceSQL+`->>'xiaoxiao_statement_markup_percent') END,
+		 'quota_per_cny',to_jsonb(c)->'xiaoxiao_statement_quota_per_cny','markup_percent',`+dispatchPriceSourceSQL+`->>'xiaoxiao_statement_markup_percent',
+		 'configured_provisional',COALESCE(`+dispatchPriceSourceSQL+`->'platform_configured_settlement','false'::jsonb)) END,
 		EXISTS (SELECT 1 FROM public.xiaoxiao_statement_confirmations f WHERE f.call_id=c.id)
 		FROM public.generation_jobs j JOIN public.upstream_calls c ON c.job_id=j.id AND c.sequence_no=1
 		LEFT JOIN public.price_versions p ON `+dispatchPriceJoinSQL+`
@@ -327,4 +334,30 @@ func (r repository) dispatchExpiry(ctx context.Context) (time.Time, error) {
 	var expiry time.Time
 	err := r.tx.QueryRow(ctx, `SELECT clock_timestamp() + interval '1 hour'`).Scan(&expiry)
 	return expiry, err
+}
+
+// completeImageCache replaces the pending source observation atomically.
+func (r repository) completeImageCache(ctx context.Context, owner string, d dispatchRecord, raw []byte, reference string, expiry time.Time) error {
+	tag, err := r.tx.Exec(ctx, `WITH locked AS (
+  SELECT id FROM public.generation_jobs WHERE id=$1 AND user_id=$2
+  AND status IN ('running','submit_unknown','settlement_pending','succeeded') FOR UPDATE
+ ), recorded AS (
+  UPDATE public.upstream_calls c SET observed_result=$4::jsonb,
+   status=CASE WHEN c.xiaoxiao_statement_quota_per_cny IS NOT NULL THEN 'succeeded' ELSE c.status END,
+   completed_at=CASE WHEN c.xiaoxiao_statement_quota_per_cny IS NOT NULL THEN COALESCE(c.completed_at,clock_timestamp()) ELSE c.completed_at END
+  FROM locked j WHERE c.id=$3 AND c.job_id=j.id
+  AND c.observed_result->>'image_cache_pending'='true'
+  AND c.observed_result->'image_sources'=$5::jsonb RETURNING c.job_id,c.xiaoxiao_statement_quota_per_cny IS NOT NULL AS statement_billing
+ ) UPDATE public.generation_jobs j SET result_reference=$6,result_expires_at=$7,
+  status=CASE WHEN c.statement_billing THEN 'succeeded' ELSE j.status END,
+  completed_at=CASE WHEN c.statement_billing THEN COALESCE(j.completed_at,clock_timestamp()) ELSE j.completed_at END,
+  updated_at=clock_timestamp() FROM recorded c WHERE j.id=c.job_id`,
+		d.JobID, owner, d.CallID, raw, imageSourcesJSON(d.Observation), reference, expiry)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return ErrTransition
+	}
+	return nil
 }

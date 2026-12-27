@@ -80,26 +80,3 @@ func (g *admissionGate) observe(capability string, wait, transaction time.Durati
 	slog.Info("generation admission slow", "capability", capability,
 		"wait_ms", wait.Milliseconds(), "transaction_ms", transaction.Milliseconds())
 }
-
-// Limit concurrent shared-lock admissions so a burst leaves pool capacity
-// for settlement and other API work. Waiting requests hold no connection.
-type parallelAdmissionGate struct {
-	once  sync.Once
-	slots chan struct{}
-}
-
-func (g *parallelAdmissionGate) acquire(ctx context.Context) (func(), time.Duration, error) {
-	start := time.Now()
-	g.once.Do(func() { g.slots = make(chan struct{}, 12) })
-	select {
-	case g.slots <- struct{}{}:
-		if err := ctx.Err(); err != nil {
-			<-g.slots
-			return nil, time.Since(start), err
-		}
-		var once sync.Once
-		return func() { once.Do(func() { <-g.slots }) }, time.Since(start), nil
-	case <-ctx.Done():
-		return nil, time.Since(start), ctx.Err()
-	}
-}

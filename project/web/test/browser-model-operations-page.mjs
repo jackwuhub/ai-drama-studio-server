@@ -54,9 +54,39 @@ try {
      document.documentElement.dataset.workspaceGlass = ''
      document.documentElement.dataset.theme = theme
    }, theme)
-   await page.getByRole('tab', {name:'说明'}).waitFor({timeout:10000}).catch(async error => { throw new Error(errors.join(' | ') || error.message) })
-   const modal = page.getByRole('dialog', {name:'模型配置'})
-   const body = modal.locator('.ant-modal-body')
+    await page.getByRole('tab', {name:'说明'}).waitFor({timeout:10000}).catch(async error => { throw new Error(errors.join(' | ') || error.message) })
+    const modal = page.getByRole('dialog', {name:'模型配置'})
+    await page.getByRole('tab', {name:'价格配置'}).click()
+    const markupField = modal.getByLabel('加价百分比', {exact:true})
+    const unitField = modal.getByLabel('计费单位', {exact:true})
+    const tableHeading = modal.getByRole('columnheader', {name:'上游参考价（元 / 百万 Token）'})
+    await tableHeading.waitFor()
+    const markupBox = await markupField.boundingBox()
+    const unitBox = await unitField.boundingBox()
+    const tableBox = await tableHeading.boundingBox()
+    assert.ok(markupBox && unitBox && tableBox && markupBox.y + markupBox.height < unitBox.y && unitBox.y < tableBox.y,
+      'markup sits above the billing unit and price table')
+    async function expectMarkupGap() {
+      const gap = await markupField.evaluate(el => {
+        const item = el.closest('.ant-form-item')
+        return item.nextElementSibling.getBoundingClientRect().top - item.getBoundingClientRect().bottom
+      })
+      assert.ok(Math.abs(gap - 14) <= 1, `pricing rows should only have the 14 px grid gap; got ${gap}`)
+    }
+    await expectMarkupGap()
+    assert.ok(markupBox.x >= 0 && markupBox.x + markupBox.width <= width, 'markup stays inside the viewport')
+    const originalMarkup = await markupField.inputValue()
+    await markupField.fill('-1')
+    assert.ok(await markupField.evaluate(el => el.closest('.ant-input-affix-wrapper')?.classList.contains('ant-input-affix-wrapper-status-error')), 'invalid markup still shows its error state')
+    await expectMarkupGap()
+    await markupField.fill(originalMarkup)
+    if (process.env.MODEL_MARKUP_LAYOUT_ONLY === '1') {
+      assert.deepEqual(errors, [])
+      await page.close()
+      continue
+    }
+    await page.getByRole('tab', {name:'说明'}).click()
+    const body = modal.locator('.ant-modal-body')
    await page.waitForTimeout(300)
    const box = await page.locator('.ant-modal:visible').first().boundingBox()
    assert.ok(box && (width < 900 ? box.width >= width - 36 : Math.abs(box.width - width * .7) < 4), 'responsive dialog width')
@@ -131,7 +161,8 @@ try {
    assert.deepEqual(errors, [])
    await page.close()
  }
- const videoPage = await browser.newPage({viewport:{width:1280,height:800}})
+  if (process.env.MODEL_MARKUP_LAYOUT_ONLY !== '1') {
+  const videoPage = await browser.newPage({viewport:{width:1280,height:800}})
  await videoPage.goto(server.resolvedUrls.local[0] + 'model-page-test?video')
  await videoPage.getByRole('tab',{name:'模型配置'}).click()
  await videoPage.getByLabel('尺寸选项').waitFor()
@@ -154,5 +185,6 @@ try {
  await option.getByText('1536x1024', {exact:true}).waitFor()
  await option.locator('.ant-select-selection-item-remove').first().click()
  assert.equal(await option.locator('.ant-select-selection-item').count(),1)
- await videoPage.close()
+  await videoPage.close()
+  }
 } finally { await browser.close(); await server.close() }

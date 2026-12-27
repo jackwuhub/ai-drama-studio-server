@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -30,37 +29,56 @@ func (s *Service) ImageURL(ctx context.Context, userID, keyID, jobID string) (st
 		return "", jobs.ErrNotFound
 	}
 	var o observedGeneration
-	if json.Unmarshal(d.Observation, &o) != nil || o.OperatorConfirmed {
+	if json.Unmarshal(d.Observation, &o) != nil || o.OperatorConfirmed || o.ImageCachePending {
 		return "", jobs.ErrNotFound
 	}
-	u, err := url.Parse(o.Reference)
-	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" || u.User != nil {
+	if len(o.HostedImages) > 0 && o.HostedExpires != nil && o.HostedExpires.After(time.Now()) {
+		if _, err := s.ResultAssets.AssetForURL(ctx, userID, jobID, o.HostedImages[0]); err == nil {
+			return o.HostedImages[0], nil
+		}
 		return "", jobs.ErrNotFound
 	}
-	return o.Reference, nil
+	// Historical images are cached on first preview, using the same validated
+	// download path and owner-scoped cache as new results.
+	if o.Reference == "" {
+		return "", jobs.ErrNotFound
+	}
+	links, _, err := s.cacheImageOutputs(ctx, userID, jobID, []string{o.Reference}, func(work context.Context, _ string) ([]byte, error) {
+		data, _, err := s.Content(work, userID, keyID, jobID)
+		return data, err
+	})
+	if err != nil {
+		return "", err
+	}
+	return links[0], nil
 }
 
 type observedGeneration struct {
-	Stream            *bool `json:"stream,omitempty"`
-	Usage             pricing.Usage
-	UsageUnavailable  bool `json:"usage_unavailable,omitempty"`
-	OperatorConfirmed bool `json:"operator_confirmed,omitempty"`
-	Reference         string
-	Expires           *time.Time
-	RequestedSeconds  uint64     `json:"requested_seconds,omitempty"`
-	ActualSeconds     float64    `json:"actual_seconds,omitempty"`
-	ResultResolution  string     `json:"result_resolution,omitempty"`
-	ResultSize        string     `json:"result_size,omitempty"`
-	ResultQuality     string     `json:"result_quality,omitempty"`
-	ResultAspectRatio string     `json:"result_aspect_ratio,omitempty"`
-	InputTokens       *int64     `json:"input_tokens,omitempty"`
-	OutputTokens      *int64     `json:"output_tokens,omitempty"`
-	ResultWidth       uint32     `json:"result_width,omitempty"`
-	ResultHeight      uint32     `json:"result_height,omitempty"`
-	InlineResponse    bool       `json:"inline_response,omitempty"`
-	URLDelivered      bool       `json:"url_delivered,omitempty"`
-	HostedURL         string     `json:"hosted_url,omitempty"`
-	HostedExpires     *time.Time `json:"hosted_expires,omitempty"`
+	Stream                  *bool `json:"stream,omitempty"`
+	Usage                   pricing.Usage
+	UsageUnavailable        bool `json:"usage_unavailable,omitempty"`
+	OperatorConfirmed       bool `json:"operator_confirmed,omitempty"`
+	Reference               string
+	Expires                 *time.Time
+	RequestedSeconds        uint64     `json:"requested_seconds,omitempty"`
+	ActualSeconds           float64    `json:"actual_seconds,omitempty"`
+	ResultResolution        string     `json:"result_resolution,omitempty"`
+	ResultSize              string     `json:"result_size,omitempty"`
+	ResultQuality           string     `json:"result_quality,omitempty"`
+	ResultAspectRatio       string     `json:"result_aspect_ratio,omitempty"`
+	InputTokens             *int64     `json:"input_tokens,omitempty"`
+	OutputTokens            *int64     `json:"output_tokens,omitempty"`
+	ResultWidth             uint32     `json:"result_width,omitempty"`
+	ResultHeight            uint32     `json:"result_height,omitempty"`
+	InlineResponse          bool       `json:"inline_response,omitempty"`
+	URLDelivered            bool       `json:"url_delivered,omitempty"`
+	ImageCachePending       bool       `json:"image_cache_pending,omitempty"`
+	ImageSources            []string   `json:"image_sources,omitempty"`
+	HostedImages            []string   `json:"hosted_images,omitempty"`
+	VideoCompletionVerified bool       `json:"video_completion_verified,omitempty"`
+	VideoCachePending       bool       `json:"video_cache_pending,omitempty"`
+	HostedURL               string     `json:"hosted_url,omitempty"`
+	HostedExpires           *time.Time `json:"hosted_expires,omitempty"`
 }
 
 func imageObservation(d dispatchRecord, contract dispatchContract, img upstreammedia.ImageResult) (observedGeneration, error) {
@@ -158,6 +176,15 @@ func (s *Service) reconcile(ctx context.Context, userID string, d dispatchRecord
 					((o.ResultWidth == 0 || o.ResultHeight == 0) &&
 						!(contract.ResponseUnit == pricing.Request && o.URLDelivered && strings.HasPrefix(o.Reference, "https://"))))) {
 			return d, ErrEvidence
+		}
+		if platformOwnedXiaoxiaoVideo(d, contract) && !verifiedPlatformXiaoxiaoVideoUsage(d, contract.ResponseUnit, o) {
+			// Previously hosted platform orders predate the completion flag, but
+			// carry a validated cache and a bound receipt from the prior path.
+			if o.VideoCompletionVerified || o.HostedURL == "" || o.HostedExpires == nil ||
+				d.TaskID == "" || o.Reference != "xiaoxiao-video:"+d.TaskID || o.UsageUnavailable ||
+				contract.ResponseUnit == pricing.Request && o.Usage != (pricing.Usage{Requests: 1}) {
+				return d, ErrEvidence
+			}
 		}
 		if contract.XiaoxiaoVideo != nil && (d.TaskID == "" || o.Reference != "xiaoxiao-video:"+d.TaskID || o.Expires == nil ||
 			o.UsageUnavailable || contract.ResponseUnit == pricing.Request && o.Usage != (pricing.Usage{Requests: 1})) {
@@ -287,6 +314,20 @@ func (s *Service) refreshDispatch(ctx context.Context, userID, keyID string, d d
 		}
 		return d, s.reconcileXiaoxiaoStatement(ctx, userID, d, observedGeneration{}, *d.XiaoxiaoTerms, clients)
 	}
+	var cacheObservation observedGeneration
+	if json.Unmarshal(d.Observation, &cacheObservation) == nil && cacheObservation.VideoCachePending && lane == "delivery" &&
+		d.Status != string(Failed) && d.Status != "expired" {
+		return s.finishPendingVideoCache(ctx, userID, d, cacheObservation)
+	}
+	if cacheObservation.ImageCachePending {
+		if lane == "delivery" {
+			return s.finishImageCache(ctx, userID, d)
+		}
+		if d.XiaoxiaoTerms == nil {
+			return d, ErrReconciliation
+		}
+		// Statement billing remains independent of image delivery.
+	}
 	if d.Status == "succeeded" || d.Status == "failed" || d.Status == "expired" || d.Status == "submitting" {
 		return d, nil
 	}
@@ -343,16 +384,42 @@ func (s *Service) refreshDispatch(ctx context.Context, userID, keyID string, d d
 				return d, ErrReconciliation
 			}
 			state, failureCode = image.Status, image.FailureCode
-			s.recordProgress(ctx, d.JobID, state, image.Progress)
+			s.recordProgress(ctx, d.JobID, state, image.Progress, s.ResultAssets != nil)
 			if completedUpstream(state) {
-				o = observedGeneration{Usage: pricing.Usage{Requests: 1}, Reference: "aicost-image:" + d.TaskID}
-				if _, err = media.NewRegistry([]media.Contract{{ModelID: d.Model, Endpoint: media.ImageGeneration,
-					Reviewed: true, ContractPassed: true, Fields: map[string]media.Field{"prompt": {Values: []string{"unused"}}}, ResultHosts: contract.ResultHosts}}); err != nil {
+				result, resultErr := clients.Media.GetImageResult(ctx, d.TaskID)
+				if resultErr != nil || result.TaskID != d.TaskID || !completedUpstream(result.Status) {
 					return d, ErrReconciliation
+				}
+				result, err = s.storeGeneratedImages(ctx, userID, d.JobID, result)
+				if err != nil {
+					return d, err
+				}
+				o, err = imageObservation(d, contract, result)
+				if err != nil {
+					return d, err
+				}
+				if p.Unit() == pricing.Image {
+					o.Usage = pricing.Usage{Images: uint64(1 + len(result.AdditionalImages()))}
+				}
+				sources := imageSources(result)
+				if len(sources) == 0 {
+					return d, ErrEvidence
+				}
+				links, expiry, cacheErr := s.cacheImageOutputs(ctx, userID, d.JobID, sources, func(work context.Context, source string) ([]byte, error) {
+					data, _, err := downloadBoundImage(work, d.Model, source, contract.ResultHosts, clients.Media)
+					return data, err
+				})
+				if cacheErr != nil {
+					o.ImageCachePending = true
+					o.ImageSources = sources
+					o.Reference = ""
+					o.URLDelivered = false
+				} else {
+					o.setHostedImages(links, expiry)
 				}
 			}
 		case "video_generation":
-			getStatus, _, err := videoReaders(clients.Media, contract)
+			getStatus, getContent, err := dispatchVideoReaders(d, clients.Media, contract)
 			if err != nil {
 				return d, err
 			}
@@ -361,30 +428,33 @@ func (s *Service) refreshDispatch(ctx context.Context, userID, keyID string, d d
 				return d, ErrReconciliation
 			}
 			state, failureCode = video.Status, video.FailureCode
-			s.recordProgress(ctx, d.JobID, state, video.Progress)
+			s.recordProgress(ctx, d.JobID, state, video.Progress, s.ResultAssets != nil)
 			if completedUpstream(state) {
 				if d.Scope == models.XiaoxiaoCatalogScope && (contract.BillingMode == models.BillingResponseUsage || contract.XiaoxiaoStatement != nil) {
 					o, err = xiaoxiaoVideoObservation(d, contract, video)
-					if errors.Is(err, ErrEvidence) && contract.XiaoxiaoStatement != nil && video.DurationSeconds == 0 && video.Width == 0 && video.Height == 0 {
+					if errors.Is(err, ErrEvidence) && contract.XiaoxiaoStatement != nil && !platformOwnedXiaoxiaoVideo(d, contract) && video.DurationSeconds == 0 && video.Width == 0 && video.Height == 0 {
 						// An authenticated completion with the original task ID and a
 						// usable output can be delivered without billing metadata.
 						// The Worker must then use the statement, not estimated seconds.
 						o, err = observedGeneration{Reference: "xiaoxiao-video:" + d.TaskID, UsageUnavailable: true}, nil
 					}
-					// Delivery state follows the authenticated task status.
-					// Download validation is performed on the content request.
-
 				} else {
 					o, err = videoCompletionObservation(d, contract, p.Unit())
 				}
 				if err != nil {
 					return d, err
 				}
-				if d.Scope == models.XiaoxiaoCatalogScope {
-					_, getContent, readerErr := videoReaders(clients.Media, contract)
-					if readerErr != nil {
-						return d, readerErr
+				if o.VideoCompletionVerified && contract.XiaoxiaoStatement != nil {
+					// Commit the receipt before any download. Billing can use it
+					// even if hosting is slow, fails, or the process restarts.
+					o.VideoCachePending = true
+					if err := s.savePendingVideo(ctx, userID, d, o); err != nil {
+						return d, err
 					}
+					s.queueXiaoxiaoBilling(userID, d.JobID)
+					return s.finishPendingVideoCache(ctx, userID, d, o)
+				}
+				{
 					if err := s.hostVideoResult(ctx, userID, d.JobID, &o, func(work context.Context) ([]byte, error) {
 						return getContent(work, d.TaskID)
 					}); err != nil {
@@ -453,7 +523,7 @@ func (s *Service) refreshDispatch(ctx context.Context, userID, keyID string, d d
 		return d, s.reconcileXiaoxiaoStatement(ctx, userID, d, o, *contract.XiaoxiaoStatement, clients)
 	}
 	if d.Capability != "text" {
-		s.recordProgress(ctx, d.JobID, "reconciling", nil)
+		s.recordProgress(ctx, d.JobID, "reconciling", nil, false)
 	}
 	return s.reconcile(ctx, userID, d, o, contract, p, clients.Ledger, lane == "billing")
 }
@@ -528,6 +598,26 @@ func completedUpstream(status string) bool {
 }
 
 func xiaoxiaoVideoObservation(d dispatchRecord, contract dispatchContract, video upstreammedia.VideoStatus) (observedGeneration, error) {
+	if platformOwnedXiaoxiaoVideo(d, contract) {
+		if d.TaskID == "" || video.TaskID != d.TaskID || !completedUpstream(video.Status) {
+			return observedGeneration{}, ErrEvidence
+		}
+		seconds, _ := requestedVideoSeconds(d.RequestParameters)
+		o := observedGeneration{Reference: "xiaoxiao-video:" + d.TaskID, RequestedSeconds: seconds,
+			ActualSeconds: float64(video.DurationSeconds), ResultResolution: videoResultResolution(video),
+			ResultWidth: positiveVideoDimension(video.Width), ResultHeight: positiveVideoDimension(video.Height),
+			VideoCompletionVerified: true}
+		switch contract.ResponseUnit {
+		case pricing.Request:
+			o.Usage.Requests = 1
+		case pricing.Second:
+			o.Usage.Seconds = video.DurationSeconds
+			o.UsageUnavailable = video.DurationSeconds == 0
+		default:
+			return observedGeneration{}, ErrEvidence
+		}
+		return o, nil
+	}
 	if contract.XiaoxiaoConfiguredVideo {
 		if d.TaskID == "" || video.TaskID != d.TaskID || !completedUpstream(video.Status) {
 			return observedGeneration{}, ErrEvidence
@@ -568,6 +658,32 @@ func xiaoxiaoVideoObservation(d dispatchRecord, contract dispatchContract, video
 		ActualSeconds: float64(video.DurationSeconds), ResultResolution: videoResultResolution(video),
 		ResultWidth: positiveVideoDimension(video.Width), ResultHeight: positiveVideoDimension(video.Height),
 		Usage: usage, UsageUnavailable: unavailable}, nil
+}
+
+func platformOwnedXiaoxiaoVideo(d dispatchRecord, contract dispatchContract) bool {
+	return contract.PlatformOwned && d.Scope == models.XiaoxiaoCatalogScope && d.Capability == "video_generation"
+}
+
+func verifiedPlatformXiaoxiaoVideoUsage(d dispatchRecord, unit pricing.Unit, o observedGeneration) bool {
+	if !o.VideoCompletionVerified || o.UsageUnavailable || o.OperatorConfirmed || d.TaskID == "" || o.Reference != "xiaoxiao-video:"+d.TaskID {
+		return false
+	}
+	switch unit {
+	case pricing.Request:
+		return o.Usage == (pricing.Usage{Requests: 1})
+	case pricing.Second:
+		return o.Usage.Seconds > 0 && o.Usage == (pricing.Usage{Seconds: o.Usage.Seconds})
+	}
+	return false
+}
+
+func dispatchVideoReaders(d dispatchRecord, upstream operatorProbeMedia, contract dispatchContract) (func(context.Context, string) (upstreammedia.VideoStatus, error), func(context.Context, string) ([]byte, error), error) {
+	if platformOwnedXiaoxiaoVideo(d, contract) {
+		// The platform wire uses the native task envelope; historical model
+		// rules must not select a parser for this job.
+		contract.XiaoxiaoConfiguredVideo = true
+	}
+	return videoReaders(upstream, contract)
 }
 
 func positiveVideoDimension(n int) uint32 {
@@ -615,6 +731,11 @@ func videoReadersUnmapped(upstream operatorProbeMedia, contract dispatchContract
 		return func(ctx context.Context, id string) (upstreammedia.VideoStatus, error) {
 				return client.GetConfiguredVideoStatus(ctx, contract.ResultHosts, id)
 			}, func(ctx context.Context, id string) ([]byte, error) {
+				if probe, ok := upstream.(interface {
+					GetConfiguredVideoContentProbed(context.Context, []string, string) ([]byte, error)
+				}); ok {
+					return probe.GetConfiguredVideoContentProbed(ctx, contract.ResultHosts, id)
+				}
 				return client.GetConfiguredVideoContent(ctx, contract.ResultHosts, id)
 			}, nil
 	}
@@ -626,8 +747,18 @@ func videoReadersUnmapped(upstream operatorProbeMedia, contract dispatchContract
 		return func(ctx context.Context, id string) (upstreammedia.VideoStatus, error) {
 				return client.GetVideoStatusWithContract(ctx, *contract.XiaoxiaoVideo, contract.ResultHosts, id)
 			}, func(ctx context.Context, id string) ([]byte, error) {
+				if probe, ok := upstream.(interface {
+					GetVideoContentWithContractProbed(context.Context, xiao.VideoContract, []string, string) ([]byte, error)
+				}); ok {
+					return probe.GetVideoContentWithContractProbed(ctx, *contract.XiaoxiaoVideo, contract.ResultHosts, id)
+				}
 				return client.GetVideoContentWithContract(ctx, *contract.XiaoxiaoVideo, contract.ResultHosts, id)
 			}, nil
+	}
+	if probe, ok := upstream.(interface {
+		GetVideoContentProbed(context.Context, string) ([]byte, error)
+	}); ok {
+		return upstream.GetVideoStatus, probe.GetVideoContentProbed, nil
 	}
 	return upstream.GetVideoStatus, upstream.GetVideoContent, nil
 }
@@ -741,6 +872,9 @@ func (s *Service) Content(ctx context.Context, userID, keyID, jobID string) ([]b
 		}
 		return downloadImage(ctx, d.Model, reference, contract.ResultHosts)
 	case "video_generation":
+		if o.VideoCachePending {
+			return nil, "", jobs.ErrNotFound
+		}
 		if o.HostedURL != "" {
 			data, mime, err := s.ResultAssets.ReadResult(o.HostedURL)
 			if err != nil || mime != "video/mp4" || media.ValidateVideo(data) != nil {
@@ -756,7 +890,7 @@ func (s *Service) Content(ctx context.Context, userID, keyID, jobID string) ([]b
 		if !ok || clients.Media == nil || d.TaskID == "" {
 			return nil, "", ErrServiceUnavailable
 		}
-		getStatus, getContent, err := videoReaders(clients.Media, contract)
+		getStatus, getContent, err := dispatchVideoReaders(d, clients.Media, contract)
 		if err != nil {
 			return nil, "", err
 		}

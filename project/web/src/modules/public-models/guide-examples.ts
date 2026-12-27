@@ -173,7 +173,7 @@ function textFields(protocol: string, streaming: boolean, cap: Parameter | undef
   return fields
 }
 
-const imageSettings: Readonly<Record<string, string>> = { size: '设置输出尺寸。', resolution: '设置输出分辨率。', quality: '选择输出质量。', output_format: '选择输出文件格式。', moderation: '设置内容审核模式。', n: '设置输出张数。' }
+const imageSettings: Readonly<Record<string, string>> = { size: '设置输出尺寸。', resolution: '设置输出分辨率。', aspect_ratio: '设置图片画幅。', quality: '选择输出质量。', output_format: '选择输出文件格式。', moderation: '设置内容审核模式。', n: '设置输出张数。' }
 
 function imageFields(protocol: string, edit: boolean, parameters: Parameter[], slot: PublishedModelInput | undefined) {
   const gemini = protocol === 'gemini_generate_content'

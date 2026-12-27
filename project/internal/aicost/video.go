@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strings"
 
+	"ai-drama-studio-server/internal/media"
 	"ai-drama-studio-server/internal/requestlimit"
 )
 
@@ -184,7 +185,11 @@ func (c *Client) videoRequest(ctx context.Context, method, path string, payload 
 	if resp.ContentLength > int64(limit) {
 		return nil, requestID, ErrResponse
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, int64(limit)+1))
+	resultReader := io.Reader(io.LimitReader(resp.Body, int64(limit)+1))
+	if !jsonResponse {
+		resultReader = media.ObserveDownloadBody(ctx, resp, resultReader)
+	}
+	body, err := io.ReadAll(resultReader)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, requestID, ctx.Err()

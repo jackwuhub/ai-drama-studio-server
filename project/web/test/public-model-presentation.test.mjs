@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import ts from 'typescript'
-import { listingPriceSummary, textListingPrice } from '../src/modules/model-diagnostics/pricing.ts'
+import { listingPriceRange, listingPriceSummary, textListingPrice } from '../src/modules/model-diagnostics/pricing.ts'
 import { formatBusinessNumber, formatPriceEstimate } from '../src/shared/business-number.ts'
 
 const shared = new URL('../src/shared/model-catalog.ts', import.meta.url)
@@ -12,6 +12,27 @@ const js = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind
   .replace(/from ['"]\.\.\/\.\.\/shared\/model-catalog\.ts['"]/, `from ${JSON.stringify(shared.href)}`)
   .replace(/from ['"]\.\.\/\.\.\/shared\/business-number\.ts['"]/, `from ${JSON.stringify(number.href)}`)
 const { publicModes, publicProtocols, publicPriceView } = await import(`data:text/javascript,${encodeURIComponent(js)}`)
+
+test('public media prices omit insignificant decimal zeros', () => {
+  assert.deepEqual(publicPriceView({ unit: 'second', rule: '约 14.400000–14.400000 积分 / 秒基础用量；按参数累计' }).rates,
+    [{ label: '参考价', points: '14.4' }])
+  assert.deepEqual(publicPriceView({ unit: 'second', rule: '约 14.400000–21.600000 积分 / 秒基础用量；按参数累计' }).rates,
+    [{ label: '参考价', points: '14.4–21.6' }])
+  assert.deepEqual(publicPriceView({ unit: 'second', rule: '约 14.400000 积分 / 秒 起；按参数分档结算' }).rates,
+    [{ label: '最低档', points: '14.4 起' }])
+})
+
+test('operator price ranges show one price or the configured minimum and maximum', () => {
+  const range = pricing_rule => listingPriceRange({ pricing_rule }).range
+  assert.equal(range({ unit: 'second', per_second: '12' }), '12')
+  assert.equal(range({ unit: 'second', per_second: '12', additive_prices: { dimensions: [
+    { field: 'resolution', unit: 'second', rates: { '720p': '0', '1080p': '3' } }
+  ] } }), '12–15')
+  assert.equal(range({ unit: 'token', per_1000000_input: '0.845', per_1000000_output: '4.225' }), '0.845–4.225')
+  assert.equal(range({ unit: 'second', per_second: '12', additive_prices: { dimensions: [
+    { field: 'resolution', unit: 'second', rates: {} }
+  ] } }), undefined)
+})
 
 test('operator text price shows the lowest rate without float residue or cache dimensions', () => {
   const row = { status: 'published', pricing_rule: { unit: 'token', per_1000_uncached_input: '0.002', per_1000_output: '0.004', per_1000_cache_read: '0.00001' },
@@ -57,35 +78,22 @@ test('operator and public lists display the same saved platform tariff', () => {
   }
 })
 
-test('operator media listing shows fresh lowest catalog rate separately from active price', () => {
-  const row = { credential_scope: 'channel:xiaoxiao', capability: 'video_generation', status: 'published', xiaoxiao_provisional_price: true,
-    xiaoxiao_markup_percent: '10', xiaoxiao_catalog_rate_estimates: [
-      { tier: '480p', dimension: 'generation', unit: 'per_second', points: '0.1001' },
-      { tier: '720p', dimension: 'generation', unit: 'per_second', points: '0.1716' },
-      { tier: '480p', dimension: 'reference_video', unit: 'per_second', points: '0.055' },
-    ] }
+test('operator media listing uses saved platform rates and ignores catalog prices', () => {
+  const row = { credential_scope: 'channel:xiaoxiao', capability: 'video_generation', status: 'published',
+    pricing_rule: { unit: 'second', per_second: '0.1', additive_prices: { dimensions: [
+      { field: 'resolution', unit: 'second', rates: { '720p': '0.2', '1080p': '0.4' } },
+    ] } }, xiaoxiao_catalog_rate_estimates: [{ tier: '480p', dimension: 'generation', unit: 'per_second', points: '9' }] }
   const summary = listingPriceSummary(row)
-  assert.deepEqual(summary.rates, [{ label: '最低档', points: '0.1001' }])
+  assert.deepEqual(summary.rates, [{ label: '最低档', points: '0.3' }])
   assert.equal(summary.unitLabel, '积分 / 秒')
-  assert.equal(summary.provisional, true)
-  assert.match(summary.note, /不代表已生效售价/)
-  const stale = listingPriceSummary({ ...row, xiaoxiao_catalog_rate_estimates: undefined })
-  assert.deepEqual(stale.rates, [])
-  assert.equal(stale.note, '暂无平台售价')
-  const component = readFileSync(new URL('../src/modules/model-diagnostics/ModelListingPrice.vue', import.meta.url), 'utf8')
-  assert.match(component, /provisional \|\| price\.provisional \? '起步参考价' : '平台售价'/)
-  assert.match(component, /price\.provisional \? ' 起' : ''/)
+  assert.match(summary.note, /按参数累计/)
+  assert.deepEqual(listingPriceSummary({ ...row, pricing_rule: undefined }).rates, [])
 })
 
-test('video per-request catalog rates are shown with the correct unit', () => {
-  const row = { credential_scope: 'channel:xiaoxiao', capability: 'video_generation',
-    xiaoxiao_markup_percent: '10', xiaoxiao_catalog_rate_estimates: [
-      { tier: '480p', dimension: 'generation', unit: 'per_request', points: '4.18' },
-    ] }
-  const summary = listingPriceSummary(row)
-  assert.deepEqual(summary.rates, [{ label: '最低档', points: '4.18' }])
+test('video per-request platform rates use the saved unit', () => {
+  const summary = listingPriceSummary({ capability: 'video_generation', pricing_rule: { unit: 'request', per_request: '4.18' } })
+  assert.deepEqual(summary.rates, [{ label: '参考价', points: '4.18' }])
   assert.equal(summary.unitLabel, '积分 / 次')
-  assert.equal(summary.provisional, true)
 })
 
 test('public token pricing formats available dimensions and distinguishes zero from unknown', () => {
@@ -183,19 +191,22 @@ test('tiered model displays only the adjusted sample and its fixed assumptions',
   assert.deepEqual(publicPriceView({ ...price, unit: 'token' }).rates, [])
 })
 
-test('followed text drafts show a single catalog tier before a platform price exists', () => {
+test('text drafts never use catalog estimates as platform prices', () => {
   const row = { credential_scope: 'channel:xiaoxiao', capability: 'text', status: 'draft', xiaoxiao_markup_percent: '10',
-    xiaoxiao_catalog_rate_estimates: [
-      { tier: 'base', dimension: 'input', unit: 'per_1m_tokens', points: '0.1859' },
-      { tier: 'base', dimension: 'output', unit: 'per_1m_tokens', points: '0.9295' },
-      { tier: 'long', dimension: 'input', unit: 'per_1m_tokens', points: '0.3718' },
-    ] }
-  const price = listingPriceSummary(row)
-  assert.equal(price.provisional, true)
-  assert.equal(price.unitLabel, '积分 / 百万 Token')
-  assert.deepEqual(price.rates, [
-    { label: '输入（含缓存）', points: '0.1859' },
-    { label: '输出', points: '0.9295' },
-  ])
-  assert.equal(listingPriceSummary({ ...row, xiaoxiao_markup_percent: undefined }).rates.length, 0)
+    xiaoxiao_catalog_rate_estimates: [{ tier: 'base', dimension: 'input', unit: 'per_1m_tokens', points: '0.1859' }] }
+  assert.deepEqual(listingPriceSummary(row).rates, [])
+  const saved = listingPriceSummary({ ...row, pricing_rule: { unit: 'token', per_1000000_input: '1', per_1000000_output: '2' } })
+  assert.deepEqual(saved.rates, [{ label: '输入（含缓存）', points: '1' }, { label: '输出', points: '2' }])
+})
+
+test('operator listing places upstream reference and markup before the platform sale', () => {
+  const read = path => readFileSync(new URL(path, import.meta.url), 'utf8')
+  const page = read('../src/modules/model-diagnostics/index.vue')
+  const reference = read('../src/modules/model-diagnostics/ModelReferencePrice.vue')
+  const columns = [...page.matchAll(/key="reference-price" title="上游原始价"[\s\S]*?<\/a-table-column>\s*<a-table-column key="(?:price|cost)" title="平台售价"/g)]
+  assert.equal(columns.length, 3)
+  assert.match(reference, /markup_percent/)
+  assert.match(reference, /unitLabel\.replace\('积分 \/ ', '元 \/ '\)/)
+  assert.doesNotMatch(reference, /按售价计算的参考价|元参考价/)
+  assert.match(reference, /未记录参考价/)
 })

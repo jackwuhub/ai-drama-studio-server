@@ -4,6 +4,7 @@ import (
 	"errors"
 	"mime"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -34,7 +35,7 @@ func clientReleaseError(c *gin.Context, err error) {
 	}
 }
 
-func registerClientReleasePublic(r *gin.Engine, s *clientreleases.Service) {
+func registerClientReleasePublic(r *gin.Engine, s *clientreleases.Service, origin string) {
 	if s == nil {
 		return
 	}
@@ -45,8 +46,16 @@ func registerClientReleasePublic(r *gin.Engine, s *clientreleases.Service) {
 			clientReleaseError(c, err)
 			return
 		}
+		type publicRelease struct {
+			clientreleases.Release
+			DownloadURL string `json:"download_url"`
+		}
+		items := make([]publicRelease, 0, len(rows))
+		for _, row := range rows {
+			items = append(items, publicRelease{row, origin + "/api/v1/public/client-releases/" + url.PathEscape(row.ID) + "/download"})
+		}
 		c.Header("Cache-Control", "no-cache")
-		c.JSON(200, gin.H{"items": rows})
+		c.JSON(200, gin.H{"items": items})
 	})
 	group.GET("/:id/download", func(c *gin.Context) {
 		release, file, err := s.File(c.Request.Context(), c.Param("id"))

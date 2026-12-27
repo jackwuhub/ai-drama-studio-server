@@ -7,11 +7,12 @@ import (
 )
 
 // GenerationProgress is a closed projection, never an upstream response blob.
-// A missing percent means the provider has not reported a measured percentage.
+// Percent is local to the stage; a missing value means it cannot be measured.
 type GenerationProgress struct {
-	Percent   *float64  `json:"percent,omitempty"`
-	Stage     string    `json:"stage,omitempty"`
-	UpdatedAt time.Time `json:"updated_at"`
+	Percent       *float64  `json:"percent,omitempty"`
+	Stage         string    `json:"stage,omitempty"`
+	UpdatedAt     time.Time `json:"updated_at"`
+	CacheRequired bool      `json:"cache_required,omitempty"`
 }
 
 func generationProgress(raw []byte) *GenerationProgress {
@@ -27,6 +28,8 @@ func generationProgress(raw []byte) *GenerationProgress {
 	}
 	switch p.Stage {
 	case "", "queued", "generating", "fetching_result", "reconciling":
+	case "caching_result":
+		p.CacheRequired = true
 	default:
 		return nil
 	}

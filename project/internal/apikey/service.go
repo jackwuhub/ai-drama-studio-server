@@ -423,6 +423,24 @@ func ChargePostpayTx(ctx context.Context, tx pgx.Tx, userID, keyID string, charg
 	return nil
 }
 
+// ChargeAcceptedXiaoxiaoTx records a response charge or verified statement
+// debit for an already accepted Xiaoxiao job. The caller owns idempotency and
+// holds the job and wallet locks. This neither changes the configured limit nor
+// authorizes new requests: admission still checks the actual unadjusted limit.
+func ChargeAcceptedXiaoxiaoTx(ctx context.Context, tx pgx.Tx, userID, keyID string, charge wallet.Amount) error {
+	if nilWriteQueryer(tx) || !validUUID(userID) || !validUUID(keyID) || charge.Sign() < 0 {
+		return ErrInvalid
+	}
+	rows, err := (writeRepository{q: tx}).chargeAcceptedXiaoxiao(ctx, keyID, userID, charge.String())
+	if err != nil {
+		return err
+	}
+	if rows != 1 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 // SettleTx transfers the original reservation to consumption exactly once in
 // the caller's wallet reservation state transition. Caller locks the unique
 // wallet_reservations row and verifies status=reserved before calling this.

@@ -24,6 +24,26 @@ type CreativeContext struct {
 	SkillPaths []string        `json:"skill_paths,omitempty"`
 }
 
+// resolveWailsContext selects the platform's general continuity reference for
+// explicitly identified action stages. An explicit path list, including an
+// empty list, remains authoritative. No project prose is used to infer skills.
+func resolveWailsContext(c *CreativeContext, stage string) (*CreativeContext, error) {
+	if c == nil || c.SkillPaths != nil {
+		return c, nil
+	}
+	switch c.Operation {
+	case "storyboard_action_route", "storyboard_action_treatment":
+		if stage != "storyboard" {
+			return nil, ErrStoreInput
+		}
+		next := *c
+		next.SkillPaths = []string{"core/effect_continuity.md"}
+		return &next, nil
+	default:
+		return c, nil
+	}
+}
+
 func (c *CreativeContext) Valid() bool {
 	if c == nil {
 		return true

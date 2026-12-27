@@ -77,10 +77,6 @@ func TestCatalogSyncIsOperatorOnly(t *testing.T) {
 		{"GET", "/api/v1/admin/upstream/models/visibility"},
 		{"GET", "/api/v1/admin/upstream/models/changes"},
 		{"POST", "/api/v1/admin/upstream/models/changes/change/acknowledge"},
-		{"GET", "/api/v1/admin/upstream/models/snapshots/snapshot"},
-		{"GET", "/api/v1/admin/upstream/models/snapshots/snapshot/price-evidence"},
-		{"GET", "/api/v1/admin/upstream/models/model/price-follow"},
-		{"PUT", "/api/v1/admin/upstream/models/model/price-follow"},
 		{"POST", "/api/v1/admin/upstream/models/configurations"},
 		{"GET", "/api/v1/admin/upstream/models/offerings"},
 		{"PATCH", "/api/v1/admin/upstream/models/offerings/model"},
@@ -130,11 +126,13 @@ func TestXiaoxiaoOnlyCatalogDoesNotRegisterRetiredImportRoutes(t *testing.T) {
 		{"GET", "/upstream/models/price-drafts/model", 404}, {"PUT", "/upstream/models/price-drafts/model", 404},
 		{"GET", "/upstream/models/markup", 404}, {"PUT", "/upstream/models/markup", 404},
 		{"GET", "/upstream/models/snapshots/snapshot/request-associations", 404},
+		{"GET", "/upstream/models/snapshots/snapshot", 404},
 		{"GET", "/model-reviews/gaps", 404}, {"GET", "/model-reviews/pending-snapshots", 404},
 		{"GET", "/model-reviews/offerings/model/preflight", 404}, {"POST", "/model-reviews/offerings/model/tests", 404},
 		{"POST", "/model-reviews/offerings/model/draft-probe", 404},
 		{"GET", "/upstream/channels", 401}, {"POST", "/upstream/models/sync", 401},
-		{"GET", "/upstream/models/offerings", 401}, {"GET", "/upstream/models/snapshots/snapshot/price-evidence", 401},
+		{"GET", "/upstream/models/offerings", 401}, {"GET", "/upstream/models/snapshots/snapshot/price-evidence", 404},
+		{"GET", "/upstream/models/model/price-follow", 404}, {"PUT", "/upstream/models/model/price-follow", 404},
 	} {
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, httptest.NewRequest(route.method, root+route.path, nil))

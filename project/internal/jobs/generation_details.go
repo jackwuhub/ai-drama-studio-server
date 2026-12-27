@@ -11,12 +11,20 @@ import (
 // observed output are deliberately separate: a requested value proves nothing
 // about the resulting asset. No raw request, result, or billing blobs are exposed.
 type GenerationDetails struct {
-	InputTokens  *uint64 `json:"input_tokens,omitempty"`
-	OutputTokens *uint64 `json:"output_tokens,omitempty"`
+	InputTokens  *uint64           `json:"input_tokens,omitempty"`
+	OutputTokens *uint64           `json:"output_tokens,omitempty"`
+	Parameters   []DetailParameter `json:"parameters,omitempty"`
 	MediaRequestSettings
 	ActualSeconds   *float64   `json:"actual_seconds,omitempty"`
 	ImageSize       *PixelSize `json:"image_size,omitempty"`
 	VideoResolution *PixelSize `json:"video_resolution,omitempty"`
+}
+
+// DetailParameter contains only a configured field and its safe recorded value.
+type DetailParameter struct {
+	Name  string `json:"name"`
+	Label string `json:"label"`
+	Value string `json:"value"`
 }
 
 // MediaRequestSettings is the allowlist for both the durable media snapshot
@@ -149,12 +157,75 @@ type mediaDetailEvidence struct {
 	requestedImageCount, requestedQuality, requestedImageFormat, requestedFPS  string
 	referenceImageCount, referenceVideoCount, referenceAudioCount              string
 	width, height, actualSeconds                                               string
+	currentSpecification, storedParameters                                     []byte
 }
 
 func (v *mediaDetailEvidence) scanTargets() []any {
 	return []any{&v.requestedSize, &v.requestedResolution, &v.requestedAspectRatio, &v.requestedSeconds,
 		&v.requestedImageCount, &v.requestedQuality, &v.requestedImageFormat, &v.requestedFPS,
-		&v.referenceImageCount, &v.referenceVideoCount, &v.referenceAudioCount, &v.width, &v.height, &v.actualSeconds}
+		&v.referenceImageCount, &v.referenceVideoCount, &v.referenceAudioCount, &v.width, &v.height, &v.actualSeconds,
+		&v.currentSpecification, &v.storedParameters}
+}
+
+func configuredGenerationDetails(capability string, evidence detailEvidence) *GenerationDetails {
+	d := generationDetails(capability, evidence)
+	parameters := projectConfiguredParameters(capability, evidence.currentSpecification, evidence.storedParameters, evidence.mediaDetailEvidence)
+	if d == nil {
+		if len(parameters) == 0 {
+			return nil
+		}
+		d = &GenerationDetails{}
+	}
+	// Request settings are projected through the current model fields.
+	// Observed output and token usage remain independent facts.
+	fields := configuredOutputFields(capability, evidence.currentSpecification)
+	settings := d.MediaRequestSettings
+	d.MediaRequestSettings = MediaRequestSettings{}
+	if fields["size"] || fields["resolution"] {
+		d.RequestedImageSize, d.RequestedResolution = settings.RequestedImageSize, settings.RequestedResolution
+	}
+	if fields["duration_seconds"] || fields["duration"] || fields["seconds"] {
+		d.RequestedSeconds = settings.RequestedSeconds
+	}
+	if fields["aspect_ratio"] {
+		d.RequestedAspectRatio = settings.RequestedAspectRatio
+	}
+	if fields["n"] || fields["count"] {
+		d.RequestedImageCount = settings.RequestedImageCount
+	}
+	if fields["quality"] {
+		d.RequestedQuality = settings.RequestedQuality
+	}
+	if fields["output_format"] {
+		d.RequestedImageFormat = settings.RequestedImageFormat
+	}
+	if fields["fps"] {
+		d.RequestedFPS = settings.RequestedFPS
+	}
+	if len(parameters) > 0 {
+		for _, p := range parameters {
+			switch detailInputKind(p.Name) {
+			case "image":
+				d.ReferenceImageCount = settings.ReferenceImageCount
+			case "video":
+				d.ReferenceVideoCount = settings.ReferenceVideoCount
+			case "audio":
+				d.ReferenceAudioCount = settings.ReferenceAudioCount
+			}
+		}
+	}
+	d.Parameters = parameters
+	if !fields["size"] && !fields["resolution"] {
+		d.ImageSize, d.VideoResolution = nil, nil
+	}
+	if !fields["duration_seconds"] && !fields["duration"] && !fields["seconds"] {
+		d.ActualSeconds = nil
+	}
+	if d.InputTokens == nil && d.OutputTokens == nil && len(d.Parameters) == 0 &&
+		d.ActualSeconds == nil && d.ImageSize == nil && d.VideoResolution == nil {
+		return nil
+	}
+	return d
 }
 
 func (v mediaDetailEvidence) requestSettings(capability string) MediaRequestSettings {
@@ -202,7 +273,8 @@ func generationDetails(capability string, v detailEvidence) *GenerationDetails {
 		}
 		d.VideoResolution = safePixelSize(v.width, v.height)
 	}
-	if d == (GenerationDetails{}) {
+	if d.InputTokens == nil && d.OutputTokens == nil && len(d.Parameters) == 0 &&
+		d.MediaRequestSettings == (MediaRequestSettings{}) && d.ActualSeconds == nil && d.ImageSize == nil && d.VideoResolution == nil {
 		return nil
 	}
 	return &d

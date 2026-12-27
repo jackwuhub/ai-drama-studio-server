@@ -10,6 +10,15 @@ export function publicModes(model: Pick<PublicModel, 'capability' | 'modes'>) {
   return labels.length ? labels : [capabilityModes[model.capability as keyof typeof capabilityModes] ?? '能力待确认']
 }
 
+export function publicTextFeatures(model: Pick<PublicModel, 'capability' | 'api'>) {
+  if (model.capability !== 'text') return []
+  const routes = model.api ?? []
+  return [
+    ...(routes.some(route => route.streaming) ? ['流式输出'] : []),
+    ...(routes.some(route => route.image_input === true) ? ['图片输入'] : []),
+  ]
+}
+
 export function publicProtocols(api: PublicModel['api']) {
   const grouped = new Map<string, { label: string; streaming: boolean; async: boolean }>()
   for (const route of api ?? []) {
@@ -31,6 +40,8 @@ const decimal = '\\d+(?:\\.\\d{1,6})?'
 const tokenRatePattern = new RegExp(`^(${tokenDimensions.join('|')}) (${decimal})$`)
 const inputOutputRatePattern = /^输入（含缓存） (\d{1,14}(?:\.\d{1,14})?)，输出 (\d{1,14}(?:\.\d{1,14})?)$/
 const fixedRatePattern = new RegExp(`^(?:约 )?(${decimal}) 积分 / (次|张|秒)(?:；按实际用量结算)?$`)
+const additiveRatePattern = new RegExp(`^约 (${decimal})–(${decimal}) 积分 / (次|张|秒)基础用量；按参数累计$`)
+const groupedRatePattern = new RegExp(`^约 (${decimal}) 积分 / (次|张|秒) 起；按参数分档结算$`)
 const minimumVideoRatePattern = /^最低 (\d{1,14}(?:\.\d{1,14})?) 积分 \/ 秒；目录估算按所选分辨率和时长计算。$/
 
 export function hasStartingPrice(price?: PublicModel['price']) {
@@ -84,6 +95,15 @@ export function publicPriceView(price?: PublicModel['price']): { billing: string
       return { ...view, unitLabel: '积分 / 百万 Token', rates: tokenDimensions.flatMap(label => rates.has(label) ? [{ label, points: rates.get(label)! }] : []) }
     }
   }
+  const additive = additiveRatePattern.exec(rule)
+  if (additive) return additive[3] === fixedUnits[unit]
+    ? { ...view, unitLabel: `积分 / ${additive[3]}`, rates: [{ label: '参考价', points: formatBusinessNumber(additive[1]) === formatBusinessNumber(additive[2])
+      ? formatBusinessNumber(additive[1]) : `${formatBusinessNumber(additive[1])}–${formatBusinessNumber(additive[2])}` }] }
+    : { ...view, note: noEstimate }
+  const grouped = groupedRatePattern.exec(rule)
+  if (grouped) return grouped[2] === fixedUnits[unit]
+    ? { ...view, unitLabel: `积分 / ${grouped[2]}`, rates: [{ label: '最低档', points: formatBusinessNumber(grouped[1]) + ' 起' }], note: '按参数分档结算。' }
+    : { ...view, note: noEstimate }
   const fixed = fixedRatePattern.exec(rule)
   if (fixed) return fixed[2] === fixedUnits[unit]
     ? { ...view, unitLabel: `积分 / ${fixed[2]}`, rates: [{ label: '参考价', points: formatBusinessNumber(fixed[1]) }] }

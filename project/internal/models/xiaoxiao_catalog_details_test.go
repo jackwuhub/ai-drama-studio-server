@@ -17,7 +17,7 @@ func TestXiaoxiaoCatalogDetailsWithoutPublishedContract(t *testing.T) {
 	}
 	got := details["video-new"]
 	if got == nil || !slices.Contains(got.Protocols, "openai_videos") || len(got.Parameters) < 2 ||
-		len(got.Endpoints) != 2 || got.RawPrice == "" {
+		len(got.Endpoints) != 2 || got.RawPrice != "" || len(got.Rates) != 0 {
 		t.Fatalf("catalog details missing: %+v", got)
 	}
 }

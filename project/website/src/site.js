@@ -84,7 +84,7 @@ async function loadReleases() {
       const link = document.createElement('a')
       link.className = 'primary'
       link.textContent = '下载 ' + architectureName(item.architecture)
-      link.href = '/api/v1/public/client-releases/' + encodeURIComponent(item.id) + '/download'
+      link.href = item.download_url || '/api/v1/public/client-releases/' + encodeURIComponent(item.id) + '/download'
       panel.append(compatibility, info, updated, notes, checksum, link)
       list.append(panel)
     }

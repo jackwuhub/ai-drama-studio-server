@@ -9,6 +9,7 @@ func (r repository) recordProgress(ctx context.Context, jobID string, raw []byte
 		return err
 	}
 	_, err := r.tx.Exec(ctx, `UPDATE public.generation_jobs SET progress=$2::jsonb
-		WHERE id=$1 AND status IN ('running','queued','submit_unknown','settlement_pending')`, jobID, raw)
+		WHERE id=$1 AND status IN ('submitting','running','queued','submit_unknown','settlement_pending')
+		AND (progress->>'stage' IS DISTINCT FROM 'caching_result' OR ($2::jsonb)->>'stage'='caching_result')`, jobID, raw)
 	return err
 }

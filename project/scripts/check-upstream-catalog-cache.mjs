@@ -21,12 +21,26 @@ try {
   for (const file of files) {
     const version = Number(file.split('_')[0])
     const sql = await readFile(new URL(file, migrations), 'utf8')
+    if (version === 142) {
+      await db.exec(`INSERT INTO public.upstream_catalog_snapshots(id,source_scope,payload,payload_sha256,fetch_status) VALUES
+        ('95000000-0000-4000-8000-000000000081','channel:xiaoxiao','{}',repeat('0',64),'succeeded'),
+        ('95000000-0000-4000-8000-000000000082','aicost:primary','{}',repeat('0',64),'succeeded');
+        INSERT INTO public.xiaoxiao_directory_observations(snapshot_id,reference_fields,observed_at)
+          VALUES ('95000000-0000-4000-8000-000000000081','{}',now());
+        INSERT INTO public.model_import_defaults(snapshot_id,upstream_model_id,parser_version,suggestion)
+          VALUES ('95000000-0000-4000-8000-000000000082','old-model','old','{}');`)
+    }
     await db.exec(`BEGIN;\n${sql}\nINSERT INTO schema_migrations(version,name,checksum)
       VALUES (${version},'fixture-${version}',repeat('0',64)) ON CONFLICT(version) DO NOTHING;\nCOMMIT;`)
   }
+  const { rows: [purge] } = await db.query(`SELECT
+    (SELECT count(*)::int FROM public.upstream_catalog_snapshots) AS snapshots,
+    (SELECT count(*)::int FROM public.model_import_defaults) AS defaults,
+    (SELECT count(*)::int FROM public.model_source_receipts) AS receipts`)
+  assert.deepEqual(purge, { snapshots: 0, defaults: 0, receipts: 2 })
   await db.exec(`CREATE TABLE model_current_test_marker(id integer); INSERT INTO model_current_test_marker VALUES (1);`)
   await server.start()
-  const child = spawn(process.env.GO_BINARY || 'go', ['test', './internal/models', '-run', '^TestXiaoxiaoPriceFollowPG$', '-count=1', '-v'], {
+  const child = spawn(process.env.GO_BINARY || 'go', ['test', './internal/models', '-run', '^TestXiaoxiaoModelIDCachePG$', '-count=1', '-v'], {
     cwd: new URL('../', import.meta.url), stdio: 'inherit', env: { ...process.env, MODEL_CURRENT_TEST_SOCKET_DIR: socketDir },
   })
   const code = await new Promise((resolve, reject) => { child.once('error', reject); child.once('close', resolve) })

@@ -231,6 +231,43 @@ func TestConfiguredXiaoxiaoVideoAcceptsActualOutputParameters(t *testing.T) {
 	}
 }
 
+func TestPlatformXiaoxiaoVideoUsesFrozenBillingUnit(t *testing.T) {
+	d := dispatchRecord{Scope: models.XiaoxiaoCatalogScope, Capability: "video_generation", Model: "not-a-legacy-model",
+		TaskID: "task_1", RequestParameters: json.RawMessage(`{"count":8}`)}
+	contract := dispatchContract{PlatformOwned: true, ResponseUnit: pricing.Request}
+	video := upstreammedia.VideoStatus{TaskID: d.TaskID, Status: "completed"}
+	for _, tc := range []struct {
+		name        string
+		unit        pricing.Unit
+		duration    uint64
+		want        pricing.Usage
+		unavailable bool
+	}{
+		{"request without seconds", pricing.Request, 0, pricing.Usage{Requests: 1}, false},
+		{"request with seconds", pricing.Request, 3, pricing.Usage{Requests: 1}, false},
+		{"second with actual duration", pricing.Second, 3, pricing.Usage{Seconds: 3}, false},
+		{"second without duration", pricing.Second, 0, pricing.Usage{}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			contract.ResponseUnit, video.DurationSeconds = tc.unit, tc.duration
+			o, err := xiaoxiaoVideoObservation(d, contract, video)
+			if err != nil || !o.VideoCompletionVerified || o.Reference != "xiaoxiao-video:task_1" || o.Usage != tc.want ||
+				o.RequestedSeconds != 8 || o.ActualSeconds != float64(tc.duration) || o.UsageUnavailable != tc.unavailable {
+				t.Fatalf("observation=%+v err=%v", o, err)
+			}
+			if verifiedPlatformXiaoxiaoVideoUsage(d, tc.unit, o) == tc.unavailable {
+				t.Fatalf("wrong billing eligibility: %+v", o)
+			}
+		})
+	}
+	contract.ResponseUnit = pricing.Request
+	for _, invalid := range []upstreammedia.VideoStatus{{TaskID: d.TaskID, Status: "running"}, {TaskID: "task_2", Status: "completed"}} {
+		if _, err := xiaoxiaoVideoObservation(d, contract, invalid); !errors.Is(err, ErrEvidence) {
+			t.Fatalf("accepted mismatched/incomplete video receipt: %+v err=%v", invalid, err)
+		}
+	}
+}
+
 func TestVideoObservationStoresOnlyTaskReferenceAndRequestDuration(t *testing.T) {
 	seconds, ok := requestedVideoSeconds(json.RawMessage(`{"count":6,"resolution":"720p"}`))
 	if !ok || seconds != 6 {

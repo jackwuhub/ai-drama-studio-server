@@ -2,17 +2,21 @@
 import { computed, onMounted, onScopeDispose, ref } from 'vue'
 import type { Generation } from '../../api/types'
 import { formatBusinessNumber, formatBusinessPercent } from '../../shared/business-number.ts'
-import { taskDeliveryProgressLabel } from './status.ts'
+import { isCachingResult, taskDeliveryProgressLabel } from './status.ts'
 import SmoothProgress from '../../components/SmoothProgress.vue'
 
 const props = defineProps<{ task: Generation }>()
 const activeStatuses = new Set(['reserved', 'submitting', 'queued', 'pending', 'running', 'processing', 'in_progress', 'submit_unknown', 'settlement_pending'])
-const active = computed(() => !['failed', 'closed'].includes(props.task.delivery_status ?? '') && activeStatuses.has(props.task.status))
+const caching = computed(() => isCachingResult(props.task.progress))
+const active = computed(() => !['failed', 'closed'].includes(props.task.delivery_status ?? '') &&
+  (activeStatuses.has(props.task.status) || (props.task.status === 'succeeded' &&
+    (caching.value || props.task.progress?.cache_required === true) && props.task.delivery_status !== 'unconfirmed')))
 const resultReady = computed(() => {
   const task = props.task
   if (task.delivery_status) return task.delivery_status === 'delivered'
   if (['failed', 'expired'].includes(task.status)) return false
   if (task.result_state === 'available' || task.result_state === 'expired') return true
+  if (caching.value || task.progress?.cache_required === true) return false
   // Legacy succeeded responses without result state predate the delivery projection.
   return task.status === 'succeeded' && (!task.result_state || task.type === 'text')
 })
@@ -20,9 +24,17 @@ const label = computed(() => taskDeliveryProgressLabel(props.task, resultReady.v
 const percent = computed(() => {
   if (resultReady.value) return 100
   if (!active.value) return undefined
-  if (props.task.delivery_status === 'unconfirmed' || props.task.status === 'submit_unknown' || props.task.status === 'settlement_pending' || props.task.progress?.stage === 'reconciling') return undefined
-  const value = props.task.progress?.percent
-  return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 100 ? value : undefined
+  const { delivery_status: delivery, status, progress } = props.task
+  if (delivery === 'unconfirmed' || status === 'submit_unknown' || progress?.stage === 'reconciling') return undefined
+  const raw = progress?.percent
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0 || raw > 100) return undefined
+  if (caching.value) {
+    // Only the new caching stage reports download bytes. Reserve 100% for delivery;
+    // the public formatter rounds to two decimals, so cap before formatting.
+    return progress?.stage === 'caching_result' ? Math.min(99.99, 50 + raw / 2) : undefined
+  }
+  if (status === 'settlement_pending') return undefined
+  return progress?.cache_required === true ? raw / 2 : raw
 })
 const showBar = computed(() => (active.value || resultReady.value))
 const now = ref(Date.now())

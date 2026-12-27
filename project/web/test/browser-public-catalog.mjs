@@ -18,7 +18,9 @@ import Catalog from '/src/modules/public-models/index.vue'
 const item = { id: 'happywan-seconds', name: 'HappyWan 按秒版', capability: 'video_generation',
   callable: false, parameters: {}, price: { unit: 'second', rule: '' } }
 const priced = { ...item, id: 'fixture-video', name: '视频参考价样例', price: { ...item.price, starting_points: '0.03388' } }
-const records = [item, priced]
+const text = { id:'fixture-text', name:'文本能力样例', capability:'text', parameters:{}, price:{ unit:'token', rule:'' },
+  api:[{ protocol:'openai_chat', mode:'native', streaming:true, image_input:true }] }
+const records = [item, priced, text]
 const state = reactive({ publicModels: records, publicModelsLoaded: true,
   publicText: (text, limit) => (text ?? '').slice(0, limit),
   explain: () => '目录错误',
@@ -48,6 +50,15 @@ try {
     const page = await browser.newPage({ viewport: { width, height: 840 } })
     page.setDefaultTimeout(8000)
     await page.goto(`${origin}/catalog-fixture?${width === 390 ? 'dark' : 'light'}`)
+    await page.getByText('文本 1', { exact:true }).click()
+    const textCard = page.getByRole('article').filter({ hasText:'文本能力样例' })
+    await textCard.getByText('流式输出', { exact:true }).waitFor()
+    await textCard.getByText('图片输入', { exact:true }).waitFor()
+    await textCard.getByRole('button', { name:/查看.*详情/ }).click()
+    const textDetail = page.locator('.ant-drawer-content')
+    await textDetail.getByText('图片输入', { exact:true }).waitFor()
+    await page.keyboard.press('Escape')
+    await textDetail.waitFor({ state:'hidden' })
     await page.getByText('视频 2', { exact: true }).click()
     const card = page.getByRole('article').filter({ hasText: 'happywan-seconds' })
     await card.getByText('暂不可调用').waitFor()

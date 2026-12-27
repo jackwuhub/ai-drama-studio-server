@@ -109,3 +109,15 @@ test('text and action theme tokens meet WCAG AA contrast on their surfaces', () 
     }
   }
 })
+
+test('light drawers use a shared translucent surface in both workspaces', () => {
+  const glass = readFileSync(new URL('../src/styles/liquid-glass.css', import.meta.url), 'utf8')
+  const app = readFileSync(new URL('../src/styles/app.css', import.meta.url), 'utf8')
+  const base = glass.match(/^:root\[data-workspace-glass\]\s*\{([\s\S]*?)^\}/m)?.[1]
+  const dark = glass.match(/^:root\[data-workspace-glass\]\[data-theme='dark'\]\s*\{([\s\S]*?)^\}/m)?.[1]
+  assert.match(base, /--material-drawer-opacity: 84%;/)
+  assert.match(dark, /--material-drawer-opacity: 80%;/)
+  assert.match(app, /--pro-elevated: #fff;/)
+  assert.match(glass, /--material-drawer: color-mix\(in srgb, var\(--pro-elevated\) var\(--material-drawer-opacity\), transparent\)/)
+  assert.match(glass, /\.ant-drawer-content\s*\{\s*-webkit-backdrop-filter: blur\(4\.5px\)/)
+})

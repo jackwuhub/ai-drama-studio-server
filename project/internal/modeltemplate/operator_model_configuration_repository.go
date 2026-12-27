@@ -35,6 +35,7 @@ type OperatorModelConfigurationView struct {
 	Status                string                       `json:"status"`
 	RequestProtocol       string                       `json:"request_protocol,omitempty"`
 	RequestProtocols      []string                     `json:"request_protocols"`
+	TextFeatures          []models.APICapability       `json:"text_features,omitempty"`
 	Revision              int64                        `json:"revision"`
 	ConfigToken           string                       `json:"config_token,omitempty"`
 	Template              Template                     `json:"template"`
@@ -93,6 +94,9 @@ func operatorModelView(ctx context.Context, tx pgx.Tx, id operatorModelIdentity,
 	}
 	v.ReferenceRule = models.PlatformReferencePrice(c.UpstreamReference)
 	v.RequestProtocol, v.RequestProtocols = requestProtocolsForView(v.Template, c.Specification)
+	if id.capability == "text" && c.HasPublicationContract() {
+		v.TextFeatures = models.PublishedTextFeatures(id.upstreamID, c.ExecutionConstraints)
+	}
 	if v.RequestProtocols == nil {
 		v.RequestProtocols = []string{}
 	}
@@ -121,15 +125,9 @@ func operatorModelView(ctx context.Context, tx pgx.Tx, id operatorModelIdentity,
 	if !c.SavedAt.IsZero() {
 		v.UpdatedAt = &c.SavedAt
 	}
-	if id.scope == models.XiaoxiaoCatalogScope {
-		policy, err := models.ReadXiaoxiaoOperatorPricePolicy(ctx, tx, id.upstreamID, id.capability, c)
-		if err != nil {
-			return OperatorModelConfigurationView{}, err
-		}
-		v.XiaoxiaoPricePolicy = &policy
-		v.MarkupPercent = policy.MarkupPercent
-		v.SupportsMarkupEdit = (c.Revision > 0 || legacyPriceID != "") && policy.CanSetMarkup
-		v.PublicationReady = id.status == "draft" || id.status == "unpublished" || id.status == "published"
+	if markup, ok := models.PlatformPriceMarkup(c.UpstreamReference); ok {
+		v.MarkupPercent, v.SupportsMarkupEdit = markup, true
+
 	}
 	return v, nil
 }
@@ -232,11 +230,7 @@ func (s *Service) UpdateOperatorModel(ctx context.Context, operator, publicModel
 			return ErrNotFound
 		}
 		priceEdit := input.MarkupPercent != nil || input.PricingRule != nil || input.PriceMode != ""
-		if target.scope == models.XiaoxiaoCatalogScope && priceEdit {
-			if err := models.LockXiaoxiaoOperatorPricing(ctx, tx); err != nil {
-				return err
-			}
-		} else if input.PriceMode != "" || input.PricingRule != nil || input.ExpectedCatalogSequence != 0 {
+		if input.ExpectedCatalogSequence != 0 || input.PricingRule == nil && (input.MarkupPercent != nil || input.PriceMode != "") {
 			return ErrInvalid
 		}
 		// Keep the same lock key as any remaining legacy writer until cutover.
@@ -277,7 +271,7 @@ func (s *Service) UpdateOperatorModel(ctx context.Context, operator, publicModel
 			}
 		}
 		if errors.Is(err, pgx.ErrNoRows) || err == nil && (current.Revision != input.ExpectedRevision ||
-			(input.ExpectedConfigToken != "" || priceEdit && current.Revision > 0 && id.scope == models.XiaoxiaoCatalogScope) && current.Token != input.ExpectedConfigToken) {
+			(input.ExpectedConfigToken != "" || priceEdit && current.Revision > 0) && current.Token != input.ExpectedConfigToken) {
 			return ErrConflict
 		}
 		if err != nil {
@@ -295,10 +289,18 @@ func (s *Service) UpdateOperatorModel(ctx context.Context, operator, publicModel
 					return invalid("request_protocol", "请从添加模型重新配置请求接口")
 				}
 			}
+		} else if id.modelType == "text" {
+			if err := validateSelectedRequestProtocol(input.Template, firstTextProtocol(input.Template, storedOperatorRequestProtocol(current.Specification))); err != nil {
+				return err
+			}
 		} else if err := protectOperatorRequestProtocols(editableLegacyDraft(stored), input.Template); err != nil {
 			return err
 		}
-		raw, err = marshalOperatorTemplate(input.Template, storedOperatorRequestProtocol(current.Specification))
+		protocol := storedOperatorRequestProtocol(current.Specification)
+		if id.modelType == "text" {
+			protocol = firstTextProtocol(input.Template, protocol)
+		}
+		raw, err = marshalOperatorTemplate(input.Template, protocol)
 		if err != nil || len(raw) > 128<<10 {
 			return ErrInvalid
 		}
@@ -307,45 +309,30 @@ func (s *Service) UpdateOperatorModel(ctx context.Context, operator, publicModel
 		if err != nil {
 			return err
 		}
-		var finalize func(models.CurrentConfiguration) error
-		var applied bool
-		if id.scope == models.XiaoxiaoCatalogScope && priceEdit {
-			next, applied, finalize, err = models.PrepareXiaoxiaoOperatorPricing(ctx, tx, operator, id.upstreamID, id.capability,
-				current, next, input.PriceMode, input.MarkupPercent, input.PricingRule, "", input.ExpectedCatalogSequence)
-		} else if input.MarkupPercent != nil {
-			next, err = models.UpdateCurrentPriceMarkup(next, *input.MarkupPercent)
+		if input.PricingRule != nil {
+			if input.MarkupPercent == nil || input.ExpectedCatalogSequence != 0 || input.PriceMode != "follow" {
+				return ErrInvalid
+			}
+			var snapshot string
+			if err = tx.QueryRow(ctx, `SELECT upstream_snapshot_id::text FROM public.model_offerings WHERE id=$1`, id.offeringID).Scan(&snapshot); err != nil {
+				return err
+			}
+			next, err = models.PlatformReferencePriceTerms(next, *input.PricingRule, *input.MarkupPercent, snapshot, id.upstreamID, id.scope)
 		}
 		if err != nil {
 			return err
 		}
 		executable := len(input.Template.Capabilities) > 0
-		var saved models.CurrentConfiguration
-		if finalize != nil && !applied {
-			saved, err = models.WriteXiaoxiaoPendingConfiguration(ctx, tx, operator, id.capability, current, next, executable)
-		} else {
-			if !applied {
-				next, err = models.PrepareEditableConfiguration(ctx, tx, current, next, executable)
-				if err != nil {
-					return err
-				}
-				if id.scope == models.XiaoxiaoCatalogScope {
-					if err := models.ValidateXiaoxiaoRetainedPricing(ctx, tx, id.capability, current, next); err != nil {
-						return err
-					}
-				}
-			}
-			saved, err = models.WriteCurrentConfiguration(ctx, tx, operator, input.ExpectedRevision, next)
+		next, err = models.PrepareEditableConfiguration(ctx, tx, current, next, executable)
+		if err != nil {
+			return err
 		}
+		saved, err := models.WriteCurrentConfiguration(ctx, tx, operator, input.ExpectedRevision, next)
 		if errors.Is(err, models.ErrCurrentConfigurationConflict) {
 			return ErrConflict
 		}
 		if err != nil {
 			return err
-		}
-		if finalize != nil {
-			if err := finalize(saved); err != nil {
-				return err
-			}
 		}
 		if description != nil {
 			id.description = *description

@@ -200,8 +200,9 @@ onBeforeUnmount(() => { epoch++; trendRequest?.abort() })
     <a-card class="recent-section" title="最近生成 · 图片与视频" :loading="loading && !tasks.length && !errors.tasks">
       <template #extra><a-button type="link" :disabled="state.busy" @click="allTasks">全部任务 →</a-button></template>
       <a-alert v-if="errors.tasks" type="error" show-icon message="近期任务加载失败" :description="errors.tasks" />
-       <a-table v-else :data-source="tasks" :pagination="false" :scroll="{ x: 740 }" row-key="id" size="small">
+       <a-table v-else :data-source="tasks" :pagination="false" :scroll="{ x: 896 }" row-key="id" size="small" table-layout="fixed">
         <template #emptyText>暂无图片或视频任务</template>
+        <a-table-column key="created_at" title="创建时间" :width="166"><template #default="{ record }">{{ state.formatTime(record.created_at) }}</template></a-table-column>
         <a-table-column key="model" title="模型">
           <template #default="{ record }">
             <div class="model-identity">
@@ -210,12 +211,11 @@ onBeforeUnmount(() => { epoch++; trendRequest?.abort() })
             </div>
           </template>
         </a-table-column>
-        <a-table-column key="type" title="类型"><template #default="{ record }">{{ record.type === 'image' ? '图片' : '视频' }}</template></a-table-column>
-         <a-table-column key="status" title="交付与账务"><template #default="{ record }"><a-tag :color="statusColor(record.status)">{{ taskDeliveryProgressLabel(record) }}</a-tag> <a-tag v-if="taskSettlementLabel(record) !== '—'">{{ taskSettlementLabel(record) }}</a-tag></template></a-table-column>
-        <a-table-column key="actual_charged_points" title="实扣积分"><template #default="{ record }">{{ formatActualCharge(record) }}</template></a-table-column>
-        <a-table-column key="refunded_points" title="已退积分"><template #default="{ record }">{{ formatBusinessNumber(record.refunded_points) }}</template></a-table-column>
-        <a-table-column key="created_at" title="创建时间"><template #default="{ record }">{{ state.formatTime(record.created_at) }}</template></a-table-column>
-          <a-table-column key="actions" title="操作" fixed="right" :width="128"><template #default="{ record }"><a-space :size="6">
+        <a-table-column key="type" title="类型" :width="64"><template #default="{ record }">{{ record.type === 'image' ? '图片' : '视频' }}</template></a-table-column>
+         <a-table-column key="status" title="交付与账务" :width="160"><template #default="{ record }"><a-tag :color="statusColor(record.status)">{{ taskDeliveryProgressLabel(record) }}</a-tag> <a-tag v-if="taskSettlementLabel(record) !== '—'">{{ taskSettlementLabel(record) }}</a-tag></template></a-table-column>
+        <a-table-column key="actual_charged_points" title="实扣积分" :width="96"><template #default="{ record }">{{ formatActualCharge(record) }}</template></a-table-column>
+        <a-table-column key="refunded_points" title="已退积分" :width="96"><template #default="{ record }">{{ formatBusinessNumber(record.refunded_points) }}</template></a-table-column>
+          <a-table-column key="actions" title="操作" fixed="right" :width="136"><template #default="{ record }"><a-space :size="6">
             <TableAction label="查看任务详情" text="详情" tone="view" :disabled="state.busy" @click="state.openRecentGeneration(record.id)" />
            <TableAction v-if="record.download_available" label="下载结果" text="下载" :disabled="state.busy" @click="state.downloadGeneration(record)" />
          </a-space>

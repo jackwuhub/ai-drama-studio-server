@@ -193,17 +193,17 @@ function closeReverse() {
         <a-statistic title="支付金额" :value="`¥${summary.paid_amount}`" :value-style="{ fontSize: '16px' }" />
       </template>
     </div>
-    <a-table :loading="state.busy || wechatLoading" :data-source="rows" :pagination="false" row-key="key" :scroll="rows.length ? { x: state.paymentHistoryAvailable ? 1120 : 960 } : undefined">
+    <a-table :loading="state.busy || wechatLoading" :data-source="rows" :pagination="false" row-key="key" :scroll="rows.length ? { x: state.paymentHistoryAvailable ? 920 : 826 } : undefined" table-layout="fixed">
       <template #emptyText>{{ state.busy || wechatLoading ? '正在读取…' : wechatError ? '充值记录暂不可用' : showMore ? '已加载记录中暂无匹配项' : '暂无匹配记录' }}</template>
-      <a-table-column key="username" data-index="username" title="用户" />
-      <a-table-column key="source" title="来源"><template #default="{ record }"><RechargeSource :source="record.source" /></template></a-table-column>
-      <a-table-column key="points" title="积分"><template #default="{ record }">{{ state.formatPoints(record.points) }}</template></a-table-column>
-      <a-table-column v-if="state.paymentHistoryAvailable" key="payment" title="实付金额">
+      <a-table-column key="created_at" title="时间" :width="166"><template #default="{ record }">{{ state.formatTime(record.createdAt) }}</template></a-table-column>
+      <a-table-column key="username" data-index="username" title="用户" :width="104"  ellipsis />
+      <a-table-column key="source" title="来源" :width="80"><template #default="{ record }"><RechargeSource :source="record.source" /></template></a-table-column>
+      <a-table-column key="points" title="积分" :width="96"><template #default="{ record }">{{ state.formatPoints(record.points) }}</template></a-table-column>
+      <a-table-column v-if="state.paymentHistoryAvailable" key="payment" title="实付金额" :width="96">
         <template #default="{ record }">{{ record.wechat && hasPayment(record.wechat) ? money(record.wechat.priceFen) : '—' }}</template>
       </a-table-column>
-      <a-table-column key="description" :title="state.paymentHistoryAvailable ? '充值说明' : '原因'"><template #default="{ record }">{{ record.wechat ? record.wechat.packageName : record.manual.reason || '—' }}</template></a-table-column>
-      <a-table-column key="created_at" title="时间"><template #default="{ record }">{{ state.formatTime(record.createdAt) }}</template></a-table-column>
-      <a-table-column key="status" title="状态">
+      <a-table-column key="description" :title="state.paymentHistoryAvailable ? '充值说明' : '原因'" ellipsis><template #default="{ record }">{{ record.wechat ? record.wechat.packageName : record.manual.reason || '—' }}</template></a-table-column>
+      <a-table-column key="status" title="状态" :width="84">
         <template #default="{ record }: { record: RechargeRow }">
           <a-tag :color="(statuses[record.status] ?? paymentStatusLabel(record.status as PaymentOrderStatus)).color">{{ (statuses[record.status] ?? paymentStatusLabel(record.status as PaymentOrderStatus)).label }}</a-tag>
           <div v-if="record.source === 'wechat' && record.wechat.refundedFen > 0" class="muted">累计已退 {{ money(record.wechat.refundedFen) }}</div>
@@ -212,7 +212,7 @@ function closeReverse() {
           </div>
         </template>
       </a-table-column>
-       <a-table-column key="actions" title="操作" fixed="right" :width="146">
+       <a-table-column key="actions" title="操作" fixed="right" :width="136">
         <template #default="{ record }">
            <a-space :size="6">
               <TableAction label="查看充值记录详情" text="详情" tone="view" @click="showDetail(record)" />

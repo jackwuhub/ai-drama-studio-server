@@ -25,7 +25,7 @@ func TestLegacyGenerationSkillScenes(t *testing.T) {
 		{`{"stage":"storyboard","option_ids":["story.wuxia"]}`, "", "", false},
 		{`{"stage":"storyboard","option_ids":["cinema.nolan-imax","story.wuxia"]}`, "", "", false},
 		{`{"stage":"video_prompt","phase":"draft"}`, "", "", false},
-		{`{"stage":"unknown"}`, "", "", false},
+		{`{"stage":"unknown"}`, "", "", true},
 		{`{"stage":"script","extra":true}`, "", "", false},
 		{`{"stage":"script","stage":"outline"}`, "", "", false},
 		{`null`, "", "", false},
@@ -35,7 +35,13 @@ func TestLegacyGenerationSkillScenes(t *testing.T) {
 			t.Errorf("%s: valid=%v error=%v", tc.raw, tc.valid, err)
 			continue
 		}
-		if tc.valid && (skill.Stage != tc.stage || skill.Phase != tc.phase || skill.Profile != "wails-v1") {
+		if tc.valid && tc.stage == "" {
+			if skill != nil {
+				t.Errorf("%s: expected ignored Skill", tc.raw)
+			}
+			continue
+		}
+		if tc.valid && (skill == nil || skill.Stage != tc.stage || skill.Phase != tc.phase || skill.Profile != "wails-v1") {
 			t.Errorf("%s: unexpected skill %+v", tc.raw, skill)
 		}
 	}

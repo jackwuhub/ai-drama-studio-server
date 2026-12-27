@@ -17,7 +17,6 @@ import (
 )
 
 var (
-	errSerialAdmission       = errors.New("admission requires exclusive accounting lock")
 	ErrQuoteUsageUnavailable = errors.New("quote has no independently verified, persisted expected and maximum billable usage")
 	ErrStoreInput            = errors.New("invalid generation reservation input")
 	ErrStoreConflict         = errors.New("generation idempotency key or quote already used")
@@ -50,8 +49,6 @@ type PostpayRequest struct {
 	materialPricePresence                          map[string]bool
 	videoUpscale                                   string
 	legacyRequestFingerprint                       string // compare only for same-offering replay; never write
-	parallelText                                   bool   // internal, only for no-hold unlimited-Key admissions
-	textStream                                     bool   // client requested streaming; fixed wallet hold
 	xiaoxiaoQuotaPerCNY                            uint64 // trusted server setting for new dispatches only
 }
 
@@ -105,17 +102,7 @@ func (s Store) AdmitPostpayTx(ctx context.Context, tx pgx.Tx, req PostpayRequest
 	}
 	req.UserID, req.KeyID, req.QuoteID = strings.ToLower(req.UserID), strings.ToLower(req.KeyID), strings.ToLower(req.QuoteID)
 	r := repository{tx: tx}
-	if req.parallelText {
-		if req.textStream {
-			return job, errSerialAdmission
-		}
-		if req.Capability != "text" || req.KeyID == "" || req.QuoteID != "" {
-			return job, ErrStoreInput
-		}
-		if err := r.lockParallelTextUser(ctx, req.UserID, req.IdempotencyKey); err != nil {
-			return job, err
-		}
-	} else if err := r.lockUser(ctx, req.UserID); err != nil {
+	if err := r.lockUser(ctx, req.UserID); err != nil {
 		return job, err
 	}
 	old, err := r.findReplayForOffering(ctx, req.ReserveRequest, target.OfferingID)
@@ -158,8 +145,6 @@ func (s Store) AdmitPostpayTx(ctx context.Context, tx pgx.Tx, req PostpayRequest
 	if err != nil {
 		return job, err
 	}
-	quoted := "0"
-	maximum := ""
 	var mediaQuote QuoteEvidenceInput
 	activation, err := models.ReadActivationForAdmission(ctx, tx, offeringID, now, schema)
 	configured := err == nil
@@ -284,15 +269,14 @@ func (s Store) AdmitPostpayTx(ctx context.Context, tx pgx.Tx, req PostpayRequest
 			return job, ErrQuoteEvidence
 		}
 		job.Price, job.QuotedUsage = verified.Price, verified.StoredExpected
-		maximum = verified.Quote.MaxPoints.String()
 		mediaQuote = verified
 	}
 	if job.Price.OfferingID != offeringID {
 		return job, ErrAdmission
 	}
-	targetMaximum := activation.MaxPoints
 	if !configured {
-		if err = r.postpayTarget(ctx, req, &job, now, &targetMaximum); err != nil {
+		var legacyMaximum string // read legacy dispatch provenance without using its ceiling for admission
+		if err = r.postpayTarget(ctx, req, &job, now, &legacyMaximum); err != nil {
 			return job, err
 		}
 	}
@@ -303,30 +287,16 @@ func (s Store) AdmitPostpayTx(ctx context.Context, tx pgx.Tx, req PostpayRequest
 			return job, err
 		}
 	}
-	// A request-priced text call costs one request regardless of transport.
-	// Token/tiered text has no trusted amount at admission. Do not use a model
-	// ceiling as the wallet requirement or apply any media reserve rules to it.
-	if req.Capability == "text" && job.Price.Rule.Unit == pricing.Request {
-		job.QuotedUsage = pricing.Usage{Requests: 1}
-		points, err := pricing.Calculate(job.Price.Rule, job.QuotedUsage)
-		if err != nil {
-			return PostpayJob{}, err
-		}
-		quoted = points.String()
-	}
 	var required wallet.Amount
 	if req.Capability == "text" {
-		required, err = wallet.ParseAmount(quoted)
+		// Admission holds one point regardless of transport and price unit.
+		// The frozen price and verified usage still determine final billing.
+		required, err = wallet.ParseAmount("1")
 		if err != nil {
 			return PostpayJob{}, err
 		}
-		if req.textStream {
-			// The fixed hold is independent of the model's token price.
-			required, err = wallet.ParseAmount("1")
-			if err != nil {
-				return PostpayJob{}, err
-			}
-			quoted = required.String()
+		if job.Price.Rule.Unit == pricing.Request {
+			job.QuotedUsage = pricing.Usage{Requests: 1}
 		}
 	} else {
 		ledgerPriced := job.priceSource.PriceMultiplier != "" && job.priceSource.BillingMode != models.BillingResponseUsage
@@ -341,37 +311,17 @@ func (s Store) AdmitPostpayTx(ctx context.Context, tx pgx.Tx, req PostpayRequest
 		if err != nil {
 			return PostpayJob{}, ErrAdmission
 		}
-		quoted = required.String()
 	}
-	// Only requests that cannot create a hold and have an unlimited Key may
-	// share accounting locks. All other requests retry in the exclusive path.
-	if req.parallelText {
-		if postpayWalletHold(job.Price.Rule.Unit, job.priceSource.PriceMultiplier != "", false, required).Sign() != 0 {
-			return job, errSerialAdmission
-		}
-		if err := r.lockUnlimitedKey(ctx, req.KeyID, req.UserID); err != nil {
-			return job, err
-		}
-	}
+	quoted := required.String()
 	if req.KeyID != "" {
-		if maximum == "" {
-			maximum = targetMaximum
-		}
-		if req.Capability != "text" || job.xiaoxiaoTerms != nil && required.Sign() > 0 {
-			// Use the provisional liability, not the model-wide maximum, for a
-			// valid media request. Admission and the worker lock the same owner.
-			maximum = required.String()
-		}
-		if err := r.checkKeyLiabilities(ctx, req.KeyID, req.UserID, offeringID, maximum, schema.Activation); err != nil {
+		// The provisional liability, not a model-wide ceiling, gates admission.
+		if err := r.checkKeyLiabilities(ctx, req.KeyID, req.UserID, offeringID, quoted, schema.Activation); err != nil {
 			return job, err
 		}
 	}
-	// Reject unfunded known prices (including legacy request-priced media)
-	// before consuming a quote or writing an intent. Unknown amounts only
-	// need a positive balance. Replays do not dispatch or charge again.
-	if req.parallelText {
-		err = r.requireSharedWalletFunds(ctx, req.UserID, required)
-	} else if req.Capability != "text" {
+	// Reject unfunded holds before consuming a quote or writing an intent.
+	// Replays do not dispatch or reserve again.
+	if req.Capability != "text" {
 		err = r.requireMediaWalletFunds(ctx, req.UserID, required)
 	} else {
 		err = r.requireWalletFunds(ctx, req.UserID, required)
@@ -384,18 +334,11 @@ func (s Store) AdmitPostpayTx(ctx context.Context, tx pgx.Tx, req PostpayRequest
 			return job, err
 		}
 	}
-	hold := postpayWalletHold(job.Price.Rule.Unit, job.priceSource.PriceMultiplier != "", false, required)
-	if req.Capability == "text" && req.textStream {
-		hold = required
-	}
-	if req.Capability != "text" {
-		hold = required
-	}
-	if err = r.insertPostpayIntent(ctx, req, &job, quoted, hold); err != nil {
+	if err = r.insertPostpayIntent(ctx, req, &job, quoted, required); err != nil {
 		return PostpayJob{}, err
 	}
-	if hold.Sign() > 0 {
-		if err = wallet.HoldPostpayTx(ctx, tx, req.UserID, job.JobID, hold); err != nil {
+	if required.Sign() > 0 {
+		if err = wallet.HoldPostpayTx(ctx, tx, req.UserID, job.JobID, required); err != nil {
 			return PostpayJob{}, err
 		}
 	}
@@ -408,18 +351,15 @@ func videoDurationAbsent(parameters json.RawMessage) bool {
 		fields["count"] == nil && fields["duration"] == nil && fields["seconds"] == nil
 }
 
-// Fixed request fees are held regardless of billing provenance. The other
-// supported hold is ledger-priced, quoted seconds (not source-video upscaling).
-func postpayWalletHold(unit pricing.Unit, ledgerPriced, upscale bool, required wallet.Amount) wallet.Amount {
-	if !upscale && (unit == pricing.Request || unit == pricing.Image || unit == pricing.Second && ledgerPriced) {
-		return required
-	}
-	return wallet.Amount{}
-}
-
 func (job *PostpayJob) useActivation(req PostpayRequest, a models.Activation, offeringID string) error {
 	validBilling := a.PriceSource.PriceMultiplier != "" && models.SupportsDispatchBilling(req.Capability, a.Price.Rule.Unit, true)
-	if a.CredentialScope == models.XiaoxiaoCatalogScope && a.PriceSource.BillingMode == models.BillingResponseUsage {
+	var platform struct {
+		Owned bool `json:"platform_owned"`
+	}
+	_ = json.Unmarshal(a.Constraints, &platform)
+	if platform.Owned && a.PriceSource.BillingMode == models.BillingResponseUsage {
+		validBilling = models.SupportsResponseBilling(req.Capability, a.Price.Rule.Unit)
+	} else if a.CredentialScope == models.XiaoxiaoCatalogScope && a.PriceSource.BillingMode == models.BillingResponseUsage {
 		contract, _, err := readContract(dispatchRecord{Model: a.UpstreamModel, Capability: req.Capability, Scope: a.CredentialScope,
 			Catalog: a.Catalog, Constraints: a.Constraints, BillingMode: a.PriceSource.BillingMode})
 		validBilling = err == nil && a.PriceSource.Provider == "xiaoxiao" && a.Price.Rule.Unit == contract.xiaoxiaoBillingUnit(req.Capability)

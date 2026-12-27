@@ -7,6 +7,75 @@ import (
 	"ai-drama-studio-server/internal/pricing"
 )
 
+// PlatformPriceTerms keeps only route identity in the price record. Rates are
+// supplied by the operator and never derived from a supplier specification.
+func PlatformPriceTerms(current CurrentConfiguration, rule pricing.Rule, snapshot, model string) (CurrentConfiguration, error) {
+	if validateListingRule(rule) != nil || !validCatalogUUID(snapshot) || model == "" {
+		return CurrentConfiguration{}, ErrCatalogInput
+	}
+	var previous PriceSource
+	_ = json.Unmarshal(current.UpstreamReference, &previous)
+	source := PriceSource{Provider: previous.Provider, SnapshotID: snapshot, CatalogVersion: "platform-owned-v1",
+		ModelID: model, Group: previous.Group, BillingMode: previous.BillingMode, PriceMultiplier: previous.PriceMultiplier, LedgerOnly: previous.LedgerOnly,
+		AICostBilling: previous.AICostBilling, XiaoxiaoStatementMarkup: previous.XiaoxiaoStatementMarkup,
+		PlatformConfiguredSettlement: previous.PlatformConfiguredSettlement,
+		PlatformReferenceRule:        previous.PlatformReferenceRule, PlatformMarkupPercent: previous.PlatformMarkupPercent}
+	if source.Provider == "" {
+		source.Provider = "platform"
+	}
+	if source.BillingMode == "" && source.PriceMultiplier == "" {
+		source.BillingMode = BillingResponseUsage
+	}
+	if source.BillingMode == BillingXiaoxiaoStatement {
+		source.PlatformConfiguredSettlement = true
+		if source.PlatformMarkupPercent == "" {
+			source.PlatformMarkupPercent = source.XiaoxiaoStatementMarkup
+		}
+	}
+	source.Specification, _ = json.Marshal(map[string]string{"model_name": model})
+	current.BillingUnit = string(rule.Unit)
+	current.PricingRule, _ = json.Marshal(rule)
+	current.UpstreamReference, _ = json.Marshal(source)
+	current.VerifiedChannelScope = ""
+	return current, nil
+}
+
+// PlatformReferencePriceTerms applies the operator's percentage to the
+// manually entered upstream reference tariff. No catalog quote is consulted.
+func PlatformReferencePriceTerms(current CurrentConfiguration, base pricing.Rule, markup, snapshot, model, scope string) (CurrentConfiguration, error) {
+	percent, ok := normalizeXiaoxiaoMarkup(markup)
+	if !ok {
+		return CurrentConfiguration{}, ErrCatalogInput
+	}
+	sale, ok := xiaoxiaoFollowRule(base, percent)
+	if !ok {
+		return CurrentConfiguration{}, ErrCatalogInput
+	}
+	source := PriceSource{Provider: "platform", BillingMode: BillingResponseUsage,
+		PlatformReferenceRule: &base, PlatformMarkupPercent: percent}
+	if scope == XiaoxiaoCatalogScope {
+		source.Provider = xiaoxiaoPriceProvider
+		source.BillingMode = BillingXiaoxiaoStatement
+		source.XiaoxiaoStatementMarkup = percent
+		source.PlatformConfiguredSettlement = true
+	}
+	current.UpstreamReference, _ = json.Marshal(source)
+	return PlatformPriceTerms(current, sale, snapshot, model)
+}
+
+func PlatformPriceMarkup(raw []byte) (string, bool) {
+	var source PriceSource
+	if json.Unmarshal(raw, &source) != nil {
+		return "", false
+	}
+	markup := source.PlatformMarkupPercent
+	if markup == "" && source.BillingMode == BillingXiaoxiaoStatement {
+		markup = source.XiaoxiaoStatementMarkup
+	}
+	percent, ok := normalizeXiaoxiaoMarkup(markup)
+	return percent, ok
+}
+
 func platformOwnedSpecification(raw []byte) bool {
 	var spec struct {
 		Mapping *channelmap.Config `json:"channel_mapping"`
@@ -36,8 +105,8 @@ func validatePlatformMediaTotal(capability string, rule pricing.Rule) bool {
 	return err == nil && amount.Sign() >= 0
 }
 
-// preparePlatformExecution compiles the saved platform specification. Existing
-// execution settings retain transport and billing evidence, not model options.
+// preparePlatformExecution compiles only the saved platform specification.
+// Credentials and the selected wire are resolved separately at dispatch.
 func preparePlatformExecution(c activationCandidate, current, next CurrentConfiguration, source PriceSource) (preparedActivation, error) {
 	var empty preparedActivation
 	var rule pricing.Rule
@@ -52,14 +121,17 @@ func preparePlatformExecution(c activationCandidate, current, next CurrentConfig
 		json.Unmarshal(next.Specification, &spec) != nil || len(spec.Capabilities) == 0 {
 		return empty, ErrActivationConfiguration
 	}
-	var contract map[string]json.RawMessage
-	if len(current.ExecutionConstraints) > 0 {
-		if json.Unmarshal(current.ExecutionConstraints, &contract) != nil {
+	contract := map[string]json.RawMessage{}
+	// Existing ledger-percentage contracts still need the frozen settlement
+	// conversion. It is never used to populate editable model parameters.
+	if source.PriceMultiplier != "" && len(current.ExecutionConstraints) > 0 {
+		var previous map[string]json.RawMessage
+		if json.Unmarshal(current.ExecutionConstraints, &previous) != nil {
 			return empty, ErrActivationConfiguration
 		}
-	}
-	if contract == nil {
-		contract = map[string]json.RawMessage{}
+		if billing := previous["aicost_billing"]; len(billing) > 0 {
+			contract["aicost_billing"] = billing
+		}
 	}
 	contract["platform_owned"] = json.RawMessage(`true`)
 	if spec.Mapping != nil {
@@ -69,14 +141,6 @@ func preparePlatformExecution(c activationCandidate, current, next CurrentConfig
 		contract["channel_mapping"], _ = json.Marshal(spec.Mapping)
 	}
 	contract["response_billing_unit"], _ = json.Marshal(rule.Unit)
-	delete(contract, "xiaoxiao_statement_billing")
-	delete(contract, "xiaoxiao_flexible_video")
-	if _, statement := source.XiaoxiaoStatementPercent(); statement {
-		contract["xiaoxiao_statement_billing"] = json.RawMessage(`true`)
-	}
-	// A platform tariff is independent of catalog-specific resolution tables.
-	delete(contract, "xiaoxiao_video_quote_rates")
-	delete(contract, "xiaoxiao_video_tariffs")
 	endpoint := c.Capability
 	label := ""
 	maximum := ""
@@ -89,15 +153,12 @@ func preparePlatformExecution(c activationCandidate, current, next CurrentConfig
 			return empty, ErrActivationConfiguration
 		}
 		// The platform's selected output limit is compiled below.
-		contract["xiaoxiao_unlimited_text_output"] = json.RawMessage(`true`)
-		if c.Scope == XiaoxiaoCatalogScope {
-			contract["platform_text_nonstream_only"] = json.RawMessage(`true`)
-		}
+		contract["platform_text_unlimited_output"] = json.RawMessage(`true`)
 		label = publicTokenRateRule(rule)
 		if rule.Unit == pricing.Request {
 			label = rule.PerRequest + " 积分 / 次"
 		}
-		params["stream"] = false
+		params["stream"] = true
 	case "image_generation", "image_edit":
 		if rule.Unit != pricing.Request && rule.Unit != pricing.Image {
 			return empty, ErrActivationConfiguration
@@ -132,15 +193,6 @@ func preparePlatformExecution(c activationCandidate, current, next CurrentConfig
 			contract["quote_contract"] = json.RawMessage(`{"fixed_maximum":1,"platform_maximum":1,"parameters":{}}`)
 		}
 		contract["platform_video_prompt"] = json.RawMessage(`"required"`)
-		// The configured video transport accepts the platform's saved fields.
-		if c.Scope == XiaoxiaoCatalogScope {
-			contract["xiaoxiao_configured_video"] = json.RawMessage(`true`)
-			if _, statement := source.XiaoxiaoStatementPercent(); statement {
-				contract["xiaoxiao_flexible_video"] = json.RawMessage(`true`)
-			}
-			contract["media_input_transport"] = json.RawMessage(`"url"`)
-			delete(contract, "xiaoxiao_video_contract")
-		}
 	default:
 		return empty, ErrActivationConfiguration
 	}
@@ -197,9 +249,6 @@ func preparePlatformExecution(c activationCandidate, current, next CurrentConfig
 		var capabilities []map[string]json.RawMessage
 		if json.Unmarshal(next.Specification, &document) != nil || json.Unmarshal(document["capabilities"], &capabilities) != nil || len(capabilities) != 1 {
 			return empty, ErrActivationConfiguration
-		}
-		if c.Scope == XiaoxiaoCatalogScope {
-			capabilities[0]["media_input_transport"] = json.RawMessage(`"url"`)
 		}
 		document["capabilities"], _ = json.Marshal(capabilities)
 		specification, _ := json.Marshal(document)

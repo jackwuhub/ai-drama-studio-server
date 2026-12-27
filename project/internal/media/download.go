@@ -197,7 +197,7 @@ func (d *Downloader) fetchHopLimited(ctx context.Context, raw string, limit int6
 	if typ != "video/mp4" {
 		limit = maxResultBytes
 	}
-	limited := io.LimitReader(resp.Body, limit+1)
+	limited := ObserveDownloadBody(ctx, resp, io.LimitReader(resp.Body, limit+1))
 	data, err := io.ReadAll(limited)
 	if err != nil || len(data) == 0 || int64(len(data)) > limit || !validResultData(typ, data) {
 		return nil, "", "", ErrDenied

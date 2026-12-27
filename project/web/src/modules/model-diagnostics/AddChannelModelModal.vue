@@ -4,7 +4,6 @@ import type { UpstreamCatalogModel, UpstreamChannel, UpstreamModelType, Upstream
 import type { NewOperatorModelSelection } from '../../api/model-templates'
 import type { WorkspaceState } from '../../workspace/use-workspace'
 import ModelIcon from '../../components/ModelIcon.vue'
-import ChannelReferenceDialog from './ChannelReferenceDialog.vue'
 import { formatBusinessNumber } from '../../shared/business-number'
 import { filterPickerModels, pickerModelType, pickerRequestInterface, pickerRequestInterfaces, unlistedModels, type PickerCatalogModel } from './model-picker'
 import { isXiaoxiaoChannel } from './xiaoxiao-pilot'
@@ -12,7 +11,7 @@ import { xiaoxiaoProtocolChoices, xiaoxiaoVideoContract } from './xiaoxiao-catal
 
 const { state } = defineProps<{ state: WorkspaceState }>()
 const emit = defineEmits<{ close: []; configure: [selection: NewOperatorModelSelection | UpstreamOffering, catalog?: PickerCatalogModel, snapshotId?: string] }>()
-const channels = ref<UpstreamChannel[]>([]), channel = ref(''), snapshotId = ref('')
+const channels = ref<UpstreamChannel[]>([]), channel = ref('')
 const choices = ref<PickerCatalogModel[]>([])
 const search = ref(''), selected = ref('')
 const busy = ref(false), error = ref('')
@@ -59,7 +58,6 @@ const counts = computed(() => {
 const matches = computed(() => filterPickerModels(searched.value, category.value, '', modelType))
 watch([category, search, channel], () => { page.value = 1; selected.value = '' }, { flush: 'sync' })
 watch(search, value => { if (xiaoxiao.value && value.trim()) category.value = 'all' })
-const referenceOpen = ref(false)
 const picked = computed(() => matches.value.find(row => row.model_id === selected.value))
 const pickedPublished = computed(() => xiaoxiao.value && picked.value?.offering?.status === 'published' ? picked.value.offering : undefined)
 const protocolHints = computed(() => xiaoxiao.value && picked.value ? xiaoxiaoProtocolChoices(picked.value.catalog, modelType(picked.value),
@@ -88,21 +86,10 @@ async function run(fn: () => Promise<void>) {
 async function loadModels() {
   selected.value = ''
   choices.value = []
-  snapshotId.value = ''
-  const { items } = await state.api.upstreamModels()
-
-  const snap = items.find(item => item.source_scope === scope.value)
   const found = new Map<string, PickerCatalogModel>()
   if (xiaoxiao.value) {
     const ids = await state.api.upstreamModelIDs()
     for (const id of ids.model_ids ?? []) found.set(id, { model_id: id, upstream_spec: {}, type: 'other' })
-  }
-  if (snap) {
-    const catalog = await state.api.upstreamModelCatalog(snap.id)
-    snapshotId.value = snap.id
-    for (const type of Object.keys(types) as UpstreamModelType[]) {
-      for (const item of catalog[type] ?? []) found.set(item.model_id, { ...item, type })
-    }
   }
   choices.value = [...found.values()]
 }
@@ -121,7 +108,7 @@ function continueConfiguration() {
   const requestInterface = pickedInterface.value
   if (busy.value || !row || !boundChannel || !ready.value) return
   if (pickedPublished.value) {
-    emit('configure', pickedPublished.value, row.catalog, snapshotId.value || undefined)
+    emit('configure', pickedPublished.value)
     return
   }
   if (!requestInterface) return
@@ -132,7 +119,6 @@ function continueConfiguration() {
     modelId: row.model_id,
     modelType: requestInterface.type,
     requestProtocol: requestInterface.value,
-    snapshotId: item ? snapshotId.value || undefined : undefined,
     catalogModel: item,
     existingOffering: row.offering,
     upstreamDescription: description(item), icon: xiaoxiao.value ? undefined : item?.upstream_spec.icon,
@@ -157,10 +143,10 @@ function continueConfiguration() {
       </a-radio-group>
        <p class="picker-hint">{{ xiaoxiao ? '模型 ID 由后台自动更新，平台配置由运营填写。' : '可添加新型号，或为未上架型号重新选择接口。这里只预览；在配置窗口保存后才生效，不会自动上架。' }}</p>
        <div class="picker-table-scroll" tabindex="0" role="region" :aria-label="xiaoxiao ? '笑笑目录模型列表' : '可添加模型列表'">
-       <a-table :data-source="matches" :loading="busy" row-key="model_id" table-layout="fixed"
+       <a-table :data-source="matches" :loading="busy" row-key="model_id" table-layout="fixed" :scroll="{ x: 490 }"
          :pagination="{ current: page, pageSize: 5, showSizeChanger: false, hideOnSinglePage: true, onChange: (value: number) => { page = value } }">
-         <template #emptyText>{{ xiaoxiao && !snapshotId ? '暂无模型 ID，可手动输入模型 ID' : channel ? '当前分类没有匹配的可添加模型' : '暂无可用渠道' }}</template>
-        <a-table-column key="model" title="模型" :width="'34%'">
+         <template #emptyText>{{ channel ? '暂无匹配的模型，可手动输入模型 ID' : '暂无可用渠道' }}</template>
+        <a-table-column key="model" title="模型">
           <template #default="{ record }">
             <label class="picker-name">
               <a-radio :aria-label="`选择 ${record.model_id}`" :checked="selected === record.model_id" :disabled="busy || state.upstreamOfferings == null" @change="selected = record.model_id" />
@@ -169,7 +155,7 @@ function continueConfiguration() {
             </label>
           </template>
         </a-table-column>
-        <a-table-column key="info" title="类型与上游说明">
+        <a-table-column key="info" title="类型与上游说明" :width="260">
           <template #default="{ record }">
              <a-tag>{{ types[modelType(record)] }}</a-tag>
              <span v-if="!xiaoxiao && record.catalog?.type && record.catalog.type !== 'other'">上游建议类型：{{ types[record.catalog.type as UpstreamModelType] }}</span>
@@ -181,7 +167,6 @@ function continueConfiguration() {
         </a-table-column>
        </a-table>
        </div>
-      <a-button v-if="picked" class="picker-reference" @click="referenceOpen = true">查看渠道参考</a-button>
       <p v-if="pickedPublished" class="picker-hint" role="status">此模型已上架，将打开现有配置，不会重复添加。</p>
       <a-form v-else-if="picked" layout="vertical" class="picker-request">
         <a-form-item label="请求接口" required>
@@ -192,13 +177,9 @@ function continueConfiguration() {
       </a-form>
     </div>
   </a-modal>
-  <ChannelReferenceDialog v-if="selectedChannel" :open="referenceOpen" :state="state" :channel-name="selectedChannel.name"
-    :scope="scope" :model-id="picked?.model_id || ''" :model-type="picked ? modelType(picked) : 'other'"
-    :offering="picked?.offering" :catalog="picked?.catalog" @close="referenceOpen = false" />
 </template>
 
 <style scoped>
-.picker-reference { justify-self:start }
 .picker { display:grid; gap:14px; max-height:65dvh; overflow:auto; overscroll-behavior:contain; overflow-wrap:anywhere }
 .picker-filters { display:grid; grid-template-columns:minmax(105px, 1fr) minmax(100px, 2fr) auto; gap:8px }
 .picker-categories { display:inline-flex; max-width:100%; flex-wrap:wrap; gap:4px }

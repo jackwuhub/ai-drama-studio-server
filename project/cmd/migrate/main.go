@@ -99,6 +99,39 @@ func migrate(ctx context.Context, pool *pgxpool.Pool, directory string) error {
 				return fmt.Errorf("project saved platform model settings: %w", err)
 			}
 		}
+		if item.version == 132 {
+			updated, pending, err := models.AdoptPublishedXiaoxiaoReferences(ctx, tx)
+			if err != nil {
+				tx.Rollback(ctx) //nolint:errcheck
+				return fmt.Errorf("adopt published Xiaoxiao references: %w", err)
+			}
+			fmt.Printf("published Xiaoxiao references: adopted=%d review=%d\n", updated, pending)
+		}
+		if item.version == 138 {
+			updated, err := models.AdoptXiaoxiaoConfiguredPrices(ctx, tx)
+			if err != nil {
+				tx.Rollback(ctx) //nolint:errcheck
+				return fmt.Errorf("adopt configured Xiaoxiao prices: %w", err)
+			}
+			fmt.Printf("platform configured Xiaoxiao prices: updated=%d\n", updated)
+		}
+
+		if item.version == 140 {
+			updated, err := models.SeparatePlatformModelConfiguration(ctx, tx)
+			if err != nil {
+				tx.Rollback(ctx) //nolint:errcheck
+				return fmt.Errorf("separate platform model configuration: %w", err)
+			}
+			fmt.Printf("platform model configurations separated: updated=%d\n", updated)
+		}
+		if item.version == 141 {
+			updated, err := models.RemoveSavedPlatformImageParameters(ctx, tx)
+			if err != nil {
+				tx.Rollback(ctx) //nolint:errcheck
+				return fmt.Errorf("remove legacy platform image parameters: %w", err)
+			}
+			fmt.Printf("platform image configurations updated: %d\n", updated)
+		}
 		if _, err := tx.Exec(ctx, `INSERT INTO public.schema_migrations(version,name,checksum)
 			VALUES($1,$2,$3)
 			ON CONFLICT(version) DO UPDATE SET name=EXCLUDED.name, checksum=EXCLUDED.checksum`, item.version, item.name, item.sha256); err != nil {

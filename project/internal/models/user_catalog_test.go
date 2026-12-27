@@ -1,29 +1,38 @@
 package models
 
 import (
+	"encoding/json"
+	"strings"
 	"testing"
 
 	"ai-drama-studio-server/internal/pricing"
 )
 
-func TestUserDirectoryHappyWanStartingRate(t *testing.T) {
-	// The archived supplier row describes both generated and source seconds.
-	// A corroborated per-second component can still be shown as a starting
-	// reference independently of the execution contract and the total cost.
-	evidence, err := ParseXiaoxiaoPriceEvidence([]byte(`{"currency":"CNY","count":1,"data":[{
-		"id":"happywan-seconds","category":"video","endpoint":"/v1/videos","billing_mode":"tiered_expr",
-		"pricing_cny":"480p ¥0.091/秒 · 720p ¥0.156/秒 · 1080p ¥0.325/秒",
-		"description":"HappyWan 按秒版（POST /v1/videos · 按秒计费，参考视频秒数同价计入）。计费说明：480P ¥0.091/秒 · 720P ¥0.156/秒 · 1080P ¥0.325/秒（不传参考视频不收费），失败自动退额。"
-	}]}`))
+func TestUserDirectoryDisplaysSavedPlatformPriceWithoutExecutionProjection(t *testing.T) {
+	rule := pricing.Rule{Unit: pricing.Second, PerSecond: "12"}
+	raw, err := json.Marshal(rule)
 	if err != nil {
 		t.Fatal(err)
 	}
-	row := evidence["happywan-seconds"]
-	if unit, points := directoryStartingRate("video_generation", row, "10"); unit != pricing.Second || points != "0.1001" {
-		t.Fatalf("got %s / %s from %#v", unit, points, row.CatalogRates)
+	rows := []userDirectoryRow{{model: PublicModel{OfferingID: "offering", Capability: "video_generation"},
+		platformOwned: true, platformPriceUnit: "second", platformPriceRule: raw}}
+	items := mergeUserDirectory(rows, nil, nil)
+	if len(items) != 1 || items[0].Price.Unit != "second" || !strings.Contains(items[0].Price.Rule, "12 积分 / 秒") {
+		t.Fatalf("saved platform price missing: %+v", items)
 	}
-	if _, points := directoryStartingRate("text", row, "10"); points != "" {
-		t.Fatal("media price calculation must never reach text")
+	if price := platformDirectoryPrice("image", raw); price != (PublicPrice{}) {
+		t.Fatalf("mismatched price unit exposed: %+v", price)
+	}
+	if price := platformDirectoryPrice("second", []byte(`{"unit":"second","per_second":"bad"}`)); price != (PublicPrice{}) {
+		t.Fatalf("invalid price exposed: %+v", price)
+	}
+}
+
+func TestUserDirectoryDoesNotInventPriceForUnconfiguredModel(t *testing.T) {
+	rows := []userDirectoryRow{{model: PublicModel{OfferingID: "offering", Capability: "video_generation"}}}
+	items := mergeUserDirectory(rows, nil, nil)
+	if len(items) != 1 || items[0].Price != (PublicPrice{}) || items[0].Callable == nil || *items[0].Callable {
+		t.Fatalf("unconfigured model acquired a price or callable contract: %+v", items)
 	}
 }
 

@@ -24,32 +24,6 @@ func (s CatalogStore) xiaoxiaoOperator(ctx context.Context, operator string) (pg
 	return repo, nil
 }
 
-func (s CatalogStore) ListOperatorXiaoxiaoSummaries(ctx context.Context, operator string, limit int) ([]CatalogSummary, error) {
-	if limit < 1 || limit > 100 {
-		return nil, ErrCatalogInput
-	}
-	r, err := s.xiaoxiaoOperator(ctx, operator)
-	if err != nil {
-		return nil, err
-	}
-	rows, err := r.pool.Query(ctx, `SELECT id::text, COALESCE(catalog_version,''), source_scope, payload_sha256,
-		jsonb_array_length(payload->'data'->'models'), fetched_at FROM public.upstream_catalog_snapshots
-		WHERE fetch_status='succeeded' AND source_scope=$1 AND catalog_version IS DISTINCT FROM $2
-		ORDER BY fetched_at DESC, id DESC LIMIT $3`, XiaoxiaoCatalogScope, manualCatalogVersion, limit)
-	if err != nil {
-		return nil, ErrCatalogStorage
-	}
-	items, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (CatalogSummary, error) {
-		var item CatalogSummary
-		err := row.Scan(&item.ID, &item.CatalogVersion, &item.SourceScope, &item.SHA256, &item.ModelCount, &item.FetchedAt)
-		return item, err
-	})
-	if err != nil {
-		return nil, ErrCatalogStorage
-	}
-	return items, nil
-}
-
 func (s CatalogStore) OperatorXiaoxiaoCatalogChanges(ctx context.Context, operator string) (CatalogChanges, error) {
 	r, err := s.xiaoxiaoOperator(ctx, operator)
 	if err != nil {
@@ -62,7 +36,7 @@ func (s CatalogStore) OperatorXiaoxiaoCatalogChanges(ctx context.Context, operat
 		if err != nil {
 			return err
 		}
-		out.Changes, err = readXiaoxiaoCatalogNotices(ctx, tx)
+		out.Changes, err = readXiaoxiaoUpstreamNotices(ctx, tx)
 		return err
 	})
 	if err != nil {
@@ -79,7 +53,7 @@ func (s CatalogStore) AcknowledgeOperatorXiaoxiaoCatalogNotice(ctx context.Conte
 	if err != nil {
 		return err
 	}
-	return xiaoxiaoCatalogOperationError(acknowledgeXiaoxiaoCatalogNotice(ctx, r, operator, id))
+	return xiaoxiaoCatalogOperationError(acknowledgeXiaoxiaoUpstreamNotice(ctx, r, operator, id))
 }
 
 func (s CatalogStore) ListOperatorXiaoxiaoOfferings(ctx context.Context, operator string, now time.Time) ([]OperatorOffering, error) {

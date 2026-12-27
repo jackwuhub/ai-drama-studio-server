@@ -79,6 +79,7 @@ func TestKeyLiabilitiesUnidentifiedSubmissionsPostgres(t *testing.T) {
 		`CREATE TEMP TABLE quotes (id uuid, max_points numeric)`,
 		`CREATE TEMP TABLE unconfirmed_submission_checks (call_id uuid PRIMARY KEY,checked_at timestamptz,matched_at timestamptz,
 			consume_amount numeric,refund_amount numeric)`,
+		`CREATE TEMP TABLE xiaoxiao_statement_confirmations (call_id uuid PRIMARY KEY)`,
 		`CREATE TEMP TABLE model_publication_reviews (id uuid, max_points numeric)`,
 		`CREATE TEMP TABLE model_activation_contracts (id uuid, max_points numeric)`,
 	}
@@ -164,6 +165,20 @@ func TestKeyLiabilitiesUnidentifiedSubmissionsPostgres(t *testing.T) {
 	}
 	update(`UPDATE api_keys SET points_limit=5 WHERE id=$1`, testKey)
 	check("isolated old unbounded unknown does not permanently lock a capped Key", "2", true, nil)
+	update(`UPDATE api_keys SET points_limit=2 WHERE id=$1`, testKey)
+	update(`UPDATE generation_jobs SET capability='text',reserved_points=1,model_billing_snapshot='{"max_points":"99"}' WHERE id=$1`, b)
+	update(`UPDATE upstream_calls SET dispatch_activation_id=$2 WHERE job_id=$1`, b, testActivation)
+	check("pending text uses the held point instead of either theoretical ceiling", "1", true, nil)
+	check("pending text hold cannot be overspent", "1.000001", true, apikey.ErrLimit)
+	update(`UPDATE generation_jobs SET due_points=0.25 WHERE id=$1`, b)
+	check("pending text does not double count the hold and verified due", "1", true, nil)
+	update(`UPDATE generation_jobs SET due_points=1.25 WHERE id=$1`, b)
+	check("pending text uses a higher verified due", "1", true, apikey.ErrLimit)
+	update(`UPDATE generation_jobs SET reserved_points=0,due_points=NULL WHERE id=$1`, b)
+	check("historical unheld text without verified due does not reserve a theoretical ceiling", "1", true, nil)
+	update(`UPDATE generation_jobs SET capability='video_generation',model_billing_snapshot=NULL WHERE id=$1`, b)
+	update(`UPDATE upstream_calls SET dispatch_activation_id=NULL WHERE job_id=$1`, b)
+	update(`UPDATE api_keys SET points_limit=5 WHERE id=$1`, testKey)
 	// Account for funds already held for a Xiaoxiao order even before its
 	// eventual cost is known; do not add the hold a second time after lookup.
 	update(`UPDATE upstream_calls SET xiaoxiao_statement_quota_per_cny=500000 WHERE job_id=$1`, b)

@@ -2,11 +2,11 @@
 import { computed, ref } from 'vue'
 import type { PricingRule, UpstreamModelType } from '../../api/types'
 import type { ModelCapability } from '../../api/model-templates'
-import { previewXiaoxiaoRate, validXiaoxiaoMarkup } from './xiaoxiao-price-follow'
+import { markedPrice } from './statement-price'
 
-const props = defineProps<{ modelType: UpstreamModelType; mode: 'fixed' | 'follow'; rule: PricingRule;
-  markup: string; disabled: boolean; capabilities: ModelCapability[]; active?: boolean; showErrors?: boolean }>()
-const emit = defineEmits<{ 'update:mode': [value: 'fixed' | 'follow']; 'update:rule': [value: PricingRule]; 'update:markup': [value: string]; suggest: [value: PricingRule] }>()
+const props = defineProps<{ modelType: UpstreamModelType; rule: PricingRule;
+  disabled: boolean; capabilities: ModelCapability[]; markupPercent: string; active?: boolean; showErrors?: boolean }>()
+const emit = defineEmits<{ 'update:rule': [value: PricingRule]; suggest: [value: PricingRule] }>()
 const units = computed(() => props.modelType === 'text' ? [{ value: 'token', label: '按 Token' }, { value: 'request', label: '按次' }]
   : props.modelType === 'video' ? [{ value: 'second', label: '按秒' }, { value: 'request', label: '按次' }]
   : [{ value: 'request', label: '按次' }])
@@ -29,9 +29,62 @@ const tokenRows = computed(() => fields.value.map(field => ({
 })))
 const tokenColumns = computed(() => [
   { title: '计费项目', key: 'label', width: 140 },
-  { title: (props.mode === 'follow' ? '上游价格（元' : '平台价格（积分') + (tokenCache.value ? ' / 千 Token）' : ' / 百万 Token）'), key: 'rate' },
-  ...(props.mode === 'follow' ? [{ title: '预估售价（积分 / ' + (tokenCache.value ? '千' : '百万') + ' Token）', key: 'preview' }] : []),
+  { title: '上游参考价（元' + (tokenCache.value ? ' / 千 Token）' : ' / 百万 Token）'), key: 'rate', width: 230 },
+  { title: '平台售价（积分）', key: 'sale', width: 180 },
 ])
+function saleRate(rate?: string, precision = 6) {
+  return markedPrice(rate, props.markupPercent.trim(), precision) ?? '—'
+}
+const saleSummary = computed(() => {
+  const precision = tokenCache.value ? 6 : props.rule.unit === 'token' ? 14 : 6
+  const scale = 10n ** 14n
+  function amount(rate?: string): bigint | undefined {
+    const marked = markedPrice(rate, props.markupPercent.trim(), precision)
+    if (marked === undefined) return
+    const [whole, fraction = ''] = marked.split('.')
+    return BigInt(whole!) * scale + BigInt(fraction.padEnd(14, '0'))
+  }
+  function format(n: bigint) {
+    const fraction = (n % scale).toString().padStart(14, '0').replace(/0+$/, '')
+    return (n / scale).toString() + (fraction ? '.' + fraction : '')
+  }
+  const unit = props.rule.unit === 'token' ? (tokenCache.value ? '千 Token' : '百万 Token') : unitLabel.value
+  function range(low: bigint, high: bigint) {
+    return `${format(low)}${low === high ? '' : '–' + format(high)} 积分 / ${unit}`
+  }
+  const missing = '填写价格后显示汇总'
+  if (props.rule.unit === 'token') {
+    const values = tokenRows.value.map(row => amount(row.rate || row.fallback))
+    if (!values.length || values.some(v => v === undefined)) return missing
+    const valid = values as bigint[]
+    return range(valid.reduce((a, b) => a < b ? a : b), valid.reduce((a, b) => a > b ? a : b))
+  }
+  if (props.rule.media_prices?.rows.length) {
+    const values = props.rule.media_prices.rows.map(row => amount(row.rate))
+    if (values.some(v => v === undefined)) return missing
+    const valid = values as bigint[]
+    return range(valid.reduce((a, b) => a < b ? a : b), valid.reduce((a, b) => a > b ? a : b))
+  }
+  const field = props.rule.unit === 'second' ? 'per_second' : props.rule.unit === 'image' ? 'per_image' : 'per_request'
+  const base = amount(props.rule[field])
+  if (base === undefined) return missing
+  let low = base, high = base
+  for (const dimension of additions.value) {
+    if (dimension.field === 'reference_video_seconds') {
+      const rate = amount(dimension.rate)
+      if (rate === undefined) return missing
+      high += rate * 120n
+    } else {
+      const values = Object.values(dimension.rates ?? {}).map(rate => amount(rate))
+      if (!values.length || values.some(v => v === undefined)) return missing
+      const valid = values as bigint[]
+      low += valid.reduce((a, b) => a < b ? a : b)
+      high += valid.reduce((a, b) => a > b ? a : b)
+    }
+  }
+  return range(low, high)
+})
+
 function convertTokenRate(value: string, scale: number, precision: number): string {
   if (!/^(0|[1-9][0-9]*)(\.[0-9]+)?$/.test(value)) return ''
   const [whole, fraction = ''] = value.split('.')
@@ -45,7 +98,7 @@ function convertTokenRate(value: string, scale: number, precision: number): stri
   return (padded.slice(0, -precision) + '.' + padded.slice(-precision)).replace(/\.?0+$/, '') || '0'
 }
 const dimensions = [{ value: 'resolution', label: '分辨率' }, { value: 'size', label: '尺寸' },
-  { value: 'aspect_ratio', label: '比例' },
+  { value: 'aspect_ratio', label: '比例' }, { value: 'quality', label: '质量' },
   { value: 'first_frame', label: '首帧' }, { value: 'last_frame', label: '尾帧' },
   { value: 'reference_image', label: '参考图片' }, { value: 'reference_audio', label: '参考音频' },
   { value: 'reference_video', label: '参考视频' }]
@@ -103,13 +156,14 @@ const displayedAdditions = computed<AdditiveDimension[]>(() => {
       const saved = additions.value.find(item => item.field === d.field)
       return saved ? { ...d, ...saved, ...(d.rates ? { rates: { ...d.rates, ...saved.rates } } : {}) } : d
     }),
-    ...additions.value.filter(d => d.field !== 'duration_seconds' && d.field !== 'quality' && !defaults.some(item => item.field === d.field)),
+    ...additions.value.filter(d => d.field !== 'duration_seconds' && !defaults.some(item => item.field === d.field)),
   ]
 })
 const unitLabel = computed(() => props.rule.unit === 'second' ? '秒' : props.rule.unit === 'image' ? '张' : '次')
 const additionColumns = computed(() => [
-  { title: '选项', key: 'value', width: '40%' },
-  { title: '附加价格', key: 'rate' },
+  { title: '选项', key: 'value', width: 130 },
+  { title: '附加参考价', key: 'rate', width: 180 },
+  { title: '加价后积分', key: 'sale', width: 150 },
 ])
 function saveAdditions(items: AdditiveDimension[]) {
   emit('update:rule', { ...props.rule, additive_prices: items.length ? { dimensions: items } : undefined })
@@ -145,37 +199,34 @@ const additionRange = computed(() => {
       max += Math.max(...rates as number[])
     }
   }
-  const factor = props.mode === 'follow' && validXiaoxiaoMarkup(props.markup) ? 1 + Number(props.markup) / 100 : props.mode === 'fixed' ? 1 : undefined
-  if (factor === undefined) return
-  const format = (n: number) => new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 6 }).format(n * factor)
+  const format = (n: number) => new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 6 }).format(n)
   return { min: format(min), max: format(max) }
 })
 const footerSummary = computed(() => {
   if (props.rule.unit === 'token') {
     const rows = tokenRows.value.map(row => {
       const rate = row.rate || row.fallback
-      return `${row.label} ${rate ? (props.mode === 'follow' ? preview(rate) : rate) : '—'}`
+      return `${row.label} ${rate ? rate : '—'}`
     })
-    return `积分 / ${tokenCache.value ? '千' : '百万'} Token · ${rows.join('，')}`
+    return `元 / ${tokenCache.value ? '千' : '百万'} Token · ${rows.join('，')}`
   }
   const media = props.rule.media_prices?.rows
   if (media?.length) {
-    const rates = media.map(row => props.mode === 'follow' ? preview(row.rate) : row.rate)
+    const rates = media.map(row => row.rate)
     if (rates.some(rate => rate === '—' || !rate || !Number.isFinite(Number(rate)))) return '填写价格后显示汇总'
     const numbers = rates.map(Number)
     const format = (n: number) => new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 6 }).format(n)
-    return `${format(Math.min(...numbers))}–${format(Math.max(...numbers))} 积分 / ${unitLabel.value}`
+    return `${format(Math.min(...numbers))}–${format(Math.max(...numbers))} 元 / ${unitLabel.value}`
   }
   const range = additionRange.value
   if (!range) return '填写价格后显示汇总'
-  return `${range.min === range.max ? range.min : `${range.min}–${range.max}`} 积分 / ${unitLabel.value}` +
+  return `${range.min === range.max ? range.min : `${range.min}–${range.max}`} 元 / ${unitLabel.value}` +
     (additions.value.some(d => d.field === 'reference_video_seconds') ? '（参考视频按 0–120 秒估算）' : '')
 })
-defineExpose({ footerSummary })
+defineExpose({ footerSummary, saleSummary })
 const priceColumns = computed(() => [
-  ...selectedFields.value.map(field => ({ title: dimensions.find(d => d.value === field)?.label ?? field, key: field })),
-  { title: props.mode === 'follow' ? '上游单价（元）' : '平台单价（积分）', key: 'rate' },
-  ...(props.mode === 'follow' ? [{ title: '预估售价（积分）', key: 'preview' }] : []),
+  ...selectedFields.value.map(field => ({ title: dimensions.find(d => d.value === field)?.label ?? field, key: field, width: 130 })),
+  { title: '上游参考单价（元）', key: 'rate', width: 180 },
 ])
 const tableRows = computed(() => (props.rule.media_prices?.rows ?? []).map((row, index) => ({ ...row, index })))
 function updateUnit(unit: PricingRule['unit']) {
@@ -218,15 +269,11 @@ function updateRate(index: number, rate: string) {
   const field = props.rule.unit === 'second' ? 'per_second' : props.rule.unit === 'image' ? 'per_image' : 'per_request'
   emit('update:rule', { ...props.rule, [field]: ceiling, media_prices: { ...media, rows } })
 }
-function preview(rate: string) {
-  if (!validXiaoxiaoMarkup(props.markup)) return '—'
-  return previewXiaoxiaoRate(rate, props.markup, undefined, true) ?? '—'
-}
 function rateInvalid(value: string, token = false, perMillion = false) {
   if (!props.showErrors) return false
   const valid = perMillion ? /^(0|[1-9][0-9]{0,13})(\.[0-9]{1,14})?$/.test(value)
     : /^(0|[1-9][0-9]*)(\.[0-9]{1,6})?$/.test(value)
-  return !valid || !token && !/[1-9]/.test(value)
+  return !valid
 }
 const invalidTokenLabels = computed(() => tokenRows.value
   .filter(row => rateInvalid(row.rate || row.fallback, true, !tokenCache.value))
@@ -238,19 +285,9 @@ const invalidMediaRates = computed(() => props.rule.media_prices?.rows.some(row 
   <div class="price-editor">
     <a-form layout="vertical" :disabled="disabled" class="price-form">
       <div class="price-settings">
-        <a-form-item label="计费模式">
-          <a-radio-group :value="mode" @update:value="emit('update:mode', $event)">
-            <a-radio value="follow">上游账单加价</a-radio><a-radio value="fixed">平台固定价格</a-radio>
-          </a-radio-group>
-        </a-form-item>
-        <a-form-item :label="mode === 'follow' ? '参考计费单位' : '计费单位'" html-for="platform-price-unit">
+        <a-form-item label="计费单位" html-for="platform-price-unit">
           <span v-if="modelType === 'image'">{{ rule.unit === 'image' ? '按张（原多张规则）' : '按次' }}</span>
           <a-select v-else id="platform-price-unit" :value="rule.unit" :options="units" @update:value="updateUnit" />
-        </a-form-item>
-        <a-form-item v-if="mode === 'follow'" label="加价百分比" html-for="platform-price-markup">
-          <a-input id="platform-price-markup" :value="markup" suffix="%" inputmode="decimal"
-            :status="showErrors && !validXiaoxiaoMarkup(markup) ? 'error' : undefined" @update:value="emit('update:markup', $event)" />
-          <span v-if="showErrors && !validXiaoxiaoMarkup(markup)" class="field-error">请输入有效的加价百分比</span>
         </a-form-item>
       </div>
       <section v-if="rule.media_prices" class="dimension-section">
@@ -261,7 +298,6 @@ const invalidMediaRates = computed(() => props.rule.media_prices?.rows.some(row 
             <a-input v-if="column.key === 'rate'" :value="record.rate" inputmode="decimal" :disabled="disabled"
               :status="rateInvalid(record.rate, true) ? 'error' : undefined"
               :aria-label="`第 ${record.index + 1} 行单价`" @update:value="updateRate(record.index, $event)" />
-            <span v-else-if="column.key === 'preview'">{{ preview(record.rate) }}</span>
             <span v-else>{{ displayValue(column.key, record.values[column.key] ?? '') }}</span>
           </template>
         </a-table>
@@ -280,11 +316,9 @@ const invalidMediaRates = computed(() => props.rule.media_prices?.rows.some(row 
             <a-input v-if="column.key === 'rate'" :value="record.rate" inputmode="decimal" :disabled="disabled"
               :status="rateInvalid(record.rate || record.fallback, true, !tokenCache) ? 'error' : undefined"
               :aria-invalid="rateInvalid(record.rate || record.fallback, true, !tokenCache)"
-              :aria-label="(mode === 'follow' ? '上游价格（元） · ' : '平台价格（积分） · ') + labels[record.field]"
+              :aria-label="'上游参考价（元） · ' + labels[record.field]"
               :placeholder="record.fallback ? '同输入价' : '填写价格'" @update:value="setRate(record.field, $event)" />
-            <span v-else-if="column.key === 'preview'" class="price-number">
-              {{ preview(record.rate || record.fallback) }}
-            </span>
+            <span v-else-if="column.key === 'sale'">{{ saleRate(record.rate || record.fallback, tokenCache ? 6 : 14) }}</span>
             <span v-else>{{ record.label }}</span>
           </template>
         </a-table>
@@ -292,12 +326,12 @@ const invalidMediaRates = computed(() => props.rule.media_prices?.rows.some(row 
       </section>
       <div v-else-if="!rule.media_prices" class="price-rates">
         <div v-for="field in fields" :key="field" class="price-rate">
-          <a-form-item :html-for="'platform-price-' + field" :label="(mode === 'follow' ? '上游价格（元） · ' : '平台价格（积分） · ') + labels[field]">
+          <a-form-item :html-for="'platform-price-' + field" :label="'上游参考价（元） · ' + labels[field]">
             <a-input :id="'platform-price-' + field" :value="rule[field]" inputmode="decimal"
               :status="rateInvalid(rule[field] ?? '', true) ? 'error' : undefined" placeholder="填写价格" @update:value="setRate(field, $event)" />
             <span v-if="rateInvalid(rule[field] ?? '', true)" class="field-error">请输入有效单价</span>
+            <span class="muted">平台售价 {{ saleRate(rule[field]) }} 积分 / {{ unitLabel }}</span>
           </a-form-item>
-          <div v-if="mode === 'follow' && rule[field]" class="price-rate-note muted">预估售价 {{ preview(rule[field] ?? '') }} 积分</div>
         </div>
       </div>
       <section v-if="modelType !== 'text' && !rule.media_prices && (displayedAdditions.length || additions.length)" class="dimension-section">
@@ -335,6 +369,7 @@ const invalidMediaRates = computed(() => props.rule.media_prices?.rows.some(row 
                 :aria-label="dimension.field + ' ' + record.value + ' 附加价格'"
                 :status="rateInvalid(record.rate, true) ? 'error' : undefined" placeholder="填写附加价"
                 @update:value="changeAddition(dimension.field, record.value, $event)" />
+              <span v-else-if="column.key === 'sale'">{{ saleRate(record.rate) }}</span>
               <span v-else>{{ record.value }} </span>
             </template>
           </a-table>

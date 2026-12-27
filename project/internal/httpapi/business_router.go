@@ -99,7 +99,7 @@ func NewBusinessRouter(logger *slog.Logger, ping func(context.Context) error, au
 		c.Header("Cache-Control", "no-store")
 		c.JSON(http.StatusOK, gin.H{"status": "ready"})
 	})
-	registerClientReleasePublic(router, services.ClientReleases)
+	registerClientReleasePublic(router, services.ClientReleases, services.TemporaryAssets.PublicOrigin())
 	registerTemporaryAssetRoutes(router, services.TemporaryAssets, tempassets.PublicPath)
 	registerTemporaryAssetRoutes(router, services.ResultAssets, tempassets.ResultPath)
 	registerChannelRoutes(router, authentication, services.XiaoxiaoCatalog != nil)

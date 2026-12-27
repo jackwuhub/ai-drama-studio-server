@@ -22,15 +22,14 @@ function rows(type, details) {
 }
 
 test('only explicit request settings render, separately from observed output', () => {
-  assert.deepEqual(rows('video', { requested_resolution: '1080p', requested_fps: 60, reference_video_count: 1, video_resolution: { width: 1080, height: 1920 }, prompt: 'private' }), {
-    request: { 分辨率: '1080p', 帧率: '60 FPS', 参考视频数量: '1' },
-    observed: { 实际视频时长: undefined, 实际视频分辨率: '1080 × 1920 像素' },
+  assert.deepEqual(rows('video', { parameters: [{ name: 'resolution', label: '分辨率', value: '1080p' }, { name: 'fps', label: '帧率', value: '60' }], video_resolution: { width: 1080, height: 1920 }, prompt: 'private' }), {
+    request: { 分辨率: '1080p', 帧率: '60' },
+    observed: { 实际视频分辨率: '1080 × 1920 像素' },
   })
   assert.deepEqual(rows('image', { image_size: { width: 1200, height: 1500 } }), {
     request: {}, observed: { 实际图片尺寸: '1200 × 1500 像素' },
   })
   assert.deepEqual(rows('image', { requested_image_size: '1k', reference_image_count: 1, requested_image_format: 'png', input_tokens: 10, url: 'private' }).request, {
-    尺寸: '1k', 参考图片数量: '1', 输出格式: 'PNG',
   })
   assert.match(descriptor.template.content, /暂无已记录的请求参数/)
 })
@@ -39,8 +38,8 @@ test('usage and measured quantities use business formatting without changing raw
   assert.deepEqual(rows('text', { input_tokens: 12345, output_tokens: 1137 }).observed, {
     '输入 Token': '1.23万', '输出 Token': '1137',
   })
-  assert.deepEqual(rows('video', { requested_resolution: '1080p', requested_fps: 103.257, actual_seconds: 0.000125 }), {
-    request: { 分辨率: '1080p', 帧率: '103.26 FPS' },
-    observed: { 实际视频时长: '0.000125 秒', 实际视频分辨率: undefined },
+  assert.deepEqual(rows('video', { parameters: [{ name: 'duration_seconds', label: '时长', value: '5' }], actual_seconds: 0.000125 }), {
+    request: { 时长: '5' },
+    observed: { 实际视频时长: '0.000125 秒' },
   })
 })

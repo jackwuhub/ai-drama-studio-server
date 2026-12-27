@@ -47,9 +47,6 @@ JOIN public.model_source_receipts s ON s.id=o.upstream_snapshot_id ` + currentCo
 
 func currentConfigurationPublicQuery(includePrice bool) string {
 	description := `COALESCE(o.public_description,'')`
-	if includePrice {
-		description = `COALESCE(NULLIF(o.public_description,''),left(` + currentReferenceSQL + `->'upstream_spec'->>'description',1000),'')`
-	}
 	columns := `SELECT o.id::text,public.offering_legacy_model_key(o.id),o.display_name,` + description + `,o.capability,
 		c.public_parameters,` + currentUnitSQL + `,c.public_price_rule,COALESCE(c.max_points::text,'')`
 	if includePrice {
@@ -84,6 +81,7 @@ func readCurrentActivationForIdentity(ctx context.Context, db quoteReader, model
 		COALESCE(cp.effective_at,c.updated_at),COALESCE(cp.upstream_reference,c.upstream_reference),COALESCE(cp.billing_unit,c.billing_unit,''),
 		COALESCE(o.status='published' AND o.published_at<=$1 AND c.updated_at<=$1
 			AND c.endpoint_type=CASE WHEN o.capability='text' THEN 'chat' ELSE o.capability END
+			AND (s.source_scope<>'channel:xiaoxiao' OR c.specification->>'platform_owned'='true')
 			AND ` + currentConfigurationSourceMatches + ` AND ` + currentConfigurationPriceEligible + `,false),
 		COALESCE(cp.id::text,c.config_token::text),cp.retired_at
 		FROM public.model_offerings o JOIN public.model_current_configurations c ON c.offering_id=o.id

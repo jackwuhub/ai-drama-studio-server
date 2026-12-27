@@ -54,14 +54,15 @@ func TestImageEditDetailKeepsReferenceCountSeparateFromOutput(t *testing.T) {
 
 func TestAdminMediaDetailReadScopeAndProjection(t *testing.T) {
 	const id = "00000000-0000-0000-0000-000000000010"
-	q := &mockQueryer{detail: mockReadRow{id, "video_generation", "", "1080p", "16:9", "", "", "", "", "60", "", "1", "", "", "", ""}}
+	q := &mockQueryer{detail: mockReadRow{id, "video_generation", "", "1080p", "16:9", "", "", "", "", "60", "", "1", "", "", "", "",
+		[]byte(`{"capabilities":[{"id":"video_generation","parameters":[{"name":"resolution","label":"分辨率","type":"enum","options":["1080p"]}]}]}`), []byte(`{"resolution":"1080p"}`)}}
 	s := NewWithQueryer(&pgxpool.Pool{}, q)
 	detail, err := s.AdminMediaDetail(t.Context(), id)
 	if err != nil || q.calls != 1 || len(q.args) != 1 || q.args[0] != id || q.query != adminMediaDetailSQL {
 		t.Fatalf("admin detail query = %q, %v, %v", q.query, q.args, err)
 	}
 	body, err := json.Marshal(detail)
-	if err != nil || string(body) != `{"id":"00000000-0000-0000-0000-000000000010","type":"video","details":{"requested_resolution":"1080p","requested_aspect_ratio":"16:9","requested_fps":60,"reference_video_count":1}}` {
+	if err != nil || string(body) != `{"id":"00000000-0000-0000-0000-000000000010","type":"video","details":{"parameters":[{"name":"resolution","label":"分辨率","value":"1080p"}],"requested_resolution":"1080p"}}` {
 		t.Fatalf("operator media projection: %s, %v", body, err)
 	}
 	if _, err := s.AdminMediaDetail(t.Context(), "unsafe id"); !errors.Is(err, ErrInvalid) || q.calls != 1 {
@@ -75,7 +76,7 @@ func TestAdminMediaDetailReadScopeAndProjection(t *testing.T) {
 
 func TestAdminGenerationDetailExposesUpstreamIDForText(t *testing.T) {
 	const id = "00000000-0000-0000-0000-000000000010"
-	q := &mockQueryer{detail: mockReadRow{id, "text", "provider-1", true, true, "submit_unknown", "unconfirmed", "response_incomplete", "submission_unconfirmed", "token", "response_usage", "14", "0", false, "awaiting_evidence", false, false}}
+	q := &mockQueryer{detail: mockReadRow{id, "text", "provider-1", true, true, "submit_unknown", "unconfirmed", "response_incomplete", "submission_unconfirmed", "token", "response_usage", "14", "0", false, "awaiting_evidence", false, false, "token", "response_usage"}}
 	s := NewWithQueryer(&pgxpool.Pool{}, q)
 	detail, err := s.AdminGenerationDetail(t.Context(), id)
 	if err != nil || q.query != adminUpstreamDetailSQL || q.calls != 1 || detail.UpstreamRequestID != "provider-1" || !detail.CanManuallySettle || !detail.CanClose || detail.Details != nil ||
@@ -119,11 +120,15 @@ func TestUserDetailPostgres(t *testing.T) {
 	for _, sql := range []string{
 		`CREATE TEMP TABLE generation_jobs(id uuid,user_id uuid,capability text,status text,offering_id integer,price_version_id integer,created_at timestamptz DEFAULT now(),updated_at timestamptz DEFAULT now(),charged_points numeric DEFAULT 0,reserved_points numeric DEFAULT 0,due_points numeric,refunded_points numeric DEFAULT 0,validated_parameters jsonb,result_reference text,result_expires_at timestamptz,reservation_id uuid,billing_pending_since timestamptz)`,
 		`CREATE TEMP TABLE wallet_ledger(user_id uuid,source_id uuid,entry_type text,delta_available numeric,delta_reserved numeric)`,
+		`CREATE TEMP TABLE xiaoxiao_billing_adjustments(id uuid,job_id uuid)`,
+		`CREATE TEMP TABLE skill_continuity_recognitions(child_job_id uuid)`,
 		`CREATE TEMP TABLE model_offerings(id integer,display_name text,public_model_id text)`,
+		`CREATE TEMP TABLE model_current_configurations(offering_id integer,specification jsonb)`,
 		`CREATE TEMP TABLE price_versions(id integer,offering_id integer,upstream_reference jsonb)`,
 		`CREATE TEMP TABLE upstream_calls(id integer,job_id uuid,sequence_no integer,status text,dispatch_review_id uuid,observed_result jsonb,submitted_at timestamptz,completed_at timestamptz,reconciliation_status text)`,
 		`CREATE TEMP TABLE usage_records(job_id uuid,upstream_call_id integer,sequence_no integer,source text,usage_dimensions jsonb)`,
 		`INSERT INTO model_offerings VALUES (1,'Example','example')`,
+		`INSERT INTO model_current_configurations VALUES (1,'{"capabilities":[{"id":"video_generation","parameters":[{"name":"duration_seconds","label":"时长","type":"integer"},{"name":"resolution","label":"分辨率","type":"enum","options":["720p","1080p"]},{"name":"aspect_ratio","label":"比例","type":"enum","options":["16:9"]},{"name":"fps","label":"帧率","type":"integer"}],"inputs":[{"name":"reference_videos","label":"参考视频","type":"media"}]}]}')`,
 		`INSERT INTO generation_jobs(id,user_id,capability,status,offering_id,validated_parameters) VALUES
 	 ('00000000-0000-0000-0000-000000000010','` + owner + `','video_generation','succeeded',1,'{"count":5,"size":"https://private.invalid","resolution":"720p","prompt":"private prompt"}'),
 	 ('00000000-0000-0000-0000-000000000011','` + owner + `','text','succeeded',1,'{}'),
@@ -143,14 +148,14 @@ func TestUserDetailPostgres(t *testing.T) {
 	s := NewWithQueryer(pool, detailFixtureReader{tx})
 	const video = "00000000-0000-0000-0000-000000000010"
 	job, err := s.UserDetail(ctx, owner, video)
-	if err != nil || job.Details == nil || job.Details.RequestedSeconds != 5 || job.Details.VideoResolution == nil || *job.Details.VideoResolution != (PixelSize{1280, 720}) {
+	if err != nil || job.Details == nil || len(job.Details.Parameters) != 2 || job.Details.Parameters[0].Value != "5" || job.Details.VideoResolution == nil || *job.Details.VideoResolution != (PixelSize{1280, 720}) {
 		t.Fatalf("video detail: %+v, %v", job.Details, err)
 	}
 	if !job.DownloadAvailable || job.ResultState != "available" || job.Icon != "gemini" {
 		t.Fatalf("legacy result or icon changed before snapshot migration: %+v", job)
 	}
 	admin, err := s.AdminMediaDetail(ctx, video)
-	if err != nil || admin.ID != video || admin.Type != "video" || admin.Details == nil || admin.Details.RequestedSeconds != 5 {
+	if err != nil || admin.ID != video || admin.Type != "video" || admin.Details == nil || len(admin.Details.Parameters) != 2 || admin.Details.Parameters[0].Value != "5" {
 		t.Fatalf("admin media detail: %+v, %v", admin, err)
 	}
 	job, err = s.UserDetail(ctx, owner, "00000000-0000-0000-0000-000000000011")
@@ -174,7 +179,7 @@ func TestUserDetailPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	job, err = s.UserDetail(ctx, owner, video)
-	if err != nil || job.Details == nil || job.Details.RequestedSeconds != 0 || job.Details.RequestedResolution != "1080p" || job.Details.RequestedAspectRatio != "16:9" || job.Details.RequestedFPS != 60 || job.Details.ReferenceVideoCount != 1 || job.Details.ReferenceAudioCount != 0 {
+	if err != nil || job.Details == nil || len(job.Details.Parameters) != 4 || job.Details.Parameters[0].Value != "1080p" || job.Details.Parameters[1].Value != "16:9" || job.Details.Parameters[2].Value != "60" || job.Details.Parameters[3].Value != "1" {
 		t.Fatalf("snapshot detail: %+v, %v", job.Details, err)
 	}
 	if body, err := json.Marshal(job.Details); err != nil || strings.Contains(string(body), "private") {

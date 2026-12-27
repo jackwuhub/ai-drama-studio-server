@@ -290,8 +290,10 @@ type PriceSource struct {
 	// preserves the historical AiCost behavior.
 	BillingMode string `json:"billing_mode,omitempty"`
 	// Frozen on the immutable price version. Never read the live policy to settle a generation.
-	XiaoxiaoStatementMarkup string        `json:"xiaoxiao_statement_markup_percent,omitempty"`
-	PlatformReferenceRule   *pricing.Rule `json:"platform_reference_rule,omitempty"`
+	XiaoxiaoStatementMarkup      string        `json:"xiaoxiao_statement_markup_percent,omitempty"`
+	PlatformConfiguredSettlement bool          `json:"platform_configured_settlement,omitempty"`
+	PlatformReferenceRule        *pricing.Rule `json:"platform_reference_rule,omitempty"`
+	PlatformMarkupPercent        string        `json:"platform_markup_percent,omitempty"`
 	// Exact directory CNY/second by resolution; used only for a provisional quote.
 	XiaoxiaoCatalogVideoRates   map[string]string              `json:"xiaoxiao_catalog_video_rates,omitempty"`
 	XiaoxiaoCatalogVideoTariffs map[string]pricing.VideoTariff `json:"xiaoxiao_catalog_video_tariffs,omitempty"`
@@ -668,6 +670,8 @@ func (s CatalogStore) OperatorPriceDraft(ctx context.Context, operatorID, public
 }
 
 type OperatorOffering struct {
+	ReferencePriceRule           *pricing.Rule                 `json:"reference_price_rule,omitempty"`
+	MarkupPercent                string                        `json:"markup_percent,omitempty"`
 	XiaoxiaoCatalogDetails       *XiaoxiaoCatalogDetails       `json:"xiaoxiao_catalog_details,omitempty"`
 	XiaoxiaoMarkupPercent        string                        `json:"xiaoxiao_markup_percent,omitempty"`
 	XiaoxiaoProvisionalPrice     bool                          `json:"xiaoxiao_provisional_price,omitempty"`

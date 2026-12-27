@@ -164,7 +164,7 @@ func TestPublicTieredEstimateListAndDetailOnlyExposeStructuredProjection(t *test
 				t.Fatalf("incorrect structured estimate or fallback: %s", raw)
 			}
 		}
-		for _, fragment := range []string{"to_jsonb(p)->>'verified_channel_scope'=a.credential_scope", "to_jsonb(p)->>'verified_channel_scope'=r.credential_scope", "JOIN public.price_versions p ON p.id=a.price_version_id"} {
+		for _, fragment := range []string{currentScopeSQL + `=s.source_scope`, currentReferenceSQL + `->>'model_id'=o.upstream_model_id`, currentConfigurationPriceJoin} {
 			if !strings.Contains(db.query, fragment) || strings.Contains(db.query, "upstream_catalog_snapshots") {
 				t.Fatalf("estimate query did not pin the verified price source: %s", db.query)
 			}

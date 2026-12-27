@@ -2,7 +2,6 @@ package models
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"math/big"
 	"slices"
@@ -108,22 +107,27 @@ func mergeUserDirectory(rows []userDirectoryRow, strict []PublicModel, names map
 		if item.Capability != "text" {
 			row.applyMediaReadiness(&item)
 		}
+		// Display the saved platform tariff independently of execution readiness.
+		if row.platformOwned {
+			item.Price = platformDirectoryPrice(row.platformPriceUnit, row.platformPriceRule)
+		}
 		if item.Callable != nil && !*item.Callable {
-			item.UnavailableReason = publicUnavailableReason(row.policyReason)
+			item.UnavailableReason = publicUnavailableReason("")
 		}
-		if item.Capability != "text" && item.Price.StartingPoints == "" {
-			var evidence XiaoxiaoPriceEvidence
-			if len(row.catalogPriceEvidence) > 0 && json.Unmarshal(row.catalogPriceEvidence, &evidence) == nil {
-				if unit, points := directoryStartingRate(item.Capability, evidence, row.markup); points != "" {
-					item.Price.Unit, item.Price.StartingPoints = string(unit), points
-					item.Price.Provisional = true
-				}
-			}
-		}
+
 		items = append(items, item)
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].ID < items[j].ID })
 	return items
+}
+
+func platformDirectoryPrice(unit string, raw []byte) PublicPrice {
+	var rule pricing.Rule
+	if len(raw) == 0 || hasDuplicateJSONKeys(raw) || strictJSON(raw, &rule) != nil ||
+		string(rule.Unit) != unit || validateListingRule(rule) != nil {
+		return PublicPrice{}
+	}
+	return publicCatalogPrice(PublicPrice{Unit: unit}, raw)
 }
 
 // Only fixed, user-safe messages cross the directory boundary.
@@ -149,6 +153,9 @@ func (row userDirectoryRow) applyMediaReadiness(item *PublicModel) {
 	ledger := source.PriceMultiplier != "" && source.BillingMode != BillingResponseUsage
 	unit := pricing.Unit(item.Price.Unit)
 	callable := SupportsDispatchBilling(item.Capability, unit, ledger)
+	if row.platformOwned && source.BillingMode == BillingResponseUsage {
+		callable = SupportsResponseBilling(item.Capability, unit)
+	}
 	if row.xiaoxiao {
 		_, statement := source.XiaoxiaoStatementPercent()
 		callable = (statement || row.platformOwned && source.BillingMode == BillingResponseUsage) && SupportsResponseBilling(item.Capability, unit)
@@ -200,10 +207,10 @@ func (row userDirectoryRow) presentationOnlyModel() PublicModel {
 func decorateUserCallable(item *PublicModel, row publicModelRow) {
 	callable := len(item.API) != 0 && !publicationOnly(row.constraints)
 	if item.Capability != "text" {
-		contract, rule, err := userDirectoryMediaContract(row)
+		_, rule, err := userDirectoryMediaContract(row)
 		callable = callable && err == nil
 		if err == nil {
-			item.Price.StartingPoints = pinnedMediaStartingRate(contract, rule)
+			item.Price.StartingPoints = pinnedMediaStartingRate(pricing.Contract{}, rule)
 			if item.Price.StartingPoints != "" {
 				item.Price.Unit = string(rule.Unit)
 				item.Price.Provisional = true
@@ -221,7 +228,7 @@ func decorateUserCallable(item *PublicModel, row publicModelRow) {
 func userDirectoryMediaContract(row publicModelRow) (pricing.Contract, pricing.Rule, error) {
 	var rule pricing.Rule
 	if strictJSON(row.priceVersionRule, &rule) != nil || hasDuplicateJSONKeys(row.priceVersionRule) ||
-		string(rule.Unit) != row.unit || pinnedScalarMediaRate(rule) == "" ||
+		string(rule.Unit) != row.unit || !validatePlatformMediaTotal(row.capability, rule) ||
 		resolvedPublicUpscale(row.upstreamModel, row.constraints) != "" { // no proven source video duration
 		return pricing.Contract{}, rule, ErrReviewUnavailable
 	}
@@ -276,38 +283,4 @@ func pinnedMediaStartingRate(contract pricing.Contract, rule pricing.Rule) strin
 		return ""
 	}
 	return strings.TrimRight(strings.TrimRight(lowest.Mul(lowest, xiaoxiaoMarkupFactor(contract.CatalogQuoteMarkup)).FloatString(20), "0"), ".")
-}
-
-func directoryStartingRate(capability string, evidence XiaoxiaoPriceEvidence, markup string) (pricing.Unit, string) {
-	if capability != "image_generation" && capability != "image_edit" && capability != "video_generation" {
-		return "", ""
-	}
-	var lowest *big.Rat
-	var unit pricing.Unit
-	var points string
-	for _, row := range XiaoxiaoCatalogRateEstimates(evidence, markup) {
-		var candidate pricing.Unit
-		switch {
-		case row.Dimension == "generation" && row.Unit == "per_request":
-			candidate = pricing.Request
-		case row.Dimension == "generation" && row.Unit == "per_second" && capability == "video_generation":
-			candidate = pricing.Second
-		case row.Dimension == "image_output" && row.Unit == "per_image" && capability != "video_generation":
-			candidate = pricing.Image
-		default:
-			continue // e.g. reference-video surcharges are not generation tiers
-		}
-		if unit != "" && candidate != unit {
-			return "", "" // Cannot compare unlike billing units.
-		}
-		amount, ok := new(big.Rat).SetString(row.Points)
-		if !ok || amount.Sign() <= 0 {
-			continue
-		}
-		unit = candidate
-		if lowest == nil || amount.Cmp(lowest) < 0 {
-			lowest, points = amount, row.Points
-		}
-	}
-	return unit, points
 }

@@ -1,4 +1,4 @@
-// Sync credential-visible Xiaoxiao model IDs. Never submits generation.
+// Sync credential-visible Xiaoxiao IDs and compare successive upstream metadata.
 package main
 
 import (
@@ -21,7 +21,7 @@ func main() {
 }
 func run() error {
 	if len(os.Args) != 2 || os.Args[1] != "--apply" {
-		return fmt.Errorf("usage: xiaoxiao-catalog-sync --apply (writes model IDs only)")
+		return fmt.Errorf("usage: xiaoxiao-catalog-sync --apply (writes upstream discovery cache only)")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
@@ -33,18 +33,23 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("Xiaoxiao credential not configured")
 	}
+	startedAt := time.Now()
 	ids, err := client.FetchModelIDs(ctx)
 	if err != nil {
 		return fmt.Errorf("model ID lookup failed: %w", err)
+	}
+	catalog, err := client.FetchCatalog(ctx)
+	if err != nil {
+		return fmt.Errorf("upstream catalog lookup failed: %w", err)
 	}
 	pool, err := database.Open(ctx, cfg)
 	if err != nil {
 		return fmt.Errorf("database connection failed")
 	}
 	defer pool.Close()
-	result, err := models.NewCatalogStore(pool).ObserveXiaoxiaoModelIDs(ctx, ids)
+	result, err := models.NewCatalogStore(pool).ObserveXiaoxiaoUpstreamCatalog(ctx, ids, catalog, startedAt)
 	if err != nil {
-		return fmt.Errorf("model ID observation failed: %w", err)
+		return fmt.Errorf("upstream catalog observation failed: %w", err)
 	}
 	fmt.Printf("Xiaoxiao model IDs: %d, added %d, removed %d; no generation submitted\n", len(result.IDs), len(result.Added), len(result.Removed))
 	return nil

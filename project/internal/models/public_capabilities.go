@@ -53,6 +53,7 @@ func projectPublicCapabilities(item *PublicModel, frozen []byte, upscale bool) {
 			Version            int64                          `json:"platform_text_config_version"`
 			NonStreamingOnly   bool                           `json:"platform_text_nonstream_only"`
 			Unlimited          bool                           `json:"xiaoxiao_unlimited_text_output"`
+			PlatformUnlimited  bool                           `json:"platform_text_unlimited_output"`
 			Temperature        map[string]TextTemperatureRule `json:"platform_text_temperature"`
 			TemperatureDefault *float64                       `json:"xiaoxiao_text_temperature_default"`
 		}
@@ -66,7 +67,7 @@ func projectPublicCapabilities(item *PublicModel, frozen []byte, upscale bool) {
 					route.Temperature = &rule
 				}
 			}
-			unlimited := limits.Unlimited || limits.NonStreamingOnly
+			unlimited := limits.Unlimited || limits.PlatformUnlimited || limits.NonStreamingOnly
 			if !unlimited {
 				item.MaxOutputTokens = limits.Output
 			}
@@ -94,6 +95,7 @@ func projectPublicCapabilities(item *PublicModel, frozen []byte, upscale bool) {
 		// not as a promise that every advertised protocol can stream.
 		if len(item.API) > 0 {
 			parameters["stream"] = slices.ContainsFunc(item.API, func(route APICapability) bool { return route.Streaming })
+			parameters["image_input"] = slices.ContainsFunc(item.API, func(route APICapability) bool { return route.ImageInput })
 		}
 	case "image_generation", "image_edit":
 		names = []string{"prompt", "size", "aspect_ratio", "resolution", "quality", "output_format", "moderation", "n"}

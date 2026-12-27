@@ -118,7 +118,8 @@ test('operator task actions gate list refunds and detail-only close and manual s
   for (const id of ['running', 'expired', 'closed', 'pending', 'incomplete']) assert.equal(button(id, '结束任务'), undefined)
   assert.match(text(row('expired')), /已过期/)
   assert.match(text(row('closed')), /已关闭，未交付/)
-  const tooltip = id => all(row(id)).find(node => node.type === 'stub-tooltip')
+  const tooltip = id => all(row(id)).find(node => node.type === 'stub-tooltip' &&
+    node.children.some(child => child.type === 'stub-tooltip-title' && text(child)))
   assert.equal(tooltip('pending'), undefined)
   assert.equal(tooltip('incomplete'), undefined)
   assert.equal(tooltip('running'), undefined)

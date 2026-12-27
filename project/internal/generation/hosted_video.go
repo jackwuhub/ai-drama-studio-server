@@ -3,12 +3,56 @@ package generation
 import (
 	"context"
 	"errors"
+	"io"
 	"time"
 
 	"ai-drama-studio-server/internal/media"
 	"ai-drama-studio-server/internal/tempassets"
 	"ai-drama-studio-server/internal/upstreammedia"
 )
+
+func (s *Service) savePendingVideo(ctx context.Context, owner string, d dispatchRecord, o observedGeneration) error {
+	return s.updateDispatch(ctx, func(r repository) error {
+		return r.savePendingVideo(ctx, owner, d, o)
+	})
+}
+
+func (s *Service) finishPendingVideoCache(ctx context.Context, owner string, d dispatchRecord, o observedGeneration) (dispatchRecord, error) {
+	if d.Capability != "video_generation" || d.TaskID == "" || o.Reference != "xiaoxiao-video:"+d.TaskID || !o.VideoCompletionVerified || o.OperatorConfirmed {
+		return d, ErrEvidence
+	}
+	contract, _, err := readContract(d)
+	if err != nil {
+		return d, err
+	}
+	clients, ok := s.upstreamClients(d.Scope)
+	if !ok || clients.Media == nil {
+		return d, ErrServiceUnavailable
+	}
+	_, getContent, err := dispatchVideoReaders(d, clients.Media, contract)
+	if err != nil {
+		return d, err
+	}
+	err = s.hostVideoResult(ctx, owner, d.JobID, &o, func(work context.Context) ([]byte, error) {
+		return getContent(work, d.TaskID)
+	})
+	expired := errors.Is(err, upstreammedia.ErrVideoResultExpired)
+	if err != nil && !expired {
+		return d, err // Leave the pending receipt queued for another delivery attempt.
+	}
+	err = s.updateDispatch(ctx, func(r repository) error {
+		return r.finishPendingVideo(ctx, owner, d, o, expired)
+	})
+	if err == nil {
+		if expired {
+			d.Status = string(Failed)
+		} else {
+			d.Status = string(Succeeded)
+			d.Downloadable = true
+		}
+	}
+	return d, err
+}
 
 // hostVideoResult publishes only a validated, durably stored copy. Failed
 // attempts leave the original task available to the next delivery scan.
@@ -33,7 +77,7 @@ func (s *Service) hostVideoResult(ctx context.Context, owner, job string, observ
 	} else if !errors.Is(err, tempassets.ErrNotFound) {
 		return err
 	}
-	var data []byte
+	s.cacheProgress(ctx, job, nil)
 	var err error
 	for attempt := 0; attempt < 3; attempt++ {
 		if attempt > 0 {
@@ -46,33 +90,44 @@ func (s *Service) hostVideoResult(ctx context.Context, owner, job string, observ
 			}
 		}
 		work, cancel := context.WithTimeout(ctx, 3*time.Minute)
-		data, err = fetch(work)
+		if attempt > 0 {
+			s.cacheProgress(work, job, nil)
+		}
+		reporter := cacheProgressReporter{parts: make([]cacheTransfer, 1), publish: func(p *float64) { s.cacheProgress(work, job, p) }}
+		transfer := media.WithDownloadProgress(work, func(downloaded, total int64) { reporter.update(0, downloaded, total) })
+		var asset tempassets.Asset
+		asset, err = s.ResultAssets.PutVideoStream(work, owner, job, func(dst io.Writer) error {
+			data, fetchErr := fetch(media.WithVideoDestination(transfer, dst))
+			if fetchErr != nil {
+				return fetchErr
+			}
+			// Older providers and test adapters still return a complete buffer.
+			if len(data) > 0 {
+				if media.ValidateVideo(data) != nil {
+					return ErrEvidence
+				}
+				_, fetchErr = dst.Write(data)
+			}
+			return fetchErr
+		})
 		cancel()
+		if err != nil {
+			s.cacheProgress(ctx, job, nil)
+		}
 		if errors.Is(err, upstreammedia.ErrVideoResultExpired) {
 			return err
 		}
-		if err == nil && media.ValidateVideo(data) == nil {
-			break
-		}
 		if err == nil {
-			err = ErrEvidence
+			observation.HostedURL = asset.URL
+			expiry := asset.ExpiresAt
+			observation.HostedExpires = &expiry
+			return nil
 		}
-		data = nil
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 	}
-	if err != nil || len(data) == 0 {
-		return err
-	}
-	assets, err := s.ResultAssets.PutBatch(ctx, owner, job, []tempassets.Upload{{Field: "video", MIME: "video/mp4", Data: data}})
-	if err != nil {
-		return err
-	}
-	observation.HostedURL = assets[0].URL
-	expiry := assets[0].ExpiresAt
-	observation.HostedExpires = &expiry
-	return nil
+	return err
 }
 
 func (s *Service) attachHostedVideo(ctx context.Context, owner, job string, observation *observedGeneration) error {

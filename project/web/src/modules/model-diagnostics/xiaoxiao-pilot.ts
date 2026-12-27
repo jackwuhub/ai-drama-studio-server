@@ -32,7 +32,7 @@ export const xiaoxiaoChoices: Readonly<Record<string, readonly string[]>> = {
 }
 
 export const xiaoxiaoNumericLimits: Readonly<Record<string, readonly [number, number]>> = {
-  temperature: [0, 2], duration_seconds: [4, 30],
+  duration_seconds: [4, 30],
 }
 
 export function xiaoxiaoFields(pilot: Pilot): CapabilityField[] {
@@ -45,7 +45,6 @@ export function xiaoxiaoFields(pilot: Pilot): CapabilityField[] {
   ]
   return [prompt,
     { name: 'max_output_tokens', label: '最大输出 Token 数', type: 'integer', required: false, minimum: 1 },
-    { name: 'temperature', label: '采样温度', type: 'number', required: false, minimum: 0, maximum: 2 },
   ]
 }
 

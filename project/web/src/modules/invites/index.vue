@@ -40,8 +40,8 @@ function inviteStatus(status: string) {
               </div>
             </template>
           </a-table-column>
-          <a-table-column key="invited_count" title="受邀人数" :width="78" align="center"><template #default="{ record }"><span class="invite-count">{{ formatBusinessNumber(record.invited_count) }}</span></template></a-table-column>
-          <a-table-column key="status" title="状态" :width="72" align="center"><template #default="{ record }"><a-tag class="invite-status" :color="record.status === 'active' ? 'green' : 'default'">{{ inviteStatus(record.status) }}</a-tag></template></a-table-column>
+          <a-table-column key="invited_count" title="受邀人数" align="center" :width="78"><template #default="{ record }"><span class="invite-count">{{ formatBusinessNumber(record.invited_count) }}</span></template></a-table-column>
+          <a-table-column key="status" title="状态" align="center" :width="72"><template #default="{ record }"><a-tag class="invite-status" :color="record.status === 'active' ? 'green' : 'default'">{{ inviteStatus(record.status) }}</a-tag></template></a-table-column>
         </a-table>
         <a-button v-if="state.inviteCursor" class="more" :disabled="state.busy" @click="state.nextInvites">加载更多邀请码</a-button>
       </a-card>
@@ -49,10 +49,10 @@ function inviteStatus(status: string) {
   </div>
   <a-card title="直属下游">
     <template #extra><a-typography-text type="secondary">仅显示注册绑定的直属用户，不含间接下游或分佣</a-typography-text></template>
-    <a-table :data-source="state.referrals" :pagination="false" :loading="state.busy && !state.referrals.length" row-key="user_id">
+    <a-table :data-source="state.referrals" :pagination="false" :loading="state.busy && !state.referrals.length" row-key="user_id" table-layout="fixed" :scroll="{ x: 326 }">
       <template #emptyText><span class="invite-empty">{{ state.busy ? '正在读取…' : '暂无直属下游' }}</span></template>
-      <a-table-column key="account" data-index="account" title="账号" />
-      <a-table-column key="bound_at" title="绑定时间"><template #default="{ record }">{{ state.formatTime(record.bound_at) }}</template></a-table-column>
+      <a-table-column key="bound_at" title="绑定时间" :width="166"><template #default="{ record }">{{ state.formatTime(record.bound_at) }}</template></a-table-column>
+      <a-table-column key="account" data-index="account" title="账号"  ellipsis />
     </a-table>
     <a-button v-if="state.referralCursor" class="more" :disabled="state.busy" @click="state.nextReferrals">加载更多</a-button>
   </a-card>
