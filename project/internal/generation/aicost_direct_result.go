@@ -179,7 +179,7 @@ func (s *Service) refreshAICostDirectDelivery(ctx context.Context, d dispatchRec
 		}
 	}
 	if failedUpstream(state) {
-		return s.recordUpstreamFailure(ctx, d, state, failureCode)
+		return s.recordTerminalUpstreamFailure(ctx, d, state, failureCode)
 	}
 	if completedUpstream(state) {
 		return d, s.saveObservation(ctx, d, o)

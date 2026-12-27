@@ -17,6 +17,14 @@ func TestDefinitiveUpstreamRejection(t *testing.T) {
 		{422, `{"message":"invalid input"}`, true},
 		{429, `{"error":"rate limited"}`, true},
 		{502, `{"error":"bad gateway"}`, false},
+		{502, `{"error":{"code":"provider_rejected","message":"rejected"}}`, true},
+		{502, `{"code":502,"error":"rejected"}`, true},
+		{502, `{"error":{"code":null,"message":"bad gateway"}}`, false},
+		{502, `{"error":{"code":""}}`, false},
+		{502, `{"code":502,"error":null}`, false},
+		{502, `{"error":{"code":1234}}`, true},
+		{502, `<html>bad gateway</html>`, false},
+		{504, `{"error":{"code":"timeout"}}`, false},
 		{504, `{"error":"timeout"}`, false},
 		{408, `{"error":"timeout"}`, false},
 		{422, `{"error":null}`, false},
@@ -71,5 +79,41 @@ func TestBadGatewayRetainsIdentityAndAuditsClosure(t *testing.T) {
 		dispatchRecord{JobID: testJob, CallID: testCall, RequestID: "request", Model: "model"})
 	if err != nil || !closed || len(tx.steps) != 0 {
 		t.Fatalf("closure: closed=%t err=%v remaining=%d", closed, err, len(tx.steps))
+	}
+}
+
+func TestTerminalRejectionReleasesHeldPoints(t *testing.T) {
+	for _, capability := range []string{"text", "image_generation", "image_edit", "video_generation"} {
+		t.Run(capability, func(t *testing.T) {
+			tx := &storeTx{t: t, steps: []storeStep{
+				rowStep("FOR NO KEY UPDATE OF u", testUser),
+				rowStep("FOR UPDATE", "0.004829"),
+				writeStep("UPDATE public.upstream_calls"),
+				{sql: "reconciliation_status='not_required'", exec: func([]any) (pgconn.CommandTag, error) {
+					return pgconn.NewCommandTag("UPDATE 1"), nil
+				}},
+				rowStep("SELECT xiaoxiao_statement_quota_per_cny", true),
+				writeStep("INSERT INTO public.wallets"),
+				rowStep("SELECT available_points::text", "9.995171", "0.004829"),
+				{sql: "UPDATE public.wallets", exec: func(args []any) (pgconn.CommandTag, error) {
+					if args[1] != "10.000000" || args[2] != "0.000000" {
+						t.Fatalf("unexpected wallet amounts: %v", args)
+					}
+					return pgconn.NewCommandTag("UPDATE 1"), nil
+				}},
+				{sql: "INSERT INTO public.wallet_ledger", exec: func(args []any) (pgconn.CommandTag, error) {
+					if args[2] != "generation_release" || args[4] != "0.004829" || args[5] != "-0.004829" {
+						t.Fatalf("unexpected release ledger: %v", args)
+					}
+					return pgconn.NewCommandTag("INSERT 1"), nil
+				}},
+				writeStep("reserved_points=0"),
+			}}
+			changed, err := (repository{tx: tx}).markDispatchFailure(context.Background(),
+				dispatchRecord{JobID: testJob, CallID: testCall, Capability: capability}, "upstream_rejected", true)
+			if err != nil || !changed || len(tx.steps) != 0 {
+				t.Fatalf("changed=%t err=%v remaining=%d", changed, err, len(tx.steps))
+			}
+		})
 	}
 }

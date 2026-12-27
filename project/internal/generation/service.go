@@ -1497,7 +1497,7 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 	if failedUpstream(upstreamStatus) {
 		persist, stop := context.WithTimeout(context.WithoutCancel(work), 10*time.Second)
 		defer stop()
-		d, err = s.recordUpstreamFailure(persist, d, upstreamStatus, failureCode)
+		d, err = s.recordTerminalUpstreamFailure(persist, d, upstreamStatus, failureCode)
 		result := d.result(false)
 		result.UpstreamHTTPStatus, result.UpstreamErrorBody = upstreamHTTPStatus, bytes.Clone(upstreamErrorBody)
 		return result, err

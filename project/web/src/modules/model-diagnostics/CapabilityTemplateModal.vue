@@ -660,11 +660,13 @@ function syncPilotChoiceRequired(field: CapabilityField) {
   }
 }
 function setInitialDurationChoices(field: CapabilityField) {
-  const maximum = field.maximum
-  field.allowed_values = [5, 10, 15, 20, 25, 30].filter(value => maximum === undefined || value <= maximum)
-  if (!field.allowed_values.length) return
+  const minimum = props.platformConfigured ? 1 : Math.max(1, Math.ceil(field.minimum ?? 1))
+  const maximum = props.platformConfigured ? 100 : Math.floor(field.maximum ?? 100)
+  if (maximum < minimum) return
+  // Duration options define the inclusive range. Intermediate integer seconds are valid.
+  field.allowed_values = minimum === maximum ? [minimum] : [minimum, maximum]
   delete field.minimum; delete field.maximum; delete field.step
-  field.default = 5
+  field.default = Math.min(maximum, Math.max(minimum, 5))
 }
 function choices(field: CapabilityField): Array<string | number> {
   if (field.type === 'enum') return field.options ?? []

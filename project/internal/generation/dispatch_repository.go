@@ -334,12 +334,12 @@ func (r repository) markDispatchFailure(ctx context.Context, d dispatchRecord, c
 	if err != nil || tag.RowsAffected() == 0 {
 		return false, err
 	}
+	var preserveForBilling bool
 	if explicitRejection {
 		tag, err := r.tx.Exec(ctx, `UPDATE public.upstream_calls c SET reconciliation_status='not_required'
 		 FROM public.generation_jobs j WHERE c.id=$1 AND j.id=c.job_id AND j.id=$2
 		 AND c.status='failed' AND c.observed_result IS NULL AND c.inline_result IS NULL
 		 AND c.consume_raw=0 AND c.refund_raw=0 AND c.reconciliation_status='pending'
-		 AND (NOT `+aicostFrozenSQL+` OR NULLIF(c.upstream_request_id,'') IS NULL)
 		 AND j.result_reference IS NULL AND j.due_points IS NULL AND j.charged_points=0 AND j.refunded_points=0
 		 AND NOT EXISTS (SELECT 1 FROM public.usage_records u WHERE u.job_id=j.id)
 		 AND NOT EXISTS (SELECT 1 FROM public.xiaoxiao_statement_confirmations f WHERE f.call_id=c.id)
@@ -352,6 +352,7 @@ func (r repository) markDispatchFailure(ctx context.Context, d dispatchRecord, c
 			explicitRejection = true
 		} else {
 			explicitRejection = false
+			preserveForBilling = true
 		}
 	}
 	var statementIdentified bool
@@ -363,7 +364,7 @@ func (r repository) markDispatchFailure(ctx context.Context, d dispatchRecord, c
 	if err := r.tx.QueryRow(ctx, query, d.CallID).Scan(&statementIdentified); err != nil {
 		return false, err
 	}
-	if statementIdentified && !explicitRejection {
+	if (statementIdentified || preserveForBilling) && !explicitRejection {
 		_, err := r.tx.Exec(ctx, `UPDATE public.generation_jobs SET status='failed',error_code=$2,
 		 completed_at=COALESCE(completed_at,clock_timestamp()),updated_at=clock_timestamp() WHERE id=$1`, d.JobID, code)
 		return err == nil, err

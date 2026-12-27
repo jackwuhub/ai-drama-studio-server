@@ -2,6 +2,20 @@
 
 本次修改统一图片、视频的任务查询和结果读取。本文对应本次代码，部署后客户端再切换。Wails 项目不在本次服务端改动范围内。
 
+## Wails 当前接入重点
+
+现有 Wails 使用平台 Key 提交媒体生成，使用登录 access_token 读取账号任务。按当前客户端实现，优先修改以下位置。
+
+| 客户端位置 | 适配内容 |
+|---|---|
+| `engineapi-yuchuang-jobs.go` 的 `progressYCJob` | 保留登录态 GET /api/v1/generations/{id}。解析 status、progress、result.outputs。删除 GET /api/v1/generations/{id}/content，直接下载 outputs 中的 url。 |
+| `engineapi-yuchuang.go` 的 `ycRemoteTasks` | 删除登录态 GET /api/v1/generations/{id}/content 调用。先读取详情，取 result.outputs[].url 下载。列表继续使用 GET /api/v1/generations?type=media。 |
+| `engineapi-yuchuang-jobs.go` 的 `applyYCReceipt` | 异步图片及视频响应从 id 读取任务 UUID，图片同步响应继续读取 X-Generation-Job-Id。保留 data 中的同步图片处理。 |
+
+下载时使用不携带平台 Key 和登录凭证的 HTTP 请求。校验返回的媒体类型及内容后写入本地缓存。图片可能有多个输出，逐项保存。链接失效时重新查询任务，若仍无可用地址则提示用户。不要自动重新生成。
+
+任务列表批量返回状态和进度，页面直接使用 items。任务详情用于单任务轮询。登录账号切换时清空旧账号任务并取消旧请求。
+
 ## 一、变化与接口清单
 
 | 用途 | 以前 | 现在 |
@@ -14,15 +28,14 @@
 | 图片生成 | POST /v1/images/generations | 保留，支持同步及可选异步偏好 |
 | 图片编辑 | POST /v1/images/edits | 保留，multipart 上传 |
 | 视频生成 | POST /v1/videos | 保留 |
-| Gemini 图片 | POST /v1beta/models/{model}:generateContent | 按模型协议保留 |
 
-旧的三个平台 Key 媒体查询路径已移除。平台 Key 的通用 POST /v1/generations 和 POST /v1/generations/{id}/refresh 也已移除，生成请调用对应协议端点。登录工作台内部生成及刷新接口保留。登录态 /api/v1/generations/{id}/url 暂留供历史记录人工恢复，普通新任务不需要调用。文本仍按运营配置使用对应协议，OpenAI Chat、Responses、Claude Messages、Gemini 分别使用各自请求和响应结构。
+旧的三个平台 Key 媒体查询路径已移除。平台 Key 的通用 POST /v1/generations 和 POST /v1/generations/{id}/refresh 也已移除，生成请调用对应协议端点。登录工作台内部生成及刷新接口保留。登录态 /api/v1/generations/{id}/url 暂留供历史记录人工恢复，普通新任务不需要调用。文本接口不在本次媒体任务查询改造范围内。
 
 ## 二、认证与任务 ID
 
 平台 Key 调用使用 `Authorization: Bearer <平台 Key>`。统一详情仅允许创建任务的账号和原始 Key 查询。登录任务列表和详情使用登录 access_token，查询当前账号全部任务，可包含不同 Key 的任务。两类凭证不能互换。
 
-平台任务 ID 为 UUID。图片同步响应读取 `X-Generation-Job-Id` 响应头，异步图片读取响应 `id`，视频读取 `id`。保存 ID、账号、模型和本次请求的幂等键。上游 request_id 不用于查询。
+平台任务 ID 为 UUID。图片同步响应读取 `X-Generation-Job-Id` 响应头，异步图片读取响应 `id`，视频读取 `id`。客户端现有 `task_id` 解析需补充 `id`，并验证 UUID。保存 ID、账号、模型和本次请求的幂等键。上游 request_id 不用于查询。
 
 ## 三、生成请求及响应
 
@@ -65,7 +78,6 @@ curl "$BASE/v1/images/edits" -H "Authorization: Bearer $KEY" \\
   -F "model=$MODEL" -F 'prompt=改为夜景' -F 'image=@./source.png'
 ```
 
-Gemini 图片使用模型配置的 generateContent 请求体，正常同步响应按 candidates[].content.parts[].inlineData 读取。若返回 202 和 id，改查统一任务。
 
 ### 视频
 
@@ -93,7 +105,7 @@ GET /v1/generations/00000000-0000-0000-0000-000000000001
 Authorization: Bearer <平台 Key>
 ```
 
-登录态改为 GET /api/v1/generations/{id}，响应媒体字段相同。以下为节选，其他账务和模型字段仍会返回。
+登录态使用 GET /api/v1/generations/{id}，响应媒体字段相同。现有 Wails 使用此路径。以下为节选，其他账务和模型字段仍会返回。
 
 处理中示例
 
@@ -155,7 +167,7 @@ Authorization: Bearer <登录 access_token>
 
 列表每次批量返回该页结果，不逐条查询详情。列表刷新按页面可见性定时拉取，建议 3–5 秒起并退避，页面退出时取消。单任务详情页可单独轮询统一详情。遇到 completed 且 outputs 存在就下载，failed 展示错误，unknown 显示待确认。没有百分比显示不确定进度条。网络错误保留原任务并退避，不能重新 POST 生成。
 
-## 六、参数错误与协议选择
+## 六、参数错误
 
 可定位的参数错误返回 422。示例
 
@@ -171,7 +183,7 @@ Authorization: Bearer <登录 access_token>
 
 具体范围由模型配置决定。部分错误包含 options、fields、pairs，分别表示允许选项、联动字段及允许的组合。部分通用错误只有 error.code 和 error.message。原生协议或上游错误可能使用对应协议的错误格式，保留原始 HTTP 状态和可公开的信息。400/422 不应自动重试。401 检查凭证，404 检查任务归属，409 检查幂等键是否冲突。
 
-模型目录 GET /v1/models 仍使用平台 Key。按模型 api 中公布的协议选择端点。文本分别使用 POST /v1/chat/completions、POST /v1/responses、POST /v1/messages 或 POST /v1beta/models/{model}:generateContent。Claude 的 content[]、Gemini 的 candidates[] 和 OpenAI 的 choices[] 或 output[] 按各自协议解析。文本协议的请求响应结构本次没有统一包装。
+模型目录 GET /v1/models 仍使用平台 Key。本文的请求示例适用于 Wails 使用平台 Key 的接入方式。若客户端使用登录态，任务列表和详情使用上文的 /api/v1 路径。其他模型的外部协议见官网 API 接入指南。
 
 ## 七、适配与验收
 

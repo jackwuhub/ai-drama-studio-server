@@ -286,6 +286,9 @@ test('platform video settings are independent of catalog claims', async () => {
     await settle()
     assert.deepEqual(editor.current.parameters.map(field => field.name), ['prompt'])
     assert.deepEqual(editor.current.inputs, [])
+    editor.addField('duration_seconds')
+    assert.deepEqual(editor.activeField('duration_seconds').allowed_values, [1, 100])
+    assert.equal(editor.activeField('duration_seconds').default, 5)
     editor.addField('reference_images')
     editor.addField('resolution')
     await editor.save()
@@ -760,7 +763,7 @@ test('numeric and enum rows reject duplicate options; removed fields retain thei
     editor.optionEntry.duration_seconds = '35'
     editor.addOption(duration)
     assert.match(editor.optionErrors.duration_seconds, /已存在/)
-    assert.deepEqual(duration.allowed_values, [5,10,15,20,25,30,35])
+    assert.deepEqual(duration.allowed_values, [1, 100, 35])
     editor.addField('resolution')
     const resolution = editor.activeField('resolution')
     editor.optionEntry.resolution = ' 1080p '

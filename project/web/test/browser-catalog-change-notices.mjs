@@ -80,6 +80,11 @@ try {
       await page.waitForFunction(() => document.querySelector('.price-comparison').scrollLeft > 0)
     }
     const ack = dialog.getByRole('button', { name:/标为已读：catalog-change/ })
+    const summaryBox = await dialog.locator('summary').boundingBox()
+    const ackBox = await ack.boundingBox()
+    assert.ok(summaryBox && ackBox && ackBox.y >= summaryBox.y && ackBox.y < summaryBox.y + 28,
+      '标为已读应与模型摘要位于同一行')
+    assert.ok(ackBox.x + ackBox.width <= summaryBox.x + summaryBox.width + 1)
     await ack.click()
     const alert = dialog.getByRole('alert')
     await alert.waitFor()

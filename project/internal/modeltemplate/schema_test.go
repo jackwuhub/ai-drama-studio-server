@@ -331,9 +331,17 @@ func TestNumericChoicesAndLinkedSizeRatio(t *testing.T) {
 	if _, err := Check(tmpl, v); err != nil {
 		t.Fatalf("intermediate duration rejected: %v", err)
 	}
-	v.Parameters["duration_seconds"] = json.RawMessage("46")
-	if _, err := Check(tmpl, v); err == nil {
-		t.Fatal("out-of-range duration accepted")
+	for _, seconds := range []string{"5", "11", "44", "45"} {
+		v.Parameters["duration_seconds"] = json.RawMessage(seconds)
+		if _, err := Check(tmpl, v); err != nil {
+			t.Fatalf("duration %s inside configured range rejected: %v", seconds, err)
+		}
+	}
+	for _, seconds := range []string{"4", "46", "10.5"} {
+		v.Parameters["duration_seconds"] = json.RawMessage(seconds)
+		if _, err := Check(tmpl, v); err == nil {
+			t.Fatalf("invalid duration %s accepted", seconds)
+		}
 	}
 	v.Parameters["duration_seconds"] = json.RawMessage("10")
 	if _, err := Check(tmpl, v); err != nil {

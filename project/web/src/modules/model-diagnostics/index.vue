@@ -483,9 +483,10 @@ async function acknowledgeChange(id: string) {
       <a-input v-if="pendingChanges.length > 4 || changeSearch" v-model:value="changeSearch" allow-clear
         placeholder="搜索变更模型" aria-label="搜索变更模型" class="change-search" />
       <ul v-if="changeRows.length" class="catalog-changes">
-        <li v-for="change in changeRows" :key="change.id" class="catalog-change">
-          <details class="change-details">
+        <li v-for="change in changeRows" :key="change.id" class="catalog-change catalog-model-change">
+          <details class="change-details" :class="{ 'has-read-action': change.id }">
             <summary>
+              <span class="change-chevron" aria-hidden="true"></span>
               <a-tag>{{ change.source }}</a-tag>
               <a-tag :color="changeColors[change.kind]">{{ changeLabel(change) }}</a-tag>
               <strong class="model-identity change-model">
@@ -524,8 +525,8 @@ async function acknowledgeChange(id: string) {
             </div>
             <p v-if="!change.priceChanges.length && !change.fields?.length && !change.latestPrices.length" class="muted">没有额外的变更明细。</p>
           </details>
-          <div class="change-actions">
-            <a-button v-if="change.id" type="text" :aria-label="`标为已读：${change.model_id}`"
+          <div v-if="change.id" class="change-actions">
+            <a-button type="text" :aria-label="`标为已读：${change.model_id}`"
               :loading="acknowledging.has(change.id)" @click="acknowledgeChange(change.id)">标为已读</a-button>
           </div>
         </li>
@@ -738,6 +739,18 @@ async function acknowledgeChange(id: string) {
 .catalog-change + .catalog-change { border-top: 1px solid var(--pro-line); }
 .change-details { min-width: 0; }
 .change-actions { justify-self: end; }
+.catalog-model-change { grid-template-columns: minmax(0, 1fr); gap: 0; padding: 6px 0; }
+.catalog-model-change .change-details,
+.catalog-model-change .change-actions { grid-area: 1 / 1; }
+.catalog-model-change .change-actions { align-self: start; }
+.catalog-model-change .change-details { margin: 0; }
+.catalog-model-change summary { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; min-height: 28px; list-style: none; }
+.catalog-model-change summary::-webkit-details-marker { display: none; }
+.catalog-model-change .has-read-action > summary { padding-inline-end: 88px; }
+.catalog-model-change summary :deep(.ant-tag) { margin: 0; }
+.change-chevron { flex: none; width: 0; height: 0; border-block: 5px solid transparent; border-inline-start: 6px solid currentColor; margin-inline-end: 2px; }
+.change-details[open] .change-chevron { transform: rotate(90deg); }
+.catalog-model-change .change-details > :not(summary) { margin-top: 8px; }
 .change-search { max-width: 320px; }
 .model-identity { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .change-model { display: inline-flex; max-width: 100%; vertical-align: middle; margin-inline-end: 8px; }
