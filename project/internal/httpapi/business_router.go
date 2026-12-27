@@ -187,6 +187,7 @@ func RegisterUserAdminDomainRoutes(router *gin.Engine, authentication *auth.Serv
 	registerPublicModelListRoute(admin, services.PublicModels, false)
 	user.Use(withPublicModelNames(services.PublicModels))
 	RegisterGenerationRoutes(user, services.Generation)
+	registerSessionMediaURL(user, services.Generation)
 
 	registerOperatorTestRoutes(admin, services.OperatorTests, services.ResultAssets)
 }

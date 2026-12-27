@@ -18,23 +18,15 @@ const resultReady = computed(() => {
   if (task.result_state === 'available' || task.result_state === 'expired') return true
   if (caching.value || task.progress?.cache_required === true) return false
   // Legacy succeeded responses without result state predate the delivery projection.
-  return task.status === 'succeeded' && (!task.result_state || task.type === 'text')
+  return (task.status === 'succeeded' || task.status === 'completed') && (!task.result_state || task.type === 'text')
 })
 const label = computed(() => taskDeliveryProgressLabel(props.task, resultReady.value))
+// Media task percentages are already normalized by the server.
 const percent = computed(() => {
   if (resultReady.value) return 100
-  if (!active.value) return undefined
-  const { delivery_status: delivery, status, progress } = props.task
-  if (delivery === 'unconfirmed' || status === 'submit_unknown' || progress?.stage === 'reconciling') return undefined
-  const raw = progress?.percent
-  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0 || raw > 100) return undefined
-  if (caching.value) {
-    // Only the new caching stage reports download bytes. Reserve 100% for delivery;
-    // the public formatter rounds to two decimals, so cap before formatting.
-    return progress?.stage === 'caching_result' ? Math.min(99.99, 50 + raw / 2) : undefined
-  }
-  if (status === 'settlement_pending') return undefined
-  return progress?.cache_required === true ? raw / 2 : raw
+  if (!active.value || props.task.delivery_status === 'unconfirmed' || props.task.status === 'unknown') return undefined
+  const raw = props.task.progress?.percent
+  return typeof raw === 'number' && Number.isFinite(raw) && raw >= 0 && raw < 100 ? raw : undefined
 })
 const showBar = computed(() => (active.value || resultReady.value))
 const now = ref(Date.now())

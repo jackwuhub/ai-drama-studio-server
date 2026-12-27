@@ -15,7 +15,7 @@ func TestStatusCountQueriesShareScopeButNotStatusOrPagination(t *testing.T) {
 	for _, tc := range []struct {
 		list, counts, filters, group string
 	}{
-		{userListSQL, userStatusCountsSQL, userListScopeSQL, "j.status"},
+		{userListSQL, userStatusCountsSQL, userListScopeSQL, userPublicStatusSQL},
 		{adminListSQL, adminStatusCountsSQL, adminListScopeSQL, adminTaskFilterStatusSQL},
 	} {
 		if !strings.Contains(tc.list, tc.filters) || !strings.Contains(tc.counts, tc.filters) {

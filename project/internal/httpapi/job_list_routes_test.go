@@ -67,7 +67,7 @@ func TestJobListRoutesAcceptExactStatusesAndReturnCountObjects(t *testing.T) {
 		t.Fatalf("offering filter must cover both list and counts: %d %#v", offering.Code, reader.queries)
 	}
 	for _, path := range []string{
-		"/api/v1/generations?status=unknown",
+		"/api/v1/generations?status=invalid",
 		"/api/v1/generations?download_available=maybe",
 		"/api/v1/admin/generations?status=unknown",
 		"/api/v1/admin/generations?status=in_progress",

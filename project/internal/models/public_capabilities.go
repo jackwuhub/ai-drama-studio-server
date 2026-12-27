@@ -169,6 +169,22 @@ func projectPublicCapabilities(item *PublicModel, frozen []byte, upscale bool) {
 			parameters["n"] = map[string]any{"minimum": 1, "maximum": videoConfig.ImageBatchMax, "default": 1}
 		}
 	}
+	if item.Capability == "video_generation" && !upscale && quoteErr == nil {
+		if count, ok := q.AllowedParameters["count"]; ok {
+			for _, name := range []string{"seconds", "duration"} {
+				if spec, ok := parameters[name].(map[string]any); ok && count.Maximum > 0 {
+					delete(spec, "step")
+					if len(count.Shortcuts) > 0 {
+						values := make([]any, len(count.Shortcuts))
+						for i, n := range count.Shortcuts {
+							values[i] = float64(n)
+						}
+						spec["values"] = values
+					}
+				}
+			}
+		}
+	}
 	item.Parameters = parameters
 	if quoteErr == nil && len(item.API) > 0 {
 		for _, rule := range q.ParameterPairs {

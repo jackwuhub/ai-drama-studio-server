@@ -38,7 +38,6 @@ func registerKeyGenerationRoutes(router *gin.Engine, service GenerationService, 
 		return nil
 	}
 	group := router.Group("/v1", requireGenerationKey(keys, ""), withPublicModelNames(catalog))
-	RegisterGenerationRoutes(group, service)
 	registerQuoteParametersRoute(group, catalog, keys)
 	registerQuoteRoute(group, catalog, keys)
 	if reads.Available() {
@@ -106,6 +105,26 @@ func generationActor(c *gin.Context) (userID, keyID string) {
 }
 
 func RegisterGenerationRoutes(user *gin.RouterGroup, service GenerationService) {
+	if service == nil {
+		return
+	}
+	user.POST("/generations", func(c *gin.Context) { submitGeneration(c, service) })
+	user.POST("/generations/:id/refresh", func(c *gin.Context) {
+		id := c.Param("id")
+		if !requiredID(c, id) {
+			return
+		}
+		userID, keyID := generationActor(c)
+		if err := service.Refresh(c.Request.Context(), userID, keyID, id); err != nil {
+			generationError(c, err)
+			return
+		}
+		c.Status(http.StatusNoContent)
+	})
+}
+
+// The session endpoint remains available for recovering historical media.
+func registerSessionMediaURL(user *gin.RouterGroup, service GenerationService) {
 	if links, ok := service.(interface {
 		MediaURL(context.Context, string, string, string) (string, error)
 	}); ok {
@@ -124,22 +143,6 @@ func RegisterGenerationRoutes(user *gin.RouterGroup, service GenerationService) 
 			c.JSON(http.StatusOK, gin.H{"url": link})
 		})
 	}
-	if service == nil {
-		return
-	}
-	user.POST("/generations", func(c *gin.Context) { submitGeneration(c, service) })
-	user.POST("/generations/:id/refresh", func(c *gin.Context) {
-		id := c.Param("id")
-		if !requiredID(c, id) {
-			return
-		}
-		userID, keyID := generationActor(c)
-		if err := service.Refresh(c.Request.Context(), userID, keyID, id); err != nil {
-			generationError(c, err)
-			return
-		}
-		c.Status(http.StatusNoContent)
-	})
 }
 
 func submitGeneration(c *gin.Context, service GenerationService) {

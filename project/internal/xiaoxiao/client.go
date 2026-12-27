@@ -165,6 +165,10 @@ func (c *Client) requestWithContentType(ctx context.Context, method, path, conte
 	case originalPath == imageGenerationPath || originalPath == imageEditPath:
 		// Synchronous images may take a long time before sending any bytes.
 		client.Timeout = 0
+	case originalPath == "/v1/videos" && method == http.MethodPost:
+		// Submission can be slow before the upstream returns its task ID.
+		// The caller owns the bounded execution context. Polling keeps its timeout.
+		client.Timeout = 0
 	default:
 		client.Timeout = 15 * time.Second
 	}

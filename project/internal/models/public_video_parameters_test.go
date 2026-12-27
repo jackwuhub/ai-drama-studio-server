@@ -45,3 +45,37 @@ func TestLegacyVideoShortcutsBecomeRange(t *testing.T) {
 		t.Fatalf("unexpected normalization: %+v", normalized)
 	}
 }
+
+func TestLegacyVideoStepsBecomeShortcuts(t *testing.T) {
+	original := pricing.Contract{Unit: pricing.Second, FixedMaximum: 15, PlatformMaximum: 15, AllowedParameters: map[string]pricing.ParameterSpec{
+		"count": {Minimum: 5, Maximum: 15, Step: 5, Default: "10"},
+		"fps":   {Minimum: 30, Maximum: 60, Step: 30},
+	}}
+	normalized := normalizeVideoDurationShortcuts(original)
+	count := normalized.AllowedParameters["count"]
+	if !count.AcceptsNumber(5) || !count.AcceptsNumber(7) || !count.AcceptsNumber(15) ||
+		count.AcceptsNumber(4) || count.AcceptsNumber(16) || len(count.Shortcuts) != 3 ||
+		normalized.AllowedParameters["fps"].AcceptsNumber(45) || original.AllowedParameters["count"].AcceptsNumber(7) {
+		t.Fatalf("unexpected step normalization: %+v", normalized)
+	}
+}
+
+func TestXiaoxiaoDurationOptionsAreShortcuts(t *testing.T) {
+	for _, field := range []xiaoxiaoParameter{
+		{Minimum: json.RawMessage(`5`), Maximum: json.RawMessage(`15`), Step: json.RawMessage(`5`), Default: json.RawMessage(`7`)},
+		{AllowedValues: []uint64{5, 10, 15}, Default: json.RawMessage(`7`)},
+	} {
+		spec, ok := xiaoxiaoDurationInRange(field, 3, 20)
+		if !ok || !spec.AcceptsNumber(7) || !spec.AcceptsNumber(5) || !spec.AcceptsNumber(15) ||
+			spec.AcceptsNumber(4) || spec.AcceptsNumber(16) || spec.Step != 0 || len(spec.Numbers) != 0 ||
+			len(spec.Shortcuts) != 3 || spec.Default != "7" {
+			t.Fatalf("unexpected duration options: %+v, %v", spec, ok)
+		}
+	}
+	spec, ok := xiaoxiaoDurationInRange(xiaoxiaoParameter{
+		Minimum: json.RawMessage(`5`), Maximum: json.RawMessage(`14`), Step: json.RawMessage(`5`),
+	}, 3, 20)
+	if !ok || !spec.AcceptsNumber(14) || !spec.AcceptsNumber(13) || spec.Maximum != 14 {
+		t.Fatalf("duration range was rounded: %+v, %v", spec, ok)
+	}
+}

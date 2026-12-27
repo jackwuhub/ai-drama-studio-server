@@ -139,8 +139,11 @@ export interface GenerationDetails {
   video_resolution?: PixelSize
 }
 export interface GenerationProgress { percent?: number; stage?: string; cache_required?: boolean; updated_at?: string }
+export interface MediaOutput { type: 'image' | 'video'; url: string; mime_type?: string; expires_at?: string }
+export interface MediaResult { outputs: MediaOutput[] }
+export interface GenerationTaskError { code: string; message: string }
 export interface GenerationResultMeta { result_state?: 'pending' | 'available' | 'expired' | 'unavailable'; result_expires_at?: string; delivered_at?: string }
-export interface Generation extends TaskBilling, GenerationResultMeta { id: string; type: 'text' | 'image' | 'video'; model: string; model_id?: string; icon?: string; status: string; status_reason?: string; delivery_status?: TaskDeliveryStatus; charged_points: string; refunded_points?: string; created_at: string; updated_at: string; download_available: boolean; details?: GenerationDetails; progress?: GenerationProgress }
+export interface Generation extends TaskBilling, GenerationResultMeta { id: string; type: 'text' | 'image' | 'video'; model: string; model_id?: string; icon?: string; status: string; status_reason?: string; delivery_status?: TaskDeliveryStatus; charged_points: string; refunded_points?: string; created_at: string; updated_at: string; download_available: boolean; details?: GenerationDetails; progress?: GenerationProgress; result?: MediaResult | null; error?: GenerationTaskError | null }
 export interface AdminGeneration extends TaskBilling, GenerationResultMeta { id: string; username: string; type: 'text' | 'image' | 'video'; model: string; model_id?: string; icon?: string; status: string; status_reason?: string; delivery_status?: TaskDeliveryStatus; billing_stage?: AdminBillingStage; review_reason?: string | null; charged_points: string; refunded_points: string; refundable: boolean; created_at: string; upstream_consume_raw: string | null; upstream_refund_raw: string | null; upstream_net_usd?: string | null }
 export interface AdminGenerationBillingDetails {
   current_pricing_mode?: string

@@ -50,25 +50,6 @@ func (s *Service) planCandidateProbe(ctx context.Context, model, mode string, in
 		return empty, err
 	}
 	target := dispatchRecord{Scope: scope, Model: model}
-	imageEvidence := mode == "image_generation" && hasConfiguredProbeImageQuality(t)
-	if scope == models.XiaoxiaoCatalogScope && (imageEvidence || mode == "video_generation") {
-		if s.DB == nil {
-			return empty, ErrServiceUnavailable
-		}
-		tx, err := s.DB.Begin(ctx)
-		if err != nil {
-			return empty, models.ErrCatalogStorage
-		}
-		if imageEvidence {
-			target.xiaoxiaoProbeCatalog, err = models.ReadXiaoxiaoImageProbeCatalog(ctx, tx, model, "")
-		} else {
-			target.xiaoxiaoProbeCatalog, err = models.ReadXiaoxiaoVideoProbeCatalog(ctx, tx, model, "")
-		}
-		_ = tx.Rollback(context.WithoutCancel(ctx))
-		if err != nil {
-			return empty, err
-		}
-	}
 	plan, err := s.planDraftProbe(ctx, t, mode, target, input)
 	if err != nil {
 		return empty, err

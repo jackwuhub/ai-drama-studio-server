@@ -98,14 +98,6 @@ func (s *Service) configuredProbeChoices(ctx context.Context, model, price strin
 	if target.Scope != models.XiaoxiaoCatalogScope {
 		draft.Template = draft.Template.WithoutTextImageInputs()
 	}
-	if hasConfiguredProbeImageQuality(draft.Template) {
-		if err := bindConfiguredProbeImageCatalog(ctx, tx, model, &target); err != nil {
-			return draft, nil, err
-		}
-	}
-	if err := bindConfiguredProbeVideoCatalog(ctx, tx, model, &target); err != nil {
-		return draft, nil, err
-	}
 	var choices []configuredProbeChoice
 	lastErr := ErrOperatorProbeMode
 	hasLegacyImageEdit := slices.ContainsFunc(draft.Template.Capabilities, func(c modeltemplate.Capability) bool { return c.ID == "image_edit" })
@@ -253,21 +245,7 @@ func (s *Service) planUnsavedProbe(ctx context.Context, model, mode string, inpu
 	if err := modeltemplate.ValidateModelType(t, modelType); err != nil {
 		return OperatorProbePlan{}, err
 	}
-	if mode == "image_generation" && hasConfiguredProbeImageQuality(t) {
-		if err := bindConfiguredProbeImageCatalog(ctx, tx, model, &target); err != nil {
-			return OperatorProbePlan{}, err
-		}
-	}
-	if err := bindConfiguredProbeVideoCatalog(ctx, tx, model, &target); err != nil {
-		return OperatorProbePlan{}, err
-	}
 	return s.planDraftProbe(ctx, t, mode, target, input)
-}
-
-func hasConfiguredProbeImageQuality(t modeltemplate.Template) bool {
-	return slices.ContainsFunc(t.Capabilities, func(c modeltemplate.Capability) bool {
-		return c.ID == "image_generation" && slices.ContainsFunc(c.Parameters, func(f modeltemplate.Field) bool { return f.Name == "quality" })
-	})
 }
 
 func (s *Service) planDraftProbe(ctx context.Context, t modeltemplate.Template, mode string, target dispatchRecord, input ConfiguredProbeInput) (OperatorProbePlan, error) {
@@ -409,19 +387,8 @@ func (s *Service) configuredProbeChoice(publicID string, target dispatchRecord, 
 	if isXiaoxiao {
 		config.clients.ledger = nil
 		config.contract.MaxOutputTokens = 0
-		if choice.mode == ProbeTextToVideo {
-			catalog := target.Catalog
-			if target.xiaoxiaoProbeCatalog != nil {
-				catalog = target.xiaoxiaoProbeCatalog
-			}
-			if spec, confirmed := models.XiaoxiaoVideoExecutionContract(model, catalog); confirmed &&
-				(spec.FramesOnly || !slices.ContainsFunc(c.Inputs, func(in modeltemplate.MediaInput) bool { return in.Required })) {
-				if _, ok := clients.Media.(xiaoxiaoContractVideoUpstream); !ok {
-					return choice, ErrServiceUnavailable
-				}
-				config.contract.XiaoxiaoVideo = &spec
-			}
-		}
+		// Configured probes use the operator's fields and rules. Catalog
+		// video contracts are reserved for legacy, unconfigured probes.
 		if capability != "text" {
 			config.contract.ResultHosts, err = models.XiaoxiaoResultHosts()
 			if err != nil {

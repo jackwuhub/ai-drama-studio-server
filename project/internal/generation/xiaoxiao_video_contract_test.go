@@ -265,8 +265,8 @@ func TestXiaoxiaoBoundVideoDiagnosticRecoveryKeepsExactTask(t *testing.T) {
 	form.Parameters = []modeltemplate.Field{{Name: "prompt", Type: "text", Label: "提示词"}, {Name: "duration_seconds", Type: "integer", Label: "时长"}, {Name: "resolution", Type: "enum", Label: "分辨率", Options: []string{"1080p"}}}
 	tmpl := configuredProbeTemplate("mdl-operator-alias", form)
 	target := dispatchRecord{Scope: models.XiaoxiaoCatalogScope, Model: "Gemini Omni 1.2 Flash", Catalog: omniVideoCatalog()}
-	if _, err := s.planDraftProbe(t.Context(), tmpl, form.ID, target, ConfiguredProbeInput{Parameters: rawMediaObject(t, `{"prompt":"fixture","duration_seconds":12,"resolution":"1080p"}`)}); !errors.Is(err, modeltemplate.ErrInvalid) || len(paths) != 0 {
-		t.Fatalf("unsupported bound combination passed planning: %v", err)
+	if _, err := s.planDraftProbe(t.Context(), tmpl, form.ID, target, ConfiguredProbeInput{Parameters: rawMediaObject(t, `{"prompt":"fixture","duration_seconds":12,"resolution":"1080p"}`)}); err != nil || len(paths) != 0 {
+		t.Fatalf("operator-configured combination rejected during planning: %v", err)
 	}
 	plan, err := s.planDraftProbe(t.Context(), tmpl, form.ID, target, ConfiguredProbeInput{Parameters: rawMediaObject(t, `{"prompt":"fixture","duration_seconds":11,"resolution":"1080p"}`)})
 	if err != nil {
@@ -274,7 +274,7 @@ func TestXiaoxiaoBoundVideoDiagnosticRecoveryKeepsExactTask(t *testing.T) {
 	}
 	var last OperatorProbeUpdate
 	s.runOperatorProbeWithObservation(t.Context(), plan, time.Second, time.Second, time.Second, time.Millisecond, func(u OperatorProbeUpdate) { last = u })
-	if obs := plan.Observation(); obs == nil || obs.XiaoxiaoVideo == nil || obs.RequestedVideoSeconds != 11 || obs.RequestedVideoResolution != "1080p" || last.Stage != "failed" {
+	if obs := plan.Observation(); obs == nil || obs.XiaoxiaoVideo != nil || obs.RequestedVideoSeconds != 11 || obs.RequestedVideoResolution != "1080p" || last.Stage != "failed" {
 		t.Fatalf("bad bound diagnostic journal: %+v %s", obs, last.Stage)
 	}
 	s.ResumeOperatorProbe(t.Context(), *plan.Observation(), OperatorProbeUpdate{UpstreamTaskID: "original-task"}, func(u OperatorProbeUpdate) { last = u })

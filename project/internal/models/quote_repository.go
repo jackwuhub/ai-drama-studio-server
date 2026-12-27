@@ -633,19 +633,46 @@ func readQuoteModelForIdentity(ctx context.Context, db quoteReader, query, model
 	return readReviewedQuoteModel(ctx, db, query, modelID, now)
 }
 
-// Older video activations stored duration shortcuts as an exhaustive list.
+// Video duration options are shortcuts within an inclusive integer range.
 // Keep other numeric dimensions, such as image counts and FPS, unchanged.
+func videoDurationStepShortcuts(minimum, maximum, step uint64, alignZero bool) []uint64 {
+	if step <= 1 || minimum == 0 || minimum > maximum {
+		return nil
+	}
+	start := minimum
+	if alignZero && start%step != 0 {
+		delta := step - start%step
+		if maximum-start < delta {
+			return nil
+		}
+		start += delta
+	}
+	var shortcuts []uint64
+	for n := start; n <= maximum && len(shortcuts) < 100; {
+		shortcuts = append(shortcuts, n)
+		if maximum-n < step {
+			break
+		}
+		n += step
+	}
+	return shortcuts
+}
+
 func normalizeVideoDurationShortcuts(contract pricing.Contract) pricing.Contract {
 	if contract.FlexibleVideo {
 		return contract
 	}
 	spec, ok := contract.AllowedParameters["count"]
-	if !ok || len(spec.Numbers) == 0 {
+	if !ok || len(spec.Numbers) == 0 && (spec.Step <= 1 || spec.Maximum == 0) {
 		return contract
 	}
 	contract.AllowedParameters = maps.Clone(contract.AllowedParameters)
-	spec.Minimum, spec.Maximum = slices.Min(spec.Numbers), slices.Max(spec.Numbers)
-	spec.Shortcuts = append([]uint64(nil), spec.Numbers...)
+	if len(spec.Numbers) > 0 {
+		spec.Minimum, spec.Maximum = slices.Min(spec.Numbers), slices.Max(spec.Numbers)
+		spec.Shortcuts = append([]uint64(nil), spec.Numbers...)
+	} else if len(spec.Shortcuts) == 0 {
+		spec.Shortcuts = videoDurationStepShortcuts(max(uint64(1), spec.Minimum), spec.Maximum, spec.Step, false)
+	}
 	spec.Numbers, spec.Step = nil, 0
 	contract.AllowedParameters["count"] = spec
 	if contract.Unit == pricing.Second {

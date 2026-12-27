@@ -83,7 +83,7 @@ async function loadPreview() {
   previewRequest = request
   previewState.value = 'loading'
   try {
-    const { url } = await state.api.generationURL(task.id, request.signal)
+    const url = task.result?.outputs[0]?.url ?? (await state.api.generationURL(task.id, request.signal)).url
     if (previewRequest !== request) return
     preview.value = { url }
     previewState.value = 'ready'
@@ -201,6 +201,9 @@ onScopeDispose(clearPreview)
             </div>
           </div>
            <p v-else-if="downloadExpired(state.selectedGeneration)" class="muted result-expiry">结果已超过下载有效期，无法预览或下载。</p>
+          <div v-if="(state.selectedGeneration.result?.outputs.length ?? 0) > 1" class="detail-actions">
+            <a v-for="(output, index) in state.selectedGeneration.result?.outputs" :key="output.url" :href="output.url" target="_blank" rel="noopener noreferrer">查看结果 {{ index + 1 }}</a>
+          </div>
           <div v-if="canSave(state.selectedGeneration) || canRefresh(state.selectedGeneration)" class="detail-actions">
             <a-button v-if="canSave(state.selectedGeneration)" type="primary" :disabled="state.busy || previewState === 'loading'" @click="state.downloadGeneration(state.selectedGeneration)"><template #icon><DownloadOutlined /></template>下载结果</a-button>
             <a-button v-if="canSave(state.selectedGeneration) && (previewState === 'error' || (state.selectedGeneration.type === 'video' && previewState === 'idle'))" @click="loadPreview"><template #icon><EyeOutlined /></template>{{ previewState === 'error' ? '重试预览' : '加载视频预览' }}</a-button>

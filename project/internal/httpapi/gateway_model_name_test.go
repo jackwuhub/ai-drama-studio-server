@@ -207,6 +207,7 @@ func TestPublicModelNamesForGeminiCapabilityAndDispatch(t *testing.T) {
 	}{{testPublicModel, 200}, {imageAlias, 202}, {"unknown-model", 404}} {
 		req := httptest.NewRequest("POST", "/v1beta/models/"+tc.name+":generateContent", strings.NewReader(`{"contents":[]}`))
 		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Prefer", "respond-async")
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, req)
 		if w.Code != tc.code || strings.Contains(w.Body.String(), "provider-private") || strings.Contains(w.Body.String(), testInternalModel) {
@@ -247,6 +248,7 @@ func TestPublicModelNamesForOpenAIImagesAndVideo(t *testing.T) {
 	} {
 		req := httptest.NewRequest("POST", tc.path, strings.NewReader(tc.body))
 		req.Header.Set("Content-Type", tc.contentType)
+		req.Header.Set("Prefer", "respond-async")
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, req)
 		if w.Code != http.StatusAccepted || len(service.submission) != i+1 {

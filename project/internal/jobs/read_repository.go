@@ -44,9 +44,20 @@ const userTypeScopeSQL = ` WHERE j.user_id=$1::uuid
 const userListScopeSQL = userTypeScopeSQL + ` AND (NOT $3::boolean OR ` + downloadAvailableSQL + `)`
 const runningMediaSQL = `(job_state.delivery_status='pending')`
 const unfinishedMediaSQL = `(job_state.delivery_status IN ('failed','unconfirmed','closed'))`
+
+// Match the public media status used by list/detail projections. Text and
+// operator accounting statuses retain their existing vocabulary.
+const userPublicStatusSQL = `(CASE WHEN j.capability='text' THEN j.status
+ WHEN job_state.delivery_status='delivered' THEN 'completed'
+ WHEN job_state.delivery_status IN ('failed','closed') THEN 'failed'
+ WHEN job_state.delivery_status='unconfirmed' OR j.status='submit_unknown' THEN 'unknown'
+ WHEN j.status IN ('failed','expired') THEN 'failed'
+ WHEN j.status IN ('reserved','submitting','queued') THEN 'queued'
+ ELSE 'in_progress' END)`
+
 const userPageFiltersSQL = `
  AND ($4::timestamptz IS NULL OR (j.created_at,j.id)<($4::timestamptz,$5::uuid))
- AND ($7='' OR j.status=$7 OR ($7='in_progress' AND ` + runningMediaSQL + `)
+ AND ($7='' OR ` + userPublicStatusSQL + `=$7 OR j.status=$7 OR ($7='in_progress' AND ` + runningMediaSQL + `)
       OR ($7='unfinished' AND ` + unfinishedMediaSQL + `))`
 const userOrderSQL = ` ORDER BY j.created_at DESC,j.id DESC LIMIT $6`
 const userListSQL = `SELECT ` + generationColumns + userJobsFromSQL + userListScopeSQL + userPageFiltersSQL + userOrderSQL
@@ -224,9 +235,9 @@ LEFT JOIN LATERAL (
 
 var adminListSQL = adminListBodySQL + ` ORDER BY j.created_at DESC,j.id DESC LIMIT $8`
 
-const userStatusCountsSQL = `SELECT j.status,count(*)` + userJobsFromSQL + userListScopeSQL + ` GROUP BY j.status`
-const userKeyStatusCountsSQL = `SELECT j.status,count(*)` + userJobsFromSQL + userListScopeSQL +
-	` AND (CASE WHEN $4::text='none' THEN j.api_key_id IS NULL ELSE j.api_key_id=($4::text)::uuid END) GROUP BY j.status`
+const userStatusCountsSQL = `SELECT ` + userPublicStatusSQL + `,count(*)` + userJobsFromSQL + userListScopeSQL + ` GROUP BY ` + userPublicStatusSQL
+const userKeyStatusCountsSQL = `SELECT ` + userPublicStatusSQL + `,count(*)` + userJobsFromSQL + userListScopeSQL +
+	` AND (CASE WHEN $4::text='none' THEN j.api_key_id IS NULL ELSE j.api_key_id=($4::text)::uuid END) GROUP BY ` + userPublicStatusSQL
 const userGenerationSummarySQL = `SELECT count(*),count(*) FILTER (WHERE ` + runningMediaSQL + `),count(*) FILTER (WHERE ` + downloadAvailableSQL +
 	`),count(*) FILTER (WHERE ` + unfinishedMediaSQL + `)` + userJobsFromSQL + userTypeScopeSQL +
 	` AND (CASE WHEN $3::text='' THEN true WHEN $3::text='none' THEN j.api_key_id IS NULL ELSE j.api_key_id=($3::text)::uuid END)`

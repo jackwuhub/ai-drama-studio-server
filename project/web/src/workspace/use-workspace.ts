@@ -859,7 +859,7 @@ function openRecentGeneration(id: string) {
 async function downloadGeneration(task: Generation) {
   if (task.type === 'text' || !task.download_available) return
   await run(async () => {
-    const { url } = await api.generationURL(task.id)
+    const url = task.result?.outputs[0]?.url ?? (await api.generationURL(task.id)).url
     const link = document.createElement('a')
     const target = new URL(url, window.location.href)
     if (/^\/api\/v1\/generated-images\/[a-f0-9]{32}$/.test(target.pathname) && /^[a-f0-9]{64}$/.test(target.searchParams.get('signature') || '')) {

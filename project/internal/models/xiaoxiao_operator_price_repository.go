@@ -609,7 +609,7 @@ func xiaoxiaoDurationInRange(f xiaoxiaoParameter, minimum, maximum uint64) (pric
 			*pair.dest = *v
 		}
 	}
-	if spec.Minimum < minimum || spec.Maximum > maximum || spec.Maximum < spec.Minimum || spec.Step > max(1, maximum-minimum) {
+	if spec.Minimum < minimum || spec.Maximum > maximum || spec.Maximum < spec.Minimum {
 		return spec, false
 	}
 	if len(f.AllowedValues) != 0 {
@@ -621,18 +621,14 @@ func xiaoxiaoDurationInRange(f xiaoxiaoParameter, minimum, maximum uint64) (pric
 				return spec, false
 			}
 		}
-		spec.Numbers = f.AllowedValues
-		spec.Minimum, spec.Maximum = slices.Min(spec.Numbers), slices.Max(spec.Numbers)
-	} else if spec.Step != 0 {
-		if f.Minimum == nil {
-			// The operator template's step is relative to zero without a minimum.
-			spec.Minimum = (spec.Minimum + spec.Step - 1) / spec.Step * spec.Step
-			if spec.Minimum > spec.Maximum {
-				return spec, false
-			}
-		}
-		spec.Maximum -= (spec.Maximum - spec.Minimum) % spec.Step
+		spec.Shortcuts = append([]uint64(nil), f.AllowedValues...)
+		spec.Minimum, spec.Maximum = slices.Min(spec.Shortcuts), slices.Max(spec.Shortcuts)
+	} else if spec.Step > 1 {
+		// A duration step supplies shortcuts only. Keep the actual inclusive
+		// bounds, including endpoints that do not fall on a shortcut.
+		spec.Shortcuts = videoDurationStepShortcuts(spec.Minimum, spec.Maximum, spec.Step, f.Minimum == nil)
 	}
+	spec.Step = 0
 	if f.Default != nil {
 		var value uint64
 		if json.Unmarshal(f.Default, &value) != nil || !spec.AcceptsNumber(value) {

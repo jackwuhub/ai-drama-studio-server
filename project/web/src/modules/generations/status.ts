@@ -1,7 +1,7 @@
 import type { GenerationProgress, TaskDeliveryStatus, TaskSettlementStatus, TaskSettlementWireStatus } from '../../api/types'
 
 const statuses: Readonly<Record<string, string>> = {
-  reserved: '已预占', submitting: '提交中', queued: '排队中', running: '处理中',
+  completed: '已完成', unknown: '提交待确认', in_progress: '处理中', reserved: '已预占', submitting: '提交中', queued: '排队中', running: '处理中',
   succeeded: '已完成', failed: '失败', submit_unknown: '提交待确认',
   settlement_pending: '待结算', expired: '已过期',
 }
@@ -11,7 +11,7 @@ export const generationStatusOptions = [
   ...Object.entries(statuses).map(([value, label]) => ({ value, label })),
 ]
 
-export const inProgressStatuses = ['reserved', 'submitting', 'queued', 'running', 'settlement_pending']
+export const inProgressStatuses = ['reserved', 'submitting', 'queued', 'running', 'settlement_pending', 'in_progress']
 export function inProgressCount(counts: Record<string, number>) {
   return inProgressStatuses.reduce((sum, status) => sum + (counts[status] ?? 0), 0)
 }
@@ -66,22 +66,24 @@ export function taskDeliveryLabel(status?: TaskDeliveryStatus) {
 type DeliveryTask = { status: string; delivery_status?: TaskDeliveryStatus; progress?: GenerationProgress }
 
 export function isCachingResult(progress?: GenerationProgress) {
-  return progress?.stage === 'caching_result' || (progress?.stage === 'fetching_result' && progress.cache_required === true)
+  return progress?.stage === 'caching' || progress?.stage === 'retrying' || progress?.stage === 'caching_result' || (progress?.stage === 'fetching_result' && progress.cache_required === true)
 }
 
 export function taskDeliveryProgressLabel(task: DeliveryTask, delivered = task.delivery_status === 'delivered') {
   if (delivered) return taskDeliveryLabel('delivered')
   if (task.delivery_status === 'closed' || task.delivery_status === 'failed') return taskDeliveryLabel(task.delivery_status)
+  if (task.progress?.stage === 'retrying') return '正在重试缓存'
+  if (task.progress?.stage === 'fetching') return '正在获取结果'
   if (task.status === 'submit_unknown') return generationStatusLabel(task.status)
   if (task.delivery_status === 'unconfirmed') return taskDeliveryLabel('unconfirmed')
   if (task.status === 'failed' || task.status === 'expired') return generationStatusLabel(task.status)
   if (isCachingResult(task.progress)) return '正在缓存结果'
   if (task.status === 'settlement_pending' || (task.status === 'succeeded' &&
     (task.delivery_status === 'pending' || task.progress?.cache_required === true))) return taskDeliveryLabel('pending')
-  if (task.status === 'running' || task.status === 'queued') {
+  if (task.status === 'running' || task.status === 'queued' || task.status === 'in_progress') {
     if (task.progress?.stage === 'reconciling') return '正在确认结果'
     if (task.progress?.stage === 'fetching_result') return '正在获取结果'
-    if (task.progress?.stage === 'generating' && task.progress.cache_required === true) return '正在生成'
+    if (task.progress?.stage === 'generating') return '正在生成'
     if (task.progress?.stage === 'queued') return generationStatusLabel('running')
   }
   if (task.status === 'queued') return generationStatusLabel('running')

@@ -580,27 +580,33 @@ func (s *Store) ResultForJob(ctx context.Context, owner, job, mime string) (Asse
 
 // AssetForURL verifies a signed result link and its ownership before reuse.
 func (s *Store) AssetForURL(ctx context.Context, owner, job, raw string) (Asset, error) {
+	asset, _, err := s.DescribeResultURL(ctx, owner, job, raw)
+	return asset, err
+}
+
+// DescribeResultURL verifies the signed link and ownership without reading media bytes.
+func (s *Store) DescribeResultURL(ctx context.Context, owner, job, raw string) (Asset, string, error) {
 	if s == nil || !s.cfg.Results || !jobIDPattern.MatchString(owner) || !jobIDPattern.MatchString(job) {
-		return Asset{}, ErrNotFound
+		return Asset{}, "", ErrNotFound
 	}
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme+"://"+u.Host != s.cfg.PublicOrigin || !strings.HasPrefix(u.Path, ResultPath) {
-		return Asset{}, ErrNotFound
+		return Asset{}, "", ErrNotFound
 	}
 	id := strings.TrimPrefix(u.Path, ResultPath)
 	q, err := url.ParseQuery(u.RawQuery)
 	if err != nil || len(q) != 2 || len(q["expires"]) != 1 || len(q["signature"]) != 1 {
-		return Asset{}, ErrNotFound
+		return Asset{}, "", ErrNotFound
 	}
 	f, m, err := s.Open(id, q.Get("expires"), q.Get("signature"))
 	if err != nil {
-		return Asset{}, err
+		return Asset{}, "", err
 	}
 	f.Close()
 	if m.OwnerID != owner || m.JobID != job {
-		return Asset{}, ErrNotFound
+		return Asset{}, "", ErrNotFound
 	}
-	return s.asset(m, "image"), nil
+	return s.asset(m, m.Field), m.MIME, nil
 }
 
 // ResultForField finds a previously committed result for an internal cache key.

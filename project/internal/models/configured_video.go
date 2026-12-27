@@ -146,10 +146,11 @@ func freezeConfiguredVideo(p *preparedActivation, version int64, raw []byte, opt
 			projected := map[string]any{"minimum": spec.Minimum, "maximum": spec.Maximum, "required": !spec.Optional && spec.Default == ""}
 			if len(field.Numbers) != 0 {
 				spec.Shortcuts = field.Numbers
-				projected["values"] = field.Numbers
+			} else if field.Step != nil {
+				spec.Shortcuts = videoDurationStepShortcuts(spec.Minimum, spec.Maximum, *field.Step, field.Minimum == nil)
 			}
-			if spec.Step != 0 {
-				projected["step"] = spec.Step
+			if len(spec.Shortcuts) != 0 {
+				projected["values"] = spec.Shortcuts
 			}
 			if spec.Default != "" {
 				projected["default"], _ = strconv.ParseUint(spec.Default, 10, 64)

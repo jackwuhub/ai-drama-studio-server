@@ -31,8 +31,9 @@ type Queryer interface {
 }
 
 type Service struct {
-	pool    *pgxpool.Pool
-	queryer Queryer
+	pool         *pgxpool.Pool
+	queryer      Queryer
+	mediaResults TaskMediaResultResolver
 }
 
 func New(pool *pgxpool.Pool) *Service { return &Service{pool: pool} }
@@ -107,6 +108,8 @@ type Generation struct {
 	ResultState         string              `json:"result_state,omitempty"`
 	ResultExpiresAt     *time.Time          `json:"result_expires_at,omitempty"`
 	Progress            *GenerationProgress `json:"progress,omitempty"`
+	Result              *TaskMediaResult    `json:"result,omitempty"`
+	Error               *TaskError          `json:"error,omitempty"`
 	Details             *GenerationDetails  `json:"details,omitempty"`
 }
 
@@ -343,7 +346,7 @@ func publicType(capability string) string {
 func (s *Service) UserList(ctx context.Context, owner string, f UserFilter, cursor string, limit int) (Page[Generation], error) {
 	scope := userCursorScope(owner, f)
 	anchor, err := page(cursor, limit, scope)
-	if err != nil || !validID(owner) || (!validType(f.Type) && f.Type != "media") || (!validStatus(f.Status) && f.Status != "in_progress" && f.Status != "unfinished") || (f.APIKeyID != "" && f.APIKeyID != "none" && !validID(f.APIKeyID)) || !s.Available() {
+	if err != nil || !validID(owner) || (!validType(f.Type) && f.Type != "media") || (!validStatus(f.Status) && f.Status != "in_progress" && f.Status != "unfinished" && f.Status != "completed" && f.Status != "unknown") || (f.APIKeyID != "" && f.APIKeyID != "none" && !validID(f.APIKeyID)) || !s.Available() {
 		return Page[Generation]{}, ErrInvalid
 	}
 	r := readRepository{q: s.reader()}
@@ -377,6 +380,9 @@ func (s *Service) UserList(ctx context.Context, owner string, f UserFilter, curs
 		last := p.Items[len(p.Items)-1]
 		p.NextCursor = encodeCursor(last.CreatedAt, last.ID, scope)
 	}
+	if err := s.projectMedia(ctx, owner, "", p.Items); err != nil {
+		return Page[Generation]{}, err
+	}
 	return p, nil
 }
 
@@ -386,7 +392,7 @@ func (s *Service) UserDetail(ctx context.Context, owner, id string) (Generation,
 	}
 	r := readRepository{q: s.reader()}
 	j, err := r.userDetail(ctx, owner, id)
-	return publicDetail(j, err)
+	return s.mediaDetail(ctx, owner, "", j, err)
 }
 
 func (s *Service) KeyDetail(ctx context.Context, owner, key, id string) (Generation, error) {
@@ -395,7 +401,7 @@ func (s *Service) KeyDetail(ctx context.Context, owner, key, id string) (Generat
 	}
 	r := readRepository{q: s.reader()}
 	j, err := r.keyDetail(ctx, owner, key, id)
-	return publicDetail(j, err)
+	return s.mediaDetail(ctx, owner, key, j, err)
 }
 
 func publicDetail(j Generation, err error) (Generation, error) {

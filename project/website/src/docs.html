@@ -124,16 +124,17 @@ curl &quot;$API_BASE/v1/models&quot; -H &quot;Authorization: Bearer $PLATFORM_AP
   -F &quot;model=$IMAGE_EDIT_MODEL_ID&quot; -F &quot;prompt=改为黄昏光线&quot; \
   -F &quot;image=@./source.png&quot;</code></pre></div>
 
-<aside class="doc-note">文生图发送 JSON。需要参考原图时使用编辑端点并上传文件。收到 202 时保存 task_id，按任务接口查询。</aside></section>
+<aside class="doc-note">文生图发送 JSON。需要参考原图时使用编辑端点并上传文件。需要异步时加 Prefer: respond-async，收到 202 后保存 id，按任务接口查询。</aside></section>
 
 <section id="videos" class="doc-section"><h2>视频生成</h2>
+<p>参数范围、默认值和联动以平台运营配置为准。上游实际支持情况由上游响应确认。</p>
 <div class="endpoint"><b>POST</b><code>/v1/videos</code></div>
 
 <div class="doc-table" tabindex="0" role="region" aria-label="参数与字段表"><table><thead><tr><th scope="col">参数</th><th scope="col">类型</th><th scope="col">必填</th><th scope="col">说明</th></tr>
 </thead>
 <tbody><tr><td><code>model</code></td><td>string</td><td>是</td><td>视频模型调用名</td></tr>
 <tr><td><code>prompt</code></td><td>string</td><td>按模型</td><td>画面及动作描述</td></tr>
-<tr><td><code>seconds</code></td><td>integer</td><td>按模型</td><td>输出时长，整数秒。快捷值之间的整数也可使用，须满足模型范围和联动规则；部分协议支持 duration，二选一</td></tr>
+<tr><td><code>seconds</code></td><td>integer</td><td>按模型</td><td>输出时长，整数秒。快捷值之间的整数也可使用，须满足运营配置的范围和联动规则；部分协议支持 duration，二选一</td></tr>
 <tr><td><code>resolution</code></td><td>string</td><td>按模型</td><td>分辨率，例如 720p</td></tr>
 <tr><td><code>aspect_ratio</code></td><td>string</td><td>按模型</td><td>画面比例，例如 16:9</td></tr>
 <tr><td><code>images</code></td><td>file[]</td><td>按模式</td><td>参考图片，multipart 文件</td></tr>
@@ -162,27 +163,21 @@ curl &quot;$API_BASE/v1/models&quot; -H &quot;Authorization: Bearer $PLATFORM_AP
   -F &quot;seconds=5&quot; -F &quot;videos=@./source.mp4&quot;</code></pre></div>
 
 <div class="code-block"><div class="code-head"><span>JSON · 异步响应示意</span><button type="button" data-copy>复制</button></div>
-<pre><code>{&quot;task_id&quot;:&quot;TASK_ID&quot;,&quot;id&quot;:&quot;TASK_ID&quot;,&quot;object&quot;:&quot;video&quot;,&quot;status&quot;:&quot;queued&quot;,&quot;progress&quot;:0}</code></pre></div>
+<pre><code>{&quot;id&quot;:&quot;TASK_ID&quot;,&quot;object&quot;:&quot;video&quot;,&quot;status&quot;:&quot;queued&quot;,&quot;progress&quot;:0}</code></pre></div>
 
 <aside class="doc-note">示例时长和素材须在所选模型的支持范围内。图片数量使用 n，视频时长使用 seconds，不使用 count。</aside></section>
 
 <section id="tasks" class="doc-section"><h2>任务查询与下载</h2>
 <div class="doc-table" tabindex="0" role="region" aria-label="参数与字段表"><table><thead><tr><th scope="col">用途</th><th scope="col">方法与路径</th></tr>
 </thead>
-<tbody><tr><td>图片任务状态</td><td><code>GET /v1/images/generations/{id}</code></td></tr>
-<tr><td>图片地址</td><td><code>GET /v1/media/{id}/url</code></td></tr>
-<tr><td>视频任务状态</td><td><code>GET /v1/videos/{id}</code></td></tr>
-<tr><td>视频地址</td><td><code>GET /v1/media/{id}/url</code></td></tr>
+<tbody><tr><td>图片和视频任务</td><td><code>GET /v1/generations/{id}</code></td></tr>
 </tbody>
 </table>
 </div>
-<p>将响应中的 task_id 作为 id。状态为 succeeded 后获取 JSON 中的 url，直接访问该地址保存文件。图片同步返回时也可读取 data 中的地址。</p>
+<p>使用提交响应中的任务 ID。图片同步响应从 X-Generation-Job-Id 读取 ID，视频从 id 读取。图片请求可加 Prefer: respond-async，202 响应中的 id 用于查询。仅有内联图片时可能直接返回 200。</p>
 <div class="code-block"><div class="code-head"><span>Bash</span><button type="button" data-copy>复制</button></div>
-<pre><code>curl &quot;$API_BASE/v1/videos/$TASK_ID&quot; -H &quot;Authorization: Bearer $PLATFORM_API_KEY&quot;
-curl &quot;$API_BASE/v1/media/$TASK_ID/url&quot; -H &quot;Authorization: Bearer $PLATFORM_API_KEY&quot;</code></pre></div>
-
-
-
+<pre><code>curl &quot;$API_BASE/v1/generations/$TASK_ID&quot; -H &quot;Authorization: Bearer $PLATFORM_API_KEY&quot;</code></pre></div>
+<p>status 为 queued、in_progress、completed、failed 或 unknown。完成后读取 result.outputs[].url，直接访问地址保存文件。progress.percent 为总进度，可能缺失。需要缓存的任务生成占前 50%，缓存占后 50%。链接会过期，请及时保存。不要向资源域名发送平台 Key。</p>
 <aside class="doc-note">交付与结算独立更新。结果可下载时无需等待最终账单。</aside></section>
 
 <section id="errors" class="doc-section"><h2>计费与错误处理</h2>

@@ -62,6 +62,7 @@ func TestGeminiGatewayKeepsKeyAndProviderWiresSeparate(t *testing.T) {
 		req := httptest.NewRequest("POST", "/v1beta/models/"+path, strings.NewReader(`{"contents":[{"parts":[{"text":"hi"}]}]}`))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("X-Test-Key", key)
+		req.Header.Set("Prefer", "respond-async")
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, req)
 		response := w.Body.String()

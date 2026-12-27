@@ -3,6 +3,7 @@ package models
 import (
 	"bytes"
 	"encoding/json"
+	"slices"
 	"testing"
 
 	"ai-drama-studio-server/internal/pricing"
@@ -102,8 +103,11 @@ func TestXiaoxiaoConfigurationProjectsOnlyExecutableOptions(t *testing.T) {
 		}
 		p, err = prepare(t, "h3-video", "aicost_video", "video_generation", `{"name":"duration_seconds","type":"integer","minimum":16,"maximum":26,"step":4}`, rule)
 		q, qErr := activationQuoteContract(p.Activation)
-		if err != nil || qErr != nil || q.FixedMaximum != 24 || p.Activation.MaxPoints != "4.800000" {
-			t.Fatalf("stepped range cap: %+v %+v %v %v", p.Activation, q, err, qErr)
+		count := q.AllowedParameters["count"]
+		if err != nil || qErr != nil || q.FixedMaximum != 26 || p.Activation.MaxPoints != "5.200000" ||
+			!count.AcceptsNumber(17) || !count.AcceptsNumber(26) || count.AcceptsNumber(27) ||
+			!slices.Equal(count.Shortcuts, []uint64{16, 20, 24}) {
+			t.Fatalf("stepped range: %+v %+v %v %v", p.Activation, q, err, qErr)
 		}
 	})
 	t.Run("image choices preserve one request price and public default", func(t *testing.T) {

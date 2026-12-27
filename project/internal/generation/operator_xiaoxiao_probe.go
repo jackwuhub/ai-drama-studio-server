@@ -56,10 +56,12 @@ func (p *operatorProbePrepared) prepareXiaoxiaoConfigured(fields map[string]json
 		}
 		p.body[wire] = raw
 	}
-	if p.mode == ProbeTextToImage {
-		if err := p.checkXiaoxiaoProbeImageQuality(); err != nil {
-			return err
-		}
+	if p.target.Capability == "video_generation" {
+		// The template has already validated these values. Record them for
+		// recovery without applying supplier catalog limits.
+		_ = json.Unmarshal(p.body["seconds"], &p.requestedVideoSeconds)
+		_ = json.Unmarshal(p.body["aspect_ratio"], &p.requestedVideoAspect)
+		_ = json.Unmarshal(p.body["resolution"], &p.requestedVideoResolution)
 	}
 	if p.mode != ProbeText {
 		return nil

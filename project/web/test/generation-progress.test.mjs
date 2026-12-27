@@ -28,7 +28,7 @@ test('only supplied valid percentages produce determinate generation progress', 
     assert.equal(view.label, '处理中')
     assert.equal(view.showBar, true)
     assert.match(view.elapsed, /^已等待 1 分 \d+ 秒$/)
-    for (const value of [0, 45, 99.5, 100]) {
+    for (const value of [0, 45, 99.5]) {
       task.progress = { percent: value }
       assert.equal(view.percent, value)
     }
@@ -79,21 +79,21 @@ test('phases and terminal states take precedence over stale upstream percentages
 })
 
 test('marked media splits generation and caching; only delivery reaches 100%', () => {
-  const { app, task, view } = mount({ type: 'video', delivery_status: 'pending', progress: { stage: 'generating', cache_required: true, percent: 80 } })
+  const { app, task, view } = mount({ type: 'video', delivery_status: 'pending', progress: { stage: 'generating', percent: 40 } })
   try {
     assert.equal(view.label, '正在生成')
     assert.equal(view.percent, 40)
-    task.progress = { stage: 'caching_result', cache_required: true, percent: 0 }
+    task.progress = { stage: 'caching', percent: 50 }
     assert.equal(view.label, '正在缓存结果')
     assert.equal(view.percent, 50)
-    task.progress.percent = 60
+    task.progress.percent = 80
     assert.equal(view.percent, 80)
     task.status = 'settlement_pending'
     assert.equal(view.percent, 80, 'settlement does not hide verified caching progress')
     task.status = 'succeeded'
     task.progress.percent = 100
     assert.equal(view.resultReady, false, 'a succeeded billing state is not media delivery')
-    assert.equal(view.percent, 99.99)
+    assert.equal(view.percent, undefined, 'unverified 100 must not be displayed')
     task.delivery_status = 'delivered'
     assert.equal(view.label, '已完成')
     assert.equal(view.percent, 100)
@@ -115,7 +115,7 @@ test('unknown cache size and legacy fetching never show a false cache percentage
     assert.equal(view.label, '正在缓存结果')
     assert.equal(view.percent, undefined)
     task.progress = { stage: 'generating', cache_required: false, percent: 80 }
-    assert.equal(view.label, '处理中')
+    assert.equal(view.label, '正在生成')
     assert.equal(view.percent, 80)
   } finally { app.unmount() }
 })

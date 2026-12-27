@@ -255,7 +255,10 @@ func prepareOperatorExecution(c activationCandidate, next CurrentConfiguration, 
 		return preparedActivation{}, ErrActivationConfiguration
 	}
 	if c.Scope == XiaoxiaoCatalogScope {
-		return prepareXiaoxiaoExecution(c, next, source, rule)
+		// Saved operator settings define the callable contract, including for
+		// specifications created before the platform_owned marker existed.
+		// Supplier catalog specifications must not narrow these settings.
+		return preparePlatformExecution(c, CurrentConfiguration{}, next, source)
 	}
 	endpoint, constraints, params, label, maximum, err := activationConfigurationForOperator(c.Capability, c.Scope, source, rule, configuredVideo, adapter)
 	if err != nil {

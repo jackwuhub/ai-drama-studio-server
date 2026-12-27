@@ -196,7 +196,7 @@ func main() {
 		XiaoxiaoCatalog:     xiaoxiaoCatalog,
 		XiaoxiaoPanel:       xiaoxiaoPanel,
 		EnableAICostRuntime: generationService.AICostEnabled,
-		Jobs:                jobs.New(pool), PublicModels: publicModels, Generation: generationService,
+		Jobs:                jobs.New(pool).WithMediaResults(generationService), PublicModels: publicModels, Generation: generationService,
 		OperatorTests: operatorTests,
 		Overview:      overview, HostMetrics: host, OverviewRuntime: opsruntime.New(pool), WorkerMetrics: worker, WorkerControl: workerControl,
 		CreatorStats: creator, CreatorInsights: creatorinsights.New(pool),

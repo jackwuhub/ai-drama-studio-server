@@ -949,6 +949,33 @@ func (s *Service) RawMediaContent(ctx context.Context, userID, keyID, jobID stri
 	return s.Content(ctx, userID, keyID, jobID)
 }
 
+// RawMediaImages reads only the original job's verified hosted images.
+// It preserves all outputs when a synchronous base64 request waited for caching.
+func (s *Service) RawMediaImages(ctx context.Context, userID, keyID, jobID string, protocol RawMediaProtocol) ([][]byte, error) {
+	d, err := s.lookupRawMedia(ctx, userID, keyID, jobID, protocol)
+	if err != nil || !d.Downloadable || aicostDirectMedia(d) || s.ResultAssets == nil {
+		return nil, jobs.ErrNotFound
+	}
+	var o observedGeneration
+	if json.Unmarshal(d.Observation, &o) != nil || o.OperatorConfirmed || o.ImageCachePending ||
+		o.Expires == nil || !o.Expires.After(time.Now()) || len(o.HostedImages) == 0 || len(o.HostedImages) > 16 {
+		return nil, jobs.ErrNotFound
+	}
+	images := make([][]byte, 0, len(o.HostedImages))
+	for _, link := range o.HostedImages {
+		_, mime, err := s.ResultAssets.DescribeResultURL(ctx, userID, jobID, link)
+		if err != nil || !strings.HasPrefix(mime, "image/") {
+			return nil, jobs.ErrNotFound
+		}
+		data, _, err := s.ResultAssets.ReadResult(link)
+		if err != nil {
+			return nil, err
+		}
+		images = append(images, data)
+	}
+	return images, nil
+}
+
 func (s *Service) lookupRawMedia(ctx context.Context, userID, keyID, jobID string, protocol RawMediaProtocol) (dispatchRecord, error) {
 	if !storeUUID.MatchString(keyID) {
 		return dispatchRecord{}, jobs.ErrNotFound

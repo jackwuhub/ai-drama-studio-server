@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"ai-drama-studio-server/internal/media"
 	"ai-drama-studio-server/internal/textstream"
@@ -580,6 +581,31 @@ func TestImageRequestsHaveNoTotalHTTPDeadline(t *testing.T) {
 				return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{}`))}, nil
 			})}}
 			if _, _, err := client.request(context.Background(), http.MethodPost, path, []byte(`{}`)); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestVideoSubmissionUsesCallerDeadlineAndPollingRemainsBounded(t *testing.T) {
+	for _, tc := range []struct {
+		method, path string
+		wantDeadline time.Duration
+	}{
+		{http.MethodPost, "/v1/videos", time.Minute},
+		{http.MethodGet, "/v1/videos/task", 15 * time.Second},
+	} {
+		t.Run(tc.method, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+			defer cancel()
+			client := &Client{token: "fixture", http: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				deadline, ok := req.Context().Deadline()
+				if !ok || time.Until(deadline) > tc.wantDeadline || time.Until(deadline) < tc.wantDeadline-2*time.Second {
+					t.Errorf("unexpected deadline: %v, %v", deadline, ok)
+				}
+				return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{}`))}, nil
+			})}}
+			if _, _, err := client.request(ctx, tc.method, tc.path, nil); err != nil {
 				t.Fatal(err)
 			}
 		})

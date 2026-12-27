@@ -3,6 +3,7 @@ package models
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"testing"
 
@@ -45,6 +46,42 @@ func TestPlatformOwnedSpecification(t *testing.T) {
 		if got := platformOwnedSpecification([]byte(tc.raw)); got != tc.owned {
 			t.Errorf("owned = %v, want %v", got, tc.owned)
 		}
+	}
+}
+
+func TestSavedXiaoxiaoVideoUsesOnlyOperatorParameters(t *testing.T) {
+	t.Setenv("XIAOXIAO_MEDIA_HOSTS", "media.example.net")
+	const id = "95000000-0000-4000-8000-000000000001"
+	c := activationCandidate{OfferingID: id, PriceID: id, Scope: XiaoxiaoCatalogScope,
+		UpstreamModel: "h3-video", Capability: "video_generation"}
+	rule := pricing.Rule{Unit: pricing.Second, PerSecond: "0.2"}
+	// This older saved template has no platform_owned marker. The selected
+	// values intentionally differ from the historical supplier specification.
+	next := CurrentConfiguration{
+		Specification: []byte(`{"schema_version":1,"operator_request_protocol":"openai_videos","capabilities":[{"id":"video_generation","adapter":"aicost_video","parameters":[{"name":"prompt","type":"text","required":true},{"name":"duration_seconds","type":"integer","allowed_values":[5,10,45]},{"name":"resolution","type":"enum","options":["1440p"]}]}]}`),
+		PricingRule:   []byte(`{"unit":"second","per_second":"0.2"}`),
+	}
+	source := PriceSource{Provider: xiaoxiaoPriceProvider, ModelID: c.UpstreamModel}
+	p, err := prepareOperatorExecution(c, next, source, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Activation.ID = id
+	q, err := activationQuoteContract(p.Activation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, seconds := range []int{5, 7, 44, 45} {
+		raw := []byte(fmt.Sprintf(`{"count":%d,"resolution":"1440p"}`, seconds))
+		if _, err := pricing.DeriveBounds(q, p.Activation.Price, raw); err != nil {
+			t.Errorf("operator-configured %ds rejected: %v", seconds, err)
+		}
+	}
+	if _, err := pricing.DeriveBounds(q, p.Activation.Price, []byte(`{"count":46,"resolution":"1440p"}`)); err == nil {
+		t.Error("accepted duration outside operator range")
+	}
+	if q.Unit != rule.Unit || len(q.ParameterPairs) != 0 {
+		t.Fatalf("unexpected supplier-derived restrictions: %+v", q)
 	}
 }
 

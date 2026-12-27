@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"ai-drama-studio-server/internal/generation"
@@ -53,25 +54,7 @@ func RegisterKeyRawMediaRoutes(group *gin.RouterGroup, service RawMediaService) 
 	group.POST("/images/generations", rawMediaSubmit(service, generation.RawImageGeneration))
 	group.POST("/images/edits", rawMediaSubmit(service, generation.RawImageEdit))
 	group.POST("/videos", rawMediaSubmit(service, generation.RawVideo))
-	group.GET("/images/generations/:id", rawMediaStatus(service, generation.RawImageGeneration))
-	group.GET("/videos/:id", rawMediaStatus(service, generation.RawVideo))
-	if links, ok := service.(interface {
-		MediaURL(context.Context, string, string, string) (string, error)
-	}); ok {
-		group.GET("/media/:id/url", func(c *gin.Context) {
-			user, key, ok := rawMediaActor(c)
-			if !ok || !requiredID(c, c.Param("id")) {
-				return
-			}
-			link, err := links.MediaURL(c.Request.Context(), user, key, c.Param("id"))
-			if err != nil {
-				generationError(c, err)
-				return
-			}
-			c.Header("Cache-Control", "no-store")
-			c.JSON(http.StatusOK, gin.H{"url": link})
-		})
-	}
+
 }
 
 func RegisterKeyRawGeminiImageRoute(group *gin.RouterGroup, service RawMediaService) {
@@ -250,7 +233,55 @@ func rawMediaSubmitForModel(service RawMediaService, protocol generation.RawMedi
 		}
 		res, err := service.SubmitRawMedia(c.Request.Context(), generation.RawMediaRequest{UserID: userID,
 			KeyID: keyID, IdempotencyKey: idem, ModelID: modelID, AcceptedModel: model, Protocol: protocol, Body: payload, VideoFiles: videoFiles, VideoMultipart: videoMultipart})
+		if protocol != generation.RawVideo && res.JobID != "" && (err == nil || errors.Is(err, generation.ErrReconciliation)) {
+			// Inline-only images are not stored for later retrieval. Return the
+			// original response even when the caller prefers asynchronous delivery.
+			if c.GetHeader("Prefer") == "respond-async" && len(res.InlineImage) == 0 && len(res.InlineImages) == 0 {
+				c.Header("X-Generation-Job-Id", res.JobID)
+				c.Header("Preference-Applied", "respond-async")
+				c.JSON(http.StatusAccepted, gin.H{"id": res.JobID})
+				return
+			}
+			var available struct {
+				Download bool `json:"download_available"`
+			}
+			_ = json.Unmarshal(res.Output, &available)
+			if !available.Download && res.Status != "failed" && res.Status != "expired" && len(res.InlineImage) == 0 && len(res.InlineImages) == 0 {
+				res, err = waitRawImage(c.Request.Context(), service, userID, keyID, res.JobID, protocol)
+				if err != nil {
+					c.Header("X-Generation-Job-Id", res.JobID)
+					c.JSON(http.StatusGatewayTimeout, gin.H{"error": gin.H{"code": "RESULT_NOT_READY", "message": "请使用任务 ID 查询原任务"}, "id": res.JobID})
+					return
+				}
+			}
+		}
 		writeRawMedia(c, service, userID, keyID, protocol, res, err, responseFormat)
+	}
+}
+
+// waitRawImage only reads the original job. It never resubmits generation.
+func waitRawImage(ctx context.Context, service RawMediaService, user, key, id string, protocol generation.RawMediaProtocol) (generation.SubmitResult, error) {
+	work, cancel := context.WithTimeout(ctx, 3*time.Minute)
+	defer cancel()
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
+	for {
+		res, err := service.ReadRawMedia(work, user, key, id, protocol)
+		if err != nil {
+			return generation.SubmitResult{JobID: id}, err
+		}
+		var available struct {
+			Download bool `json:"download_available"`
+		}
+		_ = json.Unmarshal(res.Output, &available)
+		if available.Download || res.Status == "failed" || res.Status == "expired" {
+			return res, nil
+		}
+		select {
+		case <-work.Done():
+			return generation.SubmitResult{JobID: id}, work.Err()
+		case <-ticker.C:
+		}
 	}
 }
 
@@ -586,7 +617,7 @@ func writeRawMedia(c *gin.Context, service RawMediaService, userID, keyID string
 			data = append(data, gin.H{"b64_json": base64.StdEncoding.EncodeToString(image)})
 		}
 		c.Header("Cache-Control", "no-store")
-		c.JSON(http.StatusOK, gin.H{"task_id": res.JobID, "status": "succeeded", "data": data})
+		c.JSON(http.StatusOK, gin.H{"created": time.Now().Unix(), "data": data})
 		return
 	}
 	if err == nil && c.Request.Method == http.MethodPost && protocol != generation.RawVideo && len(res.InlineImage) > 0 {
@@ -596,7 +627,10 @@ func writeRawMedia(c *gin.Context, service RawMediaService, userID, keyID string
 			return
 		}
 		c.Header("Cache-Control", "no-store")
-		result := gin.H{"task_id": res.JobID, "status": "succeeded"}
+		result := gin.H{}
+		if protocol != generation.RawGeminiImage {
+			result["created"] = time.Now().Unix()
+		}
 		writeEncodedImage(result, protocol, res.InlineImage, contentType)
 		c.JSON(http.StatusOK, result)
 		return
@@ -615,12 +649,22 @@ func writeRawMedia(c *gin.Context, service RawMediaService, userID, keyID string
 	if available.Download && phase != "failed" {
 		phase, progress = "succeeded", 100 // Native status describes the result, not the ledger.
 	}
-	result := gin.H{"task_id": res.JobID, "status": phase}
+	result := gin.H{"created": time.Now().Unix(), "status": phase}
+	if protocol == generation.RawGeminiImage {
+		result = gin.H{}
+	}
 	status := http.StatusOK
 	if c.Request.Method == http.MethodPost && (phase == "queued" || phase == "processing") {
 		status = http.StatusAccepted
 	}
 	if protocol == generation.RawVideo {
+		delete(result, "created")
+		if phase == "processing" || phase == "submit_unknown" || phase == "succeeded" && !available.Download {
+			result["status"] = "in_progress"
+		}
+		if phase == "succeeded" && available.Download {
+			result["status"] = "completed"
+		}
 		result["id"], result["object"], result["progress"] = res.JobID, "video", progress
 		if phase == "succeeded" && available.Download {
 			link := res.VideoURL
@@ -648,7 +692,31 @@ func writeRawMedia(c *gin.Context, service RawMediaService, userID, keyID string
 				data = append(data, gin.H{"url": link})
 			}
 			result["data"] = data
-		} else {
+		} else if protocol != generation.RawGeminiImage {
+			if images, ok := service.(interface {
+				RawMediaImages(context.Context, string, string, string, generation.RawMediaProtocol) ([][]byte, error)
+			}); ok {
+				all, err := images.RawMediaImages(c.Request.Context(), userID, keyID, res.JobID, protocol)
+				if err != nil || len(all) == 0 {
+					if err == nil {
+						err = generation.ErrEvidence
+					}
+					status, code, message := generationErrorDetails(err)
+					c.JSON(status, gin.H{"error": gin.H{"code": code, "message": message}, "id": res.JobID})
+					return
+				}
+				data := make([]gin.H, 0, len(all))
+				for _, image := range all {
+					if _, err := media.ValidateImage(image); err != nil {
+						generationError(c, generation.ErrEvidence)
+						return
+					}
+					data = append(data, gin.H{"b64_json": base64.StdEncoding.EncodeToString(image)})
+				}
+				result["data"] = data
+				c.JSON(http.StatusOK, result)
+				return
+			}
 			data, contentType, err := service.RawMediaContent(c.Request.Context(), userID, keyID, res.JobID, protocol)
 			if err != nil {
 				status, code, message := generationErrorDetails(err)

@@ -18,11 +18,13 @@ import Page from '/src/modules/user-generations/index.vue'
 const dark = new URL(location.href).searchParams.get('theme') === 'dark'
 document.documentElement.setAttribute('data-workspace-glass','')
 document.documentElement.setAttribute('data-theme',dark ? 'dark' : 'light')
-const task = type => ({id:type, type, model:'Fixture', status:'succeeded', download_available:true, result_state:'available'})
+const task = type => ({id:type, type, model:'Fixture', status:'completed', delivery_status:'delivered', download_available:true, result_state:'available',
+  ...(type === 'image' ? {result:{outputs:[{type:'image',url:location.origin + '/fixture-image.svg'}]}} : {})})
 let failed = false
 const state = reactive({generations:[],selectedGeneration:task('image'),busy:false,
   publicText: x => x || '', formatTime: () => '', formatPoints: () => '0',
   api:{async generationURL(id) {
+    if(id === 'image') throw Error('unexpected lookup for a provided result')
     if(id === 'video' && !failed) { failed = true; throw Error('fixture') }
     return {url:location.origin + (id === 'image' ? '/fixture-image.svg' : '/fixture-video.mp4')}
   }}

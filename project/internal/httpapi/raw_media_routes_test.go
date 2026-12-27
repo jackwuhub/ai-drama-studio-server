@@ -69,8 +69,23 @@ func TestRawMediaStatusPublishesVerifiedResultBeforeSettlement(t *testing.T) {
 		URL      string `json:"result_url"`
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || w.Code != http.StatusOK ||
-		body.Status != "succeeded" || body.Progress != 100 || body.URL != "https://assets.example.com/result" {
+		body.Status != "completed" || body.Progress != 100 || body.URL != "https://assets.example.com/result" {
 		t.Fatalf("verified video blocked by billing: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestVideoDoesNotReportCompletionBeforeDelivery(t *testing.T) {
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", nil)
+	writeRawMedia(c, &rawMediaRoutesFake{}, "owner-user", "owner-key", generation.RawVideo,
+		generation.SubmitResult{JobID: testRawMediaJob, Status: "succeeded", Output: []byte(`{"download_available":false}`)}, nil, "")
+	var body struct {
+		Status string `json:"status"`
+		URL    string `json:"result_url"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || body.Status != "in_progress" || body.URL != "" {
+		t.Fatalf("premature completion: %d %s", w.Code, w.Body.String())
 	}
 }
 
@@ -128,7 +143,7 @@ func TestRawImageInlineOnlyIsDeliveredOnPOST(t *testing.T) {
 		if w.Code != http.StatusOK || strings.Contains(body, "/content") || strings.Contains(body, encoded) != (tc.field != "") {
 			t.Fatalf("%s %s: %d %s", tc.method, tc.protocol, w.Code, body)
 		}
-		if tc.field != "" && (!strings.Contains(body, `"`+tc.field+`"`) || !strings.Contains(body, `"status":"succeeded"`) || w.Header().Get("Cache-Control") != "no-store") {
+		if tc.field != "" && (!strings.Contains(body, `"`+tc.field+`"`) || w.Header().Get("Cache-Control") != "no-store") {
 			t.Fatalf("missing immediate image result: %s", body)
 		}
 	}
@@ -205,6 +220,7 @@ func TestRawMediaRoutesActorWireIdempotencyAndFixedPaths(t *testing.T) {
 	call := func(method, path, key, contentType, body string, headers map[string]string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, path, strings.NewReader(body))
 		req.Header.Set("X-Test-Key", key)
+		req.Header.Set("Prefer", "respond-async")
 		req.Header.Set("Content-Type", contentType)
 		for k, v := range headers {
 			req.Header.Set(k, v)
@@ -235,23 +251,13 @@ func TestRawMediaRoutesActorWireIdempotencyAndFixedPaths(t *testing.T) {
 	if w := call("POST", "/v1beta/models/model:generateContent", "owner-key", "application/json", `{}`, map[string]string{"Idempotency-Key": "same"}); w.Code != 202 || w.Header().Get("Idempotency-Key") != "same" || service.submission[1].ModelID != "model" {
 		t.Fatalf("native Gemini routing: %d %s", w.Code, w.Body)
 	}
-	if w := call("GET", "/v1/videos/"+testRawMediaJob, "cross-key", "", "", nil); w.Code != 404 {
-		t.Fatalf("cross-Key status: %d %s", w.Code, w.Body)
+	for _, path := range []string{"/v1/videos/" + testRawMediaJob, "/v1/images/generations/" + testRawMediaJob, "/v1/media/" + testRawMediaJob + "/url", "/v1/videos/" + testRawMediaJob + "/content"} {
+		if w := call("GET", path, "owner-key", "", "", nil); w.Code != 404 {
+			t.Fatalf("removed route %s: %d %s", path, w.Code, w.Body)
+		}
 	}
-	if w := call("GET", "/v1/videos/"+testRawMediaJob, "owner-key", "", "", nil); w.Code != 200 || !strings.Contains(w.Body.String(), "https://assets.example.com/result") {
-		t.Fatalf("owner status: %d %s", w.Code, w.Body)
-	}
-	if w := call("GET", "/v1/media/"+testRawMediaJob+"/url", "owner-key", "", "", nil); w.Code != 200 || !strings.Contains(w.Body.String(), "https://assets.example.com/result") {
-		t.Fatalf("result URL: %d %s", w.Code, w.Body)
-	}
-	if w := call("GET", "/v1/media/"+testRawMediaJob+"/url", "cross-key", "", "", nil); w.Code != 404 {
-		t.Fatalf("cross-Key URL: %d %s", w.Code, w.Body)
-	}
-	if w := call("GET", "/v1/videos/"+testRawMediaJob+"/content", "owner-key", "", "", nil); w.Code != 404 {
-		t.Fatalf("removed content route: %d %s", w.Code, w.Body)
-	}
-	if w := call("GET", "/v1/videos/upstream_id", "owner-key", "", "", nil); w.Code != 422 || service.queries != 2 {
-		t.Fatalf("caller-selected upstream ID reached service: %d %s", w.Code, w.Body)
+	if service.queries != 0 {
+		t.Fatalf("removed routes reached service: %d", service.queries)
 	}
 }
 
@@ -675,5 +681,91 @@ func TestRawMediaForwardsUpstreamError(t *testing.T) {
 		if w.Code != status || !strings.Contains(w.Body.String(), "Invalid resolution") || !strings.Contains(w.Body.String(), "resolution") || c.Writer.Header().Get("X-Generation-Job-Id") != testRawMediaJob {
 			t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
 		}
+	}
+}
+
+type imageWaitFixture struct {
+	rawMediaRoutesFake
+	inline []byte
+	images [][]byte
+	reads  int
+}
+
+func (f *imageWaitFixture) SubmitRawMedia(_ context.Context, r generation.RawMediaRequest) (generation.SubmitResult, error) {
+	f.submission = append(f.submission, r)
+	return generation.SubmitResult{JobID: testRawMediaJob, Status: "running", InlineImage: f.inline}, nil
+}
+func (f *imageWaitFixture) ReadRawMedia(_ context.Context, user, key, id string, protocol generation.RawMediaProtocol) (generation.SubmitResult, error) {
+	f.reads++
+	if user != "owner-user" || key != "owner-key" || id != testRawMediaJob {
+		return generation.SubmitResult{}, jobs.ErrNotFound
+	}
+	return generation.SubmitResult{JobID: id, Status: "succeeded", Output: []byte(`{"download_available":true}`)}, nil
+}
+func (f *imageWaitFixture) RawMediaImages(_ context.Context, user, key, id string, protocol generation.RawMediaProtocol) ([][]byte, error) {
+	if user != "owner-user" || key != "owner-key" || id != testRawMediaJob {
+		return nil, jobs.ErrNotFound
+	}
+	return f.images, nil
+}
+
+func TestImageAsyncPreferenceAndWaitPreserveOriginalOutputs(t *testing.T) {
+	var pixels bytes.Buffer
+	if err := png.Encode(&pixels, image.NewRGBA(image.Rect(0, 0, 2, 3))); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name              string
+		inline, async     bool
+		wantStatus, reads int
+	}{
+		{"async receipt", false, true, 202, 0},
+		{"inline remains available", true, true, 200, 0},
+		{"wait for original images", false, false, 200, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &imageWaitFixture{images: [][]byte{pixels.Bytes(), pixels.Bytes()}}
+			if tc.inline {
+				f.inline = pixels.Bytes()
+			}
+			router := gin.New()
+			RegisterKeyRawMediaRoutes(router.Group("/v1", func(c *gin.Context) { c.Set(generationKeyContext, apikey.Key{UserID: "owner-user", ID: "owner-key"}) }), f)
+			req := httptest.NewRequest("POST", "/v1/images/generations", strings.NewReader(`{"model":"model","prompt":"test","response_format":"b64_json"}`))
+			req.Header.Set("Content-Type", "application/json")
+			if tc.async {
+				req.Header.Set("Prefer", "respond-async")
+			}
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, req)
+			if w.Code != tc.wantStatus || f.reads != tc.reads || len(f.submission) != 1 || w.Header().Get("X-Generation-Job-Id") != testRawMediaJob {
+				t.Fatalf("status=%d reads=%d submissions=%d body=%s", w.Code, f.reads, len(f.submission), w.Body)
+			}
+			var body struct {
+				ID   string `json:"id"`
+				Data []struct {
+					B64 string `json:"b64_json"`
+				} `json:"data"`
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+				t.Fatal(err)
+			}
+			if tc.wantStatus == 202 && body.ID != testRawMediaJob {
+				t.Fatalf("receipt: %s", w.Body)
+			}
+			if tc.wantStatus == 200 {
+				want := 2
+				if tc.inline {
+					want = 1
+				}
+				if len(body.Data) != want {
+					t.Fatalf("outputs: %s", w.Body)
+				}
+				for _, image := range body.Data {
+					if image.B64 != base64.StdEncoding.EncodeToString(pixels.Bytes()) {
+						t.Fatal("incorrect image")
+					}
+				}
+			}
+		})
 	}
 }

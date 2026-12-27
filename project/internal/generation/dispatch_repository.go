@@ -413,3 +413,33 @@ func (r repository) completeImageCache(ctx context.Context, owner string, d disp
 	}
 	return nil
 }
+
+// mediaResultRecords reads only admitted, delivered results for the requested
+// owner and optional originating key. One query serves an entire task page.
+func (r repository) mediaResultRecords(ctx context.Context, owner, key string, ids []string) ([]dispatchRecord, error) {
+	rows, err := r.tx.Query(ctx, `SELECT j.id::text,j.capability,c.credential_scope,
+ COALESCE(`+mediaTaskIDSQL+`,''),c.dispatch_constraints,c.observed_result
+ FROM public.generation_jobs j JOIN public.upstream_calls c ON c.job_id=j.id AND c.sequence_no=1
+ WHERE j.user_id=$1::uuid AND ($2::text='' OR j.api_key_id=NULLIF($2,'')::uuid)
+ AND j.id=ANY($3::uuid[]) AND j.capability IN ('image_generation','image_edit','video_generation')
+ AND j.status IN ('succeeded','settlement_pending','running')
+ AND NULLIF(j.result_reference,'')=c.observed_result->>'Reference'
+ AND c.observed_result->>'operator_confirmed' IS DISTINCT FROM 'true'
+ AND c.observed_result->>'image_cache_pending' IS DISTINCT FROM 'true'
+ AND c.observed_result->>'video_cache_pending' IS DISTINCT FROM 'true'
+ AND j.result_expires_at>statement_timestamp() AND `+dispatchProvenanceSQL, owner, key, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var records []dispatchRecord
+	for rows.Next() {
+		var d dispatchRecord
+		if err := rows.Scan(&d.JobID, &d.Capability, &d.Scope, &d.TaskID, &d.Constraints, &d.Observation); err != nil {
+			return nil, err
+		}
+		d.Downloadable = true
+		records = append(records, d)
+	}
+	return records, rows.Err()
+}

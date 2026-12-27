@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"reflect"
 	"testing"
 
 	"ai-drama-studio-server/internal/models"
@@ -21,16 +20,14 @@ type candidateVisibility func(context.Context) ([]string, error)
 
 func (f candidateVisibility) FetchModelIDs(ctx context.Context) ([]string, error) { return f(ctx) }
 
-func TestXiaoxiaoCandidateImageQualityRequiresExactCatalogAndSingleOutput(t *testing.T) {
+func TestXiaoxiaoCandidateImageQualityUsesOperatorConfiguration(t *testing.T) {
 	for _, tc := range []struct {
-		name, evidence, input string
-		valid                 bool
+		name, input, quality, count string
 	}{
-		{"configured selection", xiaoxiaoQualityCatalog, `{"prompt":"fixture","quality":"standard"}`, true},
-		{"configured default", xiaoxiaoQualityCatalog, `{"prompt":"fixture"}`, true},
-		{"not in catalog", xiaoxiaoQualityCatalog, `{"prompt":"fixture","quality":"medium"}`, false},
-		{"no exact row", `null`, `{"prompt":"fixture","quality":"standard"}`, false},
-		{"multiple outputs", xiaoxiaoQualityCatalog, `{"prompt":"fixture","quality":"standard","count":2}`, false},
+		{"selected", `{"prompt":"fixture","quality":"standard"}`, "standard", ""},
+		{"default", `{"prompt":"fixture"}`, "standard", ""},
+		{"not in catalog", `{"prompt":"fixture","quality":"medium"}`, "medium", ""},
+		{"multiple outputs", `{"prompt":"fixture","quality":"standard","count":2}`, "standard", "2"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			client, err := xiaoxiao.NewClient("fixture-token", func(http.RoundTripper) http.RoundTripper {
@@ -43,14 +40,7 @@ func TestXiaoxiaoCandidateImageQualityRequiresExactCatalogAndSingleOutput(t *tes
 				t.Fatal(err)
 			}
 			checks := 0
-			row := rowStep("WITH latest AS", json.RawMessage(tc.evidence))
-			row.queryArgs = func(args []any) {
-				if !reflect.DeepEqual(args, []any{models.XiaoxiaoCatalogScope, xiaoxiaoQualityModel, models.ManualCatalogVersion}) {
-					t.Fatalf("wrong identity for catalog lookup: %v", args)
-				}
-			}
-			tx := &storeTx{t: t, steps: []storeStep{row}}
-			s := &Service{DB: rawMediaMockDB{tx: rawMediaLookupTx{tx}}, Exits: map[string]UpstreamClients{
+			s := &Service{Exits: map[string]UpstreamClients{
 				models.XiaoxiaoCatalogScope: {Media: client, Visibility: candidateVisibility(func(context.Context) ([]string, error) {
 					checks++
 					return []string{xiaoxiaoQualityModel}, nil
@@ -63,15 +53,9 @@ func TestXiaoxiaoCandidateImageQualityRequiresExactCatalogAndSingleOutput(t *tes
 			plan, err := s.PlanConfiguredProbe(t.Context(), xiaoxiaoQualityModel, "", c.ID, ConfiguredProbeInput{
 				CandidateChannel: "xiaoxiao", Template: &tmpl, Parameters: rawMediaObject(t, tc.input),
 			})
-			if len(tx.steps) != 0 {
-				t.Fatal("catalog was not checked")
-			}
-			if tc.valid {
-				if err != nil || checks != 1 || !rawStringIn(plan.prepared.body["quality"], "standard") || string(plan.prepared.body["n"]) != "1" {
-					t.Fatalf("invalid diagnostic plan %+v (visibility checked %d times): %v", plan, checks, err)
-				}
-			} else if !errors.Is(err, modeltemplate.ErrInvalid) || checks != 0 || plan.prepared != nil {
-				t.Fatalf("unexpected diagnostic plan %+v (visibility checked %d times): %v", plan, checks, err)
+			if err != nil || checks != 1 || plan.prepared == nil || !rawStringIn(plan.prepared.body["quality"], tc.quality) ||
+				tc.count != "" && string(plan.prepared.body["n"]) != tc.count {
+				t.Fatalf("invalid configured plan %+v (visibility checks %d): %v", plan, checks, err)
 			}
 		})
 	}
