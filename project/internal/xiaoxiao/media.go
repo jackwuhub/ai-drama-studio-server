@@ -115,7 +115,8 @@ func downloadMedia(ctx context.Context, model string, endpoint media.Endpoint, r
 
 // CreateImage submits only the synchronous one-output generation contract.
 // The platform binds optional quality to its catalog and activation before
-// calling this transport. The private URL is for authorized proxy delivery.
+// calling this transport. Upstream transport format is independent of the
+// format requested by the caller from our public API.
 func (c *Client) CreateImage(ctx context.Context, p json.RawMessage) (upstreammedia.ImageResult, error) {
 	var fields map[string]json.RawMessage
 	if ctx == nil || len(p) > requestlimit.GenerationBytes || !generationJSON(p) || json.Unmarshal(p, &fields) != nil {
@@ -126,11 +127,23 @@ func (c *Client) CreateImage(ctx context.Context, p json.RawMessage) (upstreamme
 		return upstreammedia.ImageResult{}, upstreammedia.ErrImageInput
 	}
 	fields["response_format"] = json.RawMessage(`"url"`)
+	preferInlineGeneration(fields)
 	payload, _ := json.Marshal(fields)
 	if len(payload) > requestlimit.GenerationBytes {
 		return upstreammedia.ImageResult{}, upstreammedia.ErrImageRequestTooLarge
 	}
 	return c.submitSingleImage(ctx, imageGenerationPath, "application/json", fields, payload)
+}
+
+// Limit Base64 preference to the exact model and size verified upstream. Both
+// formats can be consumed by submitSingleImage without replaying the paid POST.
+func preferInlineGeneration(fields map[string]json.RawMessage) bool {
+	if stringField(fields["model"]) != "gpt-image-2" || stringField(fields["size"]) != xiao.DefaultImageSize ||
+		(fields["n"] != nil && string(fields["n"]) != "1") {
+		return false
+	}
+	fields["response_format"] = json.RawMessage(`"b64_json"`)
+	return true
 }
 
 // EditImage is the narrow transport for one local reference. Availability and
@@ -410,6 +423,11 @@ func (c *Client) SubmitNativeImage(ctx context.Context, body json.RawMessage, re
 		contentType, payload, err = imageMultipart(fields, refs, true)
 		if err != nil {
 			return upstreammedia.ImageResult{}, err
+		}
+	} else if preferInlineGeneration(fields) {
+		payload, _ = json.Marshal(fields)
+		if len(payload) > requestlimit.GenerationBytes {
+			return upstreammedia.ImageResult{}, upstreammedia.ErrImageRequestTooLarge
 		}
 	}
 	return c.submitSingleImage(ctx, path, contentType, fields, payload)

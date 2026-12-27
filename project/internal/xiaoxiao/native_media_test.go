@@ -1,11 +1,65 @@
 package xiaoxiao
 
 import (
+	"bytes"
+	"encoding/base64"
+	"encoding/json"
+	"image"
+	"image/png"
 	"io"
 	"net/http"
 	"strings"
 	"testing"
 )
+
+func TestVerifiedGenerationPrefersBase64WithSameResponseURLFallback(t *testing.T) {
+	var payload bytes.Buffer
+	if err := png.Encode(&payload, image.NewRGBA(image.Rect(0, 0, 2, 2))); err != nil {
+		t.Fatal(err)
+	}
+	const source = "https://api.xiaoxiao.lat/result.png"
+	for _, native := range []bool{false, true} {
+		for _, inline := range []bool{false, true} {
+			calls := 0
+			c := fixtureClient(t, nil, func(req *http.Request) (*http.Response, error) {
+				calls++
+				var fields map[string]json.RawMessage
+				if req.Method != "POST" || req.URL.Path != imageGenerationPath || json.NewDecoder(req.Body).Decode(&fields) != nil || stringField(fields["response_format"]) != "b64_json" {
+					t.Fatal("expected a single Base64 generation request")
+				}
+				if inline {
+					return fixtureResponse(200, `{"data":[{"b64_json":"`+base64.StdEncoding.EncodeToString(payload.Bytes())+`"}]}`), nil
+				}
+				return fixtureResponse(200, `{"data":[{"url":"`+source+`"}]}`), nil
+			})
+			body := json.RawMessage(`{"model":"gpt-image-2","prompt":"draw","n":1,"size":"1024x1024","response_format":"url"}`)
+			if native {
+				got, err := c.SubmitNativeImage(t.Context(), body, nil)
+				if err != nil || calls != 1 || inline && !bytes.Equal(got.ImageBytes(), payload.Bytes()) || !inline && got.ResultReference() != source {
+					t.Fatalf("native=%v inline=%v calls=%d err=%v", native, inline, calls, err)
+				}
+			} else {
+				got, err := c.CreateImage(t.Context(), body)
+				if err != nil || calls != 1 || inline && !bytes.Equal(got.ImageBytes(), payload.Bytes()) || !inline && got.ResultReference() != source {
+					t.Fatalf("native=%v inline=%v calls=%d err=%v", native, inline, calls, err)
+				}
+			}
+		}
+	}
+}
+
+func TestBase64PreferenceDoesNotChangeOtherGenerationRequests(t *testing.T) {
+	for _, body := range []string{
+		`{"model":"gpt-image-2","size":"2048x2048","n":1,"response_format":"url"}`,
+		`{"model":"gpt-image-2","size":"1024x1024","n":2,"response_format":"url"}`,
+		`{"model":"gpt-image-2.5","size":"1024x1024","n":1,"response_format":"url"}`,
+	} {
+		fields := probeFields([]byte(body))
+		if fields == nil || preferInlineGeneration(fields) || stringField(fields["response_format"]) != "url" {
+			t.Fatal("changed an unverified request")
+		}
+	}
+}
 
 func TestNativeMediaForwardsUncataloguedOptions(t *testing.T) {
 	for _, tc := range []struct {

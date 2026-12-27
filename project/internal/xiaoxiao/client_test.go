@@ -465,7 +465,7 @@ func TestNativeImageForwardsOrdinaryExtensions(t *testing.T) {
 		assertAPIRequest(t, req, http.MethodPost, "/v1/images/generations", "Bearer fixture-token")
 		var fields map[string]json.RawMessage
 		if err := json.NewDecoder(req.Body).Decode(&fields); err != nil || string(fields["output_format"]) != `"png"` ||
-			string(fields["vendor_config"]) != `{"strength":0.25,"style":["ink"]}` || string(fields["background"]) != `"transparent"` || string(fields["n"]) != "1" || string(fields["response_format"]) != `"url"` {
+			string(fields["vendor_config"]) != `{"strength":0.25,"style":["ink"]}` || string(fields["background"]) != `"transparent"` || string(fields["n"]) != "1" || string(fields["response_format"]) != `"b64_json"` {
 			t.Fatalf("bad outgoing image controls: %s (%v)", fields, err)
 		}
 		return fixtureResponse(200, `{"data":[{"url":"https://api.xiaoxiao.lat/result.png"}]}`), nil
