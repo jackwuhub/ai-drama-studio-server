@@ -106,7 +106,7 @@ func submitGeminiText(c *gin.Context, service protocolTextSubmitter, model model
 		geminiGatewayError(c, 400, "INVALID_ARGUMENT", "Send a Gemini request object without model or stream fields.")
 		return
 	}
-	if err := rejectSkillOutsideChat(body); err != nil {
+	if err := rejectRemovedGenerationFields(body); err != nil {
 		geminiGatewayError(c, 400, "INVALID_ARGUMENT", err.Error())
 		return
 	}

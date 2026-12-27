@@ -38,7 +38,6 @@ type usagePage struct {
 		NextBeforeID   int64           `json:"next_before_id"`
 		StartTimestamp int64           `json:"start_timestamp"`
 		EndTimestamp   int64           `json:"end_timestamp"`
-		Currency       string          `json:"currency"`
 		QuotaPerUnit   json.RawMessage `json:"quota_per_unit"`
 	} `json:"data"`
 }
@@ -79,7 +78,6 @@ func (c *Client) reconcileUsage(ctx context.Context, requestID, model string, bi
 	seenCursors := make(map[int64]bool)
 	consumeQuota, refundQuota := new(big.Int), new(big.Int)
 	var unit *big.Int
-	var currency string
 	var taskID string
 	var invalidTaskAssociation bool
 	var start, end int64
@@ -110,7 +108,6 @@ func (c *Client) reconcileUsage(ctx context.Context, requestID, model string, bi
 		}
 		var page usagePage
 		if json.Unmarshal(body, &page) != nil || !page.Success || page.Data.Items == nil ||
-			(page.Data.Currency != "USD" && page.Data.Currency != "CNY") ||
 			page.Data.StartTimestamp < 0 || page.Data.EndTimestamp < 0 {
 			return UsageSummary{}, ErrUnreconciled
 		}
@@ -118,10 +115,12 @@ func (c *Client) reconcileUsage(ctx context.Context, requestID, model string, bi
 		if !ok {
 			return UsageSummary{}, ErrUnreconciled
 		}
-		if (currency != "" && page.Data.Currency != currency) || (unit != nil && unit.Cmp(pageUnit) != 0) {
+		// Currency is display metadata. Both upstreams settle nominal CNY;
+		// the quota divisor, unlike a display label, must agree across pages.
+		if unit != nil && unit.Cmp(pageUnit) != 0 {
 			return UsageSummary{}, ErrUsageConflict
 		}
-		unit, currency = pageUnit, page.Data.Currency
+		unit = pageUnit
 		if pageNo == 0 {
 			start, end = page.Data.StartTimestamp, page.Data.EndTimestamp
 		} else if page.Data.StartTimestamp != start || page.Data.EndTimestamp != end {

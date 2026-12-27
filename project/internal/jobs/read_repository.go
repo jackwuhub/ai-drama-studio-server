@@ -40,7 +40,7 @@ const generationColumns = `j.id::text,j.capability,o.display_name,j.status,j.cha
 const userJobsFromSQL = ` FROM public.generation_jobs j JOIN public.model_offerings o ON o.id=j.offering_id LEFT JOIN public.price_versions p ON p.id=j.price_version_id AND p.offering_id=j.offering_id` + jobstate.Join
 const typeFilterSQL = ` AND ($2='' OR CASE WHEN $2='image' THEN j.capability IN ('image_generation','image_edit') WHEN $2='video' THEN j.capability='video_generation' WHEN $2='media' THEN j.capability IN ('image_generation','image_edit','video_generation') ELSE j.capability='text' END)`
 const userTypeScopeSQL = ` WHERE j.user_id=$1::uuid
- AND NOT EXISTS (SELECT 1 FROM public.skill_continuity_recognitions s WHERE s.child_job_id=j.id) AND j.capability IN ('text','image_generation','image_edit','video_generation')` + typeFilterSQL
+ AND j.capability IN ('text','image_generation','image_edit','video_generation')` + typeFilterSQL
 const userListScopeSQL = userTypeScopeSQL + ` AND (NOT $3::boolean OR ` + downloadAvailableSQL + `)`
 const runningMediaSQL = `(job_state.delivery_status='pending')`
 const unfinishedMediaSQL = `(job_state.delivery_status IN ('failed','unconfirmed','closed'))`
@@ -59,7 +59,7 @@ const userKeyListSQL = `SELECT ` + generationColumns + userJobsFromSQL + userLis
 const baseDetailSQL = `SELECT ` + generationColumns + userJobsFromSQL + detailOwnerScopeSQL
 const detailOwnerScopeSQL = `
  WHERE j.id=$1::uuid AND j.user_id=$2::uuid
- AND NOT EXISTS (SELECT 1 FROM public.skill_continuity_recognitions s WHERE s.child_job_id=j.id) AND j.capability IN ('text','image_generation','image_edit','video_generation')`
+ AND j.capability IN ('text','image_generation','image_edit','video_generation')`
 
 const keyDetailSQL = baseDetailSQL + ` AND j.api_key_id=$3::uuid`
 

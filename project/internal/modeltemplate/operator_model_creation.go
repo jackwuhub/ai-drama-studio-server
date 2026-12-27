@@ -42,7 +42,11 @@ func (s *Service) CreateOperatorModel(ctx context.Context, catalog models.Catalo
 	if s == nil || s.pool == nil {
 		return result, ErrStorage
 	}
-	if s.xiaoxiaoOnly && (scope != models.XiaoxiaoCatalogScope || input.RequestProtocol == "") {
+	if s.xiaoxiaoOnly && (scope != models.XiaoxiaoCatalogScope && scope != models.AICostCatalogScope || input.RequestProtocol == "") {
+		return result, ErrInvalid
+	}
+	if scope == models.AICostCatalogScope && (input.RequestProtocol == "" || !input.Template.PlatformOwned || input.SnapshotID != "" ||
+		input.ExpectedCatalogSequence != 0 || !validAICostPriceEdit(input.PriceMode, input.PricingRule, input.MarkupPercent)) {
 		return result, ErrInvalid
 	}
 	description := ""
@@ -58,7 +62,8 @@ func (s *Service) CreateOperatorModel(ctx context.Context, catalog models.Catalo
 	if input.RequestProtocol != "" {
 		if input.ExpectedRevision != nil && (*input.ExpectedRevision < 0 || *input.ExpectedRevision > 0 && input.ExpectedToken == "") ||
 			input.ExpectedRevision == nil && len(input.RemovedProtocols) != 0 ||
-			input.CatalogPrice != nil || input.OperatorDeclared != nil || input.MarkupPercent != nil && input.PricingRule != nil && input.PriceMode != "follow" {
+			input.CatalogPrice != nil || input.OperatorDeclared != nil || input.MarkupPercent != nil && input.PricingRule != nil &&
+			input.PriceMode != "follow" && scope != models.AICostCatalogScope {
 			return result, ErrInvalid
 		}
 		candidate, err = catalog.PrepareExplicitOperatorModelCreation(ctx, operator, scope, input.ModelID, input.SnapshotID, input.RequestProtocol, input.ExpectedRevision != nil)

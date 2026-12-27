@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ApiError } from '../../api/client'
 import type { CapabilityTemplate, ModelCapability } from '../../api/model-templates'
-import type { OperatorConfiguredTestMode, OperatorModelTest, OperatorModelTestOptions, OperatorModelTestRequest, OperatorModelTestSkill, OperatorModelTestSkillOptions } from '../../api/types'
+import type { OperatorConfiguredTestMode, OperatorModelTest, OperatorModelTestOptions, OperatorModelTestRequest } from '../../api/types'
 import CapabilityFields from '../../components/capabilities/CapabilityFields.vue'
 import SmoothProgress from '../../components/SmoothProgress.vue'
 import type { WorkspaceState } from '../../workspace/use-workspace'
@@ -33,18 +33,6 @@ const optionsRevision = ref(0)
 const formRevision = ref(0)
 const values = ref<Record<string, unknown>>({})
 const files = ref<Record<string, File[]>>({})
-const skillEnabled = ref(false)
-const skillStage = ref<string>()
-const skillAsset = ref<string>()
-const scriptIngest = ref(false)
-const skillPicks = ref<Record<string, string | undefined>>({})
-const skillOptions = ref<OperatorModelTestSkillOptions>()
-const skillLoading = ref(false)
-const skillError = ref('')
-const skillStageInfo = computed(() => skillOptions.value?.stages.find(item => item.id === skillStage.value))
-const canApplySkill = computed(() => mode.value !== 'video_upscale' && capability.value?.parameters.some(field => field.name === 'prompt'))
-const skillKindLabels: Record<string, string> = { story: '故事题材', era: '时代背景', art: '美术风格', cinema: '镜头语言', video_profile: '视频配置' }
-const assetKindLabels: Record<string, string> = { character: '角色', scene: '场景', prop: '道具', character_derivative: '角色衍生', scene_derivative: '场景衍生', prop_derivative: '道具衍生' }
 const inputError = ref('')
 const test = ref<OperatorModelTest | null>(null)
 const attempt = ref<OperatorTestAttempt | null>(null)
@@ -63,8 +51,7 @@ const mediaLoading = ref(false)
 const mediaType = computed(() => test.value ? testMediaType(test.value.mode) : null)
 const canRetest = computed(() => !!attempt.value && !props.blocker && (pollPaused.value || canStartAnotherTest(test.value)))
 const showStart = computed(() => !props.blocker && !attempt.value)
-const startDisabled = computed(() => busy.value || checkingModes.value || storageBlocked.value || !capability.value ||
-  (skillEnabled.value && (skillLoading.value || !!skillError.value)))
+const startDisabled = computed(() => busy.value || checkingModes.value || storageBlocked.value || !capability.value)
 const showReload = computed(() => showStart.value && !checkingModes.value && !capability.value)
 const retestDisabled = computed(() => busy.value || mediaLoading.value || storageBlocked.value)
 function reloadOptions() { optionsRevision.value++ }
@@ -141,8 +128,6 @@ function messageOnlyInputError(failure: unknown): boolean {
 function resetForm() {
   values.value = Object.fromEntries((capability.value?.parameters ?? []).filter(field => field.default !== undefined).map(field => [field.name, field.default]))
   files.value = {}
-  skillEnabled.value = false
-  skillStage.value = undefined
   inputError.value = ''
   formRevision.value++
 }
@@ -157,35 +142,6 @@ function setFiles(name: string, selected: File[]) {
   inputError.value = ''
 }
 watch(capability, resetForm, { flush: 'sync' })
-watch(skillStage, () => {
-  skillAsset.value = undefined
-  scriptIngest.value = false
-  skillPicks.value = {}
-  inputError.value = ''
-}, { flush: 'sync' })
-watch(skillEnabled, enabled => {
-  if (!enabled) skillStage.value = undefined
-  inputError.value = ''
-}, { flush: 'sync' })
-watch(() => [skillEnabled.value, mode.value, skillStage.value] as const, async ([enabled, selectedMode, stage], _, onCleanup) => {
-  skillError.value = ''
-  skillLoading.value = false
-  if (!enabled || !selectedMode) { skillOptions.value = undefined; return }
-  if (skillOptions.value) skillOptions.value = { stages: skillOptions.value.stages, options: [] }
-  const request = new AbortController()
-  onCleanup(() => request.abort())
-  skillLoading.value = true
-  try {
-    const options = await props.state.api.operatorModelTestSkillOptions(selectedMode, stage, AbortSignal.any([request.signal, requestSignal(8_000)]))
-    if (lifecycle.signal.aborted || request.signal.aborted) return
-    if (!Array.isArray(options?.stages) || !Array.isArray(options?.options)) throw new Error('服务端未返回可用的 Skill 目录。')
-    skillOptions.value = options
-  } catch (failure) {
-    if (!lifecycle.signal.aborted && !request.signal.aborted) skillError.value = props.state.explain(failure)
-  } finally {
-    if (!request.signal.aborted) skillLoading.value = false
-  }
-}, { flush: 'sync' })
 watch(() => [mounted.value, props.blocker, props.draftRevision, optionsRevision.value, props.editingTemplate] as const, async ([ready, blocker, , , editing], _, onCleanup) => {
   if (!ready) return
   const request = new AbortController()
@@ -321,25 +277,14 @@ async function startTest() {
   inputError.value = testInputIssue(selected, values.value, files.value) ||
     (props.videoContract ? xiaoxiaoVideoTestInputIssue(props.videoContract, selected, values.value) : '')
   if (inputError.value) return
-  let skill: OperatorModelTestSkill | undefined
-  if (skillEnabled.value) {
-    const stage = skillStageInfo.value
-    if (skillLoading.value || skillError.value) return
-    if (!stage) { inputError.value = '请选择 Skill 阶段。'; return }
-    if (stage.asset_kinds?.length && !skillAsset.value) { inputError.value = '请选择资产类型。'; return }
-    if (typeof values.value.prompt !== 'string' || !values.value.prompt.trim()) { inputError.value = '使用 Skill 时请填写提示词。'; return }
-    const ids = Object.values(skillPicks.value).filter((id): id is string => !!id)
-    skill = { stage: stage.id, ...(ids.length ? { option_ids: ids } : {}), ...(skillAsset.value ? { asset_kind: skillAsset.value } : {}),
-      ...(scriptIngest.value ? { source_mode: 'script' } : {}) }
-  }
   clearMedia()
   error.value = ''
   errorDetails.value = ''
   const streamChoice = textMode.value ? { stream: streamRequested.value } : {}
-  const current: OperatorTestAttempt = { key: randomUUID(), mode: selected.id, ...streamChoice, ...(skill ? { skillApplied: true } : {}),
+  const current: OperatorTestAttempt = { key: randomUUID(), mode: selected.id, ...streamChoice,
     ...(editing ? { unsavedConfiguration: true } : { templateVersion: version }) }
   const request: OperatorModelTestRequest = { model_id: props.modelId, mode: selected.id, parameters: { ...values.value }, ...streamChoice,
-    ...(skill ? { skill } : {}), ...(editing ? { template: editing, candidate_channel: props.candidateChannel } : { template_version: version! }) }
+    ...(editing ? { template: editing, candidate_channel: props.candidateChannel } : { template_version: version! }) }
   const selectedFiles = { ...files.value }
   try { persist(current) }
   catch { storageBlocked.value = true; error.value = '无法保存测试编号；未提交本次测试。'; return }
@@ -350,7 +295,7 @@ async function startTest() {
     recordResult(result, current)
   } catch (failure) {
     if (lifecycle.signal.aborted) return
-    const definitelyRejected = failure instanceof ApiError && ([400, 401, 403, 404, 405, 413, 415, 422].includes(failure.status) || ['MODEL_TEST_BUSY', 'MODEL_TEST_TEMPLATE_UNAVAILABLE', 'MODEL_TEST_SKILL_UNAVAILABLE', 'MODEL_TEST_VISIBILITY_UNAVAILABLE'].includes(failure.code ?? ''))
+    const definitelyRejected = failure instanceof ApiError && ([400, 401, 403, 404, 405, 413, 415, 422].includes(failure.status) || ['MODEL_TEST_BUSY', 'MODEL_TEST_TEMPLATE_UNAVAILABLE', 'MODEL_TEST_VISIBILITY_UNAVAILABLE'].includes(failure.code ?? ''))
     if (definitelyRejected) {
       // The form is unmounted while a receipt is pending; never retain files
       // after its native file inputs have been replaced.
@@ -396,7 +341,7 @@ function prepareAnother() {
         <a-descriptions-item v-if="(test?.stream ?? attempt.stream) !== undefined" label="响应方式">{{ (test?.stream ?? attempt.stream) ? '流式' : '非流式' }}</a-descriptions-item>
         <a-descriptions-item v-if="test?.template_version" label="能力配置版本">v{{ test.template_version }}</a-descriptions-item>
         <a-descriptions-item v-else-if="attempt.unsavedConfiguration" label="能力配置版本">当前编辑（仅诊断）</a-descriptions-item>
-        <a-descriptions-item v-if="attempt.skillApplied" label="Skill">{{ test?.skill_applied ? '已应用（仅诊断）' : '已选择，待确认' }}</a-descriptions-item>
+        <a-descriptions-item v-if="attempt.skillApplied" label="历史受限测试">{{ test?.skill_applied ? '已应用（仅诊断）' : '已选择，待确认' }}</a-descriptions-item>
         <a-descriptions-item v-if="test?.route" label="实际测试接口"><code>{{ test.route.method }} {{ test.route.path }}</code></a-descriptions-item>
         <a-descriptions-item v-if="test" label="测试任务编号">{{ test.id }}</a-descriptions-item>
       </a-descriptions>
@@ -416,7 +361,7 @@ function prepareAnother() {
       </div>
       <p v-if="!blocker && !attempt && selectedRoute">将测试的接口：<code>{{ selectedRoute.method }} {{ selectedRoute.path }}</code></p>
 
-      <div v-if="!blocker && !attempt && capability" class="test-form" :class="{ 'with-skill-panel': canApplySkill }">
+      <div v-if="!blocker && !attempt && capability" class="test-form">
         <section class="test-input-panel" aria-label="测试输入">
         <h3>{{ editingTemplate ? '测试输入 · 当前编辑' : `测试输入 · 能力配置 v${templateVersion}` }}</h3>
         <p v-if="textMode && nonStreamingOnly" class="muted">此渠道仅支持非流式输出。</p>
@@ -425,37 +370,6 @@ function prepareAnother() {
           <a-switch id="operator-model-test-stream" v-model:checked="stream" :disabled="busy || storageBlocked" aria-label="流式输出" />
         </div>
         <CapabilityFields :key="formRevision" :capability="capability" :values="values" :disabled="busy || storageBlocked" @value="setValue" @files="setFiles" />
-        </section>
-        <section v-if="canApplySkill" class="test-skill-panel" aria-label="Skill 配置">
-        <div class="skill-panel-header">
-          <label for="operator-model-test-skill"><strong>使用 Skill</strong> <span class="muted">（可选）</span></label>
-          <a-switch id="operator-model-test-skill" v-model:checked="skillEnabled" :disabled="busy || storageBlocked" aria-label="使用 Skill" />
-        </div>
-        <p v-if="!skillEnabled" class="muted">默认直接使用左侧测试输入。开启后可按当前测试方式选择 Skill。</p>
-        <div v-else class="skill-panel-fields">
-          <p class="muted">按正式规则应用 Skill。为保护私有内容，只显示测试状态，不记入连通性证据。</p>
-          <a-alert v-if="skillError" type="warning" show-icon :message="skillError" />
-          <div class="skill-field">
-            <label for="operator-model-test-skill-stage">Skill 阶段</label>
-            <a-select id="operator-model-test-skill-stage" v-model:value="skillStage" :loading="skillLoading"
-              :options="(skillOptions?.stages ?? []).map(item => ({ value: item.id, label: item.label }))" placeholder="选择阶段" />
-          </div>
-          <div v-if="skillStageInfo?.asset_kinds?.length" class="skill-field">
-            <label for="operator-model-test-skill-asset">资产类型</label>
-            <a-select id="operator-model-test-skill-asset" v-model:value="skillAsset"
-              :options="skillStageInfo.asset_kinds.map(kind => ({ value: kind, label: assetKindLabels[kind] || kind }))" placeholder="选择资产类型" />
-          </div>
-          <div v-if="skillStage === 'script'" class="skill-panel-header">
-            <label for="operator-model-test-skill-source">整理现成剧本</label>
-            <a-switch id="operator-model-test-skill-source" v-model:checked="scriptIngest" aria-label="整理现成剧本" />
-          </div>
-          <div v-for="kind in skillStageInfo?.option_kinds ?? []" :key="kind" class="skill-field">
-            <label :for="`operator-model-test-skill-${kind}`">{{ skillKindLabels[kind] || kind }}</label>
-            <a-select :id="`operator-model-test-skill-${kind}`" v-model:value="skillPicks[kind]" allow-clear show-search option-filter-prop="label"
-                 :loading="skillLoading" :disabled="skillLoading || !!skillError" placeholder="不选择"
-              :options="(skillOptions?.options ?? []).filter(item => item.kind === kind).map(item => ({ value: item.id, label: item.label }))" />
-          </div>
-        </div>
         </section>
         <a-alert v-if="inputError" class="test-input-error" type="warning" show-icon :message="inputError" />
       </div>
@@ -472,7 +386,7 @@ function prepareAnother() {
       </div>
       <template v-if="test && !recovering">
         <a-alert v-if="issue" :type="issue.type" show-icon :message="issue.message" :description="issue.description || undefined" />
-        <p v-if="test.skill_applied">为保护 Skill 正文和内部提示词，此测试不显示生成内容。</p>
+        <p v-if="test.skill_applied">为保护历史私有内容，此测试不显示生成内容。</p>
         <section v-if="!test.skill_applied && mediaType === null && test.text" aria-label="文字生成结果">
           <strong>文字生成结果</strong>
           <pre>{{ test.text }}</pre>
@@ -511,16 +425,9 @@ function prepareAnother() {
 .test-mode { display: flex; align-items: center; gap: 12px; }
 .test-mode :deep(.ant-select) { min-width: 150px; }
 .test-form { display: grid; align-items: start; gap: 12px; }
-.test-form.with-skill-panel { grid-template-columns: minmax(0, 1fr) minmax(230px, 34%); }
-.test-input-panel, .test-skill-panel { display: grid; gap: 10px; padding: 12px 14px; border: 1px solid var(--pro-line); border-radius: 8px; }
+.test-input-panel { display: grid; gap: 10px; padding: 12px 14px; border: 1px solid var(--pro-line); border-radius: 8px; }
 .test-input-panel h3 { margin: 0; font-size: 14px; }
-.test-skill-panel { background: var(--pro-subtle); }
-.skill-panel-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.skill-panel-fields, .skill-field { display: grid; gap: 8px; min-width: 0; }
-.skill-field { gap: 4px; }
-.skill-field :deep(.ant-select) { width: 100%; }
 .test-input-error { grid-column: 1 / -1; }
-@container (max-width: 650px) { .test-form.with-skill-panel { grid-template-columns: minmax(0, 1fr); } }
 .test-stage { display: grid; gap: 4px; min-height: 24px; }
 .test-progress { --progress-height: 12px; }
 </style>

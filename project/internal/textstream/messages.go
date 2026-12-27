@@ -209,6 +209,10 @@ func (c *Client) StreamMessages(ctx context.Context, body []byte, emit func([]by
 	if err != nil {
 		return unknown, err
 	}
+	payload, err = mappedTextRequest(ctx, messagesPath, payload)
+	if err != nil {
+		return unknown, err
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint+messagesPath, bytes.NewReader(payload))
 	if err != nil {
 		return unknown, ErrRequest
@@ -235,7 +239,7 @@ func (c *Client) StreamMessages(ctx context.Context, body []byte, emit func([]by
 		return unknown, ErrResponse
 	}
 	s := messagesStream{model: model, emit: emit}
-	usage, err := s.read(resp.Body)
+	usage, err := s.read(mappedTextStream(ctx, messagesPath, resp.Body))
 	if err != nil {
 		unknown.Frames = s.frames
 		unknown.Diagnostic = s.diagnostic

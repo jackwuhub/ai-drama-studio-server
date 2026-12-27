@@ -165,10 +165,16 @@ type VideoStatus struct {
 	Width           int
 	Height          int
 	Resolution      string
+	// ResultURL is an optional private receipt from the direct URL transport.
+	// It is not interchangeable with an authenticated task content endpoint.
+	ResultURL string
 	// Progress is the optional upstream percentage, never inferred from status.
 	Progress    *float64
 	FailureCode string // fixed allowlist; no upstream error text
 }
+
+func (r VideoStatus) String() string   { return "upstreammedia.VideoStatus(redacted)" }
+func (r VideoStatus) GoString() string { return r.String() }
 
 // VideoUpload defines an in-memory file part for video creation. Field is the
 // exact upstream form field name and may also be used for text parts.

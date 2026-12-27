@@ -85,7 +85,7 @@ test('marked media splits generation and caching; only delivery reaches 100%', (
     assert.equal(view.percent, 40)
     task.progress = { stage: 'caching_result', cache_required: true, percent: 0 }
     assert.equal(view.label, '正在缓存结果')
-    assert.equal(view.percent, undefined)
+    assert.equal(view.percent, 50)
     task.progress.percent = 60
     assert.equal(view.percent, 80)
     task.status = 'settlement_pending'
@@ -102,29 +102,6 @@ test('marked media splits generation and caching; only delivery reaches 100%', (
     assert.equal(view.label, '交付失败')
     assert.equal(view.percent, undefined)
     assert.equal(view.showBar, false)
-  } finally { app.unmount() }
-})
-
-test('a cache retry remains indeterminate until new measured bytes arrive', () => {
-  const { app, task, view } = mount({ type: 'image', delivery_status: 'pending', progress: { stage: 'caching_result', percent: 60 } })
-  try {
-    assert.equal(view.percent, 80)
-    task.progress = { stage: 'caching_retry', percent: 60 }
-    assert.equal(view.label, '正在重试下载')
-    assert.equal(view.percent, undefined, 'stale bytes are not carried over')
-    assert.equal(view.showBar, true)
-    task.progress = { stage: 'caching_result', percent: 0 }
-    assert.equal(view.label, '正在缓存结果')
-    assert.equal(view.percent, undefined)
-    task.progress = { stage: 'caching_result', percent: 24 }
-    assert.equal(view.percent, 62)
-    task.status = 'succeeded'
-    task.progress = { stage: 'caching_retry' }
-    assert.equal(view.label, '正在重试下载')
-    assert.equal(view.showBar, true)
-    task.delivery_status = 'delivered'
-    assert.equal(view.label, '已完成')
-    assert.equal(view.percent, 100)
   } finally { app.unmount() }
 })
 

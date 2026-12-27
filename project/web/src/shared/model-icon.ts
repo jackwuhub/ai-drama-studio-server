@@ -13,7 +13,7 @@ const brands: [RegExp, string][] = [
   [/^(?:(?:achernar|denebola)-)?(?:seedance|seedream)(?:[-.]|\d|$)|^jimeng(?:[-.]|$)/i, 'dreamina-official'],
   [/^sd2\.0(?:-fast满血|满血稳定版)$/i, 'dreamina-official'],
   [/^pixverse(?:[-.]|$)/i, 'pixverse-official'],
-  [/^muse[-\s]video[-\s]2(?:\.0)?(?:$|[-\s])/i, 'meta-color'],
+  [/^muse-2$|^muse[-\s]video[-\s]2(?:\.0)?(?:$|[-\s])/i, 'meta-color'],
   [/^qwen(?:[-.]|\d|$)/i, 'qwen-official'],
   [/^(?:hunyuan|hy4flash)(?:[-.]|$)/i, 'hunyuan-official'],
   [/^wan(?:[-.]|\d)|^vt-happywan(?:[-.]|$)|^happywan-(?:pro|seconds)$/i, 'wan'],

@@ -37,7 +37,7 @@ test('workspace tables share one navigation dock without per-table sticky header
 })
 
 test('catalogs, invite groups and overview controls keep their regular page layout', () => {
-  for (const view of ['skills/index', 'skills/SkillCatalogView', 'admin-referrals/index', 'public-models/index', 'overview/index', 'admin-overview/index']) {
+  for (const view of ['admin-referrals/index', 'public-models/index', 'overview/index', 'admin-overview/index']) {
     assert.doesNotMatch(source(`modules/${view}.vue`), /query-pin|StickyQuery|query-sticky-table/, view)
   }
 })

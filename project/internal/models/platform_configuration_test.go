@@ -6,8 +6,31 @@ import (
 	"os"
 	"testing"
 
+	"ai-drama-studio-server/internal/pricing"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
+
+func TestAICostPlatformImageProjection(t *testing.T) {
+	const offering = "95000000-0000-4000-8000-000000000001"
+	c := activationCandidate{OfferingID: offering, PublicID: offering, Scope: AICostCatalogScope, UpstreamModel: "stage-three-same-model", Name: "stage-three-same-model", Capability: "image_generation"}
+	spec := []byte(`{"schema_version":1,"model_id":"stage-three-same-model","platform_owned":true,"capabilities":[{"id":"image_generation","label":"图片生成","adapter":"openai_image","parameters":[{"name":"prompt","type":"text","label":"提示词"}]}],"channel_mapping":{"version":1,"request_fields":{"prompt":"text"},"submit_fields":{"image_url":"/result/image"}},"operator_request_protocol":"openai_images"}`)
+	next, err := PlatformPriceTerms(CurrentConfiguration{OfferingID: offering, Specification: spec}, pricing.Rule{Unit: pricing.Request, PerRequest: "2.5"}, offering, c.UpstreamModel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var source PriceSource
+	if err := json.Unmarshal(next.UpstreamReference, &source); err != nil {
+		t.Fatal(err)
+	}
+	prepared, err := deriveCurrentConfiguration(c, CurrentConfiguration{}, next, false, true, source)
+	if err != nil || !prepared.HasPublicationContract() {
+		t.Fatalf("projection: %+v (%v)", prepared, err)
+	}
+	if _, ok := reviewedPublicModelWithUpscale(c.OfferingID, c.PublicID, c.Name, c.Description, c.Capability, prepared.PublicParameters,
+		prepared.BillingUnit, prepared.PublicPriceRule, prepared.MaxPoints, ""); !ok {
+		t.Fatalf("invalid public projection: %s %s %s %s", prepared.PublicParameters, prepared.BillingUnit, prepared.PublicPriceRule, prepared.MaxPoints)
+	}
+}
 
 func TestPlatformOwnedSpecification(t *testing.T) {
 	for _, tc := range []struct {

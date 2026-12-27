@@ -12,6 +12,7 @@ import (
 
 	"ai-drama-studio-server/internal/media"
 	"ai-drama-studio-server/internal/requestlimit"
+	"ai-drama-studio-server/internal/upstreammedia"
 )
 
 const (
@@ -70,7 +71,14 @@ func (c *Client) GetVideo(ctx context.Context, taskID string) ([]byte, error) {
 
 // GetVideoStatus retrieves the status of the requested task.
 func (c *Client) GetVideoStatus(ctx context.Context, taskID string) (VideoStatus, error) {
+	if !anonymousTaskPathAllowed(ctx, "/v1/videos/{id}") {
+		return VideoStatus{}, ErrVideoInput
+	}
 	body, err := c.GetVideo(ctx, taskID)
+	if err != nil {
+		return VideoStatus{}, err
+	}
+	body, err = mappedAnonymousTask(ctx, body, "result_url", "url", "progress_text")
 	if err != nil {
 		return VideoStatus{}, err
 	}
@@ -78,7 +86,51 @@ func (c *Client) GetVideoStatus(ctx context.Context, taskID string) (VideoStatus
 	if err != nil || status.TaskID != taskID {
 		return VideoStatus{}, ErrResponse
 	}
+	if upstreammedia.RequiresAnonymousResultURL(ctx) {
+		c.applyAnonymousVideoReceipt(body, &status)
+	}
 	return status, nil
+}
+
+func (c *Client) applyAnonymousVideoReceipt(body []byte, status *VideoStatus) {
+	switch strings.ToLower(status.Status) {
+	case "completed", "succeeded", "success":
+	default:
+		return
+	}
+	var receipt struct {
+		ResultURL  string          `json:"result_url"`
+		VideoURL   string          `json:"video_url"`
+		URL        string          `json:"url"`
+		Duration   json.RawMessage `json:"duration_seconds"`
+		Seconds    json.RawMessage `json:"seconds"`
+		Width      json.RawMessage `json:"width"`
+		Height     json.RawMessage `json:"height"`
+		Resolution json.RawMessage `json:"resolution"`
+	}
+	if json.Unmarshal(body, &receipt) != nil {
+		return
+	}
+	var result string
+	for _, candidate := range []string{receipt.VideoURL, receipt.ResultURL, receipt.URL} {
+		if candidate == "" {
+			continue
+		}
+		if result != "" && candidate != result || !c.anonymousResultURL(candidate) {
+			return
+		}
+		result = candidate
+	}
+	status.ResultURL = result
+	var duration, seconds uint64
+	validDuration := !hasImageValue(receipt.Duration) || json.Unmarshal(receipt.Duration, &duration) == nil
+	validSeconds := !hasImageValue(receipt.Seconds) || json.Unmarshal(receipt.Seconds, &seconds) == nil
+	if validDuration && validSeconds && (duration == 0 || seconds == 0 || duration == seconds) {
+		status.DurationSeconds = max(duration, seconds)
+	}
+	_ = json.Unmarshal(receipt.Width, &status.Width)
+	_ = json.Unmarshal(receipt.Height, &status.Height)
+	_ = json.Unmarshal(receipt.Resolution, &status.Resolution)
 }
 
 func parseVideoStatus(body []byte) (VideoStatus, error) {
@@ -148,6 +200,13 @@ func (c *Client) videoRequest(ctx context.Context, method, path string, payload 
 	if c == nil || c.http == nil || c.token == "" {
 		return nil, "", ErrCredential
 	}
+	if method == http.MethodPost {
+		var ok bool
+		payload, ok = mappedMediaRequest(ctx, path, contentType, payload, maxVideoRequestBytes)
+		if !ok {
+			return nil, "", ErrVideoInput
+		}
+	}
 	var reader io.Reader
 	if payload != nil {
 		reader = bytes.NewReader(payload)
@@ -165,7 +224,20 @@ func (c *Client) videoRequest(ctx context.Context, method, path string, payload 
 	if jsonResponse {
 		req.Header.Set("Accept", "application/json")
 	}
-	resp, err := c.http.Do(req)
+	var resp *http.Response
+	if method == http.MethodPost {
+		// Keep the original video timeout but do not parse redirects and lose
+		// the original request's ledger ID on a malformed Location.
+		var cancel context.CancelFunc
+		if c.http.Timeout > 0 {
+			ctx, cancel = context.WithTimeout(ctx, c.http.Timeout)
+			defer cancel()
+			req = req.WithContext(ctx)
+		}
+		resp, err = c.submitNoRedirect(req)
+	} else {
+		resp, err = c.http.Do(req)
+	}
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, "", ctx.Err()
@@ -201,6 +273,12 @@ func (c *Client) videoRequest(ctx context.Context, method, path string, payload 
 	}
 	if jsonResponse && (!json.Valid(body) || bytes.TrimSpace(body)[0] != '{') {
 		return nil, requestID, ErrResponse
+	}
+	if method == http.MethodPost && jsonResponse {
+		body, err = mappedMediaResponse(ctx, body, limit, "result_url", "url", "progress_text")
+		if err != nil {
+			return nil, requestID, err
+		}
 	}
 	return body, requestID, nil
 }

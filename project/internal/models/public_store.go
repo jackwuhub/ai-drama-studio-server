@@ -273,30 +273,6 @@ func (s PublicStore) DetailPublic(ctx context.Context, publicID string, now time
 	return s.FindPublic(ctx, "", nil, now, publicID)
 }
 
-// ValidatePublicModelIDs checks operator Skill applicability against the same
-// approved public projection exposed to users. An unavailable publication
-// review schema remains an error so callers can fail closed before persisting
-// stale or fabricated model names.
-func (s PublicStore) ValidatePublicModelIDs(ctx context.Context, modelIDs []string, now time.Time) error {
-	if len(modelIDs) == 0 {
-		return nil
-	}
-	available, err := s.ListPublic(ctx, "", nil, now)
-	if err != nil {
-		return err
-	}
-	approved := make(map[string]bool, len(available))
-	for _, item := range available {
-		approved[item.ID] = true
-	}
-	for _, modelID := range modelIDs {
-		if !approved[modelID] {
-			return ErrPublicModelUnavailable
-		}
-	}
-	return nil
-}
-
 func reviewedPublicModel(offeringID, id, name, description, capability string, rawParameters []byte, unit, rule, maxPoints string) (PublicModel, bool) {
 	return reviewedPublicModelWithUpscale(offeringID, id, name, description, capability, rawParameters, unit, rule, maxPoints, VideoUpscaleResolution(id))
 }

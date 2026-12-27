@@ -46,6 +46,37 @@ func TestConfiguredVideoProjectionAcceptsOperatorInputsWithoutCatalogSupport(t *
 			Price: pricing.Version{ID: "price", OfferingID: "offering", Rule: rule},
 		}}, params: public, publicRule: label}
 	}
+	t.Run("duration shortcuts allow intermediate seconds and preserve explicit pairs", func(t *testing.T) {
+		p := makeBase()
+		raw := []byte(`{"schema_version":1,"capabilities":[{"id":"video_generation","adapter":"aicost_video","parameters":[{"name":"prompt","type":"text"},{"name":"duration_seconds","type":"integer","allowed_values":[5,10,15],"default":8},{"name":"resolution","type":"enum","options":["720p","1080p"]}],"rules":[{"type":"allowed_pairs","fields":["resolution","duration_seconds"],"pairs":[["720p","8"],["1080p","15"]]}]}]}`)
+		if err := freezeConfiguredVideo(&p, 2, raw, true); err != nil {
+			t.Fatal(err)
+		}
+		p.Activation.ID = "current"
+		contract, err := activationQuoteContract(p.Activation)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(contract.AllowedParameters["count"].Shortcuts, []uint64{5, 10, 15}) {
+			t.Fatal("missing shortcuts")
+		}
+		for _, tc := range []struct {
+			raw   string
+			valid bool
+		}{
+			{`{"count":8,"resolution":"720p"}`, true},
+			{`{"count":9,"resolution":"720p"}`, false},
+			{`{"count":8,"resolution":"1080p"}`, false},
+			{`{"count":15,"resolution":"1080p"}`, true},
+			{`{"count":16,"resolution":"1080p"}`, false},
+		} {
+			_, err := pricing.DeriveBounds(contract, p.Activation.Price, []byte(tc.raw))
+			if (err == nil) != tc.valid {
+				t.Errorf("%s: %v", tc.raw, err)
+			}
+		}
+	})
+
 	t.Run("reference video price projects a private boolean", func(t *testing.T) {
 		p := makeBase()
 		p.Activation.Price.Rule.MediaPrices = &pricing.MediaPrices{
@@ -121,7 +152,7 @@ func TestConfiguredVideoProjectionAcceptsOperatorInputsWithoutCatalogSupport(t *
 			valid bool
 		}{
 			{`{"count":2,"resolution":"480p"}`, true}, {`{"count":45,"resolution":"540p","aspect_ratio":"21:9"}`, true},
-			{`{"count":7,"resolution":"480p"}`, false}, {`{"count":2,"resolution":"720p"}`, false},
+			{`{"count":7,"resolution":"480p"}`, true}, {`{"count":46,"resolution":"480p"}`, false}, {`{"count":2,"resolution":"720p"}`, false},
 		} {
 			if _, err := pricing.DeriveBounds(contract, p.Activation.Price, []byte(tc.raw)); (err == nil) != tc.valid {
 				t.Fatalf("%s: %v", tc.raw, err)

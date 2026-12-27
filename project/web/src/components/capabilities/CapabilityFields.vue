@@ -12,6 +12,10 @@ const rows = computed(() => {
   const rank = new Map(props.capability.field_order?.map((name, index) => [name, index]))
   return rows.sort((a, b) => (rank.get(a.name) ?? rows.length) - (rank.get(b.name) ?? rows.length))
 })
+function durationBound(field: CapabilityField, side: 'minimum' | 'maximum') {
+  if (field.allowed_values?.length) return side === 'minimum' ? Math.min(...field.allowed_values) : Math.max(...field.allowed_values)
+  return field[side]
+}
 function selectedFiles(name: string, event: Event) {
   emit('files', name, Array.from((event.target as HTMLInputElement).files ?? []))
 }
@@ -21,6 +25,10 @@ function selectedFiles(name: string, event: Event) {
     <template v-for="{ name, field, input } in rows" :key="name">
     <a-form-item v-if="field" :label="field.label" :required="field.required">
       <a-select v-if="field.type === 'enum'" :value="values[field.name] as string | undefined" :disabled="disabled" allow-clear :options="field.options?.map(value => ({ value, label: value }))" @change="(value: unknown) => emit('value', field.name, value)" />
+      <div v-else-if="field.name === 'duration_seconds' && field.type === 'integer'" class="duration-input">
+        <a-input-number :value="values[field.name] as number | undefined" :min="durationBound(field, 'minimum')" :max="durationBound(field, 'maximum')" :precision="0" :disabled="disabled" @change="(value: unknown) => emit('value', field.name, value)" />
+        <a-select v-if="field.allowed_values?.length" aria-label="快捷时长" placeholder="快捷时长" :disabled="disabled" :options="field.allowed_values.map(value => ({ value, label: value + ' 秒' }))" @change="(value: unknown) => emit('value', field.name, value)" />
+      </div>
       <a-select v-else-if="field.allowed_values?.length" :value="values[field.name] as number | undefined" :disabled="disabled" allow-clear :options="field.allowed_values.map(value => ({ value, label:String(value) }))" @change="(value: unknown) => emit('value', field.name, value)" />
       <a-input-number v-else-if="field.type === 'integer' || field.type === 'number'" :value="values[field.name] as number | undefined" :min="field.minimum" :max="field.maximum" :step="field.step ?? 1" :precision="field.type === 'integer' ? 0 : undefined" :disabled="disabled" style="width:100%" @change="(value: unknown) => emit('value', field.name, value)" />
       <a-select v-else-if="field.type === 'boolean'" :value="typeof values[field.name] === 'boolean' ? String(values[field.name]) : undefined" :disabled="disabled" allow-clear
@@ -34,3 +42,8 @@ function selectedFiles(name: string, event: Event) {
     </template>
   </a-form>
 </template>
+
+<style scoped>
+.duration-input { display: flex; gap: 8px; flex-wrap: wrap; }
+.duration-input > * { flex: 1 1 120px; }
+</style>

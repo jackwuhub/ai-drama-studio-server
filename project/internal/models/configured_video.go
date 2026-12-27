@@ -65,6 +65,8 @@ func freezeConfiguredVideo(p *preparedActivation, version int64, raw []byte, opt
 	}
 	prompt := "disabled"
 	delete(frozen, "platform_video_prompt_default")
+	// Platform configuration owns the accepted range and explicit pair rules.
+	delete(frozen, "xiaoxiao_flexible_video")
 	seen := map[string]string{}
 	for _, field := range c.Parameters {
 		if seen[field.Name] != "" {
@@ -104,16 +106,18 @@ func freezeConfiguredVideo(p *preparedActivation, version int64, raw []byte, opt
 			if len(field.Numbers) == 0 && field.Maximum != nil {
 				spec.Maximum = *field.Maximum
 			}
-			if len(field.Numbers) == 0 && field.Step != nil {
-				if *field.Step == 0 {
-					return block("视频时长步长无效。")
+			// Duration shortcuts and steps do not restrict integer seconds.
+			if field.Step != nil && *field.Step == 0 {
+				return block("视频时长步长无效。")
+			}
+			for i, n := range field.Numbers {
+				if n == 0 || slices.Contains(field.Numbers[:i], n) {
+					return block("视频时长快捷选项无效。")
 				}
-				spec.Step = *field.Step
 			}
 			if spec.Minimum < 1 || spec.Maximum > 1<<53-1 || spec.Minimum > spec.Maximum {
 				return block("视频时长须为可表示的正整数，且最小值不能大于最大值。")
 			}
-			spec.Numbers = field.Numbers
 			if len(spec.Numbers) == 0 && spec.Step > 0 {
 				spec.Maximum -= (spec.Maximum - spec.Minimum) % spec.Step
 			}
@@ -140,8 +144,9 @@ func freezeConfiguredVideo(p *preparedActivation, version int64, raw []byte, opt
 				p.Activation.MaxPoints = ceiling.String()
 			}
 			projected := map[string]any{"minimum": spec.Minimum, "maximum": spec.Maximum, "required": !spec.Optional && spec.Default == ""}
-			if len(spec.Numbers) != 0 {
-				projected["values"] = spec.Numbers
+			if len(field.Numbers) != 0 {
+				spec.Shortcuts = field.Numbers
+				projected["values"] = field.Numbers
 			}
 			if spec.Step != 0 {
 				projected["step"] = spec.Step

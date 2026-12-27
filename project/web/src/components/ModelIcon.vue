@@ -2,13 +2,15 @@
 import { computed } from 'vue'
 import { catalogModelIcon, modelBrandIcon } from '../shared/model-icon'
 
-const props = defineProps<{ modelId: string; upstream?: unknown; size?: 'small' }>()
+const props = defineProps<{ modelId: string; upstream?: unknown; size?: 'small'; fallback?: 'video' }>()
 const imageSize = computed(() => props.size === 'small' ? 14 : 19)
 const files = import.meta.glob('../assets/model-icons/*.{svg,png}', { eager: true, import: 'default', query: '?url' }) as Record<string, string>
 const local = (name: string) => files[`../assets/model-icons/${name}.svg`] ?? files[`../assets/model-icons/${name}.png`]
 const src = computed(() => {
   const upstream = catalogModelIcon(props.upstream)
-  return (upstream && local(upstream)) || local(modelBrandIcon(props.modelId)) || local('model-generic')
+  const brand = modelBrandIcon(props.modelId)
+  return (upstream && local(upstream)) || (brand !== 'model-generic' && local(brand)) ||
+    (props.fallback === 'video' && local('model-video')) || local('model-generic')
 })
 </script>
 

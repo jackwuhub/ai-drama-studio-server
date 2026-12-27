@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"image/png"
-	"slices"
 	"testing"
 	"time"
 
@@ -85,11 +84,10 @@ func TestValidationRejectsDraftWithoutWriting(t *testing.T) {
 }
 
 func TestValidationReplayReturnsOriginalJobWithoutCatalogOrQuote(t *testing.T) {
-	const skill = "00000000-0000-4000-8000-000000000099"
 	for _, matching := range []bool{true, false} {
-		fingerprint := validationFingerprint("reviewed", skill)
+		fingerprint := validationFingerprint("reviewed")
 		if !matching {
-			fingerprint = validationFingerprint("reviewed", "")
+			fingerprint = validationFingerprint("other")
 		}
 		steps := []storeStep{rowStep("FROM public.users", true),
 			rowStep("LEFT JOIN public.upstream_calls", testJob, "", testCall, fingerprint, testQuote, "", false)}
@@ -99,7 +97,7 @@ func TestValidationReplayReturnsOriginalJobWithoutCatalogOrQuote(t *testing.T) {
 		}
 		tx := &validationTx{storeTx: &storeTx{t: t, steps: steps}}
 		service := &Service{DB: validationDB{tx}}
-		result, streaming, err := service.SubmitValidation(t.Context(), ValidationRequest{UserID: testUser, ModelID: "reviewed", SkillID: skill, IdempotencyKey: "validation"}, func([]byte) error {
+		result, streaming, err := service.SubmitValidation(t.Context(), ValidationRequest{UserID: testUser, ModelID: "reviewed", IdempotencyKey: "validation"}, func([]byte) error {
 			t.Fatal("replay emitted a frame")
 			return nil
 		})
@@ -110,11 +108,10 @@ func TestValidationReplayReturnsOriginalJobWithoutCatalogOrQuote(t *testing.T) {
 }
 
 func TestMediaValidationRollsBackQuoteAndIntent(t *testing.T) {
-	t.Run("insufficient wallet", func(t *testing.T) { testMediaValidationRollback(t, false) })
-	t.Run("offering rejects the selected Skill", func(t *testing.T) { testMediaValidationRollback(t, true) })
+	t.Run("insufficient wallet", func(t *testing.T) { testMediaValidationRollback(t) })
 }
 
-func testMediaValidationRollback(t *testing.T, skillEnabled bool) {
+func testMediaValidationRollback(t *testing.T) {
 	now := time.Now().UTC()
 	const modelID = "reviewed"
 	const capability = "image_edit"
@@ -154,24 +151,11 @@ func testMediaValidationRollback(t *testing.T, skillEnabled bool) {
 		rowStep("WITH eligible AS", "upstream", testReview, "scope", constraints, "2.000000", []byte(`{}`), models.PriceSource{PriceMultiplier: "2"}),
 	)
 	walletPoints := "1.999999"
-	var skillID string
 	wantErr := wallet.ErrInsufficientPoints
-	if skillEnabled {
-		skillID, walletPoints, wantErr = "00000000-0000-4000-8000-000000000099", "3.000000", ErrValidationSkill
-	}
 	steps = append(steps, walletFundingStep(t, "2", walletPoints))
-	if skillEnabled {
-		steps = append(steps, writeStep("UPDATE public.quotes"), rowStep("INSERT INTO public.generation_jobs", testJob), rowStep("INSERT INTO public.upstream_calls", testCall))
-		steps = append(steps, postpayWalletSteps(walletPoints)...)
-		steps = append(steps, writeStep("UPDATE public.wallets"), writeStep("INSERT INTO public.wallet_ledger"), storeStep{sql: "FROM public.skills s", row: storeRow{err: pgx.ErrNoRows}, queryArgs: func(args []any) {
-			if !slices.Equal(args, []any{skillID, testOffering, capability}) {
-				t.Fatalf("Skill must be checked against the admitted offering UUID and capability: %v", args)
-			}
-		}})
-	}
 	tx := &validationTx{storeTx: &storeTx{t: t, steps: steps}}
 	service := &Service{DB: validationDB{tx}}
-	result, streaming, err := service.SubmitValidation(t.Context(), ValidationRequest{UserID: testUser, ModelID: modelID, SkillID: skillID, IdempotencyKey: "validation"}, func([]byte) error {
+	result, streaming, err := service.SubmitValidation(t.Context(), ValidationRequest{UserID: testUser, ModelID: modelID, IdempotencyKey: "validation"}, func([]byte) error {
 		t.Fatal("media emitted a frame")
 		return nil
 	})

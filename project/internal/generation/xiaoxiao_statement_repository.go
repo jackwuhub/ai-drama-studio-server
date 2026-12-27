@@ -98,6 +98,7 @@ type xiaoxiaoSettlementJob struct {
 	rule                                                                pricing.Rule
 	catalog, parameters, constraints                                    json.RawMessage
 	observation                                                         observedGeneration
+	provisionalBlocked                                                  bool
 }
 
 func (r repository) lockXiaoxiaoOwner(ctx context.Context, owner string) error {
@@ -110,7 +111,7 @@ func (r repository) lockXiaoxiaoSettlement(ctx context.Context, owner string, d 
 	if err := r.lockXiaoxiaoOwner(ctx, owner); err != nil {
 		return j, err
 	}
-	var raw json.RawMessage
+	var raw, ruleRaw, sourceRaw json.RawMessage
 	err := r.tx.QueryRow(ctx, `SELECT COALESCE(j.api_key_id::text,''),j.reserved_points::text,j.due_points::text,
 	 COALESCE(c.upstream_request_id,''),c.upstream_model_id,COALESCE(`+mediaTaskIDSQL+`,''),j.status,c.xiaoxiao_statement_quota_per_cny,
 	 `+dispatchPriceSourceSQL+`,`+dispatchPriceRuleSQL+`,COALESCE(c.observed_result,'{}'::jsonb),j.capability,c.dispatch_pricing,j.validated_parameters,COALESCE(j.price_version_id::text,''),
@@ -125,20 +126,64 @@ func (r repository) lockXiaoxiaoSettlement(ctx context.Context, owner string, d 
 	 AND (j.upstream_request_id IS NULL OR j.upstream_request_id=c.upstream_request_id)
 	 AND (c.upstream_task_id IS NULL OR j.upstream_task_id IS NULL OR j.upstream_task_id=c.upstream_task_id)
 	 FOR UPDATE OF j,c`, d.JobID, owner, d.CallID).
-		Scan(&j.keyID, &j.held, &j.due, &j.request, &j.model, &j.task, &j.status, &j.quotaPerCNY, &j.price, &j.rule, &raw, &j.capability, &j.catalog, &j.parameters, &j.priceVersion,
+		Scan(&j.keyID, &j.held, &j.due, &j.request, &j.model, &j.task, &j.status, &j.quotaPerCNY, &sourceRaw, &ruleRaw, &raw, &j.capability, &j.catalog, &j.parameters, &j.priceVersion,
 			&j.constraints, &j.scope, &j.errorCode)
 	if err != nil {
 		return j, err
 	}
-	if json.Unmarshal(raw, &j.observation) != nil || j.observation.OperatorConfirmed {
+	if json.Unmarshal(raw, &j.observation) != nil {
+		j.provisionalBlocked = true
+		// Delivery state is independent of malformed usage fields.
+		var state struct {
+			ImageCachePending       bool `json:"image_cache_pending"`
+			VideoCachePending       bool `json:"video_cache_pending"`
+			VideoCompletionVerified bool `json:"video_completion_verified"`
+		}
+		if json.Unmarshal(raw, &state) == nil {
+			j.observation.ImageCachePending = state.ImageCachePending
+			j.observation.VideoCachePending = state.VideoCachePending
+			j.observation.VideoCompletionVerified = state.VideoCompletionVerified
+		}
+	}
+	if j.observation.OperatorConfirmed {
 		return j, ErrEvidence
 	}
-	var ok bool
-	j.price, ok = statementSettlementSource(j.scope, j.constraints, j.price, j.rule)
+	var fullSource, valid bool
+	j.price, fullSource, valid = ledgerPriceSource(sourceRaw)
+	if !valid {
+		return j, ErrEvidence
+	}
+	ledgerSource, ok := statementLedgerSource(j.scope, j.constraints, j.price)
 	if !ok {
 		return j, ErrEvidence
 	}
+	if !fullSource || json.Unmarshal(ruleRaw, &j.rule) != nil {
+		j.provisionalBlocked = true
+	} else if _, ok := statementSettlementSource(j.scope, j.constraints, j.price, j.rule); !ok {
+		j.provisionalBlocked = true
+	}
+	j.price = ledgerSource
 	return j, nil
+}
+
+// The original statement needs the frozen markup, not a matching response tariff.
+func statementLedgerSource(scope string, constraints json.RawMessage, source models.PriceSource) (models.PriceSource, bool) {
+	if scope != models.XiaoxiaoCatalogScope {
+		return source, false
+	}
+	if source.BillingMode == models.BillingResponseUsage {
+		var contract dispatchContract
+		if json.Unmarshal(constraints, &contract) != nil || !contract.PlatformOwned ||
+			(source.Provider != "xiaoxiao" && source.Provider != "platform") || source.XiaoxiaoStatementMarkup != "" {
+			return source, false
+		}
+		source.Provider = "xiaoxiao"
+		source.BillingMode = models.BillingXiaoxiaoStatement
+		source.XiaoxiaoStatementMarkup = source.PlatformMarkupPercent
+		source.PlatformConfiguredSettlement = true
+	}
+	_, ok := source.XiaoxiaoStatementPercent()
+	return source, ok
 }
 
 func statementSettlementSource(scope string, constraints json.RawMessage, source models.PriceSource, rule pricing.Rule) (models.PriceSource, bool) {
@@ -167,6 +212,10 @@ func (r repository) postXiaoxiaoProvisional(ctx context.Context, owner string, d
 		return decision, nil
 	}
 	decision.PriceVersion = j.priceVersion
+	if j.provisionalBlocked {
+		decision.Reason = "invalid_response_or_price"
+		return decision, nil
+	}
 	if (j.request != d.RequestID && !(d.RequestID == "" && j.task != "")) || j.model != d.Model || j.task != d.TaskID {
 		return decision, ErrEvidence
 	}

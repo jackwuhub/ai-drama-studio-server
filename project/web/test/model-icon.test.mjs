@@ -52,7 +52,7 @@ test('directory icons only use explicitly mapped local tokens', () => {
 test('compact icons use a local decorative image without exposing model identifiers as URLs', async () => {
   const source = readFileSync(new URL('../src/components/ModelIcon.vue', import.meta.url), 'utf8')
   const { content } = compileScript(parse(source, { filename: 'ModelIcon.vue' }).descriptor, { id: 'model-icon', inlineTemplate: true })
-  const assets = Object.fromEntries(['openai.svg', 'model-generic.svg', 'dreamina-official.png', 'wan.png', 'meta-color.svg'].map(file => [`../assets/model-icons/${file}`, `/assets/${file}`]))
+  const assets = Object.fromEntries(['openai.svg', 'model-generic.svg', 'model-video.svg', 'dreamina-official.png', 'wan.png', 'meta-color.svg'].map(file => [`../assets/model-icons/${file}`, `/assets/${file}`]))
   const shared = new URL('../src/shared/model-icon.ts', import.meta.url).href
   const linked = content.replace(/from ['"]vue['"]/g, `from ${JSON.stringify(import.meta.resolve('vue'))}`)
     .replace(/from ['"]\.\.\/shared\/model-icon['"]/, `from ${JSON.stringify(shared)}`)
@@ -69,6 +69,9 @@ test('compact icons use a local decorative image without exposing model identifi
     assert.ok(html.includes(`<img src="/assets/${asset}"`), `${modelId}: ${html}`)
   }
   assert.match(await render({ modelId: 'https://untrusted.invalid/id' }), /<img src="\/assets\/model-generic\.svg" alt(?:="")? width="19" height="19"/)
+  assert.match(await render({ modelId: 'muse-2', fallback: 'video' }), /<img src="\/assets\/meta-color\.svg"/)
+  assert.match(await render({ modelId: 'unknown-video-fixture', fallback: 'video' }), /<img src="\/assets\/model-video\.svg"/)
+  assert.match(await render({ modelId: 'Muse Video 2.0', fallback: 'video' }), /<img src="\/assets\/meta-color\.svg"/)
 })
 
 test('overview charts and task drawers use model IDs rather than branded display copy for icon lookup', () => {

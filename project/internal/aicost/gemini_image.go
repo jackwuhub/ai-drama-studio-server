@@ -7,15 +7,19 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 
+	"ai-drama-studio-server/internal/channelmap"
 	"ai-drama-studio-server/internal/media"
 	"ai-drama-studio-server/internal/upstream"
 	"ai-drama-studio-server/internal/upstreammedia"
 )
 
 const GeminiImageSize, GeminiImageAspectRatio = upstreammedia.DefaultGeminiImageSize, upstreammedia.DefaultGeminiImageAspectRatio
+
+var geminiPathModel = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$`)
 
 // CreateGeminiImage submits a single text-to-image request using AICost's
 // documented Gemini native interface. The requested size is fixed to 1K at
@@ -61,7 +65,8 @@ func (c *Client) CreateGeminiImageNative(ctx context.Context, model string, payl
 	if len(payload) > maxImageRequestBytes {
 		return ImageResult{}, ErrImageRequestTooLarge
 	}
-	if ctx == nil || !ValidGeminiImageModel(model, hasReference) || !utf8.Valid(payload) || !json.Valid(payload) || bytes.TrimSpace(payload)[0] != '{' {
+	_, configured := channelmap.From(ctx)
+	if ctx == nil || !geminiPathModel.MatchString(model) || !configured && !ValidGeminiImageModel(model, hasReference) || !utf8.Valid(payload) || !json.Valid(payload) || bytes.TrimSpace(payload)[0] != '{' {
 		return ImageResult{}, ErrImageInput
 	}
 	return c.submitGeminiImage(ctx, "/v1beta/models/"+model+":generateContent", payload)
@@ -87,6 +92,10 @@ func GeminiImagePayload(prompt string, reference []byte, size, ratio string) (js
 func (c *Client) submitGeminiImage(ctx context.Context, path string, payload []byte) (ImageResult, error) {
 	if c == nil || c.http == nil || c.http.Transport == nil || c.token == "" {
 		return ImageResult{}, ErrCredential
+	}
+	payload, ok := mappedMediaRequest(ctx, path, "application/json", payload, maxImageRequestBytes)
+	if !ok {
+		return ImageResult{}, ErrImageInput
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint+path, bytes.NewReader(payload))
 	if err != nil {
@@ -121,11 +130,12 @@ func (c *Client) submitGeminiImage(ctx context.Context, path string, payload []b
 	if err != nil || len(body) > maxImageResponseBytes {
 		return result, ErrResponse
 	}
-	image, err := parseGeminiImage(body)
-	if err != nil {
-		return result, err
+	parsed, err := mappedGeminiImageResponse(ctx, body)
+	parsed.RequestID = result.RequestID
+	if err == nil && upstreammedia.RequiresAnonymousResultURL(ctx) {
+		parsed = c.safeAnonymousImageReceipt(parsed)
 	}
-	return result.WithPayload("", image), nil
+	return parsed, err
 }
 
 func parseGeminiImage(body []byte) ([]byte, error) {

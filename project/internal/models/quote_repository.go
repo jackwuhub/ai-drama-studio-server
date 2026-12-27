@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"math/big"
+	"slices"
 	"time"
 
 	"ai-drama-studio-server/internal/pricing"
@@ -292,8 +294,11 @@ func videoQuoteParameters(raw json.RawMessage) (json.RawMessage, error) {
 	for dec.More() {
 		key, err := dec.Token()
 		name, ok := key.(string)
-		if err != nil || !ok || fields[name] != nil {
+		if err != nil || !ok {
 			return nil, ErrCatalogInput
+		}
+		if fields[name] != nil {
+			return nil, &pricing.ParameterError{Field: "parameters", Message: "请求包含重复字段"}
 		}
 		var value json.RawMessage
 		if dec.Decode(&value) != nil {
@@ -301,9 +306,14 @@ func videoQuoteParameters(raw json.RawMessage) (json.RawMessage, error) {
 		}
 		fields[name] = value
 	}
-	if strictJSON(raw, new(map[string]json.RawMessage)) != nil || fields["count"] != nil ||
-		fields["seconds"] != nil && fields["duration"] != nil {
+	if strictJSON(raw, new(map[string]json.RawMessage)) != nil {
 		return nil, ErrCatalogInput
+	}
+	if fields["count"] != nil {
+		return nil, &pricing.ParameterError{Field: "count", Message: "视频报价请使用 seconds 或 duration"}
+	}
+	if fields["seconds"] != nil && fields["duration"] != nil {
+		return nil, &pricing.ParameterError{Field: "seconds", Message: "seconds 与 duration 只能传一个"}
 	}
 	for _, name := range []string{"seconds", "duration"} {
 		if value := fields[name]; value != nil {
@@ -382,6 +392,20 @@ func (s PublicStore) CreateActorQuoteForAcceptedModel(ctx context.Context, userI
 		result, err = CreateReviewedQuoteByOfferingTx(ctx, tx, userID, keyID, offeringID, parameters, now)
 	}
 	if err != nil {
+		var problem *pricing.ParameterError
+		if capability == "video_generation" && errors.As(err, &problem) {
+			copy := *problem
+			if copy.Field == "count" {
+				copy.Field = "seconds"
+			}
+			copy.Fields = append([]string(nil), problem.Fields...)
+			for i, field := range copy.Fields {
+				if field == "count" {
+					copy.Fields[i] = "seconds"
+				}
+			}
+			return ModelQuote{}, &copy
+		}
 		return ModelQuote{}, err
 	}
 	if err = tx.Commit(ctx); err != nil {
@@ -419,6 +443,10 @@ func writeReviewedQuote(ctx context.Context, tx pgx.Tx, userID, keyID, offeringI
 	}
 	quote, fingerprint, err := pricing.NewBoundedQuote(contract, version, parameters, now, expires)
 	if err != nil {
+		var problem *pricing.ParameterError
+		if errors.As(err, &problem) {
+			return result, problem
+		}
 		return result, ErrCatalogInput
 	}
 	id, err := catalogUUID()
@@ -605,6 +633,27 @@ func readQuoteModelForIdentity(ctx context.Context, db quoteReader, query, model
 	return readReviewedQuoteModel(ctx, db, query, modelID, now)
 }
 
+// Older video activations stored duration shortcuts as an exhaustive list.
+// Keep other numeric dimensions, such as image counts and FPS, unchanged.
+func normalizeVideoDurationShortcuts(contract pricing.Contract) pricing.Contract {
+	if contract.FlexibleVideo {
+		return contract
+	}
+	spec, ok := contract.AllowedParameters["count"]
+	if !ok || len(spec.Numbers) == 0 {
+		return contract
+	}
+	contract.AllowedParameters = maps.Clone(contract.AllowedParameters)
+	spec.Minimum, spec.Maximum = slices.Min(spec.Numbers), slices.Max(spec.Numbers)
+	spec.Shortcuts = append([]uint64(nil), spec.Numbers...)
+	spec.Numbers, spec.Step = nil, 0
+	contract.AllowedParameters["count"] = spec
+	if contract.Unit == pricing.Second {
+		contract.FixedMaximum = spec.Maximum
+	}
+	return contract
+}
+
 func activationQuoteContract(activation Activation) (pricing.Contract, error) {
 	switch activation.Capability {
 	case "image_generation", "image_edit", "video_generation":
@@ -614,6 +663,9 @@ func activationQuoteContract(activation Activation) (pricing.Contract, error) {
 	contract, err := parseQuoteContract(activation.Constraints, activation.ID, activation.Price.Rule.Unit, activation.MaxPoints)
 	if err != nil {
 		return pricing.Contract{}, err
+	}
+	if activation.Capability == "video_generation" {
+		contract = normalizeVideoDurationShortcuts(contract)
 	}
 	contract.Configured = true
 	contract.CurrentConfiguration = activation.CurrentConfiguration
@@ -663,6 +715,9 @@ func readReviewedQuoteModel(ctx context.Context, db quoteReader, query, modelID 
 		version.RetiredAt = *retiredAt
 	}
 	contract, err = loadQuoteContract(constraints, reviewID, pricing.Unit(row.unit), row.maxPoints)
+	if row.capability == "video_generation" {
+		contract = normalizeVideoDurationShortcuts(contract)
+	}
 	if err != nil || validateQuoteContract(contract, version) != nil {
 		return pricing.Contract{}, pricing.Version{}, nil, ErrReviewUnavailable
 	}

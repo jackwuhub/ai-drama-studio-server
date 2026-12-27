@@ -39,10 +39,6 @@ type configuredRunner interface {
 	BindConfiguredProbeReceipt(context.Context, generation.OperatorProbePlan, string, string) error
 }
 
-type configuredSkillReader interface {
-	ConfiguredProbeSkillOptions(context.Context, string, string) (generation.OperatorProbeSkillOptions, error)
-}
-
 type Billing struct {
 	Status  string `json:"status"`
 	Consume string `json:"consume_usd,omitempty"`
@@ -76,7 +72,7 @@ type Receipt struct {
 	Route                *modeltemplate.Route                `json:"route,omitempty"`
 	Stream               *bool                               `json:"stream,omitempty"`
 	Connectivity         string                              `json:"connectivity_status,omitempty"`
-	SkillApplied         bool                                `json:"skill_applied,omitempty"`
+	LegacyPrivateOutput  bool                                `json:"skill_applied,omitempty"`
 }
 
 type journal struct {
@@ -145,7 +141,7 @@ func (s *Service) read(operator, id string) (journal, error) {
 	}
 	if s.active[id] == "" {
 		if !terminal(j.Status) && j.Status != generation.ProbeObservationPending {
-			if !j.SkillApplied {
+			if !j.LegacyPrivateOutput {
 				j.Diagnostic = &generation.OperatorProbeDiagnostic{Code: "OBSERVATION_INTERRUPTED"}
 			}
 			if j.TaskID != "" {
@@ -222,7 +218,7 @@ func (s *Service) Preview(operator, id string) ([]byte, string, time.Time, error
 	if err != nil {
 		return nil, "", time.Time{}, err
 	}
-	if j.SkillApplied || !j.MediaReady {
+	if j.LegacyPrivateOutput || !j.MediaReady {
 		return nil, "", time.Time{}, ErrNotFound
 	}
 	data, err := os.ReadFile(s.path(operator, id) + ".media")
@@ -244,16 +240,6 @@ func (s *Service) Options(ctx context.Context, model string) (generation.Configu
 	return runner.ConfiguredProbeOptions(ctx, model, "")
 }
 
-func (s *Service) SkillOptions(ctx context.Context, mode, stage string) (generation.OperatorProbeSkillOptions, error) {
-	runner, ok := s.Runner.(configuredSkillReader)
-	if !ok {
-		return generation.OperatorProbeSkillOptions{}, generation.ErrOperatorProbeSkillCatalog
-	}
-	return runner.ConfiguredProbeSkillOptions(ctx, mode, stage)
-}
-
-// StartConfigured binds the exact template revision, stream choice, parameters, and ordered
-// files per form field to the attempt. Only the digest goes into the journal.
 func (s *Service) StartConfigured(ctx context.Context, operator, key, model, mode string, input generation.ConfiguredProbeInput) (Receipt, error) {
 	if input.CandidateChannel != "" && input.Template == nil {
 		return Receipt{}, generation.ErrOperatorProbeInput
@@ -291,11 +277,10 @@ func configuredInputDigest(input generation.ConfiguredProbeInput) (string, error
 		Version          int64
 		Parameters       map[string]json.RawMessage
 		Files            map[string][][sha256.Size]byte
-		Template         *modeltemplate.Template        `json:",omitempty"`
-		Stream           *bool                          `json:",omitempty"`
-		Skill            *generation.OperatorProbeSkill `json:",omitempty"`
-		CandidateChannel string                         `json:",omitempty"`
-	}{input.TemplateVersion, input.Parameters, files, input.Template, input.Stream, input.Skill, input.CandidateChannel})
+		Template         *modeltemplate.Template `json:",omitempty"`
+		Stream           *bool                   `json:",omitempty"`
+		CandidateChannel string                  `json:",omitempty"`
+	}{input.TemplateVersion, input.Parameters, files, input.Template, input.Stream, input.CandidateChannel})
 	if err != nil {
 		return "", err
 	}
@@ -356,7 +341,6 @@ func (s *Service) start(ctx context.Context, operator, key, model, mode, digest 
 	} else {
 		j.TemplateVersion = input.TemplateVersion
 		j.UnsavedConfiguration = input.Template != nil
-		j.SkillApplied = input.Skill != nil
 		if generation.IsConfiguredTextProbeMode(mode) {
 			stream := input.Stream == nil || *input.Stream
 			if configured, available := plan.TextStreaming(); available {
@@ -434,7 +418,7 @@ func (s *Service) run(operator string, j journal, plan generation.OperatorProbeP
 	s.Runner.RunOperatorProbe(ctx, plan, func(u generation.OperatorProbeUpdate) {
 		// The model can echo or transform private instructions. Do not keep
 		// generated text, metadata-bearing media, or free-form result fields.
-		u = privateSkillUpdate(j.SkillApplied, u)
+		u = redactLegacyPrivateOutput(j.LegacyPrivateOutput, u)
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		if terminal(j.Status) || j.Status == generation.ProbeObservationPending { // finalized journal observations are immutable
@@ -481,7 +465,7 @@ func (s *Service) run(operator string, j journal, plan generation.OperatorProbeP
 	})
 }
 
-func privateSkillUpdate(applied bool, u generation.OperatorProbeUpdate) generation.OperatorProbeUpdate {
+func redactLegacyPrivateOutput(applied bool, u generation.OperatorProbeUpdate) generation.OperatorProbeUpdate {
 	if applied {
 		u.Text, u.Media, u.MIME, u.UpstreamStatus, u.Message = "", nil, "", "", ""
 		u.Diagnostic = nil

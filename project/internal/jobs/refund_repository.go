@@ -19,12 +19,16 @@ const postedChargeSQL = `(j.charged_points>0 AND EXISTS (
 	  FROM public.xiaoxiao_billing_adjustments x JOIN public.wallet_ledger a
 	    ON a.source_id=x.id AND a.entry_type='generation_statement_adjustment' AND a.user_id=j.user_id
 	  WHERE x.job_id=j.id
-	),0)=j.charged_points))`
+	),0)+COALESCE((SELECT sum(greatest(-(a.delta_available+a.delta_reserved),0))
+	  FROM public.wallet_ledger a WHERE a.entry_type='generation_aicost_adjustment' AND a.user_id=j.user_id
+	  AND to_jsonb(a)->>'settled_ledger_job_id'=j.id::text),0)=j.charged_points))`
 
 // A posted charge is the platform's verified billing evidence. Operator
 // refunds do not require a separate upstream refund.
 const verifiedPostedChargeSQL = `(` + postedChargeSQL + ` AND
-    (to_jsonb(j)->>'error_code') IS DISTINCT FROM '` + jobstate.SettlementAbortedCode + `')`
+    (to_jsonb(j)->>'error_code') IS DISTINCT FROM '` + jobstate.SettlementAbortedCode + `'
+    AND NOT EXISTS (SELECT 1 FROM public.upstream_calls c WHERE c.job_id=j.id AND c.sequence_no=1
+      AND to_jsonb(c)->>'aicost_credential_ref' IS NOT NULL AND c.reconciliation_status<>'matched'))`
 
 type refundRepository struct{ tx pgx.Tx }
 

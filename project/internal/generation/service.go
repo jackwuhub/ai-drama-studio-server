@@ -25,7 +25,6 @@ import (
 	"ai-drama-studio-server/internal/pricing"
 	"ai-drama-studio-server/internal/requestdiag"
 	"ai-drama-studio-server/internal/requestlimit"
-	"ai-drama-studio-server/internal/skills"
 	"ai-drama-studio-server/internal/tempassets"
 	"ai-drama-studio-server/internal/textstream"
 	"ai-drama-studio-server/internal/upstream"
@@ -38,7 +37,6 @@ import (
 var (
 	ErrServiceUnavailable = errors.New("generation service unavailable")
 	ErrReconciliation     = errors.New("generation awaits reconciliation")
-	ErrValidationSkill    = errors.New("validation skill unavailable")
 )
 
 type Service struct {
@@ -51,10 +49,11 @@ type Service struct {
 	Media           MediaUpstream
 	Text            *textstream.Client
 	Ledger          UsageLedger
-	Manuals         *skills.ManualStore
 	CredentialScope string
 	Exits           map[string]UpstreamClients
 	XiaoxiaoOnly    bool
+	// Opt in to the new, exact AICost scope without reopening retired exits.
+	AICostEnabled bool
 	// OperatorProbeQuotaPerUSD is the configured diagnostic exit's ledger
 	// conversion; publication tests read the exact saved price conversion.
 	OperatorProbeQuotaPerUSD uint64
@@ -91,6 +90,8 @@ type UpstreamClients struct {
 	Ledger              UsageLedger
 	XiaoxiaoStatement   XiaoxiaoStatementReader
 	XiaoxiaoQuotaPerCNY uint64
+	AICostCredentialRef string
+	AICostBillingLedger AICostBillingLedger
 	Visibility          interface {
 		FetchModelIDs(context.Context) ([]string, error)
 	}
@@ -133,7 +134,7 @@ type XiaoxiaoStatementReader interface {
 }
 
 func (s *Service) upstreamClients(scope string) (UpstreamClients, bool) {
-	if s.XiaoxiaoOnly && scope != models.XiaoxiaoCatalogScope {
+	if !s.allowsRuntimeScope(scope) {
 		return UpstreamClients{}, false
 	}
 	if clients, ok := s.Exits[scope]; ok && scope != "" {
@@ -155,41 +156,28 @@ func (s *Service) upstreamClients(scope string) (UpstreamClients, bool) {
 	return UpstreamClients{}, false
 }
 
-type SkillContext struct {
-	Stage       string   `json:"stage"`
-	Phase       string   `json:"phase,omitempty"`
-	Profile     string   `json:"profile,omitempty"`
-	Episode     int      `json:"episode,omitempty"`
-	SourceMode  string   `json:"source_mode,omitempty"`
-	StoryStyle  string   `json:"story_style,omitempty"`
-	CinemaStyle string   `json:"cinema_style,omitempty"`
-	OptionIDs   []string `json:"option_ids,omitempty"`
-	AssetKind   string   `json:"asset_kind,omitempty"`
+func (s *Service) allowsRuntimeScope(scope string) bool {
+	if scope == models.AICostCatalogScope {
+		return s.AICostEnabled
+	}
+	return !s.XiaoxiaoOnly || scope == models.XiaoxiaoCatalogScope
 }
 
 type SubmitRequest struct {
 	recognitionKey                                              string
-	autoContinuity                                              bool
 	UserID, KeyID, ModelID, Capability, QuoteID, IdempotencyKey string
 	AcceptedModel                                               models.AcceptedModel `json:"-"` // ModelID remains the fingerprint input.
 	Body                                                        json.RawMessage
-	Skill                                                       *SkillContext
-	CreativeContext                                             *CreativeContext
 	// TextProtocol selects the standard API Gateway input/output; empty keeps the platform API unchanged.
 	TextProtocol TextProtocol
 	// TextProtocolJob runs after committing admission and before dispatch.
 	TextProtocolJob func(jobID string)
-	// TextSkillManifest reports the assembled art identity before any response
-	// bytes are written. Values contain only the selected medium identity.
-	TextSkillManifest func(map[string]string)
 	// TextOutputCapped reports the applied Chat limit after admission commits.
 	TextOutputCapped func(limit uint64)
 	// TextStreamBytesWritten reports downstream body bytes when the emitter can
 	// consume a frame without writing it (for example, a filtered usage event).
 	// Without it, a successful streaming emitter call must forward the frame.
 	TextStreamBytesWritten func() int
-	// ValidationSkillID selects a Skill only for a new operator validation job.
-	ValidationSkillID      string
 	autoQuote              bool
 	rawMedia               RawMediaProtocol
 	rawMediaPassthrough    bool
@@ -533,26 +521,7 @@ func constrainChatOutput(body map[string]json.RawMessage, limit uint64, clamp bo
 
 func prepareGeneration(req SubmitRequest) (map[string]json.RawMessage, PostpayRequest, error) {
 	var body map[string]json.RawMessage
-	if req.Skill != nil && !skillStageMatchesCapability(req.Capability, req.Skill.Stage) {
-		return nil, PostpayRequest{}, ErrStoreInput
-	}
-	if req.Skill != nil && (req.Skill.Profile != "" || req.Skill.Episode != 0) &&
-		(!skills.ValidSkillInvocation(req.Skill.Profile, req.Skill.Stage, req.Skill.Phase, req.Skill.SourceMode, req.Skill.Episode) || req.Capability != "text") {
-		return nil, PostpayRequest{}, ErrStoreInput
-	}
-	if req.Skill != nil && req.Capability != "text" && (req.Skill.Phase != "" || req.Skill.SourceMode != "" || req.Skill.StoryStyle != "" || req.Skill.CinemaStyle != "") {
-		return nil, PostpayRequest{}, ErrStoreInput // media uses option IDs, not legacy text overrides
-	}
-	if req.ValidationSkillID != "" && (!storeUUID.MatchString(req.ValidationSkillID) || req.KeyID != "" || req.Skill != nil) {
-		return nil, PostpayRequest{}, ErrStoreInput
-	}
-	if req.CreativeContext != nil && (req.TextProtocol != TextOpenAI || req.Capability != "text" || !req.CreativeContext.Valid() ||
-		(req.Skill != nil && (req.CreativeContext.Stage != "" && req.CreativeContext.Stage != req.Skill.Stage ||
-			req.CreativeContext.Phase != "" && req.Skill.Phase != "" && req.CreativeContext.Phase != req.Skill.Phase ||
-			req.CreativeContext.Episode != 0 && req.Skill.Episode != 0 && req.CreativeContext.Episode != req.Skill.Episode))) {
-		return nil, PostpayRequest{}, ErrStoreInput
-	}
-	if req.TextProtocol != "" && (req.Capability != "text" || req.KeyID == "" || req.ValidationSkillID != "" ||
+	if req.TextProtocol != "" && (req.Capability != "text" || req.KeyID == "" ||
 		!validTextProtocol(req.TextProtocol)) {
 		return nil, PostpayRequest{}, ErrStoreInput
 	}
@@ -596,7 +565,7 @@ func prepareGeneration(req SubmitRequest) (map[string]json.RawMessage, PostpayRe
 	endpoint := req.Capability
 	upscale := req.AcceptedModel.VideoUpscale(req.ModelID)
 	if upscale != "" && (req.rawMedia != RawVideo || req.Capability != "video_generation" || req.KeyID == "" ||
-		req.QuoteID != "" || req.Skill != nil || req.ValidationSkillID != "" || len(req.videoFiles) != 1) {
+		req.QuoteID != "" || len(req.videoFiles) != 1) {
 		return nil, PostpayRequest{}, ErrStoreInput
 	}
 	switch req.Capability {
@@ -676,18 +645,14 @@ func prepareGeneration(req SubmitRequest) (map[string]json.RawMessage, PostpayRe
 		return nil, PostpayRequest{}, ErrAdmission
 	}
 	intent := struct {
-		Model, Capability   string
-		Body                map[string]json.RawMessage
-		Skill               *SkillContext            `json:"skill,omitempty"`
-		CreativeContext     *CreativeContext         `json:"context_attributes,omitempty"`
-		ContextPathsPresent bool                     `json:"context_paths_present,omitempty"`
-		ValidationSkillID   string                   `json:"validation_skill_id,omitempty"`
-		TextProtocol        TextProtocol             `json:"text_protocol,omitempty"`
-		RawMedia            RawMediaProtocol         `json:"raw_media_protocol,omitempty"`
-		VideoFiles          []videoUploadFingerprint `json:"video_files,omitempty"`
-		RawGeminiImage      json.RawMessage          `json:"raw_gemini_image,omitempty"`
-		RawVideoForm        bool                     `json:"raw_video_form,omitempty"`
-	}{Model: req.ModelID, Capability: req.Capability, Body: body, Skill: req.Skill, CreativeContext: req.CreativeContext, ContextPathsPresent: req.CreativeContext != nil && req.CreativeContext.SkillPaths != nil, ValidationSkillID: req.ValidationSkillID, TextProtocol: req.TextProtocol, RawMedia: req.rawMedia, VideoFiles: fingerprintVideoUploads(req.videoFiles), RawGeminiImage: req.rawGeminiImageBody, RawVideoForm: req.rawVideoFormExtensions && len(req.videoFiles) == 0}
+		Model, Capability string
+		Body              map[string]json.RawMessage
+		TextProtocol      TextProtocol             `json:"text_protocol,omitempty"`
+		RawMedia          RawMediaProtocol         `json:"raw_media_protocol,omitempty"`
+		VideoFiles        []videoUploadFingerprint `json:"video_files,omitempty"`
+		RawGeminiImage    json.RawMessage          `json:"raw_gemini_image,omitempty"`
+		RawVideoForm      bool                     `json:"raw_video_form,omitempty"`
+	}{Model: req.ModelID, Capability: req.Capability, Body: body, TextProtocol: req.TextProtocol, RawMedia: req.rawMedia, VideoFiles: fingerprintVideoUploads(req.videoFiles), RawGeminiImage: req.rawGeminiImageBody, RawVideoForm: req.rawVideoFormExtensions && len(req.videoFiles) == 0}
 	digestIntent := func() string {
 		canonical, _ := json.Marshal(intent)
 		digest := sha256.Sum256(canonical)
@@ -758,105 +723,7 @@ func decodeRawImageReferences(single, multiple json.RawMessage) ([]upstreammedia
 	return result, nil
 }
 
-func skillStageMatchesCapability(capability, stage string) bool {
-	switch capability {
-	case "text":
-		return stage != "" // The text assembler validates the complete stage contract.
-	case "image_generation", "image_edit":
-		return stage == "asset_prompt"
-	case "video_generation":
-		return stage == "video_prompt"
-	}
-	return false
-}
-
-func applyMediaSkill(ctx context.Context, manuals stageAssembler, body map[string]json.RawMessage, skill SkillContext, trace *skills.SkillTrace) error {
-	var original string
-	if json.Unmarshal(body["prompt"], &original) != nil || strings.TrimSpace(original) == "" {
-		return ErrStoreInput
-	}
-	// Media gateways have no system-message role. Use the same validated stage
-	// and versioned documents, but send their composition only to the model.
-	assembled, err := manuals.AssembleTextSystem(ctx, skills.StageRequest{
-		Stage: skill.Stage, OptionIDs: skill.OptionIDs, AssetKind: skill.AssetKind, Trace: trace,
-		HardRules: "\n\n本次任务直接生成媒体。以下是实际生成描述；只参考与此任务相关的风格和规则，不输出文档或解释。\n\n" + original,
-	})
-	if errors.Is(err, skills.ErrInvalidManual) {
-		return ErrStoreInput
-	}
-	if errors.Is(err, skills.ErrWailsOptionUnavailable) {
-		return err
-	}
-	if err != nil || strings.TrimSpace(assembled) == "" {
-		return ErrServiceUnavailable
-	}
-	body["prompt"], _ = json.Marshal(assembled)
-	return nil
-}
-
-func applySkill(ctx context.Context, manuals stageAssembler, body map[string]json.RawMessage, skill SkillContext, trace *skills.SkillTrace) error {
-	var messages []json.RawMessage
-	if json.Unmarshal(body["messages"], &messages) != nil || skill.Stage == "" {
-		return ErrStoreInput
-	}
-	var story strings.Builder
-	for _, raw := range messages {
-		var message struct {
-			Role    string          `json:"role"`
-			Content json.RawMessage `json:"content"`
-		}
-		if json.Unmarshal(raw, &message) != nil || message.Role == "" {
-			return ErrStoreInput
-		}
-		if message.Role == "user" {
-			var text string
-			if json.Unmarshal(message.Content, &text) == nil {
-				story.WriteString(text)
-				story.WriteByte('\n')
-			}
-		}
-	}
-	prompt, err := assembleTextSkill(ctx, manuals, skill, story.String(), trace)
-	if err != nil {
-		return err
-	}
-	if prompt == "" {
-		return nil
-	}
-	system, _ := json.Marshal(map[string]string{"role": "system", "content": prompt})
-	body["messages"], _ = json.Marshal(append([]json.RawMessage{system}, messages...))
-	return nil
-}
-
-func assembleTextSkill(ctx context.Context, manuals stageAssembler, skill SkillContext, story string, trace *skills.SkillTrace) (string, error) {
-	prompt, err := manuals.AssembleTextSystem(ctx, skills.StageRequest{
-		Stage: skill.Stage, Phase: skill.Phase, Profile: skill.Profile, Episode: skill.Episode, SourceMode: skill.SourceMode, StoryStyle: skill.StoryStyle,
-		CinemaStyle: skill.CinemaStyle, StoryText: story,
-		OptionIDs: skill.OptionIDs, AssetKind: skill.AssetKind, Trace: trace,
-	})
-	if errors.Is(err, skills.ErrInvalidManual) {
-		return "", ErrStoreInput
-	}
-	if errors.Is(err, skills.ErrWailsOptionUnavailable) {
-		return "", err
-	}
-	if err == nil && prompt == "" && skill.Profile == skills.WailsRemoteProfile && skill.Stage == "storyboard" && skill.Phase == "draft" {
-		return "", nil
-	}
-	if err != nil || strings.TrimSpace(prompt) == "" {
-		return "", ErrServiceUnavailable
-	}
-	return prompt, nil
-}
-
 func (s *Service) Submit(ctx context.Context, req SubmitRequest, emit func([]byte) error) (SubmitResult, error) {
-	if s != nil && s.DB != nil && needsContinuityRecognition(req) {
-		matched, err := s.recognizeContinuity(ctx, req, emit)
-		if err != nil {
-			return SubmitResult{}, err
-		}
-		req.autoContinuity = matched
-	}
 	return s.submit(ctx, nil, req, emit)
 }
 
@@ -867,16 +734,6 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 	body, admission, err := prepareGeneration(req)
 	if err != nil {
 		return SubmitResult{}, err
-	}
-	if req.CreativeContext != nil {
-		stage := req.CreativeContext.Stage
-		if stage == "" && req.Skill != nil {
-			stage = req.Skill.Stage
-		}
-		req.CreativeContext, err = resolveWailsContext(req.CreativeContext, stage)
-		if err != nil {
-			return SubmitResult{}, err
-		}
 	}
 	var referenceSnapshots map[string][]byte
 	if admission.referenceVideoPresent {
@@ -909,6 +766,9 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 				}
 			}
 		}
+	}
+	if exit, ok := s.upstreamClients(models.AICostCatalogScope); ok && exit.AICostBillingLedger != nil {
+		admission.aicostCredentialRef = exit.AICostCredentialRef
 	}
 	var reference []byte
 	var extension string
@@ -961,32 +821,25 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 		if err != nil {
 			return SubmitResult{}, err
 		}
-		if s.XiaoxiaoOnly && d.Scope != models.XiaoxiaoCatalogScope {
+		if !s.allowsRuntimeScope(d.Scope) {
 			return SubmitResult{}, ErrAdmission
 		}
 		return d.result(true), nil
 	}
-	if req.recognitionKey != "" {
-		if err := r.attachContinuityChild(ctx, req.recognitionKey, job.JobID); err != nil {
-			return SubmitResult{}, err
-		}
-	}
-	if s.XiaoxiaoOnly && job.CredentialScope != models.XiaoxiaoCatalogScope ||
+	if !s.allowsRuntimeScope(job.CredentialScope) ||
 		job.CredentialScope == models.XiaoxiaoCatalogScope && job.xiaoxiaoTerms == nil {
 		return SubmitResult{}, ErrAdmission
-	}
-	var validationPrompt string
-	if req.ValidationSkillID != "" {
-		validationPrompt, err = readValidationSkill(ctx, tx, req.ValidationSkillID, job.Price.OfferingID, req.Capability)
-		if err != nil {
-			return SubmitResult{}, err
-		}
 	}
 	d := dispatchRecord{JobID: job.JobID, CallID: job.CallID, Capability: req.Capability, Model: job.UpstreamModel,
 		Scope: job.CredentialScope, Catalog: job.catalogModel, Constraints: job.constraints, Status: "submitting",
 		LedgerPriced: job.priceSource.PriceMultiplier != "" && job.priceSource.BillingMode != models.BillingResponseUsage,
 		BillingMode:  job.priceSource.BillingMode, XiaoxiaoTerms: job.xiaoxiaoTerms}
 	contract, upstreamPrice, err := readContract(d)
+	if aicostDirectMedia(d) && (req.rawMedia == RawGeminiImage || rawStringIn(body["response_format"], "b64_json")) {
+		// AICost delivery is URL-only. Do not incur an upstream charge for a
+		// response contract this route cannot deliver without copying bytes.
+		return SubmitResult{}, ErrAdmission
+	}
 	responseBilling := contract.BillingMode == models.BillingResponseUsage
 	statementBilling := contract.XiaoxiaoStatement != nil
 	contract.ResponseUnit = job.Price.Rule.Unit
@@ -1014,7 +867,7 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 		if err := validateVideoSettings(body); err != nil {
 			return SubmitResult{}, err
 		}
-		if err := bindVideoPrompt(body, contract, req.Skill != nil); err != nil {
+		if err := bindVideoPrompt(body, contract); err != nil {
 			return SubmitResult{}, err
 		}
 	}
@@ -1112,59 +965,6 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 	if !ok || statementBilling && clients.XiaoxiaoStatement == nil || !responseBilling && !statementBilling && clients.Ledger == nil || (d.Capability == "text" && clients.Text == nil) ||
 		(d.Capability != "text" && clients.Media == nil) {
 		return SubmitResult{}, ErrServiceUnavailable
-	}
-	var skillTrace skills.SkillTrace
-	if req.CreativeContext != nil || req.Skill != nil && req.TextProtocol != "" {
-		skillTrace.EnableContextManifest()
-	}
-	// An explicitly supplied path list is authoritative, including an empty
-	// list. The legacy Skill still supplies stage metadata.
-	useLegacySkill := req.Skill != nil && (req.CreativeContext == nil || req.CreativeContext.SkillPaths == nil)
-	if useLegacySkill {
-		if s.Manuals == nil {
-			return SubmitResult{}, ErrServiceUnavailable
-		}
-		if err := applyGenerationSkill(ctx, skills.ManualStore{DB: tx}, body, req, &skillTrace); err != nil {
-			return SubmitResult{}, err
-		}
-	}
-	if req.autoContinuity {
-		if err := prependSkillInstruction(body, req.TextProtocol, continuityInstruction); err != nil {
-			return SubmitResult{}, err
-		}
-	}
-	if req.CreativeContext != nil {
-		if len(req.CreativeContext.SkillPaths) > 0 && s.Manuals == nil {
-			return SubmitResult{}, ErrServiceUnavailable
-		}
-		stage := req.CreativeContext.Stage
-		if stage == "" && req.Skill != nil {
-			stage = req.Skill.Stage
-		}
-		if err := applyCreativeContext(ctx, skills.ManualStore{DB: tx}, body, req.CreativeContext, stage, &skillTrace); err != nil {
-			return SubmitResult{}, err
-		}
-		// A successful context request must be able to return its receipt.
-		if len(skillTrace.ManifestHeaders()) == 0 {
-			return SubmitResult{}, ErrStoreInput
-		}
-	}
-	if req.Skill != nil && req.TextProtocol != "" && len(skillTrace.ManifestHeaders()) == 0 {
-		return SubmitResult{}, ErrStoreInput
-	}
-	if req.ValidationSkillID != "" {
-		if req.Capability == "text" {
-			var messages []json.RawMessage
-			if json.Unmarshal(body["messages"], &messages) != nil {
-				return SubmitResult{}, ErrStoreInput
-			}
-			system, _ := json.Marshal(map[string]string{"role": "system", "content": validationPrompt})
-			body["messages"], _ = json.Marshal(append([]json.RawMessage{system}, messages...))
-		} else {
-			var userPrompt string
-			_ = json.Unmarshal(body["prompt"], &userPrompt)
-			body["prompt"], _ = json.Marshal(validationPrompt + "\n\n" + userPrompt)
-		}
 	}
 	body["model"], _ = json.Marshal(job.UpstreamModel)
 	if d.Scope == models.XiaoxiaoCatalogScope && d.Capability != "text" && !req.rawMediaPassthrough {
@@ -1300,9 +1100,9 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 		if err != nil {
 			return SubmitResult{}, err
 		}
-	} else if contract.ImageWireProtocol == "gemini_generate_content" && geminiImageHasNonDefaultOptions(body) {
+	} else if contract.ImageWireProtocol == "gemini_generate_content" && (d.Scope == models.AICostCatalogScope || geminiImageHasNonDefaultOptions(body)) {
 		nativeGemini, _ = clients.Media.(geminiImageNativeAdmissionUpstream)
-		if nativeGemini == nil || !nativeGemini.SupportsGeminiImage(job.UpstreamModel, len(reference) > 0) {
+		if nativeGemini == nil || d.Scope != models.AICostCatalogScope && !nativeGemini.SupportsGeminiImage(job.UpstreamModel, len(reference) > 0) {
 			return SubmitResult{}, ErrAdmission
 		}
 		geminiPayload, err = configuredGeminiImagePayload(body, reference)
@@ -1330,22 +1130,6 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 			return SubmitResult{}, ErrStoreInput
 		}
 	}
-	if req.CreativeContext != nil && len(req.CreativeContext.SkillPaths) > 0 {
-		stage := req.CreativeContext.Stage
-		if stage == "" && req.Skill != nil {
-			stage = req.Skill.Stage
-		}
-		if err := skills.SaveSkillRun(ctx, tx, skills.SkillRun{JobID: job.JobID, Stage: stage, SkillTrace: skillTrace}); err != nil {
-			return SubmitResult{}, err
-		}
-	}
-	if useLegacySkill {
-		if err := skills.SaveSkillRun(ctx, tx, skills.SkillRun{
-			JobID: job.JobID, Stage: req.Skill.Stage, OptionIDs: req.Skill.OptionIDs, AssetKind: req.Skill.AssetKind, SkillTrace: skillTrace,
-		}); err != nil {
-			return SubmitResult{}, err
-		}
-	}
 	if err := tx.Commit(ctx); err != nil {
 		// The commit result may be unknown. Retain inputs until the normal
 		// lifecycle check can determine whether the durable task exists.
@@ -1357,11 +1141,6 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 	keepStagedInputs = true
 	if req.TextProtocol != "" && req.TextProtocolJob != nil {
 		req.TextProtocolJob(d.JobID)
-	}
-	if req.TextProtocol != "" && (req.Skill != nil || req.CreativeContext != nil) && req.TextSkillManifest != nil {
-		if headers := skillTrace.ManifestHeaders(); len(headers) != 0 {
-			req.TextSkillManifest(headers)
-		}
 	}
 	if outputCapped && req.TextOutputCapped != nil {
 		req.TextOutputCapped(contract.MaxOutputTokens)
@@ -1383,6 +1162,11 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 	defer cancel()
 	if contract.ChannelMapping != nil {
 		work = channelmap.With(work, *contract.ChannelMapping)
+	} else if d.Scope == models.AICostCatalogScope {
+		work = channelmap.With(work, channelmap.Config{Version: 1})
+	}
+	if aicostDirectMedia(d) {
+		work = upstreammedia.WithAnonymousResultURL(work)
 	}
 	if req.rawMediaPassthrough {
 		work = upstreammedia.WithImageBatch(work, 16)
@@ -1411,8 +1195,8 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 	var textOutputErr error
 	var upstreamStatus, failureCode string
 	var textResponseSeen, textDeliveryFailed, runningRecorded bool
-	if d.Capability != "text" && s.ResultAssets != nil {
-		s.recordProgress(work, d.JobID, "generating", nil, true)
+	if d.Capability != "text" && (s.ResultAssets != nil || aicostDirectMedia(d)) {
+		s.recordProgress(work, d.JobID, "generating", nil, !aicostDirectMedia(d))
 	}
 	switch d.Capability {
 	case "text":
@@ -1568,7 +1352,7 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 		}
 	}
 	var imageHostingFailed bool
-	if submitErr == nil && (d.Capability == "image_generation" || d.Capability == "image_edit") {
+	if submitErr == nil && !aicostDirectMedia(d) && (d.Capability == "image_generation" || d.Capability == "image_edit") {
 		if stored, storeErr := s.storeGeneratedImages(work, req.UserID, d.JobID, img); storeErr == nil {
 			img = stored
 		} else {
@@ -1606,7 +1390,7 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 	// Preserve the verified image response before downloading its resources.
 	// The same pending record lets billing proceed and delivery retry independently.
 	var pendingImage *observedGeneration
-	if observation != nil && (d.Capability == "image_generation" || d.Capability == "image_edit") {
+	if observation != nil && !aicostDirectMedia(d) && (d.Capability == "image_generation" || d.Capability == "image_edit") {
 		sources := imageSources(img)
 		if len(sources) == 0 || len(sources) > 16 {
 			observation, observationErr = nil, ErrEvidence
@@ -1637,7 +1421,7 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 			}
 		}
 	}
-	if statementBilling && observation != nil && !observation.ImageCachePending {
+	if (statementBilling || d.Scope == models.AICostCatalogScope) && observation != nil && !observation.ImageCachePending {
 		// Delivery is complete even while the statement is still pending.
 		d.Status, callStatus = string(Succeeded), "succeeded"
 	}
@@ -1726,10 +1510,12 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 		return result, textOutputErr
 	}
 	result.TextProtocolComplete = text.Complete
-	if observation != nil && !observation.ImageCachePending {
+	if observation != nil && aicostDirectMedia(d) {
+		result.ImageURLs = aicostDirectURLs(d, *observation, time.Now())
+	} else if observation != nil && !observation.ImageCachePending {
 		result.ImageURLs = append(result.ImageURLs, observation.HostedImages...)
 	}
-	if observation != nil && !observation.ImageCachePending &&
+	if observation != nil && !aicostDirectMedia(d) && !observation.ImageCachePending &&
 		(req.rawMedia == RawImageGeneration || req.rawMedia == RawImageEdit) {
 		var options map[string]json.RawMessage
 		_ = json.Unmarshal(req.Body, &options)
@@ -1747,6 +1533,9 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 		}
 	}
 	if observation != nil && !observation.ImageCachePending && observation.InlineResponse {
+		result.InlineImage = img.ImageBytes()
+	}
+	if observation != nil && aicostHostedGemini(d) && req.rawMedia == RawGeminiImage && !observation.ImageCachePending {
 		result.InlineImage = img.ImageBytes()
 	}
 	// The durable observation is picked up by the reconciliation worker.
@@ -1786,6 +1575,30 @@ func synchronousObservation(d dispatchRecord, contract dispatchContract, rule pr
 			observation.UsageUnavailable = err != nil
 		}
 	case "image_generation", "image_edit":
+		if aicostDirectMedia(d) {
+			if img.ResultReference() == "" && d.TaskID != "" {
+				return nil, nil // Poll the bound async task; do not infer completion.
+			}
+			o, err := aicostImageObservation(d, rule.Unit, img)
+			if err != nil {
+				return nil, err
+			}
+			return &o, nil
+		}
+		if aicostHostedGemini(d) {
+			// storeGeneratedImages has validated and stored the inline image.
+			data := img.ImageBytes()
+			mime, err := media.ValidateImage(data)
+			if err != nil || img.ResultReference() == "" || len(img.AdditionalImages()) != 0 {
+				return nil, ErrEvidence
+			}
+			o := observedGeneration{Reference: img.ResultReference(), Usage: pricing.Usage{Requests: 1}}
+			o.ResultWidth, o.ResultHeight = media.ImageSize(data, mime)
+			if rule.Unit == pricing.Image {
+				o.Usage = pricing.Usage{Images: 1}
+			}
+			return &o, nil
+		}
 		if img.ResultReference() == "" && len(img.ImageBytes()) == 0 {
 			if d.TaskID == "" {
 				return nil, ErrEvidence
@@ -1875,18 +1688,25 @@ func (s *Service) lookup(ctx context.Context, userID, keyID, jobID string, conte
 		return dispatchRecord{}, err
 	}
 	defer tx.Rollback(context.WithoutCancel(ctx))
-	internal, err := (repository{tx: tx}).isContinuityChild(ctx, jobID)
-	if err != nil {
-		return dispatchRecord{}, err
-	}
-	if internal {
-		return dispatchRecord{}, jobs.ErrNotFound
-	}
 	return (repository{tx: tx}).readDispatch(ctx, userID, keyID, jobID, content)
 }
 
 func (d dispatchRecord) result(replayed bool) SubmitResult {
 	result := SubmitResult{JobID: d.JobID, Status: d.Status, Replayed: replayed}
+	if aicostDirectMedia(d) {
+		var observation observedGeneration
+		if json.Unmarshal(d.Observation, &observation) == nil {
+			if links := aicostDirectURLs(d, observation, time.Now()); len(links) != 0 {
+				result.Output = json.RawMessage(`{"download_available":true}`)
+				if d.Capability == "video_generation" {
+					result.VideoURL = links[0]
+				} else {
+					result.ImageURLs = links
+				}
+			}
+		}
+		return result
+	}
 	if d.Downloadable {
 		result.Output = json.RawMessage(`{"download_available":true}`)
 		if d.Capability == "image_generation" || d.Capability == "image_edit" {

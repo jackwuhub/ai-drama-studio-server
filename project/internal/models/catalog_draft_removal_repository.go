@@ -28,24 +28,29 @@ func (s CatalogStore) RemoveOperatorDraft(ctx context.Context, operator, offerin
 }
 
 func (r pgCatalogRepository) removeDraft(ctx context.Context, operator, offering string) error {
-	return r.removeDraftForScope(ctx, operator, offering, false)
+	return r.removeDraftForScope(ctx, operator, offering, "")
 }
 
 func (s CatalogStore) RemoveOperatorXiaoxiaoDraft(ctx context.Context, operator, offering string) error {
 	if !validCatalogUUID(offering) {
 		return ErrCatalogInput
 	}
-	r, err := s.xiaoxiaoOperator(ctx, operator)
+	r, err := s.operatorCatalogRepository(ctx, operator)
 	if err != nil {
 		return err
 	}
-	return r.removeDraftForScope(ctx, operator, offering, true)
+	return r.removeDraftForScope(ctx, operator, offering, XiaoxiaoCatalogScope)
 }
 
-func (r pgCatalogRepository) removeDraftForScope(ctx context.Context, operator, offering string, xiaoxiaoOnly bool) error {
+func (r pgCatalogRepository) removeDraftForScope(ctx context.Context, operator, offering, scope string) error {
 	err := pgx.BeginTxFunc(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
-		if xiaoxiaoOnly {
+		switch scope {
+		case XiaoxiaoCatalogScope:
 			if err := lockXiaoxiaoOffering(ctx, tx, offering); err != nil {
+				return err
+			}
+		case AICostCatalogScope:
+			if err := lockAICostOperatorOffering(ctx, tx, offering); err != nil {
 				return err
 			}
 		}

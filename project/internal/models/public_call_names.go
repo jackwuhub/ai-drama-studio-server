@@ -93,7 +93,8 @@ func (s PublicStore) ResolveAcceptedModel(ctx context.Context, input string) (Ac
 	if err != nil || !validCatalogUUID(target.OfferingID) || !validIdentifier(target.LegacyID, 160) || target.CallName != input {
 		return AcceptedModel{}, ErrCatalogStorage
 	}
-	if s.repo.xiaoxiaoOnly && scope != XiaoxiaoCatalogScope {
+	if scope == AICostCatalogScope && !aicostRuntimeEnabled(ctx) ||
+		s.repo.xiaoxiaoOnly && scope != XiaoxiaoCatalogScope && scope != AICostCatalogScope {
 		return AcceptedModel{}, ErrPublicModelNotFound
 	}
 	if scope == AICostPrimaryScope {

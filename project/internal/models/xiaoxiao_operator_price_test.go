@@ -80,7 +80,7 @@ func TestXiaoxiaoConfigurationProjectsOnlyExecutableOptions(t *testing.T) {
 		for input, valid := range map[string]bool{
 			`{"count":4,"resolution":"480p","aspect_ratio":"1:1"}`:   true,
 			`{"count":30,"resolution":"480p","aspect_ratio":"9:16"}`: true,
-			`{"count":19,"resolution":"480p","aspect_ratio":"9:16"}`: false,
+			`{"count":19,"resolution":"480p","aspect_ratio":"9:16"}`: true,
 			`{"count":18,"resolution":"720p","aspect_ratio":"9:16"}`: false,
 			`{"count":18,"resolution":"480p","aspect_ratio":"16:9"}`: false,
 		} {
@@ -91,7 +91,7 @@ func TestXiaoxiaoConfigurationProjectsOnlyExecutableOptions(t *testing.T) {
 		for _, invalid := range []string{
 			`{"name":"duration_seconds","type":"integer","minimum":3}`,
 			`{"name":"duration_seconds","type":"integer","maximum":31}`,
-			`{"name":"duration_seconds","type":"integer","minimum":4,"maximum":30,"step":3,"default":5}`,
+			`{"name":"duration_seconds","type":"integer","minimum":4,"maximum":30,"step":3,"default":31}`,
 			`{"name":"duration_seconds","type":"integer","allowed_values":[4,4]}`,
 			`{"name":"aspect_ratio","type":"enum","options":["adaptive"]}`,
 			`{"name":"resolution","type":"enum","options":["480p","720p"]}`,

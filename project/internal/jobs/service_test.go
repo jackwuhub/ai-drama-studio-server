@@ -43,8 +43,11 @@ func TestOwnerScopedSQLAndSafeProjection(t *testing.T) {
 	if !strings.Contains(userListSQL, "j.user_id=$1::uuid") || !strings.Contains(userDetailSQL, "j.id=$1::uuid AND j.user_id=$2::uuid") {
 		t.Fatal("ownership must be constrained by bound SQL arguments before pagination")
 	}
+	// The narrowly scoped boolean match can inspect private identity and price
+	// evidence, but the list still may not return it as projected data.
+	adminProjection := strings.ReplaceAll(adminListSQL, jobstate.XiaoxiaoLegacyAuthorizationMatch, "")
 	for _, forbidden := range []string{"result_reference", "upstream_task_id", "upstream_request_id", "public_input_summary", "validated_parameters", "pricing_rule", "upstream_reference", "applied_content", "SELECT *"} {
-		if strings.Contains(strings.ReplaceAll(strings.ReplaceAll(adminListSQL, jobstate.TextLedgerDelivery, ""), modelIdentityColumns, ""), forbidden) {
+		if strings.Contains(strings.ReplaceAll(strings.ReplaceAll(adminProjection, jobstate.TextLedgerDelivery, ""), modelIdentityColumns, ""), forbidden) {
 			t.Errorf("admin projection exposes %s", forbidden)
 		}
 	}

@@ -416,6 +416,18 @@ func allowedMIME(name, mime string) bool {
 	return false
 }
 func validateField(f Field) error {
+	if f.Name == "duration_seconds" && f.Type == "integer" {
+		seen := map[float64]bool{}
+		if len(f.AllowedValues) > 64 {
+			return invalid(f.Name, "时长快捷选项过多")
+		}
+		for _, n := range f.AllowedValues {
+			if n < 1 || n > 1e9 || n != math.Trunc(n) || math.IsNaN(n) || seen[n] {
+				return invalid(f.Name, "时长快捷选项无效或重复")
+			}
+			seen[n] = true
+		}
+	}
 	f = effectiveField(f)
 	switch f.Type {
 	case "text", "boolean", "enum", "integer", "number":
@@ -472,10 +484,15 @@ func validateField(f Field) error {
 	return nil
 }
 
-// Explicit duration choices replace inherited range controls.
+// Duration choices are shortcuts. Their endpoints define the supported range.
 func effectiveField(f Field) Field {
-	if f.Name == "duration_seconds" && f.Type == "integer" && len(f.AllowedValues) > 0 {
-		f.Minimum, f.Maximum, f.Step = nil, nil, nil
+	if f.Name == "duration_seconds" && f.Type == "integer" {
+		if len(f.AllowedValues) > 0 {
+			lo, hi := slices.Min(f.AllowedValues), slices.Max(f.AllowedValues)
+			f.Minimum, f.Maximum = &lo, &hi
+			f.AllowedValues = nil
+		}
+		f.Step = nil
 	}
 	return f
 }

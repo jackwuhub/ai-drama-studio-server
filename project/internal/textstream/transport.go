@@ -59,7 +59,13 @@ func (c *Client) doTextAttempt(req *http.Request) (*http.Response, bool, error) 
 		GetConn: func(string) { startedAcquiring.Store(true) },
 		GotConn: func(httptrace.GotConnInfo) { gotConn.Store(true) },
 	}
-	resp, err := c.http.Do(req.WithContext(httptrace.WithClientTrace(ctx, trace)))
+	if c.http.Transport == nil {
+		closeBody()
+		return nil, false, ErrNotSent
+	}
+	// Bypass redirect parsing entirely: an invalid Location must not hide a
+	// response whose headers identify the original paid request.
+	resp, err := c.http.Transport.RoundTrip(req.WithContext(httptrace.WithClientTrace(ctx, trace)))
 	var op *net.OpError
 	if resp == nil && errors.As(err, &op) && op.Op == "dial" && startedAcquiring.Load() && !gotConn.Load() {
 		return nil, true, ErrNotSent

@@ -31,6 +31,7 @@ const mediaDeadlineCandidateSQL = `(` + mediaCapabilitySQL + `) AND j.reservatio
 // Never release through this path once a customer bill is prepared or posted.
 // The separate upstream audit is evidence of our cost, not a wallet charge.
 const mediaNoCustomerBillSQL = `j.due_points IS NULL AND j.charged_points=0 AND j.refunded_points=0
+	 AND NOT (` + aicostFrozenSQL + ` AND NULLIF(c.upstream_request_id,'') IS NOT NULL)
  AND NOT EXISTS (SELECT 1 FROM public.wallet_ledger l WHERE l.user_id=j.user_id AND l.source_id=j.id AND l.entry_type='generation_charge')
  AND NOT EXISTS (SELECT 1 FROM public.usage_records u WHERE u.job_id=j.id)`
 const mediaNoNetUpstreamCostSQL = `c.consume_raw <= c.refund_raw

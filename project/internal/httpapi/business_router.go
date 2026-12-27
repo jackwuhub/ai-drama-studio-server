@@ -23,7 +23,6 @@ import (
 	"ai-drama-studio-server/internal/operatortest"
 	"ai-drama-studio-server/internal/payments"
 	"ai-drama-studio-server/internal/payments/storage"
-	"ai-drama-studio-server/internal/skills"
 	"ai-drama-studio-server/internal/tempassets"
 	"ai-drama-studio-server/internal/upstream"
 	"ai-drama-studio-server/internal/wallet"
@@ -44,14 +43,13 @@ type BusinessServices struct {
 	Activation          *activation.Service
 	Keys                *apikey.Service
 	AdminViews          *adminview.Service
-	Skills              skills.Service
-	Manuals             *skills.ManualStore
-	SkillPreviews       skills.WailsPreviews
 	Catalog             models.CatalogStore
 	DisableModelImports bool
 	PublicModels        models.PublicStore
 	XiaoxiaoCatalog     *xiaoxiao.Client
 	XiaoxiaoPanel       *xiaoxiao.PanelClient
+	AICostCandidates    aicostSnapshotReader
+	EnableAICostRuntime bool // startup-only capability, never derived from a request
 	Jobs                *jobs.Service
 	Generation          GenerationService
 	OperatorTests       *operatortest.Service
@@ -79,6 +77,14 @@ func NewBusinessRouter(logger *slog.Logger, ping func(context.Context) error, au
 		authError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "服务暂时不可用")
 		c.Abort()
 	}), accessLog(logger), services.aiPressure.middleware, services.APIPressure.downstreamMiddleware)
+	if services.Generation != nil && services.EnableAICostRuntime {
+		router.Use(func(c *gin.Context) {
+			// Only server configuration can enable the exact modern AICost
+			// scope. Request headers, keys and bodies cannot set this flag.
+			c.Request = c.Request.WithContext(models.WithAICostRuntime(c.Request.Context()))
+			c.Next()
+		})
+	}
 	router.NoRoute(func(c *gin.Context) { authError(c, http.StatusNotFound, "NOT_FOUND", "资源不存在") })
 	router.GET("/healthz", func(c *gin.Context) {
 		c.Header("Cache-Control", "no-store")
@@ -102,7 +108,7 @@ func NewBusinessRouter(logger *slog.Logger, ping func(context.Context) error, au
 	registerClientReleasePublic(router, services.ClientReleases, services.TemporaryAssets.PublicOrigin())
 	registerTemporaryAssetRoutes(router, services.TemporaryAssets, tempassets.PublicPath)
 	registerTemporaryAssetRoutes(router, services.ResultAssets, tempassets.ResultPath)
-	registerChannelRoutes(router, authentication, services.XiaoxiaoCatalog != nil)
+	registerChannelRoutes(router, authentication, services.XiaoxiaoCatalog != nil, services.AICostCandidates)
 	RegisterCapabilityRoutes(router)
 	RegisterAuthRoutes(router, authentication)
 	RegisterBusinessRoutes(router, authentication, services.Jobs, services.PublicModels)
@@ -181,11 +187,7 @@ func RegisterUserAdminDomainRoutes(router *gin.Engine, authentication *auth.Serv
 	registerPublicModelListRoute(admin, services.PublicModels, false)
 	user.Use(withPublicModelNames(services.PublicModels))
 	RegisterGenerationRoutes(user, services.Generation)
-	if services.Manuals != nil && services.Manuals.DB != nil {
-		registerWailsSkillRoutes(user, services.Manuals, services.SkillPreviews)
-		registerSkillRunRoutes(admin, services.Manuals)
-		registerSkillWorkbenchCatalog(admin, services.Manuals, services.SkillPreviews)
-	}
+
 	registerOperatorTestRoutes(admin, services.OperatorTests, services.ResultAssets)
 }
 

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { AICOST_PRIMARY_SCOPE } from '../../api/types'
+import { AICOST_CHANNEL_SCOPE, AICOST_PRIMARY_SCOPE } from '../../api/types'
 import type { PricingRule, UpstreamCatalogModel, UpstreamChannel, UpstreamModelType, UpstreamOffering } from '../../api/types'
 import type { CapabilitySaveStatus, CapabilityTemplate, CreateOperatorModelResult, NewOperatorModelSelection, OperatorModelConfiguration } from '../../api/model-templates'
 import type { ChannelMapping } from '../../api/model-templates'
@@ -33,6 +33,10 @@ function normalizedPrice(rule: PricingRule): PricingRule {
   if (rule.unit !== 'token' || rule.per_1000_uncached_input === undefined) return rule
   return { ...rule, per_1000_cache_read: rule.per_1000_cache_read || rule.per_1000_uncached_input,
     per_1000_cache_write: rule.per_1000_cache_write || rule.per_1000_uncached_input }
+}
+function pricingInput() {
+  return { price_mode: aicost.value ? 'platform_manual' as const : 'follow' as const,
+    pricing_rule: normalizedPrice(fixedRule.value), markup_percent: markupInput.value.trim() }
 }
 const priceDraftValid = computed(() => {
   const rule = priceDraft.value
@@ -84,10 +88,13 @@ const channelName = computed(() => {
   const scope = props.offering?.credential_scope
   if (!scope) return props.offering ? '未记录' : '未绑定'
   if (scope === AICOST_PRIMARY_SCOPE) return '历史渠道（已停用）'
+  if (scope === AICOST_CHANNEL_SCOPE) return 'AICost'
   if (scope === XIAOXIAO_SCOPE) return '笑笑'
   return channels.value.find(channel => channel.credential_scope === scope)?.name || scope.replace(/^channel:/, '')
 })
 const xiaoxiao = computed(() => props.newModel ? isXiaoxiaoChannel(props.newModel.channel) : props.offering?.credential_scope === XIAOXIAO_SCOPE)
+const aicost = computed(() => (props.newModel?.channel.credential_scope ?? props.offering?.credential_scope) === AICOST_CHANNEL_SCOPE)
+const configurationScope = computed(() => aicost.value ? AICOST_CHANNEL_SCOPE : undefined)
 function suggestedMapping(saved?: ChannelMapping) {
   const defaults = xiaoxiao.value
     ? xiaoxiaoMappingDefaults(props.modelType, props.newModel?.requestProtocol ?? current.value?.request_protocol ?? props.offering?.request_protocol)
@@ -106,12 +113,13 @@ onMounted(async () => {
     }
     return
   }
+  if (aicost.value) return
   try { channels.value = (await props.state.api.upstreamChannels()).items }
   catch { /* Keep the bound channel identifier visible if names cannot load. */ }
 })
 const descriptionLength = computed(() => Array.from(publicDescriptionInput.value.trim()).length)
 const descriptionChange = computed(() => publicDescriptionInput.value.trim() !== savedDescription.value ? publicDescriptionInput.value.trim() : undefined)
-const testBlocker = computed(() => props.blocker || (!props.newModel && !props.offering ? '请先选择模型和渠道。' : !editor.value?.canTest ? '请先检查当前配置并启用至少一项能力。' : ''))
+const testBlocker = computed(() => aicost.value ? '当前阶段不提供 AICost 连通测试。' : props.blocker || (!props.newModel && !props.offering ? '请先选择模型和渠道。' : !editor.value?.canTest ? '请先检查当前配置并启用至少一项能力。' : ''))
 const canEdit = computed(() => !!props.newModel && !props.newModel.existingOffering || !!current.value && (!!props.newModel || current.value.revision > 0 || !!current.value.legacy_price_version_id))
 const footerPriceSummary = computed(() => priceEditor.value?.saleSummary ?? '暂无价格汇总')
 const readOnlyReason = computed(() => current.value && !canEdit.value ? '此历史模型没有可编辑的当前配置，不能在此处改写。' : '')
@@ -136,7 +144,10 @@ function displaySavedPrice(rule: PricingRule): PricingRule {
   })) }
   return result
 }
-function applyConfiguration(configuration: OperatorModelConfiguration) {
+function applyConfiguration(configuration: OperatorModelConfiguration, expectedOfferingId?: string) {
+  if (aicost.value && (configuration.channel_scope !== AICOST_CHANNEL_SCOPE || configuration.offering_id !== expectedOfferingId)) {
+    throw new Error('无法确认 AICost 模型配置的渠道和记录。')
+  }
   current.value = configuration
   mappingText.value = JSON.stringify(suggestedMapping(configuration.template.channel_mapping), null, 2)
   markupInput.value = savedMarkup.value = configuration.markup_percent ?? '0'
@@ -145,27 +156,25 @@ function applyConfiguration(configuration: OperatorModelConfiguration) {
   publicDescriptionInput.value = configuration.public_description
 }
 async function loadConfiguration() {
-  const configuration = await props.state.api.modelConfiguration(props.newModel?.existingOffering?.offering_id ?? props.offering?.offering_id ?? props.modelId)
-  applyConfiguration(configuration)
+  const offeringId = props.newModel?.existingOffering?.offering_id ?? props.offering?.offering_id ?? props.modelId
+  const configuration = await props.state.api.modelConfiguration(offeringId, configurationScope.value)
+  applyConfiguration(configuration, offeringId)
   savedDescription.value = configuration.public_description
   return configuration
 }
 async function saveConfiguration(template: CapabilityTemplate) {
   const configuration = current.value
   if (!configuration || saveBlocked.value) throw new Error('当前配置不可保存。')
-  try {
-    const saved = await props.state.api.saveModelConfiguration(configuration.offering_id || props.modelId, {
-      expected_revision: configuration.revision, expected_status: configuration.status,
-      ...(configuration.config_token ? { expected_config_token: configuration.config_token } : {}),
-      legacy_price_version_id: configuration.legacy_price_version_id, template: withMapping(template),
-      ...(priceChanged.value ? { price_mode: 'follow' as const, pricing_rule: normalizedPrice(fixedRule.value), markup_percent: markupInput.value.trim() } : {}),
-      public_description: descriptionChange.value,
-    })
-    applyConfiguration(saved)
-    return saved
-  } catch (error) {
-    throw error
-  }
+  const offeringId = configuration.offering_id || props.modelId
+  const saved = await props.state.api.saveModelConfiguration(offeringId, {
+    expected_revision: configuration.revision, expected_status: configuration.status,
+    ...(configuration.config_token ? { expected_config_token: configuration.config_token } : {}),
+    legacy_price_version_id: configuration.legacy_price_version_id, template: withMapping(template),
+    ...(priceChanged.value ? pricingInput() : {}),
+    public_description: descriptionChange.value,
+  }, configurationScope.value)
+  applyConfiguration(saved, offeringId)
+  return saved
 }
 async function createConfiguration(template: CapabilityTemplate) {
   if (!props.newModel || saveBlocked.value) throw new Error('请检查新模型的配置和售价。')
@@ -182,15 +191,15 @@ async function createConfiguration(template: CapabilityTemplate) {
     }
   }
   const removed = current.value?.request_protocols?.filter(protocol => !kept.has(protocol))
-  try { return await props.state.api.createModelConfiguration({ model_id: modelId, request_protocol: requestProtocol,
-    snapshot_id: snapshotId, template: withMapping(template), public_description: descriptionChange.value,
-    ...(!existingOffering || priceChanged.value ? { price_mode: 'follow' as const, pricing_rule: normalizedPrice(fixedRule.value), markup_percent: markupInput.value.trim() } : {}),
+  const created = await props.state.api.createModelConfiguration({ model_id: modelId, request_protocol: requestProtocol,
+    ...(aicost.value ? { channel_scope: AICOST_CHANNEL_SCOPE } : { snapshot_id: snapshotId }),
+    template: withMapping(template), public_description: descriptionChange.value,
+    ...(!existingOffering || priceChanged.value ? pricingInput() : {}),
     ...(existingOffering ? { expected_revision: current.value?.revision, expected_config_token: current.value?.config_token ?? current.value?.legacy_price_version_id,
        ...(removed?.length ? { removed_request_protocols: removed } : {}) }
-      : {}) }, channel.id)
-  } catch (error) {
-    throw error
-  }
+       : {}) }, channel.id)
+  if (aicost.value && created.channel_scope !== AICOST_CHANNEL_SCOPE) throw new Error('无法确认新增模型的 AICost 渠道。')
+  return created
 }
 function configurationSaved(status: CapabilitySaveStatus, description?: string) {
   if (description !== undefined && description !== savedDescription.value) {
@@ -208,9 +217,10 @@ function prepareTest() {
   const next = { ...template, model_id: props.newModel?.modelId ?? props.offering?.offering_id ?? props.modelId }
   if (JSON.stringify(next) !== JSON.stringify(testTemplate.value)) testTemplate.value = next
 }
-const activeTab = ref('description')
+const activeTab = ref(aicost.value && props.initialTab === 'configuration' ? 'configuration' : 'description')
 watch(activeTab, tab => { if (tab === 'test') prepareTest() })
 const footerMessage = computed(() => editor.value?.error || readOnlyReason.value ||
+  (!mappingValid.value ? '渠道映射必须是 version 为 1 的 JSON 对象。' : '') ||
   (descriptionLength.value > 1000 ? '下游说明不能超过 1000 字。' : '') || editor.value?.success || '')
 defineExpose({ save: () => editor.value?.save(), canSave: computed(() => !!editor.value?.canSave && !saveBlocked.value),
   busy: draftBusy, message: footerMessage, priceSummary: footerPriceSummary })
@@ -267,14 +277,29 @@ const popupContainer = () => document.body
                    <a-input id="platform-price-markup" v-model:value="markupInput" class="markup-control" inputmode="decimal" suffix="%"
                      :disabled="draftBusy || !canEdit" :status="validPercent ? undefined : 'error'" @update:value="priceTouched = true" />
                  </a-form-item>
-                 <PlatformPriceEditor ref="priceEditor" :active="activeTab === 'pricing'" :show-errors="priceTouched" :capabilities="editor?.pricingTemplate?.capabilities ?? []" :model-type="modelType" :rule="priceDraft" :markup-percent="markupInput"
-                   :disabled="draftBusy || !canEdit" @suggest="acceptPriceSuggestion" @update:rule="priceDraft = $event" />
+                  <PlatformPriceEditor ref="priceEditor" :active="activeTab === 'pricing'" :show-errors="priceTouched" :capabilities="editor?.pricingTemplate?.capabilities ?? []" :model-type="modelType" :rule="priceDraft" :markup-percent="markupInput"
+                    :disabled="draftBusy || !canEdit" @suggest="acceptPriceSuggestion" @update:rule="priceDraft = $event" />
                 <p class="muted">运营填写上游参考价和加价比例。平台售价为参考价 ×（1 + 加价比例），渠道同步不会修改配置。</p>
               </div>
             </section>
         </section>
           </a-tab-pane>
-          <a-tab-pane key="test" tab="配置测试" force-render>
+           <a-tab-pane v-if="aicost" key="mapping" tab="渠道映射">
+            <section class="operations-section" aria-label="AICost 渠道映射">
+              <p id="model-channel-mapping-help" class="muted">仅转换转发字段和回执格式，不改变平台参数、售价或上架状态。不需要连通测试即可上架。</p>
+              <a-form-item label="渠道映射 JSON" html-for="model-channel-mapping" :validate-status="mappingValid ? undefined : 'error'">
+                <a-textarea id="model-channel-mapping" v-model:value="mappingText" :rows="8" :disabled="draftBusy || !canEdit"
+                  aria-describedby="model-channel-mapping-help" :aria-invalid="!mappingValid" spellcheck="false" />
+              </a-form-item>
+              <a-collapse ghost>
+                <a-collapse-panel key="mapping-keys" header="映射字段说明">
+                  <p><code>version</code> 固定为 1。<code>request_fields</code> 将平台字段映射到上游字段；<code>submit_fields</code> 和 <code>task_fields</code> 将平台回执字段映射到上游 JSON 指针（如 <code>/data/status</code>）。</p>
+                  <p><code>submit_path</code> 和 <code>task_path</code> 使用相对路径，查询路径以 <code>/{id}</code> 结尾；<code>statuses</code> 将上游状态映射为 <code>queued</code>、<code>processing</code>、<code>succeeded</code> 或 <code>failed</code>。</p>
+                </a-collapse-panel>
+              </a-collapse>
+            </section>
+           </a-tab-pane>
+           <a-tab-pane v-else key="test" tab="配置测试" force-render>
             <section class="operations-section">
               <OperatorModelTestModal v-if="testTemplate" ref="testControls" :state="state" :model-id="testTemplate.model_id"
                 :legacy-model-id="offering?.public_model_id" :blocker="testBlocker" :preferred-mode="preferredMode"
@@ -294,11 +319,12 @@ const popupContainer = () => document.body
 .operations-section-nav { display:flex; align-items:center; flex-wrap:wrap; gap:14px }
 .operations-section h3, .operations-section p { margin:0 }
 .operations-section { display:grid; gap:16px; min-width:0; padding:20px; border:1px solid var(--pro-line); border-radius:var(--pro-radius, 8px); background:var(--pro-surface, transparent); scroll-margin-top:16px }
+.operations-section[aria-label="AICost 渠道映射"] { overflow-wrap:anywhere }
+.operations-section[aria-label="AICost 渠道映射"] :deep(.ant-form-item) { margin:0 }
 .operations-section-nav { padding:8px 20px; border-bottom:1px solid var(--pro-line) }
 .operations-capability-editor { height:auto }
 .operations-capability-editor :deep(.editor-scroll) { overflow:visible; scrollbar-gutter:auto; overscroll-behavior:auto }
 .operations-section .description-pane { height:auto; overflow:visible; padding:0 }
-.operations-section :deep(.test-skill-panel),
 .operations-section :deep(.addition-summary),
 .operations-section :deep(.operator-test pre) { background:transparent }
 .operations-identity { min-width:0 }

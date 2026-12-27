@@ -83,8 +83,10 @@ func publicCatalogQueryFiltered(ctx context.Context, db quoteReader, includePric
 		activation = strings.Replace(activationPublicColumns, `COALESCE(o.public_description,'')`, fallbackDescription, 1) + priceColumns + `a.constraints_json` + activationAlias + icon + tieredSource("a") + publicOverride + currentActivationFrom
 		legacy = strings.Replace(publicModelColumns, `COALESCE(o.public_description,'')`, fallbackDescription, 1) + priceColumns + `r.reviewed_constraints` + legacyAlias + icon + tieredSource("r") + publicOverride + publicModelEligibility
 	}
-	activation += filter
-	legacy += filter
+	// The new AICost channel is never authorized by a historical review or
+	// activation, even when the current-configuration rollout is opted in.
+	activation += ` AND a.credential_scope<>'` + AICostCatalogScope + `'` + filter
+	legacy += ` AND r.credential_scope<>'` + AICostCatalogScope + `'` + filter
 	if !available {
 		return legacy + publicModelOrder, nil
 	}
@@ -93,7 +95,7 @@ func publicCatalogQueryFiltered(ctx context.Context, db quoteReader, includePric
 		return "", err
 	}
 	if current {
-		return currentConfigurationPublicQuery(includePrice) + filter + ` UNION ALL ` + activation + missingCurrentConfigurationSQL + ` UNION ALL ` + legacy + missingCurrentConfigurationSQL + `
+		return currentConfigurationPublicQuery(ctx, includePrice) + filter + ` UNION ALL ` + activation + missingCurrentConfigurationSQL + ` UNION ALL ` + legacy + missingCurrentConfigurationSQL + `
 			AND NOT EXISTS (SELECT 1 FROM public.model_activation_contracts a WHERE a.offering_id=o.id AND a.activated_at<=o.published_at)`, nil
 	}
 	return activation + ` UNION ALL ` + legacy + `
@@ -156,7 +158,7 @@ func readActivationWithSchema(ctx context.Context, db quoteReader, modelID strin
 	}
 	query := `SELECT a.id::text,o.capability,a.endpoint_type,a.credential_scope,a.upstream_model_id,
 		COALESCE(a.max_points::text,''),a.constraints_json,p.upstream_reference->'upstream_spec',p.pricing_rule,
-		p.id::text,o.id::text,p.version_no,p.effective_at,p.retired_at,p.upstream_reference` + currentActivationFrom + predicate
+		p.id::text,o.id::text,p.version_no,p.effective_at,p.retired_at,p.upstream_reference` + currentActivationFrom + predicate + ` AND a.credential_scope<>'` + AICostCatalogScope + `'`
 	if current {
 		query += missingCurrentConfigurationSQL + ` AND a.credential_scope<>'channel:xiaoxiao'`
 	}

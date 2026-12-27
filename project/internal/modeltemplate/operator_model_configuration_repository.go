@@ -31,6 +31,7 @@ type OperatorModelConfigurationView struct {
 	PublicModelID         string                       `json:"public_model_id"`
 	OfferingID            string                       `json:"offering_id"`
 	UpstreamModelID       string                       `json:"upstream_model_id"`
+	ChannelScope          string                       `json:"channel_scope"`
 	ModelType             string                       `json:"model_type"`
 	Status                string                       `json:"status"`
 	RequestProtocol       string                       `json:"request_protocol,omitempty"`
@@ -77,8 +78,28 @@ func readOperatorModelIdentity(ctx context.Context, db modelTypeReader, modelID 
 	return id, err
 }
 
+func validAICostPriceEdit(mode string, rule *pricing.Rule, markup *string) bool {
+	return mode == "" && rule == nil && markup == nil || mode == models.AICostPlatformManualPrice && rule != nil && markup != nil
+}
+
+func requireOperatorModelScope(ctx context.Context, tx pgx.Tx, id operatorModelIdentity, scope string, xiaoxiaoOnly bool) error {
+	if scope != "" && scope != id.scope || scope == "" && (id.scope == models.AICostCatalogScope || xiaoxiaoOnly && id.scope != models.XiaoxiaoCatalogScope) {
+		return ErrNotFound
+	}
+	if scope == models.AICostCatalogScope {
+		owned, err := models.IsOperatorManagedAICostOffering(ctx, tx, id.offeringID)
+		if err != nil {
+			return err
+		}
+		if !owned {
+			return ErrNotFound
+		}
+	}
+	return nil
+}
+
 func operatorModelView(ctx context.Context, tx pgx.Tx, id operatorModelIdentity, c models.CurrentConfiguration, legacyPriceID string) (OperatorModelConfigurationView, error) {
-	v := OperatorModelConfigurationView{PublicModelID: id.modelID, OfferingID: id.offeringID, UpstreamModelID: id.upstreamID,
+	v := OperatorModelConfigurationView{PublicModelID: id.modelID, OfferingID: id.offeringID, UpstreamModelID: id.upstreamID, ChannelScope: id.scope,
 		ModelType: id.modelType, Status: id.status, Revision: c.Revision, ConfigToken: c.Token, PublicDescription: id.description,
 		Template:    Template{SchemaVersion: SchemaVersion, ModelID: id.offeringID, Capabilities: []Capability{}},
 		BillingUnit: c.BillingUnit, LegacyPriceVersionID: legacyPriceID, PublicationReady: c.HasPublicationContract()}
@@ -135,6 +156,10 @@ func operatorModelView(ctx context.Context, tx pgx.Tx, id operatorModelIdentity,
 // ReadOperatorModel reads the offering and its editable configuration in one
 // snapshot. A legacy price-only row is never adopted by visiting its editor.
 func (s *Service) ReadOperatorModel(ctx context.Context, publicModelID string) (OperatorModelConfigurationView, error) {
+	return s.ReadOperatorModelForScope(ctx, publicModelID, "")
+}
+
+func (s *Service) ReadOperatorModelForScope(ctx context.Context, publicModelID, scope string) (OperatorModelConfigurationView, error) {
 	if err := validateModelID(publicModelID); err != nil {
 		return OperatorModelConfigurationView{}, err
 	}
@@ -151,11 +176,11 @@ func (s *Service) ReadOperatorModel(ctx context.Context, publicModelID string) (
 		if err != nil {
 			return err
 		}
-		if s.xiaoxiaoOnly && id.scope != models.XiaoxiaoCatalogScope {
-			return ErrNotFound
+		if err := requireOperatorModelScope(ctx, tx, id, scope, s.xiaoxiaoOnly); err != nil {
+			return err
 		}
 		c, err := models.ReadCurrentConfiguration(ctx, tx, id.offeringID)
-		if s.xiaoxiaoOnly && errors.Is(err, pgx.ErrNoRows) {
+		if (s.xiaoxiaoOnly || scope == models.AICostCatalogScope) && errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound
 		}
 		var legacyPriceID string
@@ -185,10 +210,22 @@ func (s *Service) ReadOperatorModel(ctx context.Context, publicModelID string) (
 // current revision. A zero revision requires an explicit legacy price token
 // for importing that exact unconfigured draft into the new storage.
 func (s *Service) UpdateOperatorModel(ctx context.Context, operator, publicModelID string, input UpdateOperatorModelInput) (OperatorModelConfigurationView, error) {
+	return s.UpdateOperatorModelForScope(ctx, operator, publicModelID, "", input)
+}
+
+func (s *Service) UpdateOperatorModelForScope(ctx context.Context, operator, publicModelID, scope string, input UpdateOperatorModelInput) (OperatorModelConfigurationView, error) {
 	if s == nil || s.pool == nil {
 		return OperatorModelConfigurationView{}, ErrStorage
 	}
-	if input.ExpectedRevision < 0 || input.MarkupPercent != nil && input.PricingRule != nil && input.PriceMode != models.XiaoxiaoPriceFollow ||
+	priceMode := models.XiaoxiaoPriceFollow
+	if scope == models.AICostCatalogScope {
+		priceMode = models.AICostPlatformManualPrice
+		if !input.Template.PlatformOwned || input.ExpectedRevision == 0 || input.ExpectedConfigToken == "" ||
+			!validAICostPriceEdit(input.PriceMode, input.PricingRule, input.MarkupPercent) {
+			return OperatorModelConfigurationView{}, ErrInvalid
+		}
+	}
+	if input.ExpectedRevision < 0 || input.MarkupPercent != nil && input.PricingRule != nil && input.PriceMode != priceMode ||
 		input.ExpectedCatalogSequence < 0 || input.ExpectedCatalogSequence != 0 && input.MarkupPercent == nil ||
 		(input.ExpectedRevision == 0) != (input.LegacyPriceVersionID != "") ||
 		(input.ExpectedStatus != "draft" && input.ExpectedStatus != "unpublished" && input.ExpectedStatus != "published") {
@@ -226,8 +263,8 @@ func (s *Service) UpdateOperatorModel(ctx context.Context, operator, publicModel
 		if err != nil {
 			return err
 		}
-		if s.xiaoxiaoOnly && target.scope != models.XiaoxiaoCatalogScope {
-			return ErrNotFound
+		if err := requireOperatorModelScope(ctx, tx, target, scope, s.xiaoxiaoOnly); err != nil {
+			return err
 		}
 		priceEdit := input.MarkupPercent != nil || input.PricingRule != nil || input.PriceMode != ""
 		if input.ExpectedCatalogSequence != 0 || input.PricingRule == nil && (input.MarkupPercent != nil || input.PriceMode != "") {
@@ -310,7 +347,7 @@ func (s *Service) UpdateOperatorModel(ctx context.Context, operator, publicModel
 			return err
 		}
 		if input.PricingRule != nil {
-			if input.MarkupPercent == nil || input.ExpectedCatalogSequence != 0 || input.PriceMode != "follow" {
+			if input.MarkupPercent == nil || input.ExpectedCatalogSequence != 0 || input.PriceMode != priceMode {
 				return ErrInvalid
 			}
 			var snapshot string

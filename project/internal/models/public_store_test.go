@@ -145,16 +145,6 @@ func TestReviewedPublicModelOnlyProjectsApprovedPublicFields(t *testing.T) {
 	}
 }
 
-func TestValidatePublicModelIDsRequiresApprovedPublicProjection(t *testing.T) {
-	store := PublicStore{}
-	if err := store.ValidatePublicModelIDs(context.Background(), []string{"model-a"}, time.Now()); !errors.Is(err, ErrReviewUnavailable) {
-		t.Fatalf("unavailable review schema did not fail closed: %v", err)
-	}
-	if err := store.ValidatePublicModelIDs(context.Background(), nil, time.Now()); err != nil {
-		t.Fatalf("generic skill should not need catalog lookup: %v", err)
-	}
-}
-
 func TestDetailPublicFailsClosedWithoutReviewedCatalog(t *testing.T) {
 	store := PublicStore{}
 	for _, tc := range []struct {

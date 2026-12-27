@@ -6,7 +6,7 @@ import { compileScript, parse } from 'vue/compiler-sfc'
 import { createRenderer, defineComponent, h, nextTick } from 'vue'
 import { ApiClient, ApiError } from '../src/api/client.ts'
 
-test('known Seedance alias is video-only and retains exact-contract safeguards', () => {
+test('known Seedance alias is classified as video without copying another model capability', async () => {
   const source = readFileSync(new URL('../src/modules/model-diagnostics/AddChannelModelModal.vue', import.meta.url), 'utf8')
   assert.match(source, /exactXiaoxiaoVideoAliases = new Set\(\['seedance-2\.5-480p'\]\)/)
   assert.match(source, /if \(exactXiaoxiaoVideoAliases\.has\(row\.model_id\)\) return 'video'/)
@@ -79,6 +79,32 @@ test('operator model configuration uses versioned GET/PUT and a separate first-s
     ['/api/v1/admin/model-configurations/model%231', 'PUT', update],
     ['/api/v1/admin/upstream/models/configurations?exit=custom+%2B+image', 'POST', create],
     ['/api/v1/admin/upstream/models/configurations?exit=xiaoxiao', 'POST', create],
+  ])
+})
+
+test('AICost management requests explicitly scope every record operation', async () => {
+  const calls = []
+  const api = new ApiClient('admin', async (path, init) => {
+    calls.push([path, init.method, init.body && JSON.parse(init.body)])
+    return init.method === 'DELETE' ? new Response(null, { status: 204 }) : Response.json({ items: [] })
+  }, '', undefined, false)
+  api.setToken('operator-test-session')
+  const scope = 'channel:aicost', id = 'aicost#1'
+  const update = { expected_revision: 1, expected_status: 'unpublished' }
+  const query = '?channel_scope=channel%3Aaicost'
+  const configs = '/api/v1/admin/model-configurations/aicost%231'
+  const offers = '/api/v1/admin/upstream/models/offerings'
+  await api.modelConfiguration(id, scope)
+  await api.saveModelConfiguration(id, update, scope)
+  await api.upstreamOfferings(scope)
+  await api.setUpstreamOfferingEnabled(id, true, scope)
+  await api.setUpstreamOfferingEnabled(id, false, scope)
+  await api.removeUpstreamDraft(id, scope)
+  assert.deepEqual(calls, [
+    [configs + query, 'GET', undefined], [configs + query, 'PUT', update], [offers + query, 'GET', undefined],
+    [offers + '/aicost%231' + query, 'PATCH', { enabled: true }],
+    [offers + '/aicost%231' + query, 'PATCH', { enabled: false }],
+    [offers + '/aicost%231' + query, 'DELETE', undefined],
   ])
 })
 
@@ -623,8 +649,9 @@ test('single view changes upload count and options inline and saves without a cu
     assert.ok(find('a-button','＋ 30 秒'))
     find('a-select','时长（秒）选项').props.onChange(['5','10'])
     await nextTick()
-    assert.deepEqual(find('a-select','时长（秒）默认值').props.options.map(option => option.value), [5,10])
-    assert.equal(find('a-select','时长（秒）默认值').props.value, 5)
+    assert.equal(find('a-input-number','时长（秒）默认值').props.min, 5)
+    assert.equal(find('a-input-number','时长（秒）默认值').props.max, 10)
+    assert.equal(find('a-input-number','时长（秒）默认值').props.value, 5)
     assert.ok(!find('a-button','＋ 10 秒'))
     find('a-switch','启用源视频').props.onChange(true)
     await nextTick()
@@ -729,7 +756,7 @@ test('numeric and enum rows reject duplicate options; removed fields retain thei
     assert.match(editor.optionErrors.duration_seconds, /有效整数/)
     editor.optionEntry.duration_seconds = '35'
     editor.addOption(duration)
-    assert.equal(duration.default, undefined)
+    assert.equal(duration.default, 7)
     editor.optionEntry.duration_seconds = '35'
     editor.addOption(duration)
     assert.match(editor.optionErrors.duration_seconds, /已存在/)
@@ -933,6 +960,11 @@ test('shared capability form interleaves media and parameters in field_order and
     const selects = nodes.filter(node=>node.type==='a-select')
     assert.deepEqual(nodes.filter(node=>node.type==='a-form-item').map(node=>node.props.label), ['时长','参考图','分辨率','生成音频'])
     assert.deepEqual(selects[0].props.options.map(o=>o.value), [5,10,15])
+    const duration = nodes.find(node=>node.type==='a-input-number')
+    assert.equal(duration.props.min, 5)
+    assert.equal(duration.props.max, 15)
+    duration.props.onChange(7)
+    assert.deepEqual(events.shift(), ['duration_seconds',7])
     assert.deepEqual(selects[1].props.options.map(o=>o.value), ['720p','1080p'])
     assert.equal(selects[2].props.value, undefined)
     assert.deepEqual(selects[2].props.options.map(o=>o.value), ['true','false'])

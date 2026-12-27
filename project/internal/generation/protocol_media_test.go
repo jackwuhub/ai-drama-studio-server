@@ -432,7 +432,7 @@ func TestRawMediaDirectDownloadRejectsUnverifiedResult(t *testing.T) {
 			t.Fatalf("missing owner and originating Key in content lookup: %v", args)
 		}
 	}
-	tx := &storeTx{t: t, steps: []storeStep{rowStep("WHERE child_job_id=$1", false), lookup}}
+	tx := &storeTx{t: t, steps: []storeStep{lookup}}
 	s := Service{DB: rawMediaMockDB{tx: rawMediaLookupTx{tx}}}
 	if _, _, err := s.RawMediaContent(t.Context(), testUser, testKey, testJob, RawVideo); !errors.Is(err, jobs.ErrNotFound) || len(tx.steps) != 0 {
 		t.Fatalf("unverified content was not rejected: %v", err)

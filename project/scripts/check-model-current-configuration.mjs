@@ -29,7 +29,8 @@ try {
     CREATE TABLE model_current_test_marker(id integer);
     INSERT INTO model_current_test_marker VALUES (1);`)
   await server.start()
-  const child = spawn(process.env.GO_BINARY || 'go', ['test', './internal/modeltemplate', '-run', '^(TestOperatorModelConfigurationPG|TestXiaoxiaoManualVideoPricePG)$', '-count=1', '-v'], {
+  const tests = process.argv.includes('--aicost') ? '^TestAICostOperatorModelConfigurationPG$' : '^(TestOperatorModelConfigurationPG|TestXiaoxiaoManualVideoPricePG)$'
+  const child = spawn(process.env.GO_BINARY || 'go', ['test', './internal/modeltemplate', '-run', tests, '-count=1', '-v'], {
     cwd: new URL('../', import.meta.url), stdio: 'inherit', env: { ...process.env, MODEL_CURRENT_TEST_SOCKET_DIR: socketDir },
   })
   const code = await new Promise((resolve, reject) => { child.once('error', reject); child.once('close', resolve) })

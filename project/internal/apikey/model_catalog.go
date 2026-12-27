@@ -14,7 +14,7 @@ var ErrCatalogUnavailable = errors.New("platform key model catalog unavailable")
 var ErrPublicModelNotFound = errors.New("model is not available for platform key")
 
 // ModelEntry is the narrow, public model listing projection. It intentionally
-// has no upstream identifier, price, internal reference or Skill. Media controls
+// has no upstream identifier, price, internal reference or private prompt. Media controls
 // are selected by name from the already sanitized published specification.
 type ModelEntry struct {
 	ParameterPairs  []pricing.ParameterPairRule `json:"parameter_pairs,omitempty"`

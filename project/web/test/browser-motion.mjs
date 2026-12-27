@@ -38,7 +38,6 @@ const adminViews = [
   ['邀请关系', '.referral-panel'],
   ['激活码', '.ant-card', '激活码'],
   ['模型配置', '.model-config'],
-  ['Skill 工作台', '.catalog-toolbar'],
   ['任务执行查看', '.task-card'],
   ['账户设置', '.account-overview'],
 ]
@@ -100,9 +99,6 @@ function fixtureRoutes(domain) {
     '/admin/referrals': () => api.adminReferrals(),
     '/admin/users': () => api.adminUsers(),
     '/admin/activation-codes': () => api.operatorCodes(),
-    '/admin/skill-catalog': () => api.skillCatalog(),
-    '/admin/skill-catalog/previews/art.mock_landscape': () => api.skillCatalogPreview('/api/v1/admin/skill-catalog/previews/art.mock_landscape'),
-    '/admin/skill-runs': () => api.skillRuns(),
      '/admin/generations': () => api.adminGenerations(),
     '/admin/overview/live': async () => {
       const live = await api.adminOverviewLive()
@@ -138,7 +134,6 @@ async function addMotionRecorder(context) {
           const record = {
             id: animation.id,
             target: element.className,
-            skillCategoryNav: element.matches('[data-workspace-reveal="tab-strip"] > .ant-tabs-nav'),
             inReferralMap: !!element.closest('.referral-map-surface'),
             referralGraphReady: !!element.closest('.referral-map-surface')?.querySelector('.map-platform'),
             inWalletUsage: !!element.closest('.wallet-usage'),
@@ -290,19 +285,6 @@ async function assertPreferenceChange(page) {
   console.log('ok user 390 live reduced-motion change and cancellation')
 }
 
-async function assertSkillEntrance(page, mark, reduced) {
-  const card = '.skill-workbench-card'
-  const catalog = `${card} .catalog-card`
-  await assertTargets(page, [
-    [card, 'workspace-surface'], [`${card} [aria-label="Skill 工作台视图"] > .ant-tabs-nav`, 'workspace-content'],
-    [`${card} .catalog-toolbar`, 'workspace-content'], [`${card} [data-workspace-reveal="tab-strip"] > .ant-tabs-nav`, 'workspace-surface'],
-    [`${card} .catalog-description`, 'workspace-surface'], [catalog, 'workspace-surface'],
-    [`${catalog} h3`, 'workspace-content'], [`${catalog} .catalog-preview`, 'workspace-content'],
-    [`${catalog} .catalog-details`, 'workspace-content'], [`${catalog} .catalog-actions`, 'workspace-content'],
-  ], reduced)
-  assert.equal((await motionLog(page)).slice(mark).filter(a => a.skillCategoryNav).length, reduced ? 0 : 1)
-}
-
 async function assertTargets(page, targets, reduced) {
   for (const [selector, id] of targets) {
     const target = page.locator(`.pro-page-sections ${selector}`).first()
@@ -353,7 +335,6 @@ async function checkWorkspace(browser, origin, domain, viewport, reduced) {
   let modelReads = 0
   let flowRunning = 46
   let flowUnavailable = false
-  const deferredFirstReads = new Map([['/admin/referrals', '.referral-map-surface'], ['/admin/skill-catalog', '.catalog-toolbar']])
   try {
     await addMotionRecorder(context)
     await context.route('**/*', async route => {
@@ -589,7 +570,6 @@ async function checkWorkspace(browser, origin, domain, viewport, reduced) {
           await assertCatalogRefresh(page, catalogRefresh, reduced)
         }
         if (name === '邀请关系') await assertReferralEntrance(page, mark, reduced)
-        if (name === 'Skill 工作台') await assertSkillEntrance(page, mark, reduced)
         if (!reduced) {
           await page.waitForFunction(({ ids, mark }) => window.browserMotion.filter(a => ids.includes(a.id)).length > mark, { ids: WAAPI, mark })
           const records = (await motionLog(page)).slice(mark)

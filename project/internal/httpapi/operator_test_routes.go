@@ -30,7 +30,6 @@ func registerOperatorTestRoutes(admin *gin.RouterGroup, service *operatortest.Se
 			authError(c, http.StatusServiceUnavailable, "MODEL_TEST_STORAGE_UNAVAILABLE", "模型测试服务未配置，请配置 APP_OPERATOR_TEST_DIR 后重启 API")
 		}
 		admin.GET("/model-tests/options", unavailable)
-		admin.GET("/model-tests/skill-options", unavailable)
 		admin.POST("/model-tests", unavailable)
 		admin.GET("/model-tests", unavailable)
 		admin.GET("/model-tests/:id", unavailable)
@@ -50,24 +49,6 @@ func registerOperatorTestRoutes(admin *gin.RouterGroup, service *operatortest.Se
 		}
 		c.Header("Cache-Control", "private, no-store")
 		c.JSON(http.StatusOK, gin.H{"modes": options.Modes, "template_version": options.TemplateVersion, "capabilities": options.Capabilities, "routes": options.Routes})
-	})
-	admin.GET("/model-tests/skill-options", func(c *gin.Context) {
-		query, err := operatorTestQuery(c)
-		if err != nil {
-			operatorTestError(c, err)
-			return
-		}
-		if len(query["mode"]) != 1 || query.Get("mode") == "" || len(query["stage"]) > 1 || (query.Has("stage") && query.Get("stage") == "") || len(query.Get("mode")) > 48 || len(query.Get("stage")) > 48 {
-			operatorTestError(c, generation.ErrOperatorProbeSkill)
-			return
-		}
-		options, err := service.SkillOptions(c.Request.Context(), query.Get("mode"), query.Get("stage"))
-		if err != nil {
-			operatorTestError(c, err)
-			return
-		}
-		c.Header("Cache-Control", "private, no-store")
-		c.JSON(http.StatusOK, options)
 	})
 	// A corrupt or slow multipart upload must not allow unbounded concurrent
 	// in-memory buffers. No ParseMultipartForm: it can spool raw files to disk.
@@ -288,7 +269,7 @@ func decodeOperatorTestRequest(data []byte) (operatorTestRequest, error) {
 	}
 	for key := range obj {
 		switch key {
-		case "model_id", "mode", "template_version", "template", "parameters", "stream", "skill", "candidate_channel":
+		case "model_id", "mode", "template_version", "template", "parameters", "stream", "candidate_channel":
 		default:
 			return request, generation.ErrOperatorProbeInput
 		}
@@ -309,12 +290,6 @@ func decodeOperatorTestRequest(data []byte) (operatorTestRequest, error) {
 			return request, generation.ErrOperatorProbeInput
 		}
 	}
-	if raw := obj["skill"]; raw != nil {
-		request.input.Skill, err = decodeOperatorTestSkill(raw)
-		if err != nil {
-			return request, err
-		}
-	}
 	if raw := obj["template"]; raw != nil {
 		if obj["template_version"] != nil {
 			return request, generation.ErrOperatorProbeInput
@@ -329,44 +304,6 @@ func decodeOperatorTestRequest(data []byte) (operatorTestRequest, error) {
 	}
 	request.input.Parameters, err = operatorTestJSONObject(obj["parameters"])
 	return request, err
-}
-
-func decodeOperatorTestSkill(data []byte) (*generation.OperatorProbeSkill, error) {
-	obj, err := operatorTestJSONObject(data)
-	if err != nil {
-		return nil, generation.ErrOperatorProbeSkill
-	}
-	var skill generation.OperatorProbeSkill
-	for key, raw := range obj {
-		var field *string
-		switch key {
-		case "stage":
-			field = &skill.Stage
-		case "asset_kind":
-			field = &skill.AssetKind
-		case "source_mode":
-			field = &skill.SourceMode
-		case "option_ids":
-			if json.Unmarshal(raw, &skill.OptionIDs) != nil || skill.OptionIDs == nil || len(skill.OptionIDs) > 4 {
-				return nil, generation.ErrOperatorProbeSkill
-			}
-			for _, id := range skill.OptionIDs {
-				if id == "" || len(id) > 100 {
-					return nil, generation.ErrOperatorProbeSkill
-				}
-			}
-			continue
-		default:
-			return nil, generation.ErrOperatorProbeSkill
-		}
-		if json.Unmarshal(raw, field) != nil || *field == "" || len(*field) > 48 {
-			return nil, generation.ErrOperatorProbeSkill
-		}
-	}
-	if skill.Stage == "" {
-		return nil, generation.ErrOperatorProbeSkill
-	}
-	return &skill, nil
 }
 
 // Decode exact object keys without Go's permissive last-wins behavior. All
@@ -413,10 +350,6 @@ func operatorTestError(c *gin.Context, err error) {
 		authError(c, 429, "MODEL_TEST_BUSY", "当前有测试正在执行，请稍后再试")
 	case errors.Is(err, generation.ErrOperatorProbeMode):
 		authError(c, 422, "MODEL_TEST_MODE_UNAVAILABLE", "该模型当前配置不支持此测试模式")
-	case errors.Is(err, generation.ErrOperatorProbeSkill):
-		authError(c, 422, "MODEL_TEST_SKILL_INVALID", "Skill 阶段或选项不可用，或缺少提示词；没有发起上游测试")
-	case errors.Is(err, generation.ErrOperatorProbeSkillCatalog):
-		authError(c, 503, "MODEL_TEST_SKILL_UNAVAILABLE", "Skill 目录或内容暂不可用；没有发起上游测试")
 	case errors.Is(err, generation.ErrOperatorProbeSource):
 		authError(c, 422, "MODEL_TEST_SOURCE_REQUIRED", "此模式需要测试源素材及已配置的临时 HTTPS 托管；没有发起上游测试")
 	case errors.Is(err, generation.ErrOperatorProbeChannel):

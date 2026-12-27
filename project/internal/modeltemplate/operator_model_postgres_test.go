@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"ai-drama-studio-server/internal/channelmap"
 	"ai-drama-studio-server/internal/models"
 	"ai-drama-studio-server/internal/pricing"
 	"github.com/jackc/pgx/v5"
@@ -17,9 +18,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// TestOperatorModelConfigurationPG requires the disposable in-memory PGlite
-// harness; it does not honor production database environment variables.
-func TestOperatorModelConfigurationPG(t *testing.T) {
+// Only the disposable in-memory PGlite socket is accepted; production database
+// environment variables do not choose the host or credentials.
+func operatorModelConfigurationFixture(t *testing.T) (context.Context, *pgxpool.Pool) {
+	t.Helper()
 	dir := os.Getenv("MODEL_CURRENT_TEST_SOCKET_DIR")
 	if dir == "" {
 		t.Skip("run scripts/check-model-current-configuration.mjs")
@@ -29,7 +31,7 @@ func TestOperatorModelConfigurationPG(t *testing.T) {
 		t.Fatal("expected a private disposable socket directory")
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
-	defer cancel()
+	t.Cleanup(cancel)
 	config, err := pgxpool.ParseConfig("postgres://postgres@localhost/postgres?sslmode=disable&pool_max_conns=1")
 	if err != nil {
 		t.Fatal(err)
@@ -39,11 +41,180 @@ func TestOperatorModelConfigurationPG(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer pool.Close()
+	t.Cleanup(pool.Close)
 	var marker bool
 	if err := pool.QueryRow(ctx, `SELECT true FROM model_current_test_marker`).Scan(&marker); err != nil || !marker {
 		t.Fatalf("not the isolated database: %v", err)
 	}
+	return ctx, pool
+}
+
+func fixtureOperatorImageTemplate(model string) Template {
+	return Template{SchemaVersion: 1, ModelID: model, Capabilities: []Capability{{ID: "image_generation", Label: "图片生成", Adapter: "openai_image",
+		Parameters: []Field{{Name: "prompt", Type: "text", Label: "提示词"}}}}}
+}
+
+func TestAICostOperatorModelConfigurationPG(t *testing.T) {
+	ctx, pool := operatorModelConfigurationFixture(t)
+	const operator = "95000000-0000-4000-8000-000000000001"
+	t.Run("AICost platform-only lifecycle", func(t *testing.T) {
+		const upstreamID = "stage-three-same-model"
+		local := New(pool).XiaoxiaoOnly()
+		reference := pricing.Rule{Unit: pricing.Request, PerRequest: "2"}
+		markup := "25"
+		template := fixtureOperatorImageTemplate(upstreamID)
+		template.PlatformOwned = true
+		template.ChannelMapping = &channelmap.Config{Version: 1, Request: map[string]string{"prompt": "text"}, Submit: map[string]string{"image_url": "/result/image"}}
+		// Any accidental live verification is a test failure, even during publish.
+		catalog := models.NewCatalogStore(pool).WithUpstreamVisibility(func(context.Context, string, string) error {
+			t.Error("platform save or publish requested upstream visibility")
+			return errors.New("offline fixture")
+		})
+		input := CreateOperatorModelInput{ModelID: upstreamID, RequestProtocol: "openai_images", PriceMode: models.AICostPlatformManualPrice,
+			PricingRule: &reference, MarkupPercent: &markup, Template: template}
+		invalid := input
+		invalid.MarkupPercent = nil
+		if _, err := local.CreateOperatorModel(ctx, catalog, operator, models.AICostCatalogScope, invalid); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("missing markup: %v", err)
+		}
+		invalid = input
+		invalid.SnapshotID = operator
+		if _, err := local.CreateOperatorModel(ctx, catalog, operator, models.AICostCatalogScope, invalid); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("supplier snapshot accepted: %v", err)
+		}
+		created, err := local.CreateOperatorModel(ctx, catalog, operator, models.AICostCatalogScope, input)
+		view := created.View
+		if err != nil || view.ChannelScope != models.AICostCatalogScope || view.Status != "unpublished" || !view.PublicationReady ||
+			view.ReferenceRule == nil || view.ReferenceRule.PerRequest != "2" || view.PricingRule == nil || view.PricingRule.PerRequest != "2.5" {
+			t.Fatalf("create scoped AICost model: %+v (%v)", view, err)
+		}
+		var source models.PriceSource
+		if json.Unmarshal(created.Configuration.UpstreamReference, &source) != nil || source.Provider != "aicost" || source.Group != "" ||
+			source.PriceMultiplier != "" || source.CatalogVersion != "platform-owned-v1" || source.PlatformMarkupPercent != "25" ||
+			created.Configuration.VerifiedChannelScope != models.AICostCatalogScope {
+			t.Fatalf("wrong frozen source metadata for fixture: %+v", source)
+		}
+		// Even an unrelated supplier snapshot with a conflicting tariff under
+		// this exact scope cannot overwrite or drive a locally configured model.
+		snapshot, err := models.ImportAICostSnapshot([]byte(`{"success":true,"data":{"catalog_version":"new-vendor-price","models":[{"model_name":"stage-three-same-model","model_price":999}]}}`), models.AICostCatalogScope, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := catalog.SaveSnapshot(ctx, snapshot); err != nil {
+			t.Fatal(err)
+		}
+		xx := input
+		xx.PriceMode = "follow"
+		xx.Template.ChannelMapping = nil
+		xxCreated, err := local.CreateOperatorModel(ctx, catalog, operator, models.XiaoxiaoCatalogScope, xx)
+		if err != nil || xxCreated.View.OfferingID == view.OfferingID {
+			t.Fatalf("same name across channels: %+v (%v)", xxCreated.View, err)
+		}
+		if _, err := local.ReadOperatorModel(ctx, view.OfferingID); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("unscoped read leaked AICost: %v", err)
+		}
+		if _, err := local.ReadOperatorModelForScope(ctx, xxCreated.View.OfferingID, models.AICostCatalogScope); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("AICost scoped read found Xiaoxiao: %v", err)
+		}
+		if err := catalog.SetOperatorAICostOfferingEnabled(ctx, operator, xxCreated.View.OfferingID, true); !errors.Is(err, models.ErrCatalogNotFound) {
+			t.Fatalf("AICost publish touched Xiaoxiao: %v", err)
+		}
+		if err := catalog.SetOperatorXiaoxiaoOfferingEnabled(ctx, operator, view.OfferingID, true); !errors.Is(err, models.ErrCatalogNotFound) {
+			t.Fatalf("Xiaoxiao publish touched AICost: %v", err)
+		}
+		items, err := catalog.ListOperatorAICostOfferings(ctx, operator, time.Now())
+		if err != nil || len(items) != 1 || items[0].OfferingID != view.OfferingID || items[0].CallName == "" || !items[0].CanPublish || items[0].Available {
+			t.Fatalf("scoped operator list: %+v (%v)", items, err)
+		}
+		if err := catalog.SetOperatorAICostOfferingEnabled(ctx, operator, view.OfferingID, true); err != nil {
+			t.Fatalf("publish without live connectivity: %v", err)
+		}
+		read, err := local.ReadOperatorModelForScope(ctx, view.OfferingID, models.AICostCatalogScope)
+		if err != nil || read.Status != "published" || read.ConfigToken != view.ConfigToken || read.PricingRule == nil || read.PricingRule.PerRequest != "2.5" ||
+			read.Template.ChannelMapping == nil || read.Template.ChannelMapping.Request["prompt"] != "text" {
+			t.Fatalf("read published configuration: %+v (%v)", read, err)
+		}
+		mapped, err := read.Template.ChannelMapping.RequestBody([]byte(`{"model":"stage-three-same-model","prompt":"fixture"}`))
+		if err != nil || string(mapped) != `{"model":"stage-three-same-model","text":"fixture"}` {
+			t.Fatalf("saved field mapping: %s (%v)", mapped, err)
+		}
+		edit := UpdateOperatorModelInput{ExpectedStatus: read.Status, ExpectedRevision: read.Revision, ExpectedConfigToken: read.ConfigToken, Template: read.Template}
+		edit.Template.ChannelMapping = &channelmap.Config{Version: 1, Request: map[string]string{"prompt": "instruction"}}
+		edited, err := local.UpdateOperatorModelForScope(ctx, operator, read.OfferingID, models.AICostCatalogScope, edit)
+		if err != nil || edited.Revision != read.Revision+1 || edited.PricingRule == nil || edited.PricingRule.PerRequest != "2.5" || edited.Template.ChannelMapping.Request["prompt"] != "instruction" {
+			t.Fatalf("mapping-only edit changed price or lost mapping: %+v (%v)", edited, err)
+		}
+		if _, err := local.UpdateOperatorModelForScope(ctx, operator, read.OfferingID, models.AICostCatalogScope, edit); !errors.Is(err, ErrConflict) {
+			t.Fatalf("stale edit: %v", err)
+		}
+		pub := models.NewPublicStore(pool)
+		visible, err := pub.ListUserDirectory(ctx, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, model := range visible {
+			if model.OfferingID == view.OfferingID {
+				t.Fatal("operator publication enabled end-user visibility before runtime readiness")
+			}
+		}
+		if _, err := pub.QuoteOptionsForAcceptedModel(ctx, models.AcceptedModel{OfferingID: view.OfferingID}); err == nil {
+			t.Fatal("operator publication enabled end-user quotes before runtime readiness")
+		}
+		preview := models.WithAICostRuntime(ctx)
+		now := time.Now()
+		inactiveItems, err := catalog.ListOperatorAICostOfferings(ctx, operator, now)
+		if err != nil || len(inactiveItems) != 1 || inactiveItems[0].Available || inactiveItems[0].PublishedCapability != nil {
+			t.Fatalf("runtime-disabled offering must not display effective capabilities: %+v, %v", inactiveItems, err)
+		}
+		activeItems, err := catalog.ListOperatorAICostOfferings(preview, operator, now)
+		if err != nil || len(activeItems) != 1 || !activeItems[0].Available || activeItems[0].PublishedCapability == nil {
+			t.Fatalf("operator view missing effective public capabilities: %+v, %v", activeItems, err)
+		}
+		visible, err = pub.XiaoxiaoOnly().ListPublic(preview, "", nil, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, model := range visible {
+			if model.OfferingID == view.OfferingID {
+				want, _ := json.Marshal(model)
+				got, _ := json.Marshal(activeItems[0].PublishedCapability)
+				if string(got) != string(want) || len(activeItems[0].API) == 0 {
+					t.Fatalf("operator and public capability projections differ: %s / %s", got, want)
+				}
+			}
+			found = found || model.OfferingID == view.OfferingID
+		}
+		if !found {
+			t.Fatal("explicit server runtime opt-in did not expose the valid published offering")
+		}
+		activation, err := models.ReadActivationByOffering(preview, pool, view.OfferingID, time.Now())
+		if err != nil || activation.CredentialScope != models.AICostCatalogScope || activation.PriceSource.PlatformMarkupPercent != "25" {
+			t.Fatalf("explicit runtime opt-in did not load saved activation: %+v (%v)", activation, err)
+		}
+		zero := "0"
+		priceEdit := UpdateOperatorModelInput{ExpectedStatus: edited.Status, ExpectedRevision: edited.Revision, ExpectedConfigToken: edited.ConfigToken,
+			Template: edited.Template, PricingRule: &reference, PriceMode: models.AICostPlatformManualPrice, MarkupPercent: &zero}
+		repriced, err := local.UpdateOperatorModelForScope(ctx, operator, edited.OfferingID, models.AICostCatalogScope, priceEdit)
+		if err != nil || repriced.PricingRule == nil || repriced.PricingRule.PerRequest != "2" || repriced.MarkupPercent != "0" ||
+			repriced.Template.ChannelMapping == nil || repriced.Template.ChannelMapping.Request["prompt"] != "instruction" {
+			t.Fatalf("zero-markup price edit changed mapping or lost price: %+v (%v)", repriced, err)
+		}
+		if err := catalog.RemoveOperatorAICostDraft(ctx, operator, view.OfferingID); !errors.Is(err, models.ErrModelDraftRemovalBlocked) {
+			t.Fatalf("published removal: %v", err)
+		}
+		if err := catalog.SetOperatorAICostOfferingEnabled(ctx, operator, view.OfferingID, false); err != nil {
+			t.Fatal(err)
+		}
+		if err := catalog.RemoveOperatorAICostDraft(ctx, operator, view.OfferingID); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+func TestOperatorModelConfigurationPG(t *testing.T) {
+	ctx, pool := operatorModelConfigurationFixture(t)
+	var err error
 	const operator = "95000000-0000-4000-8000-000000000001"
 	const scope = "channel:disposable-first-save"
 	store := models.NewCatalogStore(pool).WithUpstreamVisibility(func(context.Context, string, string) error { return nil })
@@ -51,10 +222,7 @@ func TestOperatorModelConfigurationPG(t *testing.T) {
 	manual := func(model string) *models.ManualAICostModel {
 		return &models.ManualAICostModel{ModelID: model, Protocol: "openai_images", BillingGroup: "g", MarkupPercent: "0", UpstreamUSD: "1", BillingUnit: pricing.Request}
 	}
-	imageTemplate := func(model string) Template {
-		return Template{SchemaVersion: 1, ModelID: model, Capabilities: []Capability{{ID: "image_generation", Label: "图片生成", Adapter: "openai_image",
-			Parameters: []Field{{Name: "prompt", Type: "text", Label: "提示词"}}}}}
-	}
+	imageTemplate := fixtureOperatorImageTemplate
 	const genericXiaoxiaoRows = `{"id":"A Model With Spaces","category":"unknown","endpoint":"/v1/undefined"},{"id":"A-Model-With-Spaces","category":"image","endpoint":"/v1/images/generations"},{"id":"中文 视频 2.0","category":"unknown"}`
 	const pilotXiaoxiaoImage = `{"id":"gpt-image-2.6","category":"image","endpoint":"/v1/images/generations · /v1/images/edits","billing_mode":"per_request","pricing_cny":"¥0.00439/次","parameters":{"model":"gpt-image-2.6","prompt":"必填","n":"1","response_format":"url","size":"1024x1024"}}`
 	const advertisedOnlyChat = `{"id":"reference-chat","category":"chat","endpoint":"/v1/chat/completions","billing_mode":"ratio","pricing_cny":"输入 ¥0.52/1M · 输出 ¥2.6/1M"}`

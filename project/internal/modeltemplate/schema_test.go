@@ -77,7 +77,11 @@ func TestParameterDefaultsRangeAndUnknownOptions(t *testing.T) {
 	if err != nil || string(result.Parameters["duration_seconds"]) != "10" {
 		t.Fatalf("%+v %v", result, err)
 	}
-	for _, n := range []string{"4", "6", "16", "5.5", "null"} {
+	values.Parameters["duration_seconds"] = json.RawMessage("6")
+	if _, err := Check(tmpl, values); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []string{"4", "16", "5.5", "null"} {
 		values.Parameters["duration_seconds"] = json.RawMessage(n)
 		if _, err := Check(tmpl, values); !errors.Is(err, ErrInvalid) {
 			t.Fatalf("accepted %s", n)
@@ -88,7 +92,7 @@ func TestParameterDefaultsRangeAndUnknownOptions(t *testing.T) {
 	if _, err := Check(tmpl, values); err == nil {
 		t.Fatal("unlisted parameter accepted")
 	}
-	c.Parameters[1].Default = json.RawMessage("6")
+	c.Parameters[1].Default = json.RawMessage("16")
 	if Validate(templateWith(c)) == nil {
 		t.Fatal("invalid default accepted")
 	}
@@ -324,8 +328,12 @@ func TestNumericChoicesAndLinkedSizeRatio(t *testing.T) {
 		t.Fatalf("explicit durations should override stale range and step: %v", err)
 	}
 	v := Values{Capability: c.ID, Parameters: map[string]json.RawMessage{"prompt": json.RawMessage(`"scene"`), "duration_seconds": json.RawMessage("6")}}
+	if _, err := Check(tmpl, v); err != nil {
+		t.Fatalf("intermediate duration rejected: %v", err)
+	}
+	v.Parameters["duration_seconds"] = json.RawMessage("46")
 	if _, err := Check(tmpl, v); err == nil {
-		t.Fatal("discrete duration not enforced")
+		t.Fatal("out-of-range duration accepted")
 	}
 	v.Parameters["duration_seconds"] = json.RawMessage("10")
 	if _, err := Check(tmpl, v); err != nil {

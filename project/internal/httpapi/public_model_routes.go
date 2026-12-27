@@ -9,6 +9,7 @@ import (
 
 	"ai-drama-studio-server/internal/apikey"
 	"ai-drama-studio-server/internal/models"
+	"ai-drama-studio-server/internal/pricing"
 	"github.com/gin-gonic/gin"
 )
 
@@ -85,7 +86,7 @@ func registerQuoteRoute(group *gin.RouterGroup, store models.PublicStore, keys *
 		decoder := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, 70<<10))
 		decoder.DisallowUnknownFields()
 		if decoder.Decode(&input) != nil || decoder.Decode(new(any)) != io.EOF || len(input.Parameters) == 0 || input.Parameters[0] != '{' {
-			authError(c, http.StatusUnprocessableEntity, "INVALID_INPUT", "需要模型和报价参数")
+			generationError(c, &pricing.ParameterError{Field: "parameters", Message: "需要 model_id 和 JSON 对象格式的 parameters"})
 			return
 		}
 		userID, keyID := generationActor(c)

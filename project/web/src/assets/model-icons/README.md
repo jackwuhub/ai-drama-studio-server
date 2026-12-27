@@ -9,4 +9,5 @@
 - `qwen-official.png` is the [light favicon](https://img.alicdn.com/imgextra/i2/O1CN01taBbMS1CfyJoOt0lB_!!6000000000109-2-tps-80-80.png) linked from [Qwen](https://www.qianwen.com/qianwen/).
 - `hunyuan-official.png` is the [favicon](https://cdn-front.hy.tencent.com/favicon.png) linked from [Tencent Hunyuan](https://hunyuan.tencent.com/).
 - Gemini Omni uses the existing Gemini family asset; [Google DeepMind identifies Omni as a Gemini model](https://deepmind.google/models/gemini-omni/). Muse Video 2.0 uses the Meta brand mark from the bundled LobeHub SVG set: [fal identifies Muse Video 2 as Meta's video model](https://fal.ai/muse-video-2). The mark is not a model-specific logo.
-- `model-generic.svg` is an original neutral mark for unrecognized models. Brand marks identify the model family; rights to those marks remain with their owners.
+- The AICost ID `muse-2` is explicitly mapped to the bundled Muse Video 2 / Meta mark per the operator's model identification. This is a display alias, not upstream capability or pricing evidence.
+- `model-generic.svg` and `model-video.svg` are original neutral marks. The video mark is used in the candidate picker for video models without a mapped brand. Brand marks identify the model family; rights to those marks remain with their owners.

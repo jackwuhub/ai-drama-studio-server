@@ -556,8 +556,6 @@ func checkDependents(ctx context.Context, tx pgx.Tx, s *testState) error {
 		`SELECT EXISTS(SELECT 1 FROM public.model_capabilities WHERE updated_by=$1)`,
 		`SELECT EXISTS(SELECT 1 FROM public.price_versions WHERE created_by=$1)`,
 		`SELECT EXISTS(SELECT 1 FROM public.model_tests WHERE tested_by=$1)`,
-		`SELECT EXISTS(SELECT 1 FROM public.skills WHERE created_by=$1 OR updated_by=$1)`,
-		`SELECT EXISTS(SELECT 1 FROM public.skill_revisions WHERE created_by=$1)`,
 		`SELECT EXISTS(SELECT 1 FROM public.activation_codes WHERE created_by=$1)`,
 	} {
 		var exists bool

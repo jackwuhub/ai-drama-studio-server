@@ -1,4 +1,4 @@
-import type { CapabilityDraft, CapabilitySuggestion, CapabilityTemplate, CapabilityValues, CapabilityCheck, CapabilitySaveStatus, CreateOperatorModelInput, CreateOperatorModelResult, ModelCapability, OperatorModelConfiguration, UpdateOperatorModelInput } from './model-templates'
+import type { CapabilityDraft, CapabilitySuggestion, CapabilityTemplate, CapabilityValues, CapabilityCheck, CapabilitySaveStatus, CreateOperatorModelInput, CreateOperatorModelResult, ModelCapability, OperatorConfigurationScope, OperatorModelConfiguration, UpdateOperatorModelInput } from './model-templates'
 import { randomUUID } from '../shared/uuid.ts'
 import { businessFilterISO } from '../shared/business-time.ts'
 import type { PaymentApi, PaymentOrder, PaymentOrderFilters, PaymentPackage, PaymentPackageInput, PaymentRefund } from './payment-types.ts'
@@ -8,14 +8,15 @@ import type {
   CreatedInviteCode, CreatedKey, Domain, Generation, GenerationListOptions, GenerationPage, GenerationRefund, GenerationSubmission, InviteCode, KeyJob, KeyModels, KeySummary, LoginResult,
   MediaGenerationInput, Membership, Model, ModelReviewGap, ModelUsage, OperatorCode, Page, PendingModelSnapshot, TextGenerationInput,
   Profile, PublicModel, RechargeFilters, RechargeResult, Redemption, ReverseResult,
-  DraftModelProbePlan, DraftModelProbeResult, ModelTestEvidence, ModelTestImport, PriceDraftInput, PriceDraftResult, Quote, QuoteInput, QuoteParameters, SkillCatalog, SkillCatalogDetail, SkillCatalogUpdate, SkillCatalogUpload, SkillManualUpdate, SkillRunPage,
+  DraftModelProbePlan, DraftModelProbeResult, ModelTestEvidence, ModelTestImport, PriceDraftInput, PriceDraftResult, Quote, QuoteInput, QuoteParameters,
   UpstreamCatalog, UpstreamCatalogChanges, UpstreamModelSnapshot, UpstreamOffering, UpstreamSyncResult,
   OverviewRange, UsageDashboard, UsageDetailFilter, UsageDetailItem, UsageWindow, UserOverview, UserRechargeResult, Wallet,
-  OperatorConfiguredTestMode, OperatorModelTest, OperatorModelTestOptions, OperatorModelTestRequest, OperatorModelTestSkillOptions,
+  OperatorModelTest, OperatorModelTestOptions, OperatorModelTestRequest,
 } from './types'
-import { SKILL_RUN_PAGE_SIZE } from './types.ts'
 import { canonicalPoints, formatPoints } from '../shared/points.ts'
 export { formatPoints } from '../shared/points.ts'
+
+const configurationScopeQuery = (scope?: OperatorConfigurationScope) => scope ? `?${new URLSearchParams({ channel_scope: scope })}` : ''
 
 /** Transport error with safe public details, shared by feature modules. */
 export class ApiError extends Error {
@@ -143,7 +144,6 @@ export class ApiClient implements PaymentApi {
     if (authenticated && !token) throw new ApiError('请先登录', 401)
     const headers: Record<string, string> = { Accept: accept }
     const cookieAction = this.browserSession && [this.browserPath('login'), this.browserPath('refresh'), this.browserPath('logout')].includes(path)
-    const skillPreview = path.startsWith('/admin/skill-catalog/previews/')
     if (cookieAction) {
       headers['X-Drama-Browser-Session'] = '1'
       if (this.browserSessionID && path !== this.browserPath('login')) headers['X-Drama-Session-Id'] = this.browserSessionID
@@ -156,7 +156,7 @@ export class ApiClient implements PaymentApi {
     try {
       const url = `${this.baseUrl}/api/v1${path}`
       const fetcher = this.fetcher
-      response = await fetcher(url, { method, headers, ...(cookieAction || skillPreview ? { mode: 'same-origin', credentials: 'same-origin', redirect: 'error' } : {}), ...(signal ? { signal } : {}), ...(cache ? { cache } : {}), ...(body === undefined ? {} : { body: multipart ? body : JSON.stringify(body) }) })
+      response = await fetcher(url, { method, headers, ...(cookieAction ? { mode: 'same-origin', credentials: 'same-origin', redirect: 'error' } : {}), ...(signal ? { signal } : {}), ...(cache ? { cache } : {}), ...(body === undefined ? {} : { body: multipart ? body : JSON.stringify(body) }) })
     } catch (error) {
       if (signal?.aborted) throw error
       throw new ApiError('无法连接服务端', 0)
@@ -376,54 +376,6 @@ export class ApiClient implements PaymentApi {
     if (cursor) query.set('cursor', cursor)
     return query
   }
-  skillCatalog() { return this.request<SkillCatalog>('/admin/skill-catalog') }
-  skillLibrary(signal?: AbortSignal) {
-    return this.request<{ items: { path: string; title: string; format: string }[] }>('/admin/skill-library', 'GET', undefined, true, undefined, signal, 'no-store')
-  }
-  skillLibraryDocument(path: string, signal?: AbortSignal) {
-    const query = new URLSearchParams({ path })
-    return this.request<{ path: string; title: string; format: string; body: string; source: string; revision: number }>(`/admin/skill-library?${query}`, 'GET', undefined, true, undefined, signal, 'no-store')
-  }
-  skillSceneOptions(scope: { stage: string; phase?: string; asset_kind?: string; source_mode?: string }, signal?: AbortSignal) {
-    const query = new URLSearchParams()
-    for (const [key, value] of Object.entries(scope)) if (value) query.set(key, value)
-    return this.request<{ items: { id: string; kind: string; label: string; preview_url?: string }[] }>(`/admin/skill-options?${query}`, 'GET', undefined, true, undefined, signal, 'no-store')
-  }
-  skillRehearsal(input: { stage: string; phase?: string; asset_kind?: string; source_mode?: string; episode?: number; option_ids?: string[]; story_text?: string }, signal?: AbortSignal) {
-    return this.request<{ manuals: { path: string; source: string; revision: number; part?: string }[]; assembled_bytes: number; manifest_headers: Record<string, string> | null; manifest: { image_style?: Record<string, { style_tags_en: string; asset_surface: string }>; primary_media?: Record<string, string> } | null }>('/admin/skill-rehearsal', 'POST', input, true, undefined, signal)
-  }
-  private skillCatalogItemPath(id: string) {
-    if (!id || id === '.' || id === '..' || /[^a-z0-9._-]/i.test(id)) throw new ApiError('Skill 编号无效', 0)
-    return `/admin/skill-catalog/${id}`
-  }
-  async skillCatalogDetail(id: string, signal?: AbortSignal) {
-    return this.request<SkillCatalogDetail>(this.skillCatalogItemPath(id), 'GET', undefined, true, undefined, signal)
-  }
-  async updateSkillManual(id: string, input: SkillManualUpdate, signal?: AbortSignal) {
-    await this.request<void>(`${this.skillCatalogItemPath(id)}/manual`, 'PUT', input, true, undefined, signal)
-  }
-  createSkillCatalogItem(input: SkillCatalogUpload) { return this.request<{ id: string }>('/admin/skill-catalog', 'POST', input) }
-  async updateSkillCatalogItem(id: string, input: SkillCatalogUpdate) { await this.request<void>(this.skillCatalogItemPath(id), 'PATCH', input) }
-  async deleteSkillCatalogItem(id: string) { await this.request<void>(this.skillCatalogItemPath(id), 'DELETE') }
-  async skillCatalogPreview(url: string, signal?: AbortSignal) {
-    const prefix = '/api/v1/admin/skill-catalog/previews/'
-    const id = url.slice(prefix.length)
-    if (!url.startsWith(prefix) || !id || /[^a-z0-9._-]/i.test(id) || id === '.' || id === '..') {
-      throw new ApiError('图片预览地址无效', 0)
-    }
-    const allowed = ['image/png', 'image/jpeg', 'image/webp', 'image/gif']
-    const response = await this.send(url.slice('/api/v1'.length), 'GET', undefined, true, undefined, allowed.join(', '), signal)
-    const mime = response.headers.get('Content-Type')?.split(';', 1)[0].trim().toLowerCase()
-    if (!mime || !allowed.includes(mime)) throw new ApiError('服务器未返回有效的图片预览', response.status)
-    const image = await response.blob()
-    if (!image.size) throw new ApiError('服务器未返回有效的图片预览', response.status)
-    return image
-  }
-  skillRuns(offset = 0, stage = '') {
-    const query = new URLSearchParams({ limit: String(SKILL_RUN_PAGE_SIZE), offset: String(offset) })
-    if (stage) query.set('stage', stage)
-    return this.request<SkillRunPage>(`/admin/skill-runs?${query}`)
-  }
   keys() { return this.request<Page<KeySummary>>('/api-keys') }
   keySecret(id: string, signal?: AbortSignal) {
     return this.request<{ secret: string }>(`/api-keys/${encodeURIComponent(id)}/secret`, 'GET', undefined, true, undefined, signal, 'no-store')
@@ -492,9 +444,9 @@ export class ApiClient implements PaymentApi {
     return response.body
   }
   startOperatorModelTest(request: OperatorModelTestRequest, files: Readonly<Record<string, readonly File[]>>, key: string, signal?: AbortSignal) {
-    const { model_id, mode, template_version, template, parameters, stream, skill, candidate_channel } = request
+    const { model_id, mode, template_version, template, parameters, stream, candidate_channel } = request
     const form = new FormData()
-    form.append('request', JSON.stringify({ model_id, mode, template_version, template, parameters, stream, skill, candidate_channel }))
+    form.append('request', JSON.stringify({ model_id, mode, template_version, template, parameters, stream, candidate_channel }))
     for (const [name, selected] of Object.entries(files)) {
       for (const file of selected) form.append(name, file)
     }
@@ -509,11 +461,6 @@ export class ApiClient implements PaymentApi {
   operatorModelTestOptions(model: string, signal?: AbortSignal) {
     const query = new URLSearchParams({ model_id: model })
     return this.request<OperatorModelTestOptions>(`/admin/model-tests/options?${query}`, 'GET', undefined, true, undefined, signal, 'no-store')
-  }
-  operatorModelTestSkillOptions(mode: OperatorConfiguredTestMode, stage?: string, signal?: AbortSignal) {
-    const query = new URLSearchParams({ mode })
-    if (stage) query.set('stage', stage)
-    return this.request<OperatorModelTestSkillOptions>(`/admin/model-tests/skill-options?${query}`, 'GET', undefined, true, undefined, signal, 'no-store')
   }
   async operatorModelTestURL(id: string, signal?: AbortSignal) {
     const result = await this.request<{ url: string }>(`/admin/model-tests/${encodeURIComponent(id)}/url`, 'GET', undefined, true, undefined, signal, 'no-store')
@@ -584,17 +531,21 @@ export class ApiClient implements PaymentApi {
   pendingModelSnapshots() { return this.request<Page<PendingModelSnapshot>>('/admin/model-reviews/pending-snapshots?limit=20') }
   upstreamModels() { return this.request<Page<UpstreamModelSnapshot> & { configured_exits?: string[]; has_primary?: boolean; imports_disabled?: boolean }>('/admin/upstream/models') }
   upstreamChannels() { return this.request<Page<import('./types').UpstreamChannel>>('/admin/upstream/channels') }
-  modelConfiguration(model: string) {
-    return this.request<OperatorModelConfiguration>('/admin/model-configurations/' + encodeURIComponent(model))
+  async aicostCandidates() {
+    if (this.domain !== 'admin') throw new ApiError('资源不存在', 404)
+    return this.request<import('./types').AICostCandidateReport>('/admin/upstream/channels/aicost/candidates', 'GET', undefined, true, undefined, undefined, 'no-store')
   }
-  saveModelConfiguration(model: string, input: UpdateOperatorModelInput) {
-    return this.request<OperatorModelConfiguration>('/admin/model-configurations/' + encodeURIComponent(model), 'PUT', input)
+  modelConfiguration(model: string, scope?: OperatorConfigurationScope) {
+    return this.request<OperatorModelConfiguration>(`/admin/model-configurations/${encodeURIComponent(model)}${configurationScopeQuery(scope)}`)
+  }
+  saveModelConfiguration(model: string, input: UpdateOperatorModelInput, scope?: OperatorConfigurationScope) {
+    return this.request<OperatorModelConfiguration>(`/admin/model-configurations/${encodeURIComponent(model)}${configurationScopeQuery(scope)}`, 'PUT', input)
   }
   createModelConfiguration(input: CreateOperatorModelInput, channel: string) {
     const query = `?${new URLSearchParams({ exit: channel })}`
     return this.request<CreateOperatorModelResult>(`/admin/upstream/models/configurations${query}`, 'POST', input)
   }
-  upstreamModelIDs() { return this.request<{ model_ids: string[] | null; added_ids: string[] | null; removed_ids: string[] | null }>('/admin/upstream/models/model-ids') }
+  upstreamModelIDs() { return this.request<{ model_ids: string[] | null; added_ids: string[] | null; removed_ids: string[] | null; model_categories?: Record<string, 'text' | 'image' | 'video'> }>('/admin/upstream/models/model-ids') }
   upstreamModelCatalog(id: string) { return this.request<UpstreamCatalog>(`/admin/upstream/models/snapshots/${encodeURIComponent(id)}`) }
   upstreamModelChanges() { return this.request<UpstreamCatalogChanges>('/admin/upstream/models/changes') }
   acknowledgeModelChange(id: string) { return this.request<void>(`/admin/upstream/models/changes/${encodeURIComponent(id)}/acknowledge`, 'POST') }
@@ -613,16 +564,16 @@ export class ApiClient implements PaymentApi {
   validateCapabilityDraft(model: string, template: CapabilityTemplate, values: CapabilityValues) {
     return this.request<CapabilityCheck>('/admin/model-capability-templates/' + encodeURIComponent(model) + '/validate', 'POST', { template, values })
   }
-  upstreamOfferings() { return this.request<{ items: UpstreamOffering[] }>('/admin/upstream/models/offerings') }
+  upstreamOfferings(scope?: OperatorConfigurationScope) { return this.request<{ items: UpstreamOffering[] }>(`/admin/upstream/models/offerings${configurationScopeQuery(scope)}`) }
   saveUpstreamPublicDescription(id: string, description: string) {
     return this.request<{ public_description: string }>(`/admin/upstream/models/offerings/${encodeURIComponent(id)}/public-description`, 'PUT', { public_description: description })
   }
-  removeUpstreamDraft(id: string) { return this.request<void>(`/admin/upstream/models/offerings/${encodeURIComponent(id)}`, 'DELETE') }
+  removeUpstreamDraft(id: string, scope?: OperatorConfigurationScope) { return this.request<void>(`/admin/upstream/models/offerings/${encodeURIComponent(id)}${configurationScopeQuery(scope)}`, 'DELETE') }
   saveUpstreamPriceDraft(id: string, input: PriceDraftInput) {
     return this.request<PriceDraftResult>(`/admin/upstream/models/price-drafts/${encodeURIComponent(id)}`, 'PUT', input)
   }
-  setUpstreamOfferingEnabled(id: string, enabled: boolean) {
-    return this.request<unknown>(`/admin/upstream/models/offerings/${encodeURIComponent(id)}`, 'PATCH', { enabled })
+  setUpstreamOfferingEnabled(id: string, enabled: boolean, scope?: OperatorConfigurationScope) {
+    return this.request<unknown>(`/admin/upstream/models/offerings/${encodeURIComponent(id)}${configurationScopeQuery(scope)}`, 'PATCH', { enabled })
   }
   modelPreflight(id: string) { return this.request<ModelReviewGap>(`/admin/model-reviews/offerings/${encodeURIComponent(id)}/preflight`) }
   draftModelProbePlan(id: string) {

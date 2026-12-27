@@ -56,7 +56,6 @@ func registerOneClickModelValidationRoute(admin *gin.RouterGroup, authentication
 		}
 		var input struct {
 			ModelID string `json:"model_id"`
-			SkillID string `json:"validation_skill_id"`
 		}
 		decoder := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, 2<<10))
 		decoder.DisallowUnknownFields()
@@ -64,10 +63,7 @@ func registerOneClickModelValidationRoute(admin *gin.RouterGroup, authentication
 			generationError(c, generation.ErrStoreInput)
 			return
 		}
-		if input.SkillID != "" && !requiredID(c, input.SkillID) {
-			return
-		}
-		request := generation.ValidationRequest{UserID: userID, ModelID: input.ModelID, SkillID: input.SkillID, IdempotencyKey: key}
+		request := generation.ValidationRequest{UserID: userID, ModelID: input.ModelID, IdempotencyKey: key}
 		emit := generationEmitter(c)
 		result, streaming, err := service.SubmitValidation(c.Request.Context(), request, emit)
 		if !streaming {

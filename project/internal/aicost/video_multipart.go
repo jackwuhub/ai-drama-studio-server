@@ -52,7 +52,8 @@ func (c *Client) CreateVideoMultipartTracked(ctx context.Context, payload json.R
 
 	var body bytes.Buffer
 	w := multipart.NewWriter(&body)
-	if err := writeVideoFormFields(w, payload, MaxVideoMultipartParts-len(files)); err != nil {
+	parts := newMappedParts(ctx)
+	if err := writeVideoFormFields(w, payload, MaxVideoMultipartParts-len(files), parts); err != nil {
 		return VideoResult{}, err
 	}
 	if body.Len()+totalFiles > maxVideoMultipartBytes {
@@ -64,7 +65,11 @@ func (c *Client) CreateVideoMultipartTracked(ctx context.Context, payload json.R
 			return VideoResult{}, err
 		}
 		header := make(textproto.MIMEHeader, 2)
-		header.Set("Content-Disposition", `form-data; name="`+escapeVideoPartAttribute.Replace(file.Field)+`"; filename="`+escapeVideoPartAttribute.Replace(file.Filename)+`"`)
+		name, ok := parts.field(file.Field, file.Field, true)
+		if !ok {
+			return VideoResult{}, ErrVideoInput
+		}
+		header.Set("Content-Disposition", `form-data; name="`+escapeVideoPartAttribute.Replace(name)+`"; filename="`+escapeVideoPartAttribute.Replace(file.Filename)+`"`)
 		header.Set("Content-Type", file.ContentType)
 		part, err := w.CreatePart(header)
 		if err != nil {
@@ -87,7 +92,7 @@ func validVideoPartAttribute(s string) bool {
 	return s != "" && len(s) <= maxVideoPartAttributeBytes && utf8.ValidString(s) && strings.IndexFunc(s, unicode.IsControl) == -1
 }
 
-func writeVideoFormFields(w *multipart.Writer, payload json.RawMessage, partsLeft int) error {
+func writeVideoFormFields(w *multipart.Writer, payload json.RawMessage, partsLeft int, parts mappedParts) error {
 	// The caller has already checked that payload is a valid JSON object.
 	d := json.NewDecoder(bytes.NewReader(payload))
 	d.UseNumber()
@@ -107,6 +112,10 @@ func writeVideoFormFields(w *multipart.Writer, payload json.RawMessage, partsLef
 			return ErrVideoInput
 		}
 		seen[name] = true
+		name, ok = parts.field(name, name, false)
+		if !ok {
+			return ErrVideoInput
+		}
 		value, err := d.Token()
 		if err != nil {
 			return ErrVideoInput

@@ -22,6 +22,7 @@ type dispatchRecord struct {
 	BillPosted, NeedsWorkerBill, StatementConfirmed                    bool
 	BillingMode                                                        string
 	XiaoxiaoTerms                                                      *xiaoxiaoStatementTerms
+	AICostTerms                                                        *aicostBillingTerms
 	xiaoxiaoProbeCatalog                                               json.RawMessage // Diagnostic evidence only, never used for paid platform dispatch.
 }
 
@@ -79,20 +80,24 @@ func (r repository) pendingDispatchLane(ctx context.Context, after, lane string)
 }
 
 func (r repository) pendingDispatchLaneForScope(ctx context.Context, after, lane, scope string) ([]pendingDispatch, error) {
+	return r.pendingDispatchLaneForScopes(ctx, after, lane, scope, false)
+}
+
+func (r repository) pendingDispatchLaneForScopes(ctx context.Context, after, lane, scope string, aicostDelivery bool) ([]pendingDispatch, error) {
 	filter := ""
 	limit := reconciliationBatchSize
 	switch lane {
 	case "delivery":
 		filter = ` AND (c.observed_result IS NULL OR ` + pendingCacheSQL + `)`
 	case responseBillingLane:
-		filter = ` AND c.observed_result IS NOT NULL AND c.observed_result->>'operator_confirmed' IS DISTINCT FROM 'true'
+		filter = ` AND NOT ` + aicostFrozenSQL + ` AND c.observed_result IS NOT NULL AND c.observed_result->>'operator_confirmed' IS DISTINCT FROM 'true'
 		 AND ((` + dispatchStatementPricedSQL + ` AND j.due_points IS NULL
 		   AND NOT EXISTS (SELECT 1 FROM public.xiaoxiao_statement_confirmations f WHERE f.call_id=c.id)
 		   AND NOT EXISTS (SELECT 1 FROM public.wallet_ledger l WHERE l.user_id=j.user_id AND l.source_id=j.id AND l.entry_type='generation_charge'))
 		  OR (NOT ` + dispatchStatementPricedSQL + ` AND (` + dispatchResponsePricedSQL + `) AND ` + pendingCacheSQL + ` IS NOT TRUE))`
 		limit = billingBatchSize
 	case statementBillLane:
-		filter = ` AND ((` + dispatchStatementPricedSQL + `
+		filter = ` AND NOT ` + aicostFrozenSQL + ` AND ((` + dispatchStatementPricedSQL + `
 		 AND (NULLIF(c.upstream_request_id,'') IS NOT NULL OR ` + mediaTaskIDSQL + ` IS NOT NULL)
 		 AND (c.xiaoxiao_statement_checked_at IS NULL OR c.xiaoxiao_statement_checked_at <= statement_timestamp()-` + xiaoxiaoStatementRetryIntervalSQL + `)
 		 AND NOT ` + dispatchStatementFinalSQL + `)
@@ -112,8 +117,10 @@ func (r repository) pendingDispatchLaneForScope(ctx context.Context, after, lane
 		AND (c.observed_result IS NOT NULL OR (`+mediaTaskIDSQL+` IS NOT NULL AND j.capability <> 'text')
 		 OR (`+dispatchStatementPricedSQL+` AND NULLIF(c.upstream_request_id,'') IS NOT NULL AND $4='billing'))`+filter+`
 		AND (NULLIF($1,'')::uuid IS NULL OR j.id>NULLIF($1,'')::uuid)
-		AND ($3='' OR (c.credential_scope=$3 AND (`+dispatchStatementPricedSQL+` OR (`+dispatchResponsePricedSQL+`))))
-		ORDER BY j.id LIMIT $2`, after, limit, scope, lane)
+		AND (NOT `+aicostDispatchSQL+` OR ($5 AND $4='delivery' AND `+aicostFrozenSQL+`))
+		AND ($3='' OR (c.credential_scope=$3 AND (`+dispatchStatementPricedSQL+` OR (`+dispatchResponsePricedSQL+`)))
+		 OR ($5 AND $4='delivery' AND `+aicostFrozenSQL+`))
+		ORDER BY j.id LIMIT $2`, after, limit, scope, lane, aicostDelivery)
 	if err != nil {
 		return nil, err
 	}
@@ -150,8 +157,9 @@ func (r repository) readDispatch(ctx context.Context, userID, keyID, jobID strin
 		 'quota_per_cny',to_jsonb(c)->'xiaoxiao_statement_quota_per_cny','markup_percent',`+dispatchPriceSourceSQL+`->>'xiaoxiao_statement_markup_percent',
 		 'configured_provisional',COALESCE(`+dispatchPriceSourceSQL+`->'platform_configured_settlement','false'::jsonb)) END,
 		EXISTS (SELECT 1 FROM public.xiaoxiao_statement_confirmations f WHERE f.call_id=c.id),
-		CASE WHEN (`+dispatchResponsePricedSQL+`) AND `+dispatchStatementPricedSQL+` THEN `+dispatchPriceSourceSQL+` END,
-		CASE WHEN (`+dispatchResponsePricedSQL+`) AND `+dispatchStatementPricedSQL+` THEN `+dispatchPriceRuleSQL+` END
+		CASE WHEN `+aicostFrozenSQL+` THEN jsonb_build_object('ref',`+aicostFrozenRefSQL+`,'source',`+dispatchPriceSourceSQL+`)
+		 WHEN (`+dispatchResponsePricedSQL+`) AND `+dispatchStatementPricedSQL+` THEN `+dispatchPriceSourceSQL+` END,
+		CASE WHEN (`+dispatchResponsePricedSQL+`) AND `+dispatchStatementPricedSQL+` OR `+aicostFrozenSQL+` THEN `+dispatchPriceRuleSQL+` END
 		FROM public.generation_jobs j JOIN public.upstream_calls c ON c.job_id=j.id AND c.sequence_no=1
 		LEFT JOIN public.price_versions p ON `+dispatchPriceJoinSQL+`
 		WHERE j.id=$1 AND j.user_id=$2 AND ($3::text='' OR j.api_key_id=NULLIF($3,'')::uuid)
@@ -163,20 +171,36 @@ func (r repository) readDispatch(ctx context.Context, userID, keyID, jobID strin
 		return d, jobs.ErrNotFound
 	}
 	// A response-priced version with frozen call quota is an admitted
-	// statement job. Preserve the immutable price version and validate all
-	// reference/markup evidence before constructing its runtime terms.
+	// statement job. The statement lane uses the frozen markup independently
+	// of whether the response tariff can be reproduced.
 	if err == nil && d.XiaoxiaoTerms != nil && len(responseSource) != 0 {
-		var source models.PriceSource
 		var rule pricing.Rule
-		if json.Unmarshal(responseSource, &source) != nil || json.Unmarshal(responseRule, &rule) != nil {
+		source, fullSource, valid := ledgerPriceSource(responseSource)
+		if !valid {
 			return d, ErrEvidence
 		}
-		source, ok := statementSettlementSource(d.Scope, d.Constraints, source, rule)
+		ledgerSource, ok := statementLedgerSource(d.Scope, d.Constraints, source)
 		if !ok {
 			return d, ErrEvidence
 		}
-		d.XiaoxiaoTerms.Markup, _ = source.XiaoxiaoStatementPercent()
-		d.XiaoxiaoTerms.ConfiguredProvisional = source.PlatformConfiguredSettlement
+		if !fullSource || json.Unmarshal(responseRule, &rule) != nil {
+			d.XiaoxiaoTerms.ProvisionalBlocked = true
+		} else if _, ok := statementSettlementSource(d.Scope, d.Constraints, source, rule); !ok {
+			d.XiaoxiaoTerms.ProvisionalBlocked = true
+		}
+		d.XiaoxiaoTerms.Markup, _ = ledgerSource.XiaoxiaoStatementPercent()
+		d.XiaoxiaoTerms.ConfiguredProvisional = ledgerSource.PlatformConfiguredSettlement
+	}
+	if err == nil && len(responseSource) != 0 && d.Scope == models.AICostCatalogScope {
+		// Invalid financial terms are never settled. A separate delivery path
+		// still gets the frozen execution contract and can report its result.
+		var frozen struct {
+			Ref    string          `json:"ref"`
+			Source json.RawMessage `json:"source"`
+		}
+		if json.Unmarshal(responseSource, &frozen) == nil {
+			d.AICostTerms = decodeAICostTerms(frozen.Ref, d.Model, frozen.Source, responseRule)
+		}
 	}
 	return d, err
 }
@@ -259,7 +283,7 @@ func (r repository) recordObservation(ctx context.Context, d dispatchRecord, obs
 	 UPDATE public.upstream_calls c SET observed_result=$2::jsonb
 	 WHERE id=$1 AND job_id IN (SELECT id FROM active_job)
 	 AND observed_result IS NULL AND status IN ('accepted','running','unknown')
-	 RETURNING job_id,observed_result,`+dispatchStatementPricedSQL+` AS statement_billing
+	 RETURNING job_id,observed_result,(`+dispatchStatementPricedSQL+` OR `+aicostFrozenSQL+`) AS statement_billing
 	) UPDATE public.generation_jobs j SET result_reference=COALESCE(NULLIF(c.observed_result->>'Reference',''),j.result_reference),
 	 result_expires_at=COALESCE((c.observed_result->>'Expires')::timestamptz,j.result_expires_at),
 	 status=CASE WHEN c.statement_billing THEN 'succeeded'
@@ -275,7 +299,7 @@ func (r repository) recordObservation(ctx context.Context, d dispatchRecord, obs
 	}
 	_, err = r.tx.Exec(ctx, `UPDATE public.upstream_calls c SET status='succeeded',completed_at=COALESCE(c.completed_at,clock_timestamp())
 	 FROM public.generation_jobs j WHERE c.id=$1 AND j.id=c.job_id AND j.status='succeeded'
-	 AND c.observed_result IS NOT NULL AND `+dispatchStatementPricedSQL, d.CallID)
+	 AND c.observed_result IS NOT NULL AND (`+dispatchStatementPricedSQL+` OR `+aicostFrozenSQL+`)`, d.CallID)
 	return err
 }
 
@@ -315,6 +339,7 @@ func (r repository) markDispatchFailure(ctx context.Context, d dispatchRecord, c
 		 FROM public.generation_jobs j WHERE c.id=$1 AND j.id=c.job_id AND j.id=$2
 		 AND c.status='failed' AND c.observed_result IS NULL AND c.inline_result IS NULL
 		 AND c.consume_raw=0 AND c.refund_raw=0 AND c.reconciliation_status='pending'
+		 AND (NOT `+aicostFrozenSQL+` OR NULLIF(c.upstream_request_id,'') IS NULL)
 		 AND j.result_reference IS NULL AND j.due_points IS NULL AND j.charged_points=0 AND j.refunded_points=0
 		 AND NOT EXISTS (SELECT 1 FROM public.usage_records u WHERE u.job_id=j.id)
 		 AND NOT EXISTS (SELECT 1 FROM public.xiaoxiao_statement_confirmations f WHERE f.call_id=c.id)
@@ -330,9 +355,12 @@ func (r repository) markDispatchFailure(ctx context.Context, d dispatchRecord, c
 		}
 	}
 	var statementIdentified bool
-	if err := r.tx.QueryRow(ctx, `SELECT xiaoxiao_statement_quota_per_cny IS NOT NULL
-	 AND (NULLIF(upstream_request_id,'') IS NOT NULL OR NULLIF(upstream_task_id,'') IS NOT NULL)
-	 FROM public.upstream_calls WHERE id=$1`, d.CallID).Scan(&statementIdentified); err != nil {
+	query := `SELECT xiaoxiao_statement_quota_per_cny IS NOT NULL
+	 AND (NULLIF(upstream_request_id,'') IS NOT NULL OR NULLIF(upstream_task_id,'') IS NOT NULL) FROM public.upstream_calls WHERE id=$1`
+	if d.Scope == models.AICostCatalogScope {
+		query = `SELECT ` + aicostFrozenSQL + ` FROM public.upstream_calls c WHERE id=$1`
+	}
+	if err := r.tx.QueryRow(ctx, query, d.CallID).Scan(&statementIdentified); err != nil {
 		return false, err
 	}
 	if statementIdentified && !explicitRejection {

@@ -1,14 +1,13 @@
-import type { Generation, GenerationListOptions, MediaGenerationInput, TextGenerationInput, Domain, AdminGenerationFilters, RechargeFilters, SkillCatalog, SkillRun, OperatorCode, KeySummary, AdminRecharge, Redemption, ReverseResult, UserRechargeResult, ModelReviewGap, ModelTestImport, PriceDraftInput, QuoteInput, QuoteParameters, UpstreamCatalog, UpstreamCatalogChanges, UpstreamOffering } from '../../src/api/types.ts'
-import type { AdminGeneration, AdminGenerationClose, AdminOverviewAiPressure, DraftModelProbePlan, DraftModelProbeResult, OperatorConfiguredTestMode, OperatorModelTest, OperatorModelTestOptions, OperatorModelTestRequest, OperatorModelTestSkillOptions } from '../../src/api/types.ts'
+import type { Generation, GenerationListOptions, MediaGenerationInput, TextGenerationInput, Domain, AdminGenerationFilters, RechargeFilters, OperatorCode, KeySummary, AdminRecharge, Redemption, ReverseResult, UserRechargeResult, ModelReviewGap, ModelTestImport, PriceDraftInput, QuoteInput, QuoteParameters, UpstreamCatalog, UpstreamCatalogChanges, UpstreamOffering } from '../../src/api/types.ts'
+import type { AdminGeneration, AdminGenerationClose, AdminOverviewAiPressure, DraftModelProbePlan, DraftModelProbeResult, OperatorConfiguredTestMode, OperatorModelTest, OperatorModelTestOptions, OperatorModelTestRequest } from '../../src/api/types.ts'
 import type { CapabilityDraft, CapabilitySaveStatus, CapabilitySuggestion, CapabilityTemplate, ModelCapability } from '../../src/api/model-templates.ts'
-import { randomUUID } from '../../src/shared/uuid.ts'
 import { BUSINESS_TIME_ZONE, businessFilterInstant } from '../../src/shared/business-time.ts'
-import type { Consumption, OverviewRange, SkillCatalogItem, SkillCatalogDetail, SkillCatalogUpdate, SkillCatalogUpload, SkillManualUpdate, UsageDetailFilter, UsageWindow, UserOverviewDay } from '../../src/api/types.ts'
+import type { Consumption, OverviewRange, UsageDetailFilter, UsageWindow, UserOverviewDay } from '../../src/api/types.ts'
 import { ApiClient, ApiError } from '../../src/api/client.ts'
 import { mockActivationExport } from './mock-activation-export.ts'
 import { mockUsageDetails, mockUsageReport } from './mock-usage.ts'
 import { editingTestForms } from '../../src/modules/model-diagnostics/operator-test.ts'
-import { AICOST_PRIMARY_SCOPE, SKILL_CUSTOM_KINDS, SKILL_LABEL_LIMIT, SKILL_MARKDOWN_LIMIT, SKILL_PREVIEW_LIMIT, SKILL_RUN_PAGE_SIZE, SKILL_SUGGESTION_LIMIT, skillCustomStageOptions } from '../../src/api/types.ts'
+import { AICOST_PRIMARY_SCOPE } from '../../src/api/types.ts'
 
 const now = '2026-12-16T00:00:00Z'
 const page = <T>(items: T[], next_cursor = '') => ({ items, next_cursor })
@@ -27,53 +26,8 @@ function generationPage<T extends { id: string; status: string; download_availab
 const zeroPoints = '0.000000'
 const fixtureQuoteCount = { minimum: 1, maximum: 5 }
 
-const skillPreviewUrl = '/api/v1/admin/skill-catalog/previews/art.mock_landscape'
-const skillPreviewPng = 'iVBORw0KGgoAAAANSUhEUgAAAGAAAAA2CAIAAAC3LQuFAAABYUlEQVR42u3XMQrCQBAF0H8KwQOInWCv2Fjb23gMQTycl/IAFoKEBCebZObP7DLw68yfx5JssN4eM0KQBAmUQAmUQAmUQAmUQNXm/XoOk0CSjqIRWtXRMkLDOipGCZRACZRADQHtrrdvEkjS4RjVBNSjoTHVcQ8SdHyN/G/SozQcpqD/YpN0aG9u9e8GODQuTCrTQdbhGCkWAJnGmkm9ALx01I2MOmBzusgxoulmtIN1SeHJcNdZaGTdAe40s5k4HRBHp9yIWQNxaEqY+DUQUOefkUsNDMev9oduIhiZTpE3xW98z2WYUOdLl0ZYEyU07TGVr4lJOg1ITd1xPlB1UvO2UwCKz7RkLzWgsFIL19EHiiOlsoUhkCOTYn9zILKUem0ekDWTUWE2kIWUaU83IBUpQj0foPP9URhfHTZQuYssxeyM4C7DkA87anHxkkJ1LmQp1OvCkUIDLqZSaMnFQuoDLEnmlB3w1pcAAAAASUVORK5CYII='
-const skillCatalogFixture: SkillCatalog = { categories: [
-  { id: 'art', label: '美术风格', description: '决定画面的视觉表现。', items: [
-    { id: 'art.mock_landscape', label: '插画风格（模拟）', suggestion: '希望用概括的轮廓与色块表现风景时使用。', preview_url: skillPreviewUrl, stages: [{ id: 'asset_prompt', label: '资产图提示词', available: true }] },
-    { id: 'art.mock_realistic', label: '写实风格（模拟）', suggestion: '需要呈现真实材质、自然光影与空间细节时使用。', stages: [{ id: 'asset_prompt', label: '资产图提示词', available: false }] },
-  ] },
-  { id: 'era', label: '时代背景', description: '统一服装、建筑与道具的时代特征。', items: [
-    { id: 'era.mock_modern', label: '现代（模拟）', suggestion: '故事发生于当代社会时使用。', stages: [{ id: 'asset_prompt', label: '资产图提示词', available: true }] },
-  ] },
-  { id: 'cinema', label: '镜头语言', description: '定义画面叙事与镜头处理。', items: [
-    { id: 'cinema.mock_documentary', label: '纪实镜头（模拟）', suggestion: '需要自然、观察式的叙事视角时使用。', stages: [{ id: 'storyboard', label: '分镜', available: false }] },
-  ] },
-  { id: 'story', label: '故事题材', description: '定义创作的题材和叙事偏好。', items: [
-    { id: 'story.mock_adventure', label: '奇遇冒险（模拟）', suggestion: '希望用探索和行动推进故事时使用。', stages: [{ id: 'outline', label: '故事大纲', available: true }] },
-  ] },
-  { id: 'video_profile', label: '视频配置', description: '针对视频阶段的提示词偏好。', items: [
-    { id: 'video_profile.mock_dynamic', label: '动感镜头（模拟）', suggestion: '需要突出镜头运动时使用。', stages: [{ id: 'video_prompt', label: '视频提示词精修', available: false }] },
-  ] },
-  { id: 'workflow', label: '工作流手册', description: '查看各功能阶段是否配置了对应手册。', items: [
-    { id: 'workflow.mock_storyboard', label: '分镜工作流（模拟）', suggestion: '把剧本拆分为连续镜头时参考该阶段。', stages: [{ id: 'storyboard', label: '分镜', available: true }] },
-    { id: 'workflow.mock_video_prompt', label: '视频提示词精修（模拟）', suggestion: '需要补全镜头运动和时间安排时参考该阶段。', stages: [{ id: 'video_prompt', label: '视频提示词精修', available: false }] },
-  ] },
-] }
 /** Deterministic in-memory API responses for automated tests only. */
 export function createMockApi(domain: Domain, { canRevealAdminKeys = true } = {}): ApiClient {
-  const customSkills = new Map<string, { kind: SkillCatalogUpload['kind']; item: SkillCatalogItem; markdown: string; preview?: Blob }>()
-  const builtInSkillEdits = new Map<string, SkillCatalogItem>()
-  const skillManualEdits = new Map<string, { markdown: string; version: string }>()
-  function skillItemsOfKind(kind: SkillCatalogUpload['kind']) {
-    const builtIn = skillCatalogFixture.categories.find(category => category.id === kind)?.items ?? []
-    return [...builtIn.map(item => builtInSkillEdits.get(item.id) ?? item), ...[...customSkills.values()].filter(record => record.kind === kind).map(record => record.item)]
-  }
-  function skillManualContent(manual_key: string, markdown: string) {
-    return { editable: true, manual_key, ...(skillManualEdits.get(manual_key) ?? { markdown, version: '1' }) }
-  }
-  function skillCatalogDetail(id: string): SkillCatalogDetail {
-    const custom = customSkills.get(id)
-    if (custom) return { items: [{ name: '上传的主手册.md', condition: '选择该选项并执行适用的文本阶段时使用。', available: true,
-      ...skillManualContent(`${id}/main.md`, custom.markdown), shared: custom.item.stages.length > 1,
-    }] }
-    const item = skillCatalogFixture.categories.flatMap(category => category.items).find(item => item.id === id)
-    if (!item) throw new ApiError('Skill 不存在', 404)
-    return { items: item.stages.map(stage => ({ name: `${item.label} · ${stage.label}`, condition: stage.label, available: stage.available,
-      ...(stage.available ? skillManualContent(`${id}/${stage.id}.md`, `# ${item.label}\n\n${item.suggestion}`) : {}),
-    })) }
-  }
   const demoUser = { id: 'demo-user', account: 'demo_user', status: 'active', created_at: now }
   const demoAdmin = { id: 'demo-admin', account: 'demo_admin', status: 'active', created_at: now }
   const catalog: Pick<UpstreamCatalog, 'text' | 'image' | 'video'> = {
@@ -246,17 +200,6 @@ export function createMockApi(domain: Domain, { canRevealAdminKeys = true } = {}
   const keySecrets = new Map<string, string>()
   const keyWhitelists = new Map<string, string[]>([[keyList[0].key_id, [offerings[0].offering_id]]])
   const inviteList = [{ id: 'invite-demo', prefix: 'INV-DEMO', note: '演示邀请', status: 'active', created_at: now, invited_count: 2 }]
-  const exampleStages = ['storyboard', 'outline', 'asset_prompt', 'entities', 'script', 'derivatives', 'video_prompt']
-  const skillRuns: SkillRun[] = Array.from({ length: 24 }, (_, index) => {
-    const stage = exampleStages[index % exampleStages.length]
-    return {
-      job_id: `job-skill-demo-${index + 1}`, stage, option_ids: stage === 'outline' ? ['story.wuxia'] : [],
-      ...(stage === 'asset_prompt' ? { asset_kind: 'character' } : {}),
-      recognition: { combat_hint: stage === 'storyboard' && index % 2 === 0 },
-      manuals: [{ path: 'core/00_project_contract', source: 'builtin', revision: 1 }],
-      created_at: new Date(Date.parse(now) - index * 60000).toISOString(),
-    }
-  })
   let codeList: OperatorCode[] = [{ ID: 'code-demo', Prefix: 'ACT-DEMO', Duration: '1mo', Status: 'unused', IntendedUserID: null, RedeemedUserID: null, RedeemedAt: null, CreatedAt: now }]
   let sequence = 0
   const nextId = (prefix: string) => `${prefix}-${++sequence}`
@@ -549,111 +492,6 @@ export function createMockApi(domain: Domain, { canRevealAdminKeys = true } = {}
       reversals.set(id, result)
       return { ...result }
     },
-    async skillCatalog() {
-      requireOperator()
-      return { categories: skillCatalogFixture.categories.map(category => {
-        const kind = SKILL_CUSTOM_KINDS.find(kind => kind === category.id)
-        return { ...category, items: kind ? structuredClone(skillItemsOfKind(kind).map(item => ({ ...item, editable: true }))) : structuredClone(category.items) }
-      }) }
-    },
-    async skillCatalogDetail(id: string, signal?: AbortSignal) {
-      requireOperator()
-      signal?.throwIfAborted()
-      return skillCatalogDetail(id)
-    },
-    async updateSkillManual(id: string, input: SkillManualUpdate, signal?: AbortSignal) {
-      requireOperator()
-      signal?.throwIfAborted()
-      const { manual_key, version, markdown } = input
-      if (!manual_key || !version || typeof markdown !== 'string' || !markdown.trim() || markdown.includes('\0') ||
-        new TextEncoder().encode(markdown).length > SKILL_MARKDOWN_LIMIT) throw new ApiError('Markdown 手册内容无效', 422, 'INVALID_INPUT')
-      const manual = skillCatalogDetail(id).items.find(manual => manual.manual_key === manual_key && manual.editable)
-      if (!manual) throw new ApiError('手册不存在或不可编辑', 404)
-      if (manual.version !== version) throw new ApiError('手册已被修改，请读取最新版本', 409, 'CONFLICT')
-      if (markdown !== manual.markdown) skillManualEdits.set(manual_key, { markdown, version: randomUUID() })
-    },
-    async createSkillCatalogItem(input: SkillCatalogUpload) {
-      requireOperator()
-      const { kind, markdown, preview_base64 } = input
-      const label = input.label.trim(), suggestion = input.suggestion.trim()
-      const encoder = new TextEncoder()
-      if (!SKILL_CUSTOM_KINDS.includes(kind) || !label || encoder.encode(label).length > SKILL_LABEL_LIMIT ||
-        !suggestion || encoder.encode(suggestion).length > SKILL_SUGGESTION_LIMIT || /\p{Cc}/u.test(label) || /\p{Cc}/u.test(suggestion) ||
-        !markdown.trim() || markdown.includes('\0') || encoder.encode(markdown).length > SKILL_MARKDOWN_LIMIT) {
-        throw new ApiError('自定义 Skill 内容无效', 422, 'INVALID_INPUT')
-      }
-      const allowedStages = skillCustomStageOptions(kind)
-      const selectedStages = input.stages === undefined ? allowedStages.map(({ value }) => value) : input.stages
-      if (!Array.isArray(selectedStages) || !selectedStages.length || new Set(selectedStages).size !== selectedStages.length ||
-        selectedStages.some(id => !allowedStages.some(({ value }) => value === id))) {
-        throw new ApiError('自定义 Skill 的适用功能无效', 422, 'INVALID_INPUT')
-      }
-      if (skillItemsOfKind(kind).some(item => item.label.toLowerCase() === label.toLowerCase())) {
-        throw new ApiError('同分类已有同名 Skill', 409, 'SKILL_NAME_EXISTS')
-      }
-      let preview: Blob | undefined
-      if (preview_base64 !== undefined) {
-        try {
-          const bytes = Uint8Array.from(atob(preview_base64), char => char.charCodeAt(0))
-          const png = bytes.length >= 8 && [137, 80, 78, 71, 13, 10, 26, 10].every((value, index) => bytes[index] === value)
-          const jpeg = bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255
-          if (bytes.length > SKILL_PREVIEW_LIMIT || (!png && !jpeg)) throw new Error()
-          preview = new Blob([bytes], { type: png ? 'image/png' : 'image/jpeg' })
-        } catch { throw new ApiError('样图必须是 8 MiB 以内的 PNG 或 JPEG', 422, 'INVALID_INPUT') }
-      }
-      const id = `custom.${randomUUID()}`
-      const stages = allowedStages.filter(({ value }) => selectedStages.includes(value)).map(({ value: id, label }) => ({ id, label, available: true }))
-      const item = { id, label, suggestion, custom: true, stages, ...(preview ? { preview_url: `/api/v1/admin/skill-catalog/previews/${id}` } : {}) }
-      customSkills.set(id, { kind, item, markdown, preview })
-      return { id }
-    },
-    async updateSkillCatalogItem(id: string, input: SkillCatalogUpdate) {
-      requireOperator()
-      const custom = customSkills.get(id)
-      const category = skillCatalogFixture.categories.find(category => category.items.some(item => item.id === id))
-      const builtIn = category?.items.find(item => item.id === id)
-      const item = custom?.item ?? builtInSkillEdits.get(id) ?? builtIn
-      if (!item) throw new ApiError('Skill 不存在', 404)
-      const kind = custom?.kind ?? SKILL_CUSTOM_KINDS.find(kind => kind === category?.id)
-      if (!kind) throw new ApiError('固定流程规则不可编辑', 409, 'SKILL_NOT_EDITABLE')
-      const label = typeof input?.label === 'string' ? input.label.trim() : ''
-      const suggestion = typeof input?.suggestion === 'string' ? input.suggestion.trim() : ''
-      const encoder = new TextEncoder()
-      if (!label || encoder.encode(label).length > SKILL_LABEL_LIMIT || !suggestion || encoder.encode(suggestion).length > SKILL_SUGGESTION_LIMIT ||
-        /\p{Cc}/u.test(label) || /\p{Cc}/u.test(suggestion)) throw new ApiError('Skill 内容无效', 422, 'INVALID_INPUT')
-      const allowedStages = skillCustomStageOptions(kind), selectedStages = input.stages
-      if (!Array.isArray(selectedStages) || !selectedStages.length || new Set(selectedStages).size !== selectedStages.length ||
-        selectedStages.some(id => !allowedStages.some(({ value }) => value === id))) throw new ApiError('Skill 的适用功能无效', 422, 'INVALID_INPUT')
-      if (skillItemsOfKind(kind).some(item => item.id !== id && item.label.toLowerCase() === label.toLowerCase())) {
-        throw new ApiError('同分类已有同名 Skill', 409, 'SKILL_NAME_EXISTS')
-      }
-      // Options with multiple stages reuse the same mock manual; bindings don't change its availability.
-      const available = !!custom || (builtIn?.stages.some(stage => stage.available) ?? false)
-      const stages = allowedStages.filter(({ value }) => selectedStages.includes(value)).map(({ value: id, label }) => ({ id, label, available }))
-      const updated = { ...item, label, suggestion, stages }
-      if (custom) custom.item = updated
-      else builtInSkillEdits.set(id, updated)
-    },
-    async deleteSkillCatalogItem(id: string) {
-      requireOperator()
-      if (customSkills.delete(id)) { skillManualEdits.delete(`${id}/main.md`); return }
-      if (skillCatalogFixture.categories.some(category => category.items.some(item => item.id === id))) throw new ApiError('内置 Skill 不可删除', 409, 'BUILTIN_SKILL')
-      throw new ApiError('Skill 不存在', 404)
-    },
-    async skillCatalogPreview(url: string, signal?: AbortSignal) {
-      requireOperator()
-      signal?.throwIfAborted()
-      const custom = [...customSkills.values()].find(record => record.item.preview_url === url)
-      if (custom?.preview) return custom.preview
-      if (url !== skillPreviewUrl) throw new ApiError('暂无图片预览', 404)
-      return new Blob([Uint8Array.from(atob(skillPreviewPng), char => char.charCodeAt(0))], { type: 'image/png' })
-    },
-    async skillRuns(offset = 0, stage = '') {
-      if (domain !== 'admin' || !session.hasSession()) throw new ApiError('请先登录运营账号', 401)
-      const matches = stage ? skillRuns.filter(item => item.stage === stage) : skillRuns
-      const end = offset + SKILL_RUN_PAGE_SIZE
-      return { items: structuredClone(matches.slice(offset, end)), has_more: end < matches.length }
-    },
     async keys() { return page(keyList.map(item => ({ ...item }))) },
     async keySecret(id: string, signal?: AbortSignal) {
       signal?.throwIfAborted()
@@ -793,24 +631,6 @@ export function createMockApi(domain: Domain, { canRevealAdminKeys = true } = {}
         controller.close()
       } })
     },
-    async operatorModelTestSkillOptions(mode: OperatorConfiguredTestMode, stage?: string, signal?: AbortSignal): Promise<OperatorModelTestSkillOptions> {
-      signal?.throwIfAborted()
-      requireOperator()
-      const stages: OperatorModelTestSkillOptions['stages'] = [
-        { id: 'outline', label: '故事大纲', option_kinds: ['story'] },
-        { id: 'entities', label: '实体提取', option_kinds: [] },
-        { id: 'script', label: '剧本', option_kinds: ['story', 'era', 'art', 'cinema'] },
-        { id: 'storyboard', label: '分镜', option_kinds: ['story', 'cinema'] },
-        { id: 'derivatives', label: '衍生资产', option_kinds: [] },
-        { id: 'asset_prompt', label: '资产图提示词', option_kinds: ['art', 'era'], asset_kinds: ['character', 'scene', 'prop', 'character_derivative', 'scene_derivative', 'prop_derivative'] },
-        { id: 'video_prompt', label: '视频提示词精修', option_kinds: ['video_profile', 'story', 'cinema'] },
-      ].filter(item => mode.startsWith('text_') || (mode.startsWith('image_') ? item.id === 'asset_prompt' : mode !== 'video_upscale' && item.id === 'video_prompt'))
-      if (stage && !stages.some(item => item.id === stage)) throw new ApiError('Skill 阶段或选项不可用', 422, 'MODEL_TEST_SKILL_INVALID')
-      const options = (stages.find(item => item.id === stage)?.option_kinds ?? []).flatMap(kind =>
-        skillItemsOfKind(kind as SkillCatalogUpload['kind']).filter(item => item.stages.some(entry => entry.id === stage && entry.available))
-          .map(item => ({ id: item.id, kind, label: item.label })))
-      return { stages, options }
-    },
     async operatorModelTestOptions(model: string, signal?: AbortSignal) {
       signal?.throwIfAborted()
       return mockModelTestOptions(model)
@@ -818,10 +638,10 @@ export function createMockApi(domain: Domain, { canRevealAdminKeys = true } = {}
     async startOperatorModelTest(request: OperatorModelTestRequest, files: Readonly<Record<string, readonly File[]>>, key: string, signal?: AbortSignal) {
       signal?.throwIfAborted()
       requireOperator()
-      const { model_id: model, mode, template_version: version, parameters, stream, skill, template, candidate_channel: candidate } = request
+      const { model_id: model, mode, template_version: version, parameters, stream, template, candidate_channel: candidate } = request
       const text = mode.startsWith('text_')
       if (stream !== undefined && (!text || typeof stream !== 'boolean')) throw new ApiError('测试方式或输入不符合配置', 422, 'MODEL_TEST_INPUT_INVALID')
-      const signature = JSON.stringify([model, mode, version, parameters, stream === false, skill, template, candidate, Object.entries(files).map(([field, entries]) => [field, entries.map(file => [file.name, file.type, file.size, file.lastModified])])])
+      const signature = JSON.stringify([model, mode, version, parameters, stream === false, template, candidate, Object.entries(files).map(([field, entries]) => [field, entries.map(file => [file.name, file.type, file.size, file.lastModified])])])
       const existing = operatorTests.get(key)
       if (existing) {
         if (operatorTestInputs.get(key) !== signature) throw new ApiError('幂等键已用于其他请求', 409)
@@ -841,22 +661,11 @@ export function createMockApi(domain: Domain, { canRevealAdminKeys = true } = {}
           const selected = files[input.name] ?? []
           return input.required && !selected.length || selected.length > input.max_count || selected.some(file => !input.mime_types.includes(file.type) || !file.size || file.size > input.max_bytes)
         })) throw new ApiError('测试方式或输入不符合配置', 422, 'MODEL_TEST_INPUT_INVALID')
-      if (skill) {
-        const { stages, options: skillItems } = await this.operatorModelTestSkillOptions(mode, skill.stage, signal)
-        const selectedStage = stages.find(item => item.id === skill.stage)
-        const kinds = (skill.option_ids ?? []).map(id => skillItems.find(item => item.id === id)?.kind)
-        if (!selectedStage || kinds.some(kind => !kind) || new Set(kinds).size !== kinds.length ||
-          (selectedStage.asset_kinds ? !selectedStage.asset_kinds.includes(skill.asset_kind ?? '') : !!skill.asset_kind) ||
-          (skill.source_mode !== undefined && (skill.stage !== 'script' || skill.source_mode !== 'script'))) {
-          throw new ApiError('Skill 阶段或选项不可用', 422, 'MODEL_TEST_SKILL_INVALID')
-        }
-      }
       const receipt: OperatorModelTest = {
         id: nextId('operator-model-test'), model_id: model, mode, status: 'succeeded', template_version: version,
         route: options?.routes?.[mode], ...(template ? { unsaved_configuration: true } : {}),
-        ...(skill ? { skill_applied: true } : {}),
-        ...(text ? { stream: stream ?? true, ...(skill ? {} : { text: '这是模拟文字结果，未调用上游。' }) } : {}),
-        media_ready: !text && !skill, billing: { status: 'unavailable' },
+        ...(text ? { stream: stream ?? true, text: '这是模拟文字结果，未调用上游。' } : {}),
+        media_ready: !text, billing: { status: 'unavailable' },
       }
       operatorTests.set(key, receipt)
       operatorTestInputs.set(key, signature)

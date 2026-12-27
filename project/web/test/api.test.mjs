@@ -54,6 +54,19 @@ test('neither workspace client exposes an operation log reader', () => {
   }
 })
 
+test('AICost candidates are read only, uncached, and operator scoped', async () => {
+  const report = { candidates: [{ model_id: 'unknown-model', kind: 'unknown' }], source_scope: 'channel:aicost', publishable: false }
+  const { client, calls } = mockClient('admin', [{ body: report }])
+  client.setToken('operator-session')
+  assert.deepEqual(await client.aicostCandidates(), report)
+  assert.equal(calls[0].url, '/api/v1/admin/upstream/channels/aicost/candidates')
+  assert.equal(calls[0].method, 'GET')
+  assert.equal(calls[0].cache, 'no-store')
+  assert.equal(calls[0].body, undefined)
+  assert.equal(calls[0].headers.Authorization, 'Bearer operator-session')
+  await assert.rejects(mockClient('user', []).client.aicostCandidates(), { status: 404 })
+})
+
 test('draft probe plans and receipt reads are non-mutating; the operator-only POST confirms a fixed version with its supplied key', async () => {
   const receipt = { status: 'verified', test_id: 'test-1', request_id: 'request-1' }
   const plan = { enabled: true, offering_id: 'offer/one', price_version_id: 'price-1', snapshot_id: 'snapshot-1', model_id: 'gpt-image-2', estimated_usd: '0.4', group: 'standard', prompt: 'A red cube.' }

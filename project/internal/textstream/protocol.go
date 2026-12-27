@@ -1,6 +1,7 @@
 package textstream
 
 import (
+	"ai-drama-studio-server/internal/channelmap"
 	"ai-drama-studio-server/internal/upstream"
 
 	"bufio"
@@ -64,6 +65,10 @@ func (c *Client) postText(ctx context.Context, body []byte, path string, stream,
 	if stream {
 		accept = "text/event-stream"
 	}
+	body, err := mappedTextRequest(ctx, path, body)
+	if err != nil {
+		return result, err
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint+path, bytes.NewReader(body))
 	if err != nil {
 		return result, ErrRequest
@@ -93,12 +98,18 @@ func (c *Client) postText(ctx context.Context, body []byte, path string, stream,
 		return result, ErrResponse
 	}
 	if stream {
-		result.Usage, result.Frames, err = parseStream(resp.Body, emit)
+		result.Usage, result.Frames, err = parseStream(mappedTextStream(ctx, path, resp.Body), emit)
 	} else {
 		var payload []byte
 		payload, err = io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 		if err != nil || len(payload) > maxResponseBytes {
 			return result, ErrResponse
+		}
+		if m, ok := channelmap.From(ctx); ok {
+			payload, err = mappedTextJSON(m, path, payload)
+			if err != nil {
+				return result, err
+			}
 		}
 		result.Usage, err = parseJSON(payload)
 		if err == nil {

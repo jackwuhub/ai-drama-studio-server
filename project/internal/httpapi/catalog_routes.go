@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"time"
 
 	"ai-drama-studio-server/internal/auth"
@@ -27,6 +28,9 @@ func registerCatalogRoutes(router *gin.Engine, authentication *auth.Service, sto
 	group := router.Group("/api/v1/admin/upstream/models")
 	group.Use(func(c *gin.Context) { c.Header("Cache-Control", "no-store") }, RequireOperator(authentication))
 	group.GET("/model-ids", func(c *gin.Context) {
+		if !requireLegacyXiaoxiaoScope(c) {
+			return
+		}
 		ids, err := store.ReadXiaoxiaoModelIDs(c.Request.Context())
 		if err != nil {
 			catalogError(c, err)
@@ -35,6 +39,11 @@ func registerCatalogRoutes(router *gin.Engine, authentication *auth.Service, sto
 		c.JSON(http.StatusOK, ids)
 	})
 	imports := group.Group("")
+	imports.Use(func(c *gin.Context) {
+		if !requireLegacyXiaoxiaoScope(c) {
+			c.Abort()
+		}
+	})
 	if importsDisabled {
 		imports.Use(rejectModelImport)
 	}
@@ -42,6 +51,7 @@ func registerCatalogRoutes(router *gin.Engine, authentication *auth.Service, sto
 		group.POST("/configurations", func(c *gin.Context) {
 			var input struct {
 				ModelID                 string                 `json:"model_id"`
+				ChannelScope            json.RawMessage        `json:"channel_scope,omitempty"`
 				RequestProtocol         string                 `json:"request_protocol"`
 				SnapshotID              string                 `json:"snapshot_id,omitempty"`
 				MarkupPercent           *string                `json:"markup_percent,omitempty"`
@@ -57,6 +67,10 @@ func registerCatalogRoutes(router *gin.Engine, authentication *auth.Service, sto
 			if !decodeTemplate(c, &input) {
 				return
 			}
+			scope, ok := bodyOperatorConfigurationScope(c, input.ChannelScope)
+			if !ok {
+				return
+			}
 			if importsDisabled && !input.Template.PlatformOwned {
 				rejectModelImport(c)
 				return
@@ -65,7 +79,7 @@ func registerCatalogRoutes(router *gin.Engine, authentication *auth.Service, sto
 				authError(c, http.StatusUnprocessableEntity, "INVALID_INPUT", "请选择有效的请求接口。")
 				return
 			}
-			created, err := templates.CreateOperatorModel(c.Request.Context(), store, OperatorID(c), models.XiaoxiaoCatalogScope, modeltemplate.CreateOperatorModelInput{
+			created, err := templates.CreateOperatorModel(c.Request.Context(), store, OperatorID(c), scope, modeltemplate.CreateOperatorModelInput{
 				ModelID: input.ModelID, RequestProtocol: input.RequestProtocol, SnapshotID: input.SnapshotID, MarkupPercent: input.MarkupPercent,
 				PriceMode: input.PriceMode, PricingRule: input.PricingRule,
 				ExpectedRevision: input.ExpectedRevision, ExpectedToken: input.ExpectedToken,
@@ -98,7 +112,15 @@ func registerCatalogRoutes(router *gin.Engine, authentication *auth.Service, sto
 		c.Status(http.StatusNoContent)
 	})
 	group.GET("/offerings", func(c *gin.Context) {
-		items, err := store.ListOperatorXiaoxiaoOfferings(c.Request.Context(), OperatorID(c), time.Now())
+		scope, ok := queryOperatorConfigurationScope(c)
+		if !ok {
+			return
+		}
+		list := store.ListOperatorXiaoxiaoOfferings
+		if scope == models.AICostCatalogScope {
+			list = store.ListOperatorAICostOfferings
+		}
+		items, err := list(c.Request.Context(), OperatorID(c), time.Now())
 		if err != nil {
 			catalogError(c, err)
 			return
@@ -106,6 +128,12 @@ func registerCatalogRoutes(router *gin.Engine, authentication *auth.Service, sto
 		c.JSON(http.StatusOK, gin.H{"items": items})
 	})
 	group.PUT("/offerings/:id/public-description", func(c *gin.Context) {
+		if scope, ok := queryOperatorConfigurationScope(c); !ok || scope != models.XiaoxiaoCatalogScope {
+			if ok {
+				catalogError(c, models.ErrCurrentConfigurationConflict)
+			}
+			return
+		}
 		var input struct {
 			Description *string `json:"public_description"`
 		}
@@ -127,29 +155,46 @@ func registerCatalogRoutes(router *gin.Engine, authentication *auth.Service, sto
 		c.JSON(http.StatusOK, gin.H{"public_description": description})
 	})
 	group.PATCH("/offerings/:id", func(c *gin.Context) {
+		scope, ok := queryOperatorConfigurationScope(c)
+		if !ok {
+			return
+		}
 		var input struct {
 			Enabled *bool `json:"enabled"`
 		}
-		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1024)
-		if err := c.ShouldBindJSON(&input); err != nil || input.Enabled == nil {
+		dec := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, 1024))
+		dec.DisallowUnknownFields()
+		if dec.Decode(&input) != nil || input.Enabled == nil || dec.Decode(new(any)) != io.EOF {
 			catalogError(c, models.ErrCatalogInput)
 			return
 		}
-		if err := store.SetOperatorXiaoxiaoOfferingEnabled(c.Request.Context(), OperatorID(c), c.Param("id"), *input.Enabled); err != nil {
+		setEnabled := store.SetOperatorXiaoxiaoOfferingEnabled
+		if scope == models.AICostCatalogScope {
+			setEnabled = store.SetOperatorAICostOfferingEnabled
+		}
+		if err := setEnabled(c.Request.Context(), OperatorID(c), c.Param("id"), *input.Enabled); err != nil {
 			catalogError(c, err)
 			return
 		}
 		c.Status(http.StatusNoContent)
 	})
 	group.DELETE("/offerings/:id", func(c *gin.Context) {
-		if err := store.RemoveOperatorXiaoxiaoDraft(c.Request.Context(), OperatorID(c), c.Param("id")); err != nil {
+		scope, ok := queryOperatorConfigurationScope(c)
+		if !ok {
+			return
+		}
+		remove := store.RemoveOperatorXiaoxiaoDraft
+		if scope == models.AICostCatalogScope {
+			remove = store.RemoveOperatorAICostDraft
+		}
+		if err := remove(c.Request.Context(), OperatorID(c), c.Param("id")); err != nil {
 			catalogError(c, err)
 			return
 		}
 		c.Status(http.StatusNoContent)
 	})
 	group.GET("/visibility", func(c *gin.Context) {
-		if !requireXiaoxiaoCatalogClient(c, client) {
+		if !requireLegacyXiaoxiaoScope(c) || !requireXiaoxiaoCatalogClient(c, client) {
 			return
 		}
 		// Visibility is credential-scoped discovery, not capability or pricing approval.
@@ -161,7 +206,7 @@ func registerCatalogRoutes(router *gin.Engine, authentication *auth.Service, sto
 		c.JSON(http.StatusOK, gin.H{"model_ids": ids, "source_scope": models.XiaoxiaoCatalogScope, "publishable": false})
 	})
 	group.POST("/sync", func(c *gin.Context) {
-		if !requireXiaoxiaoCatalogClient(c, client) {
+		if !requireLegacyXiaoxiaoScope(c) || !requireXiaoxiaoCatalogClient(c, client) {
 			return
 		}
 		if c.Request.ContentLength > 0 {
@@ -186,6 +231,57 @@ func registerCatalogRoutes(router *gin.Engine, authentication *auth.Service, sto
 		}
 		c.JSON(http.StatusCreated, gin.H{"model_count": len(ids), "added_ids": observed.Added, "removed_ids": observed.Removed, "published_automatically": false})
 	})
+}
+
+func bodyOperatorConfigurationScope(c *gin.Context, raw json.RawMessage) (string, bool) {
+	query, err := url.ParseQuery(c.Request.URL.RawQuery)
+	if err != nil || query.Has("channel_scope") {
+		return unsupportedOperatorConfigurationScope(c)
+	}
+	if len(raw) == 0 {
+		return models.XiaoxiaoCatalogScope, true
+	}
+	var scope string
+	if json.Unmarshal(raw, &scope) == nil && supportedOperatorConfigurationScope(scope) {
+		return scope, true
+	}
+	return unsupportedOperatorConfigurationScope(c)
+}
+
+func queryOperatorConfigurationScope(c *gin.Context) (string, bool) {
+	query, err := url.ParseQuery(c.Request.URL.RawQuery)
+	if err != nil {
+		return unsupportedOperatorConfigurationScope(c)
+	}
+	values, present := query["channel_scope"]
+	if !present {
+		return models.XiaoxiaoCatalogScope, true
+	}
+	if len(values) == 1 && supportedOperatorConfigurationScope(values[0]) {
+		return values[0], true
+	}
+	return unsupportedOperatorConfigurationScope(c)
+}
+
+func requireLegacyXiaoxiaoScope(c *gin.Context) bool {
+	scope, ok := queryOperatorConfigurationScope(c)
+	if !ok {
+		return false
+	}
+	if scope != models.XiaoxiaoCatalogScope {
+		_, _ = unsupportedOperatorConfigurationScope(c)
+		return false
+	}
+	return true
+}
+
+func supportedOperatorConfigurationScope(scope string) bool {
+	return scope == models.XiaoxiaoCatalogScope || scope == models.AICostCatalogScope
+}
+
+func unsupportedOperatorConfigurationScope(c *gin.Context) (string, bool) {
+	authError(c, http.StatusUnprocessableEntity, "MODEL_CHANNEL_UNSUPPORTED", "所选模型配置渠道无效。")
+	return "", false
 }
 
 func requireXiaoxiaoCatalogClient(c *gin.Context, client upstream.Catalog) bool {

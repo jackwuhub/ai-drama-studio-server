@@ -16,7 +16,6 @@ const cases = [
   ['admin-generations/index.vue', '创建时间'],
   ['wallet/index.vue', '时间'],
   ['wallet/PointsPurchase.vue', '充值时间'],
-  ['skills/SkillRunsView.vue', '提交时间'],
 ]
 
 for (const [file, title] of cases) {

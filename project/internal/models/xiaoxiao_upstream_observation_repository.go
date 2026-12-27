@@ -52,9 +52,6 @@ func xiaoxiaoObservedModels(ids []string, raw []byte) (map[string]map[string]jso
 		}
 		models[model.ID] = fields
 	}
-	if len(models) != len(visible) {
-		return nil, ErrCatalogCoverageUnverified
-	}
 	return models, nil
 }
 
@@ -93,8 +90,9 @@ func diffXiaoxiaoUpstreamModels(before, after map[string]map[string]json.RawMess
 	return changes
 }
 
-// ObserveXiaoxiaoUpstreamCatalog accepts a complete pair of credential-visible
-// IDs and discovery metadata. The first observation establishes the baseline.
+// ObserveXiaoxiaoUpstreamCatalog stores the official credential-visible IDs
+// and the intersection with the latest official metadata as separate views.
+// The first observation establishes the baseline.
 // startedAt is captured before fetching so a slow overlapping sync cannot
 // roll back a newer observation.
 func (s CatalogStore) ObserveXiaoxiaoUpstreamCatalog(ctx context.Context, ids []string, raw []byte, startedAt time.Time) (XiaoxiaoModelIDs, error) {

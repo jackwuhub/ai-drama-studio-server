@@ -60,11 +60,6 @@ def main():
     secret_path = ROOT / '.local' / 'dev-activation-secret'
     if not env.get('APP_ACTIVATION_CODE_SECRET') and secret_path.is_file():
         env['APP_ACTIVATION_CODE_SECRET'] = secret_path.read_text().strip()
-    # Explicit runtime settings win. Only use the already staged, reviewed
-    # preview set, never the original Skill library or a guessed asset path.
-    staged_previews = ROOT / '.local' / 'qa' / 'skill-preview-candidates-20261219'
-    if 'APP_SKILL_PREVIEW_DIR' not in env and staged_previews.is_dir():
-        env['APP_SKILL_PREVIEW_DIR'] = str(staged_previews)
     bundled_go = ROOT / '.local' / 'go1.26.4' / 'go' / 'bin' / 'go'
     go = shutil.which('go') or (str(bundled_go) if bundled_go.is_file() else None)
     if not go:

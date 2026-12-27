@@ -17,7 +17,8 @@ type EligibilityReader interface {
 // EligibilitySQL is the catalog's complete persisted evidence predicate. It
 // can be embedded in an authorization statement so a final write rechecks
 // eligibility in the same PostgreSQL statement snapshot.
-const EligibilitySQL = publicModelsQuery
+// This legacy fallback cannot authorize new platform-owned AICost channels.
+const EligibilitySQL = publicModelColumns + publicModelEligibility + ` AND r.credential_scope<>'` + AICostCatalogScope + `'` + publicModelOrder
 
 // EligibleIDs returns only requested offering UUIDs whose current evidence is
 // sufficient for the public catalog. It deliberately reuses the public query

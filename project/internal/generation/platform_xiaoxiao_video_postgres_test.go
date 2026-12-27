@@ -59,7 +59,7 @@ func (f *platformVideoFixture) GetConfiguredVideoContent(context.Context, []stri
 }
 
 func (f *platformVideoFixture) BillingStatus(context.Context) (xiaoxiao.BillingStatus, error) {
-	return xiaoxiao.BillingStatus{QuotaPerUnit: 500000, QuotaDisplayType: "CNY", DisplayInCurrency: true, USDExchangeRate: "1", CustomCurrencyExchangeRate: "1"}, nil
+	return xiaoxiao.BillingStatus{QuotaPerUnit: 500000}, nil
 }
 
 func (f *platformVideoFixture) BillingConsumption(ctx context.Context, id, model string) (xiaoxiao.BillingEvidence, error) {

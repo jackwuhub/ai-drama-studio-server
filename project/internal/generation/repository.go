@@ -434,6 +434,11 @@ func (r repository) insertPostpayIntent(ctx context.Context, req PostpayRequest,
 				args = append(args, int64(job.xiaoxiaoTerms.QuotaPerCNY))
 			}
 		}
+		if job.aicostTerms != nil {
+			query += `,provider,aicost_credential_ref`
+			values += `,'aicost',$18`
+			args = append(args, job.aicostTerms.CredentialRef)
+		}
 		query += `)` + values + ` FROM inserted RETURNING job_id::text,id::text`
 		return r.tx.QueryRow(ctx, query, args...).Scan(&job.JobID, &job.CallID)
 	}

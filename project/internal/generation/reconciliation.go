@@ -56,6 +56,8 @@ func (s *Service) runMonitoredReconciliation(ctx context.Context, logger *slog.L
 	defer ticker.Stop()
 	billingRequests := s.startBillingLanes(ctx, logger, billingMonitor)
 	defer billingRequests.stop()
+	aicostRequests := s.startAICostBillingLanes(ctx, logger, billingMonitor)
+	defer aicostRequests.stop()
 	deadlineCtx, cancelDeadlines := context.WithCancel(ctx)
 	deadlineDone := make(chan struct{})
 	go func() {
@@ -93,6 +95,7 @@ func (s *Service) runMonitoredReconciliation(ctx context.Context, logger *slog.L
 		manual: manual,
 		onManual: func() {
 			billingRequests.trigger()
+			aicostRequests.trigger()
 			if auditRequests != nil {
 				select {
 				case auditRequests <- struct{}{}:
@@ -281,7 +284,7 @@ func (s *Service) pendingReconciliation(ctx context.Context, cursor, lane string
 	}
 	defer tx.Rollback(query)
 	if s.XiaoxiaoOnly {
-		return (repository{tx: tx}).pendingDispatchLaneForScope(query, cursor, lane, models.XiaoxiaoCatalogScope)
+		return (repository{tx: tx}).pendingDispatchLaneForScopes(query, cursor, lane, models.XiaoxiaoCatalogScope, s.AICostEnabled)
 	}
-	return (repository{tx: tx}).pendingDispatchLane(query, cursor, lane)
+	return (repository{tx: tx}).pendingDispatchLaneForScopes(query, cursor, lane, "", s.AICostEnabled)
 }

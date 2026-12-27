@@ -2,12 +2,12 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { openDetailTab, readDetailTab } from './detail-tab.ts'
 import type { UnwrapNestedRefs } from 'vue'
 import { ACCOUNT_REQUIREMENTS, ApiClient, ApiError, validAccount, validExistingAccount, validPassword, validPoints, formatPoints } from '../api'
-import { SKILL_CUSTOM_KINDS, SKILL_RUN_PAGE_SIZE, XIAOXIAO_SCOPE, type SkillRunPage } from '../api/types'
+import { AICOST_CHANNEL_SCOPE, XIAOXIAO_SCOPE } from '../api/types'
 import { formatBusinessTime as formatTime, parseBusinessWallTime, toBusinessWallTime as businessWallTime } from '../shared/business-time.ts'
 import { SensitiveAttempt } from '../shared/sensitive-attempt'
 import { canonicalPoints } from '../shared/points.ts'
-import type { Domain, Profile, InviteCode, Referral, AdminReferral, AdminReferralFilters, Wallet, Consumption, ConsumptionPage, OperatorCode, KeySummary, Model, PublicModel, ModelUsage, AdminUser, AdminRecharge, AdminRedemption, RechargeFilters, SkillCatalog, Generation, AdminGeneration, AdminGenerationFilters, PriceDraftInput, PriceDraftResult, UpstreamCatalog, UpstreamModelSnapshot, UpstreamOffering, UpstreamSyncExit } from '../api'
-import type { AdminUserDetail, CreatedInviteCode, CreatedKey, GenerationSummary, SkillCatalogUpdate, SkillCatalogUpload, SkillManualUpdate } from '../api/types'
+import type { Domain, Profile, InviteCode, Referral, AdminReferral, AdminReferralFilters, Wallet, Consumption, ConsumptionPage, OperatorCode, KeySummary, Model, PublicModel, ModelUsage, AdminUser, AdminRecharge, AdminRedemption, RechargeFilters, Generation, AdminGeneration, AdminGenerationFilters, PriceDraftInput, PriceDraftResult, UpstreamCatalog, UpstreamModelSnapshot, UpstreamOffering, UpstreamSyncExit } from '../api'
+import type { AdminUserDetail, CreatedInviteCode, CreatedKey, GenerationSummary } from '../api/types'
 import type { PaymentApi, PaymentPackage } from '../api/payment-types.ts'
 
 /** Shared session/workspace state; feature view components only render and dispatch actions. */
@@ -98,20 +98,6 @@ const userRechargeCursor = ref('')
 const userRechargeError = ref('')
  const rechargeFilters = ref<Pick<RechargeFilters, 'username' | 'from' | 'to' | 'source'>>({ username: '', from: '', to: '', source: '' })
 const rechargeSubmittedFilters = ref<RechargeFilters>({})
-const skillTab = ref<'catalog' | 'runs'>('runs')
-const skillCatalog = ref<SkillCatalog | null>(null)
-const skillCatalogError = ref('')
-const skillRunPage = ref<SkillRunPage | null>(null)
-const skillRunOffset = ref(0)
-const skillRunStage = ref('')
-function resetSkillWorkbench() {
-  skillTab.value = 'runs'
-  skillCatalog.value = null
-  skillCatalogError.value = ''
-  skillRunPage.value = null
-  skillRunOffset.value = 0
-  skillRunStage.value = ''
-}
 const rechargePoints = ref('')
 const rechargeReason = ref('')
 const rechargeResult = ref('')
@@ -174,13 +160,18 @@ const upstreamConfiguredExits = ref<UpstreamSyncExit[]>([])
 const upstreamHasPrimary = ref<boolean | null>(null)
 const modelImportsDisabled = ref(false)
 const upstreamCatalog = ref<UpstreamCatalog | null>(null)
-const upstreamOfferings = ref<UpstreamOffering[] | null>(null)
+const defaultOfferings = ref<UpstreamOffering[] | null>(null)
+const aicostOfferings = ref<UpstreamOffering[] | null>(null)
+const defaultOfferingsLoaded = computed(() => defaultOfferings.value !== null)
+const aicostOfferingsLoaded = computed(() => aicostOfferings.value !== null)
+const upstreamOfferings = computed(() => defaultOfferings.value === null && aicostOfferings.value === null ? null
+  : [...(defaultOfferings.value ?? []), ...(aicostOfferings.value ?? [])])
 const modelCatalogWarnings = ref<string[]>([])
 const upstreamChanges = ref<Awaited<ReturnType<typeof api.upstreamModelChanges>> | null>(null)
 let upstreamCatalogEpoch = 0
 let upstreamOfferingRefresh = 0
 const tabs = computed(() => admin
-  ? ['我的账户', '用户管理', '充值记录', '积分套餐', '激活码', '邀请关系', 'Skill 工作台', '生成任务', '模型配置', '客户端版本']
+  ? ['我的账户', '用户管理', '充值记录', '积分套餐', '激活码', '邀请关系', '生成任务', '模型配置', '客户端版本']
   : ['我的账户', '积分钱包', '购买积分', '我的充值记录', '邀请码', '模型目录', 'API Key', '生成任务'])
 const displayName = computed(() => String(profile.value?.account ?? profile.value?.username ?? account.value))
 watch(() => profile.value?.id, async (owner, _, onCleanup) => {
@@ -234,7 +225,6 @@ function credentialSessionGuard() {
 function clearSession() {
   clearCredentialReceipts()
   publicModelsEpoch++
-  resetSkillWorkbench()
   operatorCodeEpoch++
   operatorCodes.value = []; operatorCodeOffset.value = 0; operatorCodeCursor.value = ''; operatorCodeHasMore.value = false
   publicModels.value = []; publicModelsLoaded.value = false; publicModelsLoading.value = false; publicModelsError.value = ''
@@ -376,7 +366,6 @@ async function chooseTab(tab: string, taskFilter?: { status?: string; downloadab
   if (tab !== '概览' && !tabs.value.includes(tab)) return
   stopGenerationPoll(); generationLastChecked.value = ''
   publicModelsEpoch++
-  resetSkillWorkbench()
   operatorCodeEpoch++
   publicModels.value = []; publicModelsLoaded.value = false; publicModelsLoading.value = false; publicModelsError.value = ''
   closeKey()
@@ -444,10 +433,6 @@ async function loadTab() {
     else { selectedGeneration.value = null; await loadGenerationPage() }
   })
    if (admin && tab === '邀请关系') return queryAdminReferrals()
-  if (admin && tab === 'Skill 工作台') {
-    if (skillTab.value === 'runs') return loadSkillRuns(skillRunStage.value, skillRunOffset.value)
-    return loadSkillCatalog()
-  }
   await run(async () => {
     if (admin) {
       if (tab === '模型配置') await loadUpstreamCatalog()
@@ -644,12 +629,34 @@ function resetUpstreamCatalog() {
   upstreamHasPrimary.value = null
   modelImportsDisabled.value = false
   upstreamCatalog.value = null
-  upstreamOfferings.value = null
+  defaultOfferings.value = aicostOfferings.value = null
   upstreamChanges.value = null
   modelCatalogWarnings.value = []
 }
 async function selectUpstreamSnapshot(id: string) {
   await run(async () => loadUpstreamCatalog(id))
+}
+const defaultOfferingsWarning = '平台售价与上下架状态加载失败'
+const aicostOfferingsWarning = 'AICost 平台售价与上下架状态加载失败'
+async function loadOfferingScope(scope?: typeof AICOST_CHANNEL_SCOPE) {
+  const { items } = await api.upstreamOfferings(scope)
+  if (scope && items.some(item => item.credential_scope !== scope)) throw new Error('无法确认 AICost 模型记录的渠道。')
+  return scope ? items : items.filter(item => item.credential_scope !== AICOST_CHANNEL_SCOPE)
+}
+async function loadOfferingLists() {
+  return Promise.allSettled([loadOfferingScope(), loadOfferingScope(AICOST_CHANNEL_SCOPE)])
+}
+function applyOfferingLists([defaultResult, aicostResult]: Awaited<ReturnType<typeof loadOfferingLists>>, warnings: string[], replace = false) {
+  if (defaultResult.status === 'fulfilled') defaultOfferings.value = defaultResult.value
+  else {
+    if (replace) defaultOfferings.value = null
+    warnings.push(`${defaultOfferingsWarning}（${explain(defaultResult.reason)}）`)
+  }
+  if (aicostResult.status === 'fulfilled') aicostOfferings.value = aicostResult.value
+  else {
+    if (replace) aicostOfferings.value = null
+    warnings.push(`${aicostOfferingsWarning}（${explain(aicostResult.reason)}）`)
+  }
 }
 async function loadUpstreamCatalog(snapshotID?: string) {
   const epoch = ++upstreamCatalogEpoch
@@ -663,9 +670,10 @@ async function loadUpstreamCatalog(snapshotID?: string) {
     const snapshot = source.snapshots.find(item => item.id === snapshotID) ?? source.snapshots[0] ?? null
     return { snapshot, ...source }
   })
-  const [selected, catalog, offerings, changes] = await Promise.allSettled([
-    selection, selection.then(({ snapshot }) => snapshot ? api.upstreamModelCatalog(snapshot.id) : null), api.upstreamOfferings(),
-    changesRequest,
+  const refresh = ++upstreamOfferingRefresh
+  const [[selected, catalog, changes], listings] = await Promise.all([
+    Promise.allSettled([selection, selection.then(({ snapshot }) => snapshot ? api.upstreamModelCatalog(snapshot.id) : null), changesRequest]),
+    loadOfferingLists(),
   ])
   if (epoch !== upstreamCatalogEpoch) return
   upstreamSnapshot.value = selected.status === 'fulfilled' ? selected.value.snapshot : null
@@ -674,29 +682,22 @@ async function loadUpstreamCatalog(snapshotID?: string) {
   upstreamHasPrimary.value = false
   modelImportsDisabled.value = selected.status === 'fulfilled' && selected.value.importsDisabled
   upstreamCatalog.value = catalog.status === 'fulfilled' ? catalog.value : null
-  upstreamOfferings.value = offerings.status === 'fulfilled' ? offerings.value.items : null
   upstreamChanges.value = changes.status === 'fulfilled' ? changes.value : null
   const warnings: string[] = []
   if (catalog.status === 'rejected') warnings.push(`上游目录加载失败（${explain(catalog.reason)}）`)
-  if (offerings.status === 'rejected') warnings.push(`平台售价与上下架状态加载失败（${explain(offerings.reason)}）`)
-  if (epoch === upstreamCatalogEpoch) modelCatalogWarnings.value = warnings
+  if (refresh === upstreamOfferingRefresh) applyOfferingLists(listings, warnings, true)
+  else warnings.push(...modelCatalogWarnings.value.filter(warning => warning.startsWith(defaultOfferingsWarning) || warning.startsWith(aicostOfferingsWarning)))
+  modelCatalogWarnings.value = warnings
 }
 async function refreshUpstreamOfferings() {
   const epoch = upstreamCatalogEpoch
   const refresh = ++upstreamOfferingRefresh
   const isCurrent = () => epoch === upstreamCatalogEpoch && refresh === upstreamOfferingRefresh && currentTab.value === '模型配置'
-  try {
-    const page = await api.upstreamOfferings()
-    if (!isCurrent()) return
-    upstreamOfferings.value = page.items
-    modelCatalogWarnings.value = modelCatalogWarnings.value.filter(warning => !warning.startsWith('平台售价与上下架状态加载失败'))
-  } catch (error) {
-    if (!isCurrent()) return
-    modelCatalogWarnings.value = [
-      ...modelCatalogWarnings.value.filter(warning => !warning.startsWith('平台售价与上下架状态加载失败')),
-      `平台售价与上下架状态加载失败（${explain(error)}）`,
-    ]
-  }
+  const listings = await loadOfferingLists()
+  if (!isCurrent()) return
+  const warnings = modelCatalogWarnings.value.filter(warning => !warning.startsWith(defaultOfferingsWarning) && !warning.startsWith(aicostOfferingsWarning))
+  applyOfferingLists(listings, warnings)
+  modelCatalogWarnings.value = warnings
 }
 async function saveUpstreamPriceDraft(id: string, input: PriceDraftInput) {
   let saved: PriceDraftResult | null = null
@@ -717,11 +718,11 @@ async function saveUpstreamPriceDraft(id: string, input: PriceDraftInput) {
   })
   return saved
 }
-async function setUpstreamOfferingEnabled(id: string, enabled: boolean) {
+async function setUpstreamOfferingEnabled(id: string, enabled: boolean, scope?: typeof AICOST_CHANNEL_SCOPE) {
   let updated = false
   await run(async () => {
     const epoch = upstreamCatalogEpoch
-    try { await api.setUpstreamOfferingEnabled(id, enabled) }
+    try { await api.setUpstreamOfferingEnabled(id, enabled, scope) }
     catch (error) {
       if (enabled && error instanceof ApiError && error.status === 409 && epoch === upstreamCatalogEpoch) await refreshUpstreamOfferings()
       throw error
@@ -1022,127 +1023,6 @@ async function recharge() {
     await loadUserRecharges(detail)
   })
 }
-function currentSkillCatalogOperator() {
-  const operator = profile.value
-  return () => admin && !!operator && currentTab.value === 'Skill 工作台' && skillTab.value === 'catalog' && profile.value === operator
-}
-async function refreshSkillCatalog(isCurrent: () => boolean) {
-  skillCatalogError.value = ''
-  try {
-    const catalog = await api.skillCatalog()
-    if (!isCurrent()) return
-    if (!Array.isArray(catalog?.categories)) throw new Error('服务器返回了无效的 Skill 目录')
-    skillCatalog.value = catalog
-  } catch (error) {
-    if (!isCurrent()) return
-    const message = explain(error)
-    if (isCurrent()) skillCatalogError.value = message
-  }
-}
-async function loadSkillCatalog() {
-  const isCurrent = currentSkillCatalogOperator()
-  if (isCurrent()) await run(() => refreshSkillCatalog(isCurrent))
-}
-async function viewSkillManuals(id: string, signal: AbortSignal) {
-  const isCurrent = currentSkillCatalogOperator()
-  if (!isCurrent()) throw new Error('请先登录运营账号')
-  try {
-    const detail = await api.skillCatalogDetail(id, signal)
-    if (!Array.isArray(detail?.items)) throw new Error('服务器返回了无效的 Skill 手册详情')
-    return detail.items
-  } catch (error) {
-    if (signal.aborted || !isCurrent()) throw error
-    throw new Error(explain(error))
-  }
-}
-async function updateSkillManual(id: string, input: SkillManualUpdate, signal: AbortSignal) {
-  const isCurrent = currentSkillCatalogOperator()
-  if (!isCurrent()) throw new Error('请先登录运营账号')
-  try { await api.updateSkillManual(id, input, signal) }
-  catch (error) {
-    if (signal.aborted || !isCurrent()) throw error
-    if (error instanceof ApiError && error.status === 409) throw error
-    throw new Error(explain(error))
-  }
-}
-async function uploadSkillCatalogItem(input: SkillCatalogUpload) {
-  const isCurrent = currentSkillCatalogOperator()
-  if (!isCurrent()) return false
-  let uploaded = false
-  let failure: Error | undefined
-  await run(async () => {
-    try { await api.createSkillCatalogItem(input) }
-    catch (error) {
-      if (isCurrent()) failure = new Error(explain(error))
-      return
-    }
-    if (!isCurrent()) return
-    uploaded = true
-    success.value = '自定义 Skill 已上传'
-    await refreshSkillCatalog(isCurrent)
-  })
-  if (failure) throw failure
-  return uploaded
-}
-async function updateSkillCatalogItem(id: string, input: SkillCatalogUpdate) {
-  const isCurrent = currentSkillCatalogOperator()
-  if (!isCurrent() || !skillCatalog.value?.categories.some(category =>
-    SKILL_CUSTOM_KINDS.some(kind => kind === category.id) && category.items.some(item => item.id === id && item.editable === true))) return false
-  let updated = false
-  let failure: Error | undefined
-  await run(async () => {
-    try { await api.updateSkillCatalogItem(id, input) }
-    catch (error) {
-      if (isCurrent()) failure = new Error(explain(error))
-      return
-    }
-    if (!isCurrent()) return
-    updated = true
-    success.value = 'Skill 已保存'
-    await refreshSkillCatalog(isCurrent)
-  })
-  if (failure) throw failure
-  return updated
-}
-async function removeSkillCatalogItem(id: string) {
-  const isCurrent = currentSkillCatalogOperator()
-  if (!isCurrent() || !skillCatalog.value?.categories.some(category => category.items.some(item => item.id === id && item.custom === true))) return
-  await run(async () => {
-    await api.deleteSkillCatalogItem(id)
-    if (!isCurrent()) return
-    if (skillCatalog.value) {
-      skillCatalog.value = { categories: skillCatalog.value.categories.map(category => ({ ...category, items: category.items.filter(item => item.id !== id) })) }
-    }
-    success.value = '自定义 Skill 已删除；历史调用记录保留'
-    await refreshSkillCatalog(isCurrent)
-  })
-}
-async function chooseSkillTab(tab: unknown) {
-  if ((tab !== 'catalog' && tab !== 'runs') || tab === skillTab.value || busy.value) return
-  skillTab.value = tab
-  clearMessages()
-  if (tab === 'catalog' ? !skillCatalog.value : !skillRunPage.value) await loadTab()
-}
-async function loadSkillRuns(stage: string, offset = 0) {
-  const operator = profile.value
-  if (!admin || currentTab.value !== 'Skill 工作台' || !operator) return
-  const isCurrent = () => currentTab.value === 'Skill 工作台' && skillTab.value === 'runs' && profile.value === operator
-  await run(async () => {
-    const loadPage = async () => {
-      const page = await api.skillRuns(offset, stage)
-      if (!isCurrent()) return
-      skillRunPage.value = page
-      skillRunStage.value = stage
-      skillRunOffset.value = offset
-    }
-    const [page] = await Promise.allSettled([loadPage(), !skillCatalog.value && refreshSkillCatalog(isCurrent)])
-    if (page.status === 'rejected' && isCurrent()) throw page.reason
-  })
-}
-async function turnSkillRunPage(direction: -1 | 1) {
-  if (direction === -1 ? skillRunOffset.value === 0 : !skillRunPage.value?.has_more) return
-  await loadSkillRuns(skillRunStage.value, skillRunOffset.value + direction * SKILL_RUN_PAGE_SIZE)
-}
 async function reverse() { await run(async () => { const id = reverseId.value.trim(), reason = reverseReason.value.trim(); const key = reversalAttempt.keyFor({ id, reason }); const result = await api.reverseRecharge(id, reason, key); reversalAttempt.clear(); rechargeResult.value = `冲正记录 ${result.ID}，实际扣回 ${formatPoints(result.RecoveredPoints)}，未追回 ${formatPoints(result.UnrecoveredPoints)}，余额 ${formatPoints(result.AvailableAfter)}`; reverseId.value = ''; reverseReason.value = ''; success.value = '冲正已提交'; await loadRechargePage() }) }
 async function makeKey() {
   await run(async () => {
@@ -1208,10 +1088,9 @@ async function viewKey(key: KeySummary) {
 function modelId(model: Model) { return model.offering_id || '' }
 
   return { adminReferralQueryRevision, readAdminReferralBranch, paymentEnabled, paymentHistoryAvailable, paymentApi, orderAttempt, pendingOrderPackage, orderRecoveryKeys, refundAttempt, pendingRefundAmounts, consumptionFocus, consumptionModel, openConfiguredModelConsumption, openKeyConsumption, clearConsumptionFocus, userRecharges, userRechargeCursor, userRechargeError, refreshUserRecharges, moreUserRecharges, closeUser, openReferralUser, openRecharge, closeRecharge,
-    generationCounts, generationSummary, generationStatus, generationDownloadable, generationUnfinished, generationLastChecked, selectGenerationStatus, selectGenerationType, selectGenerationDownloadable, selectGenerationUnfinished, refreshGenerationProgress, loadGenerationPage, openRecentGeneration, downloadGeneration,
+    defaultOfferingsLoaded, aicostOfferingsLoaded, generationCounts, generationSummary, generationStatus, generationDownloadable, generationUnfinished, generationLastChecked, selectGenerationStatus, selectGenerationType, selectGenerationDownloadable, selectGenerationUnfinished, refreshGenerationProgress, loadGenerationPage, openRecentGeneration, downloadGeneration,
     adminGenerationCounts, adminGenerationStatus, selectAdminGenerationStatus, refreshAdminGenerations, refundAdminGeneration, closeAdminGeneration, openModelFailureTasks, openQueueTasks, openModelBillingTasks,
-  skillTab, skillCatalog, skillCatalogError, chooseSkillTab, viewSkillManuals, updateSkillManual, uploadSkillCatalogItem, updateSkillCatalogItem, removeSkillCatalogItem,
-  skillRunPage, skillRunOffset, skillRunStage, loadSkillRuns, turnSkillRunPage, upstreamSnapshots, upstreamConfiguredExits, upstreamHasPrimary, modelImportsDisabled, selectUpstreamSnapshot, refreshUpstreamOfferings, props, api, consumptionFrom, consumptionTo, rechargeSubmittedFilters, rechargeAttempt, activationAttempt, bindingAttempt, reversalAttempt, admin, title, account, password, inviteCode, confirmPassword, mode, profile, restoringSession, currentTab, busy, alert, success, currentPassword, newPassword, newPasswordAgain, newAccount, inviteCodes, inviteCursor, referralCursor, inviteNote, freshInvite, referrals, adminReferrals, adminReferralCursor, adminReferralFilters, submittedReferralFilters, wallet, consumption, consumptionItems, consumptionCursor, consumptionType, operatorCodes, operatorCodeOffset, operatorCodeCursor, operatorCodeHasMore, operatorCodeEpoch, activationDuration, freshActivation, userSearch, userSearchSubmitted, users, userCursor, selectedUser, userActivations, userActivationOffset, userActivationCursor, userActivationHasMore, userActivationDuration, boundActivationCode, rechargeOpen, rechargeRows, rechargeCursor, rechargeFilters, rechargePoints, rechargeReason, rechargeResult, reverseId, reverseReason, keys, models, modelCatalogLoaded, publicModels, publicModelsLoading, publicModelsLoaded, publicModelsError, publicModelsEpoch, publicParameterNames, visibleParameterNames, publicText, freshKey, keyAlias, keyLimit, keyExpiry, selectedModels, selectedKey, keyUsage, keyUsageLoaded, keyUsageError, keyDetailEpoch, closeKey, generations, generationCursor, generationType, selectedGeneration, adminGenerations, adminGenerationCursor, adminGenerationFilters, upstreamSnapshot, upstreamCatalog, upstreamOfferings, upstreamChanges, modelCatalogWarnings, tabs, displayName, clearMessages, explain, run, clearSession, logout, checkAccount, checkPassword, authenticate, refreshProfile, changePassword, rename, chooseTab, loadPublicModels, loadTab, loadOperatorCodes, moreOperatorCodes, queryAdminReferrals, applyRechargeFilters, applyAdminGenerationFilters, loadUpstreamCatalog, saveUpstreamPriceDraft, setUpstreamOfferingEnabled, syncUpstream, nextInvites, nextConsumption, nextGenerations, viewGeneration, nextAdminGenerations, nextReferrals, nextAdminReferrals, makeInvite, makeActivation, nextUsers, nextRecharges, viewUser, moreUserActivations, bindUserActivation, recharge, reverse, makeKey, updateKey, viewKey, modelId, formatTime, formatPoints }
+  upstreamSnapshots, upstreamConfiguredExits, upstreamHasPrimary, modelImportsDisabled, selectUpstreamSnapshot, refreshUpstreamOfferings, props, api, consumptionFrom, consumptionTo, rechargeSubmittedFilters, rechargeAttempt, activationAttempt, bindingAttempt, reversalAttempt, admin, title, account, password, inviteCode, confirmPassword, mode, profile, restoringSession, currentTab, busy, alert, success, currentPassword, newPassword, newPasswordAgain, newAccount, inviteCodes, inviteCursor, referralCursor, inviteNote, freshInvite, referrals, adminReferrals, adminReferralCursor, adminReferralFilters, submittedReferralFilters, wallet, consumption, consumptionItems, consumptionCursor, consumptionType, operatorCodes, operatorCodeOffset, operatorCodeCursor, operatorCodeHasMore, operatorCodeEpoch, activationDuration, freshActivation, userSearch, userSearchSubmitted, users, userCursor, selectedUser, userActivations, userActivationOffset, userActivationCursor, userActivationHasMore, userActivationDuration, boundActivationCode, rechargeOpen, rechargeRows, rechargeCursor, rechargeFilters, rechargePoints, rechargeReason, rechargeResult, reverseId, reverseReason, keys, models, modelCatalogLoaded, publicModels, publicModelsLoading, publicModelsLoaded, publicModelsError, publicModelsEpoch, publicParameterNames, visibleParameterNames, publicText, freshKey, keyAlias, keyLimit, keyExpiry, selectedModels, selectedKey, keyUsage, keyUsageLoaded, keyUsageError, keyDetailEpoch, closeKey, generations, generationCursor, generationType, selectedGeneration, adminGenerations, adminGenerationCursor, adminGenerationFilters, upstreamSnapshot, upstreamCatalog, upstreamOfferings, upstreamChanges, modelCatalogWarnings, tabs, displayName, clearMessages, explain, run, clearSession, logout, checkAccount, checkPassword, authenticate, refreshProfile, changePassword, rename, chooseTab, loadPublicModels, loadTab, loadOperatorCodes, moreOperatorCodes, queryAdminReferrals, applyRechargeFilters, applyAdminGenerationFilters, loadUpstreamCatalog, saveUpstreamPriceDraft, setUpstreamOfferingEnabled, syncUpstream, nextInvites, nextConsumption, nextGenerations, viewGeneration, nextAdminGenerations, nextReferrals, nextAdminReferrals, makeInvite, makeActivation, nextUsers, nextRecharges, viewUser, moreUserActivations, bindUserActivation, recharge, reverse, makeKey, updateKey, viewKey, modelId, formatTime, formatPoints }
 }
 
 export type WorkspaceState = UnwrapNestedRefs<ReturnType<typeof useWorkspace>>

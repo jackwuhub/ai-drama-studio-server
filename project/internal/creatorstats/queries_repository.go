@@ -48,7 +48,14 @@ const eventRowsSQL = `
     greatest(-(l.delta_available+l.delta_reserved),0),greatest(l.delta_available+l.delta_reserved,0)
   FROM public.wallet_ledger l JOIN public.xiaoxiao_billing_adjustments a ON a.id=l.source_id
   JOIN public.generation_jobs j ON j.id=a.job_id AND j.user_id=l.user_id
-  WHERE l.occurred_at >= $1 AND l.occurred_at < $2 AND l.entry_type='generation_statement_adjustment'
+   WHERE l.occurred_at >= $1 AND l.occurred_at < $2 AND l.entry_type='generation_statement_adjustment'
+     AND l.delta_available+l.delta_reserved <> 'NaN'::numeric OWNER_WALLET
+   UNION ALL
+   SELECT l.occurred_at,l.user_id,j.offering_id,j.api_key_id,0::bigint,
+     greatest(-(l.delta_available+l.delta_reserved),0),greatest(l.delta_available+l.delta_reserved,0)
+   FROM public.wallet_ledger l JOIN public.generation_jobs j
+     ON j.id=(to_jsonb(l)->>'settled_ledger_job_id')::uuid AND j.user_id=l.user_id
+   WHERE l.occurred_at >= $1 AND l.occurred_at < $2 AND l.entry_type='generation_aicost_adjustment'
     AND l.delta_available+l.delta_reserved <> 'NaN'::numeric OWNER_WALLET`
 
 const dayMarkersSQL = `SELECT bucket_start FROM public.creator_stats_hourly

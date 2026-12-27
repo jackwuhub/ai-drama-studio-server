@@ -91,7 +91,7 @@ func (s *Service) resume(path string, j journal, runner observationRunner) {
 	runner.ResumeOperatorProbe(ctx, *j.Observation, generation.OperatorProbeUpdate{UpstreamTaskID: j.TaskID, UpstreamRequestID: j.RequestID,
 		UpstreamStatus: j.UpstreamStatus, MediaStage: j.MediaStage, ProgressPercent: j.ProgressPercent,
 		BillingStatus: j.Billing.Status, ConsumeUSD: j.Billing.Consume, RefundUSD: j.Billing.Refund, NetUSD: j.Billing.Net}, func(u generation.OperatorProbeUpdate) {
-		u = privateSkillUpdate(j.SkillApplied, u)
+		u = redactLegacyPrivateOutput(j.LegacyPrivateOutput, u)
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		if terminal(j.Status) || u.UpstreamTaskID != j.TaskID {
@@ -113,7 +113,7 @@ func (s *Service) resume(path string, j journal, runner observationRunner) {
 		if j.Status == "succeeded" && len(u.Media) > 0 && len(u.Media) <= 128<<20 && validMIME(u.MIME) && persistCheckpoint(path+".media", u.Media) == nil {
 			j.MediaReady, j.MIME, j.Expires = true, u.MIME, time.Now().Add(mediaLifetime)
 		}
-		if j.Status == "succeeded" && !j.MediaReady && !j.SkillApplied {
+		if j.Status == "succeeded" && !j.MediaReady && !j.LegacyPrivateOutput {
 			j.Status, j.Message = generation.ProbeObservationPending, "已查询到结果，但未能保存验证后的素材。"
 			j.Diagnostic = &generation.OperatorProbeDiagnostic{Code: "RESULT_STORAGE_FAILED"}
 		}

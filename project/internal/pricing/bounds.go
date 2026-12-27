@@ -6,11 +6,14 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"math/big"
+	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"ai-drama-studio-server/internal/wallet"
@@ -18,18 +21,52 @@ import (
 
 var ErrBounds = errors.New("unreviewed or unbounded pricing contract or parameters")
 
+// ParameterError describes a client-correctable input using reviewed public limits.
+type ParameterError struct {
+	Field   string      `json:"field"`
+	Message string      `json:"message"`
+	Minimum uint64      `json:"minimum,omitempty"`
+	Maximum uint64      `json:"maximum,omitempty"`
+	Options []string    `json:"options,omitempty"`
+	Fields  []string    `json:"fields,omitempty"`
+	Pairs   [][2]string `json:"pairs,omitempty"`
+}
+
+func (e *ParameterError) Error() string { return e.Field + ": " + e.Message }
+func (e *ParameterError) Unwrap() error { return ErrBounds }
+
+var publicParameterName = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_]{0,63}$`)
+
+func parameterError(field, message string, spec ParameterSpec) error {
+	if !publicParameterName.MatchString(field) {
+		field = "parameters"
+	}
+	return &ParameterError{Field: field, Message: message, Minimum: spec.Minimum, Maximum: spec.Maximum, Options: spec.Values}
+}
+func numberError(field string, spec ParameterSpec) error {
+	if len(spec.Numbers) > 0 {
+		e := parameterError(field, fmt.Sprintf("允许的整数选项为 %v", spec.Numbers), spec)
+		return e
+	}
+	if spec.Step > 1 {
+		return parameterError(field, fmt.Sprintf("需要 %d–%d 范围内符合步长 %d 的整数", max(uint64(1), spec.Minimum), spec.Maximum, spec.Step), spec)
+	}
+	return parameterError(field, fmt.Sprintf("需要 %d–%d 范围内的整数", max(uint64(1), spec.Minimum), spec.Maximum), spec)
+}
+
 // ParameterSpec is a server-side, reviewed specification. A numeric parameter
 // has Maximum > 0 and defaults to a minimum of one. Only count determines
 // the units of image and second pricing, and it cannot be optional there.
 type ParameterSpec struct {
-	Minimum  uint64   `json:"minimum,omitempty"`
-	Maximum  uint64   `json:"maximum,omitempty"`
-	Values   []string `json:"values,omitempty"`
-	Numbers  []uint64 `json:"numbers,omitempty"`
-	Step     uint64   `json:"step,omitempty"`
-	Optional bool     `json:"optional,omitempty"`
-	Default  string   `json:"default,omitempty"` // Canonical wire value, if configured.
-	Boolean  bool     `json:"boolean,omitempty"`
+	Minimum   uint64   `json:"minimum,omitempty"`
+	Maximum   uint64   `json:"maximum,omitempty"`
+	Values    []string `json:"values,omitempty"`
+	Numbers   []uint64 `json:"numbers,omitempty"`
+	Shortcuts []uint64 `json:"shortcuts,omitempty"`
+	Step      uint64   `json:"step,omitempty"`
+	Optional  bool     `json:"optional,omitempty"`
+	Default   string   `json:"default,omitempty"` // Canonical wire value, if configured.
+	Boolean   bool     `json:"boolean,omitempty"`
 }
 
 func (s ParameterSpec) AcceptsNumber(n uint64) bool {
@@ -207,8 +244,11 @@ func DeriveBounds(c Contract, v Version, normalizedJSON []byte) (Bounds, error) 
 			return failure, ErrBounds
 		}
 		spec, allowed := c.AllowedParameters[key]
-		if !allowed || values[key] != nil {
-			return failure, ErrBounds
+		if !allowed {
+			return failure, parameterError(key, "不支持此参数，请移除该字段", ParameterSpec{})
+		}
+		if values[key] != nil {
+			return failure, parameterError(key, "参数重复", spec)
 		}
 		value, err := dec.Token()
 		if err != nil {
@@ -217,17 +257,17 @@ func DeriveBounds(c Contract, v Version, normalizedJSON []byte) (Bounds, error) 
 		if spec.Boolean {
 			v, ok := value.(bool)
 			if !ok {
-				return failure, ErrBounds
+				return failure, parameterError(key, "需要布尔值", spec)
 			}
 			values[key] = v
 		} else if spec.Maximum > 0 {
 			n, isNumber := value.(json.Number)
 			if !isNumber {
-				return failure, ErrBounds
+				return failure, numberError(key, spec)
 			}
 			parsed, err := strconv.ParseUint(string(n), 10, 64)
 			if err != nil || !spec.AcceptsNumber(parsed) {
-				return failure, ErrBounds
+				return failure, numberError(key, spec)
 			}
 			if key == "count" {
 				units = parsed
@@ -236,21 +276,21 @@ func DeriveBounds(c Contract, v Version, normalizedJSON []byte) (Bounds, error) 
 		} else {
 			s, isString := value.(string)
 			if !isString {
-				return failure, ErrBounds
+				return failure, parameterError(key, "需要字符串选项", spec)
 			}
 			valid := false
 			for _, allowedValue := range spec.Values {
 				valid = valid || s == allowedValue
 			}
 			if !valid {
-				return failure, ErrBounds
+				return failure, parameterError(key, "允许的选项为 "+strings.Join(spec.Values, "、"), spec)
 			}
 			values[key] = s
 		}
 	}
 	for name, spec := range c.AllowedParameters {
 		if values[name] == nil && !spec.Optional {
-			return failure, ErrBounds
+			return failure, parameterError(name, "缺少必填参数", spec)
 		}
 	}
 	for _, rule := range c.ParameterPairs {
@@ -269,7 +309,7 @@ func DeriveBounds(c Contract, v Version, normalizedJSON []byte) (Bounds, error) 
 			}
 		}
 		if !found {
-			return failure, ErrBounds
+			return failure, parameterError(strings.Join(rule.Fields[:], " / "), "参数组合不受支持，请检查联动限制", ParameterSpec{})
 		}
 	}
 	if tok, err = dec.Token(); err != nil || tok != json.Delim('}') {

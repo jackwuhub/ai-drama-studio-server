@@ -90,7 +90,6 @@ const links = [
   { tab: '用户管理', label: '用户管理', note: '查看用户及积分账户' },
   { tab: '充值记录', label: '充值记录', note: '核对充值与冲正' },
   { tab: '激活码', label: '激活码', note: '管理激活和兑换记录' },
-  { tab: 'Skill 工作台', label: 'Skill 工作台', note: '查看目录和实际调用记录' },
   { tab: '邀请关系', label: '邀请关系', note: '查看用户绑定关系' },
 ]
 

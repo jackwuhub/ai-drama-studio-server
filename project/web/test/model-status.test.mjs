@@ -17,9 +17,10 @@ const keyPage = readFileSync(new URL('../src/modules/api-keys/index.vue', import
 const modelPage = readFileSync(new URL('../src/modules/model-diagnostics/index.vue', import.meta.url), 'utf8')
 const modelPicker = readFileSync(new URL('../src/modules/model-diagnostics/AddChannelModelModal.vue', import.meta.url), 'utf8')
 
-test('model picker keeps request interface selection without channel reference', () => {
+test('model picker resolves classified choices without manual interface selection', () => {
   assert.doesNotMatch(modelPicker, /查看渠道参考|ChannelReferenceDialog|referenceOpen|picker-reference/)
-  assert.match(modelPicker, /v-model:value="protocol"[\s\S]*aria-label="请求接口"/)
+  assert.doesNotMatch(modelPicker, /aria-label="请求接口"/)
+  assert.match(modelPicker, /pickerCategoryProtocol\(pickedType\.value\)/)
   assert.match(modelPicker, /continueConfiguration/)
 })
 const tieredPreview = readFileSync(new URL('../src/modules/model-diagnostics/TieredPricePreview.vue', import.meta.url), 'utf8')
@@ -187,7 +188,7 @@ test('channel model status and capability actions sit below the model name', () 
 test('model lists keep pricing inside the unified editor instead of the action column', () => {
   assert.equal((modelPage.match(/<ModelRowActions\b/g) ?? []).length, 3)
   assert.doesNotMatch(modelPage + rowActions, /openSavedPrice|售价查看\/修改/)
-  assert.match(rowActions, /label="配置 \/ 测试"[\s\S]*published \? '下架' : '上架'[\s\S]*label="移除模型"/)
+  assert.match(rowActions, /configurationOnly \? '配置' : '配置 \/ 测试'[\s\S]*published \? '下架' : '上架'[\s\S]*label="移除模型"/)
   assert.match(rowActions, /\.model-row-actions \{[^}]*flex-wrap: wrap/)
   assert.doesNotMatch(modelPage, /manualPriceEditor|priceEditor|saveUpstreamPriceDraft/)
   assert.match(operationsModal, /id="model-pricing"[\s\S]*v-model:value="markupInput"/)
@@ -300,6 +301,111 @@ test('picker never falls back to a retired channel when Xiaoxiao is unavailable'
   assert.equal(picker.error, '')
   assert.deepEqual(picker.rows, [])
   assert.equal(picker.ready, false)
+})
+
+test('AICost first save keeps exact channel and operator configuration without upstream prefill', async () => {
+  const channel = { id: 'aicost', adapter: 'aicost', name: 'AICost', credential_scope: 'channel:aicost', configured: true }
+  const sameModel = { model_id: 'same-name', offering_id: 'xiaoxiao-offering', credential_scope: XIAOXIAO_SCOPE, status: 'published' }
+  const calls = []
+  const state = reactive({ upstreamOfferings: [sameModel], explain: ({ message }) => message, api: {
+    upstreamChannels: async () => ({ items: [channel] }),
+    aicostCandidates: async () => ({ source_scope: channel.credential_scope, publishable: false, candidates: [
+      { model_id: 'same-name', kind: 'video', endpoint_labels: ['openai_chat'] },
+      { model_id: 'unknown', kind: 'unknown' },
+    ] }),
+    upstreamModelIDs: async () => assert.fail('AICost must not load Xiaoxiao’s catalog'),
+    modelConfiguration: async () => assert.fail('AICost must not read an existing configuration by ID'),
+    createModelConfiguration: async (...args) => { calls.push(args); return { status: 'unpublished', channel_scope: channel.credential_scope } },
+  } })
+  const emitted = []
+  const picker = await loadSetup('AddChannelModelModal.vue', modelPicker, { state }, { onConfigure: selection => emitted.push(selection) })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(picker.counts.other, 1)
+  picker.search = 'manual-id'
+  assert.deepEqual(picker.matches, [])
+  picker.search = ''
+  picker.selected = 'unknown'
+  assert.equal(picker.ready, false)
+  picker.continueConfiguration()
+  assert.deepEqual(emitted, [])
+  picker.selected = 'same-name'
+  assert.equal(picker.pickedPublished, undefined)
+  assert.equal(picker.ready, true)
+  picker.continueConfiguration()
+  const [newModel] = emitted
+  assert.deepEqual(newModel, { channel, modelId: 'same-name', modelType: 'video', requestProtocol: 'openai_videos' })
+  const modal = await loadSetup('ModelOperationsPage.vue', operationsModal, { state, modelId: newModel.modelId, modelType: newModel.modelType, blocker: '', newModel })
+  assert.equal(modal.saveBlocked, true)
+  assert.deepEqual(calls, [])
+  modal.prepareTest()
+  assert.equal(modal.testTemplate, undefined)
+  const template = { schema_version: 1, model_id: '', capabilities: [xiaoxiaoPilotCapability(xiaoxiaoPilot('h3-video'))] }
+  await assert.rejects(modal.createConfiguration(template), /检查新模型/)
+  modal.priceDraft = { unit: 'second', per_second: '0.5' }
+  modal.markupInput = '15'
+  assert.deepEqual(JSON.parse(modal.mappingText), { version: 1 })
+  modal.mappingText = '[]'
+  assert.equal(modal.saveBlocked, true)
+  assert.match(modal.footerMessage, /渠道映射/)
+  const mapping = { version: 1, request_fields: { seconds: 'duration' }, submit_fields: { id: '/data/id' } }
+  modal.mappingText = JSON.stringify(mapping)
+  await modal.createConfiguration(template)
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0][1], 'aicost')
+  assert.equal(calls[0][0].channel_scope, 'channel:aicost')
+  assert.equal(calls[0][0].request_protocol, 'openai_videos')
+  assert.equal(calls[0][0].snapshot_id, undefined)
+  assert.equal(calls[0][0].markup_percent, '15')
+  assert.equal(calls[0][0].price_mode, 'platform_manual')
+  assert.deepEqual(calls[0][0].template.channel_mapping, mapping)
+  assert.deepEqual(calls[0][0].template.capabilities, template.capabilities)
+  assert.deepEqual(calls[0][0].pricing_rule, { unit: 'second', per_second: '0.5' })
+  const savedAICost = { ...sameModel, offering_id: 'aicost-offering', credential_scope: channel.credential_scope }
+  state.upstreamOfferings.push(savedAICost)
+  picker.selected = 'same-name'
+  picker.continueConfiguration()
+  assert.deepEqual(emitted[1], savedAICost)
+  assert.equal(calls.length, 1)
+})
+
+test('AICost scoped edit rejects a mismatched reply and keeps pricing separate from mapping-only saves', async () => {
+  const scope = 'channel:aicost', id = 'aicost-offer'
+  const offering = { offering_id: id, model_id: 'same-name', credential_scope: scope, status: 'published' }
+  const mapping = { version: 1, request_fields: { model: 'model_name' } }
+  const configuration = { offering_id: id, upstream_model_id: offering.model_id, channel_scope: scope,
+    status: 'published', revision: 1, config_token: 'aicost-token', request_protocol: 'openai_videos',
+    pricing_rule: { unit: 'second', per_second: '0.55' }, reference_rule: { unit: 'second', per_second: '0.5' }, markup_percent: '10', public_description: '说明',
+    template: { schema_version: 1, model_id: id, capabilities: [], platform_owned: true, channel_mapping: mapping } }
+  const calls = []
+  let actualScope = XIAOXIAO_SCOPE
+  const api = {
+    upstreamChannels: async () => ({ items: [] }),
+    modelConfiguration: async (...args) => { calls.push(args); return { ...configuration, channel_scope: actualScope } },
+    saveModelConfiguration: async (id, body, scope) => {
+      calls.push([id, body, scope])
+      return { ...configuration, revision: 2, template: body.template }
+    },
+  }
+  const modal = await loadSetup('ModelOperationsPage.vue', operationsModal, {
+    state: { api }, modelId: id, modelType: 'video', blocker: '', offering,
+  })
+  await assert.rejects(modal.loadConfiguration(), /无法确认/)
+  assert.equal(modal.canEdit, false)
+  actualScope = scope
+  await modal.loadConfiguration()
+  assert.deepEqual(calls, [[id, scope], [id, scope]])
+  assert.deepEqual(JSON.parse(modal.mappingText), mapping)
+  assert.deepEqual(modal.priceDraft, configuration.reference_rule)
+  assert.equal(modal.markupInput, '10')
+  const newMapping = { version: 1, submit_fields: { request_id: '/meta/id' } }
+  modal.mappingText = JSON.stringify(newMapping)
+  await modal.saveConfiguration(configuration.template)
+  assert.equal(calls[2][0], id)
+  assert.equal(calls[2][2], scope)
+  assert.equal(calls[2][1].expected_config_token, 'aicost-token')
+  assert.equal(calls[2][1].expected_status, 'published')
+  assert.equal(calls[2][1].price_mode, undefined)
+  assert.deepEqual(calls[2][1].template.channel_mapping, newMapping)
 })
 
 test('Xiaoxiao configuration saves platform rates and statement markup without catalog prices', async () => {
@@ -650,17 +756,18 @@ test('catalog warnings do not override listing readiness from current configurat
   assert.doesNotMatch(modelPage, /调用异常|未接通：/)
 })
 
-test('published Xiaoxiao models use one table and share category counts and filters', async () => {
+test('published Xiaoxiao and AICost offerings share table filters without combining same-name models', async () => {
   const page = await loadModelSetup(reactive({ upstreamOfferings: [
     { ...draft, offering_id: 'text-id', credential_scope: 'channel:xiaoxiao', model_id: 'claude-haiku', display_name: 'Claude', call_name: 'haiku-app', status: 'published', capability: 'text' },
+    { ...draft, offering_id: 'aicost-id', credential_scope: 'channel:aicost', model_id: 'claude-haiku', display_name: 'Claude AICost', call_name: 'haiku-alt', status: 'published', capability: 'text' },
     { ...draft, offering_id: 'image-id', credential_scope: 'channel:xiaoxiao', model_id: 'picture', status: 'published', capability: 'image_generation', available: true, published_capability: { modes: ['text_to_image'] } },
     { ...draft, offering_id: 'draft-id', credential_scope: 'channel:xiaoxiao', status: 'draft', capability: 'text' },
   ] }))
   const ids = () => page.filteredChannelOfferings.map(item => item.offering_id)
   assert.equal(page.xiaoxiaoMode, true)
-  assert.equal(page.publishedCount, 2)
-  assert.deepEqual(page.categoryCounts, { text: 1, image: 1, video: 0, other: 0 })
-  assert.deepEqual(ids(), ['text-id'])
+  assert.equal(page.publishedCount, 3)
+  assert.deepEqual(page.categoryCounts, { text: 2, image: 1, video: 0, other: 0 })
+  assert.deepEqual(ids(), ['text-id', 'aicost-id'])
   page.search = 'HAIKU-APP'
   assert.deepEqual(ids(), ['text-id'])
   page.search = 'missing'
@@ -670,7 +777,32 @@ test('published Xiaoxiao models use one table and share category counts and filt
   assert.deepEqual(ids(), ['image-id'])
   page.imageModeFilter = 'image_to_image'
   assert.deepEqual(ids(), [])
-  assert.match(modelPage, /<a-table v-if="!xiaoxiaoMode" :data-source="filteredRows"/)
+  assert.deepEqual(page.filteredPrimaryRows, [])
+})
+
+test('AICost publish and withdraw target only the saved scoped offer without a connectivity verdict', async () => {
+  const scope = 'channel:aicost'
+  const aicost = { ...draft, model_id: 'same-name', display_name: 'Same Name', offering_id: 'aicost-id', credential_scope: scope,
+    status: 'unpublished', capability: 'text', current_configuration_revision: 1, price_ready: true, can_publish: true,
+    connectivity_status: 'untested', available: false }
+  const xiaoxiao = { ...aicost, offering_id: 'xiaoxiao-id', credential_scope: XIAOXIAO_SCOPE, status: 'published' }
+  const calls = []
+  const state = reactive({ upstreamOfferings: [xiaoxiao, aicost],
+    async setUpstreamOfferingEnabled(id, enabled, scope) {
+      calls.push([id, enabled, scope])
+      state.upstreamOfferings.find(row => row.offering_id === id).status = enabled ? 'published' : 'unpublished'
+      return true
+    },
+  })
+  const page = await loadModelSetup(state)
+  assert.equal(publicationBlocker(aicost), '')
+  assert.deepEqual(page.pendingRows.map(item => item.offering_id), [aicost.offering_id])
+  await page.publishOffering(aicost)
+  assert.deepEqual(page.filteredChannelOfferings.map(item => item.offering_id), [xiaoxiao.offering_id, aicost.offering_id])
+  await page.unpublishOffering(aicost)
+  assert.equal(page.listingTab, 'unpublished')
+  assert.equal(xiaoxiao.status, 'published')
+  assert.deepEqual(calls, [[aicost.offering_id, true, scope], [aicost.offering_id, false, scope]])
 })
 
 test('published picture filters compose with search', async () => {

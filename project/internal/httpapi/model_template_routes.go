@@ -28,7 +28,11 @@ func registerModelTemplateRoutes(admin *gin.RouterGroup, store capabilityTemplat
 	if configurations, ok := store.(*modeltemplate.Service); ok {
 		current := admin.Group("/model-configurations")
 		current.GET("/:model_id", func(c *gin.Context) {
-			result, err := configurations.ReadOperatorModel(c.Request.Context(), c.Param("model_id"))
+			scope, ok := queryOperatorConfigurationScope(c)
+			if !ok {
+				return
+			}
+			result, err := configurations.ReadOperatorModelForScope(c.Request.Context(), c.Param("model_id"), scope)
 			if err != nil {
 				operatorConfigurationError(c, err)
 				return
@@ -36,11 +40,15 @@ func registerModelTemplateRoutes(admin *gin.RouterGroup, store capabilityTemplat
 			c.JSON(http.StatusOK, result)
 		})
 		current.PUT("/:model_id", func(c *gin.Context) {
+			scope, ok := queryOperatorConfigurationScope(c)
+			if !ok {
+				return
+			}
 			var input modeltemplate.UpdateOperatorModelInput
 			if !decodeTemplate(c, &input) {
 				return
 			}
-			result, err := configurations.UpdateOperatorModel(c.Request.Context(), OperatorID(c), c.Param("model_id"), input)
+			result, err := configurations.UpdateOperatorModelForScope(c.Request.Context(), OperatorID(c), c.Param("model_id"), scope, input)
 			if err != nil {
 				operatorConfigurationError(c, err)
 				return
@@ -49,6 +57,11 @@ func registerModelTemplateRoutes(admin *gin.RouterGroup, store capabilityTemplat
 		})
 	}
 	group := admin.Group("/model-capability-templates")
+	group.Use(func(c *gin.Context) {
+		if !requireLegacyXiaoxiaoScope(c) {
+			c.Abort()
+		}
+	})
 	group.GET("/presets", func(c *gin.Context) {
 		c.JSON(200, gin.H{"schema_version": modeltemplate.SchemaVersion, "items": modeltemplate.Presets()})
 	})

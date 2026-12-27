@@ -37,7 +37,6 @@ type ConfiguredProbeInput struct {
 	Parameters       map[string]json.RawMessage
 	Files            map[string][][]byte
 	Stream           *bool // text only; nil selects the bound provider's default
-	Skill            *OperatorProbeSkill
 }
 
 func IsConfiguredTextProbeMode(mode string) bool {
@@ -656,25 +655,7 @@ func (s *Service) buildConfiguredProbeWithContext(ctx context.Context, t modelte
 	prepared := &operatorProbePrepared{owner: s, mode: mode, target: config.target, contract: config.contract,
 		upstream: config.clients, reference: reference, extension: extension, videoFile: files, textImages: textImages,
 		imageReferences: imageReferences, nonStreamingText: nonStreamingText, xiaoxiaoProbe: diagnostic}
-	var composed string
-	if input.Skill != nil {
-		if s.Manuals == nil || s.Manuals.DB == nil {
-			return OperatorProbePlan{}, ErrOperatorProbeSkillCatalog
-		}
-		var prompt string
-		if json.Unmarshal(checked.Parameters["prompt"], &prompt) != nil {
-			return OperatorProbePlan{}, ErrOperatorProbeSkill
-		}
-		composed, err = resolveOperatorProbeSkill(ctx, s.Manuals, c.ID, prompt, *input.Skill)
-		if err != nil {
-			return OperatorProbePlan{}, err
-		}
-		if mode != ProbeText {
-			checked.Parameters["prompt"], _ = json.Marshal(composed)
-			composed = ""
-		}
-	}
-	if err := prepared.prepareConfiguredPayload(choice, checked.Parameters, composed); err != nil {
+	if err := prepared.prepareConfiguredPayload(choice, checked.Parameters, ""); err != nil {
 		return OperatorProbePlan{}, err
 	}
 	plan.prepared = prepared

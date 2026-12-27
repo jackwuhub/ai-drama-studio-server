@@ -27,7 +27,7 @@ test('platform configuration uses operator reference prices and percentage marku
   const modal = read('../src/modules/model-diagnostics/ModelOperationsPage.vue')
   const editor = read('../src/modules/model-diagnostics/PlatformPriceEditor.vue')
   assert.match(modal, /加价百分比/)
-  assert.match(modal, /price_mode: 'follow'[\s\S]*pricing_rule: normalizedPrice\(fixedRule[\s\S]*markup_percent: markupInput/)
+  assert.match(modal, /price_mode: aicost\.value \? 'platform_manual' as const : 'follow' as const,[\s\S]*pricing_rule: normalizedPrice\(fixedRule[\s\S]*markup_percent: markupInput/)
   assert.doesNotMatch(modal, /xiaoxiaoCatalogPriceEvidence|xiaoxiaoPriceFollow/)
   assert.match(editor, /上游参考价（元）/)
 })

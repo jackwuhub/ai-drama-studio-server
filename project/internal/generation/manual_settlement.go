@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"ai-drama-studio-server/internal/auth"
+	"ai-drama-studio-server/internal/models"
 )
 
 // ManuallySettle records operator-confirmed completion and verified charges.
@@ -35,7 +36,7 @@ func (s *Service) ManuallySettle(ctx context.Context, actor auth.Principal, id, 
 		if err != nil {
 			return err
 		}
-		if d.XiaoxiaoTerms != nil {
+		if d.XiaoxiaoTerms != nil || d.Scope == models.AICostCatalogScope {
 			return ErrEvidence
 		}
 		req := PostpaySettlementRequest{UserID: owner, JobID: id, CallID: d.CallID, Evidence: &e}

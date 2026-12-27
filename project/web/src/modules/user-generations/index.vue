@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import TableAction from '../../components/TableAction.vue'
-import { computed, onScopeDispose, shallowRef, watch } from 'vue'
+import { computed, onMounted, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import { DownloadOutlined, EyeOutlined, ReloadOutlined } from '@ant-design/icons-vue'
 import { formatActualCharge } from '../../api/client'
 import type { Generation, GenerationDetails } from '../../api/types'
@@ -9,6 +9,7 @@ import type { WorkspaceState } from '../../workspace/use-workspace'
 import { taskDeliveryProgressLabel, taskDeliveryLabel, taskSettlementLabel, taskSettlementReason, upstreamQueueNote, showPendingCharge } from '../generations/status'
 import GenerationParameters from '../generations/GenerationParameters.vue'
 import GenerationProgress from '../generations/GenerationProgress.vue'
+import { remainingDownloadSeconds } from './result-expiry'
 
 const props = defineProps<{ state: WorkspaceState }>()
 const filters = [
@@ -31,14 +32,23 @@ function selectFilter(key: FilterKey) {
 }
 
 const processingStatuses = new Set(['reserved', 'submitting', 'pending', 'queued', 'running', 'processing', 'in_progress', 'settlement_pending'])
+const now = ref(Date.now())
+let clock: ReturnType<typeof setInterval> | undefined
+onMounted(() => { clock = setInterval(() => { now.value = Date.now() }, 1000) })
+onScopeDispose(() => { if (clock !== undefined) clearInterval(clock) })
+function downloadExpired(task: Generation) {
+  return task.result_state === 'expired' || (task.type !== 'text' && task.download_available && remainingDownloadSeconds(task.result_expires_at, now.value) === 0)
+}
+const downloadRemaining = computed(() => remainingDownloadSeconds(props.state.selectedGeneration?.result_expires_at, now.value))
+
 function canSave(task: Generation) {
-  return task.type !== 'text' && task.download_available && (!task.result_state || task.result_state === 'available')
+  return task.type !== 'text' && task.download_available && (!task.result_state || task.result_state === 'available') && !downloadExpired(task)
 }
 function canRefresh(task: Generation) { return processingStatuses.has(task.status) || task.status === 'submit_unknown' }
 function typeLabel(type: Generation['type']) { return ({ text: '文字', image: '图片', video: '视频' })[type] }
 function resultLabel(task: Generation) {
   if (canSave(task)) return '可下载'
-  if (task.result_state === 'expired') return '结果已过期'
+  if (downloadExpired(task)) return '结果已过期'
   if (task.delivery_status === 'closed' || task.delivery_status === 'unconfirmed') return taskDeliveryLabel(task.delivery_status)
   if (task.delivery_status === 'failed') return '暂无可下载结果'
   if (task.status === 'submit_unknown') return '结果待确认'
@@ -175,8 +185,9 @@ onScopeDispose(clearPreview)
            <GenerationProgress class="detail-progress" :task="state.selectedGeneration" />
            <a-alert v-if="chargedWithoutDelivery(state.selectedGeneration)" class="delivery-notice" type="warning" show-icon
              message="此任务已有实扣积分，但尚未交付结果。" />
-          <p v-if="state.selectedGeneration.result_expires_at && (canSave(state.selectedGeneration) || state.selectedGeneration.result_state === 'expired')" class="muted result-expiry">
-            {{ state.selectedGeneration.result_state === 'expired' ? '过期时间' : state.selectedGeneration.type === 'text' ? '可查看至' : '可下载至' }}：{{ state.formatTime(state.selectedGeneration.result_expires_at) }}
+           <p v-if="state.selectedGeneration.result_expires_at && (canSave(state.selectedGeneration) || downloadExpired(state.selectedGeneration))" class="muted result-expiry">
+             {{ downloadExpired(state.selectedGeneration) ? '过期时间' : state.selectedGeneration.type === 'text' ? '可查看至' : '可下载至' }}：{{ state.formatTime(state.selectedGeneration.result_expires_at) }}
+             <span v-if="canSave(state.selectedGeneration) && downloadRemaining !== undefined">（剩余 {{ Math.floor(downloadRemaining / 60) }} 分 {{ downloadRemaining % 60 }} 秒）</span>
           </p>
           <div v-if="canSave(state.selectedGeneration)" class="preview-frame">
             <template v-if="preview">
@@ -189,7 +200,7 @@ onScopeDispose(clearPreview)
               <template v-else>视频不会自动加载。点击下方按钮后加载，可能消耗较多流量。</template>
             </div>
           </div>
-          <p v-else-if="state.selectedGeneration.result_state === 'expired'" class="muted result-expiry">结果已超过下载有效期，无法预览或下载。</p>
+           <p v-else-if="downloadExpired(state.selectedGeneration)" class="muted result-expiry">结果已超过下载有效期，无法预览或下载。</p>
           <div v-if="canSave(state.selectedGeneration) || canRefresh(state.selectedGeneration)" class="detail-actions">
             <a-button v-if="canSave(state.selectedGeneration)" type="primary" :disabled="state.busy || previewState === 'loading'" @click="state.downloadGeneration(state.selectedGeneration)"><template #icon><DownloadOutlined /></template>下载结果</a-button>
             <a-button v-if="canSave(state.selectedGeneration) && (previewState === 'error' || (state.selectedGeneration.type === 'video' && previewState === 'idle'))" @click="loadPreview"><template #icon><EyeOutlined /></template>{{ previewState === 'error' ? '重试预览' : '加载视频预览' }}</a-button>

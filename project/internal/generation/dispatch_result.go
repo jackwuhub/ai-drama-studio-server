@@ -28,6 +28,9 @@ func (s *Service) ImageURL(ctx context.Context, userID, keyID, jobID string) (st
 	if !d.Downloadable || (d.Capability != "image_generation" && d.Capability != "image_edit") {
 		return "", jobs.ErrNotFound
 	}
+	if aicostDirectMedia(d) {
+		return readAICostDirectURL(d, time.Now())
+	}
 	var o observedGeneration
 	if json.Unmarshal(d.Observation, &o) != nil || o.OperatorConfirmed || o.ImageCachePending {
 		return "", jobs.ErrNotFound
@@ -79,6 +82,7 @@ type observedGeneration struct {
 	VideoCachePending       bool       `json:"video_cache_pending,omitempty"`
 	HostedURL               string     `json:"hosted_url,omitempty"`
 	HostedExpires           *time.Time `json:"hosted_expires,omitempty"`
+	DirectURLs              []string   `json:"direct_urls,omitempty"`
 }
 
 func imageObservation(d dispatchRecord, contract dispatchContract, img upstreammedia.ImageResult) (observedGeneration, error) {
@@ -151,9 +155,18 @@ func (r repository) encodeObservation(ctx context.Context, o *observedGeneration
 		if !validPostpayText(o.Reference, 8192) {
 			return nil, ErrEvidence
 		}
-		expiry, err := r.dispatchExpiry(ctx)
-		if err != nil {
-			return nil, err
+		var expiry time.Time
+		if len(o.DirectURLs) != 0 && o.Expires != nil {
+			expiry = *o.Expires // Never extend the first persisted direct result window.
+		} else {
+			var err error
+			expiry, err = r.dispatchExpiry(ctx)
+			if err != nil {
+				return nil, err
+			}
+			if o.HostedExpires != nil {
+				expiry = *o.HostedExpires
+			}
 		}
 		if o.HostedExpires != nil {
 			expiry = *o.HostedExpires
@@ -306,6 +319,12 @@ func (s *Service) refreshDispatch(ctx context.Context, userID, keyID string, d d
 	d, err = s.lookup(ctx, userID, keyID, d.JobID, false)
 	if err != nil {
 		return d, err
+	}
+	if lane == "delivery" && aicostDirectMedia(d) {
+		return s.refreshAICostDirectDelivery(ctx, d)
+	}
+	if d.Scope == models.AICostCatalogScope {
+		return d, nil // Exact-channel AICost settlement has its own independent worker; never fall back to legacy.
 	}
 	if lane == responseBillingLane && d.XiaoxiaoTerms != nil {
 		return d, s.postXiaoxiaoResponse(ctx, userID, d)
@@ -808,7 +827,7 @@ func (s *Service) Content(ctx context.Context, userID, keyID, jobID string) ([]b
 	if err != nil {
 		return nil, "", err
 	}
-	if !d.Downloadable {
+	if !d.Downloadable || aicostDirectMedia(d) {
 		return nil, "", jobs.ErrNotFound
 	}
 	var o observedGeneration

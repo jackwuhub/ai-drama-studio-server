@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { AICOST_PRIMARY_SCOPE, XIAOXIAO_SCOPE } from '../../api/types'
+import { AICOST_CHANNEL_SCOPE, AICOST_PRIMARY_SCOPE, XIAOXIAO_SCOPE } from '../../api/types'
 import type { PricingUnit, UpstreamCatalogModel, UpstreamModelType, UpstreamOffering } from '../../api/types'
 import type { CapabilitySaveStatus, CreateOperatorModelResult, NewOperatorModelSelection } from '../../api/model-templates'
 import type { WorkspaceState } from '../../workspace/use-workspace'
@@ -38,6 +38,7 @@ function modelChannelName(offering?: UpstreamOffering) {
   if (!offering) return '未记录'
   if (isPrimaryOffering(offering)) return '历史渠道（已停用）'
   const scope = offering.credential_scope
+  if (scope === AICOST_CHANNEL_SCOPE) return channelNames.value.get(scope) || 'AICost'
   if (scope === XIAOXIAO_SCOPE) return channelNames.value.get(scope) || '笑笑'
   return scope ? channelNames.value.get(scope) || scope.replace(/^channel:/, '') : '未记录'
 }
@@ -61,7 +62,8 @@ async function removeDraft(item: UpstreamOffering) {
   removingOfferings.add(item.offering_id)
   props.state.clearMessages()
   try {
-    await props.state.api.removeUpstreamDraft(item.offering_id)
+    if (item.credential_scope === AICOST_CHANNEL_SCOPE) await props.state.api.removeUpstreamDraft(item.offering_id, AICOST_CHANNEL_SCOPE)
+    else await props.state.api.removeUpstreamDraft(item.offering_id)
     draftToRemove.value = undefined
     removedOfferings.add(item.offering_id)
     if (recentOffering.value?.offering_id === item.offering_id) recentOffering.value = undefined
@@ -173,8 +175,13 @@ async function configurationSaved(status: CapabilitySaveStatus) {
   }
   await props.state.refreshUpstreamOfferings()
 }
+function setOfferingEnabled(item: UpstreamOffering, enabled: boolean) {
+  return item.credential_scope === AICOST_CHANNEL_SCOPE
+    ? props.state.setUpstreamOfferingEnabled(item.offering_id, enabled, AICOST_CHANNEL_SCOPE)
+    : props.state.setUpstreamOfferingEnabled(item.offering_id, enabled)
+}
 async function publishOffering(item: UpstreamOffering) {
-  if (!await props.state.setUpstreamOfferingEnabled(item.offering_id, true)) return
+  if (!await setOfferingEnabled(item, true)) return
   const current = props.state.upstreamOfferings?.find(row => row.offering_id === item.offering_id)
   if (current?.status !== 'published') return // Keep the current view if status could not be confirmed.
   if (recentOffering.value?.offering_id === item.offering_id) recentOffering.value = undefined
@@ -189,7 +196,7 @@ async function publishOffering(item: UpstreamOffering) {
 }
 
 async function unpublishOffering(item: UpstreamOffering) {
-  if (!await props.state.setUpstreamOfferingEnabled(item.offering_id, false)) return
+  if (!await setOfferingEnabled(item, false)) return
   const current = props.state.upstreamOfferings?.find(row => row.offering_id === item.offering_id)
   if (current && isPendingModel(current)) listingTab.value = 'unpublished'
 }
@@ -327,7 +334,7 @@ function modelModeTags(row: ModelRow) {
 }
 function matchesImageMode(row: ModelRow, mode: ImageMode) {
   const offering = officialOffering(row)
-  if (offering?.available && offering.published_capability) return offering.published_capability.modes.includes(mode)
+  if ((offering?.available || offering?.credential_scope === AICOST_CHANNEL_SCOPE) && offering.published_capability) return offering.published_capability.modes.includes(mode)
   if (modelModeTags(row).some(tag => tag.mode === mode)) return true
   const capability = mode === 'text_to_image' ? 'image_generation' : 'image_edit'
   if (row.catalog?.advertised_modes?.length || row.catalog?.configured_modes?.length) return false
@@ -336,19 +343,19 @@ function matchesImageMode(row: ModelRow, mode: ImageMode) {
 function matchesVideoMode(row: ModelRow, mode: VideoMode) {
   const offering = officialOffering(row)
   const modes = offering?.status === 'published' ?
-    (offering.available ? offering.published_capability?.modes ?? videoRouteModes(offering.api) : []) : modelModeTags(row).map(tag => tag.mode)
+    (offering.available || offering.credential_scope === AICOST_CHANNEL_SCOPE ? offering.published_capability?.modes ?? videoRouteModes(offering.api) : []) : modelModeTags(row).map(tag => tag.mode)
   return modes
     .some(candidate => candidate === mode || (mode === 'video_to_video' && candidate === 'video_upscale'))
 }
-const xiaoxiaoPublishedRows = computed<ModelRow[]>(() => additionalOfferings.value
-  .filter(item => item.credential_scope === XIAOXIAO_SCOPE)
+const channelPublishedRows = computed<ModelRow[]>(() => additionalOfferings.value
+  .filter(item => item.credential_scope === XIAOXIAO_SCOPE || item.credential_scope === AICOST_CHANNEL_SCOPE)
   .map(item => ({
     model_id: item.model_id, offeringId: item.offering_id, offerings: [item],
     type: item.capability === 'text' ? 'text' : item.capability.startsWith('video_') ? 'video' : item.capability.startsWith('image_') ? 'image' : 'other',
   })))
-const listingRows = computed(() => xiaoxiaoMode.value ? xiaoxiaoPublishedRows.value
-  : modelRows.value.filter(row => officialOffering(row)?.status === 'published'))
-const publishedCount = computed(() => listingRows.value.length + (xiaoxiaoMode.value ? 0 : additionalOfferings.value.length))
+const listingRows = computed(() => xiaoxiaoMode.value ? channelPublishedRows.value
+  : [...channelPublishedRows.value, ...modelRows.value.filter(row => officialOffering(row)?.status === 'published')])
+const publishedCount = computed(() => xiaoxiaoMode.value ? listingRows.value.length : listingRows.value.length - channelPublishedRows.value.length + additionalOfferings.value.length)
 const categoryCounts = computed(() => {
   const counts: Record<UpstreamModelType, number> = { text: 0, image: 0, video: 0, other: 0 }
   for (const row of listingRows.value) counts[row.type]++
@@ -372,8 +379,11 @@ const filteredRows = computed(() => {
   ))
   return matches.sort((a, b) => Number(b.model_id.toLowerCase() === term) - Number(a.model_id.toLowerCase() === term))
 })
-const filteredChannelOfferings = computed(() => xiaoxiaoMode.value
-  ? filteredRows.value.flatMap(row => row.offerings) : additionalOfferings.value)
+const filteredChannelOfferings = computed(() => [
+  ...filteredRows.value.filter(row => row.offeringId).flatMap(row => row.offerings),
+  ...(xiaoxiaoMode.value ? [] : additionalOfferings.value.filter(item => item.credential_scope !== AICOST_CHANNEL_SCOPE && item.credential_scope !== XIAOXIAO_SCOPE)),
+])
+const filteredPrimaryRows = computed(() => filteredRows.value.filter(row => !row.offeringId))
 
 function upstreamDescription(catalog?: UpstreamCatalogModel, offering?: UpstreamOffering) {
   const value = catalog?.upstream_spec.description
@@ -582,7 +592,7 @@ async function acknowledgeChange(id: string) {
          <a-table-column key="price" title="平台售价" :width="176"><template #default="{ record }"><ModelListingPrice :price="listingPrices.get(record.offering_id)"
            /></template></a-table-column>
         <a-table-column key="actions" title="操作" fixed="right" :width="196"><template #default="{ record }">
-          <ModelRowActions :model-name="record.display_name || record.model_id" :published="false" removable
+           <ModelRowActions :model-name="record.display_name || record.model_id" :published="false" removable :configuration-only="record.credential_scope === AICOST_CHANNEL_SCOPE"
             :publication-blocker="publicationBlocker(record)" :disabled="state.busy || removingOfferings.has(record.offering_id)"
             @toggle-listing="publishOffering(record)" @configure="openChannelOperations(record)" @remove="draftToRemove = record" />
         </template></a-table-column>
@@ -609,12 +619,12 @@ async function acknowledgeChange(id: string) {
          <a-table-column key="price" title="平台售价" :width="176"><template #default="{ record }"><ModelListingPrice :price="listingPrices.get(record.offering_id)"
            /></template></a-table-column>
          <a-table-column key="channel-actions" title="操作" fixed="right" :width="136"><template #default="{ record }">
-          <ModelRowActions :model-name="record.display_name || record.model_id" published :disabled="state.busy"
+           <ModelRowActions :model-name="record.display_name || record.model_id" published :configuration-only="record.credential_scope === AICOST_CHANNEL_SCOPE" :disabled="state.busy"
             @toggle-listing="unpublishOffering(record)" @configure="openChannelOperations(record)" />
         </template></a-table-column>
       </a-table>
       <a-alert v-if="!xiaoxiaoMode && state.upstreamCatalog && cnyPerUSD !== 1" class="currency-warning" type="warning" show-icon message="当前服务未启用人民币 1:1 计费，暂不能保存新报价。" />
-         <a-table v-if="!xiaoxiaoMode" :data-source="filteredRows" :pagination="{ current: tablePage, pageSize: 10, showSizeChanger: false, onChange: (page: number) => { tablePage = page } }" :loading="state.busy" row-key="model_id" class="model-table model-listing-table" table-layout="fixed" :scroll="{ x: 913 }">
+         <a-table v-if="!xiaoxiaoMode && (!additionalOfferings.length || filteredPrimaryRows.length)" :data-source="filteredPrimaryRows" :pagination="{ current: tablePage, pageSize: 10, showSizeChanger: false, onChange: (page: number) => { tablePage = page } }" :loading="state.busy" row-key="model_id" class="model-table model-listing-table" table-layout="fixed" :scroll="{ x: 913 }">
         <template #emptyText>{{ state.upstreamOfferings == null ? (state.busy ? '正在读取上架状态' : '未能读取上架状态，请刷新后重试') : '没有匹配的已上架模型' }}</template>
         <a-table-column key="model" title="模型" fixed="left" width="var(--catalog-model-width)">
           <template #default="{ record }">
@@ -677,7 +687,7 @@ async function acknowledgeChange(id: string) {
   </div>
   <ModelOperationsDialog :open="!!operationsEditor" :busy="operationsBusy" :title="operationsEditor?.newModel ? '添加模型配置' : '模型配置'"
     @close="operationsEditor = null">
-    <ModelOperationsPage v-if="operationsEditor" ref="operationsPage" :key="operationsEditor.modelId" :state="state" v-bind="operationsEditor"
+    <ModelOperationsPage v-if="operationsEditor" ref="operationsPage" :key="`${operationsEditor.newModel?.channel.credential_scope ?? ''}:${operationsEditor.modelId}`" :state="state" v-bind="operationsEditor"
       :blocker="modelTestBlocker(operationsOffering)" :offering="operationsOffering" :upstream-description="operationsUpstreamDescription"
       @busy="operationsBusy = $event"
       @public-description-saved="publicDescriptionSaved"

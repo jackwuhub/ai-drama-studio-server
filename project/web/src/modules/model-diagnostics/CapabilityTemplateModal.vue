@@ -608,7 +608,9 @@ function validPilotNumbers(field: CapabilityField, [lower, upper]: readonly [num
   const values = [...(field.allowed_values ?? []), field.default, extra].filter((value): value is number => typeof value === 'number')
   if (field.name === 'duration_seconds' && (field.allowed_values?.length || extra !== undefined)) {
     return values.every(value => Number.isInteger(value) && value >= lower && value <= upper) &&
-      (typeof field.default !== 'number' || [...(field.allowed_values ?? []), extra].includes(field.default))
+      (typeof field.default !== 'number' || !field.allowed_values?.length ||
+        field.default >= Math.min(...field.allowed_values, ...(extra === undefined ? [] : [extra])) &&
+        field.default <= Math.max(...field.allowed_values, ...(extra === undefined ? [] : [extra])))
   }
   return values.every(value => {
     if (value < min || value > max) return false
@@ -693,7 +695,10 @@ function addOption(field: CapabilityField, keepDefault = false) {
   if (typeof value === 'number') (field.allowed_values ??= []).push(value)
   else if (field.type === 'enum') (field.options ??= []).push(value)
   else return
-  if (field.default !== undefined && (typeof field.default === 'boolean' || !choices(field).includes(field.default))) delete field.default
+  if (field.default !== undefined && (typeof field.default === 'boolean' ||
+      (field.name === 'duration_seconds' && typeof field.default === 'number'
+        ? field.default < Math.min(...choices(field).map(Number)) || field.default > Math.max(...choices(field).map(Number))
+        : !choices(field).includes(field.default)))) delete field.default
   syncPilotChoiceRequired(field)
   delete optionEntry.value[field.name]; delete optionErrors.value[field.name]
 }
@@ -1065,7 +1070,7 @@ defineExpose({ pricingTemplate: template, save, canSave, canTest, currentTestTem
              <a-switch size="small" :checked="!!field" :aria-label="`启用${label}`" :disabled="busy || !!catalogVideoContract || lockedField(name)" @change="(checked: boolean) => commonToggle(name, checked)" />
              <div v-if="field" class="common-controls parameter-controls">
                 <span v-if="catalogVideoContract && (typeof field.default === 'number' || typeof field.default === 'string')" class="muted">默认：{{ choiceLabel(name, field.default) }}</span>
-                <p v-if="pilot && name === 'duration_seconds' && field.allowed_values?.length" class="muted">已使用指定时长；移除全部选项可改用范围。</p>
+                <p v-if="name === 'duration_seconds' && field.allowed_values?.length" class="muted">快捷时长的最小值与最大值之间均可输入整数秒。</p>
               <div v-else-if="name !== 'duration_seconds' && pilotLimits(name)" class="pilot-numeric">
                 <template v-for="[key, boundLabel] in ([['minimum', '最小值'], ['maximum', '最大值'], ['step', '步长']] as const)" :key="key">
                   <label v-if="(key !== 'step' || name === 'duration_seconds') && (key !== 'minimum' || name !== 'max_output_tokens')">
@@ -1091,7 +1096,14 @@ defineExpose({ pricingTemplate: template, save, canSave, canTest, currentTestTem
                    :disabled="busy || fixedVideoOption(field)" placeholder="选择或输入选项"
                    :options="choices(field).map(value => ({ value: String(value), label: choiceLabel(name, value) }))"
                    @change="(values: string[]) => updateCommonChoices(field, values)" />
-                 <div v-if="(!xiaoxiaoModelId || unrestrictedEditor) && choices(field).length" class="parameter-default">
+                 <div v-if="name === 'duration_seconds' && (!xiaoxiaoModelId || unrestrictedEditor)" class="parameter-default">
+                 <span class="muted">默认值</span>
+                 <a-input-number class="common-default" :value="field.default as number | undefined" :aria-label="`${label}默认值`"
+                   :min="field.allowed_values?.length ? Math.min(...field.allowed_values) : field.minimum"
+                   :max="field.allowed_values?.length ? Math.max(...field.allowed_values) : field.maximum" :precision="0"
+                   :disabled="busy" placeholder="默认值" @change="(value: number | string | null) => setCommonDefault(field, value === null ? undefined : Number(value))" />
+                 </div>
+                 <div v-else-if="(!xiaoxiaoModelId || unrestrictedEditor) && choices(field).length" class="parameter-default">
                  <span class="muted">默认值</span>
                  <a-select class="common-default" :value="field.default as string | number | undefined" :aria-label="`${label}默认值`" :disabled="busy" allow-clear placeholder="默认值" :options="choices(field).map(value => ({ value, label: choiceLabel(name, value) }))" @change="(value: string | number | undefined) => setCommonDefault(field, value)" />
                  </div>

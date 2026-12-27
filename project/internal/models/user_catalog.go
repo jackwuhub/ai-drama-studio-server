@@ -18,7 +18,7 @@ import (
 const directoryIDPrefix = "directory:"
 
 // ListUserDirectory is for the user-session product catalog only. Key discovery,
-// generation, quotes and Skill validation continue to use the strict projection.
+// generation and quotes continue to use the strict projection.
 func (s PublicStore) ListUserDirectory(ctx context.Context, now time.Time) ([]PublicModel, error) {
 	return s.readUserDirectory(ctx, now, "", "")
 }

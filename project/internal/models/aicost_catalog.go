@@ -281,6 +281,8 @@ type aicostCatalogData struct {
 // public prices are evidence only; platform pricing is entered by operations.
 const XiaoxiaoCatalogScope = "channel:xiaoxiao"
 
+const AICostCatalogScope = "channel:aicost"
+
 // importXiaoxiaoCatalog converts the public directory envelope into the
 // internal, deliberately unpriced catalog shape. This keeps the existing
 // snapshot/store, change review and explicit protocol flows reusable while

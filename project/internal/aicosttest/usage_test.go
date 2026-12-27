@@ -51,7 +51,7 @@ func TestReconcileUsageRefundAcrossPages(t *testing.T) {
 			if r.URL.Query().Get("before_id") != "42" {
 				t.Error("missing next cursor")
 			}
-			fmt.Fprint(w, ledgerPage("["+refund+"]", false, 0, "USD", 500))
+			fmt.Fprint(w, ledgerPage("["+refund+"]", false, 0, "CNY", 500))
 		default:
 			t.Error("unexpected extra request")
 		}
@@ -149,7 +149,6 @@ func TestReconcileUsageRejectsUncertainLedger(t *testing.T) {
 	good := ledgerItem(12, "consume", "req_123", "model-one", 25, "0.05")
 	tests := []struct{ name, body string }{
 		{"empty", ledgerPage("[]", false, 0, "USD", 500)},
-		{"currency", ledgerPage("["+good+"]", false, 0, "EUR", 500)},
 		{"unit", ledgerPage("["+good+"]", false, 0, "USD", 0)},
 		{"wrong amount", ledgerPage("["+ledgerItem(12, "consume", "req_123", "model-one", 25, "0.0501")+"]", false, 0, "USD", 500)},
 		{"invalid amount", strings.Replace(ledgerPage("["+good+"]", false, 0, "USD", 500), `"amount":0.05`, `"amount":"0.05"`, 1)},
@@ -176,8 +175,8 @@ func TestReconcileUsageRejectsUncertainLedger(t *testing.T) {
 	}
 }
 
-func TestReconcileUsageAcceptsRMBAndLegacyLabelWithoutConversion(t *testing.T) {
-	for _, currency := range []string{"USD", "CNY"} {
+func TestReconcileUsageIgnoresCurrencyDisplayLabel(t *testing.T) {
+	for _, currency := range []string{"USD", "CNY", "人民币", ""} {
 		t.Run(currency, func(t *testing.T) {
 			client := testUsageClient(t, func(w http.ResponseWriter, _ *http.Request) {
 				items := ledgerItem(42, "refund", "req_123", "model-one", 5, "0.01") + "," + ledgerItem(41, "consume", "req_123", "model-one", 25, "0.05")

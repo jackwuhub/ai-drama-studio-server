@@ -4,7 +4,7 @@ import {
   AccountBookOutlined, AppstoreOutlined, CreditCardOutlined, DashboardOutlined, DownOutlined, DownloadOutlined,
   GiftOutlined, HistoryOutlined, KeyOutlined, LogoutOutlined, MenuFoldOutlined, MenuUnfoldOutlined,
   NodeIndexOutlined, SettingOutlined, ShareAltOutlined, ShoppingOutlined, TeamOutlined,
-  ToolOutlined, UnorderedListOutlined, WalletOutlined,
+  UnorderedListOutlined, WalletOutlined,
 } from '@ant-design/icons-vue'
 import type { Domain } from '../api'
 import { useWorkspace } from '../workspace/use-workspace'
@@ -52,7 +52,6 @@ const adminPages: Record<string, ReturnType<typeof defineAsyncComponent>> = {
   '积分套餐': defineAsyncComponent(() => import('../modules/recharges/Packages.vue')),
   '激活码': defineAsyncComponent(() => import('../modules/admin-activations/index.vue')),
   '邀请关系': defineAsyncComponent(() => import('../modules/admin-referrals/index.vue')),
-  'Skill 工作台': defineAsyncComponent(() => import('../modules/skills/index.vue')),
   '生成任务': defineAsyncComponent(() => import('../modules/admin-generations/index.vue')),
   '模型配置': defineAsyncComponent(() => import('../modules/model-diagnostics/index.vue')),
   '客户端版本': defineAsyncComponent(() => import('../modules/client-releases/index.vue')),
@@ -84,7 +83,6 @@ watch(activePage, () => {
 const sectionLabel = computed(() => state.admin ? '运营工作台' : '创作工作台')
 const pageDescription = computed(() => {
   if (state.currentTab === '模型配置') return '查看渠道模型、上游价格和说明，配置平台售价及上下架。'
-  if (state.currentTab === 'Skill 工作台') return '浏览 Skill 分类、适用功能与推荐使用场景，或查看实际调用与手册引用记录。'
   if (state.currentTab === '模型目录') return '按能力查看已上架模型、公开说明和参考积分售价。'
   if (state.currentTab === '积分钱包') return '查看可用余额、任务预占和积分消耗记录。'
   if (state.currentTab === '购买积分') return '选择固定积分包，查看应付金额并使用微信扫码付款。'
@@ -110,7 +108,6 @@ const navigationIcons = {
   激活码: GiftOutlined,
   模型配置: SettingOutlined,
   客户端版本: DownloadOutlined,
-  'Skill 工作台': ToolOutlined,
 }
 type NavigationGroup = { title: string; items: (keyof typeof navigationIcons)[] }
 const navigationGroups = computed<NavigationGroup[]>(() => state.admin
@@ -118,7 +115,7 @@ const navigationGroups = computed<NavigationGroup[]>(() => state.admin
       { title: '工作台', items: ['概览'] },
       { title: '财务与积分', items: ['积分套餐', '充值记录'] },
       { title: '用户与权限', items: ['用户管理', '邀请关系', '激活码'] },
-      { title: '模型与执行', items: ['模型配置', 'Skill 工作台', '生成任务'] },
+      { title: '模型与执行', items: ['模型配置', '生成任务'] },
       { title: '产品管理', items: ['客户端版本'] },
     ]
   : [

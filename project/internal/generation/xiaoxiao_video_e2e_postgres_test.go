@@ -55,8 +55,7 @@ func (f *exactVideoFixture) GetConfiguredVideoContent(ctx context.Context, hosts
 }
 
 func (f *exactVideoFixture) BillingStatus(context.Context) (xiaoxiao.BillingStatus, error) {
-	return xiaoxiao.BillingStatus{QuotaPerUnit: 500000, QuotaDisplayType: "CNY", DisplayInCurrency: true,
-		USDExchangeRate: "1", CustomCurrencyExchangeRate: "1"}, nil
+	return xiaoxiao.BillingStatus{QuotaPerUnit: 500000}, nil
 }
 
 func (f *exactVideoFixture) BillingConsumption(_ context.Context, requestID, model string) (xiaoxiao.BillingEvidence, error) {

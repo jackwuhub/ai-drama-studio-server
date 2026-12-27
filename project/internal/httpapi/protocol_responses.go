@@ -34,10 +34,6 @@ func (o *protocolOutput) responsesEvent(event string, data []byte) error {
 	if json.Unmarshal(obj["type"], &kind) != nil || kind == "" || event != "" && kind != event {
 		return errProtocolResponse
 	}
-	if o.privateSkill {
-		delete(obj, "instructions")
-		delete(obj, "system")
-	}
 	var response map[string]json.RawMessage
 	if raw := obj["response"]; raw != nil {
 		response, err = protocolObject(raw)

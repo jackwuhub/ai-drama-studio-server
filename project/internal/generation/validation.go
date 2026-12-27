@@ -21,7 +21,7 @@ import (
 var validationReference []byte
 
 type ValidationRequest struct {
-	UserID, ModelID, IdempotencyKey, SkillID string
+	UserID, ModelID, IdempotencyKey string
 }
 
 // SubmitValidation prepares the fixed test in the same transaction that admits
@@ -32,12 +32,11 @@ func (s *Service) SubmitValidation(ctx context.Context, in ValidationRequest, em
 		return SubmitResult{}, false, ErrServiceUnavailable
 	}
 	if !storeUUID.MatchString(in.UserID) || len(in.ModelID) == 0 || len(in.ModelID) > 160 ||
-		len(in.IdempotencyKey) == 0 || len(in.IdempotencyKey) > 128 || strings.ContainsRune(in.IdempotencyKey, 0) ||
-		(in.SkillID != "" && !storeUUID.MatchString(in.SkillID)) {
+		len(in.IdempotencyKey) == 0 || len(in.IdempotencyKey) > 128 || strings.ContainsRune(in.IdempotencyKey, 0) {
 		return SubmitResult{}, false, ErrStoreInput
 	}
-	in.UserID, in.SkillID = strings.ToLower(in.UserID), strings.ToLower(in.SkillID)
-	fingerprint := validationFingerprint(in.ModelID, in.SkillID)
+	in.UserID = strings.ToLower(in.UserID)
+	fingerprint := validationFingerprint(in.ModelID)
 	tx, err := s.DB.Begin(ctx)
 	if err != nil {
 		return SubmitResult{}, false, err
@@ -83,7 +82,7 @@ func (s *Service) SubmitValidation(ctx context.Context, in ValidationRequest, em
 	streaming := contract.Capability == "text"
 	req := SubmitRequest{
 		UserID: in.UserID, ModelID: in.ModelID, AcceptedModel: models.AcceptedModel{OfferingID: offeringID, LegacyID: in.ModelID}, Capability: contract.Capability, Body: body,
-		IdempotencyKey: in.IdempotencyKey, ValidationSkillID: in.SkillID, autoQuote: !streaming, validationDigest: fingerprint,
+		IdempotencyKey: in.IdempotencyKey, autoQuote: !streaming, validationDigest: fingerprint,
 	}
 	if !streaming {
 		emit = nil
@@ -92,8 +91,9 @@ func (s *Service) SubmitValidation(ctx context.Context, in ValidationRequest, em
 	return result, streaming, err
 }
 
-func validationFingerprint(modelID, skillID string) string {
-	selection, _ := json.Marshal([]string{"operator-model-validation", modelID, skillID})
+func validationFingerprint(modelID string) string {
+	// Keep the empty legacy selection slot for existing idempotency receipts.
+	selection, _ := json.Marshal([]string{"operator-model-validation", modelID, ""})
 	digest := sha256.Sum256(selection)
 	return hex.EncodeToString(digest[:])
 }

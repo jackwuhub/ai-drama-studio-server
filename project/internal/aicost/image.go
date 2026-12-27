@@ -17,6 +17,7 @@ import (
 	"strings"
 
 	"ai-drama-studio-server/internal/requestlimit"
+	"ai-drama-studio-server/internal/upstreammedia"
 )
 
 const (
@@ -69,8 +70,13 @@ func (c *Client) EditImageReferences(ctx context.Context, fields map[string]json
 	form := multipart.NewWriter(&payload)
 	partName := "image"
 	var model string
-	if len(references) > 1 || json.Unmarshal(fields["model"], &model) == nil && model == "gpt-image-2" {
+	parts := newMappedParts(ctx)
+	if parts.configured || len(references) > 1 || (json.Unmarshal(fields["model"], &model) == nil && model == "gpt-image-2") {
 		partName = "image[]" // documented primary form, never retry a paid edit
+	}
+	partName, ok := parts.field("image", partName, true)
+	if !ok {
+		return ImageResult{}, ErrImageInput
 	}
 	for _, reference := range references {
 		if len(reference.Data) == 0 {
@@ -96,6 +102,10 @@ func (c *Client) EditImageReferences(ctx context.Context, fields map[string]json
 		}
 	}
 	for name, raw := range fields {
+		name, ok := parts.field(name, name, false)
+		if !ok {
+			return ImageResult{}, ErrImageInput
+		}
 		value := string(raw)
 		if len(raw) != 0 && raw[0] == '"' && json.Unmarshal(raw, &value) != nil {
 			return ImageResult{}, ErrImageInput
@@ -120,6 +130,10 @@ func (c *Client) submitImage(ctx context.Context, path, contentType string, payl
 	if c == nil || c.http == nil || c.token == "" {
 		return ImageResult{}, ErrCredential
 	}
+	payload, ok := mappedMediaRequest(ctx, path, contentType, payload, maxImageRequestBytes)
+	if !ok {
+		return ImageResult{}, ErrImageInput
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint+path, bytes.NewReader(payload))
 	if err != nil {
 		return ImageResult{}, ErrTransport
@@ -129,9 +143,8 @@ func (c *Client) submitImage(ctx context.Context, path, contentType string, payl
 	req.Header.Set("Content-Type", contentType)
 	req.Header.Set("Accept", "application/json")
 
-	client := *c.http
-	client.Timeout = 0 // Image generation can wait for the upstream response indefinitely.
-	resp, err := client.Do(req)
+	// This transfer uses the caller lifetime, not the discovery client's timeout.
+	resp, err := c.submitNoRedirect(req)
 	if err != nil {
 		if ctx.Err() != nil {
 			return ImageResult{}, ctx.Err()
@@ -160,22 +173,41 @@ func (c *Client) submitImage(ctx context.Context, path, contentType string, payl
 	if len(body) > maxImageResponseBytes {
 		return result, fmt.Errorf("%w: received body exceeds limit", ErrResponse)
 	}
-	parsed, err := parseImageResponse(body, true)
+	body, err = mappedMediaResponse(ctx, body, maxImageResponseBytes, "url", "b64_json")
+	if err != nil {
+		return result, err
+	}
+	var parsed ImageResult
+	if upstreammedia.RequiresAnonymousResultURL(ctx) {
+		parsed, err = c.parseAnonymousImageSubmit(body)
+	} else {
+		parsed, err = parseImageResponse(body, true)
+	}
 	parsed.RequestID = result.RequestID
 	if err != nil {
 		return parsed, fmt.Errorf("%w: unrecognized image envelope (%d bytes)", err, len(body))
 	}
+	parsed.PriceParameters = imageResponsePriceParameters(body)
 	return parsed, nil
 }
 
 // GetImageResult reads the status of a known image task without submitting a generation.
 func (c *Client) GetImageResult(ctx context.Context, taskID string) (ImageResult, error) {
-	if ctx == nil || !validImageID(taskID) {
+	if ctx == nil || !validImageID(taskID) || !anonymousTaskPathAllowed(ctx, "/v1/images/generations/{id}") {
 		return ImageResult{}, ErrImageInput
 	}
-	// Polls can deliver the same inline image as a synchronous submit. Use
-	// the image response budget, not the smaller catalogue JSON budget.
-	body, err := c.getWithLimit(ctx, "/v1/images/generations/"+taskID, maxImageResponseBytes)
+	// Legacy callers can receive an inline image. The direct-link contract
+	// accepts only metadata receipts and never needs that larger body budget.
+	limit := int64(maxImageResponseBytes)
+	direct := upstreammedia.RequiresAnonymousResultURL(ctx)
+	if direct {
+		limit = maxResponseBytes
+	}
+	body, err := c.getWithLimit(ctx, "/v1/images/generations/"+taskID, limit)
+	if err != nil {
+		return ImageResult{}, err
+	}
+	body, err = mappedAnonymousTask(ctx, body, "url", "b64_json")
 	if err != nil {
 		return ImageResult{}, err
 	}
@@ -195,11 +227,18 @@ func (c *Client) GetImageResult(ctx context.Context, taskID string) (ImageResult
 				code = mediaFailureCode(response.Error)
 				response.Error = nil // validated failed task only; not a result or submit receipt
 			}
-			result, err := parseImageTask(response)
+			var result ImageResult
+			var err error
+			if direct {
+				result, err = c.parseAnonymousImageTask(response, taskID)
+			} else {
+				result, err = parseImageTask(response)
+			}
 			if err != nil || result.TaskID != taskID {
 				return ImageResult{}, ErrResponse
 			}
 			result.FailureCode = code
+			result.PriceParameters = imageResponsePriceParameters(body)
 			return result, nil
 		}
 		if hasImageValue(response.Error) {

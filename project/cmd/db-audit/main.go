@@ -123,18 +123,17 @@ func run() error {
 		}
 	}
 
-	var triggerCounts [5]int64
+	var triggerCounts [4]int64
 	if err := tx.QueryRow(ctx, `SELECT
 		count(*) FILTER (WHERE c.relname = 'users'),
 		count(*) FILTER (WHERE c.relname = 'operators'),
 		count(*) FILTER (WHERE c.relname = 'quotes'),
-		count(*) FILTER (WHERE c.relname = 'model_offerings'),
-		count(*) FILTER (WHERE c.relname = 'skills')
+		count(*) FILTER (WHERE c.relname = 'model_offerings')
 		FROM pg_catalog.pg_trigger t
 		JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid
 		JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
 		WHERE n.nspname = 'public' AND NOT t.tgisinternal`).Scan(
-		&triggerCounts[0], &triggerCounts[1], &triggerCounts[2], &triggerCounts[3], &triggerCounts[4]); err != nil {
+		&triggerCounts[0], &triggerCounts[1], &triggerCounts[2], &triggerCounts[3]); err != nil {
 		return err
 	}
 	var createPublic bool
@@ -178,8 +177,8 @@ func run() error {
 	}
 	// Only emit a complete report after all queries and rollback succeed.
 	fmt.Printf("migration_current=%s migration_1_checksum=%s migration_2_checksum=%s\n", versionLabel, checksumStatus[1], checksumStatus[2])
-	fmt.Printf("non_internal_triggers users=%d operators=%d quotes=%d model_offerings=%d skills=%d\n",
-		triggerCounts[0], triggerCounts[1], triggerCounts[2], triggerCounts[3], triggerCounts[4])
+	fmt.Printf("non_internal_triggers users=%d operators=%d quotes=%d model_offerings=%d\n",
+		triggerCounts[0], triggerCounts[1], triggerCounts[2], triggerCounts[3])
 	fmt.Printf("public_create=%t\n", createPublic)
 	for _, item := range []struct {
 		name string

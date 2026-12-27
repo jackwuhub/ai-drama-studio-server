@@ -33,6 +33,7 @@ export interface CapabilityDraft {
   source: 'saved' | 'catalog' | 'empty'; catalog_default?: CapabilitySuggestion; public_description?: string
 }
 export type OperatorModelStatus = CapabilitySaveStatus | 'unpublished'
+export type OperatorConfigurationScope = 'channel:xiaoxiao' | 'channel:aicost'
 export interface OperatorPricePreview {
   upstream_rates?: PricingRule
   tiered_sample?: { points: string; input_tokens_per_request: number; output_tokens_per_request: number; requests: number }
@@ -42,6 +43,7 @@ export interface OperatorModelConfiguration {
   public_model_id: string
   offering_id: string
   upstream_model_id: string
+  channel_scope?: OperatorConfigurationScope
   model_type: UpstreamModelType
   status: OperatorModelStatus
   revision: number
@@ -70,7 +72,7 @@ export interface UpdateOperatorModelInput {
   legacy_price_version_id?: string
   template: CapabilityTemplate
   markup_percent?: string
-  price_mode?: 'fixed' | 'follow'
+  price_mode?: 'fixed' | 'follow' | 'platform_manual'
   pricing_rule?: PricingRule
   expected_catalog_sequence?: number
   public_description?: string
@@ -78,7 +80,8 @@ export interface UpdateOperatorModelInput {
 export type OperatorRequestProtocol = 'openai_chat' | 'openai_responses' | 'anthropic_messages' | 'gemini_generate_content' | 'openai_images' | 'openai_image_edit' | 'openai_videos'
 export interface CreateOperatorModelInput {
   model_id: string; request_protocol: OperatorRequestProtocol; snapshot_id?: string; markup_percent?: string
-  price_mode?: 'fixed' | 'follow'; pricing_rule?: PricingRule
+  channel_scope?: OperatorConfigurationScope
+  price_mode?: 'fixed' | 'follow' | 'platform_manual'; pricing_rule?: PricingRule
   expected_catalog_sequence?: number
   expected_revision?: number; expected_config_token?: string
   removed_request_protocols?: OperatorRequestProtocol[]

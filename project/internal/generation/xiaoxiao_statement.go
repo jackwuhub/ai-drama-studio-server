@@ -21,6 +21,7 @@ type xiaoxiaoStatementTerms struct {
 	QuotaPerCNY           uint64 `json:"quota_per_cny"`
 	Markup                string `json:"markup_percent"`
 	ConfiguredProvisional bool   `json:"configured_provisional,omitempty"`
+	ProvisionalBlocked    bool   `json:"-"`
 }
 
 var xiaoxiaoStatementPercent = regexp.MustCompile(`^(0|[1-9][0-9]{0,4})(\.[0-9]{1,6})?$`)

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"math/big"
 	"net"
@@ -40,7 +41,6 @@ type RawMediaRequest struct {
 	Body                                   json.RawMessage
 	VideoFiles                             []upstreammedia.VideoUpload
 	VideoMultipart                         bool
-	Skill                                  *SkillContext
 }
 
 // SubmitRawMedia translates the supported wire protocols into the same paid
@@ -88,13 +88,13 @@ func (s *Service) SubmitRawMedia(ctx context.Context, in RawMediaRequest) (Submi
 		case RawVideo:
 			capability = "video_generation"
 			// count is an internal pricing dimension, not a video wire field.
-			if body["count"] != nil || body["seconds"] != nil && body["duration"] != nil {
-				return SubmitResult{}, ErrStoreInput
+			if body["count"] != nil {
+				return SubmitResult{}, mediaParameterError("count", "视频请求请使用 seconds 或 duration")
+			}
+			if body["seconds"] != nil && body["duration"] != nil {
+				return SubmitResult{}, mediaParameterError("seconds", "seconds 与 duration 只能传一个")
 			}
 			if resolution := in.AcceptedModel.VideoUpscale(modelID); resolution != "" {
-				if in.Skill != nil {
-					return SubmitResult{}, ErrStoreInput // upscaling has no prompt to compose
-				}
 				if err := validateVideoUpscaleSettings(body, resolution); err != nil {
 					return SubmitResult{}, err
 				}
@@ -120,7 +120,7 @@ func (s *Service) SubmitRawMedia(ctx context.Context, in RawMediaRequest) (Submi
 	}
 	payload, _ := json.Marshal(body)
 	return s.submit(ctx, nil, SubmitRequest{UserID: in.UserID, KeyID: in.KeyID, ModelID: modelID, AcceptedModel: in.AcceptedModel,
-		Capability: capability, IdempotencyKey: in.IdempotencyKey, Body: payload, autoQuote: true, rawMedia: in.Protocol, videoFiles: in.VideoFiles, rawVideoFormExtensions: videoFormExtensions, rawGeminiImageBody: geminiImageBody, Skill: in.Skill}, nil)
+		Capability: capability, IdempotencyKey: in.IdempotencyKey, Body: payload, autoQuote: true, rawMedia: in.Protocol, videoFiles: in.VideoFiles, rawVideoFormExtensions: videoFormExtensions, rawGeminiImageBody: geminiImageBody}, nil)
 }
 
 func validImageCount(raw json.RawMessage, maximum int) bool {
@@ -277,17 +277,22 @@ var rawVideoSourceMaximum = map[string]int{
 	"videos": 10, "audios": 10, "audio_reference": 3,
 }
 
+// Keep the existing input sentinel for callers while exposing a public reason.
+func mediaParameterError(field, message string) error {
+	return fmt.Errorf("%w: %w", ErrStoreInput, &pricing.ParameterError{Field: field, Message: message})
+}
+
 func validateVideoSettings(body map[string]json.RawMessage) error {
 	for _, name := range []string{"quality", "reference_mode"} {
 		if raw := body[name]; raw != nil {
 			var value string
 			if json.Unmarshal(raw, &value) != nil || strings.TrimSpace(value) == "" || len(value) > 160 || !validRawMediaExtension(name, raw) {
-				return ErrStoreInput
+				return mediaParameterError(name, "需要有效的非空字符串")
 			}
 		}
 	}
 	if raw := body["audio"]; raw != nil && !bytes.Equal(raw, []byte("true")) && !bytes.Equal(raw, []byte("false")) {
-		return ErrStoreInput
+		return mediaParameterError("audio", "需要布尔值 true 或 false")
 	}
 	return nil
 }
@@ -432,7 +437,12 @@ func normalizeRawMediaQuoteParameters(capability string, raw json.RawMessage, al
 		if capability == "video_generation" && name == "count" {
 			var seconds int
 			if json.Unmarshal(value, &seconds) != nil || seconds < 1 || !configured && !videoduration.Valid(seconds) {
-				return nil, ErrStoreInput
+				spec := allowed[name]
+				lo, hi := spec.Minimum, spec.Maximum
+				if hi == 0 {
+					lo, hi = videoduration.MinimumSeconds, videoduration.MaximumSeconds
+				}
+				return nil, fmt.Errorf("%w: %w", ErrStoreInput, &pricing.ParameterError{Field: "seconds", Message: fmt.Sprintf("需要 %d–%d 范围内的整数", lo, hi), Minimum: lo, Maximum: hi})
 			}
 			if _, ok := allowed[name]; !ok {
 				delete(requested, name) // Not a pricing dimension on this contract.
@@ -443,7 +453,7 @@ func normalizeRawMediaQuoteParameters(capability string, raw json.RawMessage, al
 			continue
 		}
 		if configuredKeys[mediaExtensionKey(name)] != "" || !(capability == "video_generation" && name == "audio" && validateVideoSettings(requested) == nil) && !validRawMediaExtension(name, value) {
-			return nil, ErrStoreInput
+			return nil, mediaParameterError(name, "不支持此参数或参数值无效")
 		}
 		// Keep extensions in the fingerprinted dispatch body, not the quote.
 		delete(requested, name)
@@ -486,7 +496,7 @@ func normalizeRawMediaQuoteParameters(capability string, raw json.RawMessage, al
 	return json.Marshal(requested)
 }
 
-func bindVideoPrompt(body map[string]json.RawMessage, contract dispatchContract, hasSkill bool) error {
+func bindVideoPrompt(body map[string]json.RawMessage, contract dispatchContract) error {
 	var value string
 	if raw := body["prompt"]; raw != nil {
 		if contract.PlatformVideoPrompt == "disabled" || json.Unmarshal(raw, &value) != nil {
@@ -504,7 +514,7 @@ func bindVideoPrompt(body map[string]json.RawMessage, contract dispatchContract,
 	if value != "" {
 		return nil
 	}
-	if contract.PlatformVideoPrompt == "" || contract.PlatformVideoPrompt == "required" || hasSkill {
+	if contract.PlatformVideoPrompt == "" || contract.PlatformVideoPrompt == "required" {
 		return ErrStoreInput
 	}
 	return nil
@@ -677,7 +687,7 @@ func videoHasJSONMapping(name string) bool {
 	}
 }
 
-// Rebuild only the prompt (may have been changed by Skill). The native request
+// Rebuild only the prompt. The native request
 // was validated at ingress; retain its exact provider options and inline source.
 func nativeGeminiImagePayload(raw, prompt json.RawMessage) (json.RawMessage, error) {
 	fields, err := DecodeRawMediaObject(raw)

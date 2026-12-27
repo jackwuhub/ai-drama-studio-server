@@ -69,18 +69,18 @@ func TestConfiguredVideoAdmissionUsesDefaultsWithoutQuotingExtensions(t *testing
 		t.Fatalf("unconfigured aspect_ratio altered quote: %s %v", normalized, err)
 	}
 	for _, tc := range []struct {
-		policy            string
-		skill, prompt, ok bool
+		policy     string
+		prompt, ok bool
 	}{
-		{"optional", false, false, true}, {"required", false, false, false},
-		{"disabled", false, true, false}, {"disabled", true, false, false}, {"disabled", false, false, true},
-		{"", false, false, false},
+		{"optional", false, true}, {"required", false, false},
+		{"disabled", true, false}, {"disabled", false, true},
+		{"", false, false},
 	} {
 		body := map[string]json.RawMessage{}
 		if tc.prompt {
 			body["prompt"] = json.RawMessage(`"reference"`)
 		}
-		if err := bindVideoPrompt(body, dispatchContract{PlatformVideoPrompt: tc.policy}, tc.skill); (err == nil) != tc.ok {
+		if err := bindVideoPrompt(body, dispatchContract{PlatformVideoPrompt: tc.policy}); (err == nil) != tc.ok {
 			t.Fatalf("%+v: %v", tc, err)
 		}
 	}

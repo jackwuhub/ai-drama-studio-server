@@ -9,11 +9,17 @@ import (
 	"ai-drama-studio-server/internal/apikey"
 	"ai-drama-studio-server/internal/invitation"
 	"ai-drama-studio-server/internal/models"
+	"ai-drama-studio-server/internal/pricing"
 	"ai-drama-studio-server/internal/wallet"
 	"github.com/gin-gonic/gin"
 )
 
 func businessError(c *gin.Context, err error) {
+	var problem *pricing.ParameterError
+	if errors.As(err, &problem) {
+		generationError(c, err)
+		return
+	}
 	switch {
 	case errors.Is(err, invitation.ErrInvalidInput), errors.Is(err, invitation.ErrInvalidCursor), errors.Is(err, wallet.ErrInput), errors.Is(err, activation.ErrInvalid), errors.Is(err, apikey.ErrInvalid):
 		authError(c, 422, "INVALID_INPUT", "输入不符合要求")

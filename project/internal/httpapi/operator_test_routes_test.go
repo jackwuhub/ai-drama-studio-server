@@ -89,7 +89,6 @@ func TestOperatorModelTestsRequireOperatorSession(t *testing.T) {
 	router := NewBusinessRouter(slog.Default(), nil, &auth.Service{}, BusinessServices{OperatorTests: service})
 	for _, tc := range []struct{ method, path string }{
 		{"POST", "/api/v1/admin/model-tests"}, {"GET", "/api/v1/admin/model-tests/options?model_id=x"},
-		{"GET", "/api/v1/admin/model-tests/skill-options?mode=text_chat"},
 		{"GET", "/api/v1/admin/model-tests/options?model_id=x&price_version_id=11111111-1111-4111-8111-111111111111"},
 		{"GET", "/api/v1/admin/model-tests?attempt_key=same"}, {"GET", "/api/v1/admin/model-tests/xyz/url"},
 	} {
@@ -100,20 +99,6 @@ func TestOperatorModelTestsRequireOperatorSession(t *testing.T) {
 		if res.Code != http.StatusUnauthorized {
 			t.Fatalf("%s got %d", tc.path, res.Code)
 		}
-	}
-}
-
-func TestOperatorModelTestSkillOnlyAcceptsExplicitIdentifiers(t *testing.T) {
-	const prefix = `{"model_id":"x","mode":"text_chat","template_version":2,"parameters":{},"skill":`
-	for _, raw := range []string{`null`, `{}`, `{"stage":"outline","stage":"script"}`, `{"stage":"outline","body":"private"}`,
-		`{"stage":"outline","option_ids":null}`, `{"stage":"outline","option_ids":[null]}`, `{"stage":"outline","option_ids":["x","y","z","q","w"]}`} {
-		if _, err := decodeOperatorTestRequest([]byte(prefix + raw + `}`)); err != generation.ErrOperatorProbeSkill {
-			t.Fatalf("malformed Skill accepted: %s (%v)", raw, err)
-		}
-	}
-	got, err := decodeOperatorTestRequest([]byte(prefix + `{"stage":"script","source_mode":"script","option_ids":["story.wuxia"]}}`))
-	if err != nil || got.input.Skill == nil || got.input.Skill.Stage != "script" || got.input.Skill.SourceMode != "script" || len(got.input.Skill.OptionIDs) != 1 {
-		t.Fatalf("valid selection not forwarded: %+v %v", got, err)
 	}
 }
 

@@ -52,6 +52,7 @@ const XiaoxiaoFinalPosted = `(state_evidence.posted AND EXISTS (
 // bill is not enough, and asynchronous tasks still require a result.
 // It expects generation_jobs as j and the first upstream call as state_call.
 const TextLedgerDelivery = `(j.capability='text'
+  AND to_jsonb(state_call)->>'aicost_credential_ref' IS NULL
   AND (j.status IN ('running','submit_unknown','settlement_pending')
        OR (j.status='failed' AND to_jsonb(j)->>'error_code'='DELIVERY_DEADLINE_EXCEEDED'))
   AND state_call.reconciliation_status='matched'
@@ -80,7 +81,11 @@ const Join = `
       FROM public.xiaoxiao_billing_adjustments x JOIN public.wallet_ledger a
         ON a.source_id=x.id AND a.entry_type='generation_statement_adjustment' AND a.user_id=j.user_id
       WHERE x.job_id=j.id
-    ),0)=j.charged_points
+     ),0)+CASE WHEN to_jsonb(state_call)->>'aicost_credential_ref' IS NOT NULL THEN COALESCE((
+       SELECT sum(greatest(-(a.delta_available+a.delta_reserved),0))
+       FROM public.wallet_ledger a WHERE a.entry_type='generation_aicost_adjustment' AND a.user_id=j.user_id
+         AND to_jsonb(a)->>'settled_ledger_job_id'=j.id::text
+     ),0) ELSE 0 END=j.charged_points
  ) AS posted,
  (jsonb_typeof(state_call.observed_result)='object'
    AND state_call.observed_result->>'operator_confirmed' IS DISTINCT FROM 'true') AS observed,
@@ -88,14 +93,20 @@ const Join = `
   COALESCE(to_jsonb(state_price)->('upstream_'||'reference'),to_jsonb(j)->'model_billing_snapshot'->('upstream_'||'reference'))->>'billing_mode'='response_usage' AS response_billing,
   COALESCE(to_jsonb(state_price)->>'billing_unit',to_jsonb(j)->'model_billing_snapshot'->>'billing_unit') AS billing_unit,
    NULLIF(to_jsonb(state_call)->>('upstream_'||'request_id'),'') IS NOT NULL AS has_request,
-   to_jsonb(state_call)->>'xiaoxiao_statement_quota_per_cny' IS NOT NULL AS statement_billing) state_evidence
+    to_jsonb(state_call)->>'xiaoxiao_statement_quota_per_cny' IS NOT NULL AS statement_billing,
+    to_jsonb(state_call)->>'aicost_credential_ref' IS NOT NULL AS aicost_statement_billing) state_evidence
  CROSS JOIN LATERAL (SELECT
   CASE WHEN ` + TextLedgerDelivery + ` THEN 'delivered'
        WHEN j.status='expired' THEN 'closed' WHEN j.status='failed' THEN 'failed'
         WHEN state_call.observed_result->>'image_cache_pending'='true' OR state_call.observed_result->>'video_cache_pending'='true' THEN 'pending'
        WHEN to_jsonb(j)->>'task_completed_at' IS NOT NULL OR state_evidence.observed OR (j.status='succeeded' AND state_call.observed_result->>'operator_confirmed' IS DISTINCT FROM 'true') THEN 'delivered'
       WHEN j.status IN ('submit_unknown','succeeded') THEN 'unconfirmed' ELSE 'pending' END AS delivery_status,
-  CASE WHEN to_jsonb(j)->>'error_code'='` + SettlementAbortedCode + `' THEN 'failed'
+   CASE WHEN to_jsonb(j)->>'error_code'='` + SettlementAbortedCode + `' THEN 'failed'
+        WHEN state_evidence.aicost_statement_billing THEN CASE
+          WHEN state_call.reconciliation_status='not_required' THEN 'not_applicable'
+          WHEN state_call.reconciliation_status='matched' AND state_evidence.posted THEN 'settled'
+          WHEN state_evidence.has_request THEN 'awaiting_bill'
+          ELSE 'awaiting_evidence' END
        WHEN state_evidence.posted OR (j.status='succeeded' AND j.charged_points=0) THEN 'settled'
        WHEN j.status='failed' AND state_call.reconciliation_status='not_required' THEN 'not_applicable'
 	        WHEN j.due_points IS NOT NULL THEN 'pending'
@@ -112,7 +123,8 @@ const Join = `
        WHEN j.status IN ('failed','expired') THEN 'not_applicable' ELSE 'processing' END AS settlement_status
  ) job_state
  CROSS JOIN LATERAL (SELECT CASE
-  WHEN job_state.delivery_status IN ('unconfirmed','pending') AND state_evidence.posted THEN 'charged_undelivered'
+   WHEN job_state.delivery_status IN ('unconfirmed','pending') AND state_evidence.posted
+     AND (NOT state_evidence.aicost_statement_billing OR state_call.reconciliation_status='matched') THEN 'charged_undelivered'
   WHEN job_state.delivery_status='unconfirmed' AND state_evidence.submitted_at <= statement_timestamp()-interval '15 minutes' THEN 'submission_unconfirmed'
   WHEN job_state.delivery_status='pending' AND j.status IN ('running','queued','submitting','reserved') AND
        state_evidence.submitted_at <= statement_timestamp()-CASE WHEN j.capability='text' THEN interval '15 minutes' ELSE interval '60 minutes' END THEN 'result_unverified'

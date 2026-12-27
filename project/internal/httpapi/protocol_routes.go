@@ -118,16 +118,11 @@ func serveTextProtocol(service protocolTextSubmitter, keys protocolKeyAuthentica
 		} else if protocol == generation.TextResponses {
 			id = "resp_" + requestID
 		}
-		out := &protocolOutput{c: c, protocol: protocol, stream: input.stream, includeUsage: input.includeUsage, privateSkill: input.skill != nil || input.creativeContext != nil, model: publicModel, id: id, created: time.Now().Unix()}
+		out := &protocolOutput{c: c, protocol: protocol, stream: input.stream, includeUsage: input.includeUsage, model: publicModel, id: id, created: time.Now().Unix()}
 		result, err := service.Submit(c.Request.Context(), generation.SubmitRequest{
 			UserID: actor.UserID, KeyID: actor.ID, ModelID: model.LegacyID, AcceptedModel: model, Capability: "text", IdempotencyKey: idempotencyKey,
-			Body: input.body, TextProtocol: protocol, Skill: input.skill, CreativeContext: input.creativeContext,
-			TextProtocolJob: func(jobID string) { c.Header("X-Generation-Job-Id", jobID) },
-			TextSkillManifest: func(headers map[string]string) {
-				for name, value := range headers {
-					c.Header(name, value)
-				}
-			},
+			Body: input.body, TextProtocol: protocol,
+			TextProtocolJob:        func(jobID string) { c.Header("X-Generation-Job-Id", jobID) },
 			TextOutputCapped:       func(limit uint64) { c.Header("X-Effective-Max-Output-Tokens", strconv.FormatUint(limit, 10)) },
 			TextStreamBytesWritten: c.Writer.Size,
 		}, out.receive)
@@ -249,8 +244,6 @@ type protocolTextInput struct {
 	model                string
 	stream, includeUsage bool
 	body                 json.RawMessage
-	skill                *generation.SkillContext
-	creativeContext      *generation.CreativeContext
 }
 
 func protocolObject(raw []byte) (map[string]json.RawMessage, error) {
@@ -290,15 +283,7 @@ func parseTextProtocolInput(raw []byte, protocol generation.TextProtocol) (proto
 	if err != nil {
 		return input, err
 	}
-	if protocol == generation.TextOpenAI {
-		input.skill, err = takeGatewaySkill(body)
-		if err == nil {
-			input.creativeContext, err = takeCreativeContext(body)
-		}
-	} else {
-		err = rejectSkillOutsideChat(body)
-	}
-	if err != nil {
+	if err := rejectRemovedGenerationFields(body); err != nil {
 		return input, err
 	}
 	for key := range body {
@@ -383,8 +368,6 @@ func protocolGenerationError(err error) (int, string, string) {
 		return status, "model_billing_unavailable", "The model is temporarily unavailable. Contact the platform operator to verify its billing configuration."
 	case errors.Is(err, generation.ErrAdmission), errors.Is(err, apikey.ErrModel), errors.Is(err, models.ErrPublicModelNotFound):
 		return http.StatusNotFound, "model_not_found", "The model is unavailable for this API key and capability."
-	case code == "SKILL_OPTION_UNAVAILABLE":
-		return http.StatusBadRequest, "skill_option_unavailable", "The selected Skill is unavailable. Reload the Skill options."
 	case status == http.StatusUnprocessableEntity:
 		return http.StatusBadRequest, "invalid_request", "This model does not accept the supplied parameters or protocol features."
 	case errors.Is(err, generation.ErrPriorUsagePending):

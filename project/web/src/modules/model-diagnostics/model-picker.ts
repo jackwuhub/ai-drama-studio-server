@@ -1,7 +1,7 @@
 import type { UpstreamCatalogModel, UpstreamModelType, UpstreamOffering } from '../../api/types'
 
 export type PickerCatalogModel = UpstreamCatalogModel & { type: UpstreamModelType }
-type PickerRow = { model_id: string; catalog?: PickerCatalogModel; offering?: UpstreamOffering }
+export type PickerRow = { model_id: string; catalog?: PickerCatalogModel; offering?: UpstreamOffering; candidateType?: UpstreamModelType }
 
 export const pickerRequestInterfaces = [
   { value: 'openai_chat', type: 'text', label: 'Chat Completions · /v1/chat/completions' },
@@ -15,6 +15,15 @@ export const pickerRequestInterfaces = [
 
 export function pickerRequestInterface(value: unknown) {
   return pickerRequestInterfaces.find(item => item.value === value)
+}
+
+export function pickerCategoryProtocol(category: UpstreamModelType) {
+  switch (category) {
+    case 'text': return 'openai_chat'
+    case 'image': return 'openai_images'
+    case 'video': return 'openai_videos'
+    default: return undefined
+  }
 }
 
 export function hasSavedModelConfiguration(offering: UpstreamOffering) {

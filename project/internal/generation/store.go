@@ -51,6 +51,7 @@ type PostpayRequest struct {
 	videoUpscale                                   string
 	legacyRequestFingerprint                       string // compare only for same-offering replay; never write
 	xiaoxiaoQuotaPerCNY                            uint64 // trusted server setting for new dispatches only
+	aicostCredentialRef                            string // trusted server credential identity, never request JSON
 }
 
 type PostpayJob struct {
@@ -67,6 +68,7 @@ type PostpayJob struct {
 	priceSource     models.PriceSource
 	rawParameters   json.RawMessage
 	xiaoxiaoTerms   *xiaoxiaoStatementTerms
+	aicostTerms     *aicostBillingTerms
 }
 
 // Store persists admission and accounting.
@@ -158,6 +160,14 @@ func (s Store) AdmitPostpayTx(ctx context.Context, tx pgx.Tx, req PostpayRequest
 		}
 		if err := job.freezeNewXiaoxiaoBilling(req.xiaoxiaoQuotaPerCNY); err != nil {
 			return job, err
+		}
+		if job.CredentialScope == models.AICostCatalogScope {
+			if err := job.freezeAICostBilling(req.aicostCredentialRef); err != nil {
+				return job, err
+			}
+			if err := r.requireAICostBillingSchema(ctx); err != nil {
+				return job, err
+			}
 		}
 	}
 	if upscale {

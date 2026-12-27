@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -33,6 +34,55 @@ func TestProtectedModelDraftRemovalReturnsConflict(t *testing.T) {
 	catalogError(c, models.ErrModelDraftRemovalBlocked)
 	if recorder.Code != 409 || !strings.Contains(recorder.Body.String(), `"code":"MODEL_DRAFT_REMOVAL_BLOCKED"`) {
 		t.Fatalf("unexpected protected draft response: %d %s", recorder.Code, recorder.Body.String())
+	}
+}
+
+func TestOperatorConfigurationBodyScopes(t *testing.T) {
+	for _, test := range []struct {
+		input string
+		scope string
+	}{
+		{`{}`, models.XiaoxiaoCatalogScope},
+		{`{"channel_scope":"channel:xiaoxiao"}`, models.XiaoxiaoCatalogScope},
+		{`{"channel_scope":"channel:aicost"}`, models.AICostCatalogScope},
+		{`{"channel_scope":"channel:another"}`, ""},
+		{`{"channel_scope":""}`, ""},
+		{`{"channel_scope":null}`, ""},
+		{`{"channel_scope":123}`, ""},
+	} {
+		rec := httptest.NewRecorder()
+		ctx, _ := gin.CreateTestContext(rec)
+		ctx.Request = httptest.NewRequest("POST", "/api/v1/admin/upstream/models/configurations", strings.NewReader(test.input))
+		var input struct {
+			ChannelScope json.RawMessage `json:"channel_scope,omitempty"`
+		}
+		if !decodeTemplate(ctx, &input) {
+			t.Fatal("fixture did not decode")
+		}
+		scope, ok := bodyOperatorConfigurationScope(ctx, input.ChannelScope)
+		if scope != test.scope || ok != (test.scope != "") || !ok && (rec.Code != 422 || !strings.Contains(rec.Body.String(), `"MODEL_CHANNEL_UNSUPPORTED"`)) {
+			t.Errorf("scope payload %s: got %q (%t) %d %s, want %q", test.input, scope, ok, rec.Code, rec.Body, test.scope)
+		}
+	}
+}
+
+func TestOperatorConfigurationQueryScopes(t *testing.T) {
+	for _, test := range []struct{ query, scope string }{
+		{"", models.XiaoxiaoCatalogScope},
+		{"?channel_scope=channel%3Axiaoxiao", models.XiaoxiaoCatalogScope},
+		{"?channel_scope=channel%3Aaicost", models.AICostCatalogScope},
+		{"?channel_scope=", ""},
+		{"?channel_scope=%", ""},
+		{"?channel_scope=channel:aicost&channel_scope=channel:xiaoxiao", ""},
+		{"?channel_scope=primary-token", ""},
+	} {
+		rec := httptest.NewRecorder()
+		ctx, _ := gin.CreateTestContext(rec)
+		ctx.Request = httptest.NewRequest("GET", "/api/v1/admin/upstream/models/offerings"+test.query, nil)
+		scope, ok := queryOperatorConfigurationScope(ctx)
+		if scope != test.scope || ok != (test.scope != "") || !ok && rec.Code != 422 {
+			t.Errorf("scope query %q: got %q (%t) %d, want %q", test.query, scope, ok, rec.Code, test.scope)
+		}
 	}
 }
 

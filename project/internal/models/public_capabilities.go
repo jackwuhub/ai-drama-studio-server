@@ -16,6 +16,9 @@ import (
 func projectPublicCapabilities(item *PublicModel, frozen []byte, upscale bool) {
 	parameters := make(map[string]any)
 	q, quoteErr := parseQuoteContract(frozen, item.OfferingID, pricing.Unit(item.Price.Unit), item.Price.MaxPoints)
+	if quoteErr == nil && item.Capability == "video_generation" {
+		q = normalizeVideoDurationShortcuts(q)
+	}
 	if quoteErr == nil && q.FlexibleVideo && item.Capability == "video_generation" {
 		item.FlexibleVideo = true
 		q.ParameterPairs = nil
@@ -245,6 +248,18 @@ func publicValueMatchesQuote(name string, raw any, spec pricing.ParameterSpec) b
 		values = []any{value}
 	}
 	if name == "n" || name == "count" || name == "duration" || name == "seconds" {
+		if name == "seconds" || name == "duration" {
+			if len(spec.Values) != 0 || spec.Maximum == 0 {
+				return false
+			}
+			for _, value := range values {
+				n, ok := value.(float64)
+				if !ok || n < 1 || n != float64(uint64(n)) || !spec.AcceptsNumber(uint64(n)) {
+					return false
+				}
+			}
+			return len(values) > 0
+		}
 		return len(values) == 1 && len(spec.Values) == 0 && spec.Maximum != 0 && spec.Maximum == max(uint64(1), spec.Minimum) && values[0] == float64(spec.Maximum)
 	}
 	if len(values) == 0 || len(values) != len(spec.Values) {

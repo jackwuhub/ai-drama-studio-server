@@ -50,7 +50,7 @@ func (c Config) Validate() error {
 	for _, fields := range []map[string]string{c.Submit, c.Task} {
 		for name, p := range fields {
 			switch name {
-			case "id", "task_id", "request_id", "object", "model", "status", "progress", "error", "video_url", "image_url", "image_base64", "choices", "usage", "data", "outputs", "seconds", "duration_seconds", "width", "height", "resolution":
+			case "id", "task_id", "request_id", "object", "model", "status", "progress", "error", "video_url", "image_url", "image_base64", "choices", "usage", "data", "outputs", "seconds", "duration_seconds", "width", "height", "resolution", "size", "quality", "aspect_ratio":
 			default:
 				return ErrMapping
 			}
@@ -160,6 +160,16 @@ func pointer(root any, p string) (any, bool) {
 // ResponseBody retains recognized wire fields and overlays available mapped
 // canonical fields. Optional fields may be absent in individual responses.
 func (c Config) ResponseBody(raw []byte, task bool) ([]byte, error) {
+	return c.responseBody(raw, task, nil)
+}
+
+// ResponseBodyWithFields also retains explicitly recognized native protocol
+// fields. The adapter chooses these, not the mapping or the upstream.
+func (c Config) ResponseBodyWithFields(raw []byte, task bool, native ...string) ([]byte, error) {
+	return c.responseBody(raw, task, native)
+}
+
+func (c Config) responseBody(raw []byte, task bool, native []string) ([]byte, error) {
 	fields := c.Submit
 	if task {
 		fields = c.Task
@@ -169,7 +179,7 @@ func (c Config) ResponseBody(raw []byte, task bool) ([]byte, error) {
 	}
 	identity := len(c.Statuses) == 0
 	for target, p := range fields {
-		identity = identity && p == "/"+target
+		identity = identity && p == "/"+target && target != "image_url" && target != "image_base64"
 	}
 	if identity {
 		return raw, nil
@@ -177,7 +187,7 @@ func (c Config) ResponseBody(raw []byte, task bool) ([]byte, error) {
 	var root map[string]any
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
-	if dec.Decode(&root) != nil || root == nil {
+	if !json.Valid(raw) || dec.Decode(&root) != nil || root == nil {
 		return nil, ErrMapping
 	}
 	out := make(map[string]any, len(root)+len(fields))
@@ -187,24 +197,42 @@ func (c Config) ResponseBody(raw []byte, task bool) ([]byte, error) {
 			out[k] = v
 		}
 	}
+	for _, key := range native {
+		if v, ok := root[key]; ok {
+			out[key] = v
+		}
+	}
+	image := map[string]any{}
+	applied := false
 	for target, p := range fields {
 		v, ok := pointer(root, p)
 		if !ok || v == nil {
 			continue
 		}
+		if p == "/"+target && target != "image_url" && target != "image_base64" {
+			continue
+		}
+		applied = true
 		switch target {
 		case "image_url":
-			out["data"] = []any{map[string]any{"url": v}}
+			image["url"] = v
 		case "image_base64":
-			out["data"] = []any{map[string]any{"b64_json": v}}
+			image["b64_json"] = v
 		default:
 			out[target] = v
 		}
 	}
+	if len(image) > 0 {
+		out["data"] = []any{image}
+	}
 	if status, ok := out["status"].(string); ok && len(c.Statuses) > 0 {
 		if mapped, found := c.Statuses[status]; found {
 			out["status"] = mapped
+			applied = true
 		}
+	}
+	if native != nil && !applied {
+		return raw, nil // optional mapping absent; preserve the native frame
 	}
 	return json.Marshal(out)
 }

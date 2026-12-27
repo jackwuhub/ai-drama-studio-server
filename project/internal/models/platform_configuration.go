@@ -7,6 +7,8 @@ import (
 	"ai-drama-studio-server/internal/pricing"
 )
 
+const AICostPlatformManualPrice = "platform_manual"
+
 // PlatformPriceTerms keeps only route identity in the price record. Rates are
 // supplied by the operator and never derived from a supplier specification.
 func PlatformPriceTerms(current CurrentConfiguration, rule pricing.Rule, snapshot, model string) (CurrentConfiguration, error) {
@@ -58,6 +60,10 @@ func PlatformReferencePriceTerms(current CurrentConfiguration, base pricing.Rule
 		source.BillingMode = BillingXiaoxiaoStatement
 		source.XiaoxiaoStatementMarkup = percent
 		source.PlatformConfiguredSettlement = true
+	} else if scope == AICostCatalogScope {
+		// Keep the operator's reference and markup for provisional pricing and
+		// later statement settlement, without binding a supplier group or quote.
+		source.Provider = "aicost"
 	}
 	current.UpstreamReference, _ = json.Marshal(source)
 	return PlatformPriceTerms(current, sale, snapshot, model)
@@ -157,6 +163,9 @@ func preparePlatformExecution(c activationCandidate, current, next CurrentConfig
 		label = publicTokenRateRule(rule)
 		if rule.Unit == pricing.Request {
 			label = rule.PerRequest + " 积分 / 次"
+			if c.Scope == AICostCatalogScope {
+				usage.Requests = 1
+			}
 		}
 		params["stream"] = true
 	case "image_generation", "image_edit":
@@ -167,6 +176,12 @@ func preparePlatformExecution(c activationCandidate, current, next CurrentConfig
 			label, usage.Images = rule.PerImage+" 积分 / 张", 16
 		} else {
 			label, usage.Requests = rule.PerRequest+" 积分 / 次", 1
+		}
+		if c.Scope == AICostCatalogScope {
+			params["prompt"] = map[string]any{"required": true}
+			if spec.Capabilities[0].Adapter == "gemini_image" {
+				contract["image_wire_protocol"] = json.RawMessage(`"gemini_generate_content"`)
+			}
 		}
 		contract["platform_image_sync_only"] = json.RawMessage(`true`)
 		contract["quote_contract"] = json.RawMessage(`{"fixed_maximum":1,"platform_maximum":1,"parameters":{}}`)
@@ -210,7 +225,7 @@ func preparePlatformExecution(c activationCandidate, current, next CurrentConfig
 		// Synthetic, server-measured input duration. It is never a public request parameter.
 		contract["platform_reference_video_seconds"] = json.RawMessage(`true`)
 	}
-	if c.Capability != "text" {
+	if c.Capability != "text" || c.Scope == AICostCatalogScope && rule.Unit == pricing.Request {
 		amount, err := pricing.Calculate(rule, usage)
 		if err != nil || amount.Sign() < 0 || !validPoints(amount.String()) {
 			return empty, ErrActivationConfiguration

@@ -12,12 +12,13 @@ import (
 	"ai-drama-studio-server/internal/generation"
 	"ai-drama-studio-server/internal/jobs"
 	"ai-drama-studio-server/internal/models"
-	"ai-drama-studio-server/internal/skills"
+	"ai-drama-studio-server/internal/pricing"
 	"ai-drama-studio-server/internal/tempassets"
 	"ai-drama-studio-server/internal/textstream"
 	"ai-drama-studio-server/internal/upstreammedia"
 	"ai-drama-studio-server/internal/wallet"
 	"github.com/gin-gonic/gin"
+	"strings"
 )
 
 const generationKeyContext = "identity.generation-key"
@@ -156,8 +157,6 @@ func submitGenerationFor(c *gin.Context, service GenerationService, userID, keyI
 		Capability string          `json:"capability"`
 		QuoteID    string          `json:"quote_id"`
 		Body       json.RawMessage `json:"body"`
-		Skill      json.RawMessage `json:"skill"`
-		SkillID    string          `json:"validation_skill_id"`
 	}
 	body, err := limitGenerationBody(c)
 	if err == nil {
@@ -182,20 +181,6 @@ func submitGenerationFor(c *gin.Context, service GenerationService, userID, keyI
 		authError(c, http.StatusUnprocessableEntity, "INVALID_INPUT", "需要模型、生成类型和请求参数")
 		return
 	}
-	var legacySkill *generation.SkillContext
-	if len(input.Skill) != 0 {
-		// Only the original platform-key desktop text endpoint accepts this
-		// envelope. Session, operator and media requests keep their boundaries.
-		if c.Request.URL.Path != "/v1/generations" || operatorValidation || keyID == "" || input.Capability != "text" {
-			authError(c, http.StatusUnprocessableEntity, "INVALID_INPUT", "Skill 调用请使用 POST /v1/chat/completions")
-			return
-		}
-		legacySkill, err = legacyGenerationSkill(input.Skill)
-		if err != nil {
-			authError(c, http.StatusUnprocessableEntity, "INVALID_INPUT", "Skill 场景无效，请使用 Chat 并明确指定子阶段")
-			return
-		}
-	}
 	var emit func([]byte) error
 	switch input.Capability {
 	case "text":
@@ -215,10 +200,6 @@ func submitGenerationFor(c *gin.Context, service GenerationService, userID, keyI
 		authError(c, http.StatusUnprocessableEntity, "INVALID_INPUT", "无效生成类型")
 		return
 	}
-	if !operatorValidation && input.SkillID != "" {
-		generationError(c, generation.ErrStoreInput)
-		return
-	}
 	model, err := resolveAcceptedPublicModel(c, input.ModelID)
 	if err != nil {
 		generationError(c, err)
@@ -226,17 +207,38 @@ func submitGenerationFor(c *gin.Context, service GenerationService, userID, keyI
 	}
 	request := generation.SubmitRequest{
 		UserID: userID, KeyID: keyID, ModelID: model.LegacyID, AcceptedModel: model, Capability: input.Capability,
-		QuoteID: input.QuoteID, IdempotencyKey: key, Body: input.Body, Skill: legacySkill,
-	}
-	if input.SkillID != "" {
-		if !requiredID(c, input.SkillID) {
-			return
-		}
-		request.ValidationSkillID = input.SkillID
+		QuoteID: input.QuoteID, IdempotencyKey: key, Body: input.Body,
 	}
 	defer trackAIRequest(c, input.Capability)()
 	result, err := service.Submit(c.Request.Context(), request, emit)
+	if input.Capability == "video_generation" {
+		var fields map[string]json.RawMessage
+		_ = json.Unmarshal(input.Body, &fields)
+		if fields["duration"] != nil {
+			err = videoParameterField(err, "duration")
+		} else if fields["seconds"] != nil {
+			err = videoParameterField(err, "seconds")
+		}
+	}
 	writeGenerationResponse(c, result, err, emit)
+}
+
+func videoParameterField(err error, field string) error {
+	var problem *pricing.ParameterError
+	if !errors.As(err, &problem) {
+		return err
+	}
+	copy := *problem
+	if copy.Field == "count" {
+		copy.Field = field
+	}
+	copy.Fields = append([]string(nil), problem.Fields...)
+	for i, name := range copy.Fields {
+		if name == "count" {
+			copy.Fields[i] = field
+		}
+	}
+	return &copy
 }
 
 func generationEmitter(c *gin.Context) func([]byte) error {
@@ -289,11 +291,33 @@ func writeGenerationResponse(c *gin.Context, result generation.SubmitResult, err
 }
 
 func generationError(c *gin.Context, err error) {
+	var problem *pricing.ParameterError
+	if errors.As(err, &problem) {
+		detail := *problem
+		if detail.Field == "count" && strings.HasSuffix(c.FullPath(), "/videos") {
+			detail.Field = "seconds"
+		}
+		if strings.HasSuffix(c.FullPath(), "/videos") {
+			detail.Fields = append([]string(nil), problem.Fields...)
+			for i, field := range detail.Fields {
+				if field == "count" {
+					detail.Fields[i] = "seconds"
+				}
+			}
+		}
+		c.Set("generation_error_code", "INVALID_INPUT")
+		c.JSON(http.StatusUnprocessableEntity, gin.H{"error": gin.H{"code": "INVALID_INPUT", "message": detail.Error(), "details": detail}})
+		return
+	}
 	status, code, message := generationErrorDetails(err)
 	authError(c, status, code, message)
 }
 
 func generationErrorDetails(err error) (int, string, string) {
+	var problem *pricing.ParameterError
+	if errors.As(err, &problem) {
+		return http.StatusUnprocessableEntity, "INVALID_INPUT", problem.Error()
+	}
 	switch {
 	case errors.Is(err, generation.ErrTemporaryHosting), errors.Is(err, tempassets.ErrUnavailable):
 		return http.StatusServiceUnavailable, "INPUT_HOSTING_UNAVAILABLE", "模型需要临时素材 HTTPS 托管，请联系运营配置资源地址"
@@ -302,10 +326,6 @@ func generationErrorDetails(err error) (int, string, string) {
 	case errors.Is(err, generation.ErrStoreInput), errors.Is(err, jobs.ErrInvalid), errors.Is(err, models.ErrCatalogInput),
 		errors.Is(err, upstreammedia.ErrVideoInput), errors.Is(err, upstreammedia.ErrImageInput), errors.Is(err, textstream.ErrRequest):
 		return http.StatusUnprocessableEntity, "INVALID_INPUT", "输入不符合要求"
-	case errors.Is(err, generation.ErrValidationSkill):
-		return http.StatusUnprocessableEntity, "VALIDATION_SKILL_UNAVAILABLE", "所选 Skill 未发布或不适用于当前模型能力"
-	case errors.Is(err, skills.ErrWailsOptionUnavailable):
-		return http.StatusUnprocessableEntity, "SKILL_OPTION_UNAVAILABLE", "所选 Skill 当前不可用，请刷新选项"
 	case errors.Is(err, generation.ErrStoreConflict):
 		return http.StatusConflict, "IDEMPOTENCY_CONFLICT", "幂等键或报价已用于其他请求"
 	case errors.Is(err, jobs.ErrNotFound), errors.Is(err, models.ErrPublicModelNotFound):

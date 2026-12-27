@@ -686,7 +686,7 @@ func (r pgCatalogRepository) listOfferingsForScope(ctx context.Context, now time
 		if !single {
 			return nil, ErrCatalogStorage
 		}
-		query = currentConfigurationPublicQuery(false) + ` AND c.specification->>'platform_owned'='true'`
+		query = currentConfigurationPublicQuery(ctx, false) + ` AND c.specification->>'platform_owned'='true'`
 		statusFilter += ` AND cfg.specification->>'platform_owned'='true'`
 	}
 	if scope != "" {

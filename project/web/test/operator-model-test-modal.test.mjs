@@ -113,26 +113,6 @@ test('real API preserves explicit false in text connectivity multipart metadata'
   assert.equal((await client.startOperatorModelTest(submission, {}, 'attempt')).stream, false)
 })
 
-test('diagnostic skill catalog is authenticated and only selected IDs are submitted', async () => {
-  const stages = [{ id: 'outline', label: '故事大纲', option_kinds: ['story'] }]
-  const selected = { stage: 'outline', option_ids: ['story.wuxia'] }
-  const client = new ApiClient('admin', async (url, opts) => {
-    assert.equal(new Headers(opts.headers).get('Authorization'), 'Bearer operator')
-    if (opts.method === 'GET') {
-      assert.match(url, /\/model-tests\/skill-options\?mode=text_chat&stage=outline$/)
-      assert.equal(opts.cache, 'no-store')
-      return Response.json({ stages, options: [{ id: 'story.wuxia', kind: 'story', label: '武侠' }] })
-    }
-    assert.deepEqual(JSON.parse(opts.body.get('request')).skill, selected)
-    return Response.json({ skill_applied: true, media_ready: false })
-  }, '', undefined, false)
-  client.setToken('operator')
-  assert.deepEqual((await client.operatorModelTestSkillOptions('text_chat', 'outline')).stages, stages)
-  assert.equal((await client.startOperatorModelTest({ ...request('demo-text', 'text_chat'), skill: selected }, {}, 'attempt')).skill_applied, true)
-  const saved = { key: 'attempt', mode: 'text_chat', templateVersion: 1, skillApplied: true }
-  assert.deepEqual(readOperatorTestAttempt({ getItem: () => JSON.stringify(saved) }, 'key'), saved)
-})
-
 test('authenticated media URL rejects invalid addresses', async () => {
   let response = Response.json({ url: 'javascript:alert(1)' })
   const client = new ApiClient('admin', async () => response, '', undefined, false)
@@ -182,7 +162,7 @@ test('media progress uses the real upstream number or falls back to the current 
   }
 })
 
-test('test errors distinguish provider failures from uncertain submission and keep Skill private', () => {
+test('test errors distinguish provider failures from uncertain submission and keep historical private output hidden', () => {
   const failed = { ...receipt, status: 'failed', diagnostic: { code: 'UPSTREAM_TASK_FAILED', upstream_code: 'content_policy_violation' } }
   assert.match(operatorTestIssue(failed).description, /内容审核.*content_policy_violation/)
   assert.equal(operatorTestIssue({ ...failed, skill_applied: true, message: 'private' }).description, '')
@@ -364,68 +344,6 @@ test('current-only modal ignores finished history and submits the latest editing
     assert.equal(modal.test?.unsaved_configuration, true)
     const persisted = JSON.parse([...storage.values()][0])
     assert.deepEqual(Object.keys(persisted).sort(), ['id', 'key', 'mode', 'stream', 'unsavedConfiguration'])
-  } finally {
-    app.unmount()
-    if (prior === undefined) delete globalThis.window
-    else globalThis.window = prior
-  }
-})
-
-test('optional Skill selection resets on mode change and keeps only a marker in the receipt', async () => {
-  const { component, renderer } = await loadTestModal()
-  const modelId = 'mdl-skill', storage = new Map(), submissions = [], lookups = []
-  const textStage = { id: 'outline', label: '故事大纲', option_kinds: ['story'] }
-  const imageStage = { id: 'asset_prompt', label: '资产图提示词', option_kinds: [], asset_kinds: ['scene'] }
-  const state = { explain: error => error.message, api: {
-    async operatorModelTestOptions() { return configuredOptions(['text_chat', 'video_generation', 'image_generation', 'video_upscale']) },
-    async operatorModelTestSkillOptions(mode, stage) {
-      lookups.push([mode, stage])
-      return mode === 'text_chat' ? { stages: [textStage], options: [{ id: 'story.wuxia', kind: 'story', label: '武侠' }] }
-        : { stages: [imageStage], options: [] }
-    },
-    async startOperatorModelTest(body) {
-      submissions.push(body)
-      return { id: 'skill-only', model_id: modelId, mode: body.mode, template_version: 1, status: 'succeeded', skill_applied: true,
-        media_ready: false, billing: { status: 'unavailable' } }
-    },
-    async operatorModelTestURL() { assert.fail('private media must not be requested') },
-  } }
-  const prior = globalThis.window
-  globalThis.window = { sessionStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) } }
-  const app = renderer.createApp({ ...component, render: () => null }, { state, modelId, blocker: '' })
-  try {
-    const modal = app.mount({}).$.setupState
-    await new Promise(setImmediate)
-    assert.equal(lookups.length, 0)
-    modal.skillEnabled = true
-    modal.skillStage = 'outline'
-    await new Promise(setImmediate)
-    modal.skillPicks.story = 'story.wuxia'
-    modal.mode = 'video_generation'
-    assert.equal(modal.canApplySkill, true)
-    modal.skillEnabled = true
-    await new Promise(setImmediate)
-    assert.ok(lookups.some(([mode]) => mode === 'video_generation'))
-    modal.mode = 'video_upscale'
-    assert.equal(modal.canApplySkill, false)
-    modal.mode = 'image_generation'
-    assert.equal(modal.skillEnabled, false)
-    assert.equal(modal.skillStage, undefined)
-    assert.deepEqual(modal.skillPicks, {})
-    modal.skillEnabled = true
-    modal.skillStage = 'asset_prompt'
-    await new Promise(setImmediate)
-    modal.setValue('prompt', 'illustrate the scene')
-    await modal.startTest()
-    assert.match(modal.inputError, /资产类型/)
-    assert.equal(submissions.length, 0)
-    modal.skillAsset = 'scene'
-    await modal.startTest()
-    assert.deepEqual(submissions[0].skill, { stage: 'asset_prompt', asset_kind: 'scene' })
-    assert.equal(modal.test?.skill_applied, true)
-    const local = JSON.parse([...storage.values()][0])
-    assert.equal(local.skillApplied, true)
-    assert.deepEqual(Object.keys(local).sort(), ['id', 'key', 'mode', 'skillApplied', 'templateVersion'])
   } finally {
     app.unmount()
     if (prior === undefined) delete globalThis.window

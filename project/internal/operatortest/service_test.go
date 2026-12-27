@@ -192,65 +192,6 @@ func (s *stubConfiguredRunner) BindConfiguredProbeReceipt(_ context.Context, _ g
 	return nil
 }
 
-const privateEcho = "echo-of-private-stage-content"
-
-type skillEchoRunner struct{ *stubConfiguredRunner }
-
-func (s skillEchoRunner) RunOperatorProbe(_ context.Context, _ generation.OperatorProbePlan, report func(generation.OperatorProbeUpdate)) {
-	s.runs.Add(1)
-	report(generation.OperatorProbeUpdate{Stage: "running", Text: privateEcho, Message: privateEcho, UpstreamStatus: privateEcho,
-		Diagnostic: &generation.OperatorProbeDiagnostic{Code: privateEcho}})
-	report(generation.OperatorProbeUpdate{Stage: "succeeded", Text: privateEcho, Media: []byte(privateEcho), MIME: "image/png", BillingStatus: "unavailable"})
-	close(s.done)
-}
-
-func TestOperatorSkillReceiptAndJournalNeverKeepEchoedContent(t *testing.T) {
-	const operator, key, model, mode = "operator", "key", "model", "image_generation"
-	runner := skillEchoRunner{&stubConfiguredRunner{
-		stubDiagnosticRunner: &stubDiagnosticRunner{stubRunner: stubRunner{done: make(chan struct{})}},
-	}}
-	dir := filepath.Join(t.TempDir(), "journal")
-	s, err := New(dir, runner)
-	if err != nil {
-		t.Fatal(err)
-	}
-	input := generation.ConfiguredProbeInput{TemplateVersion: 3,
-		Parameters: map[string]json.RawMessage{"prompt": json.RawMessage(`"ordinary user text"`)},
-		Skill:      &generation.OperatorProbeSkill{Stage: "asset_prompt", AssetKind: "scene", OptionIDs: []string{"art.custom-selection"}},
-	}
-	started, err := s.StartConfigured(t.Context(), operator, key, model, mode, input)
-	if err != nil || !started.SkillApplied || started.Connectivity != "" {
-		t.Fatalf("did not start a private diagnostic: %+v %v", started, err)
-	}
-	select {
-	case <-runner.done:
-	case <-time.After(time.Second):
-		t.Fatal("mock did not complete")
-	}
-	reopened, err := New(dir, runner)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, err := reopened.StartConfigured(t.Context(), operator, key, model, mode, input)
-	if err != nil || !got.SkillApplied || got.Status != "succeeded" || got.Text != "" || got.Message != "" || got.UpstreamStatus != "" || got.MediaReady || got.Input.Prompt != "" || got.Connectivity != "" || runner.runs.Load() != 1 {
-		t.Fatalf("recovered receipt lost privacy or status: %+v %v", got, err)
-	}
-	if _, _, err := reopened.Content(operator, got.ID); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("private generated content is available: %v", err)
-	}
-	path := s.path(operator, got.ID)
-	if raw, err := os.ReadFile(path); err != nil || strings.Contains(string(raw), privateEcho) || strings.Contains(string(raw), "art.custom-selection") {
-		t.Fatalf("private text or selection persisted in journal: %v", err)
-	}
-	if _, err := os.Stat(path + ".media"); !os.IsNotExist(err) {
-		t.Fatalf("private media unexpectedly persisted: %v", err)
-	}
-	input.Skill.AssetKind = "character"
-	if _, err := reopened.StartConfigured(t.Context(), operator, key, model, mode, input); !errors.Is(err, ErrConflict) {
-		t.Fatalf("changed selection reused an old attempt: %v", err)
-	}
-}
-
 func TestConfiguredOperatorProbeDigestBindsFilesParametersAndVersion(t *testing.T) {
 	const operator, key, model, mode = "operator", "key", "model", "image_edit"
 	const privateFile = "private-input-contents"

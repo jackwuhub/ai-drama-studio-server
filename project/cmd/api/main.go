@@ -13,6 +13,9 @@ import (
 
 	"ai-drama-studio-server/internal/activation"
 	"ai-drama-studio-server/internal/adminview"
+	"ai-drama-studio-server/internal/aicost"
+	"ai-drama-studio-server/internal/aicostcatalog"
+	"ai-drama-studio-server/internal/aicosttest"
 	"ai-drama-studio-server/internal/apikey"
 	"ai-drama-studio-server/internal/auth"
 	"ai-drama-studio-server/internal/clientreleases"
@@ -30,8 +33,8 @@ import (
 	"ai-drama-studio-server/internal/opsruntime"
 	"ai-drama-studio-server/internal/opsstats"
 	paymentstorage "ai-drama-studio-server/internal/payments/storage"
-	"ai-drama-studio-server/internal/skills"
 	"ai-drama-studio-server/internal/tempassets"
+	"ai-drama-studio-server/internal/textstream"
 	"ai-drama-studio-server/internal/wallet"
 	"ai-drama-studio-server/internal/workermetrics"
 	"ai-drama-studio-server/internal/xiaoxiao"
@@ -82,7 +85,40 @@ func main() {
 	generationService := &generation.Service{DB: pool, CredentialScope: models.XiaoxiaoCatalogScope, XiaoxiaoOnly: true}
 	generationService.TemporaryAssets = temporaryAssets
 	generationService.ResultAssets = resultAssets
+	generationService.Exits = make(map[string]generation.UpstreamClients)
 	apiPressure := httpapi.NewAPIPressure()
+	var aicostCatalog *aicost.Client
+	var aicostSnapshots *aicostcatalog.Snapshots
+	if token := os.Getenv("AICOST_API_KEY"); token != "" {
+		// Both discovery endpoints must see the same full bearer token.
+		fullToken := "sk-" + strings.TrimPrefix(token, "sk-")
+		client, err := aicost.NewClient(fullToken)
+		if err != nil || fullToken == "sk-" {
+			logger.Warn("AICost catalog configuration invalid; candidate discovery is unavailable")
+		} else {
+			aicostCatalog = client
+			credentialRef := generation.AICostCredentialReference(fullToken)
+			aicostSnapshots = aicostcatalog.NewSnapshots(pool, credentialRef)
+			// Scheduled directory discovery stays independent of generation.
+			if os.Getenv("APP_ENABLE_AICOST_RUNTIME") == "1" {
+				text, textErr := textstream.NewClient(fullToken, apiPressure.WrapUpstream)
+				ledger, ledgerErr := aicosttest.NewClient(fullToken, apiPressure.WrapUpstream)
+				mediaClient, mediaErr := aicost.NewClient(fullToken, apiPressure.WrapUpstream)
+				check, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+				schemaErr := generation.RequireAICostBillingSchema(check, pool)
+				cancel()
+				if textErr != nil || ledgerErr != nil || mediaErr != nil || schemaErr != nil {
+					logger.Warn("AICost runtime configuration invalid; generation is disabled")
+				} else {
+					generationService.AICostEnabled = true
+					generationService.Exits[models.AICostCatalogScope] = generation.UpstreamClients{
+						Text: text, Media: mediaClient, Visibility: client, AICostBillingLedger: ledger,
+						AICostCredentialRef: credentialRef,
+					}
+				}
+			}
+		}
+	}
 	var xiaoxiaoCatalog *xiaoxiao.Client
 	if token := os.Getenv(xiaoxiao.DefaultTokenEnv); token != "" {
 		hosts, err := models.XiaoxiaoResultHosts()
@@ -95,9 +131,7 @@ func main() {
 			logger.Error("xiaoxiao configuration invalid")
 			os.Exit(1)
 		}
-		generationService.Exits = map[string]generation.UpstreamClients{
-			models.XiaoxiaoCatalogScope: {Media: client, Text: client, Visibility: client},
-		}
+		generationService.Exits[models.XiaoxiaoCatalogScope] = generation.UpstreamClients{Media: client, Text: client, Visibility: client}
 		xiaoxiaoCatalog = client
 	}
 	var xiaoxiaoPanel *xiaoxiao.PanelClient
@@ -122,13 +156,6 @@ func main() {
 		}
 	}
 
-	manualStore := skills.NewManualStore(pool)
-	generationService.Manuals = &manualStore
-	skillPreviews, err := skills.LoadWailsPreviews(os.Getenv("APP_SKILL_PREVIEW_DIR"))
-	if err != nil {
-		logger.Error("Skill previews unavailable", "error", err)
-		os.Exit(1)
-	}
 	catalogStore := models.NewCatalogStore(pool)
 	var operatorTests *operatortest.Service
 	dir := os.Getenv("APP_OPERATOR_TEST_DIR")
@@ -154,33 +181,40 @@ func main() {
 		logger.Error("payment startup failed", "error", err)
 		os.Exit(1)
 	}
+	business := httpapi.BusinessServices{
+		ClientReleases: clientreleases.New(clientreleases.NewRepository(pool), os.Getenv("APP_CLIENT_RELEASE_DIR")),
+		Invitations:    authentication.Invitations(), Wallet: wallet.NewService(pool),
+		Payments: paymentService, PaymentHistory: paymentstorage.New(pool),
+		APIPressure: apiPressure,
+		Activation:  activationService, Keys: keyService,
+		AdminViews:          adminview.New(pool),
+		Catalog:             catalogStore,
+		DisableModelImports: disableModelImports,
+		ModelTemplates:      modeltemplate.New(pool).XiaoxiaoOnly(),
+		TemporaryAssets:     temporaryAssets,
+		ResultAssets:        resultAssets,
+		XiaoxiaoCatalog:     xiaoxiaoCatalog,
+		XiaoxiaoPanel:       xiaoxiaoPanel,
+		EnableAICostRuntime: generationService.AICostEnabled,
+		Jobs:                jobs.New(pool), PublicModels: publicModels, Generation: generationService,
+		OperatorTests: operatorTests,
+		Overview:      overview, HostMetrics: host, OverviewRuntime: opsruntime.New(pool), WorkerMetrics: worker, WorkerControl: workerControl,
+		CreatorStats: creator, CreatorInsights: creatorinsights.New(pool),
+	}
+	if aicostSnapshots != nil {
+		business.AICostCandidates = aicostSnapshots
+	}
 	server := &http.Server{
-		Addr: cfg.HTTPAddr,
-		Handler: httpapi.NewBusinessRouter(logger, pool.Ping, authentication, httpapi.BusinessServices{
-			ClientReleases: clientreleases.New(clientreleases.NewRepository(pool), os.Getenv("APP_CLIENT_RELEASE_DIR")),
-			Invitations:    authentication.Invitations(), Wallet: wallet.NewService(pool),
-			Payments: paymentService, PaymentHistory: paymentstorage.New(pool),
-			APIPressure: apiPressure,
-			Activation:  activationService, Keys: keyService,
-			AdminViews: adminview.New(pool), Skills: skills.NewPostgresService(pool), Manuals: &manualStore,
-			SkillPreviews:       skillPreviews,
-			Catalog:             catalogStore,
-			DisableModelImports: disableModelImports,
-			ModelTemplates:      modeltemplate.New(pool).XiaoxiaoOnly(),
-			TemporaryAssets:     temporaryAssets,
-			ResultAssets:        resultAssets,
-			XiaoxiaoCatalog:     xiaoxiaoCatalog,
-			XiaoxiaoPanel:       xiaoxiaoPanel,
-			Jobs:                jobs.New(pool), PublicModels: publicModels, Generation: generationService,
-			OperatorTests: operatorTests,
-			Overview:      overview, HostMetrics: host, OverviewRuntime: opsruntime.New(pool), WorkerMetrics: worker, WorkerControl: workerControl,
-			CreatorStats: creator, CreatorInsights: creatorinsights.New(pool),
-		}),
+		Addr:              cfg.HTTPAddr,
+		Handler:           httpapi.NewBusinessRouter(logger, pool.Ping, authentication, business),
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if aicostSnapshots != nil {
+		go aicostSnapshots.Run(ctx, logger, aicostCatalog)
+	}
 	if paymentService != nil {
 		go paymentService.RunReconciliation(ctx, logger)
 	}

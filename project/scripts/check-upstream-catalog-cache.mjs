@@ -40,11 +40,16 @@ try {
   assert.deepEqual(purge, { snapshots: 0, defaults: 0, receipts: 2 })
   await db.exec(`CREATE TABLE model_current_test_marker(id integer); INSERT INTO model_current_test_marker VALUES (1);`)
   await server.start()
-  const child = spawn(process.env.GO_BINARY || 'go', ['test', './internal/models', '-run', '^TestXiaoxiaoModelIDCachePG$', '-count=1', '-v'], {
-    cwd: new URL('../', import.meta.url), stdio: 'inherit', env: { ...process.env, MODEL_CURRENT_TEST_SOCKET_DIR: socketDir },
-  })
-  const code = await new Promise((resolve, reject) => { child.once('error', reject); child.once('close', resolve) })
-  assert.equal(code, 0)
+  for (const [pkg, test] of [
+    ['./internal/models', 'TestXiaoxiaoModelIDCachePG'],
+    ['./internal/aicostcatalog', 'TestAICostCandidateSnapshotsPG'],
+  ]) {
+    const child = spawn(process.env.GO_BINARY || 'go', ['test', pkg, '-run', `^${test}$`, '-count=1', '-v'], {
+      cwd: new URL('../', import.meta.url), stdio: 'inherit', env: { ...process.env, MODEL_CURRENT_TEST_SOCKET_DIR: socketDir },
+    })
+    const code = await new Promise((resolve, reject) => { child.once('error', reject); child.once('close', resolve) })
+    assert.equal(code, 0)
+  }
 } finally {
   try {
     await server.stop()

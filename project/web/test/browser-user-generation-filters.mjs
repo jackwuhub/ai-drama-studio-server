@@ -22,7 +22,12 @@ const state = reactive({
   selectGenerationStatus(v){state.generationStatus=v;state.generationDownloadable=false;state.generationUnfinished=false},
   selectGenerationDownloadable(v){state.generationDownloadable=v;state.generationUnfinished=false},
   selectGenerationUnfinished(v){state.generationUnfinished=v;state.generationDownloadable=false},
-  selectGenerationType(v){state.generationType=v}
+  selectGenerationType(v){state.generationType=v},
+  formatTime(v){return v},publicText(v){return v},formatPoints(v){return v ?? '0'},
+  selectedGeneration: new URL(location.href).searchParams.has('expiry') ? {
+    id:'video-fixture',model:'fixture',type:'video',status:'succeeded',delivery_status:'delivered',download_available:true,result_state:'available',
+    created_at:new Date().toISOString(),updated_at:new Date().toISOString(),result_expires_at:new Date(Date.now()+120000).toISOString()
+  } : null,
 })
 createApp({render:()=>h(ConfigProvider,{componentSize:'small',theme:{algorithm:dark ? theme.darkAlgorithm : theme.defaultAlgorithm}},()=>h(Page,{state}))}).use(Antd).mount('#app')
 `
@@ -52,7 +57,15 @@ try {
     await page.getByText('图片',{exact:true}).click()
     assert.equal(await page.locator('.ant-select-selection-item').count(),2)
     await page.waitForFunction(()=>document.documentElement.scrollWidth <= innerWidth)
+    await page.clock.install()
+    await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/filter-test?theme=${theme}&expiry=1`)
+    const result = page.getByRole('dialog').filter({hasText:'任务详情'})
+    await result.getByText(/剩余 \d+ 分 \d+ 秒/).waitFor()
+    await result.getByRole('button',{name:'下载结果'}).waitFor()
+    await page.clock.fastForward(121000)
+    await result.getByText('结果已超过下载有效期，无法预览或下载。').waitFor()
+    assert.equal(await result.getByRole('button',{name:'下载结果'}).count(),0)
     await page.close()
   }
-  console.log('Task filters verified at 1280/390, light/dark.')
+  console.log('Task filters and download deadline verified at 1280/390, light/dark.')
 } finally { await browser?.close(); await server?.close() }

@@ -39,7 +39,7 @@ func TestRecoverOriginalKnownTaskOnlyOnce(t *testing.T) {
 		{Receipt: Receipt{ID: testID(operator, "unknown"), Mode: generation.ProbeTextToVideo, Status: "running"}},
 		{Receipt: Receipt{ID: testID(operator, "configured"), Mode: "video_generation", UnsavedConfiguration: true, Status: "running"}, TaskID: "configured-task", ResumeUntil: &deadline,
 			Observation: &generation.OperatorProbeObservation{Scope: "channel:original", Model: "original-model", Mode: generation.ProbeImageToVideo}},
-		{Receipt: Receipt{ID: testID(operator, "skill"), Mode: "video_generation", SkillApplied: true, Status: "running"}, TaskID: "skill-task", ResumeUntil: &deadline,
+		{Receipt: Receipt{ID: testID(operator, "skill"), Mode: "video_generation", LegacyPrivateOutput: true, Status: "running"}, TaskID: "skill-task", ResumeUntil: &deadline,
 			Observation: &generation.OperatorProbeObservation{Scope: "channel:original", Model: "original-model", Mode: generation.ProbeImageToVideo}},
 		{Receipt: Receipt{ID: testID(operator, "wrong-media"), Mode: "image_generation", Status: "running"}, TaskID: "wrong-task", ResumeUntil: &deadline,
 			Observation: &generation.OperatorProbeObservation{Scope: "channel:original", Model: "original-model", Mode: generation.ProbeTextToVideo}},
@@ -74,7 +74,7 @@ func TestRecoverOriginalKnownTaskOnlyOnce(t *testing.T) {
 		t.Fatalf("wrong configured recovery: %+v %v", configured, err)
 	}
 	skill, err := s.Status(operator, testID(operator, "skill"))
-	if err != nil || skill.Status != "succeeded" || !skill.SkillApplied || skill.MediaReady || skill.Connectivity != "" {
+	if err != nil || skill.Status != "succeeded" || !skill.LegacyPrivateOutput || skill.MediaReady || skill.Connectivity != "" {
 		t.Fatalf("wrong private recovery: %+v %v", skill, err)
 	}
 	if _, err := New(root, r); err != nil {

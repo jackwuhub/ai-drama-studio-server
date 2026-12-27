@@ -19,6 +19,7 @@ import (
 	"ai-drama-studio-server/internal/jobs"
 	"ai-drama-studio-server/internal/media"
 	"ai-drama-studio-server/internal/models"
+	"ai-drama-studio-server/internal/pricing"
 	"ai-drama-studio-server/internal/requestlimit"
 	"ai-drama-studio-server/internal/upstreammedia"
 	"github.com/gin-gonic/gin"
@@ -199,6 +200,8 @@ func rawMediaSubmitForModel(service RawMediaService, protocol generation.RawMedi
 				authError(c, http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE", generationBodyTooLarge)
 			} else if errors.Is(err, errRawVideoPartTooLarge) {
 				authError(c, http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE", "视频表单分段过大")
+			} else if errors.Is(err, pricing.ErrBounds) {
+				generationError(c, err)
 			} else if errors.Is(err, models.ErrCatalogStorage) || errors.Is(err, models.ErrPublicModelNotFound) {
 				generationError(c, err)
 			} else {
@@ -215,7 +218,7 @@ func rawMediaSubmitForModel(service RawMediaService, protocol generation.RawMedi
 			generationError(c, err)
 			return
 		}
-		if err := rejectSkillOutsideChat(fields); err != nil {
+		if err := rejectRemovedGenerationFields(fields); err != nil {
 			authError(c, http.StatusUnprocessableEntity, "INVALID_INPUT", err.Error())
 			return
 		}
@@ -378,16 +381,11 @@ func readRawVideoMultipart(input io.Reader, boundary string, resolveModel func(s
 				return nil, nil, generation.ErrStoreInput
 			}
 			fields[field] = value == "true"
-		case "skill":
-			if !json.Valid(data) {
-				return nil, nil, generation.ErrStoreInput
-			}
-			fields[field] = json.RawMessage(data)
 		case "seconds", "duration":
 			// Decode video duration form values as numbers for pricing and dispatch.
 			n, err := strconv.ParseInt(value, 10, 64)
 			if err != nil || n < 1 {
-				return nil, nil, generation.ErrStoreInput
+				return nil, nil, &pricing.ParameterError{Field: field, Message: "需要正整数秒"}
 			}
 			fields[field] = n
 		default:
@@ -480,12 +478,7 @@ func readRawImageEdit(input io.Reader, boundary string) (_ []byte, resultErr err
 			images = append(images, base64.StdEncoding.EncodeToString(data))
 			formField = field
 		} else if !file && utf8.Valid(data) {
-			if field == "skill" {
-				if !json.Valid(data) {
-					return nil, generation.ErrStoreInput
-				}
-				fields[field] = json.RawMessage(data)
-			} else if field == "n" {
+			if field == "n" {
 				n, err := strconv.ParseUint(string(data), 10, 64)
 				if err != nil || n == 0 {
 					return nil, generation.ErrStoreInput

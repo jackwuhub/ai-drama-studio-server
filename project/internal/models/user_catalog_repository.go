@@ -30,9 +30,9 @@ func (r readRepository) userDirectoryRows(ctx context.Context, now time.Time, fi
 		JOIN public.model_source_receipts s ON s.id=o.upstream_snapshot_id
 		JOIN public.model_current_configurations c ON c.offering_id=o.id` + currentConfigurationPriceJoin + `
 		WHERE o.status='published' AND o.published_at<=$1 AND c.specification->>'platform_owned'='true'
-		AND s.fetch_status='succeeded' AND s.source_scope=` + scope
+		AND s.fetch_status='succeeded' AND s.source_scope=` + scope + ` AND ` + aicostRuntimeScopeSQL(ctx)
 	if r.xiaoxiaoOnly {
-		query += ` AND ` + scope + `='channel:xiaoxiao'`
+		query += xiaoxiaoRuntimeScopeSQL(ctx, scope)
 	}
 	query += filter
 	args := []any{now}

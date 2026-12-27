@@ -33,3 +33,15 @@ func TestPublicVideoQuoteNamesMatchVideoWire(t *testing.T) {
 		}
 	}
 }
+
+func TestLegacyVideoShortcutsBecomeRange(t *testing.T) {
+	original := pricing.Contract{Unit: pricing.Second, FixedMaximum: 15, PlatformMaximum: 15, AllowedParameters: map[string]pricing.ParameterSpec{
+		"count": {Minimum: 5, Maximum: 15, Numbers: []uint64{5, 10, 15}, Step: 5},
+		"fps":   {Maximum: 120, Numbers: []uint64{60, 120}},
+	}}
+	normalized := normalizeVideoDurationShortcuts(original)
+	if !normalized.AllowedParameters["count"].AcceptsNumber(8) || normalized.AllowedParameters["count"].AcceptsNumber(16) ||
+		normalized.AllowedParameters["fps"].AcceptsNumber(90) || original.AllowedParameters["count"].AcceptsNumber(8) {
+		t.Fatalf("unexpected normalization: %+v", normalized)
+	}
+}

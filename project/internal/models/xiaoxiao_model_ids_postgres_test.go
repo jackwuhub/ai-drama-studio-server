@@ -55,8 +55,8 @@ func TestXiaoxiaoModelIDCachePG(t *testing.T) {
 	// The pre-migration ID cache is deliberately different. It is not a
 	// baseline for either the first sync response or unread notices.
 	start := time.Now().Truncate(time.Microsecond)
-	baseline := []byte(`{"currency":"CNY","count":3,"data":[{"id":"keep","endpoint":"/v1/chat/completions","description":"原说明","parameters":{"a":1,"b":2},"pricing_cny":0.25},{"id":"gone","endpoint":"/v1/videos"},{"id":"outside-scope","endpoint":"/v1/videos"}]}`)
-	updated := []byte(`{"currency":"CNY","count":2,"data":[{"id":"new","endpoint":"/v1/videos"},{"id":"keep","endpoint":"/v1/chat/completions","description":"新说明","pricing_cny":0.35,"parameters":{"b":2,"a":1.0}}]}`)
+	baseline := []byte(`{"currency":"CNY","count":3,"data":[{"id":"keep","category":"chat","endpoint":"/v1/chat/completions","description":"原说明","parameters":{"a":1,"b":2},"pricing_cny":0.25},{"id":"gone","category":"video","endpoint":"/v1/videos"},{"id":"outside-scope","category":"video","endpoint":"/v1/videos"}]}`)
+	updated := []byte(`{"currency":"CNY","count":2,"data":[{"id":"new","category":"video","endpoint":"/v1/videos"},{"id":"keep","category":"chat","endpoint":"/v1/chat/completions","description":"新说明","pricing_cny":0.35,"parameters":{"b":2,"a":1.0}}]}`)
 	readNotices := func() []CatalogModelChange {
 		t.Helper()
 		var result []CatalogModelChange
@@ -72,9 +72,6 @@ func TestXiaoxiaoModelIDCachePG(t *testing.T) {
 	first, err := store.ObserveXiaoxiaoUpstreamCatalog(ctx, []string{"keep", "gone"}, baseline, start)
 	if err != nil || len(first.Added)+len(first.Removed) != 0 || len(readNotices()) != 0 {
 		t.Fatalf("first full observation should only establish baseline: %+v (%v)", first, err)
-	}
-	if _, err := store.ObserveXiaoxiaoUpstreamCatalog(ctx, []string{"keep", "gone", "unknown"}, baseline, start.Add(time.Second)); !errors.Is(err, ErrCatalogCoverageUnverified) {
-		t.Fatalf("incomplete catalog accepted: %v", err)
 	}
 	second, err := store.ObserveXiaoxiaoUpstreamCatalog(ctx, []string{"new", "keep"}, updated, start.Add(2*time.Second))
 	if err != nil || !slices.Equal(second.Added, []string{"new"}) || !slices.Equal(second.Removed, []string{"gone"}) {
@@ -99,6 +96,9 @@ func TestXiaoxiaoModelIDCachePG(t *testing.T) {
 	if err != nil || !slices.Equal(got.IDs, []string{"keep", "new"}) || len(got.Added)+len(got.Removed) != 0 {
 		t.Fatalf("unexpected current upstream cache: %+v (%v)", got, err)
 	}
+	if len(got.Categories) != 2 || got.Categories["keep"] != "text" || got.Categories["new"] != "video" {
+		t.Fatalf("snapshot picker categories: %+v", got.Categories)
+	}
 	const operator = "95000000-0000-4000-8000-000000000083"
 	if _, err := pool.Exec(ctx, `INSERT INTO public.operators(id,account,account_normalized,password_hash) VALUES ($1,'upstream_test','upstream_test','fixture')`, operator); err != nil {
 		t.Fatal(err)
@@ -111,6 +111,18 @@ func TestXiaoxiaoModelIDCachePG(t *testing.T) {
 	remaining, err := store.OperatorXiaoxiaoCatalogChanges(ctx, operator)
 	if err != nil || len(remaining.Changes) != 2 {
 		t.Fatalf("acknowledgment did not remove the unread change: %+v (%v)", remaining, err)
+	}
+	partial := []byte(`{"currency":"CNY","count":1,"data":[{"id":"keep","category":"chat","endpoint":"/v1/chat/completions","description":"新说明","pricing_cny":0.35,"parameters":{"a":1,"b":2}}]}`)
+	if _, err := store.ObserveXiaoxiaoUpstreamCatalog(ctx, []string{"keep", "new", "visible-only"}, partial, start.Add(4*time.Second)); err != nil {
+		t.Fatalf("valid metadata with fewer models must not block sync: %v", err)
+	}
+	got, err = store.ReadXiaoxiaoModelIDs(ctx)
+	if err != nil || !slices.Equal(got.IDs, []string{"keep", "new", "visible-only"}) || len(got.Categories) != 1 || got.Categories["keep"] != "text" {
+		t.Fatalf("official visibility or metadata did not replace old snapshot: %+v (%v)", got, err)
+	}
+	notices = readNotices()
+	if len(notices) != 3 || notices[0].ModelID != "new" || notices[0].Kind != "removed" {
+		t.Fatalf("missing official metadata change did not reach notices: %+v", notices)
 	}
 	var snapshots, policies, configurations, prices, cache int
 	err = pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM public.upstream_catalog_snapshots),

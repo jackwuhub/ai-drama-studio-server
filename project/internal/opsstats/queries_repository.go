@@ -32,7 +32,7 @@ const refreshSQL = `WITH bounds AS (
     charge.points + COALESCE(adjustment.debits,0) AS charge_points,
     COALESCE(credit.points, 0) + COALESCE(adjustment.credits,0) AS refund_points, upstream.n AS call_count,
     upstream.matched_cost, upstream.net_usd, CASE
-      WHEN upstream.only_xiaoxiao THEN 1::numeric
+      WHEN upstream.only_xiaoxiao OR upstream.only_configured_aicost THEN 1::numeric
       WHEN NOT upstream.only_aicost THEN NULL
       ELSE CASE
       WHEN billing.rate ~ '^[0-9]{1,30}(\.[0-9]{1,30})?$'
@@ -57,16 +57,19 @@ const refreshSQL = `WITH bounds AS (
       AND a.resource_id=j.id AND a.outcome='succeeded'
   ) credit ON true
   LEFT JOIN LATERAL (
-    SELECT sum(greatest(-(l.delta_available+l.delta_reserved),0)) AS debits,
-      sum(greatest(l.delta_available+l.delta_reserved,0)) AS credits
-    FROM public.xiaoxiao_billing_adjustments a JOIN public.wallet_ledger l
-      ON l.source_id=a.id AND l.entry_type='generation_statement_adjustment' AND l.user_id=j.user_id
-    WHERE a.job_id=j.id
+     SELECT sum(greatest(-delta,0)) AS debits,sum(greatest(delta,0)) AS credits FROM (
+       SELECT l.delta_available+l.delta_reserved AS delta FROM public.xiaoxiao_billing_adjustments a JOIN public.wallet_ledger l
+         ON l.source_id=a.id AND l.entry_type='generation_statement_adjustment' AND l.user_id=j.user_id
+       WHERE a.job_id=j.id
+       UNION ALL SELECT l.delta_available+l.delta_reserved FROM public.wallet_ledger l
+       WHERE l.entry_type='generation_aicost_adjustment' AND l.user_id=j.user_id AND to_jsonb(l)->>'settled_ledger_job_id'=j.id::text
+     ) deltas
   ) adjustment ON true
   LEFT JOIN LATERAL (
     SELECT count(*) AS n, sum(state_call.consume_raw - state_call.refund_raw) AS net_usd,
       bool_and(state_call.provider='xiaoxiao') AS only_xiaoxiao,
-      bool_and(state_call.provider='aicost') AS only_aicost,
+       bool_and(state_call.provider='aicost') AS only_aicost,
+       bool_and(state_call.provider='aicost' AND to_jsonb(state_call)->>'aicost_credential_ref' IS NOT NULL) AS only_configured_aicost,
       bool_and(COALESCE((state_call.provider='aicost' OR (state_call.provider='xiaoxiao'
         AND state_call.credential_scope='channel:xiaoxiao' AND EXISTS (
           SELECT 1 FROM public.xiaoxiao_statement_confirmations f

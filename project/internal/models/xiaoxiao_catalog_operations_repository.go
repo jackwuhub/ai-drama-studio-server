@@ -8,9 +8,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// xiaoxiaoOperator authorizes operations that must never read or modify a
-// legacy provider's model catalog, even when an old UUID is supplied directly.
-func (s CatalogStore) xiaoxiaoOperator(ctx context.Context, operator string) (pgCatalogRepository, error) {
+// operatorCatalogRepository authorizes operations before channel-scoped access.
+func (s CatalogStore) operatorCatalogRepository(ctx context.Context, operator string) (pgCatalogRepository, error) {
 	if !s.Available() || !validCatalogUUID(operator) {
 		return pgCatalogRepository{}, ErrCatalogInput
 	}
@@ -25,7 +24,7 @@ func (s CatalogStore) xiaoxiaoOperator(ctx context.Context, operator string) (pg
 }
 
 func (s CatalogStore) OperatorXiaoxiaoCatalogChanges(ctx context.Context, operator string) (CatalogChanges, error) {
-	r, err := s.xiaoxiaoOperator(ctx, operator)
+	r, err := s.operatorCatalogRepository(ctx, operator)
 	if err != nil {
 		return CatalogChanges{}, err
 	}
@@ -49,7 +48,7 @@ func (s CatalogStore) AcknowledgeOperatorXiaoxiaoCatalogNotice(ctx context.Conte
 	if !validCatalogUUID(id) {
 		return ErrCatalogInput
 	}
-	r, err := s.xiaoxiaoOperator(ctx, operator)
+	r, err := s.operatorCatalogRepository(ctx, operator)
 	if err != nil {
 		return err
 	}
@@ -60,7 +59,7 @@ func (s CatalogStore) ListOperatorXiaoxiaoOfferings(ctx context.Context, operato
 	if now.IsZero() {
 		return nil, ErrCatalogInput
 	}
-	r, err := s.xiaoxiaoOperator(ctx, operator)
+	r, err := s.operatorCatalogRepository(ctx, operator)
 	if err != nil {
 		return nil, err
 	}
@@ -98,7 +97,7 @@ func (s CatalogStore) SetOperatorXiaoxiaoOfferingPublicDescription(ctx context.C
 	if !valid || !validCatalogUUID(offering) {
 		return "", ErrCatalogInput
 	}
-	r, err := s.xiaoxiaoOperator(ctx, operator)
+	r, err := s.operatorCatalogRepository(ctx, operator)
 	if err != nil {
 		return "", err
 	}
@@ -115,7 +114,7 @@ func (s CatalogStore) SetOperatorXiaoxiaoOfferingEnabled(ctx context.Context, op
 	if !validCatalogUUID(offering) {
 		return ErrCatalogInput
 	}
-	r, err := s.xiaoxiaoOperator(ctx, operator)
+	r, err := s.operatorCatalogRepository(ctx, operator)
 	if err != nil {
 		return err
 	}

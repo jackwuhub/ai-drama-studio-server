@@ -105,7 +105,6 @@ export interface TextGenerationInput {
   model_id: string
   capability: 'text'
   body: Record<string, unknown> & { stream: true }
-  skill?: { stage: string }
 }
 export interface GenerationSubmission { job_id: string }
 export interface ModelUsage { offering_id: string; public_model_id: string; jobs: number; charged_points: string; refunded_points: string }
@@ -119,62 +118,6 @@ export interface UserRechargeResult { id: string; user_id: string; points: strin
 export interface AdminRedemption { ID: string; CodeID: string; CodePrefix: string; Duration: string; QueuePosition: number; RedeemedAt: string; EffectiveAt: string; ExpiresAt: string }
 export interface BoundActivation { code: ActivationCode; redemption: AdminRedemption }
 export interface RechargeFilters { username?: string; from?: string; to?: string; amount_min?: string; amount_max?: string; source?: 'manual' | 'manual_recharge' | 'self' | ''; order_no?: string; status?: 'credited' | 'reversed' }
-export const SKILL_RUN_PAGE_SIZE = 20
-export interface SkillRun {
-  job_id: string
-  stage: string
-  option_ids: string[]
-  asset_kind?: string
-  recognition: { combat_hint: boolean }
-  manuals: { path: string; source: string; revision: number; part?: string }[]
-  created_at: string
-}
-export interface SkillRunPage { items: SkillRun[]; has_more: boolean }
-export interface SkillCatalogStage { id: string; label: string; available: boolean }
-export interface SkillCatalogItem { id: string; label: string; suggestion: string; stages: SkillCatalogStage[]; preview_url?: string; custom?: boolean; editable?: boolean }
-export interface SkillCatalogCategory { id: string; label: string; description: string; items: SkillCatalogItem[] }
-export interface SkillCatalog { categories: SkillCatalogCategory[] }
-export const SKILL_CUSTOM_KINDS = ['art', 'era', 'cinema', 'story', 'video_profile'] as const
-type SkillCustomKind = typeof SKILL_CUSTOM_KINDS[number]
-const SKILL_CUSTOM_STAGE_OPTIONS: { value: string; label: string; kinds: SkillCustomKind[] }[] = [
-  { value: 'outline', label: '故事大纲', kinds: ['story'] },
-  { value: 'script', label: '剧本', kinds: ['story'] },
-  { value: 'storyboard', label: '分镜', kinds: ['story', 'cinema'] },
-  { value: 'asset_prompt', label: '资产图提示词', kinds: ['art', 'era'] },
-  { value: 'video_prompt', label: '视频提示词精修', kinds: ['story', 'cinema', 'video_profile'] },
-]
-export function skillCustomStageOptions(kind: SkillCustomKind) {
-  return SKILL_CUSTOM_STAGE_OPTIONS.filter(({ kinds }) => kinds.includes(kind)).map(({ value, label }) => ({ value, label }))
-}
-export const SKILL_LABEL_LIMIT = 160
-export const SKILL_SUGGESTION_LIMIT = 1024
-export const SKILL_MARKDOWN_LIMIT = 256 * 1024
-export const SKILL_PREVIEW_LIMIT = 8 * 1024 * 1024
-export interface SkillManual {
-  name: string
-  condition: string
-  available: boolean
-  markdown?: string
-  manual_key?: string
-  version?: string
-  editable?: boolean
-  shared?: boolean
-}
-export interface SkillCatalogDetail { items: SkillManual[] }
-export interface SkillManualUpdate { manual_key: string; version: string; markdown: string }
-export interface SkillCatalogUpload {
-  kind: SkillCustomKind
-  label: string
-  suggestion: string
-  markdown: string
-  stages?: string[] // Omit for the category defaults; an explicit selection must be nonempty.
-  preview_base64?: string
-}
-export interface SkillCatalogUpdate {
-  label: string
-  suggestion: string
-  stages: string[]
-}
 export interface PixelSize { width: number; height: number }
 export interface GenerationDetails {
   parameters?: { name: string; label: string; value: string }[]
@@ -410,6 +353,7 @@ export interface DraftModelProbeResult {
 }
 export interface PendingModelSnapshot { id: string; catalog_version: string; sha256: string; model_count: number; offering_count: number; fetched_at: string }
 export const AICOST_PRIMARY_SCOPE = 'primary-token'
+export const AICOST_CHANNEL_SCOPE = 'channel:aicost'
 export const XIAOXIAO_SCOPE = 'channel:xiaoxiao'
 export interface UpstreamModelSnapshot { id: string; catalog_version: string; source_scope: string; sha256: string; model_count: number; fetched_at: string }
 export type UpstreamSyncExit = 'text' | 'image' | 'video' | 'xiaoxiao'
@@ -440,22 +384,11 @@ export interface OperatorModelTestOptions {
   capabilities: import('./model-templates').ModelCapability[]
   routes?: Partial<Record<OperatorConfiguredTestMode, OperatorModelTestRoute>>
 }
-export interface OperatorModelTestSkill {
-  stage: string
-  option_ids?: string[]
-  asset_kind?: string
-  source_mode?: 'script'
-}
-export interface OperatorModelTestSkillOptions {
-  stages: { id: string; label: string; option_kinds: string[]; asset_kinds?: string[] }[]
-  options: { id: string; kind: string; label: string }[]
-}
 export type OperatorModelTestRequest = {
   model_id: string
   mode: OperatorConfiguredTestMode
   parameters: Record<string, unknown>
   stream?: boolean
-  skill?: OperatorModelTestSkill
 } & ({ template_version: number; template?: never; candidate_channel?: never } | { template: import('./model-templates').CapabilityTemplate; template_version?: never; candidate_channel?: string })
 export interface OperatorModelTest {
   unsaved_configuration?: boolean
@@ -611,6 +544,13 @@ export interface UpstreamChannel {
   adapter: string
   credential_scope: string
   configured?: boolean
+}
+export interface AICostCandidateReport {
+  source_scope: typeof AICOST_CHANNEL_SCOPE
+  publishable: false
+  snapshot_status?: 'pending' | 'ready'
+  observed_at?: string
+  candidates: { model_id: string; kind: 'text' | 'image' | 'video' | 'unknown' }[]
 }
 export interface PriceDraftInput {
   reuse_price_source?: boolean

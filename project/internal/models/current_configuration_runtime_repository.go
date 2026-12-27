@@ -8,6 +8,38 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+type aicostRuntimeContextKey struct{}
+
+// WithAICostRuntime is a server-side rollout opt-in, not a request option.
+// Legacy AICost credentials are unaffected; the new explicit channel requires
+// an operator-owned configuration and receipt even after rollout is enabled.
+func WithAICostRuntime(ctx context.Context) context.Context {
+	return context.WithValue(ctx, aicostRuntimeContextKey{}, true)
+}
+
+func aicostRuntimeEnabled(ctx context.Context) bool {
+	enabled, _ := ctx.Value(aicostRuntimeContextKey{}).(bool)
+	return enabled
+}
+
+// All current configuration queries alias source receipt and configuration
+// consistently. Only repository constants enter the generated SQL.
+func aicostRuntimeScopeSQL(ctx context.Context) string {
+	const deny = `s.source_scope<>'` + AICostCatalogScope + `'`
+	if aicostRuntimeEnabled(ctx) {
+		return `(` + deny + ` OR (o.channel_scope=s.source_scope AND s.catalog_version='platform-owned-v1' AND c.specification->>'platform_owned'='true'))`
+	}
+	return deny
+}
+
+func xiaoxiaoRuntimeScopeSQL(ctx context.Context, scope string) string {
+	const xx = `'` + XiaoxiaoCatalogScope + `'`
+	if aicostRuntimeEnabled(ctx) {
+		return ` AND ` + scope + ` IN (` + xx + `,'` + AICostCatalogScope + `')`
+	}
+	return ` AND ` + scope + `=` + xx
+}
+
 // Current-config readers recheck that the trusted source still identifies this
 // offering. The receipt is durable even after the imported catalog is pruned.
 const currentConfigurationSourceMatches = `s.fetch_status='succeeded'
@@ -45,7 +77,7 @@ JOIN public.model_source_receipts s ON s.id=o.upstream_snapshot_id ` + currentCo
 	AND COALESCE(c.execution_constraints->>'publication_only','false')<>'true'
 	AND ` + currentConfigurationSourceMatches + ` AND ` + currentConfigurationPriceEligible
 
-func currentConfigurationPublicQuery(includePrice bool) string {
+func currentConfigurationPublicQuery(ctx context.Context, includePrice bool) string {
 	description := `COALESCE(o.public_description,'')`
 	columns := `SELECT o.id::text,public.offering_legacy_model_key(o.id),o.display_name,` + description + `,o.capability,
 		c.public_parameters,` + currentUnitSQL + `,c.public_price_rule,COALESCE(c.max_points::text,'')`
@@ -58,7 +90,7 @@ func currentConfigurationPublicQuery(includePrice bool) string {
 				THEN jsonb_build_object('scope',s.source_scope,'reference',` + currentReferenceSQL + `) END,
 			to_jsonb(o)->>'operator_public_description'`
 	}
-	return columns + currentConfigurationPublicFrom
+	return columns + currentConfigurationPublicFrom + ` AND ` + aicostRuntimeScopeSQL(ctx)
 }
 
 // readCurrentActivation returns ErrReviewUnavailable only when no current row
@@ -80,6 +112,7 @@ func readCurrentActivationForIdentity(ctx context.Context, db quoteReader, model
 		COALESCE(cp.pricing_rule,c.pricing_rule),o.id::text,COALESCE(cp.version_no::bigint,c.revision),
 		COALESCE(cp.effective_at,c.updated_at),COALESCE(cp.upstream_reference,c.upstream_reference),COALESCE(cp.billing_unit,c.billing_unit,''),
 		COALESCE(o.status='published' AND o.published_at<=$1 AND c.updated_at<=$1
+			AND ` + aicostRuntimeScopeSQL(ctx) + `
 			AND c.endpoint_type=CASE WHEN o.capability='text' THEN 'chat' ELSE o.capability END
 			AND (s.source_scope<>'channel:xiaoxiao' OR c.specification->>'platform_owned'='true')
 			AND ` + currentConfigurationSourceMatches + ` AND ` + currentConfigurationPriceEligible + `,false),

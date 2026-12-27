@@ -125,6 +125,10 @@ func (c *Client) Stream(ctx context.Context, body []byte, emit func([]byte) erro
 	if json.Unmarshal(body, &request) != nil || request.Model == "" || len(request.Model) > 200 || !request.Stream || len(request.Messages) == 0 {
 		return unknown, ErrRequest
 	}
+	body, err := mappedTextRequest(ctx, chatPath, body)
+	if err != nil {
+		return unknown, err
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint+chatPath, bytes.NewReader(body))
 	if err != nil {
 		return unknown, ErrRequest
@@ -141,7 +145,7 @@ func (c *Client) Stream(ctx context.Context, body []byte, emit func([]byte) erro
 	unknown.RequestID = upstream.CaptureLedgerRequestID(ctx, resp.Header.Values(upstream.LedgerRequestIDHeader))
 	if resp.StatusCode != http.StatusOK {
 		unknown.HTTPStatus = resp.StatusCode
-		if resp.StatusCode >= 400 && resp.StatusCode < 500 && resp.StatusCode != http.StatusRequestTimeout && resp.StatusCode != http.StatusTooManyRequests &&
+		if !hasTextMapping(ctx) && resp.StatusCode >= 400 && resp.StatusCode < 500 && resp.StatusCode != http.StatusRequestTimeout && resp.StatusCode != http.StatusTooManyRequests &&
 			resp.ContentLength <= 64<<10 {
 			if body, readErr := io.ReadAll(io.LimitReader(resp.Body, (64<<10)+1)); readErr == nil && len(body) <= 64<<10 && validJSONErrorObject(body) {
 				unknown.ErrorBody = body
@@ -155,7 +159,7 @@ func (c *Client) Stream(ctx context.Context, body []byte, emit func([]byte) erro
 	if resp.ContentLength > maxResponseBytes {
 		return unknown, ErrResponse
 	}
-	reader := bufio.NewReader(io.LimitReader(resp.Body, maxResponseBytes+1))
+	reader := bufio.NewReader(io.LimitReader(mappedTextStream(ctx, chatPath, resp.Body), maxResponseBytes+1))
 	var frame []byte
 	var total int64
 	var usage *Usage

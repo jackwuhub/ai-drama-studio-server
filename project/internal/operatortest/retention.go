@@ -113,7 +113,7 @@ func (s *Service) compactReceipt(path, id string, now time.Time, info os.FileInf
 	compact := journal{
 		Receipt: Receipt{ID: old.ID, ModelID: old.ModelID, Mode: old.Mode, Status: status,
 			PriceVersionID: old.PriceVersionID, TemplateVersion: old.TemplateVersion, UnsavedConfiguration: old.UnsavedConfiguration,
-			SkillApplied: old.SkillApplied, Stream: old.Stream, Billing: Billing{Status: "unavailable"}},
+			LegacyPrivateOutput: old.LegacyPrivateOutput, Stream: old.Stream, Billing: Billing{Status: "unavailable"}},
 		RequestedMode: old.RequestedMode, InputDigest: old.InputDigest, Compacted: true,
 	}
 	raw, err = json.Marshal(compact)

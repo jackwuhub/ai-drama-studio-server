@@ -19,6 +19,9 @@ func (s *Service) MediaURL(ctx context.Context, owner, key, job string) (string,
 	if !d.Downloadable {
 		return "", jobs.ErrNotFound
 	}
+	if aicostDirectMedia(d) {
+		return readAICostDirectURL(d, time.Now())
+	}
 	if d.Capability == "image_generation" || d.Capability == "image_edit" {
 		return s.ImageURL(ctx, owner, key, job)
 	}

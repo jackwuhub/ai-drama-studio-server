@@ -50,6 +50,9 @@ func (s CatalogStore) PrepareExplicitOperatorModelCreation(ctx context.Context, 
 		capability == "" || snapshot != "" && !validCatalogUUID(snapshot) || scope != AICostPrimaryScope && (!strings.HasPrefix(scope, "channel:") || len(scope) == len("channel:")) {
 		return PreparedOperatorModelCreation{}, ErrCatalogInput
 	}
+	if scope == AICostCatalogScope && snapshot != "" {
+		return PreparedOperatorModelCreation{}, ErrCatalogInput
+	}
 
 	return PreparedOperatorModelCreation{operator: operator, scope: scope, snapshot: snapshot, explicit: true, store: s,
 		price: PriceDraft{PublicModelID: ChannelModelID(scope, model), Capability: capability, DisplayName: model, Source: PriceSource{ModelID: model}},
@@ -265,8 +268,15 @@ func (p PreparedOperatorModelCreation) writeExplicitConfiguration(ctx context.Co
 	var current CurrentConfiguration
 	var previous CurrentConfiguration
 	var expectedSnapshot string
-	if edit.PriceMode != "follow" && edit.PriceMode != "" || edit.ExpectedCatalogSequence != 0 ||
-		edit.PricingRule != nil && (edit.PriceMode != "follow" || edit.MarkupPercent == nil) ||
+	priceMode := "follow"
+	if p.scope == AICostCatalogScope {
+		priceMode = AICostPlatformManualPrice
+		if !platformOwnedSpecification(specification) || p.snapshot != "" {
+			return current, ErrCatalogInput
+		}
+	}
+	if edit.PriceMode != priceMode && edit.PriceMode != "" || edit.ExpectedCatalogSequence != 0 ||
+		edit.PricingRule != nil && (edit.PriceMode != priceMode || edit.MarkupPercent == nil) ||
 		edit.PricingRule == nil && edit.MarkupPercent != nil {
 		return current, ErrCatalogInput
 	}
@@ -285,6 +295,17 @@ func (p PreparedOperatorModelCreation) writeExplicitConfiguration(ctx context.Co
 		if err := tx.QueryRow(ctx, `SELECT status FROM public.model_offerings WHERE id=$1 FOR UPDATE`, id).Scan(&status); err != nil {
 			return current, err
 		}
+		if p.scope == AICostCatalogScope {
+			var owned bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM public.model_offerings o
+				JOIN public.model_source_receipts r ON r.id=o.upstream_snapshot_id
+				WHERE o.id=$1 AND `+operatorAICostReceipt+`)`, id).Scan(&owned); err != nil {
+				return current, err
+			}
+			if !owned {
+				return current, ErrCurrentConfigurationConflict
+			}
+		}
 		if status != "unpublished" && status != "draft" && status != "retired" {
 			return current, ErrCurrentConfigurationConflict
 		}
@@ -292,6 +313,9 @@ func (p PreparedOperatorModelCreation) writeExplicitConfiguration(ctx context.Co
 	if id != "" && status != "retired" {
 		var legacyPriceID string
 		current, err = ReadCurrentConfiguration(ctx, tx, id)
+		if p.scope == AICostCatalogScope && (errors.Is(err, pgx.ErrNoRows) || err == nil && !platformOwnedSpecification(current.Specification)) {
+			return CurrentConfiguration{}, ErrCurrentConfigurationConflict
+		}
 		if errors.Is(err, pgx.ErrNoRows) {
 			legacyPriceID, current, err = ReadLegacyPriceForAdoption(ctx, tx, id)
 			if errors.Is(err, pgx.ErrNoRows) {

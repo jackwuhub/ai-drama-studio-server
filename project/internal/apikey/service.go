@@ -428,6 +428,16 @@ func ChargePostpayTx(ctx context.Context, tx pgx.Tx, userID, keyID string, charg
 // holds the job and wallet locks. This neither changes the configured limit nor
 // authorizes new requests: admission still checks the actual unadjusted limit.
 func ChargeAcceptedXiaoxiaoTx(ctx context.Context, tx pgx.Tx, userID, keyID string, charge wallet.Amount) error {
+	return chargeAcceptedLiability(ctx, tx, userID, keyID, charge)
+}
+
+// ChargeAcceptedAICostTx applies the same accepted-liability policy to an
+// AICost job; no new admissions or changes to the configured limit are allowed.
+func ChargeAcceptedAICostTx(ctx context.Context, tx pgx.Tx, userID, keyID string, charge wallet.Amount) error {
+	return chargeAcceptedLiability(ctx, tx, userID, keyID, charge)
+}
+
+func chargeAcceptedLiability(ctx context.Context, tx pgx.Tx, userID, keyID string, charge wallet.Amount) error {
 	if nilWriteQueryer(tx) || !validUUID(userID) || !validUUID(keyID) || charge.Sign() < 0 {
 		return ErrInvalid
 	}
@@ -489,7 +499,7 @@ func (s *Service) List(ctx context.Context, userID string, monthStart, nextMonth
 }
 
 // ModelUsage is deliberately limited to public dimensions and settled jobs;
-// it does not return upstream cost, private Skill text or raw prompts.
+// it does not return upstream cost, private prompts or raw input.
 type ModelUsage struct {
 	OfferingID     string `json:"offering_id"`
 	PublicModelID  string `json:"public_model_id"`

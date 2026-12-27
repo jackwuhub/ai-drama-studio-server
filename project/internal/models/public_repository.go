@@ -137,10 +137,10 @@ const publicCallNameFilter = ` AND o.id=(SELECT n.offering_id FROM public.model_
 func (r readRepository) listPublic(ctx context.Context, now time.Time, filter, input string) ([]publicModelRow, error) {
 	predicate := filter
 	if r.xiaoxiaoOnly {
-		predicate += ` AND o.channel_scope='channel:xiaoxiao'`
+		predicate += xiaoxiaoRuntimeScopeSQL(ctx, `o.channel_scope`)
 	}
 	// User-facing reads never fall back to an activation or review snapshot.
-	query := currentConfigurationPublicQuery(true) + ` AND c.specification->>'platform_owned'='true'` + predicate + publicModelOrder
+	query := currentConfigurationPublicQuery(ctx, true) + ` AND c.specification->>'platform_owned'='true'` + predicate + publicModelOrder
 	args := []any{now}
 	if filter != "" {
 		args = append(args, input)
