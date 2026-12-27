@@ -26,7 +26,8 @@ const page = ref(1)
 const selectedChannel = computed(() => channels.value.find(item => item.id === channel.value))
 const scope = computed(() => selectedChannel.value?.credential_scope)
 const xiaoxiao = computed(() => !!selectedChannel.value && isXiaoxiaoChannel(selectedChannel.value))
-const isConfiguredAICost = (item: UpstreamChannel) => item.id === 'aicost' && item.adapter === 'aicost' && item.credential_scope === AICOST_CHANNEL_SCOPE && item.configured === true
+const isAICostChannel = (item: UpstreamChannel) => item.id === 'aicost' && item.adapter === 'aicost' && item.credential_scope === AICOST_CHANNEL_SCOPE
+const isConfiguredAICost = (item: UpstreamChannel) => isAICostChannel(item) && item.configured === true
 const aicost = computed(() => !!selectedChannel.value && isConfiguredAICost(selectedChannel.value))
 const offeringsLoaded = computed(() => (aicost.value ? state.aicostOfferingsLoaded : state.defaultOfferingsLoaded) ?? state.upstreamOfferings != null)
 const publishedModels = computed(() => new Map((state.upstreamOfferings ?? []).filter(item => item.credential_scope === scope.value && item.status === 'published').map(item => [item.model_id, item])))
@@ -114,11 +115,13 @@ async function loadModels() {
 }
 onMounted(() => run(async () => {
   const { items } = await state.api.upstreamChannels()
-  channels.value = items.filter(item => isXiaoxiaoChannel(item) || isConfiguredAICost(item))
-  channel.value = channels.value.find(isXiaoxiaoChannel)?.id ?? channels.value[0]?.id ?? ''
+  channels.value = items.filter(item => isXiaoxiaoChannel(item) || isAICostChannel(item))
+  channel.value = channels.value.find(isXiaoxiaoChannel)?.id ?? channels.value.find(isConfiguredAICost)?.id ?? ''
   if (channel.value) await loadModels()
 }))
 function chooseChannel(value: string) {
+  const next = channels.value.find(item => item.id === value)
+  if (!next || (isAICostChannel(next) && !isConfiguredAICost(next))) return
   return run(async () => {
     channel.value = value; category.value = 'all'; search.value = ''
     candidates.value = []; snapshotStatus.value = undefined; snapshotAt.value = undefined
@@ -156,7 +159,7 @@ function continueConfiguration() {
       <a-alert v-if="aicost && snapshotStatus === 'pending'" type="info" show-icon message="首次目录同步尚未完成，可以稍后重新读取快照。" />
       <a-alert v-if="(xiaoxiao || aicost) && !offeringsLoaded && !busy" type="warning" show-icon message="未能读取平台上架状态，暂不能选择模型。" />
       <div class="picker-filters">
-        <a-select aria-label="渠道" placeholder="选择渠道" :value="selectedChannel?.id" :options="channels.map(item => ({ label: item.name, value: item.id }))" :disabled="busy" @change="chooseChannel" />
+        <a-select aria-label="渠道" placeholder="选择渠道" :value="selectedChannel?.id" :options="channels.map(item => ({ label: isAICostChannel(item) && !isConfiguredAICost(item) ? item.name + '（未配置凭据）' : item.name, value: item.id, disabled: isAICostChannel(item) && !isConfiguredAICost(item) }))" :disabled="busy" @change="chooseChannel" />
         <a-input v-model:value="search" aria-label="搜索可添加的模型" :placeholder="aicost ? '搜索候选模型 ID' : '搜索或输入模型 ID'" :maxlength="200" allow-clear />
         <a-button v-if="aicost && (error || !offeringsLoaded)" :disabled="busy" @click="run(loadModels)">重试</a-button>
         <a-button v-else-if="aicost && snapshotStatus === 'pending'" :disabled="busy" @click="run(loadModels)">重新读取</a-button>

@@ -30,8 +30,6 @@ func generationProgress(raw []byte) *GenerationProgress {
 	case "", "queued", "generating", "fetching_result", "reconciling":
 	case "caching_result":
 		p.CacheRequired = true
-	case "caching_retry":
-		p.CacheRequired, p.Percent = true, nil
 	default:
 		return nil
 	}

@@ -265,18 +265,18 @@ func TestBillingEvidenceRejectsInvalidIdentifiersBeforeNetwork(t *testing.T) {
 	}
 }
 
-func TestBillingStatusOnlyProjectsCurrentUnauthenticatedDisplayMetadata(t *testing.T) {
+func TestBillingStatusOnlyProjectsUnauthenticatedQuotaDivisor(t *testing.T) {
 	const shape = `{"success":true,"data":{"quota_per_unit":500000,"quota_display_type":"CNY","display_in_currency":true,"usd_exchange_rate":1,"custom_currency_exchange_rate":1.0000,"user":"secret-content"}}`
 	for _, tc := range []struct {
 		body string
 		want error
 	}{
 		{shape, nil},
-		{strings.Replace(shape, `"display_in_currency":true,`, "", 1), ErrResponse},
+		{`{"success":true,"data":{"quota_per_unit":500000}}`, nil},
+		{strings.Replace(shape, `"CNY"`, `"USD"`, 1), nil},
 		{strings.Replace(shape, `500000`, `0`, 1), ErrResponse},
-		{strings.Replace(shape, `1.0000`, `0`, 1), ErrResponse},
-		{strings.Replace(shape, `1.0000`, `"1"`, 1), ErrResponse},
-		{strings.Replace(shape, `1.0000`, `1e99999999`, 1), ErrResponse},
+		{strings.Replace(shape, `1.0000`, `7.2`, 1), nil},
+		{strings.Replace(shape, `1.0000`, `"ignored"`, 1), nil},
 	} {
 		c := billingPanelFixture(t, func(req *http.Request) (*http.Response, error) {
 			if req.URL.Path != "/api/status" || req.URL.RawQuery != "" {
@@ -288,7 +288,7 @@ func TestBillingStatusOnlyProjectsCurrentUnauthenticatedDisplayMetadata(t *testi
 		if !errors.Is(err, tc.want) {
 			t.Fatalf("unexpected status error: %v", err)
 		}
-		if err == nil && status != (BillingStatus{500000, "CNY", true, "1", "1.0000"}) {
+		if err == nil && status != (BillingStatus{QuotaPerUnit: 500000}) {
 			t.Fatalf("wrong metadata projection: %+v", status)
 		}
 	}

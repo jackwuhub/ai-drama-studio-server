@@ -176,6 +176,12 @@ def web_tools():
     raise ValueError("本机缺少 Node.js 24 和 pnpm 11，请先安装并加入 PATH")
 
 
+ACTIVE_AICOST_RELEASE_ENV = frozenset({
+    "AICOST_API_KEY",
+    "APP_ENABLE_AICOST_RUNTIME",
+})
+
+
 def load_release_env(config_dir, api_port):
     envfile = config_dir / APP_ENV_FILE
     if not envfile.is_file():
@@ -196,8 +202,9 @@ def load_release_env(config_dir, api_port):
         # New hosted links use the resource host. Keep custom origins intact.
         if key == "APP_TEMP_ASSET_ORIGIN" and value == "https://api.yuchuangworks.com":
             line = key + "=" + RESOURCE_ORIGIN
-        # Retired AICost settings must not be carried from a local env forward.
-        if key not in {"DB_HOST", "DB_HOST_PRIVATE"} and not key.startswith(("AICOST_", "APP_AICOST_")):
+        # Carry only current AICost settings; keep retired names excluded.
+        retired_aicost = key.startswith(("AICOST_", "APP_AICOST_")) and key not in ACTIVE_AICOST_RELEASE_ENV
+        if key not in {"DB_HOST", "DB_HOST_PRIVATE"} and not retired_aicost:
             release_lines.append(line.strip())
     if settings.get("HTTP_ADDR") != expected.partition("=")[2]:
         raise ValueError(f"{APP_ENV_FILE} 必须含 {expected}")

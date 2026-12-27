@@ -4,25 +4,12 @@ import (
 	"context"
 	"errors"
 	"io"
-	"log/slog"
 	"time"
 
 	"ai-drama-studio-server/internal/media"
 	"ai-drama-studio-server/internal/tempassets"
 	"ai-drama-studio-server/internal/upstreammedia"
 )
-
-const videoCacheAttemptLimit = 8 * time.Minute
-
-// Give larger files a wider window without removing the absolute deadline.
-// This is a delivery budget, not a minimum transfer speed.
-func videoTransferBudget(size int64) time.Duration {
-	if size <= 0 {
-		return 6 * time.Minute
-	}
-	seconds := min(size/(512<<10), int64((7*time.Minute-90*time.Second)/time.Second))
-	return 90*time.Second + time.Duration(seconds)*time.Second
-}
 
 func (s *Service) savePendingVideo(ctx context.Context, owner string, d dispatchRecord, o observedGeneration) error {
 	return s.updateDispatch(ctx, func(r repository) error {
@@ -102,28 +89,18 @@ func (s *Service) hostVideoResult(ctx context.Context, owner, job string, observ
 			case <-timer.C:
 			}
 		}
-		work, cancel := context.WithTimeout(ctx, videoCacheAttemptLimit)
-		started := time.Now()
-		attemptNumber := attempt + 1
-		slog.InfoContext(work, "video cache attempt started", "job_id", job, "attempt", attemptNumber)
+		work, cancel := context.WithTimeout(ctx, 3*time.Minute)
+		if attempt > 0 {
+			s.cacheProgress(work, job, nil)
+		}
 		reporter := cacheProgressReporter{parts: make([]cacheTransfer, 1), publish: func(p *float64) { s.cacheProgress(work, job, p) }}
 		transfer := media.WithDownloadProgress(work, func(downloaded, total int64) { reporter.update(0, downloaded, total) })
-		transfer = media.WithVideoTransferBudget(transfer, videoTransferBudget)
-		transfer = media.WithVideoProbeObserver(transfer, func(event media.VideoProbeEvent) {
-			slog.InfoContext(work, "video cache transport", "job_id", job, "attempt", attemptNumber,
-				"route", event.Route+1, "stage", event.Stage, "bytes", event.Bytes,
-				"total_bytes", event.Total, "protocol", event.Protocol, "elapsed_ms", event.Elapsed.Milliseconds())
-		})
 		var asset tempassets.Asset
-		var transferErr error
-		var downloadedAt time.Time
 		asset, err = s.ResultAssets.PutVideoStream(work, owner, job, func(dst io.Writer) error {
 			data, fetchErr := fetch(media.WithVideoDestination(transfer, dst))
 			if fetchErr != nil {
-				transferErr = fetchErr
 				return fetchErr
 			}
-			downloadedAt = time.Now()
 			// Older providers and test adapters still return a complete buffer.
 			if len(data) > 0 {
 				if media.ValidateVideo(data) != nil {
@@ -133,34 +110,14 @@ func (s *Service) hostVideoResult(ctx context.Context, owner, job string, observ
 			}
 			return fetchErr
 		})
-		attemptErr := work.Err()
 		cancel()
 		if err != nil {
-			s.retryCacheProgress(ctx, job)
-			reason := "storage_or_validation"
-			switch {
-			case errors.Is(err, upstreammedia.ErrVideoResultExpired):
-				reason = "source_expired"
-			case errors.Is(err, media.ErrVideoTransferIdle):
-				reason = "download_idle"
-			case errors.Is(err, media.ErrVideoTransferBudget), errors.Is(err, context.DeadlineExceeded), errors.Is(attemptErr, context.DeadlineExceeded):
-				reason = "download_timeout"
-			case errors.Is(err, context.Canceled), errors.Is(attemptErr, context.Canceled):
-				reason = "canceled"
-			case errors.Is(err, tempassets.ErrQuota):
-				reason = "storage_quota"
-			case transferErr != nil:
-				reason = "download_failed"
-			}
-			slog.WarnContext(ctx, "video cache attempt deferred", "job_id", job, "attempt", attemptNumber,
-				"reason", reason, "elapsed_ms", time.Since(started).Milliseconds())
+			s.cacheProgress(ctx, job, nil)
 		}
 		if errors.Is(err, upstreammedia.ErrVideoResultExpired) {
 			return err
 		}
 		if err == nil {
-			slog.InfoContext(ctx, "video cache stored", "job_id", job, "attempt", attemptNumber,
-				"elapsed_ms", time.Since(started).Milliseconds(), "publish_ms", time.Since(downloadedAt).Milliseconds())
 			observation.HostedURL = asset.URL
 			expiry := asset.ExpiresAt
 			observation.HostedExpires = &expiry

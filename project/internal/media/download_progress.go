@@ -33,26 +33,15 @@ func ObserveDownloadBody(ctx context.Context, resp *http.Response, body io.Reade
 // VideoDownloadBody attaches HTTP length metadata without observing reads.
 // Only the selected probe emits progress, after the other streams are discarded.
 func VideoDownloadBody(resp *http.Response) io.ReadCloser {
-	return &downloadLengthBody{ReadCloser: resp.Body, total: responseDownloadLength(resp), protocol: videoHTTPProtocol(resp)}
+	return &downloadLengthBody{ReadCloser: resp.Body, total: responseDownloadLength(resp)}
 }
 
 type downloadLengthBody struct {
 	io.ReadCloser
-	total    int64
-	protocol string
+	total int64
 }
 
-func (b *downloadLengthBody) downloadLength() int64    { return b.total }
-func (b *downloadLengthBody) downloadProtocol() string { return b.protocol }
-
-func videoHTTPProtocol(resp *http.Response) string {
-	switch resp.Proto {
-	case "HTTP/1.0", "HTTP/1.1", "HTTP/2.0", "HTTP/3.0":
-		return resp.Proto
-	default:
-		return ""
-	}
-}
+func (b *downloadLengthBody) downloadLength() int64 { return b.total }
 
 func responseDownloadLength(resp *http.Response) int64 {
 	// A compressed, partial or chunked representation gives no reliable

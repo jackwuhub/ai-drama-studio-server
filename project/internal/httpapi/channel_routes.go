@@ -36,9 +36,9 @@ func registerChannelEndpoints(group *gin.RouterGroup, xiaoxiaoConfigured bool, a
 		Scope      string `json:"credential_scope"`
 		Configured bool   `json:"configured"`
 	}
-	items := []summary{{"xiaoxiao", "笑笑", "xiaoxiao", models.XiaoxiaoCatalogScope, xiaoxiaoConfigured}}
-	if aicost != nil {
-		items = append(items, summary{"aicost", "AICost", "aicost", aicostScope, true})
+	items := []summary{
+		{"xiaoxiao", "笑笑", "xiaoxiao", models.XiaoxiaoCatalogScope, xiaoxiaoConfigured},
+		{"aicost", "AICost", "aicost", aicostScope, aicost != nil},
 	}
 	group.GET("", func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"items": items}) })
 	group.GET("/aicost/candidates", aicostCandidates(aicost))

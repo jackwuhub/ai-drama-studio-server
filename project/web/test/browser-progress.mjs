@@ -8,7 +8,7 @@ import vue from '@vitejs/plugin-vue'
 const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_MODULE ?? 'playwright')
 const root = fileURLToPath(new URL('..', import.meta.url))
 const fixture = `
-  import { createApp, h, reactive } from 'vue'
+  import { createApp, h } from 'vue'
   import '/src/styles/app.css'
   import '/src/styles/liquid-glass.css'
   import SmoothProgress from '/src/components/SmoothProgress.vue'

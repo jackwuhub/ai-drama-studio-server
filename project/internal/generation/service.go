@@ -164,7 +164,6 @@ func (s *Service) allowsRuntimeScope(scope string) bool {
 }
 
 type SubmitRequest struct {
-	recognitionKey                                              string
 	UserID, KeyID, ModelID, Capability, QuoteID, IdempotencyKey string
 	AcceptedModel                                               models.AcceptedModel `json:"-"` // ModelID remains the fingerprint input.
 	Body                                                        json.RawMessage

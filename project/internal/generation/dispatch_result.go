@@ -168,9 +168,6 @@ func (r repository) encodeObservation(ctx context.Context, o *observedGeneration
 				expiry = *o.HostedExpires
 			}
 		}
-		if o.HostedExpires != nil {
-			expiry = *o.HostedExpires
-		}
 		expiry = expiry.UTC().Truncate(time.Microsecond)
 		o.Expires = &expiry
 	}

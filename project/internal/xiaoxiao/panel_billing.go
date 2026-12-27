@@ -317,35 +317,21 @@ func findBillingEvidence[T any](read func(int) (PanelPage[T], error), validate f
 // BillingStatus is the current display configuration, not bill-date evidence.
 // Rates are exact JSON decimals, not floats. No wallet conversion is implied.
 type BillingStatus struct {
-	QuotaPerUnit               int64       `json:"quota_per_unit"`
-	QuotaDisplayType           string      `json:"quota_display_type"`
-	DisplayInCurrency          bool        `json:"display_in_currency"`
-	USDExchangeRate            json.Number `json:"usd_exchange_rate"`
-	CustomCurrencyExchangeRate json.Number `json:"custom_currency_exchange_rate"`
+	QuotaPerUnit int64 `json:"quota_per_unit"`
 }
 
 // BillingStatus queries the public endpoint on the panel origin without
-// sending the panel credential. Unknown display types are not CNY evidence.
+// sending the panel credential. The configured channel settles in CNY;
+// panel currency labels and display exchange rates are not billing inputs.
 func (c *PanelClient) BillingStatus(ctx context.Context) (BillingStatus, error) {
-	var wire struct {
-		QuotaPerUnit               int64           `json:"quota_per_unit"`
-		QuotaDisplayType           string          `json:"quota_display_type"`
-		DisplayInCurrency          *bool           `json:"display_in_currency"`
-		USDExchangeRate            json.RawMessage `json:"usd_exchange_rate"`
-		CustomCurrencyExchangeRate json.RawMessage `json:"custom_currency_exchange_rate"`
-	}
+	var wire BillingStatus
 	if err := c.getBilling(ctx, "/api/status", nil, &wire); err != nil {
 		return BillingStatus{}, err
 	}
-	usd, usdOK := validBillingRate(wire.USDExchangeRate)
-	custom, customOK := validBillingRate(wire.CustomCurrencyExchangeRate)
-	if wire.QuotaPerUnit <= 0 || !safeID.MatchString(wire.QuotaDisplayType) || wire.DisplayInCurrency == nil || !usdOK || !customOK {
+	if wire.QuotaPerUnit <= 0 {
 		return BillingStatus{}, ErrResponse
 	}
-	return BillingStatus{
-		QuotaPerUnit: wire.QuotaPerUnit, QuotaDisplayType: wire.QuotaDisplayType, DisplayInCurrency: *wire.DisplayInCurrency,
-		USDExchangeRate: usd, CustomCurrencyExchangeRate: custom,
-	}, nil
+	return wire, nil
 }
 
 // VerifyBillingAccess confirms that this credential can read the same private
@@ -355,21 +341,10 @@ func (c *PanelClient) VerifyBillingAccess(ctx context.Context) error {
 	return err
 }
 
-// CNYQuotaFactor is the conversion accepted by startup, the Worker and the
-// read-only check. An unsupported currency or exchange rate never enables billing.
+// CNYQuotaFactor is the number of upstream quota units per nominal yuan.
 func (s BillingStatus) CNYQuotaFactor() (uint64, bool) {
-	if !s.DisplayInCurrency || s.QuotaDisplayType != "CNY" || s.QuotaPerUnit <= 0 {
+	if s.QuotaPerUnit <= 0 {
 		return 0, false
-	}
-	for _, rate := range []json.Number{s.USDExchangeRate, s.CustomCurrencyExchangeRate} {
-		bounded, ok := validBillingRate([]byte(rate.String()))
-		if !ok {
-			return 0, false
-		}
-		value, ok := new(big.Rat).SetString(bounded.String())
-		if !ok || value.Cmp(big.NewRat(1, 1)) != 0 {
-			return 0, false
-		}
 	}
 	return uint64(s.QuotaPerUnit), true
 }
@@ -389,20 +364,6 @@ func (c *PanelClient) VerifiedQuotaPerCNY(ctx context.Context) (uint64, error) {
 		return 0, ErrResponse
 	}
 	return factor, nil
-}
-
-func validBillingRate(raw json.RawMessage) (json.Number, bool) {
-	raw = bytes.TrimSpace(raw)
-	// The status endpoint emits numeric decimals. Bound parsing work and reject
-	// exponents/quoted numbers instead of guessing an alternate wire shape.
-	if len(raw) == 0 || len(raw) > 32 || raw[0] < '0' || raw[0] > '9' || bytes.ContainsAny(raw, "eE") {
-		return "", false
-	}
-	value, ok := new(big.Rat).SetString(string(raw))
-	if !ok || value.Sign() <= 0 {
-		return "", false
-	}
-	return json.Number(raw), true
 }
 
 // BillingConsumptionForTask resolves an exact task to a wallet consumption

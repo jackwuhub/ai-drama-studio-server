@@ -1,0 +1,219 @@
+{
+  "environment": "local persistent test database",
+  "api_attempts": {
+    "edit": [
+      {
+        "case": "edit",
+        "status": 200,
+        "job_id": "c217bb60-25e7-4c13-82cc-5f37e0415082",
+        "fields": [
+          "status",
+          "task_id"
+        ],
+        "error_code": null,
+        "has_result_url": null
+      },
+      {
+        "case": "edit",
+        "status": 422,
+        "job_id": null,
+        "fields": [
+          "error"
+        ],
+        "error_code": "GENERATION_UNAVAILABLE",
+        "has_result_url": null
+      }
+    ],
+    "image-video": [
+      {
+        "case": "image-video",
+        "status": 202,
+        "job_id": "ae5204c2-5371-4aa8-a347-d8716cac786e",
+        "fields": [
+          "id",
+          "object",
+          "progress",
+          "status",
+          "task_id"
+        ],
+        "error_code": null,
+        "has_result_url": null
+      },
+      {
+        "case": "image-video",
+        "status": 422,
+        "job_id": null,
+        "fields": [
+          "error"
+        ],
+        "error_code": "INVALID_INPUT",
+        "has_result_url": null
+      }
+    ],
+    "image": [
+      {
+        "case": "image",
+        "status": 503,
+        "job_id": null,
+        "fields": [
+          "error"
+        ],
+        "error_code": "GENERATION_UNAVAILABLE",
+        "has_result_url": null
+      },
+      {
+        "case": "image",
+        "status": 503,
+        "job_id": null,
+        "fields": [
+          "error"
+        ],
+        "error_code": "GENERATION_UNAVAILABLE",
+        "has_result_url": null
+      },
+      {
+        "case": "image",
+        "status": 503,
+        "job_id": null,
+        "fields": [
+          "error"
+        ],
+        "error_code": "GENERATION_UNAVAILABLE",
+        "has_result_url": null
+      },
+      {
+        "case": "image",
+        "status": 200,
+        "job_id": "7d0bb4f5-2b33-4bd3-80c8-5747b8dfcf87",
+        "fields": [
+          "status",
+          "task_id"
+        ],
+        "error_code": null,
+        "has_result_url": null
+      }
+    ],
+    "text": [
+      {
+        "case": "text",
+        "status": 200,
+        "job_id": "755fdb2a-f0e6-46aa-90a7-2dcde0e73df3",
+        "fields": [
+          "choices",
+          "created",
+          "id",
+          "model",
+          "object",
+          "usage"
+        ],
+        "error_code": null,
+        "has_result_url": null
+      },
+      {
+        "case": "text",
+        "status": 404,
+        "job_id": null,
+        "fields": [
+          "error"
+        ],
+        "error_code": "model_not_found",
+        "has_result_url": null
+      }
+    ],
+    "video": [
+      {
+        "case": "video",
+        "status": 202,
+        "job_id": "280688f1-2362-4b8e-b1c7-c865ebdd8973",
+        "fields": [
+          "id",
+          "object",
+          "progress",
+          "status",
+          "task_id"
+        ],
+        "error_code": null,
+        "has_result_url": null
+      }
+    ]
+  },
+  "admitted_tasks": [
+    {
+      "case": "video",
+      "model": "muse-2",
+      "state": "succeeded",
+      "job_id": "280688f1-2362-4b8e-b1c7-c865ebdd8973",
+      "has_key": true,
+      "has_task": true,
+      "call_state": "succeeded",
+      "has_original": true,
+      "matches_amount": true,
+      "reconciliation": "matched",
+      "one_hour_window": true,
+      "original_matches": true,
+      "valid_net_ledger": true
+    },
+    {
+      "case": "text",
+      "model": "glm-5.3-flash",
+      "state": "succeeded",
+      "job_id": "755fdb2a-f0e6-46aa-90a7-2dcde0e73df3",
+      "has_key": true,
+      "has_task": false,
+      "call_state": "succeeded",
+      "has_original": true,
+      "matches_amount": true,
+      "reconciliation": "matched",
+      "one_hour_window": false,
+      "original_matches": true,
+      "valid_net_ledger": true
+    },
+    {
+      "case": "edit",
+      "model": "gpt-image-2.5-sunburst",
+      "state": "succeeded",
+      "job_id": "c217bb60-25e7-4c13-82cc-5f37e0415082",
+      "has_key": true,
+      "has_task": false,
+      "call_state": "succeeded",
+      "has_original": true,
+      "matches_amount": true,
+      "reconciliation": "matched",
+      "one_hour_window": true,
+      "original_matches": true,
+      "valid_net_ledger": true
+    },
+    {
+      "case": "video",
+      "model": "seedance2.6-aa-flash-720p",
+      "state": "succeeded",
+      "job_id": "ae5204c2-5371-4aa8-a347-d8716cac786e",
+      "has_key": true,
+      "has_task": true,
+      "call_state": "succeeded",
+      "has_original": true,
+      "matches_amount": true,
+      "reconciliation": "matched",
+      "one_hour_window": true,
+      "original_matches": true,
+      "valid_net_ledger": true
+    },
+    {
+      "case": "image",
+      "model": "gpt-image-2",
+      "state": "succeeded",
+      "job_id": "7d0bb4f5-2b33-4bd3-80c8-5747b8dfcf87",
+      "has_key": true,
+      "has_task": false,
+      "call_state": "succeeded",
+      "has_original": true,
+      "matches_amount": true,
+      "reconciliation": "matched",
+      "one_hour_window": true,
+      "original_matches": true,
+      "valid_net_ledger": true
+    }
+  ],
+  "image_public_call_name": "gpt-image-2-backup-01",
+  "media_result_url_get_http_status": 200
+}

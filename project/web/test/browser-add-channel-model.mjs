@@ -37,7 +37,7 @@ const state = reactive({
     return true
   },
   api:new Proxy({
-  upstreamChannels:async()=>({items:[channel, legacy, aicost]}),
+  upstreamChannels:async()=>({items:[channel, legacy, location.search.includes('unconfigured') ? { ...aicost, configured:false } : aicost]}),
    upstreamModelIDs:async()=>({model_ids:['test-model','same-model','H3满血版','castor-midjourney-v7','claude-haiku-4.5'],model_categories:{'test-model':'text','H3满血版':'video','castor-midjourney-v7':'image','claude-haiku-4.5':'text'}}),
   aicostCandidates:async()=>{
     if (++attempt === 1) throw new Error('候选目录暂不可用。'.repeat(12))
@@ -101,6 +101,15 @@ try {
     assert.equal(await page.evaluate(()=>window.configured.channel.id),'xiaoxiao')
     assert.equal(await page.evaluate(()=>window.configured.requestProtocol),'openai_chat')
     await page.close()
+
+    const unconfigured = await browser.newPage({ viewport:{width,height:850}, colorScheme })
+    await unconfigured.goto('http://127.0.0.1:' + server.httpServer.address().port + '/picker-check?unconfigured')
+    await unconfigured.getByLabel('渠道',{exact:true}).click()
+    const unavailable = unconfigured.locator('.ant-select-item-option').filter({hasText:'AICost（未配置凭据）'})
+    await unavailable.waitFor()
+    assert.match(await unavailable.getAttribute('class'), /ant-select-item-option-disabled/)
+    assert.deepEqual(await unconfigured.evaluate(()=>window.calls), ['upstreamChannels','upstreamModelIDs'])
+    await unconfigured.close()
 
     const candidate = await browser.newPage({ viewport:{width,height:850}, colorScheme, reducedMotion:'reduce' })
     const errors = []

@@ -107,8 +107,8 @@ func TestAICostCandidateRouteReadsTheConfiguredSnapshotOnly(t *testing.T) {
 func TestAICostCandidateRouteUnconfiguredAndDatabaseFailure(t *testing.T) {
 	router := testChannelEndpoints(false, nil)
 	if rec := requestChannel(router, http.MethodGet, channelsPath); rec.Code != http.StatusOK ||
-		rec.Body.String() != `{"items":[{"id":"xiaoxiao","name":"笑笑","adapter":"xiaoxiao","credential_scope":"channel:xiaoxiao","configured":false}]}` {
-		t.Fatalf("changed existing channel summary: %d %s", rec.Code, rec.Body)
+		rec.Body.String() != `{"items":[{"id":"xiaoxiao","name":"笑笑","adapter":"xiaoxiao","credential_scope":"channel:xiaoxiao","configured":false},{"id":"aicost","name":"AICost","adapter":"aicost","credential_scope":"channel:aicost","configured":false}]}` {
+		t.Fatalf("unexpected unconfigured channel summary: %d %s", rec.Code, rec.Body)
 	}
 	if rec := requestChannel(router, http.MethodGet, candidatesPath); rec.Code != http.StatusServiceUnavailable ||
 		!strings.Contains(rec.Body.String(), `"AICOST_NOT_CONFIGURED"`) {

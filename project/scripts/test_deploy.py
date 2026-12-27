@@ -110,6 +110,30 @@ class ReleaseEnvTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         load_release_env(config, 8080)
 
+    def test_release_carries_current_aicost_settings_without_enabling_by_default(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory)
+            env = config / APP_ENV_FILE
+            env.touch(mode=0o600)
+            base = ("HTTP_ADDR=127.0.0.1:8080\nDB_HOST_PRIVATE=private.example.org\n"
+                    "DB_NAME=app\nDB_USER=user\nDB_PASSWORD=test\n"
+                    "XIAOXIAO_API_KEY=fixture-xiaoxiao\nAICOST_API_KEY=fixture-aicost\n"
+                    "AICOST_QUOTA_PER_USD=500000\nAPP_AICOST_OLD_GROUP=retired\n")
+            env.write_text(base, encoding="utf-8")
+            rendered, _, _ = load_release_env(config, 8080)
+            self.assertIn(b"AICOST_API_KEY=fixture-aicost\n", rendered)
+            self.assertIn(b"XIAOXIAO_API_KEY=fixture-xiaoxiao\n", rendered)
+            self.assertNotIn(b"APP_ENABLE_AICOST_RUNTIME=", rendered)
+            self.assertNotIn(b"APP_AICOST_LEDGER_UNIT=", rendered)
+            self.assertNotIn(b"AICOST_QUOTA_PER_USD=", rendered)
+            self.assertNotIn(b"APP_AICOST_OLD_GROUP=", rendered)
+            enabled = base + "APP_ENABLE_AICOST_RUNTIME=1\nAPP_AICOST_LEDGER_UNIT=nominal_cny\n"
+            env.write_text(enabled, encoding="utf-8")
+            rendered, _, _ = load_release_env(config, 8080)
+            self.assertIn(b"APP_ENABLE_AICOST_RUNTIME=1\n", rendered)
+            self.assertNotIn(b"APP_AICOST_LEDGER_UNIT=", rendered)
+            self.assertEqual(env.read_text(encoding="utf-8"), enabled)
+
     def test_resource_origin_changes_only_in_release_copy(self):
         with tempfile.TemporaryDirectory() as directory:
             config = Path(directory)

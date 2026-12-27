@@ -28,8 +28,6 @@ const (
 	imageEditPath       = "/v1/images/edits"
 )
 
-var ErrImageResultValidation = errors.New("xiaoxiao image payload failed validation")
-
 // DownloadImageResult uses the supplier transport for fixed official origins and the
 // protected downloader for other hosts. Other hosts remain pinned
 // and credentialless. Redirects are never followed by the supplier client.
@@ -50,11 +48,7 @@ func (c *Client) DownloadImageResult(ctx context.Context, model, raw string, hos
 	}
 	req.Header.Set("Authorization", "Bearer "+c.token)
 	req.Header.Set("Accept", "image/png, image/jpeg, image/webp, image/gif")
-	transport := c.imageHTTP
-	if transport == nil {
-		transport = c.http
-	}
-	client := *transport
+	client := *c.http
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resp, err := client.Do(req)
 	if err != nil {
@@ -75,7 +69,7 @@ func (c *Client) DownloadImageResult(ctx context.Context, model, raw string, hos
 	}
 	actual, err := media.ValidateImage(data)
 	if err != nil || actual != declared {
-		return nil, "", errors.Join(ErrResponse, ErrImageResultValidation)
+		return nil, "", ErrResponse
 	}
 	return data, actual, nil
 }

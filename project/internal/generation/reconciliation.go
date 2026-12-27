@@ -124,8 +124,7 @@ func (s *Service) runMonitoredReconciliation(ctx context.Context, logger *slog.L
 			s.expireUnconfirmedSubmissions(ctx, logger, deadlineMonitor)
 		},
 		refresh: func(ctx context.Context, item pendingDispatch) {
-			work := context.WithValue(ctx, backgroundImageCacheKey{}, true)
-			if err := s.Refresh(work, item.UserID, "", item.JobID); err != nil {
+			if err := s.Refresh(ctx, item.UserID, "", item.JobID); err != nil {
 				// Never log arbitrary upstream errors, prompts, or credentials.
 				if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 					return

@@ -52,12 +52,10 @@ func (e HTTPErrorResponse) Unwrap() []error {
 }
 
 type Client struct {
-	token        string
-	http         *http.Client
-	imageHTTP    *http.Client
-	newVideoHTTP func() (*http.Client, error)
-	mediaHosts   []string
-	fetchMedia   mediaFetcher
+	token      string
+	http       *http.Client
+	mediaHosts []string
+	fetchMedia mediaFetcher
 }
 
 func (c *Client) String() string   { return "xiaoxiao.Client(redacted)" }
@@ -86,16 +84,7 @@ func NewClientWithMediaHosts(token string, hosts []string, wrap ...func(http.Rou
 	if err != nil {
 		return nil, err
 	}
-	imageHTTP, err := newHTTPClientWithOptions(wrap, true)
-	if err != nil {
-		return nil, err
-	}
-	var videoWrap []func(http.RoundTripper) http.RoundTripper
-	if len(wrap) > 0 {
-		videoWrap = []func(http.RoundTripper) http.RoundTripper{wrap[0]}
-	}
-	return &Client{token: token, mediaHosts: hosts, fetchMedia: downloadMedia, http: client, imageHTTP: imageHTTP,
-		newVideoHTTP: func() (*http.Client, error) { return newHTTPClientWithOptions(videoWrap, true) }}, nil
+	return &Client{token: token, mediaHosts: hosts, fetchMedia: downloadMedia, http: client}, nil
 }
 
 func validToken(token string) bool {
@@ -111,17 +100,8 @@ func validToken(token string) bool {
 }
 
 func newHTTPClient(wrap []func(http.RoundTripper) http.RoundTripper) (*http.Client, error) {
-	return newHTTPClientWithOptions(wrap, false)
-}
-
-func newHTTPClientWithOptions(wrap []func(http.RoundTripper) http.RoundTripper, imageDownload bool) (*http.Client, error) {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.Proxy = nil
-	if imageDownload {
-		// Keep the CDN's negotiated HTTP protocol but don't reuse a connection
-		// for another attempt. The API transport remains separate.
-		tr.DisableKeepAlives = true
-	}
 	client := &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	if len(wrap) > 0 && wrap[0] != nil {
 		client.Transport = wrap[0](client.Transport)
@@ -345,7 +325,7 @@ func requiresStatementIdentity(ctx context.Context) bool {
 // This only selects a lookup candidate; settlement still requires exact wallet evidence.
 var panelGatewayRequestID = regexp.MustCompile(`^[0-9]{23}[A-Za-z0-9]{16}$`)
 
-func panelIDFromGenericHeader(headers http.Header) string {
+func panelIDFromGenericHeader(headers http.Header) (id string, ambiguous bool) {
 	var exact string
 	for _, line := range headers.Values("X-Request-Id") {
 		for _, part := range strings.Split(line, ",") {
@@ -357,12 +337,12 @@ func panelIDFromGenericHeader(headers http.Header) string {
 				continue
 			}
 			if exact != "" && exact != id {
-				return ""
+				return "", true
 			}
 			exact = id
 		}
 	}
-	return exact
+	return exact, false
 }
 
 // Prefer the dedicated headers and never substitute a generic value when
@@ -382,10 +362,17 @@ func capturePanelRequestID(ctx context.Context, headers http.Header) string {
 	if exact != "" {
 		return upstream.CaptureLedgerRequestID(ctx, []string{exact})
 	}
+	// Non-streaming Chat can return the gateway trace and the panel ID as
+	// separate header values. Recognize the panel ID even for response-priced
+	// requests; requiring one raw header value discards both.
+	panelID, ambiguous := panelIDFromGenericHeader(headers)
+	if ambiguous {
+		return ""
+	}
+	if panelID != "" {
+		return upstream.CaptureLedgerRequestID(ctx, []string{panelID})
+	}
 	if requiresStatementIdentity(ctx) {
-		if exact := panelIDFromGenericHeader(headers); exact != "" {
-			return upstream.CaptureLedgerRequestID(ctx, []string{exact})
-		}
 		return ""
 	}
 	return upstream.CaptureLedgerRequestID(ctx, headers.Values("X-Request-Id"))

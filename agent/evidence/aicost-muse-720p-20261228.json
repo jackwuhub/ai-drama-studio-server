@@ -1,0 +1,42 @@
+{
+  "request_parameters": {
+    "resolution": "720p",
+    "seconds": 4
+  },
+  "environment": "isolated temporary database",
+  "result": {
+    "mode": "live",
+    "modality": "video",
+    "model": "muse-2",
+    "protocol": "openai_videos",
+    "post_attempts": 1,
+    "http_status": 200,
+    "response_fields": [
+      "data",
+      "id",
+      "progress",
+      "result_url",
+      "status",
+      "task_id"
+    ],
+    "request_id_captured": true,
+    "exact_header_match": true,
+    "task_id_captured": true,
+    "task_gets": 5,
+    "task_http_status": 200,
+    "task_status_category": "completed",
+    "original_bill_gets": 1,
+    "delivery_status": "delivered",
+    "settlement_status": "settled",
+    "direct_url": true,
+    "one_hour_expiry": true,
+    "provisional_posted": false,
+    "exact_original_confirmed": true,
+    "wallet_key_reconciled": true,
+    "unique_ledger_posting": true,
+    "replay_no_additional_get": true,
+    "adjustment": "none",
+    "transport_safety_blocks": 0,
+    "elapsed_seconds": 67
+  }
+}

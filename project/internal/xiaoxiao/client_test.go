@@ -80,6 +80,41 @@ func TestStatementIdentitySelectsOnlyUnambiguousPanelNumber(t *testing.T) {
 	}
 }
 
+func TestNonStreamingChatKeepsPanelIDWhenGatewayAlsoReturnsTrace(t *testing.T) {
+	const panel = "20261224021607965421750" + "12345678AbCdEfGh"
+	const other = "20261224021607965421750" + "12345678AbCdEfGi"
+	const trace = "1b9080e5782b85d2d09848369125ebe5"
+	for _, tc := range []struct {
+		name    string
+		headers []string
+		want    string
+	}{
+		{"separate headers", []string{trace, panel}, panel},
+		{"combined headers", []string{trace + ", " + panel}, panel},
+		{"two panel IDs", []string{trace, panel, other}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, strict := range []bool{false, true} {
+				c := fixtureClient(t, nil, func(req *http.Request) (*http.Response, error) {
+					assertAPIRequest(t, req, http.MethodPost, "/v1/chat/completions", "Bearer fixture-token")
+					resp := fixtureResponse(http.StatusOK, `{"object":"chat.completion","model":"gpt-6-sol","id":"result-only","choices":[{"message":{"role":"assistant","content":"OK"},"finish_reason":"stop"}],"usage":{"prompt_tokens":8,"completion_tokens":2,"total_tokens":10}}`)
+					resp.Header["X-Request-Id"] = tc.headers
+					return resp, nil
+				})
+				var observed string
+				ctx := upstream.WithLedgerRequestObserver(t.Context(), func(id string) { observed = id })
+				if strict {
+					ctx = WithStatementIdentity(ctx)
+				}
+				got, err := c.Native(ctx, []byte(`{"model":"gpt-6-sol","messages":[{"role":"user","content":"test"}],"stream":false}`), false, false, func([]byte) error { return nil })
+				if err != nil || !got.Complete || got.RequestID != tc.want || observed != tc.want {
+					t.Fatalf("strict=%t request=%q observed=%q complete=%t err=%v", strict, got.RequestID, observed, got.Complete, err)
+				}
+			}
+		})
+	}
+}
+
 func fixtureClient(t *testing.T, hosts []string, transport roundTripFunc) *Client {
 	t.Helper()
 	c, err := NewClientWithMediaHosts("fixture-token", hosts, func(http.RoundTripper) http.RoundTripper { return transport })
