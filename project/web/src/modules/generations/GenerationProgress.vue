@@ -29,9 +29,9 @@ const percent = computed(() => {
   const raw = progress?.percent
   if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0 || raw > 100) return undefined
   if (caching.value) {
-    // Only the new caching stage reports download bytes. Reserve 100% for delivery;
-    // the public formatter rounds to two decimals, so cap before formatting.
-    return progress?.stage === 'caching_result' ? Math.min(99.99, 50 + raw / 2) : undefined
+    // Zero means no bytes yet, not a measurable download. Hiding it keeps
+    // retries from flashing 50%. Reserve 100% for completed delivery.
+    return progress?.stage === 'caching_result' && raw > 0 ? Math.min(99.99, 50 + raw / 2) : undefined
   }
   if (status === 'settlement_pending') return undefined
   return progress?.cache_required === true ? raw / 2 : raw

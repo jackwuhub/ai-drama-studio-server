@@ -26,6 +26,28 @@ func TestOfficialImageDownloadsUseDedicatedSingleUseTransport(t *testing.T) {
 	}
 }
 
+func TestOfficialVideoProbesHaveIndependentProtocolNegotiatingPools(t *testing.T) {
+	c, err := NewClient("fixture-key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := c.newVideoHTTP()
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := c.newVideoHTTP()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Transport == second.Transport || first.Transport == c.http.Transport || second.Transport == c.http.Transport || first.Transport == c.imageHTTP.Transport {
+		t.Fatal("official video probes share a connection pool")
+	}
+	tr := first.Transport.(*http.Transport)
+	if tr.Proxy != nil || !tr.DisableKeepAlives || !tr.ForceAttemptHTTP2 || tr.Protocols != nil {
+		t.Fatal("official video probes must avoid proxies and preserve negotiated HTTPS protocols")
+	}
+}
+
 func TestMediaErrorRetainsExplicitTaskIdentity(t *testing.T) {
 	c := fixtureClient(t, nil, func(req *http.Request) (*http.Response, error) {
 		return fixtureResponse(http.StatusUnprocessableEntity, `{"task_id":"task_123","error":{"code":"invalid","message":"invalid input"}}`), nil

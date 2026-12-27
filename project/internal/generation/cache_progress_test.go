@@ -1,6 +1,9 @@
 package generation
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 func TestCacheTransferPercentUsesAllKnownBytes(t *testing.T) {
 	tests := []struct {
@@ -12,6 +15,7 @@ func TestCacheTransferPercentUsesAllKnownBytes(t *testing.T) {
 		{"restarted transfer", []cacheTransfer{{0, 100}, {50, 100}}, 25},
 		{"unknown length", []cacheTransfer{{60, 100}, {40, -1}}, -1},
 		{"unstarted part", []cacheTransfer{{60, 100}, {}}, -1},
+		{"known length without bytes", []cacheTransfer{{0, 100}}, -1},
 		{"inconsistent total", []cacheTransfer{{120, 100}}, -1},
 		{"fully read", []cacheTransfer{{100, 100}}, 100},
 	}
@@ -41,5 +45,18 @@ func TestCacheProgressReporterClearsUnknownAndThrottlesWrites(t *testing.T) {
 	r.update(0, 5, 100)
 	if len(reports) != 3 || reports[0] != 20 || reports[1] != -1 || reports[2] != 5 {
 		t.Fatalf("reports = %v", reports)
+	}
+}
+
+func TestVideoTransferBudgetScalesAndIsBounded(t *testing.T) {
+	for size, want := range map[int64]time.Duration{
+		-1:        6 * time.Minute,
+		3 << 20:   96 * time.Second,
+		100 << 20: 290 * time.Second,
+		256 << 20: 7 * time.Minute,
+	} {
+		if got := videoTransferBudget(size); got != want {
+			t.Errorf("size %d: %v want %v", size, got, want)
+		}
 	}
 }

@@ -52,11 +52,12 @@ func (e HTTPErrorResponse) Unwrap() []error {
 }
 
 type Client struct {
-	token      string
-	http       *http.Client
-	imageHTTP  *http.Client
-	mediaHosts []string
-	fetchMedia mediaFetcher
+	token        string
+	http         *http.Client
+	imageHTTP    *http.Client
+	newVideoHTTP func() (*http.Client, error)
+	mediaHosts   []string
+	fetchMedia   mediaFetcher
 }
 
 func (c *Client) String() string   { return "xiaoxiao.Client(redacted)" }
@@ -89,7 +90,12 @@ func NewClientWithMediaHosts(token string, hosts []string, wrap ...func(http.Rou
 	if err != nil {
 		return nil, err
 	}
-	return &Client{token: token, mediaHosts: hosts, fetchMedia: downloadMedia, http: client, imageHTTP: imageHTTP}, nil
+	var videoWrap []func(http.RoundTripper) http.RoundTripper
+	if len(wrap) > 0 {
+		videoWrap = []func(http.RoundTripper) http.RoundTripper{wrap[0]}
+	}
+	return &Client{token: token, mediaHosts: hosts, fetchMedia: downloadMedia, http: client, imageHTTP: imageHTTP,
+		newVideoHTTP: func() (*http.Client, error) { return newHTTPClientWithOptions(videoWrap, true) }}, nil
 }
 
 func validToken(token string) bool {

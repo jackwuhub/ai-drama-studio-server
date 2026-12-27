@@ -42,6 +42,10 @@ func TestGenerationCacheProgressProjection(t *testing.T) {
 	if p == nil || !p.CacheRequired || p.Percent == nil || *p.Percent != 60 {
 		t.Fatalf("missing measured cache progress: %+v", p)
 	}
+	retry := generationProgress([]byte(`{"stage":"caching_retry","updated_at":"2026-12-19T00:00:00Z","percent":60}`))
+	if retry == nil || !retry.CacheRequired || retry.Percent != nil {
+		t.Fatalf("retry must clear the prior attempt's percentage: %+v", retry)
+	}
 }
 
 func TestUserProgressProductionProjectionsAreClosed(t *testing.T) {

@@ -83,7 +83,7 @@ func TestVideoDownloadProgressReportsOnlySelectedBytes(t *testing.T) {
 			if want := (progressBytes{int64(len(data)), total}); progress[len(progress)-1] != want {
 				t.Fatalf("size=%d wanted %v, got %v", len(data), want, progress)
 			}
-			if first := progress[0]; first != (progressBytes{int64(min(len(data), videoProbeBytes)), total}) {
+			if first := progress[0]; first != (progressBytes{int64(min(len(data), videoProbeLargeSampleBytes)), total}) {
 				t.Fatalf("first event must include one selected prefix: %v", progress)
 			}
 			for i := 1; i < len(progress); i++ {

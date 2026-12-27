@@ -83,7 +83,17 @@ func (c *Client) openOfficialVideo(ctx context.Context, raw string) (io.ReadClos
 	}
 	req.Header.Set("Authorization", "Bearer "+c.token)
 	req.Header.Set("Accept", "video/mp4")
-	client := *c.http
+	req.Header.Set("Accept-Encoding", "identity")
+	transferClient := c.http
+	if c.newVideoHTTP != nil {
+		// Each route owns a fresh connection pool, including when negotiated
+		// HTTP/2 supports multiplexing. Never borrow the control API pool.
+		transferClient, err = c.newVideoHTTP()
+		if err != nil {
+			return nil, ErrTransport
+		}
+	}
+	client := *transferClient
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resp, err := client.Do(req)
 	if err != nil {

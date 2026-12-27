@@ -79,9 +79,7 @@ func (s *Service) cacheImageOutputs(ctx context.Context, owner, job string, sour
 	s.cacheProgress(ctx, job, nil)
 	defer func() {
 		if resultErr != nil {
-			work, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
-			defer cancel()
-			s.cacheProgress(work, job, nil)
+			s.retryCacheProgress(ctx, job)
 		}
 	}()
 	links := make([]string, len(sources))

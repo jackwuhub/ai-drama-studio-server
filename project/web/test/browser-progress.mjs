@@ -8,7 +8,7 @@ import vue from '@vitejs/plugin-vue'
 const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_MODULE ?? 'playwright')
 const root = fileURLToPath(new URL('..', import.meta.url))
 const fixture = `
-  import { createApp, h } from 'vue'
+  import { createApp, h, reactive } from 'vue'
   import '/src/styles/app.css'
   import '/src/styles/liquid-glass.css'
   import SmoothProgress from '/src/components/SmoothProgress.vue'
@@ -17,6 +17,8 @@ const fixture = `
   document.documentElement.setAttribute('data-workspace-glass', '')
   document.documentElement.setAttribute('data-theme', theme)
   const task = (progress, extra = {}) => ({ status: 'running', type: 'video', delivery_status: 'pending', progress, ...extra })
+  const polled = reactive(task({ stage: 'caching_result', percent: 60 }, { type: 'image' }))
+  window.pushProgress = (progress, extra = {}) => Object.assign(polled, { progress }, extra)
   const tasks = [
     ['generation', task({ stage: 'generating', cache_required: true, percent: 80 })],
     ['caching', task({ stage: 'caching_result', cache_required: true, percent: 60 })],
@@ -26,6 +28,7 @@ const fixture = `
     ['delivered', task({ stage: 'caching_result', cache_required: true }, { status: 'settlement_pending', delivery_status: 'delivered' })],
     ['without-cache', task({ stage: 'generating', cache_required: false, percent: 80 }, { type: 'text' })],
     ['failed-cache', task({ stage: 'caching_result', cache_required: true, percent: 60 }, { status: 'failed', delivery_status: 'failed' })],
+    ['polled', polled],
   ]
   createApp({ render: () => h('main', { class: 'pro-content', style: 'padding: 24px' }, [
     h(SmoothProgress, { percent: 60, label: '生成进度' }),
@@ -74,6 +77,23 @@ try {
       }
       assert.equal(await page.locator('#failed-cache').innerText(), '交付失败')
       assert.equal(await page.locator('#failed-cache').getByRole('progressbar').count(), 0)
+      const polled = page.locator('#polled')
+      for (const [stage, raw, label, percent, delivery] of [
+        ['caching_result', 60, '正在缓存结果', '80'],
+        ['caching_retry', 60, '正在重试下载', null],
+        ['caching_retry', undefined, '正在重试下载', null],
+        ['caching_result', 0, '正在缓存结果', null],
+        ['caching_result', undefined, '正在缓存结果', null],
+        ['caching_result', 24, '正在缓存结果', '62'],
+        ['caching_retry', undefined, '已完成', '100', 'delivered'],
+      ]) {
+        await page.evaluate(({ stage, raw, delivery }) => {
+          window.pushProgress({ stage, percent: raw }, delivery ? { delivery_status: delivery } : {})
+        }, { stage, raw, delivery })
+        assert.equal(await polled.getByRole('progressbar', { name: label }).getAttribute('aria-valuenow'), percent)
+        assert.deepEqual(await polled.locator('.progress-label > span').allTextContents(), percent === null ? [label] : [label, `${percent}%`])
+        assert.ok(await polled.locator('.generation-progress').evaluate(el => el.scrollWidth <= el.clientWidth))
+      }
       const style = await known.evaluate(el => {
         const css = getComputedStyle(el)
         return { shadow: css.boxShadow, image: css.backgroundImage, width: el.getBoundingClientRect().width }

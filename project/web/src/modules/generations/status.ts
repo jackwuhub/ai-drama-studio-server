@@ -66,7 +66,8 @@ export function taskDeliveryLabel(status?: TaskDeliveryStatus) {
 type DeliveryTask = { status: string; delivery_status?: TaskDeliveryStatus; progress?: GenerationProgress }
 
 export function isCachingResult(progress?: GenerationProgress) {
-  return progress?.stage === 'caching_result' || (progress?.stage === 'fetching_result' && progress.cache_required === true)
+  return progress?.stage === 'caching_result' || progress?.stage === 'caching_retry' ||
+    (progress?.stage === 'fetching_result' && progress.cache_required === true)
 }
 
 export function taskDeliveryProgressLabel(task: DeliveryTask, delivered = task.delivery_status === 'delivered') {
@@ -75,6 +76,7 @@ export function taskDeliveryProgressLabel(task: DeliveryTask, delivered = task.d
   if (task.status === 'submit_unknown') return generationStatusLabel(task.status)
   if (task.delivery_status === 'unconfirmed') return taskDeliveryLabel('unconfirmed')
   if (task.status === 'failed' || task.status === 'expired') return generationStatusLabel(task.status)
+  if (task.progress?.stage === 'caching_retry') return '正在重试下载'
   if (isCachingResult(task.progress)) return '正在缓存结果'
   if (task.status === 'settlement_pending' || (task.status === 'succeeded' &&
     (task.delivery_status === 'pending' || task.progress?.cache_required === true))) return taskDeliveryLabel('pending')

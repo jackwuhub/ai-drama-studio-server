@@ -12,6 +12,12 @@ func (s *Service) cacheProgress(ctx context.Context, job string, percent *float6
 	s.writeProgress(ctx, job, taskProgress{Stage: "caching_result", CacheRequired: true, Percent: percent, UpdatedAt: time.Now().UTC()})
 }
 
+func (s *Service) retryCacheProgress(ctx context.Context, job string) {
+	work, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	defer cancel()
+	s.writeProgress(work, job, taskProgress{Stage: "caching_retry", CacheRequired: true, UpdatedAt: time.Now().UTC()})
+}
+
 type cacheTransfer struct{ downloaded, total int64 }
 
 type cacheProgressReporter struct {
@@ -46,7 +52,7 @@ func cacheTransferPercent(parts []cacheTransfer) *float64 {
 		downloaded += float64(part.downloaded)
 		total += float64(part.total)
 	}
-	if total == 0 {
+	if total == 0 || downloaded == 0 {
 		return nil
 	}
 	percent := downloaded / total * 100
