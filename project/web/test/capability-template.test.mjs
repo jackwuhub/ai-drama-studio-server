@@ -6,6 +6,13 @@ import { compileScript, parse } from 'vue/compiler-sfc'
 import { createRenderer, defineComponent, h, nextTick } from 'vue'
 import { ApiClient, ApiError } from '../src/api/client.ts'
 
+test('known Seedance alias is video-only and retains exact-contract safeguards', () => {
+  const source = readFileSync(new URL('../src/modules/model-diagnostics/AddChannelModelModal.vue', import.meta.url), 'utf8')
+  assert.match(source, /exactXiaoxiaoVideoAliases = new Set\(\['seedance-2\.5-480p'\]\)/)
+  assert.match(source, /if \(exactXiaoxiaoVideoAliases\.has\(row\.model_id\)\) return 'video'/)
+  assert.match(source, /xiaoxiaoVideoContract\(row\.catalog, row\.model_id, 'openai_videos'\)/)
+})
+
 test('capability client keeps versioned saving and compatibility validation on the operator API', async () => {
   const calls = []
   const api = new ApiClient('admin', async (path, init) => {

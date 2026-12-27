@@ -16,6 +16,9 @@ const choices = ref<PickerCatalogModel[]>([])
 const search = ref(''), selected = ref('')
 const busy = ref(false), error = ref('')
 const types = { text: '文本', image: '图片', video: '视频', other: '待确认' }
+// This exact public alias is known to be a video. Do not infer any price or
+// execution contract from its similarly named catalog models.
+const exactXiaoxiaoVideoAliases = new Set(['seedance-2.5-480p'])
 const categories = { all: '全部', ...types }
 const categoryKeys = Object.keys(categories) as (keyof typeof categories)[]
 const category = ref<keyof typeof categories>('all')
@@ -46,6 +49,7 @@ const rows = computed(() => {
 const modelType = (row: Parameters<typeof pickerModelType>[0]) => {
   const saved = pickerModelType(row)
   if (saved !== 'other' || !xiaoxiao.value) return saved
+  if (exactXiaoxiaoVideoAliases.has(row.model_id)) return 'video'
   if (xiaoxiaoVideoContract(row.catalog, row.model_id, 'openai_videos')) return 'video'
   return row.catalog?.type ?? 'other'
 }
