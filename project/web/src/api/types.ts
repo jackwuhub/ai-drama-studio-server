@@ -372,6 +372,9 @@ export interface PricingRule {
   per_1000_output?: string
   per_1000_cache_read?: string
   per_1000_cache_write?: string
+  per_1000000_uncached_input?: string
+  per_1000000_cache_read?: string
+  per_1000000_cache_write?: string
   per_1000000_input?: string
   per_1000000_output?: string
   media_prices?: { fields: string[]; rows: { values: Record<string, string>; rate: string }[] }

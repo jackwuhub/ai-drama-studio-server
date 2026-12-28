@@ -30,6 +30,10 @@ const priceDraft = computed({ get: () => fixedRule.value,
   set: (rule: PricingRule) => { fixedRule.value = rule; priceTouched.value = true } })
 function acceptPriceSuggestion(rule: PricingRule) { fixedRule.value = rule }
 function normalizedPrice(rule: PricingRule): PricingRule {
+  if (rule.unit === 'token' && rule.per_1000000_uncached_input !== undefined) {
+    return { ...rule, per_1000000_cache_read: rule.per_1000000_cache_read || rule.per_1000000_uncached_input,
+      per_1000000_cache_write: rule.per_1000000_cache_write || rule.per_1000000_uncached_input }
+  }
   if (rule.unit !== 'token' || rule.per_1000_uncached_input === undefined) return rule
   return { ...rule, per_1000_cache_read: rule.per_1000_cache_read || rule.per_1000_uncached_input,
     per_1000_cache_write: rule.per_1000_cache_write || rule.per_1000_uncached_input }
@@ -41,11 +45,13 @@ function pricingInput() {
 const priceDraftValid = computed(() => {
   const rule = priceDraft.value
   const rates = rule.media_prices ? rule.media_prices.rows.map(row => row.rate)
-    : rule.unit === 'token' ? (rule.per_1000_uncached_input !== undefined
+    : rule.unit === 'token' ? (rule.per_1000000_uncached_input !== undefined
+      ? [rule.per_1000000_uncached_input, rule.per_1000000_output, rule.per_1000000_cache_read || rule.per_1000000_uncached_input, rule.per_1000000_cache_write || rule.per_1000000_uncached_input]
+      : rule.per_1000_uncached_input !== undefined
       ? [rule.per_1000_uncached_input, rule.per_1000_output, rule.per_1000_cache_read || rule.per_1000_uncached_input, rule.per_1000_cache_write || rule.per_1000_uncached_input]
       : [rule.per_1000000_input, rule.per_1000000_output])
     : [rule.unit === 'second' ? rule.per_second : rule.unit === 'image' ? rule.per_image : rule.per_request]
-  const validRate = (v?: string) => !!v && (rule.unit === 'token' && rule.per_1000_uncached_input === undefined
+  const validRate = (v?: string) => !!v && (rule.unit === 'token' && (rule.per_1000_uncached_input === undefined || rule.per_1000000_uncached_input !== undefined)
     ? /^(0|[1-9][0-9]{0,13})(\.[0-9]{1,14})?$/.test(v)
     : /^(0|[1-9][0-9]*)(\.[0-9]{1,6})?$/.test(v))
   const media = rule.media_prices
@@ -123,7 +129,7 @@ watch(() => props.offering?.offering_id, () => {
 function displaySavedPrice(rule: PricingRule): PricingRule {
   const trimRate = (value: string) => value.includes('.') ? value.replace(/0+$/, '').replace(/\.$/, '') : value
   const result = { ...rule }
-  const fields = ['per_request', 'per_image', 'per_second', 'per_1000_uncached_input', 'per_1000_output',
+  const fields = ['per_request', 'per_image', 'per_second', 'per_1000000_uncached_input', 'per_1000000_cache_read', 'per_1000000_cache_write', 'per_1000_uncached_input', 'per_1000_output',
     'per_1000_cache_read', 'per_1000_cache_write', 'per_1000000_input', 'per_1000000_output'] as const
   for (const field of fields) if (result[field] !== undefined) result[field] = trimRate(result[field]!)
   if (rule.media_prices) result.media_prices = { ...rule.media_prices,

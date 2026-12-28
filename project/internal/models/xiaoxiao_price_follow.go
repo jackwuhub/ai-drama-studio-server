@@ -165,8 +165,12 @@ func xiaoxiaoFollowRule(base pricing.Rule, markup string) (pricing.Rule, bool) {
 	result := base
 	media := base.MediaPrices
 	result.MediaPrices = nil
-	if base.IsTwoRateToken() {
-		for _, dst := range []*string{&result.Per1000000Input, &result.Per1000000Output} {
+	if base.IsTwoRateToken() || base.IsFourRateMillionToken() {
+		fields := []*string{&result.Per1000000Input, &result.Per1000000Output}
+		if base.IsFourRateMillionToken() {
+			fields = []*string{&result.Per1000000UncachedInput, &result.Per1000000Output, &result.Per1000000CacheRead, &result.Per1000000CacheWrite}
+		}
+		for _, dst := range fields {
 			amount, _ := new(big.Rat).SetString(*dst)
 			amount.Mul(amount, factor)
 			decimal := amount.FloatString(14)
@@ -240,7 +244,7 @@ func equalXiaoxiaoRules(a, b pricing.Rule) bool {
 		return false
 	}
 	b, ok = xiaoxiaoFollowRule(b, "0")
-	return ok && reflect.DeepEqual(a, b)
+	return ok && reflect.DeepEqual(a.MillionTokenRates(), b.MillionTokenRates())
 }
 
 func xiaoxiaoPolicyRule(raw json.RawMessage) *pricing.Rule {

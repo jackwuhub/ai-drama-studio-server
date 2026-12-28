@@ -124,3 +124,24 @@ func TestQuoteVersionAndSpecificationBound(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestFourRateMillionTokens(t *testing.T) {
+	legacy := Rule{Unit: Token, Per1000UncachedInput: "0.00016", Per1000Output: "0.0008", Per1000CacheRead: "0.000008", Per1000CacheWrite: "0.0002"}
+	rule := legacy.MillionTokenRates()
+	want := Rule{Unit: Token, Per1000000UncachedInput: "0.16", Per1000000Output: "0.8", Per1000000CacheRead: "0.008", Per1000000CacheWrite: "0.2"}
+	if rule != want || !rule.IsFourRateMillionToken() {
+		t.Fatalf("conversion: %+v", rule)
+	}
+	usage := Usage{UncachedInput: 1000000, Output: 1000000, CacheRead: 1000000, CacheWrite: 1000000}
+	for _, r := range []Rule{legacy, rule} {
+		got, err := Calculate(r, usage)
+		if err != nil || got.String() != "1.168000" {
+			t.Fatalf("charge: %s %v", got.String(), err)
+		}
+	}
+	mixed := rule
+	mixed.Per1000Output = "1"
+	if _, err := Calculate(mixed, usage); !errors.Is(err, ErrRule) {
+		t.Fatalf("mixed units accepted: %v", err)
+	}
+}

@@ -302,7 +302,7 @@ func TestOperatorAICostPriceDraftDerivesExactRule(t *testing.T) {
 			input := PriceDraftInput{SnapshotID: testCatalogSnapshotID, ModelID: tc.model, DisplayName: "Model",
 				Capability: tc.capability, AICostBilling: &billing}
 			draft, err := (CatalogStore{repository: repo}).SaveOperatorPriceDraft(context.Background(), testCatalogOperatorID, tc.model, input)
-			if err != nil || draft.Rule != tc.rule || repo.savedInput.Group != billing.Group || draft.Source.Group != billing.Group ||
+			if err != nil || draft.Rule != tc.rule.MillionTokenRates() || repo.savedInput.Group != billing.Group || draft.Source.Group != billing.Group ||
 				!reflect.DeepEqual(draft.Source.AICostBilling, &billing) || string(draft.Source.Specification) != tc.spec ||
 				(tc.capability == "video_generation") != (draft.Source.VideoDurationPolicy == videoduration.PolicyVersion) {
 				t.Fatalf("unexpected derived draft: %+v %v", draft, err)
@@ -639,7 +639,7 @@ func TestUnifiedMarkupDraftSelectsEachModelsCheapestGroupBeforeRounding(t *testi
 			draft, err := store.SaveOperatorPriceDraft(t.Context(), testCatalogOperatorID, tc.model, PriceDraftInput{
 				SnapshotID: testCatalogSnapshotID, ModelID: tc.model,
 			})
-			if err != nil || draft.Rule != tc.rule || draft.Source.ModelID != tc.model || draft.Source.Group != tc.group {
+			if err != nil || draft.Rule != tc.rule.MillionTokenRates() || draft.Source.ModelID != tc.model || draft.Source.Group != tc.group {
 				t.Fatalf("draft = %+v, error = %v; want group %q and rule %+v", draft, err, tc.group, tc.rule)
 			}
 			billing := draft.Source.AICostBilling

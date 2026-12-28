@@ -224,7 +224,7 @@ func TestXiaoxiaoPriceEvidenceExactTokenRates(t *testing.T) {
 	}
 	text := evidence["glm-5.3-flash"]
 	want := pricing.Rule{Unit: pricing.Token, Per1000UncachedInput: "0.000088", Per1000Output: "0.00031", Per1000CacheRead: "0.000001", Per1000CacheWrite: "0"}
-	if !xiaoxiaoHasExecutablePrice(text) || text.BaseRule == nil || *text.BaseRule != want {
+	if !xiaoxiaoHasExecutablePrice(text) || text.BaseRule == nil || *text.BaseRule != want.MillionTokenRates() {
 		t.Fatalf("text = %+v, want rule %+v", text, want)
 	}
 }

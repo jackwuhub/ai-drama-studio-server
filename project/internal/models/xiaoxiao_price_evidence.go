@@ -1430,5 +1430,5 @@ func xiaoxiaoTokenEvidence(raw, description string) (pricing.Rule, string) {
 		rates[dimension] = price
 	}
 	return pricing.Rule{Unit: pricing.Token, Per1000UncachedInput: rates["输入"], Per1000Output: rates["输出"],
-		Per1000CacheRead: rates["缓存读"], Per1000CacheWrite: rates["缓存写"]}, ""
+		Per1000CacheRead: rates["缓存读"], Per1000CacheWrite: rates["缓存写"]}.MillionTokenRates(), ""
 }

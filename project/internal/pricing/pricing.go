@@ -9,6 +9,7 @@ import (
 	"math/big"
 	"reflect"
 	"regexp"
+	"strings"
 	"time"
 
 	"ai-drama-studio-server/internal/wallet"
@@ -38,23 +39,58 @@ const (
 // Historical token prices use four separate per-thousand rates.
 // The ledger-only Tiered marker has no local prices.
 type Rule struct {
-	Unit                 Unit            `json:"unit"`
-	PerRequest           string          `json:"per_request,omitempty"`
-	PerImage             string          `json:"per_image,omitempty"`
-	PerSecond            string          `json:"per_second,omitempty"`
-	Per1000UncachedInput string          `json:"per_1000_uncached_input,omitempty"`
-	Per1000Output        string          `json:"per_1000_output,omitempty"`
-	Per1000CacheRead     string          `json:"per_1000_cache_read,omitempty"`
-	Per1000CacheWrite    string          `json:"per_1000_cache_write,omitempty"`
-	Per1000000Input      string          `json:"per_1000000_input,omitempty"`
-	Per1000000Output     string          `json:"per_1000000_output,omitempty"`
-	MediaPrices          *MediaPrices    `json:"media_prices,omitempty"`
-	AdditivePrices       *AdditivePrices `json:"additive_prices,omitempty"`
-	submissionFee        string          // Resolved per-request surcharge, never persisted.
+	Unit                    Unit            `json:"unit"`
+	PerRequest              string          `json:"per_request,omitempty"`
+	PerImage                string          `json:"per_image,omitempty"`
+	PerSecond               string          `json:"per_second,omitempty"`
+	Per1000UncachedInput    string          `json:"per_1000_uncached_input,omitempty"`
+	Per1000Output           string          `json:"per_1000_output,omitempty"`
+	Per1000CacheRead        string          `json:"per_1000_cache_read,omitempty"`
+	Per1000CacheWrite       string          `json:"per_1000_cache_write,omitempty"`
+	Per1000000UncachedInput string          `json:"per_1000000_uncached_input,omitempty"`
+	Per1000000CacheRead     string          `json:"per_1000000_cache_read,omitempty"`
+	Per1000000CacheWrite    string          `json:"per_1000000_cache_write,omitempty"`
+	Per1000000Input         string          `json:"per_1000000_input,omitempty"`
+	Per1000000Output        string          `json:"per_1000000_output,omitempty"`
+	MediaPrices             *MediaPrices    `json:"media_prices,omitempty"`
+	AdditivePrices          *AdditivePrices `json:"additive_prices,omitempty"`
+	submissionFee           string          // Resolved per-request surcharge, never persisted.
 }
 
 // IsTiered reports whether r is a ledger-only marker with no local rates.
 func (r Rule) IsTiered() bool { return r == (Rule{Unit: Tiered}) }
+
+// MillionTokenRates converts a legacy four-rate rule without changing its value.
+// Historical rules remain readable and are never rewritten in place.
+func (r Rule) MillionTokenRates() Rule {
+	if r.Unit != Token || r.Per1000UncachedInput == "" || r.Per1000000UncachedInput != "" {
+		return r
+	}
+	convert := func(value string) string {
+		if value == "" {
+			return ""
+		}
+		n, ok := new(big.Rat).SetString(value)
+		if !ok {
+			return ""
+		}
+		n.Mul(n, big.NewRat(1000, 1))
+		return strings.TrimRight(strings.TrimRight(n.FloatString(14), "0"), ".")
+	}
+	r.Per1000000UncachedInput, r.Per1000000Output = convert(r.Per1000UncachedInput), convert(r.Per1000Output)
+	r.Per1000000CacheRead, r.Per1000000CacheWrite = convert(r.Per1000CacheRead), convert(r.Per1000CacheWrite)
+	r.Per1000UncachedInput, r.Per1000Output, r.Per1000CacheRead, r.Per1000CacheWrite = "", "", "", ""
+	return r
+}
+
+// IsFourRateMillionToken uses independent per-million rates for all token dimensions.
+func (r Rule) IsFourRateMillionToken() bool {
+	return r.Per1000000UncachedInput != "" && r.Per1000000Output != "" &&
+		r.Per1000000CacheRead != "" && r.Per1000000CacheWrite != "" &&
+		r == (Rule{Unit: Token, Per1000000UncachedInput: r.Per1000000UncachedInput,
+			Per1000000Output: r.Per1000000Output, Per1000000CacheRead: r.Per1000000CacheRead,
+			Per1000000CacheWrite: r.Per1000000CacheWrite})
+}
 
 // IsTwoRateToken reports whether the rule has exactly the per-million fields.
 // These prices cover aggregate input (including cached tokens once) and output.
@@ -151,6 +187,9 @@ func validRule(r Rule) bool {
 	r.MediaPrices = nil
 	r.AdditivePrices = nil
 	r.submissionFee = ""
+	if r.Per1000000UncachedInput != "" || r.Per1000000CacheRead != "" || r.Per1000000CacheWrite != "" {
+		return r.IsFourRateMillionToken()
+	}
 	if r.Per1000000Input != "" || r.Per1000000Output != "" {
 		return r.IsTwoRateToken()
 	}
@@ -199,7 +238,10 @@ func Calculate(r Rule, u Usage) (wallet.Amount, error) {
 	case Second:
 		items = []chargeItem{{u.Seconds, r.PerSecond, 1}}
 	case Token:
-		if r.IsTwoRateToken() {
+		if r.IsFourRateMillionToken() {
+			items = []chargeItem{{u.UncachedInput, r.Per1000000UncachedInput, 1_000_000}, {u.Output, r.Per1000000Output, 1_000_000},
+				{u.CacheRead, r.Per1000000CacheRead, 1_000_000}, {u.CacheWrite, r.Per1000000CacheWrite, 1_000_000}}
+		} else if r.IsTwoRateToken() {
 			input := u.UncachedInput + u.CacheRead
 			if input < u.UncachedInput || input+u.CacheWrite < input {
 				return wallet.Amount{}, ErrUsage

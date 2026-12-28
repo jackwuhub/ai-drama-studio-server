@@ -328,7 +328,7 @@ func TestRecordTextPublicationEvidence(t *testing.T) {
 				t.Fatalf("reviewed constraints changed: %s", got)
 			}
 			maximum, err := pricing.Calculate(rule, pricing.Usage{UncachedInput: 1000, Output: 1000, CacheRead: 1000, CacheWrite: 1000})
-			if err != nil || tx.inserted[20] != maximum.String() || !strings.Contains(tx.inserted[21].(string), "每千 token 积分") {
+			if err != nil || tx.inserted[20] != maximum.String() || !strings.Contains(tx.inserted[21].(string), "每百万 Token 积分") {
 				t.Fatalf("recorded maximum=%v, public pricing=%v, calculate error=%v", tx.inserted[20], tx.inserted[21], err)
 			}
 		})

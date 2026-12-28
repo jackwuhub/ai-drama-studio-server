@@ -552,7 +552,7 @@ func (p AICostUSDPricing) pricingRuleForEstimate(uplift *big.Rat, roundEstimate 
 	if err := validateListingRule(rule); err != nil {
 		return pricing.Rule{}, fmt.Errorf("%w: exceeds platform price bounds", ErrAICostPoints)
 	}
-	return rule, nil
+	return rule.MillionTokenRates(), nil
 }
 
 func validateListingRule(rule pricing.Rule) error {
@@ -562,9 +562,17 @@ func validateListingRule(rule pricing.Rule) error {
 		}
 		return pricing.ErrRule
 	}
+	if rule.Per1000000UncachedInput != "" {
+		if rule.Per1000000CacheRead == "" {
+			rule.Per1000000CacheRead = "0"
+		}
+		if rule.Per1000000CacheWrite == "" {
+			rule.Per1000000CacheWrite = "0"
+		}
+	}
 	// This local copy exists only to validate the shape and known rates. The
 	// saved rule retains omitted fields; charging still validates it strictly.
-	if rule.Unit == pricing.Token && rule.Per1000000Input == "" && rule.Per1000000Output == "" {
+	if rule.Unit == pricing.Token && rule.Per1000000Input == "" && rule.Per1000000Output == "" && rule.Per1000000UncachedInput == "" {
 		if rule.Per1000CacheRead == "" {
 			rule.Per1000CacheRead = "0"
 		}

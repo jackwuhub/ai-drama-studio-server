@@ -8,7 +8,7 @@ export function textListingPrice(offering: UpstreamOffering) {
   const rule = offering.pricing_rule
   const tiered = offering.published_tiered_estimate
   const saved = rule?.unit === 'token' && !tiered
-    ? (isInputOutputPrice(rule) ? inputOutputPriceFields : priceFields.token.slice(0, 2))
+    ? (rule.per_1000000_uncached_input !== undefined ? millionCachePriceFields.slice(0, 2) : isInputOutputPrice(rule) ? inputOutputPriceFields : priceFields.token.slice(0, 2))
       .map(field => nonnegativeRate(displayPriceRate(field, rule[field])))
     : (offering.status === 'published' && tiered && publicPriceView({ unit: 'tiered', rule: '', tiered_estimate: tiered }).rates.length
       ? [nonnegativeRate(tiered.points)] : [])
@@ -42,6 +42,7 @@ function savedTextListingMarkup(offering: UpstreamOffering, tiered: boolean) {
 }
 
 export type PriceField = Exclude<keyof PricingRule, 'unit' | 'media_prices' | 'additive_prices'>
+export const millionCachePriceFields = ['per_1000000_uncached_input', 'per_1000000_output', 'per_1000000_cache_read', 'per_1000000_cache_write'] as const
 export const inputOutputPriceFields = ['per_1000000_input', 'per_1000000_output'] as const
 export const priceFields: Record<PricingUnit, PriceField[]> = {
   request: ['per_request'], image: ['per_image'], second: ['per_second'],
@@ -50,12 +51,13 @@ export const priceFields: Record<PricingUnit, PriceField[]> = {
 }
 
 export function isInputOutputPrice(rule?: PricingRule) {
-  return rule?.unit === 'token' && inputOutputPriceFields.every(field => rule[field] !== undefined) &&
+  return rule?.unit === 'token' && rule.per_1000000_uncached_input === undefined && inputOutputPriceFields.every(field => rule[field] !== undefined) &&
     priceFields.token.every(field => rule[field] === undefined)
 }
 
 export function availablePriceFields(rule?: PricingRule): readonly PriceField[] {
   if (!rule) return []
+  if (rule.per_1000000_uncached_input !== undefined) return millionCachePriceFields.filter(field => rule[field] !== undefined)
   return isInputOutputPrice(rule) ? inputOutputPriceFields : (priceFields[rule.unit] ?? []).filter(field => rule[field] !== undefined)
 }
 
@@ -64,10 +66,11 @@ export const priceFieldLabels: Record<DisplayPriceField, string> = {
   per_request: '每次', per_image: '每张', per_second: '每秒',
   per_1000_uncached_input: '未缓存输入 / 百万 Token', per_1000_output: '输出 / 百万 Token',
   per_1000_cache_read: '缓存读取 / 百万 Token', per_1000_cache_write: '缓存写入 / 百万 Token',
+  per_1000000_uncached_input: '未缓存输入 / 百万 Token', per_1000000_cache_read: '缓存读取 / 百万 Token', per_1000000_cache_write: '缓存写入 / 百万 Token',
   per_1000000_input: '输入（含缓存） / 百万 Token', per_1000000_output: '输出 / 百万 Token',
   tiered_sample: '每百万 Token 示例',
 }
-const tokenPriceFields = new Set<DisplayPriceField>(priceFields.token)
+const tokenPriceFields = new Set<DisplayPriceField>(priceFields.token.filter(field => field !== 'per_1000000_output'))
 
 // Only change the display basis. Saved rules and upstream rates stay per 1,000 Token.
 export function displayPriceRate(field: DisplayPriceField, value: number): number
@@ -144,6 +147,7 @@ export function currentModelPriceEstimate(configuration: Pick<OperatorModelConfi
     }
     if (preview.tiered_sample) return makeRow('tiered_sample', preview.tiered_sample.points)
     const rule = preview.upstream_rates
+    if (rule?.per_1000000_uncached_input !== undefined) return millionCachePriceFields.flatMap(field => makeRow(field, rule[field]))
     if (rule) return priceFields[rule.unit].flatMap(field => makeRow(field, rule[field]))
   }
   if (!offering || !configuration.markup_percent) return []

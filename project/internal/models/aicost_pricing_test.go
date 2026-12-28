@@ -76,7 +76,7 @@ func TestAICostTextTokenUSDPricing(t *testing.T) {
 	}
 	rule, err := price.ToPricingRule()
 	want := pricing.Rule{Unit: pricing.Token, Per1000UncachedInput: "0.000800", Per1000Output: "0.001600", Per1000CacheRead: "0.000200", Per1000CacheWrite: "0.001000"}
-	if err != nil || rule != want {
+	if err != nil || rule != want.MillionTokenRates() {
 		t.Fatalf("convert text: rule=%+v err=%v", rule, err)
 	}
 	if _, err := DecodeAICostUSDPricing(raw, "g", 0); !errors.Is(err, ErrAICostPricing) {
@@ -117,7 +117,7 @@ func TestPartialAICostEstimateCanListButCannotPriceUnknownUsage(t *testing.T) {
 	}
 	billing := AICostBilling{QuotaPerUSD: 500000, MarkupPercent: "0"}
 	rule, group, err := billing.lowestPricingRule(raw, "1")
-	if err != nil || group != "g" || rule.Per1000CacheRead == "" || rule.Per1000CacheWrite != "" || validateListingRule(rule) != nil {
+	if err != nil || group != "g" || rule.Per1000000CacheRead == "" || rule.Per1000000CacheWrite != "" || validateListingRule(rule) != nil {
 		t.Fatalf("partial estimate was rejected or invented a cache price: %+v %s %v", rule, group, err)
 	}
 	if _, err := pricing.Calculate(rule, pricing.Usage{CacheWrite: 1}); err == nil {
@@ -190,7 +190,7 @@ func TestAICostTokenChannelMarkup(t *testing.T) {
 	billing := AICostBilling{Group: "g", QuotaPerUSD: 250000, EvidenceReference: "reviewed-test", ChannelMarkups: map[string]string{"g": "12.5"}}
 	rule, err := billing.pricingRule(raw)
 	want := pricing.Rule{Unit: pricing.Token, Per1000UncachedInput: "0.001800", Per1000Output: "0.003600", Per1000CacheRead: "0.000450", Per1000CacheWrite: "0.002250"}
-	if err != nil || rule != want {
+	if err != nil || rule != want.MillionTokenRates() {
 		t.Fatalf("got rule %+v, err=%v, want %+v", rule, err, want)
 	}
 }
@@ -274,7 +274,7 @@ func TestAICostLowestPricingRule(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			billing := AICostBilling{Group: "ignored", QuotaPerUSD: tc.quota}
 			rule, group, err := billing.lowestPricingRule([]byte(tc.raw), "1.25")
-			if err != nil || group != tc.wantGroup || rule != tc.wantRule {
+			if err != nil || group != tc.wantGroup || rule != tc.wantRule.MillionTokenRates() {
 				t.Fatalf("group=%q rule=%+v err=%v, want group=%q rule=%+v", group, rule, err, tc.wantGroup, tc.wantRule)
 			}
 		})
