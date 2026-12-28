@@ -88,8 +88,7 @@ func TestXiaoxiaoModelIDCachePG(t *testing.T) {
 		t.Fatalf("unexpected notices: %+v", notices)
 	}
 	fields := notices[1].Fields
-	if len(fields) != 2 || fields[0].Field != "description" || string(fields[0].Before) != `"原说明"` || string(fields[0].After) != `"新说明"` ||
-		fields[1].Field != "pricing_cny" || string(fields[1].Before) != "0.25" || string(fields[1].After) != "0.35" {
+	if len(fields) != 1 || fields[0].Field != "pricing_cny" || string(fields[0].Before) != "0.25" || string(fields[0].After) != "0.35" {
 		t.Fatalf("unexpected field changes: %+v", fields)
 	}
 	got, err = store.ReadXiaoxiaoModelIDs(ctx)

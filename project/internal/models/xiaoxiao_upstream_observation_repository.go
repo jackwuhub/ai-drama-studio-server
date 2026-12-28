@@ -78,10 +78,9 @@ func diffXiaoxiaoUpstreamModels(before, after map[string]map[string]json.RawMess
 			kind = "removed"
 		}
 		fields := make([]CatalogFieldChange, 0)
-		for _, name := range xiaoxiaoObservedFields {
-			if !equalCatalogJSON(old[name], next[name]) {
-				fields = append(fields, CatalogFieldChange{Field: name, Before: old[name], After: next[name]})
-			}
+		// Other metadata remains in the baseline without generating notices.
+		if !equalCatalogJSON(old["pricing_cny"], next["pricing_cny"]) {
+			fields = append(fields, CatalogFieldChange{Field: "pricing_cny", Before: old["pricing_cny"], After: next["pricing_cny"]})
 		}
 		if kind != "changed" || len(fields) > 0 {
 			changes = append(changes, CatalogModelChange{SourceScope: XiaoxiaoCatalogScope, ModelID: id, Kind: kind, Fields: fields})
@@ -152,7 +151,9 @@ func (s CatalogStore) ObserveXiaoxiaoUpstreamCatalog(ctx context.Context, ids []
 
 func readXiaoxiaoUpstreamNotices(ctx context.Context, tx pgx.Tx) ([]CatalogModelChange, error) {
 	rows, err := tx.Query(ctx, `SELECT id::text,model_id,kind,fields,observed_at FROM public.xiaoxiao_upstream_change_notices
-		WHERE acknowledged_at IS NULL ORDER BY observed_at DESC,model_id,id`)
+		WHERE acknowledged_at IS NULL AND
+		  (kind IN ('added','removed') OR (kind='changed' AND fields @> '[{"field":"pricing_cny"}]'::jsonb))
+		ORDER BY observed_at DESC,model_id,id`)
 	if err != nil {
 		return nil, err
 	}

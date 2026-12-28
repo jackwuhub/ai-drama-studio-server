@@ -355,6 +355,47 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(run.call_args_list[0].kwargs["env"]["GOTOOLCHAIN"], "local")
         self.assertIn("--offline", run.call_args_list[1].args[0])
 
+    def test_deploy_go_cache_is_private_and_removed_only_after_activation(self):
+        cfg = {"ssh_user": "deploy", "ssh_host": "test.example.org", "ssh_port": 22,
+               "deploy_dir": "/srv/test", "linux_arch": "amd64", "service_name": "test", "api_port": 8080}
+        for failure in (None, "build", "activation"):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory:
+                caches = []
+
+                def build(*args, **kwargs):
+                    cache = kwargs["go_cache"]
+                    caches.append(cache)
+                    (cache / "compiled").write_text("cache", encoding="utf-8")
+                    if failure == "build":
+                        raise ValueError("build failed")
+                    return Path("release.tar.gz")
+
+                def activate(*args):
+                    if failure == "activation":
+                        raise ValueError("activation failed")
+
+                with patch("deploy.ROOT", Path(directory)), patch.object(sys, "argv", ["deploy.py", "deploy-api", "--version", VERSION]), \
+                        patch.multiple("deploy", load_config=Mock(return_value=cfg),
+                                       load_release_env=Mock(return_value=(b"env", "db.internal", 5432)),
+                                       validate_release_secrets=Mock(), load_nginx=Mock(return_value={}),
+                                       verify_publish_source=Mock(return_value=HEAD), run_remote_script=Mock(),
+                                       build_package=Mock(side_effect=build), require_clean_head=Mock(),
+                                       release_to_server=Mock(side_effect=activate), record_release=Mock(),
+                                       release_inventory=Mock()):
+                    if failure:
+                        with self.assertRaisesRegex(ValueError, "failed"):
+                            main()
+                    else:
+                        main()
+                self.assertEqual(len(caches), 1)
+                self.assertEqual(caches[0].exists(), failure is not None)
+
+    def test_go_build_uses_explicit_deploy_cache(self):
+        with patch("deploy.go_tool", return_value="go"), patch("deploy.run") as run:
+            build_release({"linux_arch": "amd64"}, Path("/private/stage"), "api",
+                          go_cache=Path("/private/deploy-cache"))
+        self.assertEqual(run.call_args.kwargs["env"]["GOCACHE"], "/private/deploy-cache")
+
 
 class GitReleaseTests(unittest.TestCase):
     tag = f"refs/tags/{VERSION}"

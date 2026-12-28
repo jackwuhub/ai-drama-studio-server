@@ -51,7 +51,7 @@ try {
       await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/notice-test?theme=${appearance}`)
       await page.getByRole('button',{name:/更新提醒/}).click()
       const dialog = page.getByRole('dialog',{name:'更新提醒'})
-      await dialog.getByText('上游目录移除',{exact:true}).waitFor()
+      await dialog.getByText('移除',{exact:true}).waitFor()
       await dialog.getByText('gone-video',{exact:true}).click()
       await dialog.getByText('previous model',{exact:true}).waitFor()
       await dialog.getByText('h3-video-flex',{exact:true}).click()

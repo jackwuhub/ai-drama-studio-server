@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math/big"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -30,9 +31,31 @@ type Service struct {
 }
 
 func New(repo *Repository, dir string) *Service { return &Service{Repo: repo, dir: dir} }
+
+// NextVersion suggests the next patch; an explicit version can also be older.
+func NextVersion(current string) (string, error) {
+	if current == "" {
+		return "0.1.0", nil
+	}
+	if !versionPattern.MatchString(current) || len(current) > 64 {
+		return "", ErrInvalid
+	}
+	core, _, _ := strings.Cut(current, "-")
+	parts := strings.Split(core, ".")
+	patch, ok := new(big.Int).SetString(parts[2], 10)
+	if !ok {
+		return "", ErrInvalid
+	}
+	parts[2] = patch.Add(patch, big.NewInt(1)).String()
+	next := strings.Join(parts, ".")
+	if len(next) > 64 {
+		return "", ErrInvalid
+	}
+	return next, nil
+}
 func (s *Service) Upload(ctx context.Context, version, arch, filename, notes string, file io.Reader) (Release, error) {
 	var empty Release
-	if !versionPattern.MatchString(version) || len(version) > 64 || (arch != "amd64" && arch != "arm64") || len(notes) > 16000 {
+	if (version != "" && !versionPattern.MatchString(version)) || len(version) > 64 || (arch != "amd64" && arch != "arm64") || len(notes) > 16000 {
 		return empty, ErrInvalid
 	}
 	if filepath.Base(filename) != filename || len(filename) > 160 || strings.ContainsAny(filename, "\\\r\n\x00") {
@@ -92,7 +115,7 @@ func (s *Service) Upload(ctx context.Context, version, arch, filename, notes str
 			}
 		}
 		var err error
-		r, err = create(ctx, tx, r)
+		r, err = replace(ctx, tx, r)
 		return err
 	})
 	if err != nil {
@@ -160,22 +183,6 @@ func (s *Service) File(ctx context.Context, id string) (Release, *os.File, error
 		return r, nil, err
 	}
 	return s.openFile(r)
-}
-
-func (s *Service) SetStatus(ctx context.Context, id, status string) (Release, error) {
-	if status != "published" && status != "withdrawn" {
-		return Release{}, ErrInvalid
-	}
-	if status == "published" {
-		r, err := s.Repo.Get(ctx, id)
-		if err != nil {
-			return r, err
-		}
-		if err := s.verifyFile(r); err != nil {
-			return r, err
-		}
-	}
-	return s.Repo.SetStatus(ctx, id, status)
 }
 
 func (s *Service) openFile(r Release) (Release, *os.File, error) {

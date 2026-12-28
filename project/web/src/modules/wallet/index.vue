@@ -8,7 +8,7 @@ import TableAction from '../../components/TableAction.vue'
 import { formatBusinessPercent } from '../../shared/business-number.ts'
 import { canonicalPoints } from '../../shared/points'
 import type { WorkspaceState } from '../../workspace/use-workspace'
-import { taskSettlementLabel } from '../generations/status'
+import { taskDeliveryProgressLabel, taskSettlementLabel } from '../generations/status'
 import { mediaParameterRows, requestMode, usageSummary } from './usage-presentation'
 const props = defineProps<{ state: WorkspaceState }>()
 const historyHeading = ref<HTMLElement>()
@@ -133,12 +133,15 @@ const taskTypes: Record<string, string> = { text: '文本', image: '图片', ima
        <template #message>当前仅查看指定 API Key 的积分明细</template>
       <template #action><a-button size="small" :disabled="state.busy" @click="state.clearConsumptionFocus">查看全部</a-button></template>
     </a-alert>
-    <a-table :data-source="state.consumptionItems" :loading="state.busy && !state.consumptionItems.length" :pagination="false" row-key="job_id" :scroll="state.consumptionItems.length ? { x: 958 } : undefined" table-layout="fixed">
+    <a-table :data-source="state.consumptionItems" :loading="state.busy && !state.consumptionItems.length" :pagination="false" row-key="job_id" :scroll="state.consumptionItems.length ? { x: 1060 } : undefined" table-layout="fixed">
       <template #emptyText>{{ state.busy ? '正在读取…' : '暂无消耗记录' }}</template>
       <a-table-column key="called_at" title="时间" :width="166"><template #default="{ record }">{{ state.formatTime(record.called_at) }}</template></a-table-column>
       <a-table-column key="key_alias" title="令牌" :width="108" ellipsis><template #default="{ record }">{{ record.key_alias || '非 Key 调用' }}</template></a-table-column>
       <a-table-column key="model" title="模型">
         <template #default="{ record }"><span class="model-label"><ModelIcon v-if="record.model || record.icon" :model-id="record.model" :upstream="record.icon" />{{ record.model || '未命名模型' }}</span></template>
+      </a-table-column>
+      <a-table-column key="task_status" title="任务状态" :width="102">
+        <template #default="{ record }"><a-tag>{{ taskDeliveryProgressLabel(record) }}</a-tag></template>
       </a-table-column>
       <a-table-column key="request_mode" title="请求方式" :width="80"><template #default="{ record }">{{ requestMode(record) }}</template></a-table-column>
       <a-table-column key="usage" title="用量" :width="150"><template #default="{ record }">
@@ -163,6 +166,7 @@ const taskTypes: Record<string, string> = { text: '文本', image: '图片', ima
           <a-descriptions-item label="令牌">{{ currentConsumption.key_alias || '非 Key 调用' }}</a-descriptions-item>
           <a-descriptions-item label="模型">{{ currentConsumption.model || '未命名模型' }}</a-descriptions-item>
           <a-descriptions-item label="任务类型">{{ taskTypes[currentConsumption.type] ?? currentConsumption.type }}</a-descriptions-item>
+          <a-descriptions-item label="任务状态">{{ taskDeliveryProgressLabel(currentConsumption) }}</a-descriptions-item>
           <a-descriptions-item v-if="requestMode(currentConsumption, '')" label="请求方式">{{ requestMode(currentConsumption) }}</a-descriptions-item>
           <a-descriptions-item v-if="usageSummary(currentConsumption, '')" label="用量">{{ usageSummary(currentConsumption) }}</a-descriptions-item>
           <a-descriptions-item v-if="currentConsumption.task_seconds != null" label="任务耗时">{{ duration(currentConsumption.task_seconds) }}</a-descriptions-item>

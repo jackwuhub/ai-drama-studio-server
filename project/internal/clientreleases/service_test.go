@@ -47,3 +47,17 @@ func TestOpenFileChecksHashAndSize(t *testing.T) {
 		}
 	}
 }
+
+func TestNextVersion(t *testing.T) {
+	for current, want := range map[string]string{
+		"": "0.1.0", "1.9.9": "1.9.10", "2.0.0-beta.1": "2.0.1",
+	} {
+		got, err := NextVersion(current)
+		if err != nil || got != want {
+			t.Errorf("NextVersion(%q) = %q, %v; want %q", current, got, err, want)
+		}
+	}
+	if _, err := NextVersion("invalid"); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("invalid version: %v", err)
+	}
+}

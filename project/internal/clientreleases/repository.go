@@ -10,7 +10,6 @@ import (
 )
 
 var ErrNotFound = errors.New("client release not found")
-var ErrConflict = errors.New("client release already exists")
 
 type Release struct {
 	ID           string     `json:"id"`
@@ -42,23 +41,38 @@ func scan(row scanner) (Release, error) {
 	}
 	return r, err
 }
-func (r *Repository) Create(ctx context.Context, v Release) (Release, error) {
-	return create(ctx, r.db, v)
-}
 
 type querier interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }
 
-func create(ctx context.Context, db querier, v Release) (Release, error) {
-	row := db.QueryRow(ctx, `INSERT INTO public.client_releases (id,version,platform,architecture,filename,sha256,size_bytes,notes,status,published_at)
- VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'published',now()) ON CONFLICT (version,platform,architecture) DO NOTHING RETURNING `+columns,
-		v.ID, v.Version, v.Platform, v.Architecture, v.Filename, v.SHA256, v.Size, v.Notes)
-	result, err := scan(row)
-	if errors.Is(err, ErrNotFound) {
-		return result, ErrConflict
+func replace(ctx context.Context, tx pgx.Tx, v Release) (Release, error) {
+	// Serialize replacements for an architecture even when its first slot is empty.
+	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", "client-release-slot:"+v.Platform+":"+v.Architecture); err != nil {
+		return Release{}, err
 	}
-	return result, err
+	old, err := scan(tx.QueryRow(ctx, "SELECT "+columns+" FROM public.client_releases WHERE platform=$1 AND architecture=$2 FOR UPDATE", v.Platform, v.Architecture))
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return Release{}, err
+	}
+	if v.Version == "" {
+		v.Version, err = NextVersion(old.Version)
+		if err != nil {
+			return Release{}, err
+		}
+	}
+	if old.ID != "" {
+		if _, err := tx.Exec(ctx, "INSERT INTO public.client_release_retired_blobs (sha256) VALUES ($1) ON CONFLICT DO NOTHING", old.SHA256); err != nil {
+			return Release{}, err
+		}
+	}
+	return scan(tx.QueryRow(ctx, `INSERT INTO public.client_releases
+ (id,version,platform,architecture,filename,sha256,size_bytes,notes,status,published_at)
+ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'published',now())
+ ON CONFLICT (platform,architecture) DO UPDATE SET id=EXCLUDED.id,version=EXCLUDED.version,
+ filename=EXCLUDED.filename,sha256=EXCLUDED.sha256,size_bytes=EXCLUDED.size_bytes,notes=EXCLUDED.notes,
+ status='published',created_at=now(),published_at=now() RETURNING `+columns,
+		v.ID, v.Version, v.Platform, v.Architecture, v.Filename, v.SHA256, v.Size, v.Notes))
 }
 
 // BlobLock serializes changes to a content-addressed file across API instances.
@@ -93,6 +107,28 @@ func blobReferenced(ctx context.Context, tx pgx.Tx, hash string) (bool, error) {
 	err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM public.client_releases WHERE sha256=$1)", hash).Scan(&referenced)
 	return referenced, err
 }
+
+func (r *Repository) retiredHashes(ctx context.Context) ([]string, error) {
+	rows, err := r.db.Query(ctx, "SELECT sha256 FROM public.client_release_retired_blobs ORDER BY sha256 LIMIT 128")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var hashes []string
+	for rows.Next() {
+		var hash string
+		if err := rows.Scan(&hash); err != nil {
+			return nil, err
+		}
+		hashes = append(hashes, hash)
+	}
+	return hashes, rows.Err()
+}
+
+func removeRetiredHash(ctx context.Context, tx pgx.Tx, hash string) error {
+	_, err := tx.Exec(ctx, "DELETE FROM public.client_release_retired_blobs WHERE sha256=$1", hash)
+	return err
+}
 func (r *Repository) List(ctx context.Context, public bool) ([]Release, error) {
 	q := "SELECT " + columns + " FROM public.client_releases"
 	if public {
@@ -116,11 +152,12 @@ func (r *Repository) List(ctx context.Context, public bool) ([]Release, error) {
 func (r *Repository) Public(ctx context.Context, id string) (Release, error) {
 	return scan(r.db.QueryRow(ctx, "SELECT "+columns+" FROM public.client_releases WHERE id::text=$1 AND status='published'", id))
 }
+func (r *Repository) Current(ctx context.Context, platform, architecture string) (Release, error) {
+	if platform != "windows" || (architecture != "amd64" && architecture != "arm64") {
+		return Release{}, ErrInvalid
+	}
+	return scan(r.db.QueryRow(ctx, "SELECT "+columns+" FROM public.client_releases WHERE platform=$1 AND architecture=$2 AND status='published'", platform, architecture))
+}
 func (r *Repository) Get(ctx context.Context, id string) (Release, error) {
 	return scan(r.db.QueryRow(ctx, "SELECT "+columns+" FROM public.client_releases WHERE id::text=$1", id))
-}
-func (r *Repository) SetStatus(ctx context.Context, id, status string) (Release, error) {
-	return scan(r.db.QueryRow(ctx, `UPDATE public.client_releases SET status=$2,
- published_at=CASE WHEN $2='published' THEN now() ELSE published_at END
- WHERE id::text=$1 RETURNING `+columns, id, status))
 }

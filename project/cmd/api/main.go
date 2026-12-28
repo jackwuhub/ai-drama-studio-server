@@ -212,6 +212,20 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	go func() {
+		ticker := time.NewTicker(10 * time.Minute)
+		defer ticker.Stop()
+		for {
+			cleanupCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			business.ClientReleases.CollectRetired(cleanupCtx)
+			cancel()
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
 	if aicostSnapshots != nil {
 		go aicostSnapshots.Run(ctx, logger, aicostCatalog)
 	}

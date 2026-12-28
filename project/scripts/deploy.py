@@ -259,13 +259,14 @@ def validate_release_secrets(content):
         raise ValueError(f"{APP_ENV_FILE} 必须填写有效的 {fields[1]}（32 字节的标准 Base64）") from None
 
 
-def build_package(cfg, release, env_content, nginx_content, scope="all", *, offline=False):
+def build_package(cfg, release, env_content, nginx_content, scope="all", *, offline=False, go_cache=None):
     output = ROOT / "bin" / "releases"
     output.mkdir(parents=True, exist_ok=True)
     # Build in a private temporary directory; publish only the complete archive.
     with tempfile.TemporaryDirectory(prefix=".build-", dir=output) as temp:
         stage = Path(temp)
-        build_release(cfg, stage, scope, offline=offline)
+        cache_options = {"go_cache": go_cache} if go_cache is not None else {}
+        build_release(cfg, stage, scope, offline=offline, **cache_options)
         members = []
         if scope != "web":
             (stage / APP_ENV_FILE).write_bytes(env_content)
@@ -286,10 +287,12 @@ def build_package(cfg, release, env_content, nginx_content, scope="all", *, offl
     return result
 
 
-def build_release(cfg, stage, scope="all", *, offline=False):
+def build_release(cfg, stage, scope="all", *, offline=False, go_cache=None):
     if scope != "web":
         print("编译 Linux API…", flush=True)
         env = dict(os.environ, CGO_ENABLED="0", GOOS="linux", GOARCH=cfg["linux_arch"])
+        if go_cache is not None:
+            env["GOCACHE"] = str(go_cache)
         if offline:
             env.update(GOPROXY="off", GOSUMDB="off", GOTOOLCHAIN="local", GOVCS="*:off")
         run([go_tool(), "build", "-trimpath", "-o", str(stage / "api"), "./cmd/api"], env=env)
@@ -303,6 +306,20 @@ def build_release(cfg, stage, scope="all", *, offline=False):
             web_env.update(COREPACK_ENABLE_NETWORK="0", npm_config_manage_package_manager_versions="false")
         run(install, env=web_env)
         run(pnpm + ["--dir", "web", "build", "--outDir", str(stage / "web")], env=web_env)
+
+
+def create_deploy_go_cache():
+    parent = ROOT / ".local" / "deploy-go-cache"
+    parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    return Path(tempfile.mkdtemp(prefix="build-", dir=parent))
+
+
+def clean_deploy_go_cache(cache):
+    try:
+        shutil.rmtree(cache)
+        print("本次发布的 Go 编译缓存已清理。", flush=True)
+    except OSError as exc:
+        print(f"发布已完成，Go 编译缓存清理失败：{exc}", file=sys.stderr)
 
 
 def run_remote_script(ssh, script, *args):
@@ -388,11 +405,17 @@ def main():
 
     else:
         release = package_version()
-    archive = build_package(cfg, release, env_content, nginx_content, scope, offline=args.action == "package")
+    go_cache = create_deploy_go_cache() if args.action in PUBLISH_ACTIONS and scope != "web" else None
+    if go_cache is not None:
+        print(f"本次发布 Go 编译缓存：{go_cache}", flush=True)
+    cache_options = {"go_cache": go_cache} if go_cache is not None else {}
+    archive = build_package(cfg, release, env_content, nginx_content, scope, offline=args.action == "package", **cache_options)
     print(f"发布包{'（含线上凭据，请妥善保存）' if scope != 'web' else ''}：{archive}", flush=True)
     if args.action != "package":
         require_clean_head(git_commit)
         release_to_server(ssh, cfg, release, archive, scope)
+        if go_cache is not None:
+            clean_deploy_go_cache(go_cache)
         try:
             record_release(ssh, cfg, release, scope, args.notes or "未填写功能摘要，请补录本次上线范围", git_commit)
             release_inventory(ssh, cfg, "prune")

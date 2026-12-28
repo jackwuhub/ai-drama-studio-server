@@ -55,6 +55,9 @@ try {
     for (const appearance of ['light', 'dark']) {
       await page.goto(`${origin}/wallet-test?theme=${appearance}`)
       await page.getByRole('columnheader', { name: '令牌' }).waitFor()
+      await page.getByRole('columnheader', { name: '任务状态' }).waitFor()
+      await page.getByRole('row').filter({ hasText: '公开模型' }).getByText('已完成', { exact: true }).waitFor()
+      await page.getByRole('row').filter({ hasText: '图片模型' }).getByText('处理中', { exact: true }).waitFor()
       await page.getByRole('columnheader', { name: '请求方式' }).waitFor()
       await page.getByText('1024 × 1536 · 2:3', { exact: true }).waitFor()
       await page.getByText('480p · 16:9 · 4 秒', { exact: true }).waitFor()

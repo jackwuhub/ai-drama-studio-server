@@ -2,10 +2,24 @@ package generation
 
 import (
 	"context"
+	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
+
+type closureQueryCapture struct {
+	*storeTx
+	closureSQL string
+}
+
+func (tx *closureQueryCapture) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	if strings.Contains(sql, "SELECT c.id::text,j.reserved_points::text") {
+		tx.closureSQL = sql
+	}
+	return tx.storeTx.QueryRow(ctx, sql, args...)
+}
 
 func TestDefinitiveUpstreamRejection(t *testing.T) {
 	for _, tc := range []struct {
@@ -65,7 +79,7 @@ func TestExplicitRejectionClosesOnlyWithoutFinancialEvidence(t *testing.T) {
 	}
 }
 
-func TestBadGatewayRetainsIdentityAndAuditsClosure(t *testing.T) {
+func TestFailedSubmissionRetainsIdentityAndAuditsClosure(t *testing.T) {
 	if got := upstreamFailureCode("rejected", upstreamBadGatewayCode); got != upstreamBadGatewayCode {
 		t.Fatalf("lost gateway classification: %s", got)
 	}
@@ -75,10 +89,50 @@ func TestBadGatewayRetainsIdentityAndAuditsClosure(t *testing.T) {
 		writeStep("reconciliation_status='not_required'"),
 		writeStep("generation.billing_wait_closed"),
 	}}
-	closed, err := (repository{tx: tx}).closeUnbilledBadGateway(context.Background(), testUser,
+	capture := &closureQueryCapture{storeTx: tx}
+	closed, err := (repository{tx: capture}).closeUnbilledSubmission(context.Background(), testUser,
 		dispatchRecord{JobID: testJob, CallID: testCall, RequestID: "request", Model: "model"})
 	if err != nil || !closed || len(tx.steps) != 0 {
 		t.Fatalf("closure: closed=%t err=%v remaining=%d", closed, err, len(tx.steps))
+	}
+	for _, guard := range []string{
+		"j.error_code IN ('UPSTREAM_BAD_GATEWAY','upstream_rejected')",
+		"c.request_fingerprint=j.request_fingerprint", "NULLIF(c.upstream_task_id,'') IS NULL",
+		"c.observed_result IS NULL", "c.completed_at <= statement_timestamp()-interval '30 minutes'",
+		"NOT EXISTS (SELECT 1 FROM public.usage_records", "public.xiaoxiao_statement_confirmations",
+	} {
+		if !strings.Contains(capture.closureSQL, guard) {
+			t.Errorf("closure missing guard %q", guard)
+		}
+	}
+}
+
+func TestFailedSubmissionReleasesHeldPoints(t *testing.T) {
+	tx := &storeTx{t: t, steps: []storeStep{
+		rowStep("FOR NO KEY UPDATE", testUser),
+		rowStep("c.completed_at <= statement_timestamp()-interval '30 minutes'", testCall, "0.815100"),
+		writeStep("INSERT INTO public.wallets"),
+		rowStep("SELECT available_points::text", "9.184900", "0.815100"),
+		{sql: "UPDATE public.wallets", exec: func(args []any) (pgconn.CommandTag, error) {
+			if args[1] != "10.000000" || args[2] != "0.000000" {
+				t.Fatalf("unexpected wallet amounts: %v", args)
+			}
+			return pgconn.NewCommandTag("UPDATE 1"), nil
+		}},
+		{sql: "INSERT INTO public.wallet_ledger", exec: func(args []any) (pgconn.CommandTag, error) {
+			if args[2] != "generation_release" || args[3] != testJob || args[4] != "0.815100" || args[5] != "-0.815100" {
+				t.Fatalf("unexpected release: %v", args)
+			}
+			return pgconn.NewCommandTag("INSERT 1"), nil
+		}},
+		writeStep("reserved_points=0"),
+		writeStep("reconciliation_status='not_required'"),
+		writeStep("generation.billing_wait_closed"),
+	}}
+	closed, err := (repository{tx: tx}).closeUnbilledSubmission(t.Context(), testUser,
+		dispatchRecord{JobID: testJob, CallID: testCall, RequestID: "request", Model: "model", Capability: "video_generation"})
+	if err != nil || !closed || len(tx.steps) != 0 {
+		t.Fatalf("closure: %t %v remaining=%d", closed, err, len(tx.steps))
 	}
 }
 

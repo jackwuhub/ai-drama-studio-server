@@ -1,79 +1,137 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
-import TableAction from '../../components/TableAction.vue'
+import { computed, onMounted, ref } from 'vue'
 import type { WorkspaceState } from '../../workspace/use-workspace'
 import { notify } from '../../components/feedback/notify'
 
-const notifyError = (error: unknown) => notify('error', error instanceof Error ? error.message : '操作失败')
-const notifySuccess = (message: string) => notify('success', message)
+type Architecture = 'amd64' | 'arm64'
+type Release = { id: string; version: string; architecture: Architecture; filename: string; size_bytes: number; notes: string; published_at?: string }
+type ReleasePage = { items: Release[]; next_versions: Record<Architecture, string> }
 
-type Release = { id: string; version: string; architecture: string; filename: string; size_bytes: number; sha256: string; notes: string; status: 'draft' | 'published' | 'withdrawn'; published_at?: string }
 const props = defineProps<{ state: WorkspaceState }>()
+const architectures: { id: Architecture; label: string }[] = [
+  { id: 'amd64', label: 'Windows x64' },
+  { id: 'arm64', label: 'Windows ARM64' },
+]
 const rows = ref<Release[]>([])
+const nextVersions = ref<Record<Architecture, string>>({ amd64: '', arm64: '' })
 const loading = ref(false)
 const uploading = ref(false)
+const loadError = ref('')
+const uploadError = ref('')
 const selected = ref<File | null>(null)
 const version = ref('')
-const architecture = ref('amd64')
+const architecture = ref<Architecture>('amd64')
 const notes = ref('')
 const open = ref(false)
-const labels = { draft: '草稿', published: '已上架', withdrawn: '已下架' }
+const current = computed(() => rows.value.find(row => row.architecture === architecture.value))
+const releaseFor = (arch: Architecture) => rows.value.find(row => row.architecture === arch)
+
 async function refresh() {
   loading.value = true
-  try { rows.value = (await props.state.api.request<{ items: Release[] }>('/admin/client-releases')).items }
-  catch (error) { notifyError(error) }
-  finally { loading.value = false }
+  loadError.value = ''
+  try {
+    const page = await props.state.api.request<ReleasePage>('/admin/client-releases')
+    rows.value = page.items
+    nextVersions.value = page.next_versions
+  } catch (error) {
+    loadError.value = error instanceof Error ? error.message : '读取客户端版本失败'
+  } finally { loading.value = false }
+}
+function openUpload(arch: Architecture) {
+  architecture.value = arch
+  version.value = nextVersions.value[arch]
+  selected.value = null
+  notes.value = ''
+  uploadError.value = ''
+  open.value = true
 }
 function chooseFile(event: Event) {
   selected.value = (event.target as HTMLInputElement).files?.[0] ?? null
+  uploadError.value = ''
 }
 async function upload() {
-  if (!selected.value || !version.value.trim()) return
+  if (!selected.value || !version.value.trim() || uploading.value) return
   const form = new FormData()
-  form.set('version', version.value.trim()); form.set('architecture', architecture.value)
-  form.set('notes', notes.value); form.set('file', selected.value)
+  form.set('version', version.value.trim())
+  form.set('architecture', architecture.value)
+  form.set('notes', notes.value)
+  form.set('file', selected.value)
   uploading.value = true
+  uploadError.value = ''
   try {
     await props.state.api.request('/admin/client-releases', 'POST', form)
-    notifySuccess('客户端已上架')
-    open.value = false; selected.value = null; version.value = ''; notes.value = ''
+    notify('success', '当前客户端安装包已更新')
+    open.value = false
     await refresh()
-  } catch (error) { notifyError(error) }
-  finally { uploading.value = false }
+  } catch (error) {
+    uploadError.value = error instanceof Error ? error.message : '上传失败'
+  } finally { uploading.value = false }
 }
 async function deleteRelease(row: Release) {
+  if (loading.value) return
   loading.value = true
   try {
     await props.state.api.request('/admin/client-releases/' + encodeURIComponent(row.id), 'DELETE')
-    notifySuccess('客户端版本已删除')
+    notify('success', '当前客户端安装包已删除')
     await refresh()
-  } catch (error) { notifyError(error) }
-  finally { loading.value = false }
+  } catch (error) {
+    notify('error', error instanceof Error ? error.message : '删除失败')
+  } finally { loading.value = false }
 }
 onMounted(refresh)
 </script>
+
 <template>
   <a-card title="客户端版本">
-    <template #extra><a-button type="primary" @click="open = true">上传并上架</a-button></template>
-    <a-table :data-source="rows" row-key="id" :loading="loading" :pagination="false" :scroll="{ x: 636 }" table-layout="fixed">
-      <a-table-column title="版本" data-index="version" :width="100" />
-      <a-table-column title="平台" :width="140"><template #default="{ record }">Windows · {{ record.architecture }}</template></a-table-column>
-      <a-table-column title="文件"><template #default="{ record }"><div>{{ record.filename }}</div><small>{{ (record.size_bytes / 1048576).toFixed(1) }} MiB</small></template></a-table-column>
-      <a-table-column title="状态" :width="90"><template #default="{ record }"><a-tag :color="record.status === 'published' ? 'green' : 'default'">{{ labels[record.status as keyof typeof labels] }}</a-tag></template></a-table-column>
-      <a-table-column title="操作" fixed="right" :width="76"><template #default="{ record }">
-        <a-popconfirm :title="record.status === 'published' ? '删除后用户将无法下载此版本，确认删除？' : '确认永久删除此版本？'" ok-text="删除" cancel-text="取消" @confirm="deleteRelease(record)">
-          <TableAction label="删除客户端版本" text="删除" tone="danger" />
-        </a-popconfirm>
-      </template></a-table-column>
-    </a-table>
+    <a-alert v-if="loadError" type="error" show-icon :message="loadError" class="load-error">
+      <template #action><a-button @click="refresh">重试</a-button></template>
+    </a-alert>
+    <a-spin :spinning="loading">
+      <a-row :gutter="[16, 16]">
+        <a-col v-for="arch in architectures" :key="arch.id" :xs="24" :md="12">
+          <a-card :title="arch.label" class="release-card">
+            <template v-if="releaseFor(arch.id)">
+              <a-descriptions :column="1" size="small">
+                <a-descriptions-item label="当前版本">{{ releaseFor(arch.id)?.version }}</a-descriptions-item>
+                <a-descriptions-item label="发布时间">{{ releaseFor(arch.id)?.published_at ? state.formatTime(releaseFor(arch.id)!.published_at!) : '—' }}</a-descriptions-item>
+                <a-descriptions-item label="安装包">{{ releaseFor(arch.id)?.filename }}</a-descriptions-item>
+                <a-descriptions-item label="文件大小">{{ (releaseFor(arch.id)!.size_bytes / 1048576).toFixed(1) }} MiB</a-descriptions-item>
+                <a-descriptions-item v-if="releaseFor(arch.id)?.notes" label="更新说明"><span class="release-notes">{{ releaseFor(arch.id)?.notes }}</span></a-descriptions-item>
+              </a-descriptions>
+            </template>
+            <p v-else class="muted">暂无已发布安装包</p>
+            <a-space wrap class="release-actions">
+              <a-button type="primary" :disabled="!!loadError" @click="openUpload(arch.id)">{{ releaseFor(arch.id) ? '替换安装包' : '上传安装包' }}</a-button>
+              <a-popconfirm v-if="releaseFor(arch.id)" title="删除后该架构将没有可下载的安装包，确认删除？" ok-text="删除" cancel-text="取消" @confirm="deleteRelease(releaseFor(arch.id)!)">
+                <a-button danger>删除</a-button>
+              </a-popconfirm>
+            </a-space>
+          </a-card>
+        </a-col>
+      </a-row>
+    </a-spin>
   </a-card>
-  <a-modal v-model:open="open" title="上传并上架 Windows 客户端" :footer="null" :mask-closable="!uploading">
+  <a-modal v-model:open="open" :title="(current ? '替换' : '上传') + (architecture === 'amd64' ? ' Windows x64' : ' Windows ARM64') + ' 安装包'"
+    :footer="null" :mask-closable="!uploading" :closable="!uploading" :keyboard="!uploading">
     <a-form v-if="open" layout="vertical" @submit.prevent="upload">
-      <a-form-item label="版本号" required><a-input v-model:value="version" placeholder="例如 1.0.0" /></a-form-item>
-      <a-form-item label="CPU 架构"><a-select v-model:value="architecture" :options="[{ value: 'amd64', label: 'Windows x64' }, { value: 'arm64', label: 'Windows ARM64' }]" /></a-form-item>
-      <a-form-item label="发布文件" required><input type="file" accept=".zip,.exe" @change="chooseFile" /><div class="muted">上传 ZIP 或 EXE，最大 512 MiB。</div></a-form-item>
-      <a-form-item label="更新说明"><a-textarea v-model:value="notes" :maxlength="16000" :rows="4" /></a-form-item>
-      <a-button type="primary" html-type="submit" :loading="uploading" :disabled="!selected || !version.trim()">上架</a-button>
+      <a-alert v-if="current" type="warning" show-icon message="上传成功后将覆盖该架构的当前包，旧版本将无法下载。" class="upload-notice" />
+      <a-form-item label="版本号" required><a-input v-model:value="version" :maxlength="64" placeholder="例如 1.2.3" :disabled="uploading" /></a-form-item>
+      <a-form-item label="发布文件" required>
+        <input type="file" accept=".zip,.exe" :disabled="uploading" @change="chooseFile" />
+        <div class="muted">ZIP 或 EXE，最大 512 MiB。版本号和架构须与构建产物一致。</div>
+      </a-form-item>
+      <a-form-item label="更新说明"><a-textarea v-model:value="notes" :maxlength="16000" :rows="4" :disabled="uploading" /></a-form-item>
+      <a-alert v-if="uploadError" type="error" show-icon :message="uploadError" class="upload-notice" />
+      <a-space wrap class="release-actions">
+        <a-button type="primary" html-type="submit" :loading="uploading" :disabled="!selected || !version.trim()">{{ current ? '确认替换' : '上传并上架' }}</a-button>
+        <a-button :disabled="uploading" @click="open = false">取消</a-button>
+      </a-space>
     </a-form>
   </a-modal>
 </template>
+
+<style scoped>
+.release-actions, .load-error { margin-top: 14px; }
+.upload-notice { margin-bottom: 14px; }
+.release-notes { white-space: pre-wrap; overflow-wrap: anywhere; }
+</style>

@@ -28,8 +28,6 @@ func clientReleaseError(c *gin.Context, err error) {
 		authError(c, 400, "INVALID_CLIENT_RELEASE", "版本、架构或文件格式无效")
 	case errors.Is(err, clientreleases.ErrNotFound):
 		authError(c, 404, "CLIENT_RELEASE_NOT_FOUND", "客户端版本不存在")
-	case errors.Is(err, clientreleases.ErrConflict):
-		authError(c, 409, "CLIENT_RELEASE_EXISTS", "该版本和架构已存在")
 	default:
 		authError(c, 503, "CLIENT_RELEASE_UNAVAILABLE", "客户端版本服务暂不可用")
 	}
@@ -40,22 +38,34 @@ func registerClientReleasePublic(r *gin.Engine, s *clientreleases.Service, origi
 		return
 	}
 	group := r.Group("/api/v1/public/client-releases")
+	type publicRelease struct {
+		clientreleases.Release
+		DownloadURL string `json:"download_url"`
+	}
+	public := func(row clientreleases.Release) publicRelease {
+		return publicRelease{row, origin + "/api/v1/public/client-releases/" + url.PathEscape(row.ID) + "/download"}
+	}
 	group.GET("", func(c *gin.Context) {
 		rows, err := s.Repo.List(c.Request.Context(), true)
 		if err != nil {
 			clientReleaseError(c, err)
 			return
 		}
-		type publicRelease struct {
-			clientreleases.Release
-			DownloadURL string `json:"download_url"`
-		}
 		items := make([]publicRelease, 0, len(rows))
 		for _, row := range rows {
-			items = append(items, publicRelease{row, origin + "/api/v1/public/client-releases/" + url.PathEscape(row.ID) + "/download"})
+			items = append(items, public(row))
 		}
 		c.Header("Cache-Control", "no-cache")
 		c.JSON(200, gin.H{"items": items})
+	})
+	group.GET("/current", func(c *gin.Context) {
+		row, err := s.Repo.Current(c.Request.Context(), c.Query("platform"), c.Query("architecture"))
+		if err != nil {
+			clientReleaseError(c, err)
+			return
+		}
+		c.Header("Cache-Control", "no-cache")
+		c.JSON(200, public(row))
 	})
 	group.GET("/:id/download", func(c *gin.Context) {
 		release, file, err := s.File(c.Request.Context(), c.Param("id"))
@@ -79,7 +89,21 @@ func registerClientReleaseAdmin(admin *gin.RouterGroup, s *clientreleases.Servic
 			clientReleaseError(c, err)
 			return
 		}
-		c.JSON(200, gin.H{"items": rows})
+		next := map[string]string{}
+		for _, arch := range []string{"amd64", "arm64"} {
+			current := ""
+			for _, row := range rows {
+				if row.Architecture == arch {
+					current = row.Version
+				}
+			}
+			next[arch], err = clientreleases.NextVersion(current)
+			if err != nil {
+				clientReleaseError(c, err)
+				return
+			}
+		}
+		c.JSON(200, gin.H{"items": rows, "next_versions": next})
 	})
 	group.POST("", func(c *gin.Context) {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, clientreleases.MaxBytes+(1<<20))
@@ -104,24 +128,6 @@ func registerClientReleaseAdmin(admin *gin.RouterGroup, s *clientreleases.Servic
 			return
 		}
 		c.JSON(201, row)
-	})
-	group.POST("/:id/:action", func(c *gin.Context) {
-		status := ""
-		switch c.Param("action") {
-		case "publish":
-			status = "published"
-		case "withdraw":
-			status = "withdrawn"
-		default:
-			clientReleaseError(c, clientreleases.ErrInvalid)
-			return
-		}
-		row, err := s.SetStatus(c.Request.Context(), c.Param("id"), status)
-		if err != nil {
-			clientReleaseError(c, err)
-			return
-		}
-		c.JSON(200, row)
 	})
 	group.DELETE("/:id", func(c *gin.Context) {
 		if err := s.Delete(c.Request.Context(), c.Param("id")); err != nil {

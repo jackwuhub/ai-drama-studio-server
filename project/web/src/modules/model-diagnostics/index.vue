@@ -86,17 +86,10 @@ interface ModelRow {
   offerings: UpstreamOffering[]
 }
 
-const changeLabels = { added: '新增', changed: '改动', removed: '移除' }
+const changeLabels = { added: '新增', changed: '价格变动', removed: '移除' }
 const changeColors = { added: 'green', changed: 'blue', removed: 'volcano' }
 function changeLabel(change: { kind: keyof typeof changeLabels; source_scope?: string; fields?: { field: string }[] }) {
-  if (change.source_scope === XIAOXIAO_SCOPE && change.kind === 'removed') return '上游目录移除'
-  if (change.source_scope !== XIAOXIAO_SCOPE || change.kind !== 'changed') return changeLabels[change.kind]
-  const fields = new Set(change.fields?.map(item => item.field))
-  const price = fields.has('pricing_cny')
-  const parameters = fields.has('parameters') || fields.has('endpoint')
-  if (price && fields.size === 1) return '报价变更'
-  if (parameters && !price) return '参数变更'
-  return '信息变更'
+  return changeLabels[change.kind]
 }
 const catalogFieldLabels: Record<string, string> = {
   catalog_category: '模型分类', category: '模型分类', currency: '币种', description: '模型说明', endpoint: '接口', parameters: '参数',
@@ -406,15 +399,11 @@ const closedChanges = reactive(new Set<string>())
 // Changes come only from successive upstream observations.
 const pendingChanges = computed(() => (props.state.upstreamChanges?.changes ?? []).filter(change =>
   (xiaoxiaoMode.value ? change.source_scope === XIAOXIAO_SCOPE : change.source_scope !== XIAOXIAO_SCOPE) &&
-  (change.kind !== 'removed' || change.source_scope === XIAOXIAO_SCOPE) && change.id && !closedChanges.has(change.id)))
-const pendingSyncNotices = computed(() => (props.state.upstreamChanges?.sync_notices ?? []).filter(notice => !closedChanges.has(notice.id) && (!xiaoxiaoMode.value || notice.source_scope === XIAOXIAO_SCOPE)))
-const unreadCatalogNoticeCount = computed(() => pendingChanges.value.length + pendingSyncNotices.value.length)
+  (change.kind !== 'removed' || change.source_scope === XIAOXIAO_SCOPE) && change.id && !closedChanges.has(change.id) &&
+  (change.kind !== 'changed' || change.fields?.some(field => field.field === 'pricing_cny') ||
+    compareChannelPrices(change.before_pricing, change.after_pricing).length > 0)))
+const unreadCatalogNoticeCount = computed(() => pendingChanges.value.length)
 const showUpdates = computed(() => !xiaoxiaoMode.value && props.state.upstreamHasPrimary !== null || unreadCatalogNoticeCount.value > 0)
-const syncNoticeCopy = {
-  sync_failed: { label: '目录同步失败', detail: '已保留上次有效目录；模型配置、售价和上下架状态不变。', color: 'volcano' },
-  coverage_unverified: { label: '目录范围待核对', detail: '上游未能证明本次目录完整，已保留上次有效目录；未判定任何型号下架。', color: 'orange' },
-  sync_recovered: { label: '目录同步恢复', detail: '已重新取得可用目录；该提醒不表示任何模型自动上架。', color: 'green' },
-}
 const updatesOpen = ref(false)
 const changeSearch = ref('')
 const changeError = ref('')
@@ -426,7 +415,8 @@ const changeRows = computed(() => {
     const displayRates = (rates: typeof priceChanges) => rates.map(rate => ({ ...rate,
       before: displayPriceRate(rate.field, rate.before), after: displayPriceRate(rate.field, rate.after),
     }))
-    return { ...change, source: change.source_scope === XIAOXIAO_SCOPE ? '笑笑' : 'AICost', priceChanges: displayRates(priceChanges), latestPrices: displayRates(latestPrices) }
+    const fields = change.kind === 'changed' ? change.fields?.filter(field => field.field === 'pricing_cny') : change.fields
+    return { ...change, fields, source: change.source_scope === XIAOXIAO_SCOPE ? '笑笑' : 'AICost', priceChanges: displayRates(priceChanges), latestPrices: displayRates(latestPrices) }
   })
 })
 const acknowledging = reactive(new Set<string>())
@@ -463,22 +453,6 @@ async function acknowledgeChange(id: string) {
       <a-alert v-if="changeError" type="error" show-icon>
         <template #message><span class="change-error">{{ changeError }}</span></template>
       </a-alert>
-      <ul v-if="pendingSyncNotices.length" class="catalog-changes catalog-sync-notices" aria-label="目录同步提醒">
-        <li v-for="notice in pendingSyncNotices" :key="notice.id" class="catalog-change">
-          <div class="catalog-sync-body">
-            <div class="catalog-sync-summary">
-              <a-tag :color="syncNoticeCopy[notice.kind].color">{{ syncNoticeCopy[notice.kind].label }}</a-tag>
-              <strong>{{ notice.source_scope === AICOST_PRIMARY_SCOPE ? '历史渠道（已停用）' : channelNames.get(notice.source_scope) ?? notice.source_scope }}</strong>
-              <time :datetime="notice.observed_at" class="muted">{{ state.formatTime(notice.observed_at) }}</time>
-            </div>
-            <p class="muted catalog-sync-detail">{{ syncNoticeCopy[notice.kind].detail }}</p>
-          </div>
-          <div class="change-actions">
-            <a-button type="text" :aria-label="`标为已读：${syncNoticeCopy[notice.kind].label}`"
-              :loading="acknowledging.has(notice.id)" @click="acknowledgeChange(notice.id)">标为已读</a-button>
-          </div>
-        </li>
-      </ul>
       <a-input v-if="pendingChanges.length > 4 || changeSearch" v-model:value="changeSearch" allow-clear
         placeholder="搜索变更模型" aria-label="搜索变更模型" class="change-search" />
       <ul v-if="changeRows.length" class="catalog-changes">
@@ -530,7 +504,7 @@ async function acknowledgeChange(id: string) {
           </div>
         </li>
       </ul>
-      <a-empty v-else-if="!pendingSyncNotices.length || pendingChanges.length" :description="pendingChanges.length ? '没有匹配的模型变更' : state.upstreamChanges == null && !state.modelImportsDisabled ? '暂未读取到更新提醒' : '暂无上游更新'" />
+      <a-empty v-else :description="pendingChanges.length ? '没有匹配的模型变更' : state.upstreamChanges == null && !state.modelImportsDisabled ? '暂未读取到更新提醒' : '暂无上游更新'" />
       </div>
     </a-modal>
     <a-card title="模型列表" class="model-card">
