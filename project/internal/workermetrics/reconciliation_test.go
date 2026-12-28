@@ -5,6 +5,24 @@ import (
 	"time"
 )
 
+func TestRateLimitCountsAndThrottlesLogs(t *testing.T) {
+	now := time.Now()
+	root := new(Reconciliation)
+	lane := root.Lane(LaneDelivery)
+	if n, log := lane.RecordRateLimit(now); n != 1 || !log {
+		t.Fatalf("first: %d %v", n, log)
+	}
+	if n, log := lane.RecordRateLimit(now.Add(time.Second)); n != 2 || log {
+		t.Fatalf("second: %d %v", n, log)
+	}
+	if n, log := lane.RecordRateLimit(now.Add(time.Minute)); n != 3 || !log {
+		t.Fatalf("minute: %d %v", n, log)
+	}
+	if got := root.Read(now).RateLimited; got != 3 {
+		t.Fatalf("aggregate: %d", got)
+	}
+}
+
 func TestReconciliationIsActualLocalLoopTelemetry(t *testing.T) {
 	now := time.Now().UTC()
 	w := new(Reconciliation)

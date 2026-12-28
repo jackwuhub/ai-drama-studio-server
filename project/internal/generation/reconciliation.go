@@ -87,10 +87,10 @@ func (s *Service) runMonitoredReconciliation(ctx context.Context, logger *slog.L
 	defer func() { cancelDeadlines(); <-deadlineDone }()
 	monitor.Heartbeat(time.Now())
 	logger.Info("generation reconciliation worker started", "interval_seconds", reconciliationInterval.Seconds(),
-		"batch_size", reconciliationBatchSize, "concurrency", reconciliationConcurrency)
+		"batch_size", deliveryQueryBatchSize, "concurrency", deliveryQueryConcurrency)
 	defer logger.Info("generation reconciliation worker stopped")
 	runReconciliationScheduler(ctx, ticker.C, reconciliationScheduler{
-		concurrency: reconciliationConcurrency, capacity: reconciliationBatchSize,
+		concurrency: deliveryQueryConcurrency, capacity: deliveryQueryBatchSize,
 		timeout: 10 * time.Minute, monitor: deliveryMonitor,
 		manual: manual,
 		onManual: func() {
@@ -124,6 +124,11 @@ func (s *Service) runMonitoredReconciliation(ctx context.Context, logger *slog.L
 			s.expireUnconfirmedSubmissions(ctx, logger, deadlineMonitor)
 		},
 		refresh: func(ctx context.Context, item pendingDispatch) {
+			ctx = workermetrics.WithRateLimitObserver(ctx, func() {
+				if total, logNow := deliveryMonitor.RecordRateLimit(time.Now()); logNow {
+					logger.Warn("generation delivery query rate limited", "count_since_start", total)
+				}
+			})
 			if err := s.Refresh(ctx, item.UserID, "", item.JobID); err != nil {
 				// Never log arbitrary upstream errors, prompts, or credentials.
 				if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {

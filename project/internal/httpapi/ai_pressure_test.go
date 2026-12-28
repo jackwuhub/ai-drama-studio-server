@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"ai-drama-studio-server/internal/auth"
+	"ai-drama-studio-server/internal/workermetrics"
 	"github.com/gin-gonic/gin"
 )
 
@@ -68,6 +69,28 @@ func TestAIPressureRequiresOperatorAuthentication(t *testing.T) {
 }
 
 type pressureTestTransport func(*http.Request) (*http.Response, error)
+
+func TestUpstreamRateLimitObservedOnlyForMarkedRequests(t *testing.T) {
+	monitor := new(workermetrics.Reconciliation)
+	now := time.Now()
+	client := &http.Client{Transport: NewAPIPressure().WrapUpstream(pressureTestTransport(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusTooManyRequests, Body: http.NoBody, Header: make(http.Header)}, nil
+	}))}
+	req, err := http.NewRequest(http.MethodGet, "https://example.org/status", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Do(req); err != nil {
+		t.Fatal(err)
+	}
+	ctx := workermetrics.WithRateLimitObserver(req.Context(), func() { monitor.RecordRateLimit(now) })
+	if _, err := client.Do(req.WithContext(ctx)); err != nil {
+		t.Fatal(err)
+	}
+	if got := monitor.Read(now).RateLimited; got != 1 {
+		t.Fatalf("rate limited count = %d", got)
+	}
+}
 
 func (f pressureTestTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 

@@ -89,6 +89,7 @@ func (r repository) pendingDispatchLaneForScopes(ctx context.Context, after, lan
 	switch lane {
 	case "delivery":
 		filter = ` AND (c.observed_result IS NULL OR ` + pendingCacheSQL + `)`
+		limit = deliveryQueryBatchSize
 	case responseBillingLane:
 		filter = ` AND NOT ` + aicostFrozenSQL + ` AND c.observed_result IS NOT NULL AND c.observed_result->>'operator_confirmed' IS DISTINCT FROM 'true'
 		 AND ((` + dispatchStatementPricedSQL + ` AND j.due_points IS NULL

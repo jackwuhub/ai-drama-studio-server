@@ -15,6 +15,7 @@ type Snapshot struct {
 	State            string     `json:"state"`
 	HeartbeatAt      time.Time  `json:"heartbeat_at,omitzero"`
 	Active           int        `json:"active"`
+	RateLimited      uint64     `json:"rate_limited,omitempty"`
 	ControlAvailable bool       `json:"control_available"`
 	Restarting       bool       `json:"restarting"`
 	LastError        *LastError `json:"last_error"`
@@ -56,11 +57,29 @@ type Reconciliation struct {
 	heartbeat        time.Time
 	started          bool
 	active           int
+	rateLimited      uint64
+	lastRateLog      time.Time
 	controlAvailable bool
 	restarting       bool
 	lastError        *LastError
 	kind             LaneKind
 	lanes            map[LaneKind]*Reconciliation
+}
+
+// RecordRateLimit counts upstream HTTP 429 responses on this local lane.
+// Return a logging signal at most once per minute to bound log volume.
+func (w *Reconciliation) RecordRateLimit(now time.Time) (uint64, bool) {
+	if w == nil {
+		return 0, false
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.rateLimited++
+	logNow := w.lastRateLog.IsZero() || now.Sub(w.lastRateLog) >= time.Minute
+	if logNow {
+		w.lastRateLog = now
+	}
+	return w.rateLimited, logNow
 }
 
 // Lane returns one independently synchronized monitor. Only the legacy
@@ -197,6 +216,7 @@ func (w *Reconciliation) Read(now time.Time) Snapshot {
 		out.LastError = &lastError
 	}
 	out.Active = w.active
+	out.RateLimited = w.rateLimited
 	if len(w.lanes) != 0 {
 		for _, kind := range lanesInOrder {
 			lane := w.lanes[kind].Read(now)
@@ -206,6 +226,7 @@ func (w *Reconciliation) Read(now time.Time) Snapshot {
 			}
 			if kind != LaneDispatch {
 				out.Active += lane.Active
+				out.RateLimited += lane.RateLimited
 				if lane.HeartbeatAt.After(out.HeartbeatAt) {
 					out.HeartbeatAt = lane.HeartbeatAt
 				}

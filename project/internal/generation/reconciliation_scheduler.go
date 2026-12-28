@@ -9,13 +9,14 @@ import (
 )
 
 const (
-	reconciliationInterval    = 5 * time.Second
-	reconciliationBatchSize   = 48
-	reconciliationConcurrency = 6
-	billingInterval           = time.Second
-	billingBatchSize          = 128
-	billingConcurrency        = 100
-	billingDBConcurrency      = 4
+	reconciliationInterval   = 5 * time.Second
+	reconciliationBatchSize  = 48
+	deliveryQueryBatchSize   = 128
+	deliveryQueryConcurrency = 100
+	billingInterval          = time.Second
+	billingBatchSize         = 128
+	billingConcurrency       = 100
+	billingDBConcurrency     = 4
 )
 
 // The billing lane waits for upstream replies without owning DB connections.

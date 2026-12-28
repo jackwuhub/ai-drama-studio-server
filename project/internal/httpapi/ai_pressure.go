@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"ai-drama-studio-server/internal/workermetrics"
 	"github.com/gin-gonic/gin"
 )
 
@@ -98,6 +99,9 @@ func (t pressureTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 	status := 0
 	if res != nil {
 		status = res.StatusCode
+		if status == http.StatusTooManyRequests {
+			workermetrics.ObserveRateLimit(req.Context())
+		}
 	}
 	finish := func(err error) {
 		t.meter.end(0, started, time.Now(), pressureTimeout(status, err) || pressureTimeout(status, req.Context().Err()))
