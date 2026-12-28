@@ -6,7 +6,9 @@ import (
 	"log/slog"
 	"time"
 
+	"ai-drama-studio-server/internal/media"
 	"ai-drama-studio-server/internal/models"
+	"ai-drama-studio-server/internal/tempassets"
 	"ai-drama-studio-server/internal/upstream"
 	"ai-drama-studio-server/internal/workermetrics"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -144,7 +146,11 @@ func (s *Service) runMonitoredReconciliation(ctx context.Context, logger *slog.L
 				}
 				cause := "reconciliation_pending"
 				errorCode := workermetrics.ErrorReconciliationPending
-				if errors.Is(err, ErrServiceUnavailable) {
+				if errors.Is(err, media.ErrSlowVideoResult) {
+					cause = "video_download_slow"
+				} else if errors.Is(err, tempassets.ErrQuota) {
+					cause = "result_cache_quota"
+				} else if errors.Is(err, ErrServiceUnavailable) {
 					cause = "upstream_scope_unavailable"
 					errorCode = workermetrics.ErrorUpstreamScopeUnavailable
 				} else if errors.Is(err, upstream.ErrUsageStatus) {

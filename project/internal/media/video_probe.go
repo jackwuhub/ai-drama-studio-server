@@ -14,6 +14,7 @@ import (
 )
 
 const videoProbeBytes = 3 << 20
+const smallVideoMaxBytes = 5 << 20
 const videoProbeConcurrency = 5
 const videoProbeWindow = 500 * time.Millisecond
 const videoProbeMaxWindow = time.Second
@@ -22,6 +23,7 @@ const videoProbeMinBytes = 64 << 10
 // A healthy sample must average at least 1 MB/s, including connection and
 // response latency. A fully received small video needs no further transfer.
 const minVideoProbeBytesPerSecond = 1_000_000
+const minSmallVideoBytesPerSecond = 300_000
 
 var ErrSlowVideoResult = errors.New("video result transfer is too slow")
 
@@ -50,6 +52,16 @@ func WithVideoProbeObserver(ctx context.Context, observe func(VideoProbeEvent)) 
 // stream, then continues the fastest valid stream. The caller supplies an
 // opener which enforces the provider's URL and credential policy.
 func ProbeVideoStream(ctx context.Context, open func(context.Context, int) (io.ReadCloser, error)) ([]byte, error) {
+	return probeVideoStream(ctx, open, false)
+}
+
+// ProbeVideoStreamWithReplacement replaces slow probes while looking for a
+// fast stream, keeping at most five connections active at a time.
+func ProbeVideoStreamWithReplacement(ctx context.Context, open func(context.Context, int) (io.ReadCloser, error)) ([]byte, error) {
+	return probeVideoStream(ctx, open, true)
+}
+
+func probeVideoStream(ctx context.Context, open func(context.Context, int) (io.ReadCloser, error), replaceSlow bool) ([]byte, error) {
 	if ctx == nil || open == nil {
 		return nil, ErrDenied
 	}
@@ -67,9 +79,12 @@ func ProbeVideoStream(ctx context.Context, open func(context.Context, int) (io.R
 		complete bool
 		err      error
 	}
-	results := make(chan sample, videoProbeConcurrency)
-	cancels := make([]context.CancelFunc, videoProbeConcurrency)
-	for i := 0; i < videoProbeConcurrency; i++ {
+	concurrency := videoProbeConcurrency
+	results := make(chan sample, concurrency)
+	cancels := make([]context.CancelFunc, concurrency)
+	attempts := make([]int, concurrency)
+	launch := func(i int) {
+		attempts[i]++
 		work, cancel := context.WithCancel(ctx)
 		cancels[i] = cancel
 		go func(index int, work context.Context) {
@@ -84,7 +99,25 @@ func ProbeVideoStream(ctx context.Context, open func(context.Context, int) (io.R
 				results <- sample{index: index, err: err}
 				return
 			}
-			prefix, complete, readErr := readVideoSample(body)
+			var prefix []byte
+			var complete bool
+			var readErr error
+			if replaceSlow {
+				// Read a small declared response in full so its total transfer
+				// rate and MP4 structure can be checked.
+				if sized, ok := body.(interface{ downloadLength() int64 }); ok && sized.downloadLength() > 0 && sized.downloadLength() <= smallVideoMaxBytes {
+					length := sized.downloadLength()
+					prefix, readErr = io.ReadAll(io.LimitReader(body, length+1))
+					complete = readErr == nil && int64(len(prefix)) == length
+					if !complete && readErr == nil {
+						readErr = ErrDenied
+					}
+				} else {
+					prefix, complete, readErr = readVideoSampleWindow(body, 2*time.Second, 4*time.Second)
+				}
+			} else {
+				prefix, complete, readErr = readVideoSample(body)
+			}
 			if readErr != nil || !videoPrefix(prefix) || complete && ValidateVideo(prefix) != nil {
 				body.Close()
 				stage := "invalid_or_read_error"
@@ -99,6 +132,9 @@ func ProbeVideoStream(ctx context.Context, open func(context.Context, int) (io.R
 			results <- sample{index: index, body: body, prefix: prefix, elapsed: time.Since(start), complete: complete}
 		}(i, work)
 	}
+	for i := 0; i < concurrency; i++ {
+		launch(i)
+	}
 	defer func() {
 		for _, cancel := range cancels {
 			cancel()
@@ -106,20 +142,25 @@ func ProbeVideoStream(ctx context.Context, open func(context.Context, int) (io.R
 	}()
 	// Wait briefly for other healthy samples after the first success. Slow
 	// streams are canceled before they can consume the full video.
-	timer := time.NewTimer(10 * time.Second)
+	probeTimeout := 10 * time.Second
+	if replaceSlow {
+		// A 5 MiB file at 300 KB/s needs about 18 seconds to finish.
+		probeTimeout = 25 * time.Second
+	}
+	timer := time.NewTimer(probeTimeout)
 	defer timer.Stop()
 	var best *sample
 	expired := 0
 	slow := 0
 	received := 0
 loop:
-	for received < videoProbeConcurrency {
+	for received < concurrency {
 		select {
 		case <-ctx.Done():
 			for _, cancel := range cancels {
 				cancel()
 			}
-			drain := videoProbeConcurrency - received
+			drain := concurrency - received
 			go func() {
 				for range drain {
 					r := <-results
@@ -139,13 +180,27 @@ loop:
 			if r.err != nil {
 				if errors.Is(r.err, ErrResultExpired) {
 					expired++
+				} else if replaceSlow && best == nil && attempts[r.index] < 3 {
+					cancels[r.index]()
+					report(VideoProbeEvent{Route: r.index, Stage: "replaced_error"})
+					launch(r.index)
+					received--
 				}
 				continue
 			}
-			if !r.complete && float64(len(r.prefix))/max(r.elapsed.Seconds(), 0.000001) < minVideoProbeBytesPerSecond {
+			minRate := float64(minVideoProbeBytesPerSecond)
+			if replaceSlow && r.complete {
+				minRate = minSmallVideoBytesPerSecond
+			}
+			if (!r.complete || replaceSlow) && float64(len(r.prefix))/max(r.elapsed.Seconds(), 0.000001) < minRate {
 				slow++
 				r.body.Close()
 				cancels[r.index]()
+				if replaceSlow && best == nil && attempts[r.index] < 3 {
+					report(VideoProbeEvent{Route: r.index, Stage: "replaced_slow", Bytes: len(r.prefix), Elapsed: r.elapsed})
+					launch(r.index)
+					received--
+				}
 				continue
 			}
 			if best == nil {
@@ -173,7 +228,7 @@ loop:
 			cancel()
 		}
 	}
-	remaining := videoProbeConcurrency - received
+	remaining := concurrency - received
 	if remaining > 0 {
 		go func() {
 			for range remaining {
@@ -185,7 +240,7 @@ loop:
 		}()
 	}
 	if best == nil {
-		if expired == videoProbeConcurrency {
+		if expired == concurrency {
 			return nil, ErrResultExpired
 		}
 		if slow > 0 || remaining > 0 {
@@ -195,6 +250,7 @@ loop:
 	}
 	report(VideoProbeEvent{Route: best.index, Stage: "selected", Bytes: len(best.prefix), Elapsed: best.elapsed})
 	defer best.body.Close()
+	transferStarted := time.Now()
 	total := int64(-1)
 	if body, ok := best.body.(interface{ downloadLength() int64 }); ok {
 		total = body.downloadLength()
@@ -263,6 +319,10 @@ loop:
 	if err != nil || written > int64(MaxGeneratedVideoBytes-len(best.prefix)) {
 		return nil, ErrDenied
 	}
+	// Check the winning stream's overall rate before publishing it.
+	if replaceSlow && float64(written+int64(len(best.prefix)))/max((best.elapsed+time.Since(transferStarted)).Seconds(), 0.000001) < minVideoProbeBytesPerSecond {
+		return nil, ErrSlowVideoResult
+	}
 	if dst != nil {
 		return nil, nil // The result store validates the staged file before publication.
 	}
@@ -277,6 +337,10 @@ loop:
 // so fast connections can finish the probe early without downloading a
 // fixed-size sample on every connection.
 func readVideoSample(body io.Reader) ([]byte, bool, error) {
+	return readVideoSampleWindow(body, videoProbeWindow, videoProbeMaxWindow)
+}
+
+func readVideoSampleWindow(body io.Reader, window, maxWindow time.Duration) ([]byte, bool, error) {
 	prefix := make([]byte, 0, videoProbeMinBytes)
 	buf := make([]byte, 32<<10)
 	var firstByte time.Time
@@ -303,7 +367,7 @@ func readVideoSample(body io.Reader) ([]byte, bool, error) {
 		}
 		if !firstByte.IsZero() {
 			elapsed := time.Since(firstByte)
-			if elapsed >= videoProbeMaxWindow || elapsed >= videoProbeWindow && len(prefix) >= videoProbeMinBytes {
+			if elapsed >= maxWindow || elapsed >= window && len(prefix) >= videoProbeMinBytes {
 				return prefix, false, nil
 			}
 		}

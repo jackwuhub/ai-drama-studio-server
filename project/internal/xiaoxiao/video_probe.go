@@ -59,7 +59,12 @@ func (c *Client) probedVideoContent(ctx context.Context, model, id string, legac
 	if err != nil {
 		return nil, ErrResponse
 	}
-	data, err := media.ProbeVideoStream(ctx, func(work context.Context, index int) (io.ReadCloser, error) {
+	probe := media.ProbeVideoStream
+	// Replace slow official requests while keeping five probes active.
+	if parsed.Scheme == "https" && parsed.Host == "xiaoxiao.lat" && parsed.User == nil {
+		probe = media.ProbeVideoStreamWithReplacement
+	}
+	data, err := probe(ctx, func(work context.Context, index int) (io.ReadCloser, error) {
 		if parsed.Scheme == "https" && parsed.Host == "xiaoxiao.lat" && parsed.User == nil {
 			return c.openOfficialVideo(work, raw)
 		}

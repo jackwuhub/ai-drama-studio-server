@@ -33,6 +33,13 @@ func (b *delayedVideoBody) Read(p []byte) (int, error) {
 }
 func (b *delayedVideoBody) Close() error { b.closed.Add(1); return nil }
 
+type sizedVideoBody struct {
+	*delayedVideoBody
+	length int64
+}
+
+func (b *sizedVideoBody) downloadLength() int64 { return b.length }
+
 func largeProbeVideo() []byte {
 	base := fixtureMP4()
 	data := make([]byte, len(base)+videoProbeBytes+1024)
@@ -137,6 +144,83 @@ func TestProbeVideoStreamWritesSelectedResponse(t *testing.T) {
 	})
 	if err != nil || data != nil || !bytes.Equal(out.Bytes(), video) {
 		t.Fatalf("returned=%d written=%d err=%v", len(data), out.Len(), err)
+	}
+}
+
+func TestProbeVideoStreamReplacesSlowConnections(t *testing.T) {
+	video := largeProbeVideo()
+	var closed atomic.Int32
+	var opened [videoProbeConcurrency]atomic.Int32
+	var out bytes.Buffer
+	ctx := WithVideoDestination(t.Context(), &out)
+	_, err := ProbeVideoStreamWithReplacement(ctx, func(ctx context.Context, index int) (io.ReadCloser, error) {
+		delay := time.Duration(0)
+		if opened[index].Add(1) == 1 {
+			delay = 4 * time.Second
+		}
+		return &delayedVideoBody{Reader: bytes.NewReader(video), ctx: ctx, delay: delay, closed: &closed}, nil
+	})
+	if err != nil || !bytes.Equal(out.Bytes(), video) {
+		t.Fatalf("written=%d err=%v", out.Len(), err)
+	}
+	var total int32
+	for i := range opened {
+		total += opened[i].Load()
+	}
+	if total <= videoProbeConcurrency {
+		t.Fatalf("slow connections were not replaced: %d", total)
+	}
+}
+
+func TestProbeVideoStreamAcceptsSmallFileAboveMinimumRate(t *testing.T) {
+	const size = 5 << 20
+	base := fixtureMP4()
+	video := make([]byte, size)
+	copy(video, base)
+	binary.BigEndian.PutUint32(video[len(base):], uint32(size-len(base)))
+	copy(video[len(base)+4:], "free")
+	var closed, opened atomic.Int32
+	var out bytes.Buffer
+	ctx := WithVideoDestination(t.Context(), &out)
+	_, err := ProbeVideoStreamWithReplacement(ctx, func(ctx context.Context, _ int) (io.ReadCloser, error) {
+		opened.Add(1)
+		return &sizedVideoBody{
+			delayedVideoBody: &delayedVideoBody{Reader: bytes.NewReader(video), ctx: ctx, delay: 7 * time.Second, closed: &closed},
+			length:           int64(len(video)),
+		}, nil
+	})
+	if err != nil || !bytes.Equal(out.Bytes(), video) || opened.Load() != videoProbeConcurrency {
+		t.Fatalf("written=%d opened=%d err=%v", out.Len(), opened.Load(), err)
+	}
+}
+
+func TestProbeVideoStreamReplacesSmallFileBelowMinimumRate(t *testing.T) {
+	const size = 100_000
+	base := fixtureMP4()
+	video := make([]byte, size)
+	copy(video, base)
+	binary.BigEndian.PutUint32(video[len(base):], uint32(size-len(base)))
+	copy(video[len(base)+4:], "free")
+	var closed atomic.Int32
+	var attempts [videoProbeConcurrency]atomic.Int32
+	var out bytes.Buffer
+	ctx := WithVideoDestination(t.Context(), &out)
+	_, err := ProbeVideoStreamWithReplacement(ctx, func(ctx context.Context, index int) (io.ReadCloser, error) {
+		delay := time.Duration(0)
+		if attempts[index].Add(1) == 1 {
+			delay = time.Second
+		}
+		return &sizedVideoBody{
+			delayedVideoBody: &delayedVideoBody{Reader: bytes.NewReader(video), ctx: ctx, delay: delay, closed: &closed},
+			length:           int64(len(video)),
+		}, nil
+	})
+	var opened int32
+	for i := range attempts {
+		opened += attempts[i].Load()
+	}
+	if err != nil || !bytes.Equal(out.Bytes(), video) || opened <= videoProbeConcurrency {
+		t.Fatalf("written=%d opened=%d err=%v", out.Len(), opened, err)
 	}
 }
 
