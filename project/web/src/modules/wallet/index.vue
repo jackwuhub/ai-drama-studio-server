@@ -9,7 +9,7 @@ import { formatBusinessPercent } from '../../shared/business-number.ts'
 import { canonicalPoints } from '../../shared/points'
 import type { WorkspaceState } from '../../workspace/use-workspace'
 import { taskSettlementLabel } from '../generations/status'
-import { requestMode, usageSummary } from './usage-presentation'
+import { mediaParameterRows, requestMode, usageSummary } from './usage-presentation'
 const props = defineProps<{ state: WorkspaceState }>()
 const historyHeading = ref<HTMLElement>()
 const modelOptions = computed(() => {
@@ -55,9 +55,9 @@ const barSegments = computed(() => segments.value.flatMap(item => {
 const usageStatus = computed(() => props.state.consumption?.usage_by_type ? '' : props.state.busy ? '正在读取积分分布…' : '暂无积分分布数据')
 const billingInfoOpen = ref(false)
 const selectedConsumption = ref<Consumption | null>(null)
+const currentConsumption = computed(() => props.state.consumptionItems.find(item => item.job_id === selectedConsumption.value?.job_id) ?? selectedConsumption.value)
 const tokenCount = (value: number | null | undefined) => value == null ? '—' : value.toLocaleString('en-US')
-const charge = (row: Consumption) => row.actual_charged_points != null ? canonicalPoints(row.actual_charged_points)
-  : row.settlement_status === 'not_applicable' || row.settlement_status === 'not_charged' ? '未扣费' : '—'
+const charge = (row: Consumption) => row.net_charged_points != null ? canonicalPoints(row.net_charged_points) : '—'
 const duration = (value: number | null | undefined) => value == null ? '—' : `${value.toFixed(1)}s`
 const breakdown = (key: string) => props.state.consumption?.usage_by_model?.filter(item => item.type === key) ?? []
 const modelShare = (points: string, total: string) => {
@@ -103,7 +103,7 @@ const taskTypes: Record<string, string> = { text: '文本', image: '图片', ima
       </button>
     </template>
     <p v-show="billingInfoOpen" id="wallet-billing-info" class="billing-info">
-      按次和按秒的任务会先预扣估算积分，完成后按实际用量结算。列表只显示实扣积分，上方累计消耗已扣除退款。
+      按次和按秒的任务可能先预占估算积分。列表显示已扣积分减去退款后的净额，账务调整后会更新。
     </p>
     <a-row :gutter="16" class="wallet-totals" data-workspace-reveal="content">
       <a-col :xs="24" :sm="12"><a-statistic title="总充值积分（净额）" :value="state.consumption ? state.formatPoints(state.consumption.total_recharged_points) : '—'" group-separator="" /></a-col>
@@ -153,41 +153,46 @@ const taskTypes: Record<string, string> = { text: '文本', image: '图片', ima
     </a-table>
     <a-button v-if="state.consumptionCursor" class="more" :disabled="state.busy" @click="state.nextConsumption">加载更多</a-button>
   </a-card>
-  <a-drawer :open="!!selectedConsumption" title="积分消耗详情" width="min(540px, 100vw)" @close="selectedConsumption = null">
-    <div v-if="selectedConsumption" class="billing-detail">
+  <a-drawer :open="!!currentConsumption" title="积分消耗详情" width="min(540px, 100vw)" @close="selectedConsumption = null">
+    <div v-if="currentConsumption" class="billing-detail">
       <section>
         <h3>调用信息</h3>
         <a-descriptions :column="1" bordered size="small">
-          <a-descriptions-item label="任务编号"><span class="detail-id">{{ selectedConsumption.job_id }}</span></a-descriptions-item>
-          <a-descriptions-item label="时间">{{ state.formatTime(selectedConsumption.called_at) }}</a-descriptions-item>
-          <a-descriptions-item label="令牌">{{ selectedConsumption.key_alias || '非 Key 调用' }}</a-descriptions-item>
-          <a-descriptions-item label="模型">{{ selectedConsumption.model || '未命名模型' }}</a-descriptions-item>
-          <a-descriptions-item label="任务类型">{{ taskTypes[selectedConsumption.type] ?? selectedConsumption.type }}</a-descriptions-item>
-          <a-descriptions-item label="请求方式">{{ requestMode(selectedConsumption, '未记录') }}</a-descriptions-item>
-          <a-descriptions-item label="用量">{{ usageSummary(selectedConsumption, '未记录') }}</a-descriptions-item>
-          <a-descriptions-item label="任务耗时">{{ duration(selectedConsumption.task_seconds) }}</a-descriptions-item>
+          <a-descriptions-item label="任务编号"><span class="detail-id">{{ currentConsumption.job_id }}</span></a-descriptions-item>
+          <a-descriptions-item label="时间">{{ state.formatTime(currentConsumption.called_at) }}</a-descriptions-item>
+          <a-descriptions-item label="令牌">{{ currentConsumption.key_alias || '非 Key 调用' }}</a-descriptions-item>
+          <a-descriptions-item label="模型">{{ currentConsumption.model || '未命名模型' }}</a-descriptions-item>
+          <a-descriptions-item label="任务类型">{{ taskTypes[currentConsumption.type] ?? currentConsumption.type }}</a-descriptions-item>
+          <a-descriptions-item v-if="requestMode(currentConsumption, '')" label="请求方式">{{ requestMode(currentConsumption) }}</a-descriptions-item>
+          <a-descriptions-item v-if="usageSummary(currentConsumption, '')" label="用量">{{ usageSummary(currentConsumption) }}</a-descriptions-item>
+          <a-descriptions-item v-if="currentConsumption.task_seconds != null" label="任务耗时">{{ duration(currentConsumption.task_seconds) }}</a-descriptions-item>
         </a-descriptions>
       </section>
       <section>
         <h3>计费详情</h3>
         <a-descriptions :column="1" bordered size="small">
-          <a-descriptions-item label="计费模式">{{ selectedConsumption.billing_details?.mode || '—' }}</a-descriptions-item>
-          <a-descriptions-item label="命中阶梯">{{ selectedConsumption.billing_details?.matched_tier || '—' }}</a-descriptions-item>
-          <a-descriptions-item label="实扣积分">{{ charge(selectedConsumption) }}</a-descriptions-item>
-          <a-descriptions-item label="退还积分">{{ canonicalPoints(selectedConsumption.refunded_points) }}</a-descriptions-item>
-          <a-descriptions-item label="账务状态">{{ taskSettlementLabel(selectedConsumption) }}</a-descriptions-item>
+          <a-descriptions-item v-if="currentConsumption.billing_details?.mode && currentConsumption.billing_details.mode !== '—'" label="计费模式">{{ currentConsumption.billing_details.mode }}</a-descriptions-item>
+          <a-descriptions-item v-if="currentConsumption.billing_details?.matched_tier" label="命中阶梯">{{ currentConsumption.billing_details.matched_tier }}</a-descriptions-item>
+          <a-descriptions-item v-if="currentConsumption.net_charged_points != null" label="净扣积分">{{ charge(currentConsumption) }}</a-descriptions-item>
+          <a-descriptions-item label="退还积分">{{ canonicalPoints(currentConsumption.refunded_points) }}</a-descriptions-item>
+          <a-descriptions-item v-if="taskSettlementLabel(currentConsumption) !== '—'" label="账务状态">{{ taskSettlementLabel(currentConsumption) }}</a-descriptions-item>
         </a-descriptions>
       </section>
-      <section>
-        <h3>用量参数</h3>
-        <a-descriptions v-if="selectedConsumption.billing_details?.usage.length" :column="1" bordered size="small">
-          <a-descriptions-item v-for="item in selectedConsumption.billing_details.usage" :key="item.label" :label="item.label">{{ item.value }}</a-descriptions-item>
+      <section v-if="mediaParameterRows(currentConsumption).length">
+        <h3>生成参数</h3>
+        <a-descriptions :column="1" bordered size="small">
+          <a-descriptions-item v-for="item in mediaParameterRows(currentConsumption)" :key="item.label" :label="item.label">{{ item.value }}</a-descriptions-item>
         </a-descriptions>
-        <p v-else class="detail-note">暂无已记录的用量参数</p>
       </section>
-      <section>
+      <section v-if="currentConsumption.billing_details?.usage.length">
+        <h3>{{ currentConsumption.type === 'text' ? '用量参数' : '计费用量' }}</h3>
+        <a-descriptions v-if="currentConsumption.billing_details?.usage.length" :column="1" bordered size="small">
+          <a-descriptions-item v-for="item in currentConsumption.billing_details.usage" :key="item.label" :label="item.label">{{ item.value }}</a-descriptions-item>
+        </a-descriptions>
+      </section>
+      <section v-if="currentConsumption.billing_details?.tiers.length">
         <h3>平台积分费率</h3>
-        <a-list v-if="selectedConsumption.billing_details?.tiers.length" bordered :data-source="selectedConsumption.billing_details.tiers" size="small">
+        <a-list v-if="currentConsumption.billing_details?.tiers.length" bordered :data-source="currentConsumption.billing_details.tiers" size="small">
           <template #renderItem="{ item }">
             <a-list-item>
               <div class="tier-detail">
@@ -198,7 +203,6 @@ const taskTypes: Record<string, string> = { text: '文本', image: '图片', ima
             </a-list-item>
           </template>
         </a-list>
-        <p v-else class="detail-note">暂无可展示的费率记录</p>
         <p class="detail-note">费率为任务创建时的参考积分费率，最终以实扣积分为准。</p>
       </section>
     </div>

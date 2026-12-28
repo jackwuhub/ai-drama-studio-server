@@ -18,7 +18,11 @@ document.documentElement.setAttribute('data-workspace-glass','')
 document.documentElement.setAttribute('data-theme',dark ? 'dark' : 'light')
 const state = reactive({
   generationType:'',generationStatus:'',generationDownloadable:false,generationUnfinished:false,
-  generations:[],busy:false,
+  generations:[
+    {id:'image',model:'gpt-image-2',type:'image',status:'succeeded',created_at:'2026-12-29 03:07:12',updated_at:'2026-12-29 03:07:29',media_summary:{requested_image_size:'65536x65536',requested_aspect_ratio:'21:9',requested_image_count:30}},
+    {id:'video',model:'seedance2.0-cn',type:'video',status:'running',created_at:'2026-12-29 03:01:15',updated_at:'2026-12-29 03:02:08',media_summary:{requested_resolution:'1080p',requested_aspect_ratio:'16:9',requested_seconds:10}},
+    {id:'old',model:'old-model',type:'image',status:'failed',created_at:'2026-12-28 03:01:15',updated_at:'2026-12-28 03:02:08'}
+  ],busy:false,
   selectGenerationStatus(v){state.generationStatus=v;state.generationDownloadable=false;state.generationUnfinished=false},
   selectGenerationDownloadable(v){state.generationDownloadable=v;state.generationUnfinished=false},
   selectGenerationUnfinished(v){state.generationUnfinished=v;state.generationDownloadable=false},
@@ -48,13 +52,19 @@ try {
     const page = await browser.newPage({viewport:{width,height:900},reducedMotion:'reduce'})
     await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/filter-test?theme=${theme}`)
     await page.getByText('任务类型',{exact:true}).waitFor()
+    await page.getByRole('columnheader',{name:'生成参数'}).waitFor()
+    const summary = page.getByText('65536 × 65536 · 21:9 · 30 张',{exact:true})
+    await summary.waitFor()
+    assert.equal(await summary.getAttribute('title'),'65536 × 65536 · 21:9 · 30 张')
+    assert.equal(await summary.evaluate(el=>getComputedStyle(el).textOverflow),'ellipsis')
+    await page.getByText('1080p · 16:9 · 10 秒',{exact:true}).waitFor()
     assert.equal(await page.locator('.task-filters').count(),0)
     await page.locator('.ant-select').filter({has:page.locator('#generation-status-filter')}).click()
     await page.getByText('可下载',{exact:true}).click()
     await page.locator('.ant-select').filter({has:page.locator('#generation-status-filter')}).click()
     await page.getByText('未完成',{exact:true}).click()
     await page.locator('.ant-select').filter({has:page.locator('#generation-type-filter')}).click()
-    await page.getByText('图片',{exact:true}).click()
+    await page.locator('.ant-select-item-option').getByText('图片',{exact:true}).click()
     assert.equal(await page.locator('.ant-select-selection-item').count(),2)
     await page.waitForFunction(()=>document.documentElement.scrollWidth <= innerWidth)
     await page.clock.install()

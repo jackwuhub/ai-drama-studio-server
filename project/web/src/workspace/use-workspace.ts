@@ -72,6 +72,7 @@ type ConsumptionFocus = { keyId: string; offeringId: string }
 const consumptionFocus = ref<ConsumptionFocus>()
 const consumptionModel = ref<string>()
 let submittedConsumption = ['', '', '', '', ''] as [string, string, string, string, string]
+let consumptionPoll: AbortController | undefined
 const operatorCodes = ref<OperatorCode[]>([])
 const operatorCodeOffset = ref(0)
 const operatorCodeCursor = ref('')
@@ -326,7 +327,10 @@ async function maintainBrowserSession() {
   }
 }
 onMounted(() => {
-  if (!admin && typeof window !== 'undefined') generationTimer = window.setInterval(pollGenerationProgress, 5_000)
+  if (!admin && typeof window !== 'undefined') generationTimer = window.setInterval(() => {
+    void pollGenerationProgress()
+    void pollConsumptionAmounts()
+  }, 5_000)
   if (!admin && typeof document !== 'undefined') document.addEventListener('visibilitychange', syncGenerationVisibility)
   browserSessionTimer = window.setInterval(maintainBrowserSession, 15_000)
   document.addEventListener('visibilitychange', maintainBrowserSession)
@@ -334,6 +338,7 @@ onMounted(() => {
 onUnmounted(() => {
   clearCredentialReceipts()
   stopGenerationPoll()
+  consumptionPoll?.abort()
   if (generationTimer !== undefined) window.clearInterval(generationTimer)
   if (!admin && typeof document !== 'undefined') document.removeEventListener('visibilitychange', syncGenerationVisibility)
   if (browserSessionTimer !== undefined) window.clearInterval(browserSessionTimer)
@@ -618,7 +623,7 @@ async function applyAdminGenerationFilters(status = adminGenerationStatus.value)
     const from = fromValue !== draftFrom ? Date.parse(fromValue) : referralLocalTime(draftFrom, '开始时间')
     const to = toValue !== draftTo ? Date.parse(toValue) : referralLocalTime(draftTo, '结束时间')
     if (from !== null && to !== null && from >= to) throw new Error('结束时间必须晚于开始时间')
-    await loadAdminGenerationPage(status, { ...draft, username: draft.username?.trim(), model_id: draft.model_id?.trim(), from: fromValue, to: toValue })
+    await loadAdminGenerationPage(status, { ...draft, ...(draft.task_id !== undefined ? { task_id: draft.task_id.trim() } : {}), username: draft.username?.trim(), model_id: draft.model_id?.trim(), from: fromValue, to: toValue })
   })
 }
 function resetUpstreamCatalog() {
@@ -750,6 +755,43 @@ async function syncUpstream(exit?: UpstreamSyncExit) {
 }
 async function nextInvites() { await run(async () => { const page = await api.inviteCodes(inviteCursor.value); inviteCodes.value.push(...page.items); inviteCursor.value = page.next_cursor || '' }) }
 async function nextConsumption() { await run(async () => { const page = await api.consumption(consumptionCursor.value, ...submittedConsumption); consumptionItems.value.push(...page.items); consumptionCursor.value = page.next_cursor || ''; if (consumption.value) consumption.value = { ...page, items: consumptionItems.value } }) }
+// Refresh only the visible wallet history while its tasks are being reconciled.
+// Keep the loaded pages and their cursor intact when new tasks arrive.
+async function pollConsumptionAmounts() {
+  const owner = profile.value?.id
+  if (admin || !owner || busy.value || consumptionPoll || currentTab.value !== '积分钱包' || document.visibilityState !== 'visible') return
+  const pending = new Set(consumptionItems.value.filter(item =>
+    item.settlement_status && !['settled', 'failed', 'not_applicable', 'not_charged'].includes(item.settlement_status)
+  ).map(item => item.job_id))
+  if (!pending.size) return
+  const filters = submittedConsumption
+  const request = consumptionPoll = new AbortController()
+  const current = () => !request.signal.aborted && !busy.value && profile.value?.id === owner &&
+    currentTab.value === '积分钱包' && submittedConsumption === filters && document.visibilityState === 'visible'
+  const updates = new Map<string, Consumption>()
+  let cursor = ''
+  let first: ConsumptionPage | undefined
+  const seen = new Set<string>()
+  const timeout = window.setTimeout(() => request.abort(), 30_000)
+  try {
+    do {
+      const page = await api.consumption(cursor, ...filters, request.signal)
+      if (!current()) return
+      first ??= page
+      for (const item of page.items) if (pending.delete(item.job_id)) updates.set(item.job_id, item)
+      cursor = page.next_cursor || ''
+      if (seen.has(cursor)) break
+      seen.add(cursor)
+    } while (cursor && pending.size)
+    if (!current() || !first) return
+    consumptionItems.value = consumptionItems.value.map(item => updates.get(item.job_id) ?? item)
+    consumption.value = { ...first, items: consumptionItems.value }
+  } catch { /* Keep the last confirmed amounts until the next refresh. */ }
+  finally {
+    window.clearTimeout(timeout)
+    if (consumptionPoll === request) consumptionPoll = undefined
+  }
+}
 function openKeyConsumption(row: ModelUsage) {
   if (!keyUsage.value.some(item => item.offering_id === row.offering_id)) return
   openConfiguredModelConsumption(row.offering_id)

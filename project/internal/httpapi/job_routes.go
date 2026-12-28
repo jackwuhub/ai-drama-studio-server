@@ -62,12 +62,12 @@ func RegisterJobRoutes(user, admin *gin.RouterGroup, service *jobs.Service, cata
 			return
 		}
 		review := c.Query("needs_review")
-		if len(c.QueryArray("model_id")) > 1 || len(c.QueryArray("offering_id")) > 1 || len(c.QueryArray("settlement_status")) > 1 ||
+		if len(c.QueryArray("task_id")) > 1 || len(c.QueryArray("model_id")) > 1 || len(c.QueryArray("offering_id")) > 1 || len(c.QueryArray("settlement_status")) > 1 ||
 			len(c.QueryArray("needs_review")) > 1 || (review != "" && review != "true" && review != "false") {
 			jobError(c, jobs.ErrInvalid)
 			return
 		}
-		f := jobs.AdminFilter{Username: c.Query("username"), Type: c.Query("type"), Status: c.Query("status"), ModelID: c.Query("model_id"), OfferingID: c.Query("offering_id"),
+		f := jobs.AdminFilter{TaskID: c.Query("task_id"), Username: c.Query("username"), Type: c.Query("type"), Status: c.Query("status"), ModelID: c.Query("model_id"), OfferingID: c.Query("offering_id"),
 			SettlementStatus: c.Query("settlement_status"), NeedsReview: review == "true"}
 		for _, p := range []struct {
 			raw string

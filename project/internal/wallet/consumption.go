@@ -23,6 +23,7 @@ type Consumption struct {
 	ChargedPoints       string              `json:"charged_points"`
 	RefundedPoints      string              `json:"refunded_points"`
 	ActualChargedPoints *string             `json:"actual_charged_points"`
+	NetChargedPoints    *string             `json:"net_charged_points"`
 	ReservedPoints      string              `json:"reserved_points"`
 	DuePoints           *string             `json:"due_points"`
 	BillingUnit         string              `json:"billing_unit"`
@@ -35,8 +36,17 @@ type Consumption struct {
 	TaskSeconds         *float64            `json:"task_seconds"`
 	RequestMode         string              `json:"request_mode,omitempty"`
 	MediaUsage          *MediaUsage         `json:"media_usage,omitempty"`
+	MediaParameters     *MediaParameters    `json:"media_parameters,omitempty"`
 	BillingEvidence     *BillingEvidence    `json:"-"`
 	BillingDetails      *ConsumptionBilling `json:"billing_details,omitempty"`
+}
+
+// MediaParameters contains only saved generation settings safe for the user.
+type MediaParameters struct {
+	Size        string `json:"size,omitempty"`
+	Resolution  string `json:"resolution,omitempty"`
+	AspectRatio string `json:"aspect_ratio,omitempty"`
+	Seconds     uint64 `json:"seconds,omitempty"`
 }
 
 // MediaUsage contains only recorded output quantities, never input URLs.

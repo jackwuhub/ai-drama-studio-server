@@ -62,10 +62,12 @@ func TestFilteredConsumptionPostgres(t *testing.T) {
 		`CREATE TABLE public.generation_jobs (id uuid PRIMARY KEY, user_id uuid, api_key_id uuid, offering_id uuid REFERENCES public.model_offerings(id),
 		 created_at timestamptz, capability text, status text DEFAULT 'succeeded', reservation_id uuid, price_version_id uuid,
 		 charged_points numeric(20,6) DEFAULT 1, refunded_points numeric(20,6) DEFAULT 0, reserved_points numeric(20,6) DEFAULT 0,
-		 due_points numeric(20,6), task_completed_at timestamptz, model_billing_snapshot jsonb, FOREIGN KEY(api_key_id,user_id) REFERENCES public.api_keys(id,user_id))`,
-		`CREATE TABLE public.upstream_calls (id uuid PRIMARY KEY, job_id uuid, sequence_no integer, observed_result jsonb, upstream_request_id text, upstream_model_id text, reconciliation_status text, UNIQUE(job_id,sequence_no))`,
+		 due_points numeric(20,6), task_completed_at timestamptz, model_billing_snapshot jsonb, validated_parameters jsonb, FOREIGN KEY(api_key_id,user_id) REFERENCES public.api_keys(id,user_id))`,
+		`CREATE TABLE public.upstream_calls (id uuid PRIMARY KEY, job_id uuid, sequence_no integer, observed_result jsonb, upstream_request_id text, upstream_model_id text, reconciliation_status text,
+		 status text, upstream_task_id text, submitted_at timestamptz, completed_at timestamptz, consume_raw numeric, refund_raw numeric, UNIQUE(job_id,sequence_no))`,
+		`CREATE TABLE public.xiaoxiao_billing_adjustments (id uuid PRIMARY KEY, job_id uuid)`,
 		`CREATE TABLE public.xiaoxiao_statement_confirmations (call_id uuid PRIMARY KEY, request_id text, provider_model text, matched_tier text)`,
-		`CREATE TABLE public.usage_records (job_id uuid, upstream_call_id uuid, sequence_no integer, usage_dimensions jsonb, UNIQUE(job_id,sequence_no))`,
+		`CREATE TABLE public.usage_records (job_id uuid, upstream_call_id uuid, sequence_no integer, usage_dimensions jsonb, source text, reconciliation_status text, upstream_event_id text, UNIQUE(job_id,sequence_no))`,
 		`CREATE TABLE public.price_versions (id uuid, offering_id uuid, billing_unit text, upstream_reference jsonb, pricing_rule jsonb)`,
 		`CREATE TABLE public.wallet_ledger (user_id uuid, source_id uuid, entry_type text, delta_reserved numeric(20,6), delta_available numeric(20,6))`,
 	} {
@@ -149,7 +151,7 @@ func TestFilteredConsumptionPostgres(t *testing.T) {
 		t.Fatalf("next filtered page: %+v", next)
 	}
 	const price = "00000000-0000-4000-8000-000000000020"
-	exec(`ALTER TABLE public.generation_jobs ADD COLUMN model_billing_snapshot jsonb`)
+	exec(`ALTER TABLE public.generation_jobs ADD COLUMN IF NOT EXISTS model_billing_snapshot jsonb`)
 	exec(`INSERT INTO public.price_versions VALUES ($1,$2,'image','{"upstream_spec":{"icon":"gemini"}}')`, price, retiredModel)
 	exec(`UPDATE public.generation_jobs SET price_version_id=$1 WHERE id=$2`, price, olderMatch)
 	exec(`UPDATE public.generation_jobs SET model_billing_snapshot='{"billing_unit":"request","upstream_reference":{"upstream_spec":{"icon":"openai"}}}' WHERE id=$1`, newerMatch)
@@ -199,5 +201,28 @@ func TestFilteredConsumptionPostgres(t *testing.T) {
 		if len(option) != 2 || option["offering_id"] != wantFilters[i].OfferingID || option["model"] != wantFilters[i].Model {
 			t.Fatalf("unexpected model_filters JSON: %+v", wire.ModelFilters)
 		}
+	}
+	// A posted response charge is visible before the original bill is matched.
+	exec(`ALTER TABLE public.upstream_calls ADD COLUMN aicost_credential_ref text`)
+	exec(`UPDATE public.generation_jobs SET charged_points=0.289952,refunded_points=0 WHERE id=$1`, olderMatch)
+	exec(`INSERT INTO public.upstream_calls (id,job_id,sequence_no,aicost_credential_ref,reconciliation_status)
+	  VALUES ('00000000-0000-4000-8000-000000000099',$1,1,'fixture','pending')`, olderMatch)
+	exec(`INSERT INTO public.wallet_ledger (user_id,source_id,entry_type,delta_available,delta_reserved)
+	  VALUES ($1,$2,'generation_charge',-0.289952,0)`, owner, olderMatch)
+	amounts := func() map[string]*string {
+		result := map[string]*string{}
+		for _, item := range read(filter, "", 20).Items {
+			result[item.JobID] = item.NetChargedPoints
+		}
+		return result
+	}
+	before := amounts()
+	if before[olderMatch] == nil || *before[olderMatch] != "0.289952" || before[newerMatch] != nil {
+		t.Fatalf("posted and unposted amounts: %+v", before)
+	}
+	exec(`UPDATE public.generation_jobs SET refunded_points=0.289045 WHERE id=$1`, olderMatch)
+	after := amounts()
+	if after[olderMatch] == nil || *after[olderMatch] != "0.000907" {
+		t.Fatalf("net amount after refund: %+v", after)
 	}
 }

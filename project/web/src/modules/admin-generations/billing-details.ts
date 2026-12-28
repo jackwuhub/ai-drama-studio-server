@@ -9,7 +9,8 @@ export const adminBillingOptions = [
   { value: 'failed', label: '已终止' },
 ] as const
 
-export function adminBillingLabel(task: Pick<AdminGeneration, 'billing_stage' | 'settlement_status'>) {
+export function adminBillingLabel(task: Pick<AdminGeneration, 'billing_stage' | 'settlement_status' | 'delivery_status'>) {
+  if (task.billing_stage === 'not_applicable' && task.delivery_status === 'failed') return '已终止'
   const labels: Record<AdminBillingStage, string> = {
     awaiting_calculation: '待计费', awaiting_accounting: '待核实', settled: '已完成', failed: '已终止', not_applicable: '—',
   }
@@ -35,6 +36,10 @@ export function operatorSettlementReason(reason?: AdminGenerationSettlementReaso
   return knownLabel(reasonLabels, reason)
 }
 
+export function hasUpstreamRefund(value?: string | null) {
+  return value != null && Number.isFinite(Number(value)) && Number(value) > 0
+}
+
 function count(value?: number | null) {
   if (value == null || !Number.isSafeInteger(value) || value < 0) return '未记录'
   return tokenFormat.format(value)
@@ -45,10 +50,11 @@ export function operatorBillingRows(type: AdminGeneration['type'], detail?: Admi
   const rows: { label: string; value: string }[] = []
   const currentMode = knownLabel(pricingLabels, detail?.current_pricing_mode)
   const currentBasis = knownLabel(billingBasisLabels, detail?.current_billing_basis)
-  if (currentMode) rows.push({ label: '当前模型计费方式', value: currentMode })
-  if (currentBasis) rows.push({ label: '当前模型计费依据', value: currentBasis })
-  rows.push({ label: currentMode ? '任务计费方式' : '计费方式', value: knownLabel(pricingLabels, detail?.pricing_mode) ?? '未记录' })
+  const taskMode = knownLabel(pricingLabels, detail?.pricing_mode)
   const billingBasis = knownLabel(billingBasisLabels, detail?.billing_basis)
+  if (currentMode && taskMode && currentMode !== taskMode) rows.push({ label: '当前模型计费方式', value: currentMode })
+  if (currentBasis && billingBasis && currentBasis !== billingBasis) rows.push({ label: '当前模型计费依据', value: currentBasis })
+  rows.push({ label: currentMode && taskMode && currentMode !== taskMode ? '任务计费方式' : '计费方式', value: taskMode ?? '未记录' })
   if (billingBasis) rows.push({ label: '结算依据', value: billingBasis })
   if (detail?.statement_confirmed) rows.push({ label: '原单账单', value: '已核对' })
   if (detail?.matched_tier) rows.push({ label: '命中阶梯', value: detail.matched_tier })

@@ -10,6 +10,7 @@ import { taskDeliveryProgressLabel, taskDeliveryLabel, taskSettlementLabel, task
 import GenerationParameters from '../generations/GenerationParameters.vue'
 import GenerationProgress from '../generations/GenerationProgress.vue'
 import { remainingDownloadSeconds } from './result-expiry'
+import { mediaSummary } from './media-summary'
 
 const props = defineProps<{ state: WorkspaceState }>()
 const filters = [
@@ -145,13 +146,18 @@ onScopeDispose(clearPreview)
         </div>
         <span class="muted">页面可见时每 5 秒更新<template v-if="state.generationLastChecked"> · 最近检查：{{ state.formatTime(state.generationLastChecked) }}</template></span>
       </div>
-       <a-table class="user-task-table" table-layout="fixed" :data-source="state.generations" :loading="state.busy" :pagination="false" row-key="id" :scroll="{ x: 692 }">
+       <a-table class="user-task-table" table-layout="fixed" :data-source="state.generations" :loading="state.busy" :pagination="false" row-key="id" :scroll="{ x: 840 }">
         <template #emptyText>暂无匹配任务</template>
         <a-table-column key="created" title="创建时间" :width="166"><template #default="{ record }"><span class="task-cell-ellipsis" :title="state.formatTime(record.created_at)">{{ state.formatTime(record.created_at) }}</span></template></a-table-column>
-        <a-table-column key="model" title="模型与类型">
+        <a-table-column key="model" title="模型与类型" :width="180">
           <template #default="{ record }">
             <strong class="model-label row-model"><ModelIcon :model-id="record.model_id || record.model" :upstream="record.icon" /><span class="task-cell-ellipsis" :title="state.publicText(record.model, 120)">{{ state.publicText(record.model, 120) }}</span></strong>
             <div class="row-secondary"><a-tag>{{ typeLabel(record.type) }}</a-tag></div>
+          </template>
+        </a-table-column>
+        <a-table-column key="parameters" title="生成参数" :width="190">
+          <template #default="{ record }">
+            <span class="task-cell-ellipsis" :title="mediaSummary(record)">{{ mediaSummary(record) }}</span>
           </template>
         </a-table-column>
         <a-table-column key="status" title="进度 / 最后更新" :width="166">

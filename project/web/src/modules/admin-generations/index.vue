@@ -10,7 +10,7 @@ import { formatBusinessNumber } from '../../shared/business-number.ts'
 import type { WorkspaceState } from '../../workspace/use-workspace'
 import GenerationParameters from '../generations/GenerationParameters.vue'
 import { generationStatusLabel, taskDeliveryProgressLabel, taskSettlementReason, upstreamQueueNote, showPendingCharge } from '../generations/status'
-import { adminBillingLabel, adminBillingOptions, operatorBillingRows, operatorSettlementReason } from './billing-details'
+import { adminBillingLabel, adminBillingOptions, hasUpstreamRefund, operatorBillingRows, operatorSettlementReason } from './billing-details'
 const props = defineProps<{ state: WorkspaceState }>()
 async function submitFilters() {
   if (props.state.busy) return
@@ -185,6 +185,7 @@ async function confirmClose() {
   <p class="muted task-note" data-workspace-reveal="content">交付与结算独立统计。详情可查看任务编号、计费依据、已记录的用量及媒体参数，不提供结果下载。</p>
    <a-form layout="vertical" class="filter-form" @submit.prevent="submitFilters">
     <a-row :gutter="12" align="bottom">
+      <a-col :xs="24" :sm="12" :xl="6"><a-form-item label="任务 ID"><a-input v-model:value="state.adminGenerationFilters.task_id" aria-label="任务 ID" placeholder="精确匹配" allow-clear maxlength="36" /></a-form-item></a-col>
       <a-col :xs="24" :sm="12" :xl="3"><a-form-item label="用户名"><a-input v-model:value="state.adminGenerationFilters.username" placeholder="精确匹配" maxlength="32" /></a-form-item></a-col>
       <a-col :xs="24" :sm="12" :xl="4"><a-form-item v-if="state.adminGenerationFilters.offering_id !== undefined" label="配置 UUID"><a-input v-model:value="state.adminGenerationFilters.offering_id" placeholder="精确匹配" allow-clear maxlength="36" /></a-form-item><a-form-item v-else label="模型 ID"><a-input v-model:value="state.adminGenerationFilters.model_id" placeholder="精确匹配" allow-clear maxlength="160" /></a-form-item></a-col>
         <a-col :xs="24" :sm="12" :xl="3"><a-form-item label="类型"><a-select v-model:value="state.adminGenerationFilters.type" :options="typeOptions" /></a-form-item></a-col>
@@ -270,8 +271,10 @@ async function confirmClose() {
         <dt>预占积分</dt><dd>{{ state.formatPoints(inspectedTask.reserved_points) }}</dd>
         <template v-if="showPendingCharge(inspectedTask)"><dt>待扣积分</dt><dd>{{ state.formatPoints(inspectedTask.due_points) }}</dd></template>
         <dt>上游净成本（元）</dt><dd>{{ upstreamNetCost(inspectedTask) }}</dd>
-        <dt>上游原始消耗（元）</dt><dd>{{ state.formatPoints(inspectedTask.upstream_consume_raw) }}</dd>
-        <dt>上游原始退款（元）</dt><dd>{{ state.formatPoints(inspectedTask.upstream_refund_raw) }}</dd>
+        <template v-if="hasUpstreamRefund(inspectedTask.upstream_refund_raw)">
+          <dt>上游原始消耗（元）</dt><dd>{{ state.formatPoints(inspectedTask.upstream_consume_raw) }}</dd>
+          <dt>上游原始退款（元）</dt><dd>{{ state.formatPoints(inspectedTask.upstream_refund_raw) }}</dd>
+        </template>
       </dl>
        <section class="summary-billing" aria-label="计费明细">
          <a-descriptions v-if="mediaDetail" title="计费明细" bordered :column="1">

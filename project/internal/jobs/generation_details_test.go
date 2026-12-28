@@ -94,6 +94,10 @@ func (r detailFixtureReader) QueryRow(ctx context.Context, sql string, args ...a
 	return r.Tx.QueryRow(ctx, strings.ReplaceAll(sql, "public.", "pg_temp."), args...)
 }
 
+func (r detailFixtureReader) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	return r.Tx.Query(ctx, strings.ReplaceAll(sql, "public.", "pg_temp."), args...)
+}
+
 func TestUserDetailPostgres(t *testing.T) {
 	url := os.Getenv("JOBS_TEST_DATABASE_URL")
 	if url == "" {
@@ -177,6 +181,14 @@ func TestUserDetailPostgres(t *testing.T) {
 	}
 	if _, err = tx.Exec(ctx, `UPDATE generation_jobs SET media_request_settings='{"requested_resolution":"1080p","requested_aspect_ratio":"16:9","requested_fps":60,"reference_video_count":1,"reference_audio_count":"1","prompt":"private prompt","url":"https://private.invalid"}' WHERE id=$1`, video); err != nil {
 		t.Fatal(err)
+	}
+	list, err := (readRepository{q: detailFixtureReader{tx}}).userList(ctx, owner, UserFilter{Type: "video"}, nil, 10)
+	if err != nil || len(list) != 1 || list[0].MediaSummary == nil ||
+		list[0].MediaSummary.RequestedResolution != "1080p" || list[0].MediaSummary.RequestedAspectRatio != "16:9" {
+		t.Fatalf("list media summary: %+v, %v", list, err)
+	}
+	if body, err := json.Marshal(list[0].MediaSummary); err != nil || strings.Contains(string(body), "private") {
+		t.Fatalf("list summary includes private data: %s, %v", body, err)
 	}
 	job, err = s.UserDetail(ctx, owner, video)
 	if err != nil || job.Details == nil || len(job.Details.Parameters) != 4 || job.Details.Parameters[0].Value != "1080p" || job.Details.Parameters[1].Value != "16:9" || job.Details.Parameters[2].Value != "60" || job.Details.Parameters[3].Value != "1" {

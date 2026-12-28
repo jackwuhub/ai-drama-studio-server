@@ -42,7 +42,8 @@ func TestAdminDeliveredFilterDoesNotDependOnSettlement(t *testing.T) {
 
 func TestSettledFilterExcludesNotApplicable(t *testing.T) {
 	for _, query := range []string{adminListSQL, adminStatusCountsSQL} {
-		if strings.Contains(query, "AND job_state.settlement_status='not_applicable'") ||
+		if !strings.Contains(query, "<>'settled' OR") ||
+			!strings.Contains(query, "job_state.settlement_status='not_applicable' AND job_state.delivery_status='failed'") ||
 			!strings.Contains(query, "job_state.settlement_status IN ('awaiting_evidence','awaiting_bill','pending')") {
 			t.Fatal("billing filters must distinguish settled and not applicable while grouping pending states")
 		}
@@ -137,7 +138,7 @@ func TestAdminGenerationStatusCountsApplyNonStatusFilters(t *testing.T) {
 		t.Fatalf("empty selected status erased counts: %+v, %v", p, err)
 	}
 	if q.countQuery != adminStatusCountsSQL || !strings.Contains(q.countQuery, "n.call_name=$5") ||
-		!reflect.DeepEqual(q.countArgs, []any{f.Username, f.Type, f.From, f.To, f.ModelID, f.OfferingID, f.SettlementStatus, f.NeedsReview}) || q.args[4] != f.ModelID || q.args[6] != "failed" {
+		!reflect.DeepEqual(q.countArgs, []any{f.Username, f.Type, f.From, f.To, f.ModelID, f.OfferingID, f.SettlementStatus, f.NeedsReview, f.TaskID}) || q.args[4] != f.ModelID || q.args[6] != "failed" {
 		t.Fatalf("unexpected count scope or row selection: %q %v / %v", q.countQuery, q.countArgs, q.args)
 	}
 }
@@ -151,5 +152,27 @@ func TestAdminOfferingCursorDoesNotCrossOfferingsOrNameFilter(t *testing.T) {
 		if _, err := page(cursor, 20, adminCursorScope(other)); !errors.Is(err, ErrInvalid) {
 			t.Fatalf("cursor from offering accepted in different scope %+v: %v", other, err)
 		}
+	}
+}
+
+func TestAdminTaskIDFilterAndCursor(t *testing.T) {
+	const id = "00000000-0000-4000-8000-000000000123"
+	f := AdminFilter{TaskID: id}
+	q := &mockQueryer{rows: &mockReadRows{}, countRows: []mockReadRow{}}
+	s := NewWithQueryer(&pgxpool.Pool{}, q)
+	if _, err := s.AdminList(context.Background(), f, "", 20); err != nil {
+		t.Fatal(err)
+	}
+	if q.countArgs[8] != id || q.args[12] != id ||
+		!strings.Contains(q.countQuery, "j.id=NULLIF($9::text,'')::uuid") ||
+		!strings.Contains(q.query, "j.id=NULLIF($13::text,'')::uuid") {
+		t.Fatalf("task ID missing from list or count: %v / %v", q.countArgs, q.args)
+	}
+	cursor := encodeCursor(time.Now(), id, adminCursorScope(f))
+	if _, err := page(cursor, 20, adminCursorScope(AdminFilter{})); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("task cursor accepted without task filter: %v", err)
+	}
+	if _, err := s.AdminList(context.Background(), AdminFilter{TaskID: "invalid"}, "", 20); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("invalid task ID accepted: %v", err)
 	}
 }

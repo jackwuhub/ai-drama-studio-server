@@ -350,6 +350,14 @@ func (q *mockQueryer) Query(_ context.Context, sql string, args ...any) (pgx.Row
 		return &mockReadRows{values: q.countRows}, nil
 	}
 	q.query, q.args = sql, args
+	if (sql == userListSQL || sql == userKeyListSQL) && q.rows != nil {
+		// Existing list fixtures have no recorded media settings.
+		for i, row := range q.rows.values {
+			if len(row) == 19 {
+				q.rows.values[i] = append(append(mockReadRow{}, row...), "", "", "", "", "")
+			}
+		}
+	}
 	return q.rows, nil
 }
 func (q *mockQueryer) QueryRow(_ context.Context, sql string, args ...any) pgx.Row {
@@ -467,7 +475,7 @@ func TestInjectedReaderRunsProductionProjections(t *testing.T) {
 	pendingAdmin := mockReadRow{id2, "account", "text", "gpt-6.2-sol", "settlement_pending", "0", stamp.Add(-time.Second), (*string)(nil), "1", &two, "0.000000", false, (*string)(nil), (*string)(nil), (*string)(nil), id2, "", "gpt-6.2-sol-private-route", "", "delivered", "pending", "", "awaiting_accounting"}
 	q.rows = &mockReadRows{values: []mockReadRow{settledAdmin}}
 	admin, err := s.AdminList(context.Background(), AdminFilter{Username: "account"}, "", 1)
-	if err != nil || len(admin.Items) != 1 || admin.Items[0].Type != "video" || admin.Items[0].ModelID != id1 || q.query != adminListSQL || len(q.args) != 12 || q.args[0] != "account" || q.args[7] != 2 || !q.rows.closed {
+	if err != nil || len(admin.Items) != 1 || admin.Items[0].Type != "video" || admin.Items[0].ModelID != id1 || q.query != adminListSQL || len(q.args) != 13 || q.args[0] != "account" || q.args[7] != 2 || !q.rows.closed {
 		t.Fatalf("production admin list: %+v, %v, %q, %#v", admin, err, q.query, q.args)
 	}
 	if item := admin.Items[0]; item.Model != oldName || !item.Refundable || item.RefundedPoints != "1.000000" || item.UpstreamConsumeRaw == nil || *item.UpstreamConsumeRaw != upstreamCharge || item.UpstreamRefundRaw == nil || *item.UpstreamRefundRaw != "0" || item.UpstreamNetUSD == nil || *item.UpstreamNetUSD != upstreamCharge {
@@ -587,7 +595,7 @@ func TestRepositoryOwnerBoundsAdminFiltersAndScanClose(t *testing.T) {
 	if err != nil || len(admin.Items) != 1 || admin.Items[0].Type != "image" {
 		t.Fatalf("admin projection: %+v, %v", admin, err)
 	}
-	if !strings.Contains(q.query, "n.call_name=$5") || !strings.Contains(q.query, "j.offering_id=NULLIF($6::text,'')::uuid") || !reflect.DeepEqual(q.args, []any{f.Username, f.Type, f.From, f.To, f.ModelID, f.OfferingID, f.Status, 101, (*time.Time)(nil), (*string)(nil), f.SettlementStatus, f.NeedsReview}) {
+	if !strings.Contains(q.query, "n.call_name=$5") || !strings.Contains(q.query, "j.offering_id=NULLIF($6::text,'')::uuid") || !reflect.DeepEqual(q.args, []any{f.Username, f.Type, f.From, f.To, f.ModelID, f.OfferingID, f.Status, 101, (*time.Time)(nil), (*string)(nil), f.SettlementStatus, f.NeedsReview, f.TaskID}) {
 		t.Fatalf("admin bound filters: %#v", q.args)
 	}
 	for _, tc := range []struct {

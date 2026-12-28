@@ -60,11 +60,11 @@ const userPageFiltersSQL = `
  AND ($7='' OR ` + userPublicStatusSQL + `=$7 OR j.status=$7 OR ($7='in_progress' AND ` + runningMediaSQL + `)
       OR ($7='unfinished' AND ` + unfinishedMediaSQL + `))`
 const userOrderSQL = ` ORDER BY j.created_at DESC,j.id DESC LIMIT $6`
-const userListSQL = `SELECT ` + generationColumns + userJobsFromSQL + userListScopeSQL + userPageFiltersSQL + userOrderSQL
+const userListSQL = `SELECT ` + generationColumns + mediaListColumns + userJobsFromSQL + mediaRequestJoin + userListScopeSQL + userPageFiltersSQL + userOrderSQL
 
 // Foreign and nonexistent key IDs both match no tasks. The task owner stays
 // bound independently of the optional key filter.
-const userKeyListSQL = `SELECT ` + generationColumns + userJobsFromSQL + userListScopeSQL + userPageFiltersSQL + ` AND (` +
+const userKeyListSQL = `SELECT ` + generationColumns + mediaListColumns + userJobsFromSQL + mediaRequestJoin + userListScopeSQL + userPageFiltersSQL + ` AND (` +
 	`CASE WHEN $8::text='none' THEN j.api_key_id IS NULL ELSE j.api_key_id=($8::text)::uuid END)` + userOrderSQL
 
 const baseDetailSQL = `SELECT ` + generationColumns + userJobsFromSQL + detailOwnerScopeSQL
@@ -80,7 +80,9 @@ const keyDetailSQL = baseDetailSQL + ` AND j.api_key_id=$3::uuid`
 // A historical video count of 1 may describe a fixed-price billing unit, not
 // an actual duration. There is no historical evidence of reference counts.
 const mediaDetailJoins = `
- LEFT JOIN public.upstream_calls d ON d.job_id=j.id AND d.sequence_no=1
+ LEFT JOIN public.upstream_calls d ON d.job_id=j.id AND d.sequence_no=1` + mediaRequestJoin
+
+const mediaRequestJoin = `
  LEFT JOIN LATERAL (SELECT CASE
    WHEN j.capability='text' THEN '{}'::jsonb
    WHEN jsonb_typeof(to_jsonb(j)->'media_request_settings')='object' THEN to_jsonb(j)->'media_request_settings'
@@ -91,10 +93,20 @@ const mediaDetailJoins = `
      'requested_fps',j.validated_parameters->'fps')
    ELSE jsonb_build_object(
      'requested_image_size',COALESCE(j.validated_parameters->'size',j.validated_parameters->'resolution'),
+     'requested_image_count',COALESCE(j.validated_parameters->'n',j.validated_parameters->'count'),
      'requested_aspect_ratio',j.validated_parameters->'aspect_ratio',
 	     'requested_quality',j.validated_parameters->'quality',
      'requested_image_format',j.validated_parameters->'output_format')
    END AS media_request) m ON true`
+
+// The list only reads the small set of request fields needed for its summary.
+// Values are validated by MediaRequestSettings.Sanitized before returning.
+const mediaListColumns = `,
+ COALESCE(m.media_request->>'requested_image_size',''),
+ COALESCE(m.media_request->>'requested_resolution',''),
+ COALESCE(m.media_request->>'requested_aspect_ratio',''),
+ COALESCE(m.media_request->>'requested_seconds',''),
+ COALESCE(m.media_request->>'requested_image_count','')`
 
 const mediaDetailColumns = `,
  COALESCE(CASE WHEN jsonb_typeof(m.media_request->'requested_image_size')='string' AND length(m.media_request->>'requested_image_size') <= 24 THEN m.media_request->>'requested_image_size' END,''),
@@ -199,6 +211,7 @@ const adminBillingStageSQL = `(CASE
 
 const adminBillingFilterSQL = `(FILTER_PARAM='' OR (job_state.settlement_status=FILTER_PARAM
  AND (FILTER_PARAM<>'settled' OR ` + adminBillingStageSQL + `='settled'))
+ OR (FILTER_PARAM='failed' AND job_state.settlement_status='not_applicable' AND job_state.delivery_status='failed')
  OR (FILTER_PARAM='processing' AND job_state.settlement_status IN ('awaiting_evidence','awaiting_bill','pending'))
  OR (FILTER_PARAM IN ('awaiting_calculation','awaiting_accounting') AND ` + adminBillingStageSQL + `=FILTER_PARAM))`
 
@@ -231,6 +244,7 @@ LEFT JOIN LATERAL (
     AND ($7='' OR ` + adminTaskFilterStatusSQL + `=$7 OR ($7 IN ('expired','settlement_pending','queued','reserved') AND j.status=$7))
    AND ` + strings.ReplaceAll(adminBillingFilterSQL, "FILTER_PARAM", "$11") + `
    AND (NOT $12::boolean OR ` + jobstate.DeliveryReview + `)
+   AND (NULLIF($13::text,'') IS NULL OR j.id=NULLIF($13::text,'')::uuid)
    AND ($9::timestamptz IS NULL OR (j.created_at,j.id)<($9::timestamptz,$10::uuid))`
 
 var adminListSQL = adminListBodySQL + ` ORDER BY j.created_at DESC,j.id DESC LIMIT $8`
@@ -244,7 +258,8 @@ const userGenerationSummarySQL = `SELECT count(*),count(*) FILTER (WHERE ` + run
 
 var adminStatusCountsSQL = `SELECT ` + adminTaskFilterStatusSQL + `,count(*)` + adminJobsFromSQL + adminListScopeSQL + `
   AND ` + strings.ReplaceAll(adminBillingFilterSQL, "FILTER_PARAM", "$7") + `
-  AND (NOT $8::boolean OR ` + jobstate.DeliveryReview + `) GROUP BY ` + adminTaskFilterStatusSQL
+  AND (NOT $8::boolean OR ` + jobstate.DeliveryReview + `)
+  AND (NULLIF($9::text,'') IS NULL OR j.id=NULLIF($9::text,'')::uuid) GROUP BY ` + adminTaskFilterStatusSQL
 
 // readRepository owns only the SQL projections and scans. Validation, public
 // capability mapping, error translation and pagination remain Service policy.
@@ -278,9 +293,15 @@ func (r readRepository) userList(ctx context.Context, owner string, f UserFilter
 	defer rows.Close()
 	items := []Generation{}
 	for rows.Next() {
-		j, err := scanGeneration(rows)
+		var evidence mediaDetailEvidence
+		j, err := scanGeneration(rows, &evidence.requestedSize, &evidence.requestedResolution,
+			&evidence.requestedAspectRatio, &evidence.requestedSeconds, &evidence.requestedImageCount)
 		if err != nil {
 			return nil, err
+		}
+		settings := evidence.requestSettings(j.Type)
+		if settings != (MediaRequestSettings{}) {
+			j.MediaSummary = &settings
 		}
 		items = append(items, j)
 	}
@@ -335,7 +356,7 @@ func (r readRepository) adminUpstreamDetail(ctx context.Context, id string) (Adm
 func (r readRepository) adminList(ctx context.Context, f AdminFilter, anchor *pageAnchor, fetchLimit int) ([]AdminJob, error) {
 	afterTime, afterID := anchorArgs(anchor)
 	query := adminListSQL
-	rows, err := r.q.Query(ctx, query, f.Username, f.Type, f.From, f.To, f.ModelID, f.OfferingID, f.Status, fetchLimit, afterTime, afterID, f.SettlementStatus, f.NeedsReview)
+	rows, err := r.q.Query(ctx, query, f.Username, f.Type, f.From, f.To, f.ModelID, f.OfferingID, f.Status, fetchLimit, afterTime, afterID, f.SettlementStatus, f.NeedsReview, f.TaskID)
 	if err != nil {
 		return nil, err
 	}

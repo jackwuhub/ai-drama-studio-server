@@ -20,15 +20,15 @@ const fixture = `
   const state = { busy: false, consumption: {}, consumptionItems: [
     { job_id: 'job-1', model: '公开模型', type: 'text', key_alias: '测试密钥', stream: false,
       input_tokens: 1200, output_tokens: 32, cache_read: 100, task_seconds: 2.5,
-      actual_charged_points: '0.000006', refunded_points: '0', status: 'succeeded', settlement_status: 'settled',
+      actual_charged_points: '0.000006', net_charged_points: '0.000006', refunded_points: '0', status: 'succeeded', settlement_status: 'settled',
       called_at: '2026-12-24T10:00:00Z', billing_unit: 'token',
       billing_details: { mode: '动态计费', matched_tier: '标准档', usage: [{ label: '输入 Token', value: '1200' }],
         tiers: [{ label: '标准档', matched: true, rates: [{ label: '输入', points: '0.22', unit: '百万 Token' }] },
           { label: '长上下文档', matched: false, rates: [{ label: '输入', points: '0.44', unit: '百万 Token' }] }] } },
-    { job_id: 'job-2', model: '图片模型', type: 'image_generation', request_mode: '同步', media_usage: { images: 1 },
+    { job_id: 'job-2', model: '图片模型', type: 'image_generation', request_mode: '同步', media_parameters: { size: '1024x1536', aspect_ratio: '2:3' },
       actual_charged_points: null, refunded_points: '0', status: 'running', called_at: '2026-12-24T10:00:00Z' },
-    { job_id: 'job-3', model: '视频模型', type: 'video_generation', request_mode: '异步', media_usage: { billable_seconds: 4, resolution: '480p' },
-      actual_charged_points: '0.4', refunded_points: '0', status: 'succeeded', called_at: '2026-12-24T10:00:00Z' },
+    { job_id: 'job-3', model: '视频模型', type: 'video_generation', request_mode: '异步', media_parameters: { seconds: 4, resolution: '480p', aspect_ratio: '16:9' },
+      actual_charged_points: null, net_charged_points: '0.000907', refunded_points: '0.289045', status: 'succeeded', settlement_status: 'pending', called_at: '2026-12-24T10:00:00Z' },
     { job_id: 'job-4', model: '历史图片', type: 'image_generation',
       actual_charged_points: null, refunded_points: '0', status: 'running', called_at: '2026-12-24T10:00:00Z' }
   ], formatTime: () => '2026-12-24 18:00:00', formatPoints: value => value ?? '—' }
@@ -56,8 +56,9 @@ try {
       await page.goto(`${origin}/wallet-test?theme=${appearance}`)
       await page.getByRole('columnheader', { name: '令牌' }).waitFor()
       await page.getByRole('columnheader', { name: '请求方式' }).waitFor()
-      await page.getByText('1 张', { exact: true }).waitFor()
-      await page.getByText('4 秒 · 480p', { exact: true }).waitFor()
+      await page.getByText('1024 × 1536 · 2:3', { exact: true }).waitFor()
+      await page.getByText('480p · 16:9 · 4 秒', { exact: true }).waitFor()
+      await page.getByText('0.000907', { exact: true }).waitFor()
       await page.getByRole('button', { name: '查看积分消耗详情' }).first().click()
       const drawer = page.locator('.ant-drawer-content')
       await drawer.getByText('job-1', { exact: true }).waitFor()
@@ -69,12 +70,16 @@ try {
       await drawer.waitFor({ state: 'hidden' })
       await page.getByRole('button', { name: '查看积分消耗详情' }).nth(1).click()
       await drawer.getByText('job-2', { exact: true }).waitFor()
-      await drawer.getByText('—', { exact: true }).first().waitFor()
-      await drawer.getByText('暂无可展示的费率记录', { exact: true }).waitFor()
+      await drawer.getByText('生成参数', { exact: true }).waitFor()
+      await drawer.getByText('1024 × 1536', { exact: true }).waitFor()
+      assert.equal(await drawer.getByText('命中阶梯', { exact: true }).count(), 0)
+      assert.equal(await drawer.getByText('平台积分费率', { exact: true }).count(), 0)
       await page.keyboard.press('Escape')
       await drawer.waitFor({ state: 'hidden' })
       await page.getByRole('button', { name: '查看积分消耗详情' }).last().click()
-      await drawer.getByText('未记录', { exact: true }).first().waitFor()
+      await drawer.getByText('job-4', { exact: true }).waitFor()
+      assert.equal(await drawer.getByText('生成参数', { exact: true }).count(), 0)
+      assert.equal(await drawer.getByText('未记录', { exact: true }).count(), 0)
       await page.keyboard.press('Escape')
       await drawer.waitFor({ state: 'hidden' })
     }

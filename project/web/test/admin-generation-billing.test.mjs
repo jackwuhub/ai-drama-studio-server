@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { adminBillingLabel, adminBillingOptions, operatorBillingRows, operatorSettlementReason } from '../src/modules/admin-generations/billing-details.ts'
+import { adminBillingLabel, adminBillingOptions, hasUpstreamRefund, operatorBillingRows, operatorSettlementReason } from '../src/modules/admin-generations/billing-details.ts'
 
 const rowsByLabel = (type, detail) => Object.fromEntries(operatorBillingRows(type, detail).map(({ label, value }) => [label, value]))
 
@@ -14,6 +14,16 @@ test('current model configuration is shown separately from historical task evide
     任务计费方式: '按次计费', 结算依据: '核实结算', 原单账单: '已核对',
   })
   assert.deepEqual(rowsByLabel('image', { current_pricing_mode: 'unknown', pricing_mode: 'image' }), { 计费方式: '按张计费' })
+})
+
+test('identical billing settings are shown once and upstream refunds expand only when positive', () => {
+  assert.deepEqual(rowsByLabel('text', {
+    current_pricing_mode: 'token', pricing_mode: 'token',
+    current_billing_basis: 'response_usage', billing_basis: 'response_usage',
+  }), { 计费方式: '按 Token 计费', 结算依据: '回传计费', '输入 Token': '未记录', '输出 Token': '未记录', '总 Token': '未记录' })
+  assert.equal(hasUpstreamRefund('0.000000'), false)
+  assert.equal(hasUpstreamRefund(null), false)
+  assert.equal(hasUpstreamRefund('0.001388'), true)
 })
 
 test('operator detail preserves exact token counts and distinguishes response from statement evidence', () => {
@@ -63,4 +73,5 @@ test('operator billing stages use the four requested labels', () => {
   for (const [billing_stage, label] of [['awaiting_calculation', '待计费'], ['awaiting_accounting', '待核实'], ['settled', '已完成'], ['failed', '已终止'], ['not_applicable', '—']]) {
     assert.equal(adminBillingLabel({ billing_stage, settlement_status: 'processing' }), label)
   }
+  assert.equal(adminBillingLabel({ billing_stage: 'not_applicable', settlement_status: 'not_applicable', delivery_status: 'failed' }), '已终止')
 })

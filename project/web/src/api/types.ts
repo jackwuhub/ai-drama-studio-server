@@ -77,7 +77,7 @@ export interface ConsumptionBilling {
   usage: { label: string; value: string }[]
   tiers: { label: string; condition?: string; matched: boolean; rates: { label: string; points: string; unit: string }[] }[]
 }
-export interface Consumption extends TaskBilling { job_id: string; model: string; icon?: string; type: string; status: string; delivery_status?: TaskDeliveryStatus; called_at: string; key_alias?: string; stream?: boolean | null; input_tokens?: number | null; output_tokens?: number | null; cache_read?: number | null; task_seconds?: number | null; request_mode?: '流式' | '非流式' | '同步' | '异步'; media_usage?: { images?: number; billable_seconds?: number; video_seconds?: number; resolution?: string }; charged_points: string; refunded_points: string; billing_unit?: string; prepaid_points?: string; billing_details?: ConsumptionBilling }
+export interface Consumption extends TaskBilling { media_parameters?: { size?: string; resolution?: string; aspect_ratio?: string; seconds?: number }; job_id: string; model: string; icon?: string; type: string; status: string; delivery_status?: TaskDeliveryStatus; called_at: string; key_alias?: string; stream?: boolean | null; input_tokens?: number | null; output_tokens?: number | null; cache_read?: number | null; task_seconds?: number | null; request_mode?: '流式' | '非流式' | '同步' | '异步'; media_usage?: { images?: number; billable_seconds?: number; video_seconds?: number; resolution?: string }; charged_points: string; refunded_points: string; net_charged_points?: string | null; billing_unit?: string; prepaid_points?: string; billing_details?: ConsumptionBilling }
 export interface ConsumptionPage extends Page<Consumption> { available_points: string; reserved_points?: string; total_recharged_points: string; total_consumed_points: string; usage_by_type?: { text: string; image: string; video: string }; usage_by_model?: { type: string; model: string; points: string }[]; model_filters?: { offering_id: string; model: string }[] }
 export interface Membership { active: boolean; expires_at: string | null; redeemed_count: number }
 export interface Redemption { ID: string; CodeID: string; CodePrefix: string; Duration: string; QueuePosition: number; RedeemedAt: string; EffectiveAt: string; ExpiresAt: string }
@@ -138,12 +138,13 @@ export interface GenerationDetails {
   image_size?: PixelSize
   video_resolution?: PixelSize
 }
+export type GenerationMediaSummary = Pick<GenerationDetails, 'requested_image_size' | 'requested_resolution' | 'requested_aspect_ratio' | 'requested_seconds' | 'requested_image_count'>
 export interface GenerationProgress { percent?: number; stage?: string; cache_required?: boolean; updated_at?: string }
 export interface MediaOutput { type: 'image' | 'video'; url: string; mime_type?: string; expires_at?: string }
 export interface MediaResult { outputs: MediaOutput[] }
 export interface GenerationTaskError { code: string; message: string }
 export interface GenerationResultMeta { result_state?: 'pending' | 'available' | 'expired' | 'unavailable'; result_expires_at?: string; delivered_at?: string }
-export interface Generation extends TaskBilling, GenerationResultMeta { id: string; type: 'text' | 'image' | 'video'; model: string; model_id?: string; icon?: string; status: string; status_reason?: string; delivery_status?: TaskDeliveryStatus; charged_points: string; refunded_points?: string; created_at: string; updated_at: string; download_available: boolean; details?: GenerationDetails; progress?: GenerationProgress; result?: MediaResult | null; error?: GenerationTaskError | null }
+export interface Generation extends TaskBilling, GenerationResultMeta { id: string; type: 'text' | 'image' | 'video'; model: string; model_id?: string; icon?: string; status: string; status_reason?: string; delivery_status?: TaskDeliveryStatus; charged_points: string; refunded_points?: string; created_at: string; updated_at: string; download_available: boolean; details?: GenerationDetails; media_summary?: GenerationMediaSummary; progress?: GenerationProgress; result?: MediaResult | null; error?: GenerationTaskError | null }
 export interface AdminGeneration extends TaskBilling, GenerationResultMeta { id: string; username: string; type: 'text' | 'image' | 'video'; model: string; model_id?: string; icon?: string; status: string; status_reason?: string; delivery_status?: TaskDeliveryStatus; billing_stage?: AdminBillingStage; review_reason?: string | null; charged_points: string; refunded_points: string; refundable: boolean; created_at: string; upstream_consume_raw: string | null; upstream_refund_raw: string | null; upstream_net_usd?: string | null }
 export interface AdminGenerationBillingDetails {
   current_pricing_mode?: string
@@ -161,7 +162,7 @@ export type AdminGenerationSettlementReason = 'missing_request_id' | 'awaiting_s
 export interface AdminMediaDetail extends GenerationResultMeta { id: string; type: 'text' | 'image' | 'video'; details?: GenerationDetails; billing_details?: AdminGenerationBillingDetails; billing_stage?: AdminBillingStage; settlement_status?: TaskSettlementWireStatus; settlement_reason?: AdminGenerationSettlementReason; upstream_request_id?: string; can_close?: boolean; can_manually_settle?: boolean; status?: string; delivery_status?: TaskDeliveryStatus; status_reason?: string; review_reason?: string }
 export interface GenerationRefund { id: string; refunded_points: string; refund_amount: string; replayed: boolean }
 export interface AdminGenerationClose { id: string; status: 'expired'; status_reason: 'operator_closed'; replayed: boolean }
-export interface AdminGenerationFilters { username?: string; model_id?: string; offering_id?: string; type?: 'text' | 'image' | 'video' | ''; status?: string; from?: string; to?: string; settlement_status?: TaskSettlementStatus | 'awaiting_calculation' | 'awaiting_accounting' | ''; needs_review?: boolean }
+export interface AdminGenerationFilters { task_id?: string; username?: string; model_id?: string; offering_id?: string; type?: 'text' | 'image' | 'video' | ''; status?: string; from?: string; to?: string; settlement_status?: TaskSettlementStatus | 'awaiting_calculation' | 'awaiting_accounting' | ''; needs_review?: boolean }
 export interface AdminOverview {
   stats: AdminOverviewStats | null
   host: AdminOverviewHost | null

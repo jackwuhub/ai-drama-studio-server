@@ -66,6 +66,12 @@ func TestJobListRoutesAcceptExactStatusesAndReturnCountObjects(t *testing.T) {
 	if offering.Code != 200 || len(reader.queries) != 8 || reader.queries[6][5] != owner || reader.queries[7][5] != owner {
 		t.Fatalf("offering filter must cover both list and counts: %d %#v", offering.Code, reader.queries)
 	}
+	task := httptest.NewRecorder()
+	routedID := "00000000-0000-4000-8000-000000000123"
+	router.ServeHTTP(task, httptest.NewRequest("GET", "/api/v1/admin/generations?task_id="+routedID, nil))
+	if task.Code != 200 || len(reader.queries) != 10 || reader.queries[8][8] != routedID || reader.queries[9][12] != routedID {
+		t.Fatalf("task filter must cover both list and counts: %d %#v", task.Code, reader.queries)
+	}
 	for _, path := range []string{
 		"/api/v1/generations?status=invalid",
 		"/api/v1/generations?download_available=maybe",
@@ -74,6 +80,8 @@ func TestJobListRoutesAcceptExactStatusesAndReturnCountObjects(t *testing.T) {
 		"/api/v1/admin/generations?model_id=demo%20image",
 		"/api/v1/admin/generations?model_id=demo%00image",
 		"/api/v1/admin/generations?model_id=one&model_id=two",
+		"/api/v1/admin/generations?task_id=invalid",
+		"/api/v1/admin/generations?task_id=" + owner + "&task_id=" + owner,
 		"/api/v1/admin/generations?offering_id=not-a-uuid",
 		"/api/v1/admin/generations?offering_id=" + owner + "&offering_id=" + owner,
 		"/api/v1/admin/generations?model_id=example&offering_id=" + owner,
@@ -84,7 +92,7 @@ func TestJobListRoutesAcceptExactStatusesAndReturnCountObjects(t *testing.T) {
 			t.Errorf("%s: %d %s", path, rec.Code, rec.Body.String())
 		}
 	}
-	if len(reader.queries) != 8 {
+	if len(reader.queries) != 10 {
 		t.Fatalf("invalid requests reached database: %#v", reader.queries)
 	}
 }

@@ -296,7 +296,7 @@ export class ApiClient implements PaymentApi {
     if (cursor) query.set('cursor', cursor)
     return this.request<Page<import('./payment-types.ts').RechargeHistoryItem>>(`/wallet/recharges?${query}`, 'GET', undefined, true, undefined, signal, 'no-store')
   }
-  consumption(cursor = '', type = '', from = '', to = '', keyId = '', offeringId = '') {
+  consumption(cursor = '', type = '', from = '', to = '', keyId = '', offeringId = '', signal?: AbortSignal) {
     const q = new URLSearchParams({ limit: '20' })
     if (cursor) q.set('cursor', cursor)
     if (type) q.set('type', type)
@@ -304,7 +304,7 @@ export class ApiClient implements PaymentApi {
     if (to) q.set('to', businessFilterISO(to))
     if (keyId) q.set('api_key_id', keyId)
     if (offeringId) q.set('offering_id', offeringId)
-    return this.request<ConsumptionPage>(`/wallet/consumption?${q}`, 'GET', undefined, true, undefined, undefined, 'no-store')
+    return this.request<ConsumptionPage>(`/wallet/consumption?${q}`, 'GET', undefined, true, undefined, signal, 'no-store')
   }
   createInviteCode(note: string) { return this.request<CreatedInviteCode>('/invite-codes', 'POST', { note }) }
   inviteCodes(cursor = '') { return this.request<Page<InviteCode>>(`/invite-codes?limit=20${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`) }
@@ -611,8 +611,8 @@ export function refundablePoints(charged: string | null, refunded: string): stri
   return remaining > 0n ? canonicalPoints(`${remaining / 1000000n}.${String(remaining % 1000000n).padStart(6, '0')}`) : '0'
 }
 
-export function formatActualCharge(task: { actual_charged_points: string | null; status: string; settlement_status?: string }): string {
-  if (task.actual_charged_points != null) return formatPoints(task.actual_charged_points)
+export function formatActualCharge(task: { actual_charged_points: string | null; refunded_points?: string; status: string; settlement_status?: string }): string {
+  if (task.actual_charged_points != null) return formatPoints(refundablePoints(task.actual_charged_points, task.refunded_points ?? '0'))
   if (task.settlement_status === 'not_applicable' || task.settlement_status === 'not_charged') return '未扣费'
   return '—'
 }

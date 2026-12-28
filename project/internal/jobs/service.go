@@ -87,30 +87,31 @@ type GenerationSummary struct {
 // implementation verifies the upstream reference and platform retrieval deadline. Never proxy
 // result_reference as an arbitrary URL.
 type Generation struct {
-	ID                  string              `json:"id"`
-	OfferingID          string              `json:"-"`
-	Type                string              `json:"type"`
-	Model               string              `json:"model"`
-	ModelID             string              `json:"model_id,omitempty"`
-	Icon                string              `json:"icon,omitempty"`
-	Status              string              `json:"status"`
-	StatusReason        string              `json:"status_reason,omitempty"`
-	DeliveryStatus      string              `json:"delivery_status"`
-	SettlementStatus    string              `json:"settlement_status"`
-	ChargedPoints       string              `json:"charged_points"`
-	ActualChargedPoints *string             `json:"actual_charged_points"`
-	RefundedPoints      string              `json:"refunded_points"`
-	ReservedPoints      string              `json:"reserved_points"`
-	DuePoints           *string             `json:"due_points"`
-	CreatedAt           time.Time           `json:"created_at"`
-	UpdatedAt           time.Time           `json:"updated_at"`
-	DownloadAvailable   bool                `json:"download_available"`
-	ResultState         string              `json:"result_state,omitempty"`
-	ResultExpiresAt     *time.Time          `json:"result_expires_at,omitempty"`
-	Progress            *GenerationProgress `json:"progress,omitempty"`
-	Result              *TaskMediaResult    `json:"result,omitempty"`
-	Error               *TaskError          `json:"error,omitempty"`
-	Details             *GenerationDetails  `json:"details,omitempty"`
+	ID                  string                `json:"id"`
+	OfferingID          string                `json:"-"`
+	Type                string                `json:"type"`
+	Model               string                `json:"model"`
+	ModelID             string                `json:"model_id,omitempty"`
+	Icon                string                `json:"icon,omitempty"`
+	Status              string                `json:"status"`
+	StatusReason        string                `json:"status_reason,omitempty"`
+	DeliveryStatus      string                `json:"delivery_status"`
+	SettlementStatus    string                `json:"settlement_status"`
+	ChargedPoints       string                `json:"charged_points"`
+	ActualChargedPoints *string               `json:"actual_charged_points"`
+	RefundedPoints      string                `json:"refunded_points"`
+	ReservedPoints      string                `json:"reserved_points"`
+	DuePoints           *string               `json:"due_points"`
+	CreatedAt           time.Time             `json:"created_at"`
+	UpdatedAt           time.Time             `json:"updated_at"`
+	DownloadAvailable   bool                  `json:"download_available"`
+	ResultState         string                `json:"result_state,omitempty"`
+	ResultExpiresAt     *time.Time            `json:"result_expires_at,omitempty"`
+	Progress            *GenerationProgress   `json:"progress,omitempty"`
+	Result              *TaskMediaResult      `json:"result,omitempty"`
+	Error               *TaskError            `json:"error,omitempty"`
+	Details             *GenerationDetails    `json:"details,omitempty"`
+	MediaSummary        *MediaRequestSettings `json:"media_summary,omitempty"`
 }
 
 type AdminJob struct {
@@ -169,6 +170,7 @@ type UserFilter struct {
 }
 
 type AdminFilter struct {
+	TaskID                 string
 	Username, Type, Status string
 	ModelID, OfferingID    string
 	From, To               *time.Time
@@ -246,8 +248,12 @@ func adminCursorScope(f AdminFilter) cursorScope {
 		}
 		return t.UTC().Format(time.RFC3339Nano)
 	}
-	return makeCursorScope("admin", strings.ToLower(f.Username), f.Type, f.Status, format(f.From), format(f.To),
-		f.ModelID, strings.ToLower(f.OfferingID), f.SettlementStatus, strconv.FormatBool(f.NeedsReview))
+	parts := []string{strings.ToLower(f.Username), f.Type, f.Status, format(f.From), format(f.To),
+		f.ModelID, strings.ToLower(f.OfferingID), f.SettlementStatus, strconv.FormatBool(f.NeedsReview)}
+	if f.TaskID != "" {
+		parts = append(parts, strings.ToLower(f.TaskID))
+	}
+	return makeCursorScope("admin", parts...)
 }
 
 func encodeCursor(t time.Time, id string, scope cursorScope) string {
@@ -314,7 +320,7 @@ func validAdminFilter(f AdminFilter) bool {
 	default:
 		return false
 	}
-	return safeUsername(f.Username) && safeModelIDFilter(f.ModelID) && validType(f.Type) && validStatus(f.Status) &&
+	return (f.TaskID == "" || validID(f.TaskID)) && safeUsername(f.Username) && safeModelIDFilter(f.ModelID) && validType(f.Type) && validStatus(f.Status) &&
 		(f.OfferingID == "" || f.ModelID == "" && validID(f.OfferingID)) &&
 		(f.From == nil || f.To == nil || f.From.Before(*f.To))
 }
@@ -457,7 +463,7 @@ func (s *Service) AdminList(ctx context.Context, f AdminFilter, cursor string, l
 	}
 	r := readRepository{q: s.reader()}
 	countSQL := adminStatusCountsSQL
-	counts, err := r.statusCounts(ctx, countSQL, f.Username, f.Type, f.From, f.To, f.ModelID, f.OfferingID, f.SettlementStatus, f.NeedsReview)
+	counts, err := r.statusCounts(ctx, countSQL, f.Username, f.Type, f.From, f.To, f.ModelID, f.OfferingID, f.SettlementStatus, f.NeedsReview, f.TaskID)
 	if err != nil {
 		return Page[AdminJob]{}, err
 	}

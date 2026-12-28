@@ -196,7 +196,13 @@ func (r readRepository) jobs(ctx context.Context, userID string, filter Consumpt
 		COALESCE(j.model_billing_snapshot->'upstream_reference',p.upstream_reference),j.validated_parameters,
 		COALESCE((SELECT f.matched_tier FROM public.xiaoxiao_statement_confirmations f
 		  WHERE f.call_id=state_call.id AND f.request_id=state_call.upstream_request_id
-		    AND f.provider_model=state_call.upstream_model_id AND state_call.reconciliation_status='matched'),'')
+		    AND f.provider_model=state_call.upstream_model_id AND state_call.reconciliation_status='matched'),''),
+		CASE WHEN job_state.settlement_status='settled' OR EXISTS (
+		  SELECT 1 FROM public.wallet_ledger l WHERE l.user_id=j.user_id
+		    AND l.source_id=COALESCE(j.reservation_id,j.id) AND l.entry_type='generation_charge'
+		) THEN GREATEST(j.charged_points-j.refunded_points,0)::numeric(20,6)::text END,
+		CASE WHEN jsonb_typeof(to_jsonb(j)->'media_request_settings')='object'
+		  THEN to_jsonb(j)->'media_request_settings' END
 		FROM public.generation_jobs j
 		LEFT JOIN public.price_versions p ON p.id=j.price_version_id AND p.offering_id=j.offering_id`+jobstate.Join+`
 		LEFT JOIN public.api_keys k ON k.id=j.api_key_id AND k.user_id=j.user_id
@@ -210,16 +216,17 @@ func (r readRepository) jobs(ctx context.Context, userID string, filter Consumpt
 	items := []Consumption{}
 	for rows.Next() {
 		var v Consumption
-		var observed, usage []byte
+		var observed, usage, mediaSettings []byte
 		var evidence BillingEvidence
 		if err = rows.Scan(&v.JobID, &v.OfferingID, &v.Type, &v.Status, &v.CalledAt, &v.ChargedPoints, &v.RefundedPoints,
 			&v.ActualChargedPoints, &v.ReservedPoints, &v.DuePoints, &v.BillingUnit, &v.PrepaidPoints, &v.Icon, &v.DeliveryStatus, &v.SettlementStatus,
-			&v.KeyAlias, &observed, &usage, &v.TaskSeconds, &evidence.Rule, &evidence.Source, &evidence.Parameters, &evidence.ConfirmedTier); err != nil {
+			&v.KeyAlias, &observed, &usage, &v.TaskSeconds, &evidence.Rule, &evidence.Source, &evidence.Parameters, &evidence.ConfirmedTier, &v.NetChargedPoints, &mediaSettings); err != nil {
 			return nil, err
 		}
 		evidence.Usage, evidence.Observed = usage, observed
 		v.BillingEvidence = &evidence
 		v.setUsageDetails(observed, usage)
+		v.setMediaParameters(mediaSettings, evidence.Parameters)
 		v.Icon = modelicon.Public(v.Icon)
 		items = append(items, v)
 	}
