@@ -376,7 +376,7 @@ export function createMockApi(domain: Domain, { canRevealAdminKeys = true } = {}
         status: 'unpublished', available: false, version: 1, credential_scope: scope,
         current_configuration_revision: (existing?.current_configuration_revision ?? 0) + 1,
         pricing_rule: existing?.pricing_rule, public_description: input.public_description ?? existing?.public_description,
-        aicost_billing: existing?.aicost_billing ?? { markup_percent: source.markup_percent ?? '0', points_per_usd: '1', quota_per_usd: 1, evidence_reference: 'mock' },
+        aicost_billing: existing?.aicost_billing ?? { markup_percent: source.markup_percent ?? '0', quota_per_usd: 1, evidence_reference: 'mock' },
         test_passed: 0, test_total: 0,
       }
       if (existing) Object.assign(existing, item)
@@ -874,14 +874,14 @@ export function createMockApi(domain: Domain, { canRevealAdminKeys = true } = {}
       const item: UpstreamOffering = { public_model_id: id, offering_id: nextId('offering'), model_id: input.model_id, display_name: input.model_id, capability,
         credential_scope: AICOST_PRIMARY_SCOPE, source_snapshot_id: nextId('manual-source'), manual_source: true, status: 'draft', version: 1, available: false, pricing_rule,
         ledger_only: capability === 'text', group: input.billing_group, price_multiplier: '1', test_passed: 0, test_total: 0,
-        aicost_billing: { group: input.billing_group, markup_percent: input.markup_percent, quota_per_usd: 500000, points_per_usd: '1', evidence_reference: '' } }
+        aicost_billing: { group: input.billing_group, markup_percent: input.markup_percent, quota_per_usd: 500000, evidence_reference: '' } }
       offerings.push(item)
       return { ...item, price_version_id: mockPriceVersionId(item), upstream_reference: { snapshot_id: item.source_snapshot_id, group: input.billing_group, price_multiplier: '1', aicost_billing: item.aicost_billing } }
     },
     async syncUpstreamModels() { snapshotId = nextId('snapshot'); return { snapshot_id: snapshotId, catalog_version: 'demo-v1', model_count: 5, published_automatically: false as const } },
     async upstreamModelCatalog(id: string) {
       if (id !== snapshotId) throw new Error('目录快照不存在')
-      return { ...catalog, default_price_multiplier: upstreamMarkup.price_multiplier, default_markup_percent: upstreamMarkup.markup_percent, cny_per_usd: '1' }
+      return { ...catalog, default_price_multiplier: upstreamMarkup.price_multiplier, default_markup_percent: upstreamMarkup.markup_percent }
     },
     async upstreamMarkup() { return upstreamMarkup },
     async saveUpstreamMarkup(markup: string) {
@@ -976,7 +976,6 @@ export function createMockApi(domain: Domain, { canRevealAdminKeys = true } = {}
       const markup = input.markup_percent ?? (input.aicost_billing || input.pricing_rule || input.group ? undefined : upstreamMarkup.markup_percent)
       const previousBilling = existing?.aicost_billing
       const billing = markup === undefined ? input.aicost_billing : {
-        points_per_usd: '1',
         quota_per_usd: previousBilling?.quota_per_usd ?? 500000,
         evidence_reference: previousBilling?.evidence_reference ?? 'demo',
         group: undefined,
@@ -989,11 +988,9 @@ export function createMockApi(domain: Domain, { canRevealAdminKeys = true } = {}
         (input.group && input.group !== billing.group)) {
         throw new Error('上游计费配置无效')
       }
-      if (previousBilling && ((markup === undefined && billing.points_per_usd !== previousBilling.points_per_usd) || billing.quota_per_usd !== previousBilling.quota_per_usd)) {
+      if (previousBilling && billing.quota_per_usd !== previousBilling.quota_per_usd) {
         throw new Error('该售价已确认积分换算参数')
       }
-      const points = parsePoints(billing.points_per_usd)
-      if (points <= 0n) throw new Error('积分换算率须大于零')
       if (!Number.isSafeInteger(billing.quota_per_usd) || billing.quota_per_usd <= 0) throw new Error('额度换算率须为正整数')
 
       const rateField = { token: 'per_1000_uncached_input', request: 'per_request', second: 'per_second', image: 'per_image' } as const
@@ -1022,10 +1019,10 @@ export function createMockApi(domain: Domain, { canRevealAdminKeys = true } = {}
       const quotaNumerator = unit === 'token' ? 500000n : 1n
       const quotaDenominator = unit === 'token' ? BigInt(billing.quota_per_usd) : 1n
       const convert = (rate: string | undefined) => {
-        const numerator = parsePoints(rate ?? '') * points * factor * quotaNumerator
+        const numerator = parsePoints(rate ?? '') * scale * factor * quotaNumerator
         const denominator = scale * factorScale * quotaDenominator
-        if (numerator % denominator !== 0n) throw new Error('换算结果超出六位小数精度')
-        return formatPoints(numerator / denominator)
+        if (numerator % denominator !== 0n && markup === undefined) throw new Error('换算结果超出六位小数精度')
+        return formatPoints((numerator + denominator - 1n) / denominator)
       }
       const rule = unit === 'tiered' ? { unit } : unit === 'token' ? {
         unit, per_1000_uncached_input: convert(rates.per_1000_uncached_input),
@@ -1033,7 +1030,7 @@ export function createMockApi(domain: Domain, { canRevealAdminKeys = true } = {}
         per_1000_cache_write: convert(rates.per_1000_cache_write),
       } : { unit, [rateField[unit]]: convert(rates[rateField[unit]]) }
       const savedBilling = {
-        group, points_per_usd: billing.points_per_usd, quota_per_usd: billing.quota_per_usd, evidence_reference: billing.evidence_reference,
+        group, quota_per_usd: billing.quota_per_usd, evidence_reference: billing.evidence_reference,
         ...(markups.length ? { channel_markups: Object.fromEntries(markups) } : {}),
         ...(markup !== undefined ? { markup_percent: markup } : {}),
       }

@@ -193,16 +193,15 @@ func ledgerCharge(job postpayJob, evidence PostpayEvidence) (wallet.Amount, erro
 		return wallet.Amount{}, pricing.ErrRule
 	}
 	multiplier, err := billing.MarkupMultiplier(job.executionGroup, job.priceSource.PriceMultiplier)
-	pointsPerUSD, rateOK := new(big.Rat).SetString(billing.PointsPerUSD)
-	if err != nil || !rateOK || pointsPerUSD.Sign() <= 0 {
+	if err != nil {
 		return wallet.Amount{}, pricing.ErrRule
 	}
 	points := netUpstreamAmount(evidence)
 	if points.Sign() < 0 {
 		return wallet.Amount{}, ErrEvidence
 	}
-	points.Mul(points, multiplier).Mul(points, pointsPerUSD)
-	// Convert to integer micropoints once, without rounding the USD or rates.
+	points.Mul(points, multiplier)
+	// Convert to integer micropoints once, without rounding the base amount.
 	points.Mul(points, big.NewRat(1_000_000, 1))
 	micropoints := new(big.Int).Quo(points.Num(), points.Denom())
 	return wallet.ParseAmount(new(big.Rat).SetFrac(micropoints, big.NewInt(1_000_000)).FloatString(6))

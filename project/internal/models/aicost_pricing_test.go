@@ -23,7 +23,7 @@ func TestAICostFixedUSDPricing(t *testing.T) {
 			// Synthetic catalog values exercise the observed 0.007 USD charge.
 			spec: `{"model_name":"gpt-image-2","model_type":"image","quota_type":1,"model_price":0.01,"enable_groups":["g"],"group_model_prices":{"g":0.007},"group_ratios":{"g":0.5}}`,
 			unit: pricing.Request, usage: pricing.Usage{Requests: 1}, usd: "7/1000",
-			rule: pricing.Rule{Unit: pricing.Request, PerRequest: "0.700000"},
+			rule: pricing.Rule{Unit: pricing.Request, PerRequest: "0.007000"},
 		},
 		{
 			name: "group override can be zero without a group ratio",
@@ -35,7 +35,7 @@ func TestAICostFixedUSDPricing(t *testing.T) {
 			name: "base times group ratio per second",
 			spec: `{"model_name":"video","model_type":"video","quota_type":1,"video_billing_unit":"second","model_price":0.15,"enable_groups":["g"],"group_ratios":{"g":0.8}}`,
 			unit: pricing.Second, usage: pricing.Usage{Seconds: 4}, usd: "12/25",
-			rule: pricing.Rule{Unit: pricing.Second, PerSecond: "12.000000"},
+			rule: pricing.Rule{Unit: pricing.Second, PerSecond: "0.120000"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -50,7 +50,7 @@ func TestAICostFixedUSDPricing(t *testing.T) {
 			if _, err := price.CalculateUSD(pricing.Usage{Images: 1}); !errors.Is(err, pricing.ErrUsage) {
 				t.Fatalf("image counts require image pricing: %v", err)
 			}
-			if rule, err := price.ToPricingRule("100"); err != nil || rule != tc.rule {
+			if rule, err := price.ToPricingRule(); err != nil || rule != tc.rule {
 				t.Fatalf("convert: rule=%+v err=%v", rule, err)
 			}
 		})
@@ -74,8 +74,8 @@ func TestAICostTextTokenUSDPricing(t *testing.T) {
 	if again, err := price.CalculateUSD(usage); err != nil || again.Cmp(big.NewRat(13, 250000)) != 0 {
 		t.Fatalf("recalculate after caller mutation: usd=%v err=%v", again, err)
 	}
-	rule, err := price.ToPricingRule("100")
-	want := pricing.Rule{Unit: pricing.Token, Per1000UncachedInput: "0.080000", Per1000Output: "0.160000", Per1000CacheRead: "0.020000", Per1000CacheWrite: "0.100000"}
+	rule, err := price.ToPricingRule()
+	want := pricing.Rule{Unit: pricing.Token, Per1000UncachedInput: "0.000800", Per1000Output: "0.001600", Per1000CacheRead: "0.000200", Per1000CacheWrite: "0.001000"}
 	if err != nil || rule != want {
 		t.Fatalf("convert text: rule=%+v err=%v", rule, err)
 	}
@@ -89,7 +89,7 @@ func TestAICostTextTokenUSDPricing(t *testing.T) {
 	if usd, err := price.CalculateUSD(pricing.Usage{UncachedInput: 1}); err != nil || usd.RatString() != "2/15" {
 		t.Fatalf("nonterminating quote: usd=%v err=%v", usd, err)
 	}
-	if _, err := price.ToPricingRule("1"); !errors.Is(err, ErrAICostPoints) {
+	if _, err := price.ToPricingRule(); !errors.Is(err, ErrAICostPoints) {
 		t.Fatalf("rounded repeating point rate: %v", err)
 	}
 }
@@ -105,7 +105,7 @@ func TestAICostTokenCacheRequiresExplicitRates(t *testing.T) {
 	if _, err := price.CalculateUSD(pricing.Usage{CacheWrite: 1}); !errors.Is(err, pricing.ErrUsage) {
 		t.Fatalf("accepted unpriced cache writes: %v", err)
 	}
-	if _, err := price.ToPricingRule("100"); !errors.Is(err, ErrAICostPoints) {
+	if _, err := price.ToPricingRule(); !errors.Is(err, ErrAICostPoints) {
 		t.Fatalf("converted incomplete point rule: %v", err)
 	}
 }
@@ -115,7 +115,7 @@ func TestPartialAICostEstimateCanListButCannotPriceUnknownUsage(t *testing.T) {
 	if !json.Valid(raw) {
 		t.Fatal("invalid test catalog fixture")
 	}
-	billing := AICostBilling{PointsPerUSD: "1", QuotaPerUSD: 500000, MarkupPercent: "0"}
+	billing := AICostBilling{QuotaPerUSD: 500000, MarkupPercent: "0"}
 	rule, group, err := billing.lowestPricingRule(raw, "1")
 	if err != nil || group != "g" || rule.Per1000CacheRead == "" || rule.Per1000CacheWrite != "" || validateListingRule(rule) != nil {
 		t.Fatalf("partial estimate was rejected or invented a cache price: %+v %s %v", rule, group, err)
@@ -176,7 +176,7 @@ func TestAICostChannelMarkups(t *testing.T) {
 		{"inexact result", map[string]string{"g": "20.5", "other": "0"}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			billing := AICostBilling{Group: "g", PointsPerUSD: "1", EvidenceReference: "reviewed-test", ChannelMarkups: tc.markup}
+			billing := AICostBilling{Group: "g", EvidenceReference: "reviewed-test", ChannelMarkups: tc.markup}
 			rule, err := billing.pricingRule(raw)
 			if (tc.want == "" && err == nil) || (tc.want != "" && (err != nil || rule.PerRequest != tc.want)) {
 				t.Fatalf("got rule %+v, err=%v, want %q", rule, err, tc.want)
@@ -187,10 +187,9 @@ func TestAICostChannelMarkups(t *testing.T) {
 
 func TestAICostTokenChannelMarkup(t *testing.T) {
 	raw := json.RawMessage(aicostTextPricingSpec + `,"cache_ratio":0.25,"create_cache_ratio":1.25}`)
-	billing := AICostBilling{Group: "g", QuotaPerUSD: 250000, PointsPerUSD: "100",
-		EvidenceReference: "reviewed-test", ChannelMarkups: map[string]string{"g": "12.5"}}
+	billing := AICostBilling{Group: "g", QuotaPerUSD: 250000, EvidenceReference: "reviewed-test", ChannelMarkups: map[string]string{"g": "12.5"}}
 	rule, err := billing.pricingRule(raw)
-	want := pricing.Rule{Unit: pricing.Token, Per1000UncachedInput: "0.180000", Per1000Output: "0.360000", Per1000CacheRead: "0.045000", Per1000CacheWrite: "0.225000"}
+	want := pricing.Rule{Unit: pricing.Token, Per1000UncachedInput: "0.001800", Per1000Output: "0.003600", Per1000CacheRead: "0.000450", Per1000CacheWrite: "0.002250"}
 	if err != nil || rule != want {
 		t.Fatalf("got rule %+v, err=%v, want %+v", rule, err, want)
 	}
@@ -233,7 +232,7 @@ func TestCatalogCheapestChannelUsesUnroundedRates(t *testing.T) {
 	if len(channels) != 2 || lowest != "z" {
 		t.Fatalf("display lost the cheapest channel: %q %+v", lowest, channels)
 	}
-	billing := AICostBilling{MarkupPercent: "12.5", PointsPerUSD: "7.2", QuotaPerUSD: aicostPreviewQuotaPerUSD}
+	billing := AICostBilling{MarkupPercent: "12.5", QuotaPerUSD: aicostPreviewQuotaPerUSD}
 	_, saved, err := billing.lowestPricingRule(raw, "1")
 	if err != nil || saved != lowest {
 		t.Fatalf("catalog channel %q and saved channel %q differ: %v", lowest, saved, err)
@@ -251,13 +250,13 @@ func TestAICostLowestPricingRule(t *testing.T) {
 			name:      "fixed text uses group override before comparing USD prices",
 			raw:       `{"model_name":"text","model_type":"language","quota_type":1,"model_price":0.02,"enable_groups":["base","override","missing"],"group_model_prices":{"override":0.007,"disabled":0},"group_ratios":{"base":0.5,"override":0.1}}`,
 			wantGroup: "override",
-			wantRule:  pricing.Rule{Unit: pricing.Request, PerRequest: "0.875000"},
+			wantRule:  pricing.Rule{Unit: pricing.Request, PerRequest: "0.008750"},
 		},
 		{
 			name:      "per second exact tie uses group name",
 			raw:       `{"model_name":"video","model_type":"video","quota_type":1,"video_billing_unit":"second","model_price":0.15,"enable_groups":["z","a"],"group_model_prices":{"a":0.12},"group_ratios":{"z":0.8}}`,
 			wantGroup: "a",
-			wantRule:  pricing.Rule{Unit: pricing.Second, PerSecond: "15.000000"},
+			wantRule:  pricing.Rule{Unit: pricing.Second, PerSecond: "0.150000"},
 		},
 		{
 			name:      "zero fixed override is a valid minimum",
@@ -269,11 +268,11 @@ func TestAICostLowestPricingRule(t *testing.T) {
 			name:  "token dimensions use the same cheapest group and multiplier",
 			raw:   `{"model_name":"text","model_type":"language","quota_type":0,"model_ratio":0.5,"completion_ratio":2,"cache_ratio":0.25,"create_cache_ratio":1.25,"enable_groups":["expensive","cheap"],"group_ratios":{"expensive":1,"cheap":0.8}}`,
 			quota: 500000, wantGroup: "cheap",
-			wantRule: pricing.Rule{Unit: pricing.Token, Per1000UncachedInput: "0.100000", Per1000Output: "0.200000", Per1000CacheRead: "0.025000", Per1000CacheWrite: "0.125000"},
+			wantRule: pricing.Rule{Unit: pricing.Token, Per1000UncachedInput: "0.001000", Per1000Output: "0.002000", Per1000CacheRead: "0.000250", Per1000CacheWrite: "0.001250"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			billing := AICostBilling{Group: "ignored", QuotaPerUSD: tc.quota, PointsPerUSD: "100"}
+			billing := AICostBilling{Group: "ignored", QuotaPerUSD: tc.quota}
 			rule, group, err := billing.lowestPricingRule([]byte(tc.raw), "1.25")
 			if err != nil || group != tc.wantGroup || rule != tc.wantRule {
 				t.Fatalf("group=%q rule=%+v err=%v, want group=%q rule=%+v", group, rule, err, tc.wantGroup, tc.wantRule)
@@ -284,16 +283,16 @@ func TestAICostLowestPricingRule(t *testing.T) {
 
 func TestAICostLowestPricingRuleUsesGroupMarkups(t *testing.T) {
 	raw := json.RawMessage(`{"model_name":"image","model_type":"image","quota_type":1,"enable_groups":["cheap","other"],"group_model_prices":{"cheap":0.01,"other":0.02}}`)
-	billing := AICostBilling{PointsPerUSD: "100", ChannelMarkups: map[string]string{"cheap": "200", "other": "0"}}
+	billing := AICostBilling{ChannelMarkups: map[string]string{"cheap": "200", "other": "0"}}
 	rule, group, err := billing.lowestPricingRule(raw, "1.25")
-	if err != nil || group != "other" || rule.PerRequest != "2.000000" {
+	if err != nil || group != "other" || rule.PerRequest != "0.020000" {
 		t.Fatalf("group=%q rule=%+v err=%v", group, rule, err)
 	}
 }
 
 func TestAICostLowestPricingRuleRejectsUnrepresentableRates(t *testing.T) {
 	fixed := json.RawMessage(`{"model_name":"image","model_type":"image","quota_type":1,"enable_groups":["cheap","expensive"],"group_model_prices":{"cheap":0.0000008,"expensive":1}}`)
-	billing := AICostBilling{PointsPerUSD: "1"}
+	billing := AICostBilling{}
 	for _, multiplier := range []string{"", "0", "-1", "1e0", "1"} {
 		if _, _, err := billing.lowestPricingRule(fixed, multiplier); !errors.Is(err, ErrAICostPoints) {
 			t.Fatalf("multiplier %q: want points error, got %v", multiplier, err)
@@ -303,7 +302,7 @@ func TestAICostLowestPricingRuleRejectsUnrepresentableRates(t *testing.T) {
 		t.Fatalf("exact product before validation: group=%q rule=%+v err=%v", group, rule, err)
 	}
 
-	billing = AICostBilling{QuotaPerUSD: 500000, PointsPerUSD: "100"}
+	billing = AICostBilling{QuotaPerUSD: 500000}
 	incomplete := json.RawMessage(aicostTextPricingSpec + `,"cache_ratio":0}`)
 	if _, _, err := billing.lowestPricingRule(incomplete, "1"); !errors.Is(err, ErrAICostPoints) {
 		t.Fatalf("missing cache dimension: %v", err)
@@ -312,7 +311,7 @@ func TestAICostLowestPricingRuleRejectsUnrepresentableRates(t *testing.T) {
 
 func TestAICostTieredPricingIsLedgerOnly(t *testing.T) {
 	raw := `{"model_name":"m","model_type":"language","quota_type":0,"enable_groups":["z","a"],"billing_mode":"tiered_expr","billing_expr":"len <= 100000 ? tier(\"standard\", p*0.1+c*0.5+cr*0.01+cc*0.125+cc1h*0.2) : tier(\"long_context\", p*0.5+c*2.5+cr*0.05+cc*0.625+cc1h*1)"}`
-	billing := AICostBilling{QuotaPerUSD: 500000, PointsPerUSD: "7.2", MarkupPercent: "12.5"}
+	billing := AICostBilling{QuotaPerUSD: 500000, MarkupPercent: "12.5"}
 	rule, group, err := billing.lowestPricingRule([]byte(raw), "1")
 	if err != nil || !rule.IsTiered() || group != "a" || validateListingRule(rule) != nil {
 		t.Fatalf("rule=%+v group=%q err=%v", rule, group, err)
@@ -327,7 +326,7 @@ func TestAICostTieredPricingIsLedgerOnly(t *testing.T) {
 	if amount, err := price.CalculateUSD(pricing.Usage{UncachedInput: 100}); !errors.Is(err, ErrAICostPricing) || amount != nil {
 		t.Fatalf("local USD amount=%v err=%v", amount, err)
 	}
-	if _, err := price.ToPricingRule("7.2"); !errors.Is(err, ErrAICostPricing) {
+	if _, err := price.ToPricingRule(); !errors.Is(err, ErrAICostPricing) {
 		t.Fatalf("converted an unknown catalog amount: %v", err)
 	}
 	for _, bad := range []string{
@@ -359,12 +358,11 @@ func TestAICostPointPrecisionAndBounds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, rate := range []string{"", "0", "-1", "1e1", "1/2", "1", "1000000000000000000000"} {
-		if _, err := price.ToPricingRule(rate); !errors.Is(err, ErrAICostPoints) {
-			t.Fatalf("accepted invalid or unrepresentable points rate %q: %v", rate, err)
-		}
+	if _, err := price.ToPricingRule(); !errors.Is(err, ErrAICostPoints) {
+		t.Fatalf("accepted unrepresentable points: %v", err)
 	}
-	if rule, err := price.ToPricingRule("10"); err != nil || rule.PerRequest != "0.000001" {
+	rule, err := price.toPricingRule(big.NewRat(10, 1))
+	if err != nil || rule.PerRequest != "0.000001" {
 		t.Fatalf("exact minimum point amount: rule=%+v err=%v", rule, err)
 	}
 }

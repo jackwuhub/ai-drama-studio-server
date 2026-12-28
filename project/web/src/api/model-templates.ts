@@ -37,7 +37,6 @@ export type OperatorConfigurationScope = 'channel:xiaoxiao' | 'channel:aicost'
 export interface OperatorPricePreview {
   upstream_rates?: PricingRule
   tiered_sample?: { points: string; input_tokens_per_request: number; output_tokens_per_request: number; requests: number }
-  points_per_yuan: string
 }
 export interface OperatorModelConfiguration {
   public_model_id: string
@@ -54,7 +53,6 @@ export interface OperatorModelConfiguration {
   pricing_rule?: PricingRule
   reference_rule?: PricingRule
   price_preview?: OperatorPricePreview
-  legacy_price_conversion?: boolean
   markup_percent?: string
   supports_markup_edit: boolean
   publication_ready?: boolean

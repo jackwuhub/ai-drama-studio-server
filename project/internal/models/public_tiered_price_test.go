@@ -44,14 +44,13 @@ func TestPublicTieredReferenceUsesEnabledGroupsAndLockedScenario(t *testing.T) {
 		groupMarkups                                 map[string]string
 	}{
 		{"modern RMB", "channel:default", "1", "20", "", "2.16", nil},
-		{"historical conversion", AICostPrimaryScope, "7.2", "20", "", "15.552", nil},
+		{"historical conversion", AICostPrimaryScope, "7.2", "20", "", "2.16", nil},
 		{"dedicated", AICostExitScope("text", "cheaper"), "1", "20", "cheaper", "2.16", nil},
 		{"dedicated with unknown ratio", AICostExitScope("text", "admission"), "1", "20", "", "", nil},
 		{"legacy locked group markup", AICostPrimaryScope, "1", "", "cheaper", "2.7", map[string]string{"cheaper": "50"}},
-		{"missing conversion", AICostPrimaryScope, "", "20", "", "", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			row := tieredTestRow(t, tc.scope, exampleTieredExpression, AICostBilling{Group: tc.group, PointsPerUSD: tc.conversion, MarkupPercent: tc.markup, ChannelMarkups: tc.groupMarkups})
+			row := tieredTestRow(t, tc.scope, exampleTieredExpression, AICostBilling{Group: tc.group, MarkupPercent: tc.markup, ChannelMarkups: tc.groupMarkups})
 			got := publicTieredPriceEstimate(row)
 			if tc.want == "" {
 				if got != nil {
@@ -103,7 +102,7 @@ func TestPublicTieredScenarioRespectsBoundaryAndPositivePoints(t *testing.T) {
 		{strings.Replace(exampleTieredExpression, `p*2+c*10`, `p*0+c*0`, 1), 0},
 		{strings.Replace(exampleTieredExpression, `p*2+c*10`, `p*0.000000000001+c*0`, 1), 0},
 	} {
-		row := tieredTestRow(t, AICostPrimaryScope, tc.expr, AICostBilling{PointsPerUSD: "1", MarkupPercent: "0"})
+		row := tieredTestRow(t, AICostPrimaryScope, tc.expr, AICostBilling{MarkupPercent: "0"})
 		got := publicTieredPriceEstimate(row)
 		if tc.wantRequests == 0 && got != nil || tc.wantRequests > 0 && (got == nil || got.Requests != tc.wantRequests) {
 			t.Fatalf("expression %q: got %+v, want count %d", tc.expr, got, tc.wantRequests)
@@ -122,7 +121,7 @@ func TestPublicTieredEstimateDoesNotTrustAmbiguousBillingInputs(t *testing.T) {
 			row.constraints = []byte(strings.ReplaceAll(string(row.constraints), "500000", "100000"))
 		},
 	} {
-		row := tieredTestRow(t, AICostPrimaryScope, exampleTieredExpression, AICostBilling{PointsPerUSD: "1", MarkupPercent: "0"})
+		row := tieredTestRow(t, AICostPrimaryScope, exampleTieredExpression, AICostBilling{MarkupPercent: "0"})
 		change(&row)
 		if got := publicTieredPriceEstimate(row); got != nil {
 			t.Fatalf("ambiguous provenance or dispatch constraints produced estimate: %+v", got)
@@ -132,7 +131,7 @@ func TestPublicTieredEstimateDoesNotTrustAmbiguousBillingInputs(t *testing.T) {
 
 func TestPublicTieredEstimateListAndDetailOnlyExposeStructuredProjection(t *testing.T) {
 	for _, withVerifiedSource := range []bool{true, false} {
-		row := tieredTestRow(t, "channel:default", exampleTieredExpression, AICostBilling{PointsPerUSD: "1", MarkupPercent: "20"})
+		row := tieredTestRow(t, "channel:default", exampleTieredExpression, AICostBilling{MarkupPercent: "20"})
 		if !withVerifiedSource {
 			row.tieredSource = nil
 		}

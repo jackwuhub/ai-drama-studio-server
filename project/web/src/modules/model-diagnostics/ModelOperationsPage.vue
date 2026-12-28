@@ -58,16 +58,9 @@ const priceDraftValid = computed(() => {
     media.rows.every(row => media.fields.every(field => !!row.values[field]?.trim())) && new Set(keys).size === keys?.length) &&
     additionsValid
 })
-const mappingText = ref('{"version": 1}')
-const mappingValid = computed(() => {
-  try {
-    const value = JSON.parse(mappingText.value)
-    return value !== null && typeof value === 'object' && !Array.isArray(value) && value.version === 1
-  } catch { return false }
-})
 function withMapping(template: CapabilityTemplate): CapabilityTemplate {
-  if (!mappingValid.value) throw new Error('渠道映射必须是 version 为 1 的 JSON 对象。')
-  return { ...template, platform_owned: true, channel_mapping: JSON.parse(mappingText.value) }
+  return { ...template, platform_owned: true,
+    channel_mapping: suggestedMapping(current.value?.template.channel_mapping) }
 }
 function modelTypeRule(): PricingRule {
   if (props.modelType === 'text') return { unit: 'token', per_1000000_input: '', per_1000000_output: '' }
@@ -101,9 +94,6 @@ function suggestedMapping(saved?: ChannelMapping) {
     : { version: 1 }
   return mergeChannelMapping(defaults, saved)
 }
-watch(() => [xiaoxiao.value, props.modelType, props.newModel?.requestProtocol, current.value?.request_protocol], () => {
-  mappingText.value = JSON.stringify(suggestedMapping(current.value?.template.channel_mapping), null, 2)
-}, { immediate: true })
 const videoContract = computed(() => undefined)
 onMounted(async () => {
   if (props.initialTab === 'price') activeTab.value = 'pricing'
@@ -123,7 +113,7 @@ const testBlocker = computed(() => aicost.value ? '当前阶段不提供 AICost 
 const canEdit = computed(() => !!props.newModel && !props.newModel.existingOffering || !!current.value && (!!props.newModel || current.value.revision > 0 || !!current.value.legacy_price_version_id))
 const footerPriceSummary = computed(() => priceEditor.value?.saleSummary ?? '暂无价格汇总')
 const readOnlyReason = computed(() => current.value && !canEdit.value ? '此历史模型没有可编辑的当前配置，不能在此处改写。' : '')
-const saveBlocked = computed(() => !canEdit.value || !mappingValid.value ||
+const saveBlocked = computed(() => !canEdit.value ||
   ((!current.value || priceChanged.value) && (!priceDraftValid.value || !validPercent.value)) || descriptionLength.value > 1000)
 watch(() => props.offering?.offering_id, () => {
   if (props.newModel || current.value) return
@@ -149,7 +139,6 @@ function applyConfiguration(configuration: OperatorModelConfiguration, expectedO
     throw new Error('无法确认 AICost 模型配置的渠道和记录。')
   }
   current.value = configuration
-  mappingText.value = JSON.stringify(suggestedMapping(configuration.template.channel_mapping), null, 2)
   markupInput.value = savedMarkup.value = configuration.markup_percent ?? '0'
   fixedRule.value = configuration.reference_rule ? displaySavedPrice(configuration.reference_rule) : modelTypeRule()
   priceTouched.value = false
@@ -220,7 +209,6 @@ function prepareTest() {
 const activeTab = ref(aicost.value && props.initialTab === 'configuration' ? 'configuration' : 'description')
 watch(activeTab, tab => { if (tab === 'test') prepareTest() })
 const footerMessage = computed(() => editor.value?.error || readOnlyReason.value ||
-  (!mappingValid.value ? '渠道映射必须是 version 为 1 的 JSON 对象。' : '') ||
   (descriptionLength.value > 1000 ? '下游说明不能超过 1000 字。' : '') || editor.value?.success || '')
 defineExpose({ save: () => editor.value?.save(), canSave: computed(() => !!editor.value?.canSave && !saveBlocked.value),
   busy: draftBusy, message: footerMessage, priceSummary: footerPriceSummary })
@@ -284,22 +272,7 @@ const popupContainer = () => document.body
             </section>
         </section>
           </a-tab-pane>
-           <a-tab-pane v-if="aicost" key="mapping" tab="渠道映射">
-            <section class="operations-section" aria-label="AICost 渠道映射">
-              <p id="model-channel-mapping-help" class="muted">仅转换转发字段和回执格式，不改变平台参数、售价或上架状态。不需要连通测试即可上架。</p>
-              <a-form-item label="渠道映射 JSON" html-for="model-channel-mapping" :validate-status="mappingValid ? undefined : 'error'">
-                <a-textarea id="model-channel-mapping" v-model:value="mappingText" :rows="8" :disabled="draftBusy || !canEdit"
-                  aria-describedby="model-channel-mapping-help" :aria-invalid="!mappingValid" spellcheck="false" />
-              </a-form-item>
-              <a-collapse ghost>
-                <a-collapse-panel key="mapping-keys" header="映射字段说明">
-                  <p><code>version</code> 固定为 1。<code>request_fields</code> 将平台字段映射到上游字段；<code>submit_fields</code> 和 <code>task_fields</code> 将平台回执字段映射到上游 JSON 指针（如 <code>/data/status</code>）。</p>
-                  <p><code>submit_path</code> 和 <code>task_path</code> 使用相对路径，查询路径以 <code>/{id}</code> 结尾；<code>statuses</code> 将上游状态映射为 <code>queued</code>、<code>processing</code>、<code>succeeded</code> 或 <code>failed</code>。</p>
-                </a-collapse-panel>
-              </a-collapse>
-            </section>
-           </a-tab-pane>
-           <a-tab-pane v-else key="test" tab="配置测试" force-render>
+           <a-tab-pane v-if="!aicost" key="test" tab="配置测试" force-render>
             <section class="operations-section">
               <OperatorModelTestModal v-if="testTemplate" ref="testControls" :state="state" :model-id="testTemplate.model_id"
                 :legacy-model-id="offering?.public_model_id" :blocker="testBlocker" :preferred-mode="preferredMode"
@@ -319,8 +292,6 @@ const popupContainer = () => document.body
 .operations-section-nav { display:flex; align-items:center; flex-wrap:wrap; gap:14px }
 .operations-section h3, .operations-section p { margin:0 }
 .operations-section { display:grid; gap:16px; min-width:0; padding:20px; border:1px solid var(--pro-line); border-radius:var(--pro-radius, 8px); background:var(--pro-surface, transparent); scroll-margin-top:16px }
-.operations-section[aria-label="AICost 渠道映射"] { overflow-wrap:anywhere }
-.operations-section[aria-label="AICost 渠道映射"] :deep(.ant-form-item) { margin:0 }
 .operations-section-nav { padding:8px 20px; border-bottom:1px solid var(--pro-line) }
 .operations-capability-editor { height:auto }
 .operations-capability-editor :deep(.editor-scroll) { overflow:visible; scrollbar-gutter:auto; overscroll-behavior:auto }

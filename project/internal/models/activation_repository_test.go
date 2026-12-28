@@ -23,7 +23,7 @@ func TestActivationConfigurationDoesNotRequireReviewEvidence(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			price := PriceSource{Provider: "aicost", ModelID: "test", PriceMultiplier: "1", Specification: json.RawMessage(tc.raw),
-				AICostBilling: &AICostBilling{Group: "g", QuotaPerUSD: 500000, PointsPerUSD: "7.2", MarkupPercent: "0"}}
+				AICostBilling: &AICostBilling{Group: "g", QuotaPerUSD: 500000, MarkupPercent: "0"}}
 			endpoint, constraints, params, rule, max, err := activationConfiguration(tc.capability, AICostPrimaryScope, price, tc.rule)
 			if err != nil || max != tc.max || endpoint == "" || !safeReviewedParameters(params) || !validPublicCopy("Example", "", rule) {
 				t.Fatalf("endpoint=%q params=%s rule=%q max=%q err=%v", endpoint, params, rule, max, err)
@@ -51,7 +51,7 @@ func TestDocumentedVideoCatalogTagIsNotChatProtocol(t *testing.T) {
 		{"kling-4.5-1080p", false}, {"kling-4.5-480p", true},
 	} {
 		t.Run(tc.id, func(t *testing.T) {
-			source := PriceSource{Provider: "aicost", ModelID: tc.id, PriceMultiplier: "1", AICostBilling: &AICostBilling{Group: "g", QuotaPerUSD: 500000, PointsPerUSD: "7.2", MarkupPercent: "0"},
+			source := PriceSource{Provider: "aicost", ModelID: tc.id, PriceMultiplier: "1", AICostBilling: &AICostBilling{Group: "g", QuotaPerUSD: 500000, MarkupPercent: "0"},
 				Specification: json.RawMessage(`{"model_name":"` + tc.id + `","model_type":"video","quota_type":1,"model_price":4.3,"enable_groups":["g"],"group_ratios":{"g":1},"video_billing_unit":"request","supported_endpoint_types":["openai"]}`)}
 			endpoint, constraints, _, _, maximum, err := activationConfiguration("video_generation", AICostPrimaryScope, source, pricing.Rule{Unit: pricing.Request, PerRequest: "30.96"})
 			if tc.allowed != (err == nil) {
@@ -87,7 +87,7 @@ func TestVerifiedVideoQuoteUsesRequestSecondsOnlyForPerSecondPricing(t *testing.
 			typeTag, videoUnit = `"model_type":"language",`, ""
 		}
 		raw := json.RawMessage(`{"model_name":"` + id + `",` + typeTag + `"quota_type":1,"model_price":1,"enable_groups":["g"],"group_ratios":{"g":1},"supported_endpoint_types":["openai"]` + videoUnit + `}`)
-		billing := &AICostBilling{Group: "g", QuotaPerUSD: 500000, PointsPerUSD: "1", MarkupPercent: "0"}
+		billing := &AICostBilling{Group: "g", QuotaPerUSD: 500000, MarkupPercent: "0"}
 		rule, _, err := billing.lowestPricingRule(raw, "1")
 		if err != nil || rule.Unit != unit {
 			t.Fatalf("%s: no valid price: %v %v", id, rule, err)
@@ -160,7 +160,7 @@ func TestExactGeminiImageModelsUseNativeImageAdapter(t *testing.T) {
 			t.Fatal(err)
 		}
 		editAllowed := id != "gemini-nano-banana-2.1"
-		source := PriceSource{Provider: "aicost", ModelID: id, PriceMultiplier: "1", Specification: raw, AICostBilling: &AICostBilling{Group: "g", QuotaPerUSD: 500000, PointsPerUSD: "7.2", MarkupPercent: "0"}}
+		source := PriceSource{Provider: "aicost", ModelID: id, PriceMultiplier: "1", Specification: raw, AICostBilling: &AICostBilling{Group: "g", QuotaPerUSD: 500000, MarkupPercent: "0"}}
 		rule := pricing.Rule{Unit: pricing.Request, PerRequest: "0.072"}
 		for _, mode := range []string{"image_generation", "image_edit"} {
 			allowed := mode == "image_generation" || editAllowed
@@ -175,7 +175,7 @@ func TestExactGeminiImageModelsUseNativeImageAdapter(t *testing.T) {
 				t.Fatalf("%s (%s) got %s %s %s %s %v", id, mode, endpoint, constraints, public, maximum, err)
 			}
 		}
-		configured, issue := catalogModeReadiness(spec, raw, "7.2", 500000)
+		configured, issue := catalogModeReadiness(spec, raw, 500000)
 		want := []string{"text_to_image"}
 		if editAllowed {
 			want = append(want, "image_to_image")
@@ -208,7 +208,7 @@ func TestSeedanceDurationQuoteUsesCommonFiveToFifteenSecondRange(t *testing.T) {
 	rule := pricing.Rule{Unit: pricing.Second, PerSecond: "2.000000"}
 	source := PriceSource{Provider: "aicost", ModelID: id, PriceMultiplier: "1",
 		Specification: json.RawMessage(`{"model_name":"` + id + `","model_type":"video","quota_type":1,"model_price":0.1,"enable_groups":["g"],"group_ratios":{"g":1},"video_billing_unit":"second","supported_endpoint_types":["openai"]}`),
-		AICostBilling: &AICostBilling{Group: "g", QuotaPerUSD: 500000, PointsPerUSD: "7.2", MarkupPercent: "0"}}
+		AICostBilling: &AICostBilling{Group: "g", QuotaPerUSD: 500000, MarkupPercent: "0"}}
 	_, constraints, params, _, maximum, err := activationConfiguration("video_generation", AICostPrimaryScope, source, rule)
 	if err != nil || maximum == "" || reviewedVideoReference(constraints) || !json.Valid(params) {
 		t.Fatalf("unexpected config: %s %s %q %v", constraints, params, maximum, err)
@@ -231,7 +231,7 @@ func TestSeedanceDurationQuoteUsesCommonFiveToFifteenSecondRange(t *testing.T) {
 
 func TestTemporaryInputTransportIsFrozenAndCannotBeAppliedToTextOrGemini(t *testing.T) {
 	raw := json.RawMessage(`{"model_name":"test","model_type":"video","quota_type":1,"model_price":0.02,"enable_groups":["g"],"group_ratios":{"g":1},"video_billing_unit":"second","supported_endpoint_types":["openai-video"]}`)
-	source := PriceSource{Provider: "aicost", ModelID: "test", PriceMultiplier: "1", Specification: raw, MediaInputTransport: "url", AICostBilling: &AICostBilling{Group: "g", QuotaPerUSD: 500000, PointsPerUSD: "7.2", MarkupPercent: "0"}}
+	source := PriceSource{Provider: "aicost", ModelID: "test", PriceMultiplier: "1", Specification: raw, MediaInputTransport: "url", AICostBilling: &AICostBilling{Group: "g", QuotaPerUSD: 500000, MarkupPercent: "0"}}
 	rule := pricing.Rule{Unit: pricing.Second, PerSecond: "0.144"}
 	_, frozen, _, _, _, err := activationConfiguration("video_generation", AICostPrimaryScope, source, rule)
 	var config map[string]json.RawMessage

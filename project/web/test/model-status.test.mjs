@@ -343,12 +343,6 @@ test('AICost first save keeps exact channel and operator configuration without u
   await assert.rejects(modal.createConfiguration(template), /检查新模型/)
   modal.priceDraft = { unit: 'second', per_second: '0.5' }
   modal.markupInput = '15'
-  assert.deepEqual(JSON.parse(modal.mappingText), { version: 1 })
-  modal.mappingText = '[]'
-  assert.equal(modal.saveBlocked, true)
-  assert.match(modal.footerMessage, /渠道映射/)
-  const mapping = { version: 1, request_fields: { seconds: 'duration' }, submit_fields: { id: '/data/id' } }
-  modal.mappingText = JSON.stringify(mapping)
   await modal.createConfiguration(template)
   assert.equal(calls.length, 1)
   assert.equal(calls[0][1], 'aicost')
@@ -357,7 +351,7 @@ test('AICost first save keeps exact channel and operator configuration without u
   assert.equal(calls[0][0].snapshot_id, undefined)
   assert.equal(calls[0][0].markup_percent, '15')
   assert.equal(calls[0][0].price_mode, 'platform_manual')
-  assert.deepEqual(calls[0][0].template.channel_mapping, mapping)
+  assert.deepEqual(calls[0][0].template.channel_mapping, { version: 1 })
   assert.deepEqual(calls[0][0].template.capabilities, template.capabilities)
   assert.deepEqual(calls[0][0].pricing_rule, { unit: 'second', per_second: '0.5' })
   const savedAICost = { ...sameModel, offering_id: 'aicost-offering', credential_scope: channel.credential_scope }
@@ -368,7 +362,7 @@ test('AICost first save keeps exact channel and operator configuration without u
   assert.equal(calls.length, 1)
 })
 
-test('AICost scoped edit rejects a mismatched reply and keeps pricing separate from mapping-only saves', async () => {
+test('AICost scoped edit rejects a mismatched reply and preserves the saved mapping', async () => {
   const scope = 'channel:aicost', id = 'aicost-offer'
   const offering = { offering_id: id, model_id: 'same-name', credential_scope: scope, status: 'published' }
   const mapping = { version: 1, request_fields: { model: 'model_name' } }
@@ -394,18 +388,15 @@ test('AICost scoped edit rejects a mismatched reply and keeps pricing separate f
   actualScope = scope
   await modal.loadConfiguration()
   assert.deepEqual(calls, [[id, scope], [id, scope]])
-  assert.deepEqual(JSON.parse(modal.mappingText), mapping)
   assert.deepEqual(modal.priceDraft, configuration.reference_rule)
   assert.equal(modal.markupInput, '10')
-  const newMapping = { version: 1, submit_fields: { request_id: '/meta/id' } }
-  modal.mappingText = JSON.stringify(newMapping)
   await modal.saveConfiguration(configuration.template)
   assert.equal(calls[2][0], id)
   assert.equal(calls[2][2], scope)
   assert.equal(calls[2][1].expected_config_token, 'aicost-token')
   assert.equal(calls[2][1].expected_status, 'published')
   assert.equal(calls[2][1].price_mode, undefined)
-  assert.deepEqual(calls[2][1].template.channel_mapping, newMapping)
+  assert.deepEqual(calls[2][1].template.channel_mapping, mapping)
 })
 
 test('Xiaoxiao configuration saves platform rates and statement markup without catalog prices', async () => {
@@ -585,11 +576,11 @@ test('operator edits platform copy independently of channel reference', async ()
 })
 
 test('saved markup comparisons use the pinned billing source without fabricating prices', () => {
-  for (const [points_per_usd, saved] of [['1', '0.600000'], ['7.2', '4.320000']]) {
+  for (const points_per_usd of ['1', '7.2']) {
     const item = { ...draft, price_multiplier: '1',
-      aicost_billing: { markup_percent: '50', points_per_usd }, pricing_rule: { unit: 'request', per_request: saved } }
+      aicost_billing: { markup_percent: '50', points_per_usd }, pricing_rule: { unit: 'request', per_request: '0.600000' } }
     const [rate] = savedMarkupComparison(item, '25').rates
-    assert.equal(rate.current, saved)
+    assert.equal(rate.current, '0.600000')
     assert.ok(Math.abs(rate.upstream - 0.4) < 1e-12)
     assert.ok(Math.abs(rate.estimated - 0.5) < 1e-12)
     assert.equal(savedMarkupComparison(item, 'bad').rates[0].estimated, undefined)
@@ -607,7 +598,7 @@ test('saved markup comparisons use the pinned billing source without fabricating
   for (const dynamic of [{ ledger_only: true }, { pricing_rule: { unit: 'tiered' } }, { model_id: '火山-超分-720p' }]) {
     assert.deepEqual(savedMarkupComparison({ ...item, ...dynamic }, '100'), { actualLedgerOnly: true, rates: [] })
   }
-  for (const aicost_billing of [undefined, { points_per_usd: '0', markup_percent: '50' },
+  for (const aicost_billing of [undefined, { markup_percent: 'invalid' },
     { points_per_usd: '1', channel_markups: { estimate: '50' } }]) {
     assert.deepEqual(savedMarkupComparison({ ...item, aicost_billing }, '100').rates[0],
       { field: 'per_1000_uncached_input', upstream: undefined, current: '0.75', estimated: undefined })

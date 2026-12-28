@@ -71,7 +71,7 @@ func TestExplicitOperatorListing(t *testing.T) {
 	const priceID, snapshotID = "00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"
 	spec := json.RawMessage(`{"model_name":"test","model_type":"image","quota_type":1,"model_price":0.01,"enable_groups":["g"],"group_ratios":{"g":1},"supported_endpoint_types":["image-generation"]}`)
 	source, err := json.Marshal(PriceSource{Provider: "aicost", SnapshotID: snapshotID, ModelID: "test", Group: "g", Specification: spec,
-		PriceMultiplier: "1", AICostBilling: &AICostBilling{Group: "g", PointsPerUSD: "7.2", QuotaPerUSD: 500000, MarkupPercent: "0"}})
+		PriceMultiplier: "1", AICostBilling: &AICostBilling{Group: "g", QuotaPerUSD: 500000, MarkupPercent: "0"}})
 	if err != nil {
 		t.Fatal(err)
 	}

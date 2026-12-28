@@ -27,7 +27,7 @@ func TestPrepareOperatorModelCreationDoesNotWrite(t *testing.T) {
 				manual = &ManualAICostModel{ModelID: model, BillingGroup: "g", Protocol: "openai_images", MarkupPercent: markup, UpstreamUSD: "1", BillingUnit: pricing.Request}
 			}
 			verified := 0
-			store := (CatalogStore{repository: storage}).WithAICostPriceMultiplier("1").WithAICostBillingDefaults("1", 500000, "1").WithUpstreamVisibility(
+			store := (CatalogStore{repository: storage}).WithAICostPriceMultiplier("1").withTestQuota(500000).WithUpstreamVisibility(
 				func(context.Context, string, string) error {
 					verified++
 					return nil

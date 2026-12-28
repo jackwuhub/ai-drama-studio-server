@@ -50,7 +50,7 @@ func currentTestPrice(t *testing.T, modelSpec string) CurrentConfiguration {
 	t.Helper()
 	price := pricing.Rule{Unit: pricing.Token, Per1000UncachedInput: "1", Per1000Output: "2"}
 	source := PriceSource{Provider: "aicost", ModelID: "text", SnapshotID: currentTestSnapshot, Specification: json.RawMessage(modelSpec),
-		Group: "g", PriceMultiplier: "1", AICostBilling: &AICostBilling{Group: "g", QuotaPerUSD: 500000, PointsPerUSD: "7.2", MarkupPercent: "0"}}
+		Group: "g", PriceMultiplier: "1", AICostBilling: &AICostBilling{Group: "g", QuotaPerUSD: 500000, MarkupPercent: "0"}}
 	rawPrice, err := json.Marshal(price)
 	if err != nil {
 		t.Fatal(err)

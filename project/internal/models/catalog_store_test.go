@@ -290,15 +290,15 @@ func TestOperatorAICostPriceDraftDerivesExactRule(t *testing.T) {
 		rule                    pricing.Rule
 	}{
 		{"text", "text", aicostTextPricingSpec + `,"cache_ratio":0.25,"create_cache_ratio":1.25}`,
-			pricing.Rule{Unit: pricing.Token, Per1000UncachedInput: "0.080000", Per1000Output: "0.160000", Per1000CacheRead: "0.020000", Per1000CacheWrite: "0.100000"}},
+			pricing.Rule{Unit: pricing.Token, Per1000UncachedInput: "0.000800", Per1000Output: "0.001600", Per1000CacheRead: "0.000200", Per1000CacheWrite: "0.001000"}},
 		{"image", "image_generation", `{"model_name":"image","model_type":"image","quota_type":1,"enable_groups":["g"],"group_model_prices":{"g":0.007}}`,
-			pricing.Rule{Unit: pricing.Request, PerRequest: "0.700000"}},
+			pricing.Rule{Unit: pricing.Request, PerRequest: "0.007000"}},
 		{"video", "video_generation", `{"model_name":"video","model_type":"video","quota_type":1,"video_billing_unit":"second","enable_groups":["g"],"group_model_prices":{"g":0.42}}`,
-			pricing.Rule{Unit: pricing.Second, PerSecond: "42.000000"}},
+			pricing.Rule{Unit: pricing.Second, PerSecond: "0.420000"}},
 	} {
 		t.Run(tc.model, func(t *testing.T) {
 			repo := &mockCatalogRepository{payload: []byte(`{"data":{"catalog_version":"v2","models":[` + tc.spec + `]}}`)}
-			billing := AICostBilling{Group: "g", QuotaPerUSD: 500000, PointsPerUSD: "100", EvidenceReference: "reviewed-test"}
+			billing := AICostBilling{Group: "g", QuotaPerUSD: 500000, EvidenceReference: "reviewed-test"}
 			input := PriceDraftInput{SnapshotID: testCatalogSnapshotID, ModelID: tc.model, DisplayName: "Model",
 				Capability: tc.capability, AICostBilling: &billing}
 			draft, err := (CatalogStore{repository: repo}).SaveOperatorPriceDraft(context.Background(), testCatalogOperatorID, tc.model, input)
@@ -326,13 +326,12 @@ func TestOperatorAICostPriceDraftRejectsUnusableInputs(t *testing.T) {
 		{"group disagreement", func(i *PriceDraftInput) { i.Group = "other" }},
 		{"manual rule", func(i *PriceDraftInput) { i.Rule = pricing.Rule{Unit: pricing.Request, PerRequest: "1"} }},
 		{"missing quota", func(i *PriceDraftInput) { i.AICostBilling.QuotaPerUSD = 0 }},
-		{"missing rate", func(i *PriceDraftInput) { i.AICostBilling.PointsPerUSD = "" }},
 		{"missing evidence", func(i *PriceDraftInput) { i.AICostBilling.EvidenceReference = "" }},
 		{"inexact rate", func(i *PriceDraftInput) { i.AICostBilling.QuotaPerUSD = 3 }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := &mockCatalogRepository{payload: []byte(`{"data":{"models":[` + spec + `]}}`)}
-			billing := AICostBilling{Group: "g", QuotaPerUSD: 500000, PointsPerUSD: "100", EvidenceReference: "reviewed-test"}
+			billing := AICostBilling{Group: "g", QuotaPerUSD: 500000, EvidenceReference: "reviewed-test"}
 			input := PriceDraftInput{SnapshotID: testCatalogSnapshotID, ModelID: "text", DisplayName: "Text",
 				Capability: "text", AICostBilling: &billing}
 			tc.change(&input)
@@ -368,8 +367,7 @@ func TestCanonicalAICostPriceDraftIdentity(t *testing.T) {
 				payload: []byte(`{"data":{"models":[` + modelSpec + `]}}`),
 				draft:   PriceDraft{Capability: tc.storedCapability},
 			}
-			billing := AICostBilling{Group: "g", QuotaPerUSD: 500000, PointsPerUSD: "100",
-				EvidenceReference: "reviewed-test", ChannelMarkups: map[string]string{"g": "20"}}
+			billing := AICostBilling{Group: "g", QuotaPerUSD: 500000, EvidenceReference: "reviewed-test", ChannelMarkups: map[string]string{"g": "20"}}
 			input := PriceDraftInput{SnapshotID: testCatalogSnapshotID, ModelID: "image", ExpectedVersion: tc.version,
 				Capability: tc.inputCapability, AICostBilling: &billing}
 			draft, err := (CatalogStore{repository: repo}).SaveOperatorPriceDraft(context.Background(), testCatalogOperatorID, tc.publicID, input)
@@ -380,7 +378,7 @@ func TestCanonicalAICostPriceDraftIdentity(t *testing.T) {
 				return
 			}
 			if err != nil || draft.PublicModelID != tc.publicID || draft.Source.ModelID != "image" || draft.DisplayName != "image" ||
-				draft.Rule.PerRequest != "0.840000" || repo.savedInput.Capability != tc.wantCapability ||
+				draft.Rule.PerRequest != "0.008400" || repo.savedInput.Capability != tc.wantCapability ||
 				!reflect.DeepEqual(draft.Source.AICostBilling, &billing) {
 				t.Fatalf("unexpected draft: %+v, capability=%s, err=%v", draft, repo.savedInput.Capability, err)
 			}
@@ -391,7 +389,7 @@ func TestCanonicalAICostPriceDraftIdentity(t *testing.T) {
 func TestCanonicalGeminiEditCanBeConfiguredForPublicAPI(t *testing.T) {
 	const id = "gemini-3.1-flash-image-preview"
 	repo := &mockCatalogRepository{payload: []byte(`{"data":{"models":[{"model_name":"` + id + `","model_type":"language","quota_type":1,"supported_endpoint_types":["gemini"],"enable_groups":["g"],"group_model_prices":{"g":0.01}}]}}`)}
-	billing := &AICostBilling{Group: "g", QuotaPerUSD: 500000, PointsPerUSD: "100", EvidenceReference: "reviewed-test", ChannelMarkups: map[string]string{"g": "0"}}
+	billing := &AICostBilling{Group: "g", QuotaPerUSD: 500000, EvidenceReference: "reviewed-test", ChannelMarkups: map[string]string{"g": "0"}}
 	_, err := (CatalogStore{repository: repo}).SaveOperatorPriceDraft(t.Context(), testCatalogOperatorID, id, PriceDraftInput{
 		SnapshotID: testCatalogSnapshotID, ModelID: id, Capability: "image_edit", AICostBilling: billing,
 	})
@@ -560,7 +558,7 @@ func TestUnifiedMarkupDraftUsesStoredPercentAndYuanRate(t *testing.T) {
 	ctx := t.Context()
 	repo := &mockMarkupRepository{}
 	repo.payload = []byte(`{"data":{"models":[{"model_name":"image","model_type":"image","quota_type":1,"group_model_prices":{"main":0.007},"enable_groups":["main"]}]}}`)
-	store := (CatalogStore{repository: repo}).WithAICostPriceMultiplier("1").WithAICostBillingDefaults("1", 500000, "1")
+	store := (CatalogStore{repository: repo}).WithAICostPriceMultiplier("1").withTestQuota(500000)
 	if _, err := store.SaveOperatorMarkup(ctx, testCatalogOperatorID, "-1"); !errors.Is(err, ErrCatalogInput) {
 		t.Fatalf("invalid markup: %v", err)
 	}
@@ -572,7 +570,7 @@ func TestUnifiedMarkupDraftUsesStoredPercentAndYuanRate(t *testing.T) {
 		SnapshotID: testCatalogSnapshotID, ModelID: "image", Capability: "image_generation",
 	})
 	if err != nil || draft.Rule.PerRequest != "0.008409" || draft.Source.AICostBilling == nil ||
-		draft.Source.AICostBilling.PointsPerUSD != "1" || draft.Source.AICostBilling.MarkupPercent != "20.125" {
+		draft.Source.AICostBilling.MarkupPercent != "20.125" {
 		t.Fatalf("draft = %+v, %v", draft, err)
 	}
 }
@@ -580,7 +578,7 @@ func TestUnifiedMarkupDraftUsesStoredPercentAndYuanRate(t *testing.T) {
 func TestUnifiedMarkupDoesNotSaveKnownMislabeledMediaAsText(t *testing.T) {
 	repo := &mockMarkupRepository{percent: "0"}
 	repo.payload = []byte(`{"data":{"models":[{"model_name":"gpt-image-2-4k","model_type":"language","quota_type":1,"group_model_prices":{"main":0.007},"enable_groups":["main"],"supported_endpoint_types":["openai"]}]}}`)
-	store := (CatalogStore{repository: repo}).WithAICostPriceMultiplier("1").WithAICostBillingDefaults("1", 500000, "7.2")
+	store := (CatalogStore{repository: repo}).WithAICostPriceMultiplier("1").withTestQuota(500000)
 	_, err := store.SaveOperatorPriceDraft(t.Context(), testCatalogOperatorID, "gpt-image-2-4k", PriceDraftInput{
 		SnapshotID: testCatalogSnapshotID, ModelID: "gpt-image-2-4k", Capability: "text",
 	})
@@ -599,7 +597,7 @@ func TestSameUpstreamModelOnDifferentConnectionsKeepsIndependentPublicIDs(t *tes
 		repo := &mockMarkupRepository{percent: "0"}
 		repo.scope = scope
 		repo.payload = []byte(`{"data":{"models":[{"model_name":"gpt-image-2","model_type":"image","quota_type":1,"group_model_prices":{"main":0.007},"enable_groups":["main"]}]}}`)
-		store := (CatalogStore{repository: repo}).WithAICostPriceMultiplier("1").WithAICostBillingDefaults("1", 500000, "1").
+		store := (CatalogStore{repository: repo}).WithAICostPriceMultiplier("1").withTestQuota(500000).
 			WithUpstreamVisibility(func(_ context.Context, verifiedScope, upstreamID string) error {
 				if verifiedScope != scope || upstreamID != model {
 					t.Fatalf("visibility check scope=%s, upstream model=%s", verifiedScope, upstreamID)
@@ -626,15 +624,15 @@ func TestUnifiedMarkupDraftSelectsEachModelsCheapestGroupBeforeRounding(t *testi
 		{"model_name":"text","model_type":"language","quota_type":0,"enable_groups":["a","z"],"group_ratios":{"a":0.8,"z":1},"model_ratio":0.5,"completion_ratio":2,"cache_ratio":0.25,"create_cache_ratio":1.25},
 		{"model_name":"tiered","model_type":"language","quota_type":0,"enable_groups":["a"],"group_ratios":{"a":1},"model_ratio":0.5,"completion_ratio":2,"billing_mode":"tiered_expr","billing_expr":"p*0.5"}
 	]}}`)
-	store := (CatalogStore{repository: repo}).WithAICostPriceMultiplier("1").WithAICostBillingDefaults("100", 500000, "7.2")
+	store := (CatalogStore{repository: repo}).WithAICostPriceMultiplier("1").withTestQuota(500000)
 	for _, tc := range []struct {
 		model, group string
 		rule         pricing.Rule
 	}{
 		// Both image channels ceil to one micropoint, but z has the lower exact cost.
 		{"image", "z", pricing.Rule{Unit: pricing.Request, PerRequest: "0.000001"}},
-		{"video", "a", pricing.Rule{Unit: pricing.Second, PerSecond: "0.207577"}},
-		{"text", "a", pricing.Rule{Unit: pricing.Token, Per1000UncachedInput: "0.006920", Per1000Output: "0.013839", Per1000CacheRead: "0.001730", Per1000CacheWrite: "0.008649"}},
+		{"video", "a", pricing.Rule{Unit: pricing.Second, PerSecond: "0.028831"}},
+		{"text", "a", pricing.Rule{Unit: pricing.Token, Per1000UncachedInput: "0.000961", Per1000Output: "0.001922", Per1000CacheRead: "0.000241", Per1000CacheWrite: "0.001202"}},
 		{"tiered", "a", pricing.Rule{Unit: pricing.Tiered}},
 	} {
 		t.Run(tc.model, func(t *testing.T) {
@@ -645,7 +643,7 @@ func TestUnifiedMarkupDraftSelectsEachModelsCheapestGroupBeforeRounding(t *testi
 				t.Fatalf("draft = %+v, error = %v; want group %q and rule %+v", draft, err, tc.group, tc.rule)
 			}
 			billing := draft.Source.AICostBilling
-			if billing == nil || billing.Group != tc.group || billing.MarkupPercent != "20.125" || billing.PointsPerUSD != "7.2" || billing.QuotaPerUSD != 500000 {
+			if billing == nil || billing.Group != tc.group || billing.MarkupPercent != "20.125" || billing.QuotaPerUSD != 500000 {
 				t.Fatalf("draft billing = %+v", billing)
 			}
 		})
@@ -655,7 +653,7 @@ func TestUnifiedMarkupDraftSelectsEachModelsCheapestGroupBeforeRounding(t *testi
 func TestTieredDraftSavesAndEditsMarkupWithoutInventingRates(t *testing.T) {
 	const spec = `{"model_name":"dynamic","model_type":"language","quota_type":0,"enable_groups":["z","a"],"billing_mode":"tiered_expr","billing_expr":"len > 1000 ? p*2 : p"}`
 	repo := &mockCatalogRepository{payload: []byte(`{"data":{"catalog_version":"v1","models":[` + spec + `]}}`)}
-	store := (CatalogStore{repository: repo}).WithAICostBillingDefaults("100", 500000, "7.2")
+	store := (CatalogStore{repository: repo}).withTestQuota(500000)
 	ctx := t.Context()
 	groups, err := store.OperatorModelGroups(ctx, testCatalogOperatorID, testCatalogSnapshotID)
 	if err != nil || len(groups.Text) != 1 || groups.Text[0].BillingUnit != pricing.Tiered || groups.Text[0].LowestGroup != "" || len(groups.Text[0].ChannelPrices) != 2 {
@@ -678,7 +676,7 @@ func TestTieredDraftSavesAndEditsMarkupWithoutInventingRates(t *testing.T) {
 		billing := draft.Source.AICostBilling
 		if err != nil || draft.Version != index+1 || draft.Source.Group != "a" || string(draft.Source.Specification) != spec ||
 			repo.savedInput.Capability != "text" || string(ruleJSON) != `{"unit":"tiered"}` || billing == nil ||
-			billing.MarkupPercent != wantPercent || billing.EvidenceReference != "" || billing.PointsPerUSD != "7.2" || billing.QuotaPerUSD != 500000 {
+			billing.MarkupPercent != wantPercent || billing.EvidenceReference != "" || billing.QuotaPerUSD != 500000 {
 			t.Fatalf("draft=%+v billing=%+v err=%v", draft, billing, err)
 		}
 	}
@@ -712,7 +710,7 @@ func TestMarkupEditKeepsEvidenceSnapshotOnlyForIdenticalSpecification(t *testing
 			repo := &mockCatalogRepository{payload: []byte(`{"data":{"catalog_version":"current","models":[` + model(tc.rate) + `]}}`),
 				draft: PriceDraft{Version: 1, Source: PriceSource{Provider: "aicost", ModelID: "image", SnapshotID: testCatalogSnapshotID,
 					CatalogVersion: "original", Specification: json.RawMessage(model("0.007")), AICostBilling: &AICostBilling{QuotaPerUSD: 500000}}}}
-			store := (CatalogStore{repository: repo}).WithAICostBillingDefaults("1", 500000, "7.2")
+			store := (CatalogStore{repository: repo}).withTestQuota(500000)
 			percent := "15"
 			draft, err := store.SaveOperatorPriceDraft(t.Context(), testCatalogOperatorID, "image", PriceDraftInput{
 				SnapshotID: latest, ModelID: "image", Capability: "image_generation", ExpectedVersion: 1, MarkupPercent: &percent,
@@ -724,9 +722,8 @@ func TestMarkupEditKeepsEvidenceSnapshotOnlyForIdenticalSpecification(t *testing
 	}
 }
 
-// Historical billing fixtures can specify the frozen conversion inputs.
-func (s CatalogStore) WithAICostBillingDefaults(points string, quota uint64, cny string) CatalogStore {
-	s.pointsPerUSD, s.quotaPerUSD, s.cnyPerUSD = points, quota, cny
+func (s CatalogStore) withTestQuota(quota uint64) CatalogStore {
+	s.quotaPerUSD = quota
 	return s
 }
 func (s CatalogStore) WithAICostPriceMultiplier(multiplier string) CatalogStore {

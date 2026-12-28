@@ -25,7 +25,7 @@ type CatalogReadiness struct {
 // AuditCatalogReadiness uses the same price and activation validators used by
 // the app, without modifying an offering or contacting a billable endpoint.
 // ConfiguredPath does not assert availability or successful upstream dispatch.
-func AuditCatalogReadiness(raw []byte, visibleIDs []string, pointsPerUSD string, quotaPerUSD uint64) ([]CatalogReadiness, error) {
+func AuditCatalogReadiness(raw []byte, visibleIDs []string, quotaPerUSD uint64) ([]CatalogReadiness, error) {
 	data, err := decodeAICostCatalogData(raw)
 	if err != nil {
 		return nil, err
@@ -58,7 +58,7 @@ func AuditCatalogReadiness(raw []byte, visibleIDs []string, pointsPerUSD string,
 			}
 		}
 		row.AdvertisedModes = spec.catalogModes()
-		configured, issue := catalogModeReadiness(spec, model, pointsPerUSD, quotaPerUSD)
+		configured, issue := catalogModeReadiness(spec, model, quotaPerUSD)
 		row.ConfiguredModes = configured
 		row.ConfiguredPath = issue == ""
 		if issue != "" {
@@ -111,13 +111,13 @@ func (spec aicostModelSpec) catalogModes() []string {
 	}
 }
 
-func catalogModeReadiness(spec aicostModelSpec, raw json.RawMessage, points string, quota uint64) ([]string, string) {
-	modes, _, issue := catalogAPIReadiness(spec, raw, points, quota)
+func catalogModeReadiness(spec aicostModelSpec, raw json.RawMessage, quota uint64) ([]string, string) {
+	modes, _, issue := catalogAPIReadiness(spec, raw, quota)
 	return modes, issue
 }
 
-func catalogAPIReadiness(spec aicostModelSpec, raw json.RawMessage, points string, quota uint64) ([]string, []APICapability, string) {
-	billing := AICostBilling{MarkupPercent: "0", PointsPerUSD: points, QuotaPerUSD: quota}
+func catalogAPIReadiness(spec aicostModelSpec, raw json.RawMessage, quota uint64) ([]string, []APICapability, string) {
+	billing := AICostBilling{MarkupPercent: "0", QuotaPerUSD: quota}
 	rule, group, err := billing.lowestPricingRule(raw, "1")
 	if err != nil {
 		return nil, nil, "没有可用的分组报价，暂时无法为用户计费。"

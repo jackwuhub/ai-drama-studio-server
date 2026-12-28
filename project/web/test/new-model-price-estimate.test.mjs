@@ -62,15 +62,15 @@ test('display conversion preserves exact decimal rates and leaves non-token unit
   assert.equal(displayPriceRate('tiered_sample', 1.5), 1.5)
 })
 
-test('legacy factors explain saved prices but never multiply new AICost estimates', () => {
-  const offering = { current_configuration_revision: 1, pricing_rule: { unit: 'second', per_second: '18' },
+test('legacy exchange fields do not multiply AICost estimates', () => {
+  const offering = { current_configuration_revision: 1, pricing_rule: { unit: 'second', per_second: '2.5' },
     aicost_billing: { markup_percent: '25', points_per_usd: '7.2' } }
   const price_preview = { points_per_yuan: '1', upstream_rates: { unit: 'second', per_second: '2' } }
   const config = { supports_markup_edit: true, markup_percent: '25', pricing_rule: offering.pricing_rule }
   assert.deepEqual(currentModelPriceEstimate({ ...config, price_preview }, '50', offering), [{ field: 'per_second', upstream: 2, estimated: 3 }])
   const [fallback] = currentModelPriceEstimate(config, '50', offering)
   assert.ok(Math.abs(fallback.estimated - 3) < 1e-12)
-  assert.equal(fallback.current, '18')
-  assert.deepEqual(listingPriceSummary({ ...offering, price_preview }).rates, [{ label: '参考价', points: '18' }])
+  assert.equal(fallback.current, '2.5')
+  assert.deepEqual(listingPriceSummary({ ...offering, price_preview }).rates, [{ label: '参考价', points: '2.5' }])
   assert.deepEqual(listingPriceSummary({ ...offering, api: [{ mode: 'video_upscale' }] }).rates, [])
 })

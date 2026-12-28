@@ -32,7 +32,7 @@ func TestConfiguredVideoProjectionAcceptsOperatorInputsWithoutCatalogSupport(t *
 	rule := pricing.Rule{Unit: pricing.Second, PerSecond: "2.000000"}
 	source := PriceSource{Provider: "aicost", ModelID: id, PriceMultiplier: "1",
 		Specification: json.RawMessage(`{"model_name":"` + id + `","model_type":"video","quota_type":1,"model_price":0.1,"enable_groups":["g"],"group_ratios":{"g":1},"video_billing_unit":"second","supported_endpoint_types":["openai"]}`),
-		AICostBilling: &AICostBilling{Group: "g", QuotaPerUSD: 500000, PointsPerUSD: "7.2", MarkupPercent: "0"}}
+		AICostBilling: &AICostBilling{Group: "g", QuotaPerUSD: 500000, MarkupPercent: "0"}}
 	if _, _, _, _, _, err := activationConfiguration("video_generation", AICostPrimaryScope, source, rule); err == nil {
 		t.Fatal("unconfigured catalog must not be mistaken for an operator declaration")
 	}

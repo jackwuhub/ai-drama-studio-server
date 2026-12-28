@@ -9,7 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-var workerTestPrice = models.PriceSource{PriceMultiplier: "1", AICostBilling: &models.AICostBilling{Group: "estimate", PointsPerUSD: "2"}}
+var workerTestPrice = models.PriceSource{PriceMultiplier: "2", AICostBilling: &models.AICostBilling{Group: "estimate"}}
 
 func workerBillingRead(status, callStatus string, due *string, charged string) []storeStep {
 	return []storeStep{rowStep("FOR NO KEY UPDATE", testUser),

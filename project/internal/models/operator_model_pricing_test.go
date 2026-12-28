@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	"ai-drama-studio-server/internal/pricing"
@@ -11,7 +12,7 @@ import (
 
 func TestUpdateCurrentPriceMarkupPreservesPinnedEvidence(t *testing.T) {
 	const scope = "channel:pinned"
-	store := (CatalogStore{repository: &manualCatalogRepo{}}).WithAICostPriceMultiplier("1").WithAICostBillingDefaults("1", 500000, "1").WithUpstreamVisibility(func(context.Context, string, string) error { return nil })
+	store := (CatalogStore{repository: &manualCatalogRepo{}}).WithAICostPriceMultiplier("1").withTestQuota(500000).WithUpstreamVisibility(func(context.Context, string, string) error { return nil })
 	for _, amount := range []string{"2", ""} {
 		input := &ManualAICostModel{ModelID: "manual-image", BillingGroup: "group", MarkupPercent: "10", Protocol: "openai_images", UpstreamUSD: amount}
 		if amount != "" {
@@ -25,7 +26,7 @@ func TestUpdateCurrentPriceMarkupPreservesPinnedEvidence(t *testing.T) {
 		source, _ := json.Marshal(prepared.price.Source)
 		previous := CurrentConfiguration{BillingUnit: string(prepared.price.Rule.Unit), PricingRule: rule, UpstreamReference: source, VerifiedChannelScope: scope}
 		preview := CurrentOperatorPricePreview(previous)
-		if amount == "" && preview != nil || amount != "" && (preview == nil || preview.UpstreamRates == nil || preview.UpstreamRates.PerRequest != "2.000000" || preview.PointsPerYuan != "1") {
+		if amount == "" && preview != nil || amount != "" && (preview == nil || preview.UpstreamRates == nil || preview.UpstreamRates.PerRequest != "2.000000") {
 			t.Fatalf("unexpected preview for declared amount %q: %+v", amount, preview)
 		}
 		next, err := UpdateCurrentPriceMarkup(previous, "20")
@@ -63,38 +64,23 @@ func decodeTestPriceSource(t *testing.T, raw []byte) PriceSource {
 	return source
 }
 
-func TestNormalizeCurrentAICostPriceRemovesLegacyExchangeRate(t *testing.T) {
+func TestUpdatingPriceRemovesLegacyExchangeRate(t *testing.T) {
 	previous := CurrentConfiguration{BillingUnit: "request", VerifiedChannelScope: AICostPrimaryScope,
 		PricingRule:       []byte(`{"unit":"request","per_request":"8.316000"}`),
 		UpstreamReference: []byte(`{"provider":"aicost","model_id":"seedance2.0-900-fast","group":"g","price_multiplier":"1","upstream_spec":{"model_name":"seedance2.0-900-fast","model_type":"video","quota_type":1,"video_billing_unit":"request","model_price":1.05,"group_ratios":{"g":1},"enable_groups":["g"]},"aicost_billing":{"group":"g","quota_per_usd":500000,"points_per_usd":"7.2","markup_percent":"10"}}`)}
 	preview := CurrentOperatorPricePreview(previous)
-	if preview == nil || preview.PointsPerYuan != "1" || preview.UpstreamRates.PerRequest != "1.050000" {
+	if preview == nil || preview.UpstreamRates.PerRequest != "1.050000" {
 		t.Fatalf("unexpected RMB preview: %+v", preview)
 	}
-	for _, run := range []func() (CurrentConfiguration, error){
-		func() (CurrentConfiguration, error) {
-			next, changed, err := NormalizeCurrentAICostPrice(previous)
-			if !changed {
-				t.Errorf("old conversion was not normalized: %v", err)
-			}
-			return next, err
-		},
-		func() (CurrentConfiguration, error) { return UpdateCurrentPriceMarkup(previous, "10") },
-	} {
-		next, err := run()
-		if err != nil {
-			t.Fatal(err)
-		}
-		var rule pricing.Rule
-		if err := json.Unmarshal(next.PricingRule, &rule); err != nil || rule.PerRequest != "1.155000" {
-			t.Fatalf("expected 1.155 points: %+v (%v)", rule, err)
-		}
-		source := decodeTestPriceSource(t, next.UpstreamReference)
-		if source.AICostBilling.PointsPerUSD != "1" || aicostMarkupFactor(source.AICostBilling.MarkupPercent).Cmp(aicostMarkupFactor("10")) != 0 {
-			t.Fatalf("expected yuan conversion and original markup: %+v", source.AICostBilling)
-		}
-		if _, changed, err := NormalizeCurrentAICostPrice(next); changed || err != nil {
-			t.Fatalf("normalization must be idempotent: changed=%v err=%v", changed, err)
-		}
+	next, err := UpdateCurrentPriceMarkup(previous, "10")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rule pricing.Rule
+	if err := json.Unmarshal(next.PricingRule, &rule); err != nil || rule.PerRequest != "1.155000" {
+		t.Fatalf("expected 1.155 points: %+v (%v)", rule, err)
+	}
+	if strings.Contains(string(next.UpstreamReference), "points_per_usd") {
+		t.Fatal("legacy exchange rate retained")
 	}
 }

@@ -80,16 +80,9 @@ func TestUnknownValuesEncodeAsNull(t *testing.T) {
 	}
 }
 
-func TestRefreshUsesFrozenConversionForCurrentAndLegacyJobs(t *testing.T) {
-	for _, required := range []string{
-		`LEFT JOIN public.price_versions state_price ON state_price.id=j.price_version_id AND state_price.offering_id=j.offering_id`,
-		`CASE WHEN state_price.id IS NOT NULL THEN state_price.upstream_reference #>> '{aicost_billing,points_per_usd}'`,
-		`ELSE to_jsonb(j) #>> '{model_billing_snapshot,upstream_reference,aicost_billing,points_per_usd}'`,
-		`WHEN billing.rate ~ '^[0-9]{1,30}(\.[0-9]{1,30})?$'`,
-	} {
-		if !strings.Contains(refreshSQL, required) {
-			t.Errorf("refresh SQL missing %q", required)
-		}
+func TestRefreshUsesNominalPointsForBothProviders(t *testing.T) {
+	if !strings.Contains(refreshSQL, "CASE WHEN upstream.only_xiaoxiao OR upstream.only_aicost THEN 1::numeric END AS rate") || strings.Contains(refreshSQL, "points_per_usd") {
+		t.Fatal("refresh must use nominal points without legacy exchange rates")
 	}
 }
 

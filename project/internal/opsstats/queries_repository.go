@@ -21,8 +21,7 @@ const readCutoffSQL = `SELECT (SELECT generated_at FROM public.ops_stats_refresh
 // provider calls would mix the full wallet charge with a partial supplier cost.
 // Cost is net of the supplier's refund; points are independently net of actual
 // wallet refund entries (including partial credits), not release of holds.
-// AICost uses its frozen conversion from the price version or old snapshot.
-// Xiaoxiao statements already record costs in CNY and points are valued 1:1.
+// Both providers' nominal amounts correspond to base points 1:1.
 const refreshSQL = `WITH bounds AS (
   SELECT (($1::timestamptz AT TIME ZONE 'Asia/Shanghai')::date - ($2::integer - 1))::timestamp
       AT TIME ZONE 'Asia/Shanghai' AS start_at, $1::timestamptz AS end_at
@@ -31,19 +30,11 @@ const refreshSQL = `WITH bounds AS (
     j.offering_id, j.capability, j.status, j.charged_points, j.refunded_points,
     charge.points + COALESCE(adjustment.debits,0) AS charge_points,
     COALESCE(credit.points, 0) + COALESCE(adjustment.credits,0) AS refund_points, upstream.n AS call_count,
-    upstream.matched_cost, upstream.net_usd, CASE
-      WHEN upstream.only_xiaoxiao OR upstream.only_configured_aicost THEN 1::numeric
-      WHEN NOT upstream.only_aicost THEN NULL
-      ELSE CASE
-      WHEN billing.rate ~ '^[0-9]{1,30}(\.[0-9]{1,30})?$'
-      THEN billing.rate::numeric
-      END
-    END AS rate
+    upstream.matched_cost, upstream.net_usd,
+    CASE WHEN upstream.only_xiaoxiao OR upstream.only_aicost THEN 1::numeric END AS rate
   FROM bounds b
   JOIN public.generation_jobs j ON j.created_at >= b.start_at AND j.created_at < b.end_at
   LEFT JOIN public.price_versions state_price ON state_price.id=j.price_version_id AND state_price.offering_id=j.offering_id
-  CROSS JOIN LATERAL (SELECT CASE WHEN state_price.id IS NOT NULL THEN state_price.upstream_reference #>> '{aicost_billing,points_per_usd}'
-    ELSE to_jsonb(j) #>> '{model_billing_snapshot,upstream_reference,aicost_billing,points_per_usd}' END AS rate) billing
   LEFT JOIN LATERAL (
     SELECT -(l.delta_available + l.delta_reserved) AS points
     FROM public.wallet_ledger l WHERE l.entry_type='generation_charge'

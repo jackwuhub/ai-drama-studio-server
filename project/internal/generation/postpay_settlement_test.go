@@ -173,18 +173,18 @@ func TestLedgerPostpayOverdraftReleasesHoldAndReplays(t *testing.T) {
 	req.Evidence.UpstreamEventID = "upstream-request"
 	req.Evidence.ConsumeRaw = "1.0000009"
 	req.Evidence.RefundRaw = "0.1"
-	due := "4.500004"
+	due := "2.250002"
 	read := func(status string, due *string, charged, hold string) []storeStep {
 		return []storeStep{
 			rowStep("FOR NO KEY UPDATE", testUser),
 			rowStep("FOR UPDATE OF j,c", status, status, "", "upstream-request", "image", []byte(postpayTestRule), due, &charged,
-				models.PriceSource{PriceMultiplier: "1", AICostBilling: &models.AICostBilling{Group: "estimate", PointsPerUSD: "2", ChannelMarkups: map[string]string{"estimate": "0", "execution": "150"}}}, hold, "execution"),
+				models.PriceSource{PriceMultiplier: "1", AICostBilling: &models.AICostBilling{Group: "estimate", ChannelMarkups: map[string]string{"estimate": "0", "execution": "150"}}}, hold, "execution"),
 		}
 	}
 	steps := append(read("running", nil, "0.000000", "2.000000"), writeStep("UPDATE public.upstream_calls"), writeStep("INSERT INTO public.usage_records"))
 	steps = append(steps, postpayWalletSteps("1.000000")...)
 	steps = append(steps, writeStep("UPDATE public.wallets"), storeStep{sql: "INSERT INTO public.wallet_ledger", exec: func(args []any) (pgconn.CommandTag, error) {
-		if args[2] != "generation_charge" || args[3] != testJob || args[4] != "-2.500004" || args[5] != "-2.000000" || args[6] != "-1.500004" || args[7] != "7.000000" {
+		if args[2] != "generation_charge" || args[3] != testJob || args[4] != "-0.250002" || args[5] != "-2.000000" || args[6] != "0.749998" || args[7] != "7.000000" {
 			t.Fatalf("wrong ledger posting: %v", args)
 		}
 		return pgconn.NewCommandTag("INSERT 0 1"), nil

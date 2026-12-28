@@ -67,7 +67,7 @@ func TestWorkerClaimsAndPostsUnknownBillPostgres(t *testing.T) {
 		exec(sql)
 	}
 	exec(`INSERT INTO users VALUES($1)`, testUser)
-	exec(`INSERT INTO api_keys(id,user_id,points_limit) VALUES($1,$2,1)`, testKey, testUser)
+	exec(`INSERT INTO api_keys(id,user_id,points_limit) VALUES($1,$2,0.5)`, testKey, testUser)
 	exec(`INSERT INTO wallets(user_id,available_points) VALUES($1,10)`, testUser)
 	exec(`INSERT INTO generation_jobs(id,user_id,api_key_id,model_billing_snapshot,request_fingerprint,status,upstream_request_id)
 	 VALUES($1,$2,$3,'{"billing_unit":"image","pricing_rule":{"unit":"image"},"upstream_reference":{"price_multiplier":"1",
@@ -122,6 +122,6 @@ func TestWorkerClaimsAndPostsUnknownBillPostgres(t *testing.T) {
 	call = claim(true)
 	apply()
 	apply() // Replay must not debit again.
-	assertState(1, "1.500000", "8.500000")
+	assertState(1, "0.750000", "9.250000")
 	claim(false)
 }

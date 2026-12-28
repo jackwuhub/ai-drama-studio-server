@@ -17,16 +17,11 @@ var (
 	ErrAICostPoints  = errors.New("AICost price cannot be converted exactly to a points rule")
 )
 
-// AICost labels its RMB amounts as USD. New prices use one point per yuan.
-// Historic task snapshots continue to use their locked billing inputs.
-const AICostPointsPerYuan = "1"
-
 // AICostBilling carries the locked billing inputs and operator-selected uplift.
 // EvidenceReference identifies reconciled test evidence on legacy price paths.
 type AICostBilling struct {
 	Group             string            `json:"group"`
 	QuotaPerUSD       uint64            `json:"quota_per_usd"`
-	PointsPerUSD      string            `json:"points_per_usd"` // Legacy wire name; new configurations use AICostPointsPerYuan.
 	EvidenceReference string            `json:"evidence_reference"`
 	ChannelMarkups    map[string]string `json:"channel_markups,omitempty"`
 	MarkupPercent     string            `json:"markup_percent,omitempty"`
@@ -57,7 +52,7 @@ func (b AICostBilling) pricingRule(raw json.RawMessage) (pricing.Rule, error) {
 		return pricing.Rule{}, ErrAICostPricing
 	}
 	if len(b.ChannelMarkups) == 0 {
-		return price.ToPricingRule(b.PointsPerUSD)
+		return price.ToPricingRule()
 	}
 
 	selected := aicostCatalogDecimal(b.ChannelMarkups[b.Group])
@@ -72,7 +67,7 @@ func (b AICostBilling) pricingRule(raw json.RawMessage) (pricing.Rule, error) {
 
 	uplift := selected.Quo(selected, big.NewRat(100, 1))
 	uplift.Add(uplift, big.NewRat(1, 1))
-	return price.toPricingRule(b.PointsPerUSD, uplift)
+	return price.toPricingRule(uplift)
 }
 
 var aicostDecimal = regexp.MustCompile(`^(0|[1-9][0-9]*)(\.[0-9]+)?$`)
@@ -163,9 +158,6 @@ func (b AICostBilling) ledgerOnlyPricingRule(raw json.RawMessage, multiplier str
 	if _, err := DecodeAICostDispatchPricing(raw, group, b.QuotaPerUSD, true); err != nil {
 		return pricing.Rule{}, "", err
 	}
-	if rate := aicostCatalogDecimal(b.PointsPerUSD); rate == nil || rate.Sign() <= 0 {
-		return pricing.Rule{}, "", ErrAICostPoints
-	}
 	if _, err := b.MarkupMultiplier(group, multiplier); err != nil {
 		return pricing.Rule{}, "", err
 	}
@@ -229,9 +221,6 @@ func (b AICostBilling) lowestPricingRule(raw []byte, multiplier string) (pricing
 		if _, err := spec.usdPricing(group, b.QuotaPerUSD); err != nil {
 			return pricing.Rule{}, "", err
 		}
-		if rate := aicostCatalogDecimal(b.PointsPerUSD); rate == nil || rate.Sign() <= 0 {
-			return pricing.Rule{}, "", ErrAICostPoints
-		}
 		if _, err := b.MarkupMultiplier(group, multiplier); err != nil {
 			return pricing.Rule{}, "", err
 		}
@@ -265,7 +254,7 @@ func (b AICostBilling) lowestPricingRule(raw []byte, multiplier string) (pricing
 	if bestRate == nil {
 		return pricing.Rule{}, "", ErrAICostPricing
 	}
-	rule, err := bestPrice.pricingRuleForEstimate(b.PointsPerUSD, bestFactor, b.MarkupPercent != "")
+	rule, err := bestPrice.pricingRuleForEstimate(bestFactor, b.MarkupPercent != "")
 	if err != nil {
 		return pricing.Rule{}, "", err
 	}
@@ -502,23 +491,19 @@ func (p AICostUSDPricing) CalculateUSD(usage pricing.Usage) (*big.Rat, error) {
 	return total, nil
 }
 
-// ToPricingRule applies an explicitly supplied positive decimal points-per-USD
-// rate. Every required dimension must have a catalog rate. Values outside the
-// platform's six-decimal point format fail instead of being rounded.
-func (p AICostUSDPricing) ToPricingRule(pointsPerUSD string) (pricing.Rule, error) {
-	return p.toPricingRule(pointsPerUSD, big.NewRat(1, 1))
+// ToPricingRule treats each nominal upstream amount as one base point.
+// Values outside the six-decimal point format fail instead of being rounded.
+func (p AICostUSDPricing) ToPricingRule() (pricing.Rule, error) {
+	return p.toPricingRule(big.NewRat(1, 1))
 }
 
-func (p AICostUSDPricing) toPricingRule(pointsPerUSD string, uplift *big.Rat) (pricing.Rule, error) {
-	return p.pricingRuleForEstimate(pointsPerUSD, uplift, false)
+func (p AICostUSDPricing) toPricingRule(uplift *big.Rat) (pricing.Rule, error) {
+	return p.pricingRuleForEstimate(uplift, false)
 }
 
-func (p AICostUSDPricing) pricingRuleForEstimate(pointsPerUSD string, uplift *big.Rat, roundEstimate bool) (pricing.Rule, error) {
-	rate := aicostCatalogDecimal(pointsPerUSD)
-	if rate == nil || rate.Sign() <= 0 {
-		return pricing.Rule{}, ErrAICostPoints
-	}
-	rate.Mul(rate, uplift)
+func (p AICostUSDPricing) pricingRuleForEstimate(uplift *big.Rat, roundEstimate bool) (pricing.Rule, error) {
+	// Provider amounts are nominal base points, regardless of display currency.
+	rate := new(big.Rat).Set(uplift)
 	rule := pricing.Rule{Unit: p.unit}
 	type dimension struct {
 		usd    *big.Rat

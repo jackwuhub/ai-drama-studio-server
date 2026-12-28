@@ -33,9 +33,7 @@ var (
 type CatalogStore struct {
 	repository       catalogRepository
 	priceMultiplier  string
-	pointsPerUSD     string
 	quotaPerUSD      uint64
-	cnyPerUSD        string
 	verifyVisibility func(context.Context, string, string) error
 }
 
@@ -44,16 +42,6 @@ type CatalogStore struct {
 func (s CatalogStore) WithUpstreamVisibility(verify func(context.Context, string, string) error) CatalogStore {
 	s.verifyVisibility = verify
 	return s
-}
-
-func (s CatalogStore) aicostPointsPerUnit() string {
-	if s.cnyPerUSD != "" {
-		return s.cnyPerUSD
-	}
-	if s.pointsPerUSD != "" {
-		return s.pointsPerUSD
-	}
-	return "1"
 }
 
 func NewCatalogStore(pool *pgxpool.Pool) CatalogStore {
@@ -216,15 +204,13 @@ func (s CatalogStore) OperatorModelGroups(ctx context.Context, operatorID, snaps
 	if quota == 0 {
 		quota = aicostPreviewQuotaPerUSD
 	}
-	points := s.aicostPointsPerUnit()
-	groups := groupAICostModelsWithBilling(snapshotID, data, quota, points)
+	groups := groupAICostModelsWithQuota(snapshotID, data, quota)
 	markup, err := s.currentMarkup(ctx)
 	if err != nil {
 		return AICostModelGroups{}, err
 	}
 	groups.DefaultPriceMultiplier = markup.Multiplier
 	groups.DefaultMarkupPercent = markup.Percent
-	groups.CNYPerUSD = points // legacy JSON field name; RMB per AiCost billing unit
 	return groups, nil
 }
 
@@ -393,8 +379,8 @@ func (s CatalogStore) resolveOperatorPriceDraft(ctx context.Context, operatorID,
 		if multiplier == "" {
 			multiplier = "1"
 		}
-		// The legacy field name is kept for compatibility with frozen versions.
-		billing := AICostBilling{MarkupPercent: aicostUSDDecimal(aicostCatalogDecimal(*input.MarkupPercent)), PointsPerUSD: s.aicostPointsPerUnit(), QuotaPerUSD: s.quotaPerUSD}
+		// Upstream amounts are nominal base points; only markup is applied.
+		billing := AICostBilling{MarkupPercent: aicostUSDDecimal(aicostCatalogDecimal(*input.MarkupPercent)), QuotaPerUSD: s.quotaPerUSD}
 		if input.ExpectedVersion > 0 {
 			var err error
 			previous, err = s.OperatorPriceDraft(ctx, operatorID, publicModelID)
@@ -633,7 +619,6 @@ func (s CatalogStore) savePublishedMarkup(ctx context.Context, operatorID, publi
 	billing := *source.AICostBilling
 	billing.MarkupPercent = markup
 	billing.ChannelMarkups = nil
-	billing.PointsPerUSD = AICostPointsPerYuan
 	source.AICostBilling = &billing
 	price, err := DecodeAICostDispatchPricing(source.Specification, source.Group, billing.QuotaPerUSD, source.LedgerOnly)
 	if err != nil || price.Unit() != previous.Rule.Unit {
@@ -641,7 +626,7 @@ func (s CatalogStore) savePublishedMarkup(ctx context.Context, operatorID, publi
 	}
 	input.Rule = previous.Rule
 	if price.Unit() != pricing.Tiered {
-		input.Rule, err = price.pricingRuleForEstimate(billing.PointsPerUSD, aicostMarkupFactor(markup), true)
+		input.Rule, err = price.pricingRuleForEstimate(aicostMarkupFactor(markup), true)
 		if err != nil {
 			return PriceDraft{}, ErrCatalogInput
 		}

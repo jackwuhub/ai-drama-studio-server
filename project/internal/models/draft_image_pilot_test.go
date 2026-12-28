@@ -30,7 +30,7 @@ func pilotRow(t *testing.T, edits ...func(*PriceSource)) draftImagePilotRow {
 	source := PriceSource{
 		Provider: "aicost", SnapshotID: pilotSnapshot, ModelID: draftImageModel, CatalogVersion: "v1", Group: draftImageGroup, PriceMultiplier: "1",
 		Specification: json.RawMessage(`{"model_name":"gpt-image-2","model_type":"image","supported_endpoint_types":["image-generation"],"quota_type":1,"enable_groups":["gpt-image-2-主","gpt-image-2-备","default"],"group_model_prices":{"gpt-image-2-主":0.007,"gpt-image-2-备":0.15}}`),
-		AICostBilling: &AICostBilling{Group: draftImageGroup, QuotaPerUSD: 500000, PointsPerUSD: "7.2", MarkupPercent: "0"},
+		AICostBilling: &AICostBilling{Group: draftImageGroup, QuotaPerUSD: 500000, MarkupPercent: "0"},
 	}
 	for _, edit := range edits {
 		edit(&source)
@@ -71,7 +71,7 @@ func TestDraftImagePilotPlanBindsExactSourcePriceAndFixedSettings(t *testing.T) 
 	}
 	version := pricing.Version{ID: plan.PriceVersionID, OfferingID: plan.OfferingID, Rule: rule}
 	maxPoints, _, err := publicationPrice(plan.PriceVersionID, draftImageCapability, draftImageCapability, capability.Constraints, version)
-	if err != nil || maxPoints != "0.050400" {
+	if err != nil || maxPoints != "0.007000" {
 		t.Fatalf("invalid reviewed publication bounds max=%q err=%v", maxPoints, err)
 	}
 	contract, err := loadQuoteContract(capability.Constraints, pilotCap, pricing.Request, maxPoints)

@@ -482,7 +482,6 @@ export type UpstreamCatalog = Record<Exclude<UpstreamModelType, 'other'>, Upstre
   other?: UpstreamCatalogModel[]
   default_price_multiplier?: string
   default_markup_percent?: string
-  cny_per_usd?: string
 }
 export interface UpstreamMarkup { markup_percent: string; price_multiplier: string }
 export interface UpstreamOffering {
@@ -580,7 +579,6 @@ export interface ManualAICostModelInput {
 }
 export interface AICostBilling {
   group?: string
-  points_per_usd: string
   quota_per_usd: number
   evidence_reference: string
   markup_percent?: string

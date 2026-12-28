@@ -28,30 +28,29 @@ type UpdateOperatorModelInput struct {
 // OperatorModelConfigurationView is safe for the operator client. No raw
 // upstream pricing source, private request contract, or credential is exposed.
 type OperatorModelConfigurationView struct {
-	PublicModelID         string                       `json:"public_model_id"`
-	OfferingID            string                       `json:"offering_id"`
-	UpstreamModelID       string                       `json:"upstream_model_id"`
-	ChannelScope          string                       `json:"channel_scope"`
-	ModelType             string                       `json:"model_type"`
-	Status                string                       `json:"status"`
-	RequestProtocol       string                       `json:"request_protocol,omitempty"`
-	RequestProtocols      []string                     `json:"request_protocols"`
-	TextFeatures          []models.APICapability       `json:"text_features,omitempty"`
-	Revision              int64                        `json:"revision"`
-	ConfigToken           string                       `json:"config_token,omitempty"`
-	Template              Template                     `json:"template"`
-	PublicDescription     string                       `json:"public_description"`
-	BillingUnit           string                       `json:"billing_unit,omitempty"`
-	ReferenceRule         *pricing.Rule                `json:"reference_rule,omitempty"`
-	PricingRule           *pricing.Rule                `json:"pricing_rule,omitempty"`
-	PublicationReady      bool                         `json:"publication_ready"`
-	PricePreview          *models.OperatorPricePreview `json:"price_preview,omitempty"`
-	XiaoxiaoPricePolicy   *models.XiaoxiaoPricePolicy  `json:"xiaoxiao_price_policy,omitempty"`
-	LegacyPriceConversion bool                         `json:"legacy_price_conversion,omitempty"`
-	MarkupPercent         string                       `json:"markup_percent,omitempty"`
-	SupportsMarkupEdit    bool                         `json:"supports_markup_edit"`
-	LegacyPriceVersionID  string                       `json:"legacy_price_version_id,omitempty"`
-	UpdatedAt             *time.Time                   `json:"updated_at,omitempty"`
+	PublicModelID        string                       `json:"public_model_id"`
+	OfferingID           string                       `json:"offering_id"`
+	UpstreamModelID      string                       `json:"upstream_model_id"`
+	ChannelScope         string                       `json:"channel_scope"`
+	ModelType            string                       `json:"model_type"`
+	Status               string                       `json:"status"`
+	RequestProtocol      string                       `json:"request_protocol,omitempty"`
+	RequestProtocols     []string                     `json:"request_protocols"`
+	TextFeatures         []models.APICapability       `json:"text_features,omitempty"`
+	Revision             int64                        `json:"revision"`
+	ConfigToken          string                       `json:"config_token,omitempty"`
+	Template             Template                     `json:"template"`
+	PublicDescription    string                       `json:"public_description"`
+	BillingUnit          string                       `json:"billing_unit,omitempty"`
+	ReferenceRule        *pricing.Rule                `json:"reference_rule,omitempty"`
+	PricingRule          *pricing.Rule                `json:"pricing_rule,omitempty"`
+	PublicationReady     bool                         `json:"publication_ready"`
+	PricePreview         *models.OperatorPricePreview `json:"price_preview,omitempty"`
+	XiaoxiaoPricePolicy  *models.XiaoxiaoPricePolicy  `json:"xiaoxiao_price_policy,omitempty"`
+	MarkupPercent        string                       `json:"markup_percent,omitempty"`
+	SupportsMarkupEdit   bool                         `json:"supports_markup_edit"`
+	LegacyPriceVersionID string                       `json:"legacy_price_version_id,omitempty"`
+	UpdatedAt            *time.Time                   `json:"updated_at,omitempty"`
 }
 
 type operatorModelIdentity struct {
@@ -122,15 +121,6 @@ func operatorModelView(ctx context.Context, tx pgx.Tx, id operatorModelIdentity,
 		v.RequestProtocols = []string{}
 	}
 	if len(c.PricingRule) > 0 {
-		v.LegacyPriceConversion = models.HasLegacyAICostConversion(c)
-		// A price-only draft is not serving traffic. Present its normalized
-		// editable price; adoption persists a new version on save.
-		if legacyPriceID != "" && v.LegacyPriceConversion {
-			if normalized, changed, err := models.NormalizeCurrentAICostPrice(c); err == nil && changed {
-				c = normalized
-				v.LegacyPriceConversion = false
-			}
-		}
 		v.PricingRule = new(pricing.Rule)
 		if err := json.Unmarshal(c.PricingRule, v.PricingRule); err != nil || string(v.PricingRule.Unit) != c.BillingUnit {
 			return OperatorModelConfigurationView{}, ErrStorage

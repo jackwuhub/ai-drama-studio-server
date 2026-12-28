@@ -296,14 +296,14 @@ test('test fixture writes remain visible through scoped reads', async () => {
   assert.deepEqual(await api.quoteParameters(public_model_id), { parameters: {} })
   await api.setUpstreamOfferingEnabled(offering_id, false)
 
-  const conversion = { points_per_usd: '2', quota_per_usd: 500000, evidence_reference: 'AICost 用量记录' }
+  const conversion = { quota_per_usd: 500000, evidence_reference: 'AICost 用量记录' }
   const draft = await api.saveUpstreamPriceDraft(public_model_id, {
     snapshot_id: source_snapshot_id, model_id: offering.model_id, expected_version: offering.version,
     aicost_billing: { ...conversion, channel_markups: { standard: '0', backup: '12.5' } },
   })
   assert.equal(draft.upstream_reference.group, 'standard')
   assert.equal(draft.upstream_reference.price_multiplier, '1')
-  assert.deepEqual(draft.pricing_rule, { unit: 'request', per_request: '0.800000' })
+  assert.deepEqual(draft.pricing_rule, { unit: 'request', per_request: '0.400000' })
   const saved = (await api.upstreamOfferings()).items.find(item => item.offering_id === offering_id)
   assert.equal(saved.group, 'standard')
   assert.deepEqual(saved.aicost_billing.channel_markups, { standard: '0', backup: '12.5' })
@@ -312,7 +312,7 @@ test('test fixture writes remain visible through scoped reads', async () => {
     aicost_billing: { ...conversion, channel_markups: {} },
   })
   assert.equal(cleared.upstream_reference.price_multiplier, '1.5')
-  assert.deepEqual(cleared.pricing_rule, { unit: 'request', per_request: '1.200000' })
+  assert.deepEqual(cleared.pricing_rule, { unit: 'request', per_request: '0.600000' })
   assert.equal(cleared.aicost_billing.channel_markups, undefined)
   assert.equal(saved.fixed_group, undefined)
   assert.equal(saved.execution_group, undefined)
@@ -343,12 +343,12 @@ test('test fixture writes remain visible through scoped reads', async () => {
     snapshot_id: source_snapshot_id, model_id: offering.model_id, expected_version: cleared.version, markup_percent: '20',
   }), /报价版本冲突/)
   const publicModel = (await api.publicModels()).items.find(item => item.id === public_model_id)
-  assert.equal(publicModel.price.max_points, '1.200000')
+  assert.equal(publicModel.price.max_points, '0.600000')
   assert.ok((await api.models()).items.some(item => item.id === public_model_id))
   assert.deepEqual(await api.quoteParameters(public_model_id), { parameters: {} })
   const quote = await api.createQuote({ model_id: public_model_id, parameters: {} })
-  assert.equal(quote.quoted_points, '1.200000')
-  assert.equal(quote.max_points, '1.200000')
+  assert.equal(quote.quoted_points, '0.600000')
+  assert.equal(quote.max_points, '0.600000')
   assert.deepEqual((await api.modelPreflight(offering_id)).missing, [])
   await api.importModelTest(offering_id, {
     source_snapshot_id, tested_at: '2026-12-16T00:00:00Z', upstream_request_id: 'image-request-2',
@@ -374,7 +374,7 @@ test('test fixture writes remain visible through scoped reads', async () => {
   })
   assert.equal(inherited.upstream_reference.price_multiplier, '1.125')
   assert.equal(inherited.upstream_reference.aicost_billing.markup_percent, '12.5')
-  assert.equal(inherited.upstream_reference.aicost_billing.points_per_usd, '1')
+  assert.equal(inherited.upstream_reference.aicost_billing.points_per_usd, undefined)
   assert.deepEqual(inherited.pricing_rule, { unit: 'request', per_request: '0.450000' })
 })
 

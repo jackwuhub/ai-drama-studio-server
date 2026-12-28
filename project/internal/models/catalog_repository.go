@@ -540,8 +540,7 @@ func (r pgCatalogRepository) savePriceDraft(ctx context.Context, operatorID, pub
 		}
 		if previousBilling != nil {
 			billing := source.AICostBilling
-			if billing == nil || (billing.MarkupPercent == "" && billing.PointsPerUSD != previousBilling.PointsPerUSD) ||
-				billing.QuotaPerUSD != previousBilling.QuotaPerUSD ||
+			if billing == nil || billing.QuotaPerUSD != previousBilling.QuotaPerUSD ||
 				(source.PriceMultiplier == "" && billing.EvidenceReference != previousBilling.EvidenceReference) {
 				return ErrPriceBillingConflict
 			}

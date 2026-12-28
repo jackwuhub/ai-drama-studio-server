@@ -43,7 +43,6 @@ type AICostChannelPrice struct {
 type AICostModelGroups struct {
 	DefaultPriceMultiplier string        `json:"default_price_multiplier,omitempty"`
 	DefaultMarkupPercent   string        `json:"default_markup_percent,omitempty"`
-	CNYPerUSD              string        `json:"cny_per_usd,omitempty"`
 	SnapshotID             string        `json:"snapshot_id"`
 	CatalogVersion         string        `json:"catalog_version"`
 	Text                   []AICostModel `json:"text"`
@@ -391,10 +390,10 @@ func groupAICostModels(snapshotID string, data aicostCatalogData) AICostModelGro
 }
 
 func groupAICostModelsWithQuota(snapshotID string, data aicostCatalogData, quotaPerUSD uint64) AICostModelGroups {
-	return groupAICostModelsWithBilling(snapshotID, data, quotaPerUSD, "1")
+	return groupAICostModelsWithBilling(snapshotID, data, quotaPerUSD)
 }
 
-func groupAICostModelsWithBilling(snapshotID string, data aicostCatalogData, quotaPerUSD uint64, pointsPerUSD string) AICostModelGroups {
+func groupAICostModelsWithBilling(snapshotID string, data aicostCatalogData, quotaPerUSD uint64) AICostModelGroups {
 	out := AICostModelGroups{SnapshotID: snapshotID, CatalogVersion: data.CatalogVersion,
 		Text: []AICostModel{}, Video: []AICostModel{}, Image: []AICostModel{}, Other: []AICostModel{}}
 	index, _ := indexAICostModels(data.Models)
@@ -430,9 +429,9 @@ func groupAICostModelsWithBilling(snapshotID string, data aicostCatalogData, quo
 			}
 			item.AdvertisedModes = spec.catalogModes()
 			item.AdvertisedProtocols = spec.advertisedProtocols()
-			item.ConfiguredModes, item.ConfiguredAPI, item.SupportIssue = catalogAPIReadiness(spec, raw, pointsPerUSD, quotaPerUSD)
+			item.ConfiguredModes, item.ConfiguredAPI, item.SupportIssue = catalogAPIReadiness(spec, raw, quotaPerUSD)
 			if len(item.ConfiguredModes) == 0 {
-				billing := AICostBilling{MarkupPercent: "0", PointsPerUSD: pointsPerUSD, QuotaPerUSD: quotaPerUSD}
+				billing := AICostBilling{MarkupPercent: "0", QuotaPerUSD: quotaPerUSD}
 				if _, _, err := billing.ledgerOnlyPricingRule(raw, "1"); err == nil {
 					item.LedgerOnlyAvailable = true
 					item.SupportIssue = "无可用参考价；可以配置加价比例，等待上游账单后结算。"

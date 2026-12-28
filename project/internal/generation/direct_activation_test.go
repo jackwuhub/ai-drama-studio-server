@@ -39,7 +39,7 @@ func TestActivationTieredIntentUsesOnePointWithoutAQuote(t *testing.T) {
 		if fits {
 			intent := rowStep("INSERT INTO public.generation_jobs", testJob)
 			intent.queryArgs = func(args []any) {
-			if args[2] != "" || args[9] != "1.000000" || args[10] != "1.000000" {
+				if args[2] != "" || args[9] != "1.000000" || args[10] != "1.000000" {
 					t.Fatalf("unexpected quote/hold for ledger-only intent: %v", args)
 				}
 			}
@@ -198,10 +198,10 @@ func TestActivatedTextOutputLimit(t *testing.T) {
 }
 
 func TestTieredLedgerSettlementCanOverdrawWithoutWalletHold(t *testing.T) {
-	const charge = "4.500004"
+	const charge = "2.250002"
 	const zero = "0.000000"
 	charged := zero
-	source := models.PriceSource{PriceMultiplier: "2.5", AICostBilling: &models.AICostBilling{PointsPerUSD: "2"}}
+	source := models.PriceSource{PriceMultiplier: "2.5", AICostBilling: &models.AICostBilling{}}
 	steps := []storeStep{
 		rowStep("FOR NO KEY UPDATE", testUser),
 		rowStep("FOR UPDATE OF j,c", "running", "running", "", "upstream-request", "tiered", []byte(`{"unit":"tiered"}`),
@@ -210,7 +210,7 @@ func TestTieredLedgerSettlementCanOverdrawWithoutWalletHold(t *testing.T) {
 	}
 	steps = append(steps, postpayWalletSteps("0.100000")...)
 	steps = append(steps, writeStep("UPDATE public.wallets"), storeStep{sql: "INSERT INTO public.wallet_ledger", exec: func(args []any) (pgconn.CommandTag, error) {
-		if args[2] != "generation_charge" || args[4] != "-"+charge || args[5] != zero || args[6] != "-4.400004" {
+		if args[2] != "generation_charge" || args[4] != "-"+charge || args[5] != zero || args[6] != "-2.150002" {
 			t.Fatalf("tiered charge or wallet delta incorrect: %v", args)
 		}
 		return pgconn.NewCommandTag("INSERT 0 1"), nil

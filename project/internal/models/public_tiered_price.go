@@ -109,10 +109,6 @@ func publicTieredPriceEstimate(row publicModelRow) *PublicTieredPriceEstimate {
 		billing == nil || billing.QuotaPerUSD == 0 || billing.MarkupPercent != "" && len(billing.ChannelMarkups) > 0 {
 		return nil
 	}
-	pointsPerUnit := aicostCatalogDecimal(billing.PointsPerUSD) // Legacy name; currently 1 point per RMB billed.
-	if pointsPerUnit == nil || pointsPerUnit.Sign() <= 0 {
-		return nil
-	}
 	spec, err := decodeAICostPricingSpec(source.Specification)
 	if err != nil || spec.ID != source.ModelID || spec.capability() != "text" || spec.billingUnit() != pricing.Tiered {
 		return nil
@@ -165,7 +161,7 @@ func publicTieredPriceEstimate(row publicModelRow) *PublicTieredPriceEstimate {
 		return new(big.Rat).Mul(rate, big.NewRat(int64(tokens*estimate.Requests), tieredReferenceTokens))
 	}
 	base := usage(estimate.InputTokensPerRequest, lower.input)
-	base.Add(base, usage(estimate.OutputTokensPerRequest, lower.output)).Mul(base, pointsPerUnit)
+	base.Add(base, usage(estimate.OutputTokensPerRequest, lower.output))
 	if base.Sign() <= 0 {
 		return nil
 	}

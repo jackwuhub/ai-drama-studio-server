@@ -66,7 +66,7 @@ func PlanAICostCatalogReprice(current CurrentConfiguration, expectedScopes []str
 	}
 	d.Status, d.Reason = CatalogRepriceHold, "unsupported_current_pricing"
 	markup, ok := CurrentPriceMarkup(current)
-	if !ok || source.AICostBilling.QuotaPerUSD == 0 || source.AICostBilling.PointsPerUSD != AICostPointsPerYuan ||
+	if !ok || source.AICostBilling.QuotaPerUSD == 0 ||
 		source.LedgerOnly ||
 		!validIdentifier(source.ModelID, 200) || strictJSON(current.PricingRule, &d.Previous) != nil ||
 		string(d.Previous.Unit) != current.BillingUnit || validateListingRule(d.Previous) != nil || d.Previous.Unit == pricing.Tiered {
@@ -150,7 +150,7 @@ func PlanAICostCatalogReprice(current CurrentConfiguration, expectedScopes []str
 			return d
 		}
 	}
-	proposed, err := best.pricingRuleForEstimate(AICostPointsPerYuan, aicostMarkupFactor(markup), true)
+	proposed, err := best.pricingRuleForEstimate(aicostMarkupFactor(markup), true)
 	if err != nil {
 		d.Reason = "invalid_platform_price"
 		return d

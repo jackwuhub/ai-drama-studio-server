@@ -428,9 +428,6 @@ func activationConfigurationForOperator(capability, scope string, source PriceSo
 	if !MatchesAICostExitScope(scope, capability, group) || group == "" || (scope != AICostPrimaryScope && !validIdentifier(scope, 120)) {
 		return invalid()
 	}
-	if rate := aicostCatalogDecimal(b.PointsPerUSD); rate == nil || rate.Sign() <= 0 {
-		return invalid()
-	}
 	if _, err := b.MarkupMultiplier(group, source.PriceMultiplier); err != nil {
 		return invalid()
 	}

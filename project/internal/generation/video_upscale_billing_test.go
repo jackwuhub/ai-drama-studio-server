@@ -91,7 +91,7 @@ func TestUpscaleCompletionDoesNotInventUsageSeconds(t *testing.T) {
 func TestUpscaleNoHoldPostpayUsesNetLedgerAmount(t *testing.T) {
 	const zero = "0.000000"
 	charged := zero
-	source := models.PriceSource{PriceMultiplier: "2.5", AICostBilling: &models.AICostBilling{PointsPerUSD: "2"}}
+	source := models.PriceSource{PriceMultiplier: "2.5", AICostBilling: &models.AICostBilling{}}
 	steps := []storeStep{
 		rowStep("FOR NO KEY UPDATE", testUser),
 		rowStep("FOR UPDATE OF j,c", "running", "running", "", "upstream-request", "second", []byte(videoBillingRule),
@@ -100,7 +100,7 @@ func TestUpscaleNoHoldPostpayUsesNetLedgerAmount(t *testing.T) {
 	}
 	steps = append(steps, postpayWalletSteps("1.000000")...)
 	steps = append(steps, writeStep("UPDATE public.wallets"), storeStep{sql: "INSERT INTO public.wallet_ledger", exec: func(args []any) (pgconn.CommandTag, error) {
-		if args[2] != "generation_charge" || args[4] != "-4.500000" || args[5] != zero || args[6] != "-3.500000" {
+		if args[2] != "generation_charge" || args[4] != "-2.250000" || args[5] != zero || args[6] != "-1.250000" {
 			t.Fatalf("expected actual debt without any reserved balance movement: %v", args)
 		}
 		return pgconn.NewCommandTag("INSERT 0 1"), nil
@@ -108,7 +108,7 @@ func TestUpscaleNoHoldPostpayUsesNetLedgerAmount(t *testing.T) {
 	tx := &storeTx{t: t, steps: steps}
 	got, err := (Store{}).SettlePostpayTx(t.Context(), tx, PostpaySettlementRequest{UserID: testUser, JobID: testJob, CallID: testCall,
 		Evidence: &PostpayEvidence{Source: "upstream_log", UpstreamEventID: "upstream-request", ConsumeRaw: "1", RefundRaw: "0.1"}})
-	if err != nil || got.Status != Succeeded || got.ChargedPoints.String() != "4.500000" || len(tx.steps) != 0 {
+	if err != nil || got.Status != Succeeded || got.ChargedPoints.String() != "2.250000" || len(tx.steps) != 0 {
 		t.Fatalf("got %+v err=%v remaining=%d", got, err, len(tx.steps))
 	}
 }

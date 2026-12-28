@@ -390,7 +390,6 @@ function upstreamDescription(catalog?: UpstreamCatalogModel, offering?: Upstream
   return typeof value === 'string' && value.trim() ? value : offering?.upstream_description ?? ''
 }
 function channelLabel(group: string) { return group === 'default' ? '默认分组' : group }
-const cnyPerUSD = computed(() => Number(props.state.upstreamCatalog?.cny_per_usd))
 function displayComparedPrice(value?: string) {
   const formatted = formatBusinessNumber(value)
   return formatted === '—' ? formatted : `¥${formatted}`
@@ -624,7 +623,6 @@ async function acknowledgeChange(id: string) {
             @toggle-listing="unpublishOffering(record)" @configure="openChannelOperations(record)" />
         </template></a-table-column>
       </a-table>
-      <a-alert v-if="!xiaoxiaoMode && state.upstreamCatalog && cnyPerUSD !== 1" class="currency-warning" type="warning" show-icon message="当前服务未启用人民币 1:1 计费，暂不能保存新报价。" />
          <a-table v-if="!xiaoxiaoMode && (!additionalOfferings.length || filteredPrimaryRows.length)" :data-source="filteredPrimaryRows" :pagination="{ current: tablePage, pageSize: 10, showSizeChanger: false, onChange: (page: number) => { tablePage = page } }" :loading="state.busy" row-key="model_id" class="model-table model-listing-table" table-layout="fixed" :scroll="{ x: 913 }">
         <template #emptyText>{{ state.upstreamOfferings == null ? (state.busy ? '正在读取上架状态' : '未能读取上架状态，请刷新后重试') : '没有匹配的已上架模型' }}</template>
         <a-table-column key="model" title="模型" fixed="left" width="var(--catalog-model-width)">

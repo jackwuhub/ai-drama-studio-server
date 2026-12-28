@@ -148,7 +148,7 @@ func TestPublicCatalogPriceDoesNotGuessAmounts(t *testing.T) {
 
 func TestPublicCatalogUsesPublishedMarkupExactlyOnce(t *testing.T) {
 	spec := []byte(`{"model_name":"image","model_type":"image","quota_type":1,"enable_groups":["g"],"group_model_prices":{"g":0.5}}`)
-	billing := AICostBilling{PointsPerUSD: "10", MarkupPercent: "20"}
+	billing := AICostBilling{MarkupPercent: "20"}
 	rule, _, err := billing.lowestPricingRule(spec, "1")
 	if err != nil {
 		t.Fatal(err)
@@ -162,7 +162,7 @@ func TestPublicCatalogUsesPublishedMarkupExactlyOnce(t *testing.T) {
 		"request", "按次计费", "50", pinned, time.Now(), []byte(`{}`), false, "", "image", []byte(nil), (*string)(nil),
 	}}}
 	items, err := NewPublicStore(&publicPriceDB{activated: true, rows: rows}).ListPublic(t.Context(), "", nil, time.Now())
-	if err != nil || len(items) != 1 || items[0].Price.Rule != "约 6.000000 积分 / 次；按实际用量结算" {
+	if err != nil || len(items) != 1 || items[0].Price.Rule != "约 0.600000 积分 / 次；按实际用量结算" {
 		t.Fatalf("catalog should show the 6-point marked-up unit price, not cost or the accounting cap: %+v (%v)", items, err)
 	}
 }

@@ -18,7 +18,7 @@ func TestUpscaleDraftActivationAndPublicProjection(t *testing.T) {
 		t.Run(id, func(t *testing.T) {
 			raw := upscaleFixture(id)
 			catalog := aicostCatalogData{CatalogVersion: "test-version", Models: []json.RawMessage{raw}}
-			groups := groupAICostModelsWithBilling(testCatalogSnapshotID, catalog, 500000, "1")
+			groups := groupAICostModelsWithQuota(testCatalogSnapshotID, catalog, 500000)
 			if len(groups.Video) != 1 {
 				t.Fatalf("unexpected groups: %+v", groups)
 			}
@@ -27,7 +27,7 @@ func TestUpscaleDraftActivationAndPublicProjection(t *testing.T) {
 				t.Fatalf("unexpected grouped row: %+v", item)
 			}
 			repo := &mockCatalogRepository{payload: []byte(`{"data":{"catalog_version":"test-version","models":[` + string(raw) + `]}}`)}
-			store := (CatalogStore{repository: repo}).WithAICostBillingDefaults("1", 500000, "7.2")
+			store := (CatalogStore{repository: repo}).withTestQuota(500000)
 			markup := "10"
 			input := PriceDraftInput{SnapshotID: testCatalogSnapshotID, ModelID: id, Capability: "video_generation", MarkupPercent: &markup}
 			draft, err := store.SaveOperatorPriceDraft(t.Context(), testCatalogOperatorID, id, input)

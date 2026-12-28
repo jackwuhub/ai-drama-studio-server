@@ -136,7 +136,7 @@ export function currentModelPriceEstimate(configuration: Pick<OperatorModelConfi
   const factor = markupFactor(markup)
   if (factor === undefined || !configuration.supports_markup_edit) return []
   const preview = configuration.price_preview
-  if (preview && nonnegativeRate(preview.points_per_yuan) === 1) {
+  if (preview) {
     const makeRow = (field: PriceField | 'tiered_sample', raw?: string) => {
       const upstream = nonnegativeRate(raw)
       const estimated = estimateMarkedRate(upstream, factor)
@@ -164,7 +164,6 @@ export function savedMarkupComparison(offering: UpstreamOffering, markup: string
   if (actualLedgerOnly || !rule) return { actualLedgerOnly, rates: [] }
 
   const billing = offering.aicost_billing
-  const savedPointsPerYuan = nonnegativeRate(billing?.points_per_usd)
   // The listing exposes the saved rule, not the frozen upstream price source.
   // Only reverse a known uniform markup; a different markup per group can
   // change the reference group when the draft is saved with uniform markup.
@@ -176,8 +175,8 @@ export function savedMarkupComparison(offering: UpstreamOffering, markup: string
     const currentRate = nonnegativeRate(current)
     // The backend rounds estimated prices up to six decimal places. Reversing
     // the conversion provides a reference estimate, not the exact upstream rate.
-    const upstream = currentRate !== undefined && previousFactor !== undefined && savedPointsPerYuan
-      ? currentRate / previousFactor / savedPointsPerYuan : undefined
+    const upstream = currentRate !== undefined && previousFactor !== undefined
+      ? currentRate / previousFactor : undefined
     return {
       field,
       current: currentRate === undefined ? undefined : current,

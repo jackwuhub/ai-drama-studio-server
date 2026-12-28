@@ -34,7 +34,7 @@ const claimUnconfirmedLedgerSQL = `WITH candidate AS (
              AND NOT (j.capability='text' AND c.status='running' AND j.updated_at > statement_timestamp()-interval '5 minutes'))
         OR (j.status='settlement_pending' AND c.status='succeeded')
          OR (j.status='failed' AND to_jsonb(j)->>'error_code'='DELIVERY_DEADLINE_EXCEEDED' AND NOT (` + ledgerMediaCapabilitySQL + `)))
-     AND NOT EXISTS (SELECT 1 FROM public.wallet_ledger l WHERE l.entry_type='generation_charge' AND l.source_id=j.id AND l.user_id=j.user_id)))
+     AND NOT EXISTS (SELECT 1 FROM public.wallet_ledger l WHERE l.entry_type='generation_charge' AND l.source_id=j.id AND l.user_id=j.user_id))
      AND NULLIF(c.upstream_request_id,'') IS NOT NULL
      AND (a.call_id IS NULL OR a.checked_at <= statement_timestamp()-interval '5 minutes')
  ORDER BY CASE WHEN ` + mediaNoChargeTerminalSQL + ` THEN 1 ELSE 0 END,COALESCE(a.checked_at,c.submitted_at,j.created_at),j.id LIMIT 1 FOR UPDATE OF c SKIP LOCKED

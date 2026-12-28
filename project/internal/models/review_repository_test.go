@@ -24,7 +24,7 @@ func TestLedgerPublicationRequiresPricedExecutionChannel(t *testing.T) {
 	source := PriceSource{
 		Provider: "aicost", SnapshotID: snapshot, ModelID: "image", Group: "primary", PriceMultiplier: "1",
 		Specification: json.RawMessage(`{"model_name":"image","model_type":"image","quota_type":1,"enable_groups":["primary","backup","default","警"],"group_ratios":{"primary":1,"backup":2},"model_price":0.01}`),
-		AICostBilling: &AICostBilling{Group: "primary", MarkupPercent: "12.5", PointsPerUSD: "7.2", QuotaPerUSD: 500000},
+		AICostBilling: &AICostBilling{Group: "primary", MarkupPercent: "12.5", QuotaPerUSD: 500000},
 	}
 	rule, group, err := source.AICostBilling.lowestPricingRule(source.Specification, source.PriceMultiplier)
 	if err != nil || group != "primary" {
@@ -267,7 +267,7 @@ func TestRecordTextPublicationEvidence(t *testing.T) {
 	source := PriceSource{
 		Provider: "aicost", SnapshotID: snapshot, ModelID: "text", Group: "g",
 		Specification: json.RawMessage(aicostTextPricingSpec + `,"cache_ratio":0.25,"create_cache_ratio":1.25}`),
-		AICostBilling: &AICostBilling{Group: "g", QuotaPerUSD: 500000, PointsPerUSD: "1000", EvidenceReference: reference},
+		AICostBilling: &AICostBilling{Group: "g", QuotaPerUSD: 500000, EvidenceReference: reference},
 	}
 	rule, err := source.AICostBilling.pricingRule(source.Specification)
 	if err != nil {

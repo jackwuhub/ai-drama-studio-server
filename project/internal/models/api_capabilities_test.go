@@ -84,7 +84,7 @@ func TestCanonicalModelProjectsAllEvidencedProtocols(t *testing.T) {
 
 func TestLedgerOnlyTextLocksMarkupWithoutInventingPrice(t *testing.T) {
 	raw := json.RawMessage(`{"model_name":"text-a","model_type":"language","supported_endpoint_types":["anthropic"],"enable_groups":["b","a","auto"],"image_ratio":1.5}`)
-	billing := AICostBilling{MarkupPercent: "25", PointsPerUSD: "7.2", QuotaPerUSD: 500000}
+	billing := AICostBilling{MarkupPercent: "25", QuotaPerUSD: 500000}
 	if _, _, err := billing.lowestPricingRule(raw, "1"); err == nil {
 		t.Fatal("treated missing reference price as a rate")
 	}
@@ -110,7 +110,7 @@ func TestLedgerOnlyTextLocksMarkupWithoutInventingPrice(t *testing.T) {
 
 func TestNativeContractRequiresMatchingAdvertisedProtocolAndUsesOnlyThatWire(t *testing.T) {
 	raw := json.RawMessage(`{"model_name":"grok-example","model_type":"language","supported_endpoint_types":["openai","openai-response"],"enable_groups":["stable"],"quota_type":1,"model_price":0.1,"group_ratios":{"stable":1}}`)
-	billing := &AICostBilling{MarkupPercent: "10", Group: "stable", PointsPerUSD: "7.2", QuotaPerUSD: 500000}
+	billing := &AICostBilling{MarkupPercent: "10", Group: "stable", QuotaPerUSD: 500000}
 	source := PriceSource{Provider: "aicost", ModelID: "grok-example", Group: "stable", Specification: raw, AICostBilling: billing, PriceMultiplier: "1", TextWireProtocol: "openai_responses"}
 	rule, _, err := billing.lowestPricingRule(raw, "1")
 	if err != nil {
