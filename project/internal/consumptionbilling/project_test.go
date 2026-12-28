@@ -56,3 +56,34 @@ func TestCompositeVideoRatesArePublicPointsOnly(t *testing.T) {
 		t.Fatalf("unexpected projection: %+v", d)
 	}
 }
+
+func TestAdditiveRatesUseFrozenParametersAndHideZeroBase(t *testing.T) {
+	e := wallet.BillingEvidence{
+		Rule:       []byte(`{"unit":"request","per_request":"0","additive_prices":{"dimensions":[{"field":"resolution","unit":"request","rates":{"480p":"0.91","720p":"1.274"}}]}}`),
+		Source:     []byte(`{"provider":"xiaoxiao","billing_mode":"xiaoxiao_statement","platform_markup_percent":"30"}`),
+		Parameters: []byte(`{"resolution":"720p","count":15}`),
+	}
+	d := Project(e, "video_generation")
+	if d.Mode != "组合计费" || d.MatchedTier != "分辨率 720p" || len(d.Tiers) != 2 ||
+		d.Tiers[0].Matched || !d.Tiers[1].Matched || d.Tiers[1].Rates[0].Points != "1.274" ||
+		d.Tiers[1].Rates[0].Unit != "次" {
+		t.Fatalf("unexpected additive rates: %+v", d)
+	}
+	e.Parameters = nil
+	missing := Project(e, "video_generation")
+	if missing.MatchedTier != "" || missing.Tiers[0].Matched || missing.Tiers[1].Matched {
+		t.Fatalf("missing parameters matched: %+v", missing)
+	}
+}
+
+func TestAdditiveNonzeroBaseAndMultipleDimensions(t *testing.T) {
+	e := wallet.BillingEvidence{
+		Rule:       []byte(`{"unit":"second","per_second":"0.1","additive_prices":{"dimensions":[{"field":"resolution","unit":"second","rates":{"720p":"0.2"}},{"field":"reference_image","unit":"second","rates":{"true":"0.03","false":"0"}},{"field":"reference_video_seconds","unit":"second","rate":"0.04"}]}}`),
+		Parameters: []byte(`{"resolution":"720P","reference_image":true}`),
+	}
+	d := Project(e, "video_generation")
+	if len(d.Tiers) != 5 || d.Tiers[0].Rates[0].Points != "0.1" ||
+		d.MatchedTier != "分辨率 720p、参考图 有" || d.Tiers[4].Rates[0].Unit != "秒" {
+		t.Fatalf("unexpected mixed rates: %+v", d)
+	}
+}

@@ -103,15 +103,45 @@ func TestSavedModelNamesConcurrentPostgres(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT array_agg(call_name ORDER BY call_name),count(DISTINCT offering_id) FROM model_public_call_names WHERE call_name LIKE 'contended-2%'`).Scan(&names, &distinct); err != nil || distinct != concurrency {
 		t.Fatalf("saved names = %v, distinct offerings = %d, err = %v", names, distinct, err)
 	}
-	for i, name := range names {
-		want := "contended-2"
-		if i > 0 {
-			want += fmt.Sprintf("-backup-%02d", i)
-		}
-		if name != want {
-			t.Fatalf("name %d = %q, want %q", i, name, want)
-		}
+	wantNames := map[string]bool{"contended-2": true}
+	for _, suffix := range []string{"z", "x", "w", "v", "u"} {
+		wantNames["contended-2-"+suffix] = true
 	}
+	for _, name := range names {
+		if !wantNames[name] {
+			t.Fatalf("unexpected name %q in %v", name, names)
+		}
+		delete(wantNames, name)
+	}
+	if len(wantNames) != 0 {
+		t.Fatalf("missing names: %v", wantNames)
+	}
+
+	// A legacy generated primary is refreshed while its old name stays routable.
+	if _, err := pool.Exec(ctx, `UPDATE model_public_call_names SET is_primary=false
+		WHERE offering_id=$1 AND is_primary;
+		INSERT INTO model_public_call_names(call_name,offering_id,is_primary)
+		VALUES ('contended-2-backup-01',$1,true)`, pgx.QueryExecModeSimpleProtocol, id(1)); err != nil {
+		t.Fatal(err)
+	}
+	refresh, err := os.ReadFile(filepath.Join("..", "..", "scripts", "refresh-model-call-names.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, string(refresh), pgx.QueryExecModeSimpleProtocol)
+		return err
+	}); err != nil {
+		t.Fatalf("refresh: %v", err)
+	}
+	var oldOwner, newName string
+	if err := pool.QueryRow(ctx, `SELECT
+		(SELECT offering_id::text FROM model_public_call_names WHERE call_name='contended-2-backup-01'),
+		(SELECT call_name FROM model_public_call_names WHERE offering_id=$1 AND is_primary)`, id(1)).
+		Scan(&oldOwner, &newName); err != nil || oldOwner != id(1) || newName != "contended-2-t" {
+		t.Fatalf("refresh ownership: %q %q %v", oldOwner, newName, err)
+	}
+
 	if _, err := pool.Exec(ctx, `INSERT INTO model_offerings
 		  (id,upstream_model_id,display_name,capability,channel_scope,created_by,updated_by)
 		  VALUES ($1::uuid,'contended-2','Isolated','text','channel:rolled-back',$2,$2)`, id(20), actor); err != nil {
@@ -128,7 +158,7 @@ func TestSavedModelNamesConcurrentPostgres(t *testing.T) {
 	if err = tx.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM model_public_call_names WHERE call_name LIKE 'contended-2%'`).Scan(&reserved); err != nil || reserved != concurrency {
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM model_public_call_names WHERE call_name LIKE 'contended-2%'`).Scan(&reserved); err != nil || reserved != concurrency+2 {
 		t.Fatalf("rolled back save committed a call name: %d, %v", reserved, err)
 	}
 }

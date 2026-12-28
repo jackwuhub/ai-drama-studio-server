@@ -193,7 +193,7 @@ func (r readRepository) jobs(ctx context.Context, userID string, filter Consumpt
 		  END,u.usage_dimensions,
 		CASE WHEN j.task_completed_at>=j.created_at THEN extract(epoch FROM j.task_completed_at-j.created_at)::double precision END,
 		COALESCE(j.model_billing_snapshot->'pricing_rule',p.pricing_rule),
-		COALESCE(j.model_billing_snapshot->'upstream_reference',p.upstream_reference),
+		COALESCE(j.model_billing_snapshot->'upstream_reference',p.upstream_reference),j.validated_parameters,
 		COALESCE((SELECT f.matched_tier FROM public.xiaoxiao_statement_confirmations f
 		  WHERE f.call_id=state_call.id AND f.request_id=state_call.upstream_request_id
 		    AND f.provider_model=state_call.upstream_model_id AND state_call.reconciliation_status='matched'),'')
@@ -214,7 +214,7 @@ func (r readRepository) jobs(ctx context.Context, userID string, filter Consumpt
 		var evidence BillingEvidence
 		if err = rows.Scan(&v.JobID, &v.OfferingID, &v.Type, &v.Status, &v.CalledAt, &v.ChargedPoints, &v.RefundedPoints,
 			&v.ActualChargedPoints, &v.ReservedPoints, &v.DuePoints, &v.BillingUnit, &v.PrepaidPoints, &v.Icon, &v.DeliveryStatus, &v.SettlementStatus,
-			&v.KeyAlias, &observed, &usage, &v.TaskSeconds, &evidence.Rule, &evidence.Source, &evidence.ConfirmedTier); err != nil {
+			&v.KeyAlias, &observed, &usage, &v.TaskSeconds, &evidence.Rule, &evidence.Source, &evidence.Parameters, &evidence.ConfirmedTier); err != nil {
 			return nil, err
 		}
 		evidence.Usage, evidence.Observed = usage, observed

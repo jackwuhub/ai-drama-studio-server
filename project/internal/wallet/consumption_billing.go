@@ -4,6 +4,7 @@ package wallet
 // produced by consumptionbilling is returned to the browser.
 type BillingEvidence struct {
 	Rule, Source, Usage, Observed []byte
+	Parameters                    []byte
 	ConfirmedTier                 string
 }
 

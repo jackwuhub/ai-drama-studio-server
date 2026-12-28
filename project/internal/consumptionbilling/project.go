@@ -142,6 +142,15 @@ func Project(e wallet.BillingEvidence, kind string) *wallet.ConsumptionBilling {
 		}
 		t.Rates = append(t.Rates, wallet.BillingRate{Label: label, Points: value, Unit: unit})
 	}
+	// Platform-owned additive rules already contain public point rates.
+	// Their scalar rate is the base, with options resolved from the frozen request.
+	if ruleOK && rule.AdditivePrices != nil {
+		if _, err := pricing.SelectMediaRule(rule, []byte(`{}`)); err != nil {
+			return d
+		}
+		projectAdditive(d, rule, e.Parameters, addRate)
+		return d
+	}
 	if statement && kind == "video_generation" && len(source.XiaoxiaoCatalogVideoTariffs) > 0 {
 		d.Mode = "组合计费"
 		keys := make([]string, 0, len(source.XiaoxiaoCatalogVideoTariffs))
