@@ -21,7 +21,7 @@ func fixture(t *testing.T) Admission {
 	t.Helper()
 	now := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
 	v := pricing.Version{ID: "price-1", OfferingID: "model-1", Number: 1, EffectiveAt: now.Add(-time.Hour),
-		Rule: pricing.Rule{Unit: pricing.Token, Per1000UncachedInput: "1", Per1000Output: "2", Per1000CacheRead: "0", Per1000CacheWrite: "0"}}
+		Rule: pricing.Rule{Unit: pricing.Token, Per1000000UncachedInput: "1000", Per1000000Output: "2000", Per1000000CacheRead: "0", Per1000000CacheWrite: "0"}}
 	q, err := pricing.NewQuote(v, pricing.Usage{UncachedInput: 2, Output: 1}, pricing.Usage{UncachedInput: 100, Output: 100}, now, now.Add(time.Minute))
 	if err != nil {
 		t.Fatal(err)

@@ -35,7 +35,7 @@ test('operator price ranges show one price or the configured minimum and maximum
 })
 
 test('operator text price shows the lowest rate without float residue or cache dimensions', () => {
-  const row = { status: 'published', pricing_rule: { unit: 'token', per_1000_uncached_input: '0.002', per_1000_output: '0.004', per_1000_cache_read: '0.00001' },
+  const row = { status: 'published', pricing_rule: { unit: 'token', per_1000000_uncached_input: '2', per_1000000_output: '4', per_1000000_cache_read: '0.01' },
     aicost_billing: { markup_percent: '25' } }
   assert.deepEqual(textListingPrice(row), { downstream: 2, upstream: 1.6, markup: '25' })
   assert.deepEqual(textListingPrice({ ...row, aicost_billing: { channel_markups: { first: '25' } } }), { downstream: 2, upstream: undefined, markup: undefined })
@@ -45,7 +45,7 @@ test('operator text price shows the lowest rate without float residue or cache d
   assert.deepEqual(textListingPrice({ ...row, aicost_billing: undefined, price_multiplier: '1' }), { downstream: 2, upstream: 2, markup: '0' })
   assert.deepEqual(textListingPrice({ ...row, group: 'other', execution_group: 'locked', published_tiered_estimate: sample,
     aicost_billing: { channel_markups: { locked: '25', other: '70' } } }), { downstream: 1.25, upstream: 1, markup: '25' })
-  const example = textListingPrice({ ...row, pricing_rule: { ...row.pricing_rule, per_1000_uncached_input: '0.000416', per_1000_output: '0.00208' }, aicost_billing: { markup_percent: '30' } })
+  const example = textListingPrice({ ...row, pricing_rule: { ...row.pricing_rule, per_1000000_uncached_input: '0.416', per_1000000_output: '2.08' }, aicost_billing: { markup_percent: '30' } })
   assert.equal(formatPriceEstimate(example.upstream), '0.32')
   assert.equal(formatBusinessNumber(example.downstream), '0.416')
   const component = readFileSync(new URL('../src/modules/model-diagnostics/ModelListingPrice.vue', import.meta.url), 'utf8')
@@ -68,7 +68,7 @@ test('operator and public lists display the same saved platform tariff', () => {
   for (const [pricing_rule, rule] of [
     [{ unit: 'request', per_request: '3.190000' }, '约 3.190000 积分 / 次；按实际用量结算'],
     [{ unit: 'second', per_second: '0.350000' }, '约 0.350000 积分 / 秒；按实际用量结算'],
-    [{ unit: 'token', per_1000_uncached_input: '0.0123', per_1000_output: '0.0246', per_1000_cache_read: '0' },
+    [{ unit: 'token', per_1000000_uncached_input: '12.3', per_1000000_output: '24.6', per_1000000_cache_read: '0' },
       '每 100 万 Token 参考积分：未缓存输入 12.3，输出 24.6，缓存读取 0；按实际用量结算'],
   ]) {
     const operator = listingPriceSummary({ pricing_rule })
@@ -113,7 +113,9 @@ test('input/output-only tariff keeps both per-million rates and exact saved deci
   const result = publicPriceView({ unit: 'token', rule: '每 100 万 Token 参考积分：输入（含缓存） 0.00000100000001，输出 123450.12345678901234；按实际用量结算' })
   assert.equal(result.unitLabel, '积分 / 百万 Token')
   assert.deepEqual(result.rates, [{ label: '输入（含缓存）', points: '0.00000100000001' }, { label: '输出', points: '123450.12345678901234' }])
-  assert.deepEqual(listingPriceSummary({ pricing_rule }).rates, result.rates)
+  assert.deepEqual(listingPriceSummary({ pricing_rule }).rates, [
+    { label: '未缓存输入', points: '0.00000100000001' }, { label: '输出', points: '123450.12345678901234' },
+  ])
 })
 
 test('public fixed and dynamic prices never display private rules or the preauthorization ceiling', () => {
@@ -202,7 +204,7 @@ test('text drafts never use catalog estimates as platform prices', () => {
     xiaoxiao_catalog_rate_estimates: [{ tier: 'base', dimension: 'input', unit: 'per_1m_tokens', points: '0.1859' }] }
   assert.deepEqual(listingPriceSummary(row).rates, [])
   const saved = listingPriceSummary({ ...row, pricing_rule: { unit: 'token', per_1000000_input: '1', per_1000000_output: '2' } })
-  assert.deepEqual(saved.rates, [{ label: '输入（含缓存）', points: '1' }, { label: '输出', points: '2' }])
+  assert.deepEqual(saved.rates, [{ label: '未缓存输入', points: '1' }, { label: '输出', points: '2' }])
 })
 
 test('operator listing places upstream reference and markup before the platform sale', () => {

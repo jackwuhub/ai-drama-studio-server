@@ -44,7 +44,10 @@ func (s *Service) RecoverXiaoxiaoTextResponse(ctx context.Context, jobID string,
 	var o observedGeneration
 	if json.Unmarshal(d.Observation, &o) != nil || o.UsageUnavailable || o.OperatorConfirmed ||
 		o.InputTokens == nil || o.OutputTokens == nil || *o.InputTokens < 0 || *o.OutputTokens < 0 ||
-		!matchesResponseTokenUsage(o.Usage, uint64(*o.InputTokens), uint64(*o.OutputTokens)) {
+		!(matchesResponseTokenUsage(o.Usage, uint64(*o.InputTokens), uint64(*o.OutputTokens)) ||
+			o.ResponseTokensMatched &&
+				o.Usage.UncachedInput <= uint64(*o.InputTokens) && o.Usage.Output == uint64(*o.OutputTokens) &&
+				o.Usage.CacheRead == 0 && o.Usage.CacheWrite == 0) {
 		return "", ErrEvidence
 	}
 	if !apply {

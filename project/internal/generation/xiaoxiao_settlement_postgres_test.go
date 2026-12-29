@@ -637,7 +637,7 @@ func TestXiaoxiaoFinalStatementPostgres(t *testing.T) {
 		}
 		exec(`INSERT INTO pg_temp.users VALUES ($1)`, testUser)
 		exec(`INSERT INTO pg_temp.wallets (user_id,available_points) VALUES ($1,10)`, testUser)
-		exec(`INSERT INTO pg_temp.price_versions VALUES ($1,$2,'token','{"unit":"token","per_1000_uncached_input":"1","per_1000_output":"2","per_1000_cache_read":"0","per_1000_cache_write":"0"}',
+		exec(`INSERT INTO pg_temp.price_versions VALUES ($1,$2,'token','{"unit":"token","per_1000000_uncached_input":"1000","per_1000000_output":"2000","per_1000000_cache_read":"0","per_1000000_cache_write":"0"}',
 		 '{"provider":"platform","billing_mode":"response_usage","platform_markup_percent":"25"}')`, testPrice, testOffering)
 		exec(`INSERT INTO pg_temp.generation_jobs (id,user_id,capability,offering_id,price_version_id,status,upstream_request_id)
 		 VALUES ($1,$2,'text',$3,$4,'running','frozen-request')`, testJob, testUser, testOffering, testPrice)

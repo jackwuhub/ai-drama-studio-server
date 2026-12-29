@@ -48,7 +48,7 @@ func (f currentTestDB) QueryRow(_ context.Context, query string, args ...any) pg
 
 func currentTestPrice(t *testing.T, modelSpec string) CurrentConfiguration {
 	t.Helper()
-	price := pricing.Rule{Unit: pricing.Token, Per1000UncachedInput: "1", Per1000Output: "2"}
+	price := pricing.Rule{Unit: pricing.Token, Per1000000UncachedInput: "1000", Per1000000Output: "2000"}
 	source := PriceSource{Provider: "aicost", ModelID: "text", SnapshotID: currentTestSnapshot, Specification: json.RawMessage(modelSpec),
 		Group: "g", PriceMultiplier: "1", AICostBilling: &AICostBilling{Group: "g", QuotaPerUSD: 500000, MarkupPercent: "0"}}
 	rawPrice, err := json.Marshal(price)
@@ -94,7 +94,7 @@ func TestPrepareCurrentConfigurationUsesFinalPriceAndTemplate(t *testing.T) {
 		t.Fatalf("draft contract was not derived from final inputs: %+v; %s; %v", prepared, prepared.ExecutionConstraints, err)
 	}
 	prepared.Revision = 1 // Saved row can reuse the verified source after import retention.
-	price.PricingRule = []byte(`{"unit":"token","per_1000_uncached_input":"3","per_1000_output":"4"}`)
+	price.PricingRule = []byte(`{"unit":"token","per_1000000_uncached_input":"3000","per_1000000_output":"4000"}`)
 	price.Specification = []byte(`{"schema_version":1,"capabilities":[{"id":"text_chat","adapter":"openai_chat"}]}`)
 	updated, err := PrepareCurrentConfiguration(t.Context(), currentTestIdentity(t, "published", false), prepared, price, false)
 	if err != nil || !updated.HasPublicationContract() || !strings.Contains(updated.PublicPriceRule, "3") ||

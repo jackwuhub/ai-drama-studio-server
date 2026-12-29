@@ -8,7 +8,7 @@ export function textListingPrice(offering: UpstreamOffering) {
   const rule = offering.pricing_rule
   const tiered = offering.published_tiered_estimate
   const saved = rule?.unit === 'token' && !tiered
-    ? (rule.per_1000000_uncached_input !== undefined ? millionCachePriceFields.slice(0, 2) : isInputOutputPrice(rule) ? inputOutputPriceFields : priceFields.token.slice(0, 2))
+    ? (rule.per_1000000_uncached_input !== undefined ? millionCachePriceFields.slice(0, 2) : isInputOutputPrice(rule) ? inputOutputPriceFields : [])
       .map(field => nonnegativeRate(displayPriceRate(field, rule[field])))
     : (offering.status === 'published' && tiered && publicPriceView({ unit: 'tiered', rule: '', tiered_estimate: tiered }).rates.length
       ? [nonnegativeRate(tiered.points)] : [])
@@ -46,13 +46,13 @@ export const millionCachePriceFields = ['per_1000000_uncached_input', 'per_10000
 export const inputOutputPriceFields = ['per_1000000_input', 'per_1000000_output'] as const
 export const priceFields: Record<PricingUnit, PriceField[]> = {
   request: ['per_request'], image: ['per_image'], second: ['per_second'],
-  token: ['per_1000_uncached_input', 'per_1000_output', 'per_1000_cache_read', 'per_1000_cache_write'],
+  token: [...millionCachePriceFields],
   tiered: [],
 }
 
 export function isInputOutputPrice(rule?: PricingRule) {
   return rule?.unit === 'token' && rule.per_1000000_uncached_input === undefined && inputOutputPriceFields.every(field => rule[field] !== undefined) &&
-    priceFields.token.every(field => rule[field] === undefined)
+    [rule.per_1000000_cache_read, rule.per_1000000_cache_write].every(value => value === undefined)
 }
 
 export function availablePriceFields(rule?: PricingRule): readonly PriceField[] {
@@ -64,28 +64,16 @@ export function availablePriceFields(rule?: PricingRule): readonly PriceField[] 
 type DisplayPriceField = PriceField | 'tiered_sample'
 export const priceFieldLabels: Record<DisplayPriceField, string> = {
   per_request: '每次', per_image: '每张', per_second: '每秒',
-  per_1000_uncached_input: '未缓存输入 / 百万 Token', per_1000_output: '输出 / 百万 Token',
-  per_1000_cache_read: '缓存读取 / 百万 Token', per_1000_cache_write: '缓存写入 / 百万 Token',
   per_1000000_uncached_input: '未缓存输入 / 百万 Token', per_1000000_cache_read: '缓存读取 / 百万 Token', per_1000000_cache_write: '缓存写入 / 百万 Token',
-  per_1000000_input: '输入（含缓存） / 百万 Token', per_1000000_output: '输出 / 百万 Token',
+  per_1000000_input: '未缓存输入 / 百万 Token', per_1000000_output: '输出 / 百万 Token',
   tiered_sample: '每百万 Token 示例',
 }
-const tokenPriceFields = new Set<DisplayPriceField>(priceFields.token.filter(field => field !== 'per_1000000_output'))
-
-// Only change the display basis. Saved rules and upstream rates stay per 1,000 Token.
+// Token prices are already stored per million tokens.
 export function displayPriceRate(field: DisplayPriceField, value: number): number
 export function displayPriceRate(field: DisplayPriceField, value: string | undefined): string | undefined
 export function displayPriceRate(field: DisplayPriceField, value: number | undefined): number | undefined
-export function displayPriceRate(field: DisplayPriceField, value: string | number | undefined) {
-  if (value === undefined || !tokenPriceFields.has(field)) return value
-  if (typeof value === 'number') return value * 1_000
-  // Shift raw decimal strings without losing precision in saved prices or change comparisons.
-  const match = /^(\d+)(?:\.(\d+))?$/.exec(value)
-  if (!match) return undefined
-  const fraction = match[2] ?? ''
-  const whole = (match[1] + fraction.slice(0, 3).padEnd(3, '0')).replace(/^0+(?=\d)/, '')
-  const remainder = fraction.slice(3).replace(/0+$/, '')
-  return remainder ? `${whole}.${remainder}` : whole
+export function displayPriceRate(_field: DisplayPriceField, value: string | number | undefined) {
+  return value
 }
 
 export const validMarkup = (value: string) => value.length <= 60 && /^(0|[1-9]\d*)(\.\d+)?$/.test(value)

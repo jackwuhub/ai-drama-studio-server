@@ -80,9 +80,9 @@ func TestXiaoxiaoManualTermsRequireCompatibleBillingAndBaseRates(t *testing.T) {
 		{"image_edit", pricing.Rule{Unit: pricing.Request, PerRequest: "2"}, true},
 		{"video_generation", pricing.Rule{Unit: pricing.Second, PerSecond: "0.1"}, true},
 		{"video_generation", pricing.Rule{Unit: pricing.Request, PerRequest: "2"}, false},
-		{"text", pricing.Rule{Unit: pricing.Token, Per1000UncachedInput: "1"}, false},
-		{"text", pricing.Rule{Unit: pricing.Token, Per1000UncachedInput: "1", Per1000Output: "2"}, true},
-		{"text", pricing.Rule{Unit: pricing.Token, Per1000UncachedInput: "1", Per1000Output: "2", Per1000CacheRead: "0", Per1000CacheWrite: "0"}, true},
+		{"text", pricing.Rule{Unit: pricing.Token, Per1000000UncachedInput: "1000"}, false},
+		{"text", pricing.Rule{Unit: pricing.Token, Per1000000UncachedInput: "1000", Per1000000Output: "2000"}, true},
+		{"text", pricing.Rule{Unit: pricing.Token, Per1000000UncachedInput: "1000", Per1000000Output: "2000", Per1000000CacheRead: "0", Per1000000CacheWrite: "0"}, true},
 	} {
 		_, err := xiaoxiaoOperatorTerms(source, tc.capability, tc.rule)
 		if (err == nil) != tc.valid {

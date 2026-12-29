@@ -12,7 +12,7 @@ import CapabilityTemplateModal from './CapabilityTemplateModal.vue'
 import OperatorModelTestModal from './OperatorModelTestModal.vue'
 import PlatformPriceEditor from './PlatformPriceEditor.vue'
 import { validXiaoxiaoMarkup } from './statement-price'
-import { omitBlankCacheRates } from './token-price'
+import { normalizeTokenPrices } from './token-price'
 import { isXiaoxiaoChannel, XIAOXIAO_SCOPE } from './xiaoxiao-pilot'
 
 const props = defineProps<{ state: WorkspaceState; modelId: string; modelType: UpstreamModelType; snapshotId?: string; importModelId?: string; catalogModel?: UpstreamCatalogModel; icon?: unknown;
@@ -32,19 +32,14 @@ const priceDraft = computed({ get: () => fixedRule.value,
 function acceptPriceSuggestion(rule: PricingRule) { fixedRule.value = rule }
 function pricingInput() {
   return { price_mode: aicost.value ? 'platform_manual' as const : 'follow' as const,
-    pricing_rule: omitBlankCacheRates(fixedRule.value), markup_percent: markupInput.value.trim() }
+    pricing_rule: normalizeTokenPrices(fixedRule.value), markup_percent: markupInput.value.trim() }
 }
 const priceDraftValid = computed(() => {
-  const rule = omitBlankCacheRates(priceDraft.value)
-  const configuredRates = (...rates: (string | undefined)[]) => rates.filter(rate => rate !== undefined)
+  const rule = normalizeTokenPrices(priceDraft.value)
   const rates = rule.media_prices ? rule.media_prices.rows.map(row => row.rate)
-    : rule.unit === 'token' ? (rule.per_1000000_uncached_input !== undefined
-      ? [rule.per_1000000_uncached_input, rule.per_1000000_output, ...configuredRates(rule.per_1000000_cache_read, rule.per_1000000_cache_write)]
-      : rule.per_1000_uncached_input !== undefined
-      ? [rule.per_1000_uncached_input, rule.per_1000_output, ...configuredRates(rule.per_1000_cache_read, rule.per_1000_cache_write)]
-      : [rule.per_1000000_input, rule.per_1000000_output])
+    : rule.unit === 'token' ? [rule.per_1000000_uncached_input, rule.per_1000000_output, rule.per_1000000_cache_read, rule.per_1000000_cache_write]
     : [rule.unit === 'second' ? rule.per_second : rule.unit === 'image' ? rule.per_image : rule.per_request]
-  const validRate = (v?: string) => !!v && (rule.unit === 'token' && (rule.per_1000_uncached_input === undefined || rule.per_1000000_uncached_input !== undefined)
+  const validRate = (v?: string) => !!v && (rule.unit === 'token'
     ? /^(0|[1-9][0-9]{0,13})(\.[0-9]{1,14})?$/.test(v)
     : /^(0|[1-9][0-9]*)(\.[0-9]{1,6})?$/.test(v))
   const media = rule.media_prices
@@ -62,7 +57,7 @@ function withMapping(template: CapabilityTemplate): CapabilityTemplate {
     channel_mapping: suggestedMapping(current.value?.template.channel_mapping) }
 }
 function modelTypeRule(): PricingRule {
-  if (props.modelType === 'text') return { unit: 'token', per_1000000_input: '', per_1000000_output: '' }
+  if (props.modelType === 'text') return { unit: 'token', per_1000000_uncached_input: '', per_1000000_output: '', per_1000000_cache_read: '', per_1000000_cache_write: '' }
   if (props.modelType === 'video') return { unit: 'second', per_second: '' }
   return { unit: 'request', per_request: '' }
 }
@@ -122,8 +117,7 @@ watch(() => props.offering?.offering_id, () => {
 function displaySavedPrice(rule: PricingRule): PricingRule {
   const trimRate = (value: string) => value.includes('.') ? value.replace(/0+$/, '').replace(/\.$/, '') : value
   const result = { ...rule }
-  const fields = ['per_request', 'per_image', 'per_second', 'per_1000000_uncached_input', 'per_1000000_cache_read', 'per_1000000_cache_write', 'per_1000_uncached_input', 'per_1000_output',
-    'per_1000_cache_read', 'per_1000_cache_write', 'per_1000000_input', 'per_1000000_output'] as const
+  const fields = ['per_request', 'per_image', 'per_second', 'per_1000000_uncached_input', 'per_1000000_cache_read', 'per_1000000_cache_write', 'per_1000000_output', 'per_1000000_input', 'per_1000000_output'] as const
   for (const field of fields) if (result[field] !== undefined) result[field] = trimRate(result[field]!)
   if (rule.media_prices) result.media_prices = { ...rule.media_prices,
     rows: rule.media_prices.rows.map(row => ({ ...row, rate: trimRate(row.rate) })) }

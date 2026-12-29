@@ -47,7 +47,7 @@ func TestWorkerStateRoutingPostgres(t *testing.T) {
 	if err := tx.QueryRow(ctx, "SELECT isolated FROM public.xiaoxiao_video_test_marker").Scan(&isolated); err != nil || !isolated {
 		t.Fatal("requires isolated database marker")
 	}
-	for _, table := range []string{"generation_jobs", "upstream_calls", "price_versions", "wallet_ledger", "usage_records", "xiaoxiao_statement_confirmations", "unconfirmed_submission_checks"} {
+	for _, table := range []string{"generation_jobs", "upstream_calls", "price_versions", "wallet_ledger", "usage_records", "xiaoxiao_statement_confirmations", "unconfirmed_submission_checks", "aicost_original_bills"} {
 		if _, err := tx.Exec(ctx, "CREATE TEMP TABLE "+table+" AS SELECT * FROM public."+table+" WITH NO DATA"); err != nil {
 			t.Fatal(err)
 		}
@@ -79,6 +79,14 @@ func TestWorkerStateRoutingPostgres(t *testing.T) {
 		{status: "failed", capability: "video_generation", observation: `{}`, statement: true, failedCall: true, lanes: []string{"response_billing", "billing"}},
 		{status: "failed", capability: "video_generation", failedCall: true},
 		{status: "expired", capability: "video_generation"},
+		{status: "running", capability: "text", observation: `{"usage_unavailable":true}`},
+		{status: "settlement_pending", capability: "image_generation", observation: `{"usage_unavailable":true}`},
+		{status: "running", capability: "image_edit", observation: `{"usage_unavailable":true}`},
+		{status: "succeeded", capability: "video_generation", observation: `{"usage_unavailable":true}`, statement: true, lanes: []string{"billing"}},
+		{status: "failed", capability: "video_generation", observation: `{"usage_unavailable":true}`, statement: true, failedCall: true, lanes: []string{"billing"}},
+		{status: "running", capability: "video_generation", observation: `{"usage_unavailable":true,"video_cache_pending":true}`, statement: true, lanes: []string{"delivery", "billing"}},
+		{status: "succeeded", capability: "image_generation", observation: `{"usage_unavailable":true,"image_cache_pending":true}`, lanes: []string{"delivery"}},
+		{status: "running", capability: "text", observation: `{"usage_unavailable":false}`, lanes: []string{"response_billing"}},
 	}
 	want := map[string]map[string]bool{"delivery": {}, responseBillingLane: {}, statementBillLane: {}, "deadline": {}}
 	for i, tc := range cases {
@@ -106,11 +114,11 @@ func TestWorkerStateRoutingPostgres(t *testing.T) {
 		}
 		age := "1 minute"
 		if tc.old {
-			age = "20 minutes"
+			age = "40 minutes"
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO pg_temp.generation_jobs
 			(id,user_id,status,capability,model_billing_snapshot,created_at,updated_at,charged_points,refunded_points)
-			VALUES ($1,'00000000-0000-4000-8000-999999999999',$2,$3,$4::jsonb,now()-$5::interval,now(),0,0)`,
+			VALUES ($1,'00000000-0000-4000-8000-999999999999',$2,$3,$4::jsonb,now()-$5::interval,now()-$5::interval,0,0)`,
 			id, tc.status, tc.capability, snapshot, age); err != nil {
 			t.Fatal(err)
 		}

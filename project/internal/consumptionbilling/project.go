@@ -281,7 +281,6 @@ func Project(e wallet.BillingEvidence, kind string) *wallet.ConsumptionBilling {
 			addRate(&t, "输入（含缓存）", rule.Per1000000Input, "百万 Token", false)
 			addRate(&t, "输出", rule.Per1000000Output, "百万 Token", false)
 		} else {
-			rule = rule.MillionTokenRates()
 			for _, part := range []struct{ label, value string }{{"未缓存输入", rule.Per1000000UncachedInput}, {"输出", rule.Per1000000Output}, {"缓存读取", rule.Per1000000CacheRead}, {"缓存写入", rule.Per1000000CacheWrite}} {
 				addRate(&t, part.label, part.value, "百万 Token", false)
 			}

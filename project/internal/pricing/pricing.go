@@ -9,7 +9,6 @@ import (
 	"math/big"
 	"reflect"
 	"regexp"
-	"strings"
 	"time"
 
 	"ai-drama-studio-server/internal/wallet"
@@ -33,20 +32,15 @@ const (
 )
 
 // Rule contains CUSTOMER prices in points (not upstream costs). In split token
-// rules an omitted cache rate is skipped; an explicit "0" is a known zero rate. Prices
-// have at most six fractional places, except explicit two-rate per-million
-// prices, which retain up to fourteen fractional places for exact markup.
-// Historical token prices use four separate per-thousand rates.
+// rules an omitted cache rate is skipped. Token prices are per million and
+// retain up to fourteen fractional places for exact markup.
+
 // The ledger-only Tiered marker has no local prices.
 type Rule struct {
 	Unit                    Unit            `json:"unit"`
 	PerRequest              string          `json:"per_request,omitempty"`
 	PerImage                string          `json:"per_image,omitempty"`
 	PerSecond               string          `json:"per_second,omitempty"`
-	Per1000UncachedInput    string          `json:"per_1000_uncached_input,omitempty"`
-	Per1000Output           string          `json:"per_1000_output,omitempty"`
-	Per1000CacheRead        string          `json:"per_1000_cache_read,omitempty"`
-	Per1000CacheWrite       string          `json:"per_1000_cache_write,omitempty"`
 	Per1000000UncachedInput string          `json:"per_1000000_uncached_input,omitempty"`
 	Per1000000CacheRead     string          `json:"per_1000000_cache_read,omitempty"`
 	Per1000000CacheWrite    string          `json:"per_1000000_cache_write,omitempty"`
@@ -57,31 +51,26 @@ type Rule struct {
 	submissionFee           string          // Resolved per-request surcharge, never persisted.
 }
 
-// IsTiered reports whether r is a ledger-only marker with no local rates.
-func (r Rule) IsTiered() bool { return r == (Rule{Unit: Tiered}) }
-
-// MillionTokenRates converts a legacy four-rate rule without changing its value.
-// Historical rules remain readable and are never rewritten in place.
-func (r Rule) MillionTokenRates() Rule {
-	if r.Unit != Token || r.Per1000UncachedInput == "" || r.Per1000000UncachedInput != "" {
+// NormalizeTokenPrices prepares an operator's token tariff for storage.
+// Non-token rules and conflicting input fields are left for validation.
+func (r Rule) NormalizeTokenPrices() Rule {
+	if r.Unit != Token || r.Per1000000Input != "" && r.Per1000000UncachedInput != "" {
 		return r
 	}
-	convert := func(value string) string {
-		if value == "" {
-			return ""
-		}
-		n, ok := new(big.Rat).SetString(value)
-		if !ok {
-			return ""
-		}
-		n.Mul(n, big.NewRat(1000, 1))
-		return strings.TrimRight(strings.TrimRight(n.FloatString(14), "0"), ".")
+	if r.Per1000000Input != "" {
+		r.Per1000000UncachedInput = r.Per1000000Input
+		r.Per1000000Input = ""
 	}
-	r.Per1000000UncachedInput, r.Per1000000Output = convert(r.Per1000UncachedInput), convert(r.Per1000Output)
-	r.Per1000000CacheRead, r.Per1000000CacheWrite = convert(r.Per1000CacheRead), convert(r.Per1000CacheWrite)
-	r.Per1000UncachedInput, r.Per1000Output, r.Per1000CacheRead, r.Per1000CacheWrite = "", "", "", ""
+	for _, field := range []*string{&r.Per1000000UncachedInput, &r.Per1000000Output, &r.Per1000000CacheRead, &r.Per1000000CacheWrite} {
+		if *field == "" {
+			*field = "0"
+		}
+	}
 	return r
 }
+
+// IsTiered reports whether r is a ledger-only marker with no local rates.
+func (r Rule) IsTiered() bool { return r == (Rule{Unit: Tiered}) }
 
 // IsFourRateMillionToken identifies split token pricing. The two independent
 // cache rates are optional; the uncached input and output rates are required.
@@ -195,13 +184,13 @@ func validRule(r Rule) bool {
 	}
 	switch r.Unit {
 	case Request:
-		return r.PerRequest != "" && r.PerImage == "" && r.PerSecond == "" && r.Per1000UncachedInput == "" && r.Per1000Output == "" && r.Per1000CacheRead == "" && r.Per1000CacheWrite == ""
+		return r.PerRequest != "" && r.PerImage == "" && r.PerSecond == ""
 	case Image:
-		return r.PerImage != "" && r.PerRequest == "" && r.PerSecond == "" && r.Per1000UncachedInput == "" && r.Per1000Output == "" && r.Per1000CacheRead == "" && r.Per1000CacheWrite == ""
+		return r.PerImage != "" && r.PerRequest == "" && r.PerSecond == ""
 	case Second:
-		return r.PerSecond != "" && r.PerRequest == "" && r.PerImage == "" && r.Per1000UncachedInput == "" && r.Per1000Output == "" && r.Per1000CacheRead == "" && r.Per1000CacheWrite == ""
+		return r.PerSecond != "" && r.PerRequest == "" && r.PerImage == ""
 	case Token:
-		return r.PerRequest == "" && r.PerImage == "" && r.PerSecond == "" && r.Per1000UncachedInput != "" && r.Per1000Output != ""
+		return false
 	default:
 		return false
 	}
@@ -242,14 +231,12 @@ func Calculate(r Rule, u Usage) (wallet.Amount, error) {
 			items = []chargeItem{{u.UncachedInput, r.Per1000000UncachedInput, 1_000_000}, {u.Output, r.Per1000000Output, 1_000_000},
 				{u.CacheRead, r.Per1000000CacheRead, 1_000_000}, {u.CacheWrite, r.Per1000000CacheWrite, 1_000_000}}
 		} else if r.IsTwoRateToken() {
+			// The dimensions must still fit in a total token count.
 			input := u.UncachedInput + u.CacheRead
 			if input < u.UncachedInput || input+u.CacheWrite < input {
 				return wallet.Amount{}, ErrUsage
 			}
-			items = []chargeItem{{input + u.CacheWrite, r.Per1000000Input, 1_000_000}, {u.Output, r.Per1000000Output, 1_000_000}}
-		} else {
-			items = []chargeItem{{u.UncachedInput, r.Per1000UncachedInput, 1000}, {u.Output, r.Per1000Output, 1000},
-				{u.CacheRead, r.Per1000CacheRead, 1000}, {u.CacheWrite, r.Per1000CacheWrite, 1000}}
+			items = []chargeItem{{u.UncachedInput, r.Per1000000Input, 1_000_000}, {u.Output, r.Per1000000Output, 1_000_000}}
 		}
 	}
 	for _, item := range items {

@@ -4,14 +4,14 @@ import { currentModelPriceEstimate, displayPriceRate, listingPriceSummary, newMo
 
 test('catalog preview uses one comparable group and updates with markup before saving', () => {
   const selection = { price: { catalog_price: {} }, catalogModel: { billing_unit: 'token', upstream_spec: {}, channel_prices: [
-    { group: 'missing-output', usd_rates: { per_1000_uncached_input: '0.1' } },
-    { group: 'b', usd_rates: { per_1000_uncached_input: '2', per_1000_output: '6' } },
-    { group: 'a', usd_rates: { per_1000_uncached_input: '1', per_1000_output: '4', per_1000_cache_read: '0' } },
+    { group: 'missing-output', usd_rates: { per_1000000_uncached_input: '0.1' } },
+    { group: 'b', usd_rates: { per_1000000_uncached_input: '2', per_1000000_output: '6' } },
+    { group: 'a', usd_rates: { per_1000000_uncached_input: '1', per_1000000_output: '4', per_1000000_cache_read: '0' } },
   ] } }
   assert.deepEqual(newModelPriceEstimate(selection, '25'), [
-    { field: 'per_1000_uncached_input', upstream: 1, estimated: 1.25 },
-    { field: 'per_1000_output', upstream: 4, estimated: 5 },
-    { field: 'per_1000_cache_read', upstream: 0, estimated: 0 },
+    { field: 'per_1000000_uncached_input', upstream: 1, estimated: 1.25 },
+    { field: 'per_1000000_output', upstream: 4, estimated: 5 },
+    { field: 'per_1000000_cache_read', upstream: 0, estimated: 0 },
   ])
   assert.equal(newModelPriceEstimate(selection, '50')[0].estimated, 1.5)
   assert.deepEqual(newModelPriceEstimate(selection, ''), [])
@@ -43,10 +43,10 @@ test('table leaves tiered prices to usage settlement rather than treating the ed
 })
 
 test('listing displays the saved token tariff per million, independent of preview and legacy markup', () => {
-  const pricing_rule = { unit: 'token', per_1000_uncached_input: '0.000352', per_1000_output: '0.001760',
-    per_1000_cache_read: '0', per_1000_cache_write: 'unknown' }
+  const pricing_rule = { unit: 'token', per_1000000_uncached_input: '0.352', per_1000000_output: '1.76',
+    per_1000000_cache_read: '0', per_1000000_cache_write: 'unknown' }
   const offering = { current_configuration_revision: 1, pricing_rule,
-    aicost_billing: { markup_percent: '10', points_per_usd: '7.2' }, price_preview: { points_per_yuan: '1', upstream_rates: { unit: 'token', per_1000_uncached_input: '200' } } }
+    aicost_billing: { markup_percent: '10', points_per_usd: '7.2' }, price_preview: { points_per_yuan: '1', upstream_rates: { unit: 'token', per_1000000_uncached_input: '200000' } } }
   const { unitLabel, rates } = listingPriceSummary(offering)
   assert.equal(unitLabel, '积分 / 百万 Token')
   assert.deepEqual(rates, [
@@ -55,9 +55,9 @@ test('listing displays the saved token tariff per million, independent of previe
 })
 
 test('display conversion preserves exact decimal rates and leaves non-token units alone', () => {
-  assert.equal(displayPriceRate('per_1000_cache_read', '0.000000000012345678901'), '0.000000012345678901')
-  assert.equal(displayPriceRate('per_1000_cache_write', '0'), '0')
-  assert.equal(displayPriceRate('per_1000_output', undefined), undefined)
+  assert.equal(displayPriceRate('per_1000000_cache_read', '0.000000000012345678901'), '0.000000000012345678901')
+  assert.equal(displayPriceRate('per_1000000_cache_write', '0'), '0')
+  assert.equal(displayPriceRate('per_1000000_output', undefined), undefined)
   assert.equal(displayPriceRate('per_image', '0.000016'), '0.000016')
   assert.equal(displayPriceRate('tiered_sample', 1.5), 1.5)
 })

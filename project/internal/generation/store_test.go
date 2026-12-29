@@ -235,7 +235,7 @@ func TestPostpayTokenTextHoldsOnePoint(t *testing.T) {
 			admissionSchemaStep(false, false, true),
 			rowStep("public.model_offerings", testOffering),
 			rowStep("public.user_activation_entitlements", time.Now()),
-			rowStep("FOR SHARE OF p,c,t", testPrice, testOffering, []byte(`{"unit":"token","per_1000_uncached_input":"1","per_1000_output":"2","per_1000_cache_read":"0","per_1000_cache_write":"0"}`), "scope"),
+			rowStep("FOR SHARE OF p,c,t", testPrice, testOffering, []byte(`{"unit":"token","per_1000000_uncached_input":"1000","per_1000000_output":"2000","per_1000000_cache_read":"0","per_1000000_cache_write":"0"}`), "scope"),
 			rowStep("WITH eligible AS", "upstream-text", testReview, "scope", []byte(`{}`), "99.000000", []byte(`{}`), models.PriceSource{PriceMultiplier: "2"}),
 			walletFundingStep(t, "1", balance),
 		)
@@ -315,7 +315,7 @@ func TestPostpayRejectsNonpositiveWalletBeforeDispatchIntent(t *testing.T) {
 			admissionSchemaStep(false, false, true),
 			rowStep("public.model_offerings", testOffering),
 			admissionTimeStep(key, time.Now()),
-			rowStep("FOR SHARE OF p,c,t", testPrice, testOffering, []byte(`{"unit":"token","per_1000_uncached_input":"1","per_1000_output":"2","per_1000_cache_read":"0","per_1000_cache_write":"0"}`), "scope"),
+			rowStep("FOR SHARE OF p,c,t", testPrice, testOffering, []byte(`{"unit":"token","per_1000000_uncached_input":"1000","per_1000000_output":"2000","per_1000000_cache_read":"0","per_1000000_cache_write":"0"}`), "scope"),
 			rowStep("WITH eligible AS", "upstream-text", testReview, "scope", []byte(`{}`), "99.000000", []byte(`{}`), models.PriceSource{PriceMultiplier: "2"}),
 		)
 		if key != "" {

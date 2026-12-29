@@ -57,7 +57,7 @@ func TestPublicCatalogProjectsPinnedPriceWithoutSupplierDetails(t *testing.T) {
 		db := &publicPriceDB{activated: activated, rows: &reviewTestRows{rows: [][]any{{
 			reviewedOfferingUUID, "public-text", "a.i.cost Text", "来自 AICOST 渠道，支持长文摘要；成本 0.3 元\n说明 https://example.test/private", "text",
 			[]byte(`{"details":{"notice":"supplier billing rates"}}`), "token", "上游账单公式：group_ratios", "9.999999",
-			[]byte(`{"unit":"token","per_1000_uncached_input":"0.000001","per_1000_output":"123.450678","per_1000_cache_read":"0"}`),
+			[]byte(`{"unit":"token","per_1000000_uncached_input":"0.001","per_1000000_output":"123450.678","per_1000000_cache_read":"0"}`),
 			time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC), []byte(`{"text_wire_protocol":"anthropic_messages"}`), false, "Claude.Color", "claude-private", []byte(nil), (*string)(nil),
 		}}}}
 		items, err := NewPublicStore(db).ListPublic(context.Background(), "platform-key", map[string]bool{reviewedOfferingUUID: true}, time.Now())
@@ -131,11 +131,11 @@ func TestPublicModesRequireExplicitReferenceImageCapability(t *testing.T) {
 func TestPublicCatalogPriceDoesNotGuessAmounts(t *testing.T) {
 	for _, tc := range []struct{ unit, rule, expected string }{
 		{"tiered", `{"unit":"tiered","billing_expr":"tier(large, p*0.4)"}`, TieredPublicRule},
-		{"token", `{"unit":"token","per_1000_output":"2","per_1000_output":"1"}`, TieredPublicRule},
-		{"token", `{"unit":"token","per_1000_uncached_input":"","per_1000_cache_read":"-1"}`, TieredPublicRule},
-		{"token", `{"unit":"token","per_1000_cache_write":"0.000003"}`, "每 100 万 Token 参考积分：缓存写入 0.003；按实际用量结算"},
-		{"token", `{"unit":"token","per_1000000_input":"0.104","per_1000000_output":"0.5200000052"}`, "每 100 万 Token 参考积分：输入（含缓存） 0.104，输出 0.5200000052；按实际用量结算"},
-		{"token", `{"unit":"token","per_1000000_input":"0.104","per_1000000_output":"0.52","per_1000_cache_write":"0"}`, TieredPublicRule},
+		{"token", `{"unit":"token","per_1000000_output":"2000","per_1000000_output":"1000"}`, TieredPublicRule},
+		{"token", `{"unit":"token","per_1000000_uncached_input":"","per_1000000_cache_read":"-1"}`, TieredPublicRule},
+		{"token", `{"unit":"token","per_1000000_cache_write":"0.003"}`, TieredPublicRule},
+		{"token", `{"unit":"token","per_1000000_input":"0.104","per_1000000_output":"0.5200000052"}`, "每 100 万 Token 参考积分：未缓存输入 0.104，输出 0.5200000052；按实际用量结算"},
+		{"token", `{"unit":"token","per_1000000_input":"0.104","per_1000000_output":"0.52","per_1000000_cache_write":"0"}`, TieredPublicRule},
 		{"second", `{"unit":"second","per_second":"0.010101"}`, "约 0.010101 积分 / 秒；按实际用量结算"},
 		{"request", `{"unit":"request","per_request":"x*3"}`, TieredPublicRule},
 	} {

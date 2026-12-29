@@ -367,10 +367,6 @@ export interface PricingRule {
   per_request?: string
   per_image?: string
   per_second?: string
-  per_1000_uncached_input?: string
-  per_1000_output?: string
-  per_1000_cache_read?: string
-  per_1000_cache_write?: string
   per_1000000_uncached_input?: string
   per_1000000_cache_read?: string
   per_1000000_cache_write?: string

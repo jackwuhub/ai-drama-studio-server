@@ -29,19 +29,6 @@ func matchObservedText(o *observedGeneration, u *textstream.Usage, rule pricing.
 		o.Usage.Output = uint64(*o.OutputTokens)
 		o.UsageUnavailable = false
 	}
-	if rule.IsTwoRateToken() {
-		// Use the original prompt count once. Cache details do not take part
-		// in the two-field tariff.
-		input := o.InputTokens
-		if u.UncachedPrompt != nil { // Native Messages reports uncached input as input_tokens.
-			input = u.UncachedPrompt
-		}
-		if input != nil && *input >= 0 {
-			o.Usage.UncachedInput = uint64(*input)
-			o.UsageUnavailable = false
-		}
-		return
-	}
 	var envelope struct {
 		Prompt map[string]json.RawMessage `json:"prompt_tokens_details"`
 	}
@@ -67,10 +54,10 @@ func matchObservedText(o *observedGeneration, u *textstream.Usage, rule pricing.
 		if read > input-write {
 			read, write, readOK, writeOK, readInvalid, writeInvalid = 0, 0, false, false, true, true
 		}
-		// An aggregate input count without cache metadata cannot be
-		// represented as uncached. Output and independent cache evidence
-		// are still usable.
-		if !readInvalid && !writeInvalid && (readOK || writeOK) {
+		// Missing cache fields contribute zero. Match each available
+		// dimension without discarding a reported input total.
+		// Invalid or overlapping counts cannot establish ordinary input.
+		if !readInvalid && !writeInvalid {
 			o.Usage.UncachedInput = input - read - write
 			o.UsageUnavailable = false
 		}

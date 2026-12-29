@@ -298,7 +298,7 @@ func TestRecordTextPublicationEvidence(t *testing.T) {
 		{name: "different catalog specification", constraints: constraints, mutate: func(row []any) { row[21] = false }},
 		{name: "different price rule", constraints: constraints, mutate: func(row []any) {
 			modified := rule
-			modified.Per1000Output = "99"
+			modified.Per1000000Output = "99"
 			row[12], _ = json.Marshal(modified)
 		}},
 	} {

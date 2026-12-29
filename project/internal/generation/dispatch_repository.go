@@ -100,7 +100,8 @@ func (r repository) pendingDispatchLaneForScopes(ctx context.Context, after, lan
 		 AND ((` + dispatchStatementPricedSQL + ` AND j.due_points IS NULL
 		   AND NOT EXISTS (SELECT 1 FROM public.xiaoxiao_statement_confirmations f WHERE f.call_id=c.id)
 		   AND NOT EXISTS (SELECT 1 FROM public.wallet_ledger l WHERE l.user_id=j.user_id AND l.source_id=j.id AND l.entry_type='generation_charge'))
-		  OR (NOT ` + dispatchStatementPricedSQL + ` AND (` + dispatchResponsePricedSQL + `) AND ` + pendingCacheSQL + ` IS NOT TRUE))`
+		  OR (NOT ` + dispatchStatementPricedSQL + ` AND (` + dispatchResponsePricedSQL + `) AND ` + pendingCacheSQL + ` IS NOT TRUE))
+		 AND c.observed_result->>'usage_unavailable' IS DISTINCT FROM 'true'`
 		limit = billingBatchSize
 	case statementBillLane:
 		filter = ` AND NOT ` + aicostFrozenSQL + ` AND ((` + dispatchStatementPricedSQL + `

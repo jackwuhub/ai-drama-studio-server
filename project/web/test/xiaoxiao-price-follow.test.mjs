@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { readFileSync } from 'node:fs'
 import { validXiaoxiaoMarkup } from '../src/modules/model-diagnostics/statement-price.ts'
-import { omitBlankCacheRates } from '../src/modules/model-diagnostics/token-price.ts'
+import { normalizeTokenPrices } from '../src/modules/model-diagnostics/token-price.ts'
 import { publicationBlocker } from '../src/modules/model-diagnostics/pricing.ts'
 import { xiaoxiaoDraftVideoInputs, xiaoxiaoProtocolChoices, xiaoxiaoVideoContract, xiaoxiaoVideoContractFields, xiaoxiaoVideoContractInputs, xiaoxiaoVideoTestInputIssue } from '../src/modules/model-diagnostics/xiaoxiao-catalog.ts'
 
@@ -28,19 +28,15 @@ test('platform configuration uses operator reference prices and percentage marku
   const modal = read('../src/modules/model-diagnostics/ModelOperationsPage.vue')
   const editor = read('../src/modules/model-diagnostics/PlatformPriceEditor.vue')
   assert.match(modal, /加价百分比/)
-  assert.match(modal, /price_mode: aicost\.value \? 'platform_manual' as const : 'follow' as const,[\s\S]*pricing_rule: omitBlankCacheRates\(fixedRule[\s\S]*markup_percent: markupInput/)
+  assert.match(modal, /price_mode: aicost\.value \? 'platform_manual' as const : 'follow' as const,[\s\S]*pricing_rule: normalizeTokenPrices\(fixedRule[\s\S]*markup_percent: markupInput/)
   assert.doesNotMatch(modal, /xiaoxiaoCatalogPriceEvidence|xiaoxiaoPriceFollow/)
   assert.match(editor, /上游参考价（元）/)
 })
 
-test('omitted cache prices stay absent and explicit zero survives price submission', () => {
-  const legacy = {unit:'token', per_1000_uncached_input:'1', per_1000_output:'2', per_1000_cache_read:'', per_1000_cache_write:'0'}
-  const current = {unit:'token', per_1000000_uncached_input:'1', per_1000000_output:'2', per_1000000_cache_read:'0.00', per_1000000_cache_write:''}
-  assert.deepEqual(omitBlankCacheRates(legacy), {unit:'token', per_1000_uncached_input:'1', per_1000_output:'2', per_1000_cache_write:'0'})
-  assert.deepEqual(omitBlankCacheRates(current), {unit:'token', per_1000000_uncached_input:'1', per_1000000_output:'2', per_1000000_cache_read:'0.00'})
-  assert.equal(legacy.per_1000_cache_read, '')
-  const twoRate = {unit:'token', per_1000000_input:'1', per_1000000_output:'2'}
-  assert.deepEqual(omitBlankCacheRates(twoRate), twoRate)
+test('all missing token prices are saved as zero per million', () => {
+  const current = { unit: 'token', per_1000000_uncached_input: '1', per_1000000_output: '2', per_1000000_cache_read: '0.00', per_1000000_cache_write: '' }
+  assert.deepEqual(normalizeTokenPrices(current), { ...current, per_1000000_cache_write: '0' })
+  assert.deepEqual(normalizeTokenPrices({ unit: 'token' }), { unit: 'token', per_1000000_uncached_input: '0', per_1000000_output: '0', per_1000000_cache_read: '0', per_1000000_cache_write: '0' })
 })
 
 test('Xiaoxiao listing remains available without catalog pricing or connectivity', () => {

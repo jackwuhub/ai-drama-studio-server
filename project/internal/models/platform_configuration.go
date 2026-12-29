@@ -12,6 +12,7 @@ const AICostPlatformManualPrice = "platform_manual"
 // PlatformPriceTerms keeps only route identity in the price record. Rates are
 // supplied by the operator and never derived from a supplier specification.
 func PlatformPriceTerms(current CurrentConfiguration, rule pricing.Rule, snapshot, model string) (CurrentConfiguration, error) {
+	rule = rule.NormalizeTokenPrices()
 	if validateListingRule(rule) != nil || !validCatalogUUID(snapshot) || model == "" {
 		return CurrentConfiguration{}, ErrCatalogInput
 	}
@@ -45,6 +46,7 @@ func PlatformPriceTerms(current CurrentConfiguration, rule pricing.Rule, snapsho
 // PlatformReferencePriceTerms applies the operator's percentage to the
 // manually entered upstream reference tariff. No catalog quote is consulted.
 func PlatformReferencePriceTerms(current CurrentConfiguration, base pricing.Rule, markup, snapshot, model, scope string) (CurrentConfiguration, error) {
+	base = base.NormalizeTokenPrices()
 	percent, ok := normalizeXiaoxiaoMarkup(markup)
 	if !ok {
 		return CurrentConfiguration{}, ErrCatalogInput

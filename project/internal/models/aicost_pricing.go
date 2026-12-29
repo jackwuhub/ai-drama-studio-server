@@ -428,21 +428,20 @@ func (p AICostUSDPricing) appendUSDRates(rates map[string]string) {
 		rates["per_second"] = aicostUSDDecimal(p.fixed)
 	case pricing.Token:
 		for field, rate := range map[string]*big.Rat{
-			"per_1000_uncached_input": p.input,
-			"per_1000_output":         p.output,
-			"per_1000_cache_read":     p.cacheRead,
-			"per_1000_cache_write":    p.cacheWrite,
+			"per_1000000_uncached_input": p.input,
+			"per_1000000_output":         p.output,
+			"per_1000000_cache_read":     p.cacheRead,
+			"per_1000000_cache_write":    p.cacheWrite,
 		} {
 			if rate != nil {
-				rates[field] = aicostUSDDecimal(new(big.Rat).Mul(rate, big.NewRat(1000, 1)))
+				rates[field] = aicostUSDDecimal(new(big.Rat).Mul(rate, big.NewRat(1_000_000, 1)))
 			}
 		}
 	}
 }
 
 func aicostUSDDecimal(rate *big.Rat) string {
-	// Up to three ratios have at most 58 fractional digits each. At the preview
-	// denominator, converting to per 1,000 tokens adds at most three digits.
+	// Up to three ratios have at most 58 fractional digits each. Token rates are expressed per million tokens.
 	return strings.TrimRight(strings.TrimRight(rate.FloatString(177), "0"), ".")
 }
 
@@ -517,12 +516,12 @@ func (p AICostUSDPricing) pricingRuleForEstimate(uplift *big.Rat, roundEstimate 
 	case pricing.Second:
 		prices = append(prices, dimension{usd: p.fixed, points: &rule.PerSecond})
 	case pricing.Token:
-		rate.Mul(rate, big.NewRat(1000, 1))
+		rate.Mul(rate, big.NewRat(1_000_000, 1))
 		prices = append(prices,
-			dimension{usd: p.input, points: &rule.Per1000UncachedInput},
-			dimension{usd: p.output, points: &rule.Per1000Output},
-			dimension{usd: p.cacheRead, points: &rule.Per1000CacheRead, optional: true},
-			dimension{usd: p.cacheWrite, points: &rule.Per1000CacheWrite, optional: true},
+			dimension{usd: p.input, points: &rule.Per1000000UncachedInput},
+			dimension{usd: p.output, points: &rule.Per1000000Output},
+			dimension{usd: p.cacheRead, points: &rule.Per1000000CacheRead, optional: true},
+			dimension{usd: p.cacheWrite, points: &rule.Per1000000CacheWrite, optional: true},
 		)
 	default:
 		return pricing.Rule{}, ErrAICostPricing
@@ -536,7 +535,11 @@ func (p AICostUSDPricing) pricingRuleForEstimate(uplift *big.Rat, roundEstimate 
 			return pricing.Rule{}, fmt.Errorf("%w: missing catalog dimension", ErrAICostPoints)
 		}
 		points := new(big.Rat).Mul(price.usd, rate)
-		micro := new(big.Rat).Mul(points, big.NewRat(1_000_000, 1))
+		scale := int64(1_000_000)
+		if p.unit == pricing.Token {
+			scale = 1_000_000_000
+		}
+		micro := new(big.Rat).Mul(points, big.NewRat(scale, 1))
 		if !micro.IsInt() {
 			if !roundEstimate {
 				return pricing.Rule{}, fmt.Errorf("%w: exceeds six decimal places", ErrAICostPoints)
@@ -545,14 +548,18 @@ func (p AICostUSDPricing) pricingRuleForEstimate(uplift *big.Rat, roundEstimate 
 			// amount and truncates only at the wallet precision boundary.
 			units := new(big.Int).Quo(micro.Num(), micro.Denom())
 			units.Add(units, big.NewInt(1))
-			points.SetFrac(units, big.NewInt(1_000_000))
+			points.SetFrac(units, big.NewInt(scale))
 		}
-		*price.points = points.FloatString(6)
+		if p.unit == pricing.Token {
+			*price.points = strings.TrimRight(strings.TrimRight(points.FloatString(9), "0"), ".")
+		} else {
+			*price.points = points.FloatString(6)
+		}
 	}
 	if err := validateListingRule(rule); err != nil {
 		return pricing.Rule{}, fmt.Errorf("%w: exceeds platform price bounds", ErrAICostPoints)
 	}
-	return rule.MillionTokenRates(), nil
+	return rule, nil
 }
 
 func validateListingRule(rule pricing.Rule) error {

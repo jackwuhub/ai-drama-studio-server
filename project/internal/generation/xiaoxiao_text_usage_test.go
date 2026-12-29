@@ -21,7 +21,7 @@ func TestXiaoxiaoHaikuTextResponseUsage(t *testing.T) {
 	d := dispatchRecord{Scope: models.XiaoxiaoCatalogScope, Model: model, Capability: "text"}
 	contract := dispatchContract{BillingMode: models.BillingResponseUsage, ResponseUnit: pricing.Token}
 	two := pricing.Rule{Unit: pricing.Token, Per1000000Input: "0.104", Per1000000Output: "0.52"}
-	four := pricing.Rule{Unit: pricing.Token, Per1000UncachedInput: "1", Per1000Output: "2", Per1000CacheRead: "3", Per1000CacheWrite: "4"}
+	four := pricing.Rule{Unit: pricing.Token, Per1000000UncachedInput: "1000", Per1000000Output: "2000", Per1000000CacheRead: "3000", Per1000000CacheWrite: "4000"}
 	whole := pricing.Usage{UncachedInput: 281, Output: 3}
 	output := pricing.Usage{Output: 3}
 	split := pricing.Usage{UncachedInput: 17, Output: 3, CacheRead: 85, CacheWrite: 179}
@@ -29,18 +29,18 @@ func TestXiaoxiaoHaikuTextResponseUsage(t *testing.T) {
 		name, fields string
 		two, four    pricing.Usage // zero value in this fixture means not billable
 	}{
-		{"no split", validTotals, whole, output},
+		{"no split", validTotals, whole, whole},
 		{"explicitly no cache", validTotals + `,"prompt_tokens_details":{"cached_tokens":0}`, whole, whole},
-		{"partitioned input", validTotals + `,"prompt_tokens_details":{"cached_tokens":85,"cached_creation_tokens":179}`, whole, split},
-		{"missing combined total", `"prompt_tokens":281,"completion_tokens":3`, whole, output},
-		{"overlapping cache detail", validTotals + `,"prompt_tokens_details":{"cached_tokens":85,"cache_write_tokens":197}`, whole, output},
-		{"conflicting cache aliases", validTotals + `,"prompt_tokens_details":{"cached_tokens":85,"cache_write_tokens":179,"cached_creation_tokens":178}`, whole, pricing.Usage{Output: 3, CacheRead: 85}},
-		{"malformed first write alias", validTotals + `,"prompt_tokens_details":{"cached_tokens":85,"cache_write_tokens":"bad","cached_creation_tokens":179}`, whole, pricing.Usage{Output: 3, CacheRead: 85}},
-		{"malformed cache detail", validTotals + `,"prompt_tokens_details":{"cached_tokens":"unavailable"}`, whole, output},
+		{"partitioned input", validTotals + `,"prompt_tokens_details":{"cached_tokens":85,"cached_creation_tokens":179}`, pricing.Usage{UncachedInput: 17, Output: 3}, split},
+		{"missing combined total", `"prompt_tokens":281,"completion_tokens":3`, whole, whole},
+		{"overlapping cache detail", validTotals + `,"prompt_tokens_details":{"cached_tokens":85,"cache_write_tokens":197}`, output, output},
+		{"conflicting cache aliases", validTotals + `,"prompt_tokens_details":{"cached_tokens":85,"cache_write_tokens":179,"cached_creation_tokens":178}`, output, pricing.Usage{Output: 3, CacheRead: 85}},
+		{"malformed first write alias", validTotals + `,"prompt_tokens_details":{"cached_tokens":85,"cache_write_tokens":"bad","cached_creation_tokens":179}`, output, pricing.Usage{Output: 3, CacheRead: 85}},
+		{"malformed cache detail", validTotals + `,"prompt_tokens_details":{"cached_tokens":"unavailable"}`, output, output},
 		{"conflicting combined total", `"prompt_tokens":281,"completion_tokens":3,"total_tokens":285`, pricing.Usage{}, pricing.Usage{}},
 		{"missing input", `"completion_tokens":3,"prompt_tokens_details":{"cached_tokens":85}`, output, pricing.Usage{Output: 3, CacheRead: 85}},
 		{"unbounded cache count", `"completion_tokens":3,"prompt_tokens_details":{"cached_tokens":18446744073709551615}`, output, output},
-		{"missing output", `"prompt_tokens":281,"total_tokens":284`, pricing.Usage{UncachedInput: 281}, pricing.Usage{}},
+		{"missing output", `"prompt_tokens":281,"total_tokens":284`, pricing.Usage{UncachedInput: 281}, pricing.Usage{UncachedInput: 281}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			reply := `{"object":"chat.completion","model":"` + model + `","choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{` + tc.fields + `}}`
@@ -66,12 +66,12 @@ func TestXiaoxiaoHaikuTextResponseUsage(t *testing.T) {
 			for _, plan := range []struct {
 				rule pricing.Rule
 				want pricing.Usage
-			}{{two, tc.two}, {four, tc.four}} {
+			}{{two, tc.four}, {four, tc.four}} {
 				o, err := synchronousObservation(d, contract, plan.rule, upstreammedia.ImageResult{}, text, false)
 				if err != nil || o == nil || o.Usage != plan.want || o.UsageUnavailable != (plan.want == pricing.Usage{}) {
 					t.Fatalf("observation=%+v error=%v want=%+v", o, err, plan.want)
 				}
-				if (o.InputTokens != nil) != (tc.two.UncachedInput == 281) || (o.OutputTokens != nil) != (tc.two.Output == 3) {
+				if (o.InputTokens != nil) != (strings.Contains(tc.fields, `"prompt_tokens"`) && tc.name != "conflicting combined total") || (o.OutputTokens != nil) != (tc.two.Output == 3) {
 					t.Fatalf("reported counters do not match available fields: %+v", o)
 				}
 				if plan.rule.IsTwoRateToken() && plan.want == whole {

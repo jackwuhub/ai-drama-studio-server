@@ -33,7 +33,7 @@ export function createMockApi(domain: Domain, { canRevealAdminKeys = true } = {}
   const catalog: Pick<UpstreamCatalog, 'text' | 'image' | 'video'> = {
     text: [{
       model_id: 'demo-text', capability: 'text', billing_unit: 'token',
-      channel_prices: [{ group: 'standard', group_ratio: '1', usd_rates: { per_1000_uncached_input: '0.004', per_1000_output: '0.012', per_1000_cache_read: '0.002', per_1000_cache_write: '0.004' } }],
+      channel_prices: [{ group: 'standard', group_ratio: '1', usd_rates: { per_1000000_uncached_input: '4', per_1000000_output: '12', per_1000000_cache_read: '2', per_1000000_cache_write: '4' } }],
       upstream_spec: { model_name: 'demo-text', model_type: 'language', quota_type: 0, model_ratio: 2, completion_ratio: 3, cache_ratio: 0.5, create_cache_ratio: 1, enable_groups: ['standard'], group_ratios: { standard: 1 } },
     }, {
       model_id: 'demo-tiered', capability: 'text', billing_unit: 'tiered',
@@ -60,7 +60,7 @@ export function createMockApi(domain: Domain, { canRevealAdminKeys = true } = {}
   let snapshotId = 'snapshot-demo'
   let upstreamMarkup = { markup_percent: '50', price_multiplier: '1.5' }
   const offerings: UpstreamOffering[] = [
-    { source_snapshot_id: snapshotId, offering_id: '00000000-0000-4000-8000-000000000101', public_model_id: 'demo-text', model_id: 'demo-text', display_name: '示例文字模型', capability: 'text', status: 'draft', available: false, version: 2, group: 'standard', pricing_rule: { unit: 'token', per_1000_uncached_input: '0.01', per_1000_output: '0.02', per_1000_cache_read: '0.005', per_1000_cache_write: '0.01' }, test_passed: 4, test_total: 5 },
+    { source_snapshot_id: snapshotId, offering_id: '00000000-0000-4000-8000-000000000101', public_model_id: 'demo-text', model_id: 'demo-text', display_name: '示例文字模型', capability: 'text', status: 'draft', available: false, version: 2, group: 'standard', pricing_rule: { unit: 'token', per_1000000_uncached_input: '10', per_1000000_output: '20', per_1000000_cache_read: '5', per_1000000_cache_write: '10' }, test_passed: 4, test_total: 5 },
     { source_snapshot_id: snapshotId, offering_id: '00000000-0000-4000-8000-000000000102', public_model_id: 'demo-image', model_id: 'demo-image', display_name: '示例图片模型', capability: 'image_generation', status: 'draft', available: false, version: 1, group: 'standard', pricing_rule: { unit: 'request', per_request: '1' }, test_passed: 0, test_total: 0 },
     { source_snapshot_id: snapshotId, offering_id: '00000000-0000-4000-8000-000000000103', public_model_id: 'gpt-image-2', model_id: 'gpt-image-2', display_name: 'GPT Image 2', capability: 'image_generation', status: 'draft', available: false, version: 1, group: 'standard', pricing_rule: { unit: 'request', per_request: '0.6' }, test_passed: 0, test_total: 0 },
   ]
@@ -549,10 +549,10 @@ export function createMockApi(domain: Domain, { canRevealAdminKeys = true } = {}
         const quote = buildQuoteSpec(item)
         const price = item.pricing_rule!
         const tokenRates = [
-          ['未缓存输入', price.per_1000_uncached_input], ['输出', price.per_1000_output],
-          ['缓存读取', price.per_1000_cache_read], ['缓存写入', price.per_1000_cache_write],
+          ['未缓存输入', price.per_1000000_uncached_input], ['输出', price.per_1000000_output],
+          ['缓存读取', price.per_1000000_cache_read], ['缓存写入', price.per_1000000_cache_write],
         ].flatMap(([label, rate]) => rate === undefined ? [] : [
-          `${label} ${formatPoints(parsePoints(rate) * 1000n).replace(/\.?0+$/, '')}`,
+          `${label} ${formatPoints(parsePoints(rate)).replace(/\.?0+$/, '')}`,
         ])
         return {
           id: item.public_model_id, name: item.display_name, capability: item.capability, description: item.public_description || undefined,
@@ -993,7 +993,7 @@ export function createMockApi(domain: Domain, { canRevealAdminKeys = true } = {}
       }
       if (!Number.isSafeInteger(billing.quota_per_usd) || billing.quota_per_usd <= 0) throw new Error('额度换算率须为正整数')
 
-      const rateField = { token: 'per_1000_uncached_input', request: 'per_request', second: 'per_second', image: 'per_image' } as const
+      const rateField = { token: 'per_1000000_uncached_input', request: 'per_request', second: 'per_second', image: 'per_image' } as const
       const channels = model.channel_prices ?? []
       const markups = Object.entries(billing.channel_markups ?? {})
       if (markups.some(([group, value]) => !channels.some(channel => channel.group === group) ||
@@ -1025,9 +1025,9 @@ export function createMockApi(domain: Domain, { canRevealAdminKeys = true } = {}
         return formatPoints((numerator + denominator - 1n) / denominator)
       }
       const rule = unit === 'tiered' ? { unit } : unit === 'token' ? {
-        unit, per_1000_uncached_input: convert(rates.per_1000_uncached_input),
-        per_1000_output: convert(rates.per_1000_output), per_1000_cache_read: convert(rates.per_1000_cache_read),
-        per_1000_cache_write: convert(rates.per_1000_cache_write),
+        unit, per_1000000_uncached_input: convert(rates.per_1000000_uncached_input),
+        per_1000000_output: convert(rates.per_1000000_output), per_1000000_cache_read: convert(rates.per_1000000_cache_read),
+        per_1000000_cache_write: convert(rates.per_1000000_cache_write),
       } : { unit, [rateField[unit]]: convert(rates[rateField[unit]]) }
       const savedBilling = {
         group, quota_per_usd: billing.quota_per_usd, evidence_reference: billing.evidence_reference,

@@ -65,22 +65,22 @@ func TestPlanAICostCatalogRepriceUnitChangeRemainsAdvisory(t *testing.T) {
 func TestPlanAICostCatalogRepriceTokenTupleAndStableTie(t *testing.T) {
 	snapshot := repriceSnapshot(AICostPrimaryScope, `{"model_name":"model","model_type":"language","quota_type":0,"enable_groups":["b","a"],"group_ratios":{"a":1,"b":1},"model_ratio":1,"completion_ratio":2,"cache_ratio":0.5}`)
 	scopes := []string{AICostPrimaryScope}
-	current := repriceFixture(pricing.Rule{Unit: pricing.Token, Per1000UncachedInput: "0.0022", Per1000Output: "0.0044", Per1000CacheRead: "0.0011"})
+	current := repriceFixture(pricing.Rule{Unit: pricing.Token, Per1000000UncachedInput: "2.2", Per1000000Output: "4.4", Per1000000CacheRead: "1.1"})
 	for i := 0; i < 10; i++ {
 		d := PlanAICostCatalogReprice(current, scopes, []CatalogRepriceSnapshot{snapshot})
-		if d.Status != CatalogRepriceUnchanged || d.Reference.Group != "a" || d.Reference.Rates["per_1000_output"] != "0.004" || d.Proposed.Per1000CacheWrite != "" {
+		if d.Status != CatalogRepriceUnchanged || d.Reference.Group != "a" || d.Reference.Rates["per_1000000_output"] != "4" || d.Proposed.Per1000000CacheWrite != "" {
 			t.Fatalf("unexpected tie, notification or invented cache price: %+v", d)
 		}
 	}
-	current = repriceFixture(pricing.Rule{Unit: pricing.Token, Per1000UncachedInput: "0.0022", Per1000Output: "0.0045", Per1000CacheRead: "0.0011"})
+	current = repriceFixture(pricing.Rule{Unit: pricing.Token, Per1000000UncachedInput: "2.2", Per1000000Output: "4.5", Per1000000CacheRead: "1.1"})
 	d := PlanAICostCatalogReprice(current, scopes, []CatalogRepriceSnapshot{snapshot})
-	if d.Status != CatalogRepriceProposed || d.Previous.Per1000Output == d.Proposed.Per1000Output {
+	if d.Status != CatalogRepriceProposed || d.Previous.Per1000000Output == d.Proposed.Per1000000Output {
 		t.Fatalf("output-only changes matter: %+v", d)
 	}
 }
 
 func TestPlanAICostCatalogRepriceIgnoresManualAndIncompleteTokenEvidence(t *testing.T) {
-	current := repriceFixture(pricing.Rule{Unit: pricing.Token, Per1000UncachedInput: "0.0022", Per1000Output: "0.0044"})
+	current := repriceFixture(pricing.Rule{Unit: pricing.Token, Per1000000UncachedInput: "2.2", Per1000000Output: "4.4"})
 	primary := repriceSnapshot(AICostPrimaryScope, `{"model_name":"model","model_type":"language","quota_type":0,"enable_groups":["a"],"group_ratios":{"a":1},"model_ratio":1,"completion_ratio":2}`)
 	secondary := repriceSnapshot("channel:other", string(primary.Snapshot.Models["model"]))
 	secondary.QuotaPerUnit = 0

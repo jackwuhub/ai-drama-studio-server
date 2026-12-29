@@ -46,16 +46,16 @@ func TestXiaoxiaoFollowRule(t *testing.T) {
 		!equalXiaoxiaoRules(pricing.Rule{Unit: pricing.Request, PerRequest: "0.004390"}, pricing.Rule{Unit: pricing.Request, PerRequest: "0.00439"}) {
 		t.Fatal("rule comparisons must preserve billing dimension and ignore decimal formatting")
 	}
-	text := pricing.Rule{Unit: pricing.Token, Per1000UncachedInput: "1", Per1000Output: "2", Per1000CacheRead: "0"}
-	if got, valid := xiaoxiaoFollowRule(text, "10"); !valid || got.Per1000CacheWrite != "" || got.Per1000CacheRead != "0" {
+	text := pricing.Rule{Unit: pricing.Token, Per1000000UncachedInput: "1000", Per1000000Output: "2000", Per1000000CacheRead: "0"}
+	if got, valid := xiaoxiaoFollowRule(text, "10"); !valid || got.Per1000000CacheWrite != "" || got.Per1000000CacheRead != "0" {
 		t.Fatalf("missing and explicitly zero cache rates were not preserved: %+v (%v)", got, valid)
 	}
-	if got, valid := xiaoxiaoFollowRule(text.MillionTokenRates(), "10"); !valid || got.Per1000000CacheWrite != "" || got.Per1000000CacheRead != "0" {
+	if got, valid := xiaoxiaoFollowRule(text, "10"); !valid || got.Per1000000CacheWrite != "" || got.Per1000000CacheRead != "0" {
 		t.Fatalf("per-million cache rates were not preserved: %+v (%v)", got, valid)
 	}
-	text.Per1000CacheWrite = "0.5"
+	text.Per1000000CacheWrite = "500"
 	if got, valid := xiaoxiaoFollowRule(text, "5"); !valid || got != (pricing.Rule{
-		Unit: pricing.Token, Per1000UncachedInput: "1.05", Per1000Output: "2.1", Per1000CacheRead: "0", Per1000CacheWrite: "0.525",
+		Unit: pricing.Token, Per1000000UncachedInput: "1050", Per1000000Output: "2100", Per1000000CacheRead: "0", Per1000000CacheWrite: "525",
 	}) {
 		t.Fatalf("unexpected four-dimension token rule: %+v (%v)", got, valid)
 	}

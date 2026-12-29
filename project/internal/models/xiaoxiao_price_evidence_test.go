@@ -75,7 +75,7 @@ func TestXiaoxiaoAdvertisedComponentConflictsAndExactAmounts(t *testing.T) {
 		t.Fatalf("contradictory evidence = %+v; want %+v", got.AdvertisedRates, want)
 	}
 	got = xiaoxiaoEvidenceWithAdvertised("chat", "ratio", "输入¥0.123456789012/M · 输出¥2/M", "输入 ¥0.123456789012/1M tokens")
-	if len(got.AdvertisedRates) != 2 || got.AdvertisedRates[0].Rate != "0.123456789012" || got.BaseRule != nil || got.Reason != "rate_not_representable" {
+	if len(got.AdvertisedRates) != 2 || got.AdvertisedRates[0].Rate != "0.123456789012" || got.BaseRule == nil || got.BaseRule.Per1000000Input != "0.123456789012" || got.Reason != "" {
 		t.Fatalf("exact display precision unexpectedly normalized or executable: %+v", got)
 	}
 	got = xiaoxiaoEvidenceWithAdvertised("chat", "tiered_expr", "输入¥1/M | long_context: 输入¥2/M", "≤64K 标准档；≤80K 标准档；>64K 长上下文档")
@@ -231,8 +231,8 @@ func TestXiaoxiaoPriceEvidenceExactTokenRates(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := evidence["glm-5.3-flash"]
-	want := pricing.Rule{Unit: pricing.Token, Per1000UncachedInput: "0.000088", Per1000Output: "0.00031", Per1000CacheRead: "0.000001", Per1000CacheWrite: "0"}
-	if !xiaoxiaoHasExecutablePrice(text) || text.BaseRule == nil || *text.BaseRule != want.MillionTokenRates() {
+	want := pricing.Rule{Unit: pricing.Token, Per1000000UncachedInput: "0.088", Per1000000Output: "0.31", Per1000000CacheRead: "0.001", Per1000000CacheWrite: "0"}
+	if !xiaoxiaoHasExecutablePrice(text) || text.BaseRule == nil || *text.BaseRule != want {
 		t.Fatalf("text = %+v, want rule %+v", text, want)
 	}
 }
@@ -296,7 +296,6 @@ func TestXiaoxiaoPriceEvidenceRejectsUnsupportedRows(t *testing.T) {
 		{"no price", "pricing_cny", `"¥0.00439/次"`, `null`, "gpt-image-2.6", "missing_price"},
 		{"not a string", "pricing_cny", `"¥0.00439/次"`, `{"value":"0.00439","unit":"次"}`, "gpt-image-2.6", "malformed_price"},
 		{"invisible formatting", "pricing_cny", `"¥0.00439/次"`, `"¥0.00439/次\u202e"`, "gpt-image-2.6", "malformed_price"},
-		{"inexact token rate", "pricing_cny", `"输入¥0.0884/M · 输出¥0.3094/M"`, `"输入¥0.0884/M · 输出¥0.3094/M · 缓存读¥0.001/M · 缓存写¥0/M"`, "glm-5.3-flash", "rate_not_representable"},
 		{"token unit", "pricing_cny", `"输入¥0.0884/M`, `"输入¥0.0884/K`, "glm-5.3-flash", "unit_changed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -546,5 +545,12 @@ func TestXiaoxiaoPriceEvidenceSanitizesUntrustedPrice(t *testing.T) {
 	got := evidence["Other model"].RawPrice
 	if len(got) > xiaoxiaoRawPriceLimit || !utf8.ValidString(got) || !strings.HasPrefix(got, "¥0.12/次 元") || strings.ContainsAny(got, "<>&\r\n\x00\u202e") {
 		t.Fatalf("unsafe raw price %q", got)
+	}
+}
+
+func TestXiaoxiaoTokenEvidenceKeepsPerMillionPrecision(t *testing.T) {
+	rule, reason := xiaoxiaoTokenEvidence("输入¥0.0884/M · 输出¥0.3094/M · 缓存读¥0.0000001/M · 缓存写¥0/M", "")
+	if reason != "" || rule.Per1000000CacheRead != "0.0000001" || rule.Per1000000CacheWrite != "0" {
+		t.Fatalf("rule=%+v reason=%s", rule, reason)
 	}
 }

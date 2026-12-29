@@ -1363,7 +1363,7 @@ func xiaoxiaoClaimMatches(claim, price string, divisor int64) bool {
 		return false
 	}
 	claim = strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(claim, "¥"), "￥"))
-	normalized, reason := xiaoxiaoEvidenceRate("¥"+claim+"/次", "次", divisor)
+	normalized, reason := xiaoxiaoEvidenceRate("¥"+claim+"/M", "M", divisor)
 	return reason == "" && normalized == price
 }
 
@@ -1380,7 +1380,11 @@ func xiaoxiaoEvidenceRate(raw, unit string, divisor int64) (string, string) {
 		return "", "malformed_price"
 	}
 	rate.Quo(rate, big.NewRat(divisor, 1))
-	decimal := rate.FloatString(6)
+	precision := 6
+	if unit == "M" || unit == "1M" {
+		precision = 14
+	}
+	decimal := rate.FloatString(precision)
 	if rounded, _ := new(big.Rat).SetString(decimal); rounded.Cmp(rate) != 0 {
 		return "", "rate_not_representable" // no silent rounding or zeroing
 	}
@@ -1421,13 +1425,6 @@ func xiaoxiaoTokenEvidence(raw, description string) (pricing.Rule, string) {
 		// A discount described only in prose is not a configured rate.
 		return pricing.Rule{Unit: pricing.Token, Per1000000Input: rates["输入"], Per1000000Output: rates["输出"]}, ""
 	}
-	for dimension, amount := range rates {
-		price, reason := xiaoxiaoEvidenceRate("¥"+amount+"/M", "M", 1000)
-		if reason != "" {
-			return pricing.Rule{}, reason
-		}
-		rates[dimension] = price
-	}
-	return pricing.Rule{Unit: pricing.Token, Per1000UncachedInput: rates["输入"], Per1000Output: rates["输出"],
-		Per1000CacheRead: rates["缓存读"], Per1000CacheWrite: rates["缓存写"]}.MillionTokenRates(), ""
+	return pricing.Rule{Unit: pricing.Token, Per1000000UncachedInput: rates["输入"], Per1000000Output: rates["输出"],
+		Per1000000CacheRead: rates["缓存读"], Per1000000CacheWrite: rates["缓存写"]}, ""
 }

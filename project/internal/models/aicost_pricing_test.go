@@ -75,8 +75,8 @@ func TestAICostTextTokenUSDPricing(t *testing.T) {
 		t.Fatalf("recalculate after caller mutation: usd=%v err=%v", again, err)
 	}
 	rule, err := price.ToPricingRule()
-	want := pricing.Rule{Unit: pricing.Token, Per1000UncachedInput: "0.000800", Per1000Output: "0.001600", Per1000CacheRead: "0.000200", Per1000CacheWrite: "0.001000"}
-	if err != nil || rule != want.MillionTokenRates() {
+	want := pricing.Rule{Unit: pricing.Token, Per1000000UncachedInput: "0.8", Per1000000Output: "1.6", Per1000000CacheRead: "0.2", Per1000000CacheWrite: "1"}
+	if err != nil || rule != want {
 		t.Fatalf("convert text: rule=%+v err=%v", rule, err)
 	}
 	if _, err := DecodeAICostUSDPricing(raw, "g", 0); !errors.Is(err, ErrAICostPricing) {
@@ -195,8 +195,8 @@ func TestAICostTokenChannelMarkup(t *testing.T) {
 	raw := json.RawMessage(aicostTextPricingSpec + `,"cache_ratio":0.25,"create_cache_ratio":1.25}`)
 	billing := AICostBilling{Group: "g", QuotaPerUSD: 250000, EvidenceReference: "reviewed-test", ChannelMarkups: map[string]string{"g": "12.5"}}
 	rule, err := billing.pricingRule(raw)
-	want := pricing.Rule{Unit: pricing.Token, Per1000UncachedInput: "0.001800", Per1000Output: "0.003600", Per1000CacheRead: "0.000450", Per1000CacheWrite: "0.002250"}
-	if err != nil || rule != want.MillionTokenRates() {
+	want := pricing.Rule{Unit: pricing.Token, Per1000000UncachedInput: "1.8", Per1000000Output: "3.6", Per1000000CacheRead: "0.45", Per1000000CacheWrite: "2.25"}
+	if err != nil || rule != want {
 		t.Fatalf("got rule %+v, err=%v, want %+v", rule, err, want)
 	}
 }
@@ -213,8 +213,8 @@ func TestAICostChannelPricePreview(t *testing.T) {
 	}
 	channel := text.ChannelPrices[0]
 	if channel.Group != "g" || channel.GroupRatio != "0.8" || channel.FixedOverride || len(channel.USDRates) != 3 ||
-		channel.USDRates["per_1000_uncached_input"] != "0.0008" || channel.USDRates["per_1000_output"] != "0.0016" ||
-		channel.USDRates["per_1000_cache_read"] != "0" {
+		channel.USDRates["per_1000000_uncached_input"] != "0.8" || channel.USDRates["per_1000000_output"] != "1.6" ||
+		channel.USDRates["per_1000000_cache_read"] != "0" {
 		t.Fatalf("unexpected token preview: %+v", channel)
 	}
 	image := groups.Image[0]
@@ -274,13 +274,13 @@ func TestAICostLowestPricingRule(t *testing.T) {
 			name:  "token dimensions use the same cheapest group and multiplier",
 			raw:   `{"model_name":"text","model_type":"language","quota_type":0,"model_ratio":0.5,"completion_ratio":2,"cache_ratio":0.25,"create_cache_ratio":1.25,"enable_groups":["expensive","cheap"],"group_ratios":{"expensive":1,"cheap":0.8}}`,
 			quota: 500000, wantGroup: "cheap",
-			wantRule: pricing.Rule{Unit: pricing.Token, Per1000UncachedInput: "0.001000", Per1000Output: "0.002000", Per1000CacheRead: "0.000250", Per1000CacheWrite: "0.001250"},
+			wantRule: pricing.Rule{Unit: pricing.Token, Per1000000UncachedInput: "1", Per1000000Output: "2", Per1000000CacheRead: "0.25", Per1000000CacheWrite: "1.25"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			billing := AICostBilling{Group: "ignored", QuotaPerUSD: tc.quota}
 			rule, group, err := billing.lowestPricingRule([]byte(tc.raw), "1.25")
-			if err != nil || group != tc.wantGroup || rule != tc.wantRule.MillionTokenRates() {
+			if err != nil || group != tc.wantGroup || rule != tc.wantRule {
 				t.Fatalf("group=%q rule=%+v err=%v, want group=%q rule=%+v", group, rule, err, tc.wantGroup, tc.wantRule)
 			}
 		})

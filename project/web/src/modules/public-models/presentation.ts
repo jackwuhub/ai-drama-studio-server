@@ -38,7 +38,7 @@ const fixedUnits: Readonly<Record<string, string>> = { request: '次', image: '�
 const tokenDimensions = ['未缓存输入', '输出', '缓存读取', '缓存写入']
 const decimal = '\\d+(?:\\.\\d{1,6})?'
 const tokenRatePattern = new RegExp(`^(${tokenDimensions.join('|')}) (\\d{1,14}(?:\\.\\d{1,14})?)$`)
-const inputOutputRatePattern = /^输入（含缓存） (\d{1,14}(?:\.\d{1,14})?)，输出 (\d{1,14}(?:\.\d{1,14})?)$/
+const inputOutputRatePattern = /^(输入（含缓存）|未缓存输入) (\d{1,14}(?:\.\d{1,14})?)，输出 (\d{1,14}(?:\.\d{1,14})?)$/
 const fixedRatePattern = new RegExp(`^(?:约 )?(${decimal}) 积分 / (次|张|秒)(?:；按实际用量结算)?$`)
 const additiveRatePattern = new RegExp(`^约 (${decimal})–(${decimal}) 积分 / (次|张|秒)基础用量；按参数累计$`)
 const groupedRatePattern = new RegExp(`^约 (${decimal}) 积分 / (次|张|秒) 起；按参数分档结算$`)
@@ -84,7 +84,7 @@ export function publicPriceView(price?: PublicModel['price']): { billing: string
     if (match) {
       const inputOutput = inputOutputRatePattern.exec(match[1])
       if (inputOutput) return { ...view, unitLabel: '积分 / 百万 Token', rates: [
-        { label: '输入（含缓存）', points: inputOutput[1] }, { label: '输出', points: inputOutput[2] },
+        { label: inputOutput[1], points: inputOutput[2] }, { label: '输出', points: inputOutput[3] },
       ] }
       const rates = new Map<string, string>()
       for (const part of match[1].split('，')) {

@@ -227,11 +227,8 @@ func sameCatalogPrices(a, b pricing.Rule) bool {
 	if a.Unit != b.Unit {
 		return false
 	}
-	a, b = a.MillionTokenRates(), b.MillionTokenRates()
 	fields := [][2]string{
 		{a.PerRequest, b.PerRequest}, {a.PerImage, b.PerImage}, {a.PerSecond, b.PerSecond},
-		{a.Per1000UncachedInput, b.Per1000UncachedInput}, {a.Per1000Output, b.Per1000Output},
-		{a.Per1000CacheRead, b.Per1000CacheRead}, {a.Per1000CacheWrite, b.Per1000CacheWrite},
 		{a.Per1000000UncachedInput, b.Per1000000UncachedInput}, {a.Per1000000Output, b.Per1000000Output},
 		{a.Per1000000Input, b.Per1000000Input}, {a.Per1000000CacheRead, b.Per1000000CacheRead}, {a.Per1000000CacheWrite, b.Per1000000CacheWrite},
 	}

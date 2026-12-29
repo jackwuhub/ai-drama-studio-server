@@ -63,7 +63,7 @@ func TestPlatformReferenceTokenRatesPreserveBlankAndZeroAcrossChannels(t *testin
 			base.Per1000000CacheWrite = write
 			c, err := PlatformReferencePriceTerms(CurrentConfiguration{}, base, "10", "11111111-1111-4111-8111-111111111111", "model", scope)
 			var sale pricing.Rule
-			if err != nil || json.Unmarshal(c.PricingRule, &sale) != nil || sale.Per1000000CacheRead != "0.009295" || sale.Per1000000CacheWrite != write {
+			if err != nil || json.Unmarshal(c.PricingRule, &sale) != nil || sale.Per1000000CacheRead != "0.009295" || sale.Per1000000CacheWrite != "0" {
 				t.Fatalf("%s write=%q: %+v %v", scope, write, sale, err)
 			}
 			points, err := pricing.Calculate(sale, pricing.Usage{UncachedInput: 1688, Output: 68, CacheRead: 42996, CacheWrite: 100})

@@ -15,8 +15,8 @@ func TestActivationConfigurationDoesNotRequireReviewEvidence(t *testing.T) {
 		name, capability, raw, max string
 		rule                       pricing.Rule
 	}{
-		{"token", "text", aicostTextPricingSpec + `,"supported_endpoint_types":["openai"]}`, "", pricing.Rule{Unit: pricing.Token, Per1000UncachedInput: "1", Per1000Output: "2"}},
-		{"messages", "text", aicostTextPricingSpec + `,"supported_endpoint_types":["anthropic"]}`, "", pricing.Rule{Unit: pricing.Token, Per1000UncachedInput: "1", Per1000Output: "2"}},
+		{"token", "text", aicostTextPricingSpec + `,"supported_endpoint_types":["openai"]}`, "", pricing.Rule{Unit: pricing.Token, Per1000000UncachedInput: "1000", Per1000000Output: "2000"}},
+		{"messages", "text", aicostTextPricingSpec + `,"supported_endpoint_types":["anthropic"]}`, "", pricing.Rule{Unit: pricing.Token, Per1000000UncachedInput: "1000", Per1000000Output: "2000"}},
 		{"dynamic", "text", aicostTextPricingSpec + `,"supported_endpoint_types":["openai"],"billing_mode":"tiered_expr","billing_expr":"p*0.5"}`, "", pricing.Rule{Unit: pricing.Tiered}},
 		{"image", "image_generation", `{"model_name":"test","model_type":"image","quota_type":1,"model_price":0.01,"enable_groups":["g"],"group_ratios":{"g":1},"supported_endpoint_types":["image-generation"]}`, "0.072000", pricing.Rule{Unit: pricing.Request, PerRequest: "0.072"}},
 		{"video", "video_generation", `{"model_name":"test","model_type":"video","quota_type":1,"model_price":0.02,"enable_groups":["g"],"group_ratios":{"g":1},"video_billing_unit":"second","supported_endpoint_types":["openai-video"]}`, "2.160000", pricing.Rule{Unit: pricing.Second, PerSecond: "0.144"}},
@@ -251,7 +251,7 @@ func TestTemporaryInputTransportIsFrozenAndCannotBeAppliedToTextOrGemini(t *test
 	}
 	source.ModelID = "test"
 	source.Specification = json.RawMessage(aicostTextPricingSpec + `,"supported_endpoint_types":["openai"]}`)
-	if _, _, _, _, _, err = activationConfiguration("text", AICostPrimaryScope, source, pricing.Rule{Unit: pricing.Token, Per1000UncachedInput: "1", Per1000Output: "2"}); !errors.Is(err, ErrActivationConfiguration) {
+	if _, _, _, _, _, err = activationConfiguration("text", AICostPrimaryScope, source, pricing.Rule{Unit: pricing.Token, Per1000000UncachedInput: "1000", Per1000000Output: "2000"}); !errors.Is(err, ErrActivationConfiguration) {
 		t.Fatal("text URL mode accepted")
 	}
 }

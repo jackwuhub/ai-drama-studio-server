@@ -493,7 +493,7 @@ test('unified editor submits capability, markup and copy in one PUT and advances
   assert.equal(modal.markupInput, ' 15 ')
   assert.equal(modal.publicDescriptionInput, ' 新说明 ')
   const ownedTemplate = { ...template, platform_owned: true, channel_mapping: { version: 1 } }
-  const payload = { expected_revision: 0, expected_status: 'draft', legacy_price_version_id: 'legacy-pin', template: ownedTemplate, price_mode: 'follow', pricing_rule: config.reference_rule, markup_percent: '15', public_description: '新说明' }
+  const payload = { expected_revision: 0, expected_status: 'draft', legacy_price_version_id: 'legacy-pin', template: ownedTemplate, price_mode: 'follow', pricing_rule: { unit: 'token', per_1000000_uncached_input: '1', per_1000000_output: '2', per_1000000_cache_read: '0', per_1000000_cache_write: '0' }, markup_percent: '15', public_description: '新说明' }
   assert.deepEqual(calls[1], ['PUT', config.offering_id, payload])
   const saved = await modal.saveConfiguration(template)
   assert.deepEqual(calls[2], ['PUT', config.offering_id, payload])
@@ -521,7 +521,7 @@ test('the picker hands off only the selected request protocol; markup belongs to
     modal.publicDescriptionInput = ' 用户侧描述 '
     assert.deepEqual(calls, [])
     assert.deepEqual(await modal.createConfiguration(template), { public_model_id: 'mdl-new' })
-    assert.deepEqual(calls.pop(), [{ model_id: 'upstream-id', request_protocol: requestProtocol, snapshot_id: 'snapshot', price_mode: 'follow', pricing_rule: { unit: 'token', per_1000000_input: '1', per_1000000_output: '2' }, markup_percent: '15', template: { ...template, platform_owned: true, channel_mapping: { version: 1 } }, public_description: '用户侧描述' }, 'custom'])
+    assert.deepEqual(calls.pop(), [{ model_id: 'upstream-id', request_protocol: requestProtocol, snapshot_id: 'snapshot', price_mode: 'follow', pricing_rule: { unit: 'token', per_1000000_uncached_input: '1', per_1000000_output: '2', per_1000000_cache_read: '0', per_1000000_cache_write: '0' }, markup_percent: '15', template: { ...template, platform_owned: true, channel_mapping: { version: 1 } }, public_description: '用户侧描述' }, 'custom'])
     assert.equal(Object.hasOwn(newModel, 'price'), false)
   }
 })
@@ -588,13 +588,13 @@ test('saved markup comparisons use the pinned billing source without fabricating
   }
   const item = { ...draft, model_id: 'same-upstream-id', price_multiplier: '1',
     aicost_billing: { markup_percent: '50', points_per_usd: '1' },
-    pricing_rule: { unit: 'token', per_1000_uncached_input: '0.75', per_1000_output: '1.50', per_1000_cache_read: '0' },
+    pricing_rule: { unit: 'token', per_1000000_uncached_input: '0.75', per_1000000_output: '1.50', per_1000000_cache_read: '0' },
   }
   assert.deepEqual(savedMarkupComparison(item, '100').rates, [
-    { field: 'per_1000_uncached_input', upstream: 0.5, current: '0.75', estimated: 1 },
-    { field: 'per_1000_output', upstream: 1, current: '1.50', estimated: 2 },
-    { field: 'per_1000_cache_read', upstream: 0, current: '0', estimated: 0 },
-    { field: 'per_1000_cache_write', upstream: undefined, current: undefined, estimated: undefined },
+    { field: 'per_1000000_uncached_input', upstream: 0.5, current: '0.75', estimated: 1 },
+    { field: 'per_1000000_output', upstream: 1, current: '1.50', estimated: 2 },
+    { field: 'per_1000000_cache_read', upstream: 0, current: '0', estimated: 0 },
+    { field: 'per_1000000_cache_write', upstream: undefined, current: undefined, estimated: undefined },
   ])
   for (const dynamic of [{ ledger_only: true }, { pricing_rule: { unit: 'tiered' } }, { model_id: '火山-超分-720p' }]) {
     assert.deepEqual(savedMarkupComparison({ ...item, ...dynamic }, '100'), { actualLedgerOnly: true, rates: [] })
@@ -602,7 +602,7 @@ test('saved markup comparisons use the pinned billing source without fabricating
   for (const aicost_billing of [undefined, { markup_percent: 'invalid' },
     { points_per_usd: '1', channel_markups: { estimate: '50' } }]) {
     assert.deepEqual(savedMarkupComparison({ ...item, aicost_billing }, '100').rates[0],
-      { field: 'per_1000_uncached_input', upstream: undefined, current: '0.75', estimated: undefined })
+      { field: 'per_1000000_uncached_input', upstream: undefined, current: '0.75', estimated: undefined })
   }
 })
 
@@ -925,10 +925,10 @@ test('pricing actions explain missing data and preserve access to existing price
 
 test('token estimates require input and output in one channel but may omit unknown cache rates', () => {
   const token = { ...image, capability: 'text', billing_unit: 'token' }
-  const rates = { per_1000_uncached_input: '0.004', per_1000_output: '0.012', per_1000_cache_read: '0', per_1000_cache_write: '0' }
-  const partial = [{ group: 'cheap', usd_rates: { ...rates, per_1000_cache_write: undefined } }, { group: 'backup', usd_rates: { per_1000_cache_write: '0' } }]
+  const rates = { per_1000000_uncached_input: '4', per_1000000_output: '12', per_1000000_cache_read: '0', per_1000000_cache_write: '0' }
+  const partial = [{ group: 'cheap', usd_rates: { ...rates, per_1000000_cache_write: undefined } }, { group: 'backup', usd_rates: { per_1000000_cache_write: '0' } }]
   assert.equal(priceEditBlocker(true, [], { ...token, channel_prices: partial }, 'token'), '')
-  assert.match(priceEditBlocker(true, [], { ...token, channel_prices: [{ group: 'a', usd_rates: { per_1000_uncached_input: '1' } }, { group: 'b', usd_rates: { per_1000_output: '2' } }] }, 'token'), /缺少计费维度/)
+  assert.match(priceEditBlocker(true, [], { ...token, channel_prices: [{ group: 'a', usd_rates: { per_1000000_uncached_input: '1000' } }, { group: 'b', usd_rates: { per_1000000_output: '2000' } }] }, 'token'), /缺少计费维度/)
   assert.equal(priceEditBlocker(true, [], { ...token, channel_prices: [...partial, { group: 'complete', usd_rates: rates }] }, 'token'), '')
   for (const [unit, field] of [['request', 'per_request'], ['second', 'per_second'], ['image', 'per_image']]) {
     assert.equal(priceEditBlocker(true, [], { ...image, billing_unit: unit, channel_prices: [{ group: 'standard', usd_rates: { [field]: '0' } }] }, unit), '')
@@ -972,9 +972,9 @@ test('catalog prices hide unpriced groups and compare only real before and after
   assert.deepEqual(compareChannelPrices(highPrecision('0.500000000000000001'), highPrecision('0.500000000000000002')), [
     { group: 'main', field: 'per_request', before: '0.500000000000000001', after: '0.500000000000000002' },
   ])
-  const tokenRates = { per_1000_uncached_input: '0.1', per_1000_output: '0.4', per_1000_cache_read: '0', per_1000_cache_write: '0' }
+  const tokenRates = { per_1000000_uncached_input: '100', per_1000000_output: '400', per_1000000_cache_read: '0', per_1000000_cache_write: '0' }
   assert.equal(lowestPricedChannel({ billing_unit: 'token', channel_prices: [
-    { group: 'incomplete', usd_rates: { per_1000_uncached_input: '0' } },
+    { group: 'incomplete', usd_rates: { per_1000000_uncached_input: '0' } },
     { group: 'b', usd_rates: tokenRates },
     { group: 'a', usd_rates: tokenRates },
   ] }).group, 'a')

@@ -17,14 +17,14 @@ func TestCalculateUnitsAndTruncationOnce(t *testing.T) {
 		{Rule{Unit: Request, PerRequest: "0.000001"}, Usage{Requests: 2}, "0.000002"},
 		{Rule{Unit: Image, PerImage: "1.234567"}, Usage{Images: 3}, "3.703701"},
 		{Rule{Unit: Second, PerSecond: "0.000001"}, Usage{Seconds: 2}, "0.000002"},
-		{Rule{Unit: Token, Per1000UncachedInput: "0.000001", Per1000Output: "0.000001", Per1000CacheRead: "0", Per1000CacheWrite: "0"}, Usage{UncachedInput: 500, Output: 500}, "0.000001"},
-		{Rule{Unit: Token, Per1000UncachedInput: "0.000001", Per1000Output: "0", Per1000CacheRead: "0", Per1000CacheWrite: "0"}, Usage{UncachedInput: 999}, "0.000000"},
-		{Rule{Unit: Token, Per1000UncachedInput: "2", Per1000Output: "3", Per1000CacheRead: "0.5", Per1000CacheWrite: "1"}, Usage{UncachedInput: 100, Output: 200, CacheRead: 300, CacheWrite: 400}, "1.350000"},
-		{Rule{Unit: Token, Per1000000Input: "0.104", Per1000000Output: "0.52"}, Usage{UncachedInput: 1000, CacheRead: 200, CacheWrite: 300, Output: 200}, "0.000260"},
+		{Rule{Unit: Token, Per1000000UncachedInput: "0.001", Per1000000Output: "0.001", Per1000000CacheRead: "0", Per1000000CacheWrite: "0"}, Usage{UncachedInput: 500, Output: 500}, "0.000001"},
+		{Rule{Unit: Token, Per1000000UncachedInput: "0.001", Per1000000Output: "0", Per1000000CacheRead: "0", Per1000000CacheWrite: "0"}, Usage{UncachedInput: 999}, "0.000000"},
+		{Rule{Unit: Token, Per1000000UncachedInput: "2000", Per1000000Output: "3000", Per1000000CacheRead: "500", Per1000000CacheWrite: "1000"}, Usage{UncachedInput: 100, Output: 200, CacheRead: 300, CacheWrite: 400}, "1.350000"},
+		{Rule{Unit: Token, Per1000000Input: "0.104", Per1000000Output: "0.52"}, Usage{UncachedInput: 1000, CacheRead: 200, CacheWrite: 300, Output: 200}, "0.000208"},
 		{Rule{Unit: Token, Per1000000Input: "0.104", Per1000000Output: "0.52"}, Usage{UncachedInput: 5, Output: 1}, "0.000001"},
 		{Rule{Unit: Token, Per1000000UncachedInput: "0.1859", Per1000000Output: "0.9295", Per1000000CacheRead: "0.009295"}, Usage{UncachedInput: 1688, Output: 68, CacheRead: 42996, CacheWrite: 100}, "0.000776"},
 		{Rule{Unit: Token, Per1000000UncachedInput: "0.1859", Per1000000Output: "0.9295", Per1000000CacheRead: "0"}, Usage{UncachedInput: 1688, Output: 68, CacheRead: 42996, CacheWrite: 100}, "0.000377"},
-		{Rule{Unit: Token, Per1000UncachedInput: "2", Per1000Output: "3"}, Usage{UncachedInput: 100, Output: 200, CacheRead: 300, CacheWrite: 400}, "0.800000"},
+		{Rule{Unit: Token, Per1000000UncachedInput: "2000", Per1000000Output: "3000"}, Usage{UncachedInput: 100, Output: 200, CacheRead: 300, CacheWrite: 400}, "0.800000"},
 	} {
 		got, err := Calculate(tc.rule, tc.usage)
 		if err != nil || got.String() != tc.want {
@@ -38,9 +38,9 @@ func TestFailClosedUnknownRulesAndOverflow(t *testing.T) {
 		{Unit: Tiered}, {Unit: Tiered, PerRequest: "1"}, {Unit: "", PerRequest: "1"},
 		{Unit: Request, PerRequest: ""}, {Unit: Request, PerRequest: "-1"},
 		{Unit: Request, PerRequest: "0.0000001"}, {Unit: Request, PerRequest: "1", PerImage: "1"},
-		{Unit: Token, Per1000UncachedInput: "1", Per1000Output: "1", Per1000000CacheRead: "0"},
+		{Unit: Token, Per1000000UncachedInput: "1000", Per1000000Output: "1000", Per1000000Input: "1000"},
 		{Unit: Token, Per1000000Input: "0.104"},
-		{Unit: Token, Per1000000Input: "0.104", Per1000000Output: "0.52", Per1000CacheRead: "0"},
+		{Unit: Token, Per1000000Input: "0.104", Per1000000Output: "0.52", Per1000000CacheRead: "0"},
 		{Unit: Request, PerRequest: "1", Per1000000Input: "0.104"},
 	} {
 		if _, err := Calculate(rule, Usage{Requests: 1}); !errors.Is(err, ErrRule) {
@@ -73,7 +73,7 @@ func TestTwoRateTokenRejectsInvalidRatesAndAggregateUsageOverflow(t *testing.T) 
 
 func TestTieredMarkerCannotProduceLocalQuote(t *testing.T) {
 	rule := Rule{Unit: Tiered}
-	if !rule.IsTiered() || (Rule{Unit: Tiered, Per1000Output: "0"}).IsTiered() {
+	if !rule.IsTiered() || (Rule{Unit: Tiered, Per1000000Output: "0"}).IsTiered() {
 		t.Fatal("tiered rule must not contain local rates")
 	}
 	if _, err := Calculate(rule, Usage{}); !errors.Is(err, ErrRule) {
@@ -129,8 +129,8 @@ func TestQuoteVersionAndSpecificationBound(t *testing.T) {
 }
 
 func TestFourRateMillionTokens(t *testing.T) {
-	legacy := Rule{Unit: Token, Per1000UncachedInput: "0.00016", Per1000Output: "0.0008", Per1000CacheRead: "0.000008", Per1000CacheWrite: "0.0002"}
-	rule := legacy.MillionTokenRates()
+	legacy := Rule{Unit: Token, Per1000000UncachedInput: "0.16", Per1000000Output: "0.8", Per1000000CacheRead: "0.008", Per1000000CacheWrite: "0.2"}
+	rule := legacy
 	want := Rule{Unit: Token, Per1000000UncachedInput: "0.16", Per1000000Output: "0.8", Per1000000CacheRead: "0.008", Per1000000CacheWrite: "0.2"}
 	if rule != want || !rule.IsFourRateMillionToken() {
 		t.Fatalf("conversion: %+v", rule)
@@ -143,8 +143,24 @@ func TestFourRateMillionTokens(t *testing.T) {
 		}
 	}
 	mixed := rule
-	mixed.Per1000Output = "1"
+	mixed.Per1000000Input = "1"
 	if _, err := Calculate(mixed, usage); !errors.Is(err, ErrRule) {
 		t.Fatalf("mixed units accepted: %v", err)
+	}
+}
+
+func TestNormalizeTokenPrices(t *testing.T) {
+	rule := (Rule{Unit: Token, Per1000000Input: "0.25", Per1000000Output: "1.5", Per1000000CacheRead: "0.025"}).NormalizeTokenPrices()
+	want := Rule{Unit: Token, Per1000000UncachedInput: "0.25", Per1000000Output: "1.5", Per1000000CacheRead: "0.025", Per1000000CacheWrite: "0"}
+	if rule != want || rule.NormalizeTokenPrices() != want {
+		t.Fatalf("normalized rule = %+v", rule)
+	}
+	amount, err := Calculate(rule, Usage{UncachedInput: 1000000, Output: 1000000, CacheRead: 1000000, CacheWrite: 1000000})
+	if err != nil || amount.String() != "1.775000" {
+		t.Fatalf("charge = %s, %v", amount.String(), err)
+	}
+	zero := (Rule{Unit: Token}).NormalizeTokenPrices()
+	if amount, err := Calculate(zero, Usage{UncachedInput: 100}); err != nil || amount.Sign() != 0 {
+		t.Fatalf("zero price = %s, %v", amount.String(), err)
 	}
 }

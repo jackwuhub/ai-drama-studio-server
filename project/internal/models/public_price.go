@@ -163,23 +163,7 @@ func publicTokenRateRule(rule pricing.Rule) string {
 		if _, err := pricing.Calculate(rule, pricing.Usage{}); err != nil {
 			return TieredPublicRule
 		}
-		return "每 100 万 Token 参考积分：输入（含缓存） " + rule.Per1000000Input + "，输出 " + rule.Per1000000Output + "；按实际用量结算"
+		return "每 100 万 Token 参考积分：未缓存输入 " + rule.Per1000000Input + "，输出 " + rule.Per1000000Output + "；按实际用量结算"
 	}
-	parts := make([]string, 0, 4)
-	for _, dim := range []struct{ label, value string }{
-		{"未缓存输入", rule.Per1000UncachedInput}, {"输出", rule.Per1000Output},
-		{"缓存读取", rule.Per1000CacheRead}, {"缓存写入", rule.Per1000CacheWrite},
-	} {
-		if !validPoints(dim.value) {
-			continue // Missing or invalid rate is unknown, not zero.
-		}
-		rate, _ := new(big.Rat).SetString(dim.value) // validPoints accepts only decimals.
-		rate.Mul(rate, big.NewRat(1000, 1))
-		exact := strings.TrimRight(strings.TrimRight(rate.FloatString(6), "0"), ".")
-		parts = append(parts, dim.label+" "+exact)
-	}
-	if len(parts) == 0 {
-		return TieredPublicRule
-	}
-	return "每 100 万 Token 参考积分：" + strings.Join(parts, "，") + "；按实际用量结算"
+	return TieredPublicRule
 }

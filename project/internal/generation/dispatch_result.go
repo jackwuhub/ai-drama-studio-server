@@ -323,6 +323,10 @@ func (s *Service) refreshDispatch(ctx context.Context, userID, keyID string, d d
 		return d, nil // Exact-channel AICost settlement has its own independent worker; never fall back to legacy.
 	}
 	if lane == responseBillingLane && d.XiaoxiaoTerms != nil {
+		var observation observedGeneration
+		if json.Unmarshal(d.Observation, &observation) == nil && observation.UsageUnavailable {
+			return d, nil // The independent statement lane can still settle the order.
+		}
 		return d, s.postXiaoxiaoResponse(ctx, userID, d)
 	}
 	if lane == statementBillLane && d.XiaoxiaoTerms != nil {
@@ -463,7 +467,9 @@ func (s *Service) refreshDispatch(ctx context.Context, userID, keyID string, d d
 					if err := s.savePendingVideo(ctx, userID, d, o); err != nil {
 						return d, err
 					}
-					s.queueXiaoxiaoBilling(userID, d.JobID)
+					if !o.UsageUnavailable {
+						s.queueXiaoxiaoBilling(userID, d.JobID)
+					}
 					return s.finishPendingVideoCache(ctx, userID, d, o)
 				}
 				{
@@ -517,7 +523,7 @@ func (s *Service) refreshDispatch(ctx context.Context, userID, keyID string, d d
 		if contract.XiaoxiaoStatement != nil {
 			d.Status = string(Succeeded)
 		}
-		if contract.XiaoxiaoStatement != nil || contract.BillingMode == models.BillingResponseUsage {
+		if !o.UsageUnavailable && (contract.XiaoxiaoStatement != nil || contract.BillingMode == models.BillingResponseUsage) {
 			s.queueXiaoxiaoBilling(userID, d.JobID)
 		}
 		return d, nil // Persisted evidence is the billing lanes' durable queue.

@@ -227,7 +227,7 @@ func xiaoxiaoFollowRule(base pricing.Rule, markup string) (pricing.Rule, bool) {
 
 func markUpLegacyXiaoxiaoRates(result *pricing.Rule, factor *big.Rat) {
 	for _, dst := range []*string{&result.PerRequest, &result.PerSecond, &result.PerImage,
-		&result.Per1000UncachedInput, &result.Per1000Output, &result.Per1000CacheRead, &result.Per1000CacheWrite} {
+		&result.Per1000000UncachedInput, &result.Per1000000Output, &result.Per1000000CacheRead, &result.Per1000000CacheWrite, &result.Per1000000Input} {
 		if *dst == "" {
 			continue
 		}
@@ -247,7 +247,7 @@ func equalXiaoxiaoRules(a, b pricing.Rule) bool {
 		return false
 	}
 	b, ok = xiaoxiaoFollowRule(b, "0")
-	return ok && reflect.DeepEqual(a.MillionTokenRates(), b.MillionTokenRates())
+	return ok && reflect.DeepEqual(a, b)
 }
 
 func xiaoxiaoPolicyRule(raw json.RawMessage) *pricing.Rule {

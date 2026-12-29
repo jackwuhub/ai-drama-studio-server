@@ -118,7 +118,7 @@ const api = {
       const edit = window.writes.find(write => write.id === id && write.markup_percent !== undefined)
       return { ...textDraft, public_description:'', revision:window.writes.length + 1, config_token:'text-token', model_type:'text',
         upstream_model_id:textId, supports_markup_edit:true, pricing_rule:edit ? { unit:'token', per_1000000_input:'0.0000033', per_1000000_output:'0.0135795' }
-          : { unit:'token', per_1000_uncached_input:'0.000001', per_1000_output:'0.000002', per_1000_cache_read:'0', per_1000_cache_write:'0.000001' },
+          : { unit:'token', per_1000000_uncached_input:'0.001', per_1000000_output:'0.002', per_1000000_cache_read:'0', per_1000000_cache_write:'0.001' },
         template:{ schema_version:1, model_id:id, capabilities:[text] },
         xiaoxiao_price_policy:{ mode:'follow', status:edit ? 'applied' : 'held', reason:edit ? undefined : 'pricing_basis_changed', markup_percent:'10', catalog_sequence:8, cost_reference:textCost } }
     }
@@ -216,6 +216,19 @@ try {
   for (const width of [1280, 390]) {
     const page = await browser.newPage({ viewport: { width, height: 800 } })
     page.setDefaultTimeout(8000)
+    if (process.env.PRICE_FIXTURE_CASE === 'text-cache-pricing') {
+      for (const appearance of ['light', 'dark']) {
+        await page.goto(`${origin}/price-follow-test?appearance=${appearance}&view=text-two-rate`)
+        assert.equal(await page.getByRole('checkbox', { name:'单独配置缓存价格' }).count(), 0)
+        await page.getByLabel('上游参考价（元） · 每百万未缓存输入 Token').waitFor()
+        await page.getByLabel('上游参考价（元） · 每百万缓存读取 Token').waitFor()
+        await page.getByLabel('上游参考价（元） · 每百万缓存写入 Token').waitFor()
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+      }
+      await page.close()
+      console.log(`Text cache pricing passed in light/dark at ${width}px`)
+      continue
+    }
     if (process.env.PRICE_FIXTURE_CASE === 'text-features') {
       for (const appearance of ['light', 'dark']) {
         for (const view of ['sol-existing', 'statement-existing']) {
@@ -488,7 +501,7 @@ try {
     }
     await page.goto(`${url}&view=haiku`)
     const quote = page.getByRole('table', { name:'价格参考估算' })
-    const inputRow = quote.getByRole('row').filter({ has:page.getByRole('rowheader', { name:'输入（含缓存） / 百万 Token' }) })
+    const inputRow = quote.getByRole('row').filter({ has:page.getByRole('rowheader', { name:'未缓存输入 / 百万 Token' }) })
     const outputRow = quote.getByRole('row').filter({ has:page.getByRole('rowheader', { name:'输出 / 百万 Token' }) })
     await inputRow.getByRole('cell').first().waitFor()
     assert.equal(await page.getByRole('region', { name:'上游目录报价' }).count(), 0, 'a complete executable rule does not repeat an identical advertised table')
@@ -549,7 +562,7 @@ try {
     await quote.getByRole('columnheader', { name:'目录报价（元）' }).waitFor()
     assert.equal(await page.getByLabel('加价百分比', { exact:true }).count(), 1)
     assert.equal(await quote.getByRole('row').count(), 3)
-    assert.equal(await quote.getByRole('rowheader', { name:'输入（含缓存） / 百万 Token' }).count(), 1)
+    assert.equal(await quote.getByRole('rowheader', { name:'未缓存输入 / 百万 Token' }).count(), 1)
     assert.equal(await quote.getByRole('rowheader', { name:'输出 / 百万 Token' }).count(), 1)
     assert.equal(await page.getByText(/缓存读取|缓存写入|缺少缓存|未核实|定价方式|固定售价/).count(), 0)
     await markup.fill('49.999999')

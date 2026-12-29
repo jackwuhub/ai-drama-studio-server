@@ -14,7 +14,7 @@ func TestXiaoxiaoManualPlatformTerms(t *testing.T) {
 		model, adapter, id string
 		rule               pricing.Rule
 	}{
-		{"glm-5.3-flash", "openai_chat", "text_chat", pricing.Rule{Unit: pricing.Token, Per1000UncachedInput: "0.002", Per1000Output: "0.004", Per1000CacheRead: "0.002", Per1000CacheWrite: "0.002"}},
+		{"glm-5.3-flash", "openai_chat", "text_chat", pricing.Rule{Unit: pricing.Token, Per1000000UncachedInput: "2", Per1000000Output: "4", Per1000000CacheRead: "2", Per1000000CacheWrite: "2"}},
 		{"gpt-image-2.6", "openai_image", "image_generation", pricing.Rule{Unit: pricing.Request, PerRequest: "2"}},
 		{"h3-video", "aicost_video", "video_generation", pricing.Rule{Unit: pricing.Second, PerSecond: "0.2"}},
 	} {
@@ -130,7 +130,7 @@ func TestXiaoxiaoConfigurationProjectsOnlyExecutableOptions(t *testing.T) {
 		}
 	})
 	t.Run("text narrows cap and applies defaults without enabling streaming", func(t *testing.T) {
-		rule := pricing.Rule{Unit: pricing.Token, Per1000UncachedInput: "1", Per1000Output: "2", Per1000CacheRead: "1", Per1000CacheWrite: "1"}
+		rule := pricing.Rule{Unit: pricing.Token, Per1000000UncachedInput: "1000", Per1000000Output: "2000", Per1000000CacheRead: "1000", Per1000000CacheWrite: "1000"}
 		p, err := prepare(t, "glm-5.3-flash", "openai_chat", "text_chat", `{"name":"max_output_tokens","type":"integer","maximum":256,"default":64},{"name":"temperature","type":"number","minimum":0.1,"maximum":0.7,"default":0.3}`, rule)
 		if err != nil || !bytes.Contains(p.Activation.Constraints, []byte(`"activation_max_output_tokens":256`)) ||
 			!bytes.Contains(p.Activation.Constraints, []byte(`"platform_text_default_output_tokens":64`)) ||
@@ -153,7 +153,7 @@ func TestXiaoxiaoConfigurationProjectsOnlyExecutableOptions(t *testing.T) {
 func TestXiaoxiaoTextImageInputUsesPlatformConfiguration(t *testing.T) {
 	t.Setenv("XIAOXIAO_MEDIA_HOSTS", "media.example.net")
 	const id = "95000000-0000-4000-8000-000000000001"
-	rule := pricing.Rule{Unit: pricing.Token, Per1000UncachedInput: "0.002", Per1000Output: "0.004", Per1000CacheRead: "0.002", Per1000CacheWrite: "0.002"}
+	rule := pricing.Rule{Unit: pricing.Token, Per1000000UncachedInput: "2", Per1000000Output: "4", Per1000000CacheRead: "2", Per1000000CacheWrite: "2"}
 	source := PriceSource{Provider: xiaoxiaoPriceProvider, ModelID: "glm-5.3-flash", BillingMode: BillingResponseUsage}
 	candidate := activationCandidate{OfferingID: id, PriceID: id, Scope: XiaoxiaoCatalogScope, UpstreamModel: source.ModelID, Capability: "text"}
 	config := CurrentConfiguration{Revision: 1, Specification: []byte(`{"schema_version":1,"operator_request_protocol":"openai_chat","capabilities":[{"id":"text_chat","adapter":"openai_chat","parameters":[{"name":"prompt","type":"text"}],"inputs":[{"name":"images","label":"参考图片","required":false,"max_count":2,"max_bytes":4096,"mime_types":["image/png"]}]}]}`)}

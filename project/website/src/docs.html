@@ -192,7 +192,7 @@ curl &quot;$API_BASE/v1/models&quot; -H &quot;Authorization: Bearer $PLATFORM_AP
 </table>
 </div>
 <p>媒体请求先预占积分，文本按实际用量和账单结算。参考价格不代表最终扣费。建议每次新生成携带唯一的 Idempotency-Key，同一请求发生网络异常时保留原键。</p>
-<p>文本的计费用量字段可能因上游或协议而缺失。这不代表响应失败；即时计费只计算同时匹配到可信用量和已配置费率的项目，原单结算后如有差额再退补。不要仅因用量字段缺失而重发生成。</p>
+<p>文本的计费用量字段可能因上游或协议而缺失。输入总量包含缓存时，未缓存输入为总量减去缓存读写量，缺失的缓存数量按 0。即时计费按已配置的各项费率计算，未配置的缓存项跳过，原单结算后如有差额再退补。不要仅因用量字段缺失而重发生成。</p>
 <div class="code-block"><div class="code-head"><span>HTTP header</span><button type="button" data-copy>复制</button></div>
 <pre><code>-H &quot;Idempotency-Key: 你的本次请求 UUID&quot;</code></pre></div>
 </section>

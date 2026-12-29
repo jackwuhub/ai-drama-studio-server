@@ -290,7 +290,7 @@ func TestOperatorAICostPriceDraftDerivesExactRule(t *testing.T) {
 		rule                    pricing.Rule
 	}{
 		{"text", "text", aicostTextPricingSpec + `,"cache_ratio":0.25,"create_cache_ratio":1.25}`,
-			pricing.Rule{Unit: pricing.Token, Per1000UncachedInput: "0.000800", Per1000Output: "0.001600", Per1000CacheRead: "0.000200", Per1000CacheWrite: "0.001000"}},
+			pricing.Rule{Unit: pricing.Token, Per1000000UncachedInput: "0.8", Per1000000Output: "1.6", Per1000000CacheRead: "0.2", Per1000000CacheWrite: "1"}},
 		{"image", "image_generation", `{"model_name":"image","model_type":"image","quota_type":1,"enable_groups":["g"],"group_model_prices":{"g":0.007}}`,
 			pricing.Rule{Unit: pricing.Request, PerRequest: "0.007000"}},
 		{"video", "video_generation", `{"model_name":"video","model_type":"video","quota_type":1,"video_billing_unit":"second","enable_groups":["g"],"group_model_prices":{"g":0.42}}`,
@@ -302,7 +302,7 @@ func TestOperatorAICostPriceDraftDerivesExactRule(t *testing.T) {
 			input := PriceDraftInput{SnapshotID: testCatalogSnapshotID, ModelID: tc.model, DisplayName: "Model",
 				Capability: tc.capability, AICostBilling: &billing}
 			draft, err := (CatalogStore{repository: repo}).SaveOperatorPriceDraft(context.Background(), testCatalogOperatorID, tc.model, input)
-			if err != nil || draft.Rule != tc.rule.MillionTokenRates() || repo.savedInput.Group != billing.Group || draft.Source.Group != billing.Group ||
+			if err != nil || draft.Rule != tc.rule || repo.savedInput.Group != billing.Group || draft.Source.Group != billing.Group ||
 				!reflect.DeepEqual(draft.Source.AICostBilling, &billing) || string(draft.Source.Specification) != tc.spec ||
 				(tc.capability == "video_generation") != (draft.Source.VideoDurationPolicy == videoduration.PolicyVersion) {
 				t.Fatalf("unexpected derived draft: %+v %v", draft, err)
@@ -632,14 +632,14 @@ func TestUnifiedMarkupDraftSelectsEachModelsCheapestGroupBeforeRounding(t *testi
 		// Both image channels ceil to one micropoint, but z has the lower exact cost.
 		{"image", "z", pricing.Rule{Unit: pricing.Request, PerRequest: "0.000001"}},
 		{"video", "a", pricing.Rule{Unit: pricing.Second, PerSecond: "0.028831"}},
-		{"text", "a", pricing.Rule{Unit: pricing.Token, Per1000UncachedInput: "0.000961", Per1000Output: "0.001922", Per1000CacheRead: "0.000241", Per1000CacheWrite: "0.001202"}},
+		{"text", "a", pricing.Rule{Unit: pricing.Token, Per1000000UncachedInput: "0.961", Per1000000Output: "1.922", Per1000000CacheRead: "0.24025", Per1000000CacheWrite: "1.20125"}},
 		{"tiered", "a", pricing.Rule{Unit: pricing.Tiered}},
 	} {
 		t.Run(tc.model, func(t *testing.T) {
 			draft, err := store.SaveOperatorPriceDraft(t.Context(), testCatalogOperatorID, tc.model, PriceDraftInput{
 				SnapshotID: testCatalogSnapshotID, ModelID: tc.model,
 			})
-			if err != nil || draft.Rule != tc.rule.MillionTokenRates() || draft.Source.ModelID != tc.model || draft.Source.Group != tc.group {
+			if err != nil || draft.Rule != tc.rule || draft.Source.ModelID != tc.model || draft.Source.Group != tc.group {
 				t.Fatalf("draft = %+v, error = %v; want group %q and rule %+v", draft, err, tc.group, tc.rule)
 			}
 			billing := draft.Source.AICostBilling

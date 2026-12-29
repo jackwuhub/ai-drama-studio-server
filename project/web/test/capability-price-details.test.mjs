@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { platformPriceDetails } from '../src/modules/model-diagnostics/capability-price-details.ts'
 
 test('saved token prices use the million token display basis', () => {
-  const rows = platformPriceDetails({ pricing_rule: { unit: 'token', per_1000_uncached_input: '0.001', per_1000_output: '0.005' } })
+  const rows = platformPriceDetails({ pricing_rule: { unit: 'token', per_1000000_uncached_input: '1', per_1000000_output: '5' } })
   assert.deepEqual(rows, [
     { label: '计费单位', value: '积分 / 百万 Token' },
     { label: '未缓存输入 / 百万 Token', value: '1 积分' },
