@@ -197,6 +197,7 @@ interface AdminOverviewWorkerStatus {
   last_error?: { code: string; occurred_at: string; recovered_at?: string } | null
 }
 export type AdminOverviewWorkerLaneKind = 'generation_dispatch' | 'delivery_query' | 'delivery_deadline' | 'regular_settlement' | 'ledger_audit'
+export type AdminOverviewWorkerKind = 'processing' | 'billing' | 'processing_failed' | 'billing_failed'
 
 export interface AdminOverviewRuntime {
   model_stability?: { from: string; to: string; finished: number; models: { offering_id?: string; model_id?: string; model_name: string; failed: number; finished: number }[] } | null
@@ -205,6 +206,7 @@ export interface AdminOverviewRuntime {
     control_available?: boolean
     restarting?: boolean
     lanes?: (AdminOverviewWorkerStatus & { kind: AdminOverviewWorkerLaneKind })[]
+    workers?: { kind: AdminOverviewWorkerKind; capacity: number; active: number }[]
   } | null
   queue_timing?: {
     reserved_points?: string

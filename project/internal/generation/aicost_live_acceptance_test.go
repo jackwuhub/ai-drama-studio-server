@@ -625,10 +625,10 @@ func aicostAcceptanceRunCase(t *testing.T, ctx context.Context, pool *pgxpool.Po
 	e.ExactHeaderMatch = e.RequestIDCaptured && w.headerID == w.requestID
 	for {
 		if c.raw != "" && e.TaskIDCaptured && e.Delivery != "delivered" && e.Delivery != "failed" {
-			_ = s.Refresh(ctx, aicostTestOwner, aicostTestKey, out.JobID) // Exact stored task only; no POST retries.
+			_ = scheduledDelivery(ctx, s, aicostTestOwner, aicostTestKey, out.JobID) // Exact stored task only; no POST retries.
 		}
 		if e.Settlement != "settled" {
-			if err := s.refreshAICostBilling(ctx, item, false); err != nil {
+			if err := scheduledAICostBilling(ctx, s, item, false); err != nil {
 				t.Fatal("provisional posting check failed")
 			}
 		}
@@ -640,7 +640,7 @@ func aicostAcceptanceRunCase(t *testing.T, ctx context.Context, pool *pgxpool.Po
 		// Prefer a provisional posting first if a receipt is ready, but never
 		// condition exact billing on delivery (e.g. image only returned bytes).
 		if e.ExactHeaderMatch && e.Settlement != "settled" {
-			_ = s.refreshAICostBilling(ctx, item, true) // paced, exact-ID GET only
+			_ = scheduledAICostBilling(ctx, s, item, true) // paced, exact-ID GET only
 		}
 		var settled bool
 		if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM public.aicost_original_bills WHERE job_id=$1)`, out.JobID).Scan(&settled); err != nil {
@@ -670,7 +670,7 @@ func aicostAcceptanceRunCase(t *testing.T, ctx context.Context, pool *pgxpool.Po
 			t.Fatal("settlement replay prerequisite not readable")
 		}
 		if exists {
-			e.ReplayNoAdditionalGET = s.refreshAICostBilling(read, item, true) == nil && n == w.ledger
+			e.ReplayNoAdditionalGET = scheduledAICostBilling(read, s, item, true) == nil && n == w.ledger
 		}
 	}
 	// Validate exact quota math and frozen markup independently of the Go calculator.

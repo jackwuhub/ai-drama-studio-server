@@ -10,16 +10,23 @@ import (
 const maxHeartbeatAge = 65 * time.Second
 
 type Snapshot struct {
-	Scope            string     `json:"scope"`
-	Kind             string     `json:"kind"`
-	State            string     `json:"state"`
-	HeartbeatAt      time.Time  `json:"heartbeat_at,omitzero"`
-	Active           int        `json:"active"`
-	RateLimited      uint64     `json:"rate_limited,omitempty"`
-	ControlAvailable bool       `json:"control_available"`
-	Restarting       bool       `json:"restarting"`
-	LastError        *LastError `json:"last_error"`
-	Lanes            []Snapshot `json:"lanes,omitempty"` // Local lane snapshots; controls stay on the parent.
+	Workers          []PoolSnapshot `json:"workers,omitempty"`
+	Scope            string         `json:"scope"`
+	Kind             string         `json:"kind"`
+	State            string         `json:"state"`
+	HeartbeatAt      time.Time      `json:"heartbeat_at,omitzero"`
+	Active           int            `json:"active"`
+	RateLimited      uint64         `json:"rate_limited,omitempty"`
+	ControlAvailable bool           `json:"control_available"`
+	Restarting       bool           `json:"restarting"`
+	LastError        *LastError     `json:"last_error"`
+	Lanes            []Snapshot     `json:"lanes,omitempty"` // Local lane snapshots; controls stay on the parent.
+}
+
+type PoolSnapshot struct {
+	Kind     string `json:"kind"`
+	Capacity int    `json:"capacity"`
+	Active   int    `json:"active"`
 }
 
 type LaneKind string
@@ -64,6 +71,35 @@ type Reconciliation struct {
 	lastError        *LastError
 	kind             LaneKind
 	lanes            map[LaneKind]*Reconciliation
+	pools            map[string]PoolSnapshot
+}
+
+func (w *Reconciliation) ConfigurePool(kind string, capacity int) {
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.pools == nil {
+		w.pools = make(map[string]PoolSnapshot)
+	}
+	if capacity <= 0 {
+		delete(w.pools, kind)
+		return
+	}
+	w.pools[kind] = PoolSnapshot{Kind: kind, Capacity: capacity}
+}
+
+func (w *Reconciliation) PoolTask(kind string, delta int) {
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if p, ok := w.pools[kind]; ok {
+		p.Active += delta
+		w.pools[kind] = p
+	}
 }
 
 // RecordRateLimit counts upstream HTTP 429 responses on this local lane.
@@ -217,6 +253,11 @@ func (w *Reconciliation) Read(now time.Time) Snapshot {
 	}
 	out.Active = w.active
 	out.RateLimited = w.rateLimited
+	for _, kind := range []string{"processing", "billing", "processing_failed", "billing_failed"} {
+		if pool, ok := w.pools[kind]; ok {
+			out.Workers = append(out.Workers, pool)
+		}
+	}
 	if len(w.lanes) != 0 {
 		for _, kind := range lanesInOrder {
 			lane := w.lanes[kind].Read(now)

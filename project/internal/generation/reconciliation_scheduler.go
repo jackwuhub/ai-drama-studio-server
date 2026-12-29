@@ -17,6 +17,8 @@ const (
 	billingBatchSize         = 128
 	billingConcurrency       = 100
 	billingDBConcurrency     = 4
+	mediaDeadlineConcurrency = 20
+	ledgerAuditConcurrency   = 4
 )
 
 // The billing lane waits for upstream replies without owning DB connections.
@@ -41,64 +43,81 @@ type reconciliationScheduler struct {
 	timeout               time.Duration
 	scan                  func(context.Context, string) ([]pendingDispatch, error)
 	beforeScan            func(context.Context)
-	refresh               func(context.Context, pendingDispatch)
+	refresh               func(context.Context, pendingDispatch) error
+	executor              *taskExecutor
+	kind                  taskKind
 	monitor               *workermetrics.Reconciliation
 	manual                <-chan time.Time
 	priority              <-chan pendingDispatch
 	onManual              func()
 }
 
-// Fixed workers and a bounded queue separate scans from slow provider reads.
-// A job remains in pending while queued or executing, including across cursor
-// wraparound. No generation submission is performed by this scheduler.
+// Scanners own cursors and deduplication. Execution is shared across sources.
+// A failed attempt is retried by the same persistent scan and handler, using
+// the failure pool. Restarting simply resumes the authoritative database scan.
 func runReconciliationScheduler(ctx context.Context, ticks <-chan time.Time, cfg reconciliationScheduler) {
 	ctx, cancel := context.WithCancel(ctx)
-	queue := make(chan pendingDispatch, cfg.capacity)
-	// Keep fresh receipts out of the scan backlog. A full scan queue must
-	// never discard a priority notification.
-	urgent := make(chan pendingDispatch, cfg.capacity)
+	defer cancel()
 	var mu sync.Mutex
 	pending := make(map[string]bool)
-	var workers sync.WaitGroup
-	runWorker := func(input <-chan pendingDispatch) {
-		workers.Add(1)
-		go func() {
-			defer workers.Done()
-			for {
-				select {
-				case <-ctx.Done():
-					return
-				case item, ok := <-input:
-					if !ok || ctx.Err() != nil {
-						return
-					}
-					cfg.monitor.StartTask(time.Now())
-					work, cancel := context.WithTimeout(ctx, cfg.timeout)
-					cfg.refresh(work, item)
-					cancel()
-					cfg.monitor.FinishTask(time.Now())
-					mu.Lock()
-					delete(pending, item.JobID)
-					mu.Unlock()
-				}
-			}
-		}()
-	}
-	for i := 0; i < cfg.concurrency; i++ {
-		runWorker(queue)
-	}
-	if cfg.priority != nil {
-		for i := 0; i < min(4, cfg.concurrency); i++ {
-			runWorker(urgent)
-		}
-	}
-	defer func() { cancel(); close(queue); close(urgent); workers.Wait() }()
+	retries := make(map[string]time.Time)
 	var cursor string
+	enqueue := func(item pendingDispatch, priority bool) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		if pending[item.JobID] {
+			return true
+		}
+		limit := cfg.concurrency
+		if priority {
+			limit += 4
+		}
+		if len(pending) >= limit {
+			return false
+		}
+		kind := cfg.kind
+		if _, failed := retries[item.JobID]; failed {
+			kind = kind.retryKind()
+		}
+		pending[item.JobID] = true
+		if !cfg.executor.submit(kind, priority, func() {
+			var err error
+			if ctx.Err() == nil {
+				cfg.monitor.StartTask(time.Now())
+				work, stop := context.WithTimeout(ctx, cfg.timeout)
+				err = cfg.refresh(work, item)
+				if err == nil && work.Err() != nil {
+					err = work.Err()
+				}
+				stop()
+				cfg.monitor.FinishTask(time.Now())
+			}
+			mu.Lock()
+			delete(pending, item.JobID)
+			if err != nil && ctx.Err() == nil {
+				retries[item.JobID] = time.Now()
+			} else {
+				delete(retries, item.JobID)
+			}
+			mu.Unlock()
+		}) {
+			delete(pending, item.JobID)
+			return false
+		}
+		return true
+	}
 	scan := func() {
 		if ctx.Err() != nil {
 			return
 		}
 		cfg.monitor.Heartbeat(time.Now())
+		mu.Lock()
+		for id, at := range retries {
+			if time.Since(at) > time.Hour {
+				delete(retries, id)
+			}
+		}
+		mu.Unlock()
 		if cfg.beforeScan != nil {
 			cfg.beforeScan(ctx)
 		}
@@ -111,45 +130,30 @@ func runReconciliationScheduler(ctx context.Context, ticks <-chan time.Time, cfg
 				cfg.monitor.RecordError(workermetrics.ErrorScanFailed, time.Now())
 			}
 			return
-		} // Retry the same cursor after transient failure.
+		}
 		cfg.monitor.ScanRecovered(workermetrics.ErrorScanFailed, time.Now())
 		if len(items) == 0 {
 			cursor = ""
 			return
 		}
 		for _, item := range items {
-			mu.Lock()
-			if pending[item.JobID] {
-				cursor = item.JobID
-				mu.Unlock()
-				continue
+			if !enqueue(item, false) {
+				return
 			}
-			select {
-			case queue <- item:
-				pending[item.JobID] = true
-				cursor = item.JobID
-				mu.Unlock()
-			default:
-				mu.Unlock()
-				return // Do not skip a job that could not fit in the queue.
-			}
+			cursor = item.JobID
 		}
 	}
-	scan() // First scan is immediate, without waiting for the first tick.
+	scan()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case item := <-cfg.priority:
-			mu.Lock()
-			if !pending[item.JobID] {
-				select {
-				case urgent <- item:
-					pending[item.JobID] = true
-				default: // The persistent scan will pick this up if urgent is full.
-				}
+		case item, ok := <-cfg.priority:
+			if !ok {
+				cfg.priority = nil
+				continue
 			}
-			mu.Unlock()
+			enqueue(item, true)
 		case _, ok := <-cfg.manual:
 			if !ok {
 				return

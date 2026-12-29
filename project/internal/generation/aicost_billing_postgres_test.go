@@ -51,7 +51,7 @@ func TestAICostOriginalBillingPostgres(t *testing.T) {
 	if err != nil || !filepath.IsAbs(socket) || !strings.HasPrefix(filepath.Base(socket), "model-current-xiaoxiao-") || !info.IsDir() || info.Mode().Perm() != 0700 {
 		t.Fatal("requires private disposable Unix socket")
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 	defer cancel()
 	cfg, err := pgxpool.ParseConfig("host=" + socket + " port=5432 user=postgres dbname=postgres sslmode=disable")
 	if err != nil || cfg.ConnConfig.Host != socket || len(cfg.ConnConfig.Fallbacks) != 0 {
@@ -110,10 +110,14 @@ func TestAICostOriginalBillingPostgres(t *testing.T) {
 	for _, tc := range []struct {
 		name, logs, charge, refund, ledgerDelta string
 		billFirst                               bool
+		failProvisional                         bool
+		retryLedger                             bool
 	}{
-		{"provisional-refund", `{"id":2,"type":"refund","quota":100,"amount":1},{"id":1,"type":"consume","quota":200,"amount":2}`, "2.500000", "1.250000", "1.250000", false},
-		{"original-first", `{"id":4,"type":"consume","quota":100,"amount":1}`, "1.250000", "0.000000", "", true},
-		{"provisional-debit-after-removal", `{"id":3,"type":"consume","quota":300,"amount":3}`, "3.750000", "0.000000", "-1.250000", false},
+		{"provisional-refund", `{"id":2,"type":"refund","quota":100,"amount":1},{"id":1,"type":"consume","quota":200,"amount":2}`, "2.500000", "1.250000", "1.250000", false, false, false},
+		{"original-first", `{"id":4,"type":"consume","quota":100,"amount":1}`, "1.250000", "0.000000", "", true, false, false},
+		{"failed-provisional-then-original", `{"id":5,"type":"consume","quota":100,"amount":1}`, "1.250000", "0.000000", "", false, true, false},
+		{"timeout-rate-limit-then-refund", `{"id":7,"type":"refund","quota":100,"amount":1},{"id":6,"type":"consume","quota":200,"amount":2}`, "2.500000", "1.250000", "1.250000", false, false, true},
+		{"provisional-debit-after-removal", `{"id":3,"type":"consume","quota":300,"amount":3}`, "3.750000", "0.000000", "-1.250000", false, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			up := &aicostBillingVideoFixture{request: "request-" + tc.name, task: "task-" + tc.name}
@@ -124,7 +128,17 @@ func TestAICostOriginalBillingPostgres(t *testing.T) {
 					if req.Method != "GET" || req.URL.Path != "/api/usage/token/logs" || req.URL.Query().Get("request_id") != up.request || req.Header.Get("Authorization") != "Bearer "+token {
 						t.Fatal("not exact with the frozen token")
 					}
+					if tc.retryLedger && ledgerCalls == 1 {
+						return nil, context.DeadlineExceeded
+					}
+					if tc.retryLedger && ledgerCalls == 2 {
+						return &http.Response{StatusCode: 429, Body: io.NopCloser(strings.NewReader(`{"error":"rate limited"}`)), Header: make(http.Header)}, nil
+					}
 					logs := strings.ReplaceAll(tc.logs, `"type":`, `"request_id":"`+up.request+`","model":"`+upstreamModel+`","type":`)
+					if tc.retryLedger && ledgerCalls == 3 {
+						// A duplicated provider log cannot be treated as a valid bill.
+						logs = strings.Replace(logs, `"id":6`, `"id":7`, 1)
+					}
 					body := `{"success":true,"data":{"items":[` + logs + `],"currency":"CNY","quota_per_unit":100,"has_more":false}}`
 					return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}, nil
 				})
@@ -163,7 +177,7 @@ func TestAICostOriginalBillingPostgres(t *testing.T) {
 				t.Fatal(err)
 			}
 			if tc.billFirst {
-				if err := s.refreshAICostBilling(ctx, item, true); err != nil {
+				if err := scheduledAICostBilling(ctx, s, item, true); err != nil {
 					t.Fatal(err)
 				}
 				var untouched bool
@@ -187,23 +201,82 @@ func TestAICostOriginalBillingPostgres(t *testing.T) {
 					t.Fatalf("archive did not delete the editable configuration: %v", err)
 				}
 			}
-			if err := s.Refresh(ctx, owner, key, out.JobID); err != nil || up.polls != 1 {
+			if err := scheduledDelivery(ctx, s, owner, key, out.JobID); err != nil || up.polls != 1 {
 				t.Fatalf("direct delivery err=%v polls=%d", err, up.polls)
 			}
-			if err := s.refreshAICostBilling(ctx, item, false); err != nil {
+			if tc.failProvisional {
+				if _, err := pool.Exec(ctx, `ALTER TABLE public.wallet_ledger ADD CONSTRAINT fixture_reject_charge
+				 CHECK (entry_type <> 'generation_charge') NOT VALID`); err != nil {
+					t.Fatal(err)
+				}
+				err := scheduledAICostBilling(ctx, s, item, false)
+				if _, dropErr := pool.Exec(ctx, `ALTER TABLE public.wallet_ledger DROP CONSTRAINT fixture_reject_charge`); dropErr != nil {
+					t.Fatal(dropErr)
+				}
+				if err == nil {
+					t.Fatal("expected provisional ledger failure")
+				}
+				var held bool
+				if err := pool.QueryRow(ctx, `SELECT j.reserved_points>0 AND j.charged_points=0
+				 AND NOT EXISTS (SELECT 1 FROM public.wallet_ledger l WHERE l.source_id=j.id AND l.entry_type='generation_charge')
+				 FROM public.generation_jobs j WHERE j.id=$1`, out.JobID).Scan(&held); err != nil || !held {
+					t.Fatalf("failed provisional changed hold or charge: %v", err)
+				}
+				if err := scheduledAICostBilling(ctx, s, item, true); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := scheduledAICostBilling(ctx, s, item, false); err != nil {
 				t.Fatal(err)
 			}
-			if !tc.billFirst {
+			if !tc.billFirst && !tc.failProvisional {
 				var settlement string
 				if err := pool.QueryRow(ctx, `SELECT job_state.settlement_status FROM public.generation_jobs j `+jobstate.Join+` WHERE j.id=$1`, out.JobID).
 					Scan(&settlement); err != nil || settlement != "awaiting_bill" {
 					t.Fatalf("provisional posting appeared final: %q, %v", settlement, err)
 				}
-				if err := s.refreshAICostBilling(ctx, item, true); err != nil {
+				if tc.retryLedger {
+					for attempt := 1; attempt <= 3; attempt++ {
+						if err := scheduledAICostBilling(ctx, s, item, true); err == nil {
+							t.Fatalf("expected transient ledger error %d", attempt)
+						}
+						if attempt == 2 {
+							// The provider's 429 opens a process-wide cooldown.
+							// An immediate retry must not send another HTTP request.
+							if _, err := pool.Exec(ctx, `UPDATE public.upstream_calls SET aicost_billing_checked_at=clock_timestamp()-interval '20 seconds' WHERE job_id=$1`, out.JobID); err != nil {
+								t.Fatal(err)
+							}
+							if err := scheduledAICostBilling(ctx, s, item, true); err == nil || ledgerCalls != 2 {
+								t.Fatalf("rate limit was not respected: %v calls=%d", err, ledgerCalls)
+							}
+						}
+						var unchanged bool
+						if err := pool.QueryRow(ctx, `SELECT j.charged_points=2.5 AND j.reserved_points=0
+						 AND NOT EXISTS (SELECT 1 FROM public.aicost_original_bills b WHERE b.job_id=j.id)
+						 FROM public.generation_jobs j WHERE j.id=$1`, out.JobID).Scan(&unchanged); err != nil || !unchanged {
+							t.Fatalf("transient error changed the charge: %v", err)
+						}
+						if _, err := pool.Exec(ctx, `UPDATE public.upstream_calls SET aicost_billing_checked_at=clock_timestamp()-interval '20 seconds' WHERE job_id=$1`, out.JobID); err != nil {
+							t.Fatal(err)
+						}
+						if attempt == 2 {
+							select {
+							case <-time.After(31 * time.Second):
+							case <-ctx.Done():
+								t.Fatal(ctx.Err())
+							}
+						}
+					}
+				}
+				if err := scheduledAICostBilling(ctx, s, item, true); err != nil {
 					t.Fatal(err)
 				}
 			}
-			if err := s.refreshAICostBilling(ctx, item, true); err != nil || ledgerCalls != 1 {
+			expectedCalls := 1
+			if tc.retryLedger {
+				expectedCalls = 4
+			}
+			if err := scheduledAICostBilling(ctx, s, item, true); err != nil || ledgerCalls != expectedCalls || up.posts != 1 {
 				t.Fatalf("replay must not check or post again: %v / %d", err, ledgerCalls)
 			}
 			var delivery, settlement string
@@ -226,7 +299,7 @@ func TestAICostOriginalBillingPostgres(t *testing.T) {
 		})
 	}
 	var balances bool
-	if err := pool.QueryRow(ctx, `SELECT w.available_points=993.75 AND w.reserved_points=0 AND k.consumed_points=6.25
+	if err := pool.QueryRow(ctx, `SELECT w.available_points=991.25 AND w.reserved_points=0 AND k.consumed_points=8.75
 	 FROM public.wallets w JOIN public.api_keys k ON k.user_id=w.user_id WHERE w.user_id=$1 AND k.id=$2`, owner, key).Scan(&balances); err != nil || !balances {
 		t.Fatalf("wallet and key did not reconcile: %v", err)
 	}

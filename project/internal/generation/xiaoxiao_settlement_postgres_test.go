@@ -375,6 +375,7 @@ func TestXiaoxiaoFinalStatementPostgres(t *testing.T) {
 		name, initialWallet, initialKey, after, charge string
 		quota                                          int64
 		skipProvisional                                bool
+		failProvisional                                bool
 		pendingDelivery                                bool
 		competingCharges                               bool
 		expiredDelivery                                bool
@@ -390,6 +391,7 @@ func TestXiaoxiaoFinalStatementPostgres(t *testing.T) {
 		{name: "provisional and adjustment exceed both gates", initialWallet: "2.5", initialKey: "2.5", after: "-3", charge: "4", quota: 1600000, competingCharges: true},
 		{name: "refund reduces existing Key overage", initialWallet: "2.5", initialKey: "2.5", after: "0", charge: "1", quota: 400000, competingCharges: true},
 		{name: "direct statement exceeds both gates", initialWallet: "2.5", initialKey: "2.5", after: "-0.5", charge: "3", quota: 1200000, skipProvisional: true},
+		{name: "failed provisional rolls back before direct statement", initialWallet: "10", initialKey: "10", after: "7", charge: "3", quota: 1200000, skipProvisional: true, failProvisional: true},
 		{name: "resume legacy confirmed but unposted due", initialWallet: "2.5", initialKey: "2.5", after: "-0.5", charge: "3", quota: 1200000, skipProvisional: true, legacyFrozenDue: true},
 		{name: "direct statement leaves pending delivery alone", initialWallet: "2.5", initialKey: "2.5", after: "-0.5", charge: "3", quota: 1200000, skipProvisional: true, pendingDelivery: true},
 		{name: "verified output with expired delivery can bill without restoring delivery", initialWallet: "2.5", initialKey: "2.5", after: "-0.5", charge: "3", quota: 1200000, expiredDelivery: true},
@@ -466,6 +468,30 @@ func TestXiaoxiaoFinalStatementPostgres(t *testing.T) {
 				exec(`UPDATE pg_temp.generation_jobs SET status='failed',error_code='VIDEO_RESULT_EXPIRED',result_reference=NULL`)
 				exec(`UPDATE pg_temp.upstream_calls SET status='failed',observed_result=observed_result || '{"video_completion_verified":true}'::jsonb`)
 			}
+			if tc.failProvisional {
+				attempt, err := fixture.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := attempt.Exec(ctx, `ALTER TABLE pg_temp.wallet_ledger ADD CHECK (entry_type <> 'generation_charge')`); err != nil {
+					t.Fatal(err)
+				}
+				_, err = (repository{tx: keyLiabilityFixtureTx{attempt}}).postXiaoxiaoProvisional(ctx, testUser, d)
+				if err == nil {
+					t.Fatal("expected provisional ledger failure")
+				}
+				if err := attempt.Rollback(ctx); err != nil {
+					t.Fatal(err)
+				}
+				var unchanged bool
+				err = fixture.QueryRow(ctx, `SELECT j.reserved_points=2.5 AND j.charged_points=0
+				 AND w.available_points=$1::text::numeric-2.5 AND w.reserved_points=2.5
+				 AND NOT EXISTS (SELECT 1 FROM pg_temp.wallet_ledger WHERE entry_type='generation_charge')
+				 FROM pg_temp.generation_jobs j JOIN pg_temp.wallets w ON w.user_id=j.user_id`, tc.initialWallet).Scan(&unchanged)
+				if err != nil || !unchanged {
+					t.Fatalf("failed provisional must retain hold without charging: %v", err)
+				}
+			}
 			if !tc.skipProvisional {
 				for _, reason := range []string{"posted", "already_posted"} {
 					if decision, err := r.postXiaoxiaoProvisional(ctx, testUser, d); err != nil || decision.Reason != reason {
@@ -530,7 +556,7 @@ func TestXiaoxiaoFinalStatementPostgres(t *testing.T) {
 				if _, err := attempt.Exec(ctx, `ALTER TABLE pg_temp.wallet_ledger ADD CHECK (entry_type <> 'generation_statement_adjustment')`); err != nil {
 					t.Fatal(err)
 				}
-				err = (repository{tx: keyLiabilityFixtureTx{attempt}}).applyXiaoxiaoStatement(ctx, testUser, d, *got.XiaoxiaoTerms, &evidence)
+				err = scheduledXiaoxiaoStatement(ctx, repository{tx: keyLiabilityFixtureTx{attempt}}, testUser, d, *got.XiaoxiaoTerms, &evidence)
 				if err == nil {
 					t.Fatal("expected ledger write failure to abort transaction")
 				}
@@ -545,10 +571,10 @@ func TestXiaoxiaoFinalStatementPostgres(t *testing.T) {
 					t.Fatalf("failed statement update did not roll back atomically: %v", err)
 				}
 			}
-			if err := r.applyXiaoxiaoStatement(ctx, testUser, d, *got.XiaoxiaoTerms, candidate); err != nil {
+			if err := scheduledXiaoxiaoStatement(ctx, r, testUser, d, *got.XiaoxiaoTerms, candidate); err != nil {
 				t.Fatal(err)
 			}
-			if err := r.applyXiaoxiaoStatement(ctx, testUser, d, *got.XiaoxiaoTerms, nil); err != nil {
+			if err := scheduledXiaoxiaoStatement(ctx, r, testUser, d, *got.XiaoxiaoTerms, nil); err != nil {
 				t.Fatal(err)
 			}
 			exec(`UPDATE pg_temp.usage_records SET usage_dimensions='{}'::jsonb`)
@@ -626,7 +652,7 @@ func TestXiaoxiaoFinalStatementPostgres(t *testing.T) {
 			t.Fatalf("response job was missed by the Xiaoxiao-only scan: %+v %v", items, err)
 		}
 		for range 2 {
-			if _, err := s.refreshDispatch(ctx, testUser, "", dispatchRecord{JobID: testJob}, responseBillingLane); err != nil {
+			if _, err := scheduledDispatch(ctx, s, testUser, "", dispatchRecord{JobID: testJob}, responseBillingLane); err != nil {
 				t.Fatal(err)
 			}
 		}

@@ -33,7 +33,7 @@ func TestReconciliationSchedulerImmediateBoundedFairAndCancelled(t *testing.T) {
 	var active, maximum atomic.Int32
 	go func() {
 		defer close(done)
-		runReconciliationScheduler(ctx, ticks, reconciliationScheduler{
+		runTestReconciliationScheduler(ctx, ticks, reconciliationScheduler{
 			concurrency: 2, capacity: 2, timeout: time.Minute, monitor: monitor,
 			scan: func(_ context.Context, cursor string) ([]pendingDispatch, error) {
 				scanned <- cursor
@@ -46,13 +46,14 @@ func TestReconciliationSchedulerImmediateBoundedFairAndCancelled(t *testing.T) {
 				}
 				return items, nil
 			},
-			refresh: func(ctx context.Context, item pendingDispatch) {
+			refresh: func(ctx context.Context, item pendingDispatch) error {
 				n := active.Add(1)
 				defer active.Add(-1)
 				for old := maximum.Load(); n > old && !maximum.CompareAndSwap(old, n); old = maximum.Load() {
 				}
 				started <- item.JobID
 				<-ctx.Done()
+				return nil
 			},
 		})
 	}()
@@ -66,13 +67,13 @@ func TestReconciliationSchedulerImmediateBoundedFairAndCancelled(t *testing.T) {
 	// Slow active work must not prevent the next scan. It fills only the bounded queue.
 	ticks <- time.Now()
 	cursor := receiveScheduler(t, scanned)
-	if cursor == "" || cursor > "04" {
+	if cursor == "" || cursor > "02" {
 		t.Fatalf("cursor skipped queued capacity: %q", cursor)
 	}
 	ticks <- time.Now()
 	cursor = receiveScheduler(t, scanned)
-	if cursor != "04" {
-		t.Fatalf("expected four admitted jobs, got cursor %q", cursor)
+	if cursor != "02" {
+		t.Fatalf("expected two admitted jobs, got cursor %q", cursor)
 	}
 	if s := monitor.Read(time.Now()); s.Active != 2 || s.State != "busy" {
 		t.Fatalf("concurrent metrics %+v", s)
@@ -96,7 +97,7 @@ func TestReconciliationSchedulerWrapDoesNotRepeatPendingJob(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		runReconciliationScheduler(ctx, ticks, reconciliationScheduler{
+		runTestReconciliationScheduler(ctx, ticks, reconciliationScheduler{
 			concurrency: 2, capacity: 2, timeout: time.Minute,
 			scan: func(_ context.Context, cursor string) ([]pendingDispatch, error) {
 				scanned <- cursor
@@ -105,7 +106,7 @@ func TestReconciliationSchedulerWrapDoesNotRepeatPendingJob(t *testing.T) {
 				}
 				return nil, nil
 			},
-			refresh: func(ctx context.Context, item pendingDispatch) { started <- item.JobID; <-ctx.Done() },
+			refresh: func(ctx context.Context, item pendingDispatch) error { started <- item.JobID; <-ctx.Done(); return nil },
 		})
 	}()
 	receiveScheduler(t, scanned)
@@ -131,7 +132,7 @@ func TestReconciliationSchedulerManualSignalScansThroughSameLoop(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		runReconciliationScheduler(ctx, make(chan time.Time), reconciliationScheduler{
+		runTestReconciliationScheduler(ctx, make(chan time.Time), reconciliationScheduler{
 			concurrency: 1, capacity: 1, manual: manual,
 			scan: func(_ context.Context, cursor string) ([]pendingDispatch, error) {
 				scanned <- cursor
@@ -154,20 +155,30 @@ func TestReconciliationSchedulerTaskTimeoutReleasesWorker(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	finished := make(chan error, 2)
+	ticks := make(chan time.Time, 1)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		runReconciliationScheduler(ctx, make(chan time.Time), reconciliationScheduler{
+		runTestReconciliationScheduler(ctx, ticks, reconciliationScheduler{
 			concurrency: 1, capacity: 2, timeout: 10 * time.Millisecond,
-			scan: func(context.Context, string) ([]pendingDispatch, error) {
-				return []pendingDispatch{{JobID: "a"}, {JobID: "b"}}, nil
+			scan: func(_ context.Context, cursor string) ([]pendingDispatch, error) {
+				switch cursor {
+				case "":
+					return []pendingDispatch{{JobID: "a"}, {JobID: "b"}}, nil
+				case "a":
+					return []pendingDispatch{{JobID: "b"}}, nil
+				}
+				return nil, nil
 			},
-			refresh: func(ctx context.Context, _ pendingDispatch) { <-ctx.Done(); finished <- ctx.Err() },
+			refresh: func(ctx context.Context, _ pendingDispatch) error { <-ctx.Done(); finished <- ctx.Err(); return nil },
 		})
 	}()
 	for i := 0; i < 2; i++ {
 		if err := receiveScheduler(t, finished); err != context.DeadlineExceeded {
 			t.Fatalf("timeout: %v", err)
+		}
+		if i == 0 {
+			ticks <- time.Now()
 		}
 	}
 	cancel()
@@ -183,7 +194,7 @@ func TestManualReconciliationAlsoSignalsLedgerAudit(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		runReconciliationScheduler(ctx, make(chan time.Time), reconciliationScheduler{
+		runTestReconciliationScheduler(ctx, make(chan time.Time), reconciliationScheduler{
 			manual: manual, onManual: func() { audited <- struct{}{} },
 			scan: func(context.Context, string) ([]pendingDispatch, error) { scanned <- struct{}{}; return nil, nil },
 		})
@@ -217,4 +228,16 @@ func TestBillingDBSlotsLimitOnlyBillingWork(t *testing.T) {
 	for _, release := range releases {
 		release()
 	}
+}
+
+func runTestReconciliationScheduler(ctx context.Context, ticks <-chan time.Time, cfg reconciliationScheduler) {
+	n := max(1, cfg.concurrency)
+	if cfg.priority != nil {
+		n += min(4, n)
+	}
+	limits := map[taskKind]int{taskProcessing: n, taskProcessingFailed: n, taskBilling: n, taskBillingFailed: n}
+	e := newTaskExecutor(ctx, limits, nil)
+	defer e.stop()
+	cfg.executor, cfg.kind = e, taskProcessing
+	runReconciliationScheduler(ctx, ticks, cfg)
 }

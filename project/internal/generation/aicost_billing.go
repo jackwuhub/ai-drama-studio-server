@@ -186,7 +186,7 @@ func aicostDecimalProjection(v *big.Rat, digits int) string {
 	return new(big.Rat).SetFrac(units, scale).FloatString(digits)
 }
 
-func (s *Service) startAICostBillingLanes(ctx context.Context, logger *slog.Logger, monitor *workermetrics.Reconciliation) billingLaneControls {
+func (s *Service) startAICostBillingLanes(ctx context.Context, logger *slog.Logger, monitor *workermetrics.Reconciliation, executor *taskExecutor) billingLaneControls {
 	clients, ok := s.upstreamClients(models.AICostCatalogScope)
 	if !ok || clients.AICostBillingLedger == nil || clients.AICostCredentialRef == "" {
 		return billingLaneControls{stop: func() {}}
@@ -203,7 +203,7 @@ func (s *Service) startAICostBillingLanes(ctx context.Context, logger *slog.Logg
 			tick := time.NewTicker(billingInterval)
 			defer tick.Stop()
 			runReconciliationScheduler(work, tick.C, reconciliationScheduler{
-				concurrency: 2, capacity: billingBatchSize, timeout: 15 * time.Second, monitor: monitor, manual: manual,
+				executor: executor, kind: taskBilling, concurrency: 2, capacity: billingBatchSize, timeout: 15 * time.Second, monitor: monitor, manual: manual,
 				scan: func(ctx context.Context, cursor string) (items []pendingDispatch, err error) {
 					query, cancel := context.WithTimeout(ctx, 5*time.Second)
 					defer cancel()
@@ -214,12 +214,16 @@ func (s *Service) startAICostBillingLanes(ctx context.Context, logger *slog.Logg
 					})
 					return
 				},
-				refresh: func(ctx context.Context, item pendingDispatch) {
-					if err := s.refreshAICostBilling(ctx, item, final); err != nil && ctx.Err() == nil &&
-						!errors.Is(err, upstream.ErrUnreconciled) && !errors.Is(err, upstream.ErrUsageRateLimited) {
+				refresh: func(ctx context.Context, item pendingDispatch) error {
+					err := s.refreshAICostBilling(ctx, item, final)
+					if errors.Is(err, upstream.ErrUnreconciled) || errors.Is(err, upstream.ErrUsageRateLimited) {
+						return nil
+					}
+					if err != nil && ctx.Err() == nil {
 						monitor.RecordError(workermetrics.ErrorWorkerTaskFailed, time.Now())
 						logger.Debug("AICost billing deferred", "job_id", item.JobID, "original_bill", final)
 					}
+					return err
 				},
 			})
 		}()

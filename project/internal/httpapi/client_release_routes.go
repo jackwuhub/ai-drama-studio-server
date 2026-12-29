@@ -24,6 +24,8 @@ func serveClientRelease(c *gin.Context, release clientreleases.Release, file *os
 
 func clientReleaseError(c *gin.Context, err error) {
 	switch {
+	case errors.Is(err, clientreleases.ErrVersionNotHigher):
+		authError(c, 400, "CLIENT_RELEASE_VERSION_NOT_HIGHER", "版本号必须高于当前线上版本")
 	case errors.Is(err, clientreleases.ErrInvalid):
 		authError(c, 400, "INVALID_CLIENT_RELEASE", "版本、架构或文件格式无效")
 	case errors.Is(err, clientreleases.ErrNotFound):

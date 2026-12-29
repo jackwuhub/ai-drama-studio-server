@@ -189,7 +189,7 @@ func unconfirmedLedgerAmounts(usage upstream.UsageSummary) (string, string, bool
 		c.Cmp(usage.ConsumeUSD) == 0 && r.Cmp(usage.RefundUSD) == 0
 }
 
-func (s *Service) runOutstandingLedgerChecks(ctx context.Context, logger *slog.Logger, manual <-chan struct{}, monitor *workermetrics.Reconciliation) {
+func (s *Service) runOutstandingLedgerChecks(ctx context.Context, logger *slog.Logger, manual <-chan struct{}, monitor *workermetrics.Reconciliation, executor *taskExecutor) {
 	defer monitor.Stop()
 	monitor.Heartbeat(time.Now())
 	ticker := time.NewTicker(30 * time.Second)
@@ -202,8 +202,43 @@ func (s *Service) runOutstandingLedgerChecks(ctx context.Context, logger *slog.L
 		case <-manual:
 		}
 		monitor.Heartbeat(time.Now())
-		work, cancel := context.WithTimeout(ctx, 15*time.Second)
-		s.checkOutstandingLedger(work, logger, monitor)
-		cancel()
+		runLedgerCheckBatch(ctx, executor, func(work context.Context) {
+			s.checkOutstandingLedger(work, logger, monitor)
+		})
+	}
+}
+
+// Each check claims its own record using SKIP LOCKED and the checked-at
+// guard. The batch shares the billing executor with all other billing work.
+func runLedgerCheckBatch(ctx context.Context, executor *taskExecutor, check func(context.Context)) {
+	done := make(chan struct{}, ledgerAuditConcurrency)
+	submitted := 0
+	for submitted < ledgerAuditConcurrency {
+		if ctx.Err() != nil {
+			return
+		}
+		if executor.submit(taskBilling, false, func() {
+			defer func() { done <- struct{}{} }()
+			work, cancel := context.WithTimeout(ctx, 15*time.Second)
+			defer cancel()
+			if work.Err() == nil {
+				check(work)
+			}
+		}) {
+			submitted++
+			continue
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+	for range submitted {
+		select {
+		case <-ctx.Done():
+			return
+		case <-done:
+		}
 	}
 }

@@ -15,7 +15,8 @@ const server = new PGLiteSocketServer({ db, path: join(socketDir, '.s.PGSQL.5432
 const passthrough = process.argv.includes('--passthrough')
 const platform = process.argv.includes('--platform')
 const aicost = process.argv.includes('--aicost')
-const full = process.argv.includes('--full') || passthrough || platform || aicost
+const workerRouting = process.argv.includes('--worker-routing')
+const full = process.argv.includes('--full') || passthrough || platform || aicost || workerRouting
 async function run(packagePath, pattern) {
   const child = spawn(process.env.GO_BINARY || 'go', ['test', packagePath, '-run', pattern, '-count=1', '-v'], {
     cwd: new URL('../', import.meta.url), stdio: 'inherit', env: { ...process.env, XIAOXIAO_VIDEO_TEST_SOCKET_DIR: socketDir,
@@ -42,7 +43,9 @@ try {
       CREATE TABLE model_current_test_marker(id integer); INSERT INTO model_current_test_marker VALUES (1);`)
   }
   await server.start()
-  if (aicost) {
+  if (workerRouting) {
+    await run('./internal/generation', '^TestWorker(StateRouting|TransactionRetry|ClaimsAndPostsUnknownBill)Postgres$')
+  } else if (aicost) {
     await run('./internal/generation', '^TestAICostOriginalBillingPostgres$')
   } else if (platform) {
     await run('./internal/generation', '^TestPlatformXiaoxiaoVideoCompletionBeforeCachePostgres$')
@@ -50,7 +53,7 @@ try {
     await run('./internal/modeltemplate', '^TestOperatorModelConfigurationPG$/^saved_Gemini_Omni_markup')
     await run('./internal/generation', passthrough ? '^TestXiaoxiaoNativeVideoPassthroughPostgres$' : '^TestXiaoxiaoPublishedVideoEndToEndPostgres$')
   }
-  if (!passthrough && !aicost) await run('./internal/generation', '^TestXiaoxiao(HeldVideoSettlement|FinalStatement)Postgres$')
+  if (!passthrough && !aicost && !workerRouting) await run('./internal/generation', '^TestXiaoxiao(HeldVideoSettlement|FinalStatement)Postgres$')
 } finally {
   try {
     await server.stop()

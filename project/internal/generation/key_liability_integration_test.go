@@ -75,7 +75,7 @@ func TestKeyLiabilitiesUnidentifiedSubmissionsPostgres(t *testing.T) {
 			upstream_model_id text DEFAULT 'image-model', credential_scope text DEFAULT 'scope', dispatch_pricing jsonb, dispatch_constraints jsonb,
 			upstream_request_id text, upstream_task_id text, observed_result jsonb, inline_result bytea, completed_at timestamptz,
 			consume_raw numeric DEFAULT 0, refund_raw numeric DEFAULT 0, submitted_at timestamptz, xiaoxiao_statement_quota_per_cny bigint)`,
-		`CREATE TEMP TABLE price_versions (id uuid, offering_id uuid, upstream_reference jsonb)`,
+		`CREATE TEMP TABLE price_versions (id uuid, offering_id uuid, upstream_reference jsonb, pricing_rule jsonb)`,
 		`CREATE TEMP TABLE quotes (id uuid, max_points numeric)`,
 		`CREATE TEMP TABLE unconfirmed_submission_checks (call_id uuid PRIMARY KEY,checked_at timestamptz,matched_at timestamptz,
 			consume_amount numeric,refund_amount numeric)`,

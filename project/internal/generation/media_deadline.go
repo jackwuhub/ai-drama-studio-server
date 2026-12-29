@@ -8,7 +8,7 @@ import (
 	"ai-drama-studio-server/internal/workermetrics"
 )
 
-func (s *Service) finalizeMediaDeadline(ctx context.Context, logger *slog.Logger, item pendingDispatch, monitors ...*workermetrics.Reconciliation) {
+func (s *Service) finalizeMediaDeadline(ctx context.Context, logger *slog.Logger, item pendingDispatch, monitors ...*workermetrics.Reconciliation) error {
 	// Try to recover a missing task ID before the no-ID deadline. A recovered
 	// task is picked up by the normal delivery worker, not closed by this lane.
 	check, stopCheck := context.WithTimeout(ctx, 9*time.Second)
@@ -17,7 +17,7 @@ func (s *Service) finalizeMediaDeadline(ctx context.Context, logger *slog.Logger
 	if err == nil {
 		if d.TaskID != "" && d.Status != string(Failed) {
 			stopCheck()
-			return
+			return nil
 		}
 		if d.RequestID != "" && d.XiaoxiaoTerms == nil {
 			if contract, _, err := readContract(d); err == nil {
@@ -30,7 +30,7 @@ func (s *Service) finalizeMediaDeadline(ctx context.Context, logger *slog.Logger
 							logger.Warn("media deadline task recovery deferred", "job_id", item.JobID)
 						} else if recovered {
 							stopCheck()
-							return
+							return nil
 						}
 					}
 				}
@@ -50,7 +50,9 @@ func (s *Service) finalizeMediaDeadline(ctx context.Context, logger *slog.Logger
 			monitors[0].RecordError(workermetrics.ErrorSubmissionTimeoutFinalize, time.Now())
 		}
 		logger.Warn("media deadline finalization deferred", "job_id", item.JobID)
+		return err
 	} else if code != "" {
 		logger.Info("media deadline reached", "job_id", item.JobID, "code", code, "fresh_bill_verified", evidence != nil)
 	}
+	return nil
 }

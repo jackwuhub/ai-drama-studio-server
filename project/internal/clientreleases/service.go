@@ -21,6 +21,7 @@ import (
 const MaxBytes int64 = 512 << 20
 
 var ErrInvalid = errors.New("invalid client release")
+var ErrVersionNotHigher = errors.New("client release version must be higher than current")
 var ErrUnavailable = errors.New("client release storage unavailable")
 var versionPattern = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?$`)
 var hashPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
@@ -32,7 +33,7 @@ type Service struct {
 
 func New(repo *Repository, dir string) *Service { return &Service{Repo: repo, dir: dir} }
 
-// NextVersion suggests the next patch; an explicit version can also be older.
+// NextVersion suggests the next patch for the current architecture.
 func NextVersion(current string) (string, error) {
 	if current == "" {
 		return "0.1.0", nil
@@ -52,6 +53,60 @@ func NextVersion(current string) (string, error) {
 		return "", ErrInvalid
 	}
 	return next, nil
+}
+
+// compareVersions compares numeric core components and prerelease identifiers.
+// A final release sorts after prereleases of the same core version.
+func compareVersions(a, b string) (int, error) {
+	if len(a) > 64 || len(b) > 64 || !versionPattern.MatchString(a) || !versionPattern.MatchString(b) {
+		return 0, ErrInvalid
+	}
+	ac, ap, ah := strings.Cut(a, "-")
+	bc, bp, bh := strings.Cut(b, "-")
+	ax, bx := strings.Split(ac, "."), strings.Split(bc, ".")
+	for i := range ax {
+		x, _ := new(big.Int).SetString(ax[i], 10)
+		y, _ := new(big.Int).SetString(bx[i], 10)
+		if cmp := x.Cmp(y); cmp != 0 {
+			return cmp, nil
+		}
+	}
+	if ah != bh {
+		if ah {
+			return -1, nil
+		}
+		return 1, nil
+	}
+	if !ah {
+		return 0, nil
+	}
+	ax, bx = strings.Split(ap, "."), strings.Split(bp, ".")
+	for i := 0; i < len(ax) && i < len(bx); i++ {
+		x, xn := new(big.Int).SetString(ax[i], 10)
+		y, yn := new(big.Int).SetString(bx[i], 10)
+		switch {
+		case xn && yn:
+			if cmp := x.Cmp(y); cmp != 0 {
+				return cmp, nil
+			}
+		case xn:
+			return -1, nil
+		case yn:
+			return 1, nil
+		default:
+			if cmp := strings.Compare(ax[i], bx[i]); cmp != 0 {
+				return cmp, nil
+			}
+		}
+	}
+	switch {
+	case len(ax) < len(bx):
+		return -1, nil
+	case len(ax) > len(bx):
+		return 1, nil
+	default:
+		return 0, nil
+	}
 }
 func (s *Service) Upload(ctx context.Context, version, arch, filename, notes string, file io.Reader) (Release, error) {
 	var empty Release

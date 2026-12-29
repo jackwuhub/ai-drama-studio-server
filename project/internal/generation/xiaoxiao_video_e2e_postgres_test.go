@@ -183,7 +183,7 @@ func TestXiaoxiaoPublishedVideoEndToEndPostgres(t *testing.T) {
 	if err != nil || one.JobID == "" || one.Status != "running" || one.Replayed || len(up.posts) != 1 {
 		t.Fatalf("default request failed to admit and dispatch: %+v %v", one, err)
 	}
-	if err := s.Refresh(ctx, buyer, key, one.JobID); err != nil {
+	if err := scheduledDelivery(ctx, s, buyer, key, one.JobID); err != nil {
 		t.Fatalf("refresh successful task: %v", err)
 	}
 	var pending bool
@@ -198,7 +198,7 @@ func TestXiaoxiaoPublishedVideoEndToEndPostgres(t *testing.T) {
 		t.Fatalf("the production billing scope must pick up the observed task: %+v, %v", items, err)
 	}
 	for range 2 {
-		if _, err := s.refreshDispatch(ctx, buyer, key, dispatchRecord{JobID: one.JobID}, "billing"); err != nil {
+		if _, err := scheduledDispatch(ctx, s, buyer, key, dispatchRecord{JobID: one.JobID}, "billing"); err != nil {
 			t.Fatalf("settle successful task: %v", err)
 		}
 	}
@@ -229,17 +229,19 @@ func TestXiaoxiaoPublishedVideoEndToEndPostgres(t *testing.T) {
 	if err != nil || two.JobID == "" || two.JobID == one.JobID || len(up.posts) != 2 {
 		t.Fatalf("custom request failed to dispatch: %+v %v", two, err)
 	}
-	if err := s.Refresh(ctx, buyer, key, two.JobID); err != nil {
+	if err := scheduledDelivery(ctx, s, buyer, key, two.JobID); err != nil {
 		t.Fatalf("refresh failed task: %v", err)
 	}
-	if _, err := s.refreshDispatch(ctx, buyer, key, dispatchRecord{JobID: two.JobID}, "billing"); err != nil && !errors.Is(err, ErrEvidence) {
+	if _, err := scheduledDispatch(ctx, s, buyer, key, dispatchRecord{JobID: two.JobID}, "billing"); err != nil && !errors.Is(err, ErrEvidence) {
 		t.Fatal(err)
 	}
 	var ok bool
 	err = pool.QueryRow(ctx, `SELECT one.status='succeeded' AND one.charged_points=0.66 AND one.quoted_points=0.44
-		AND two.status='failed' AND two.charged_points=0 AND two.quoted_points=0.44 AND two.reserved_points=0.44
-		AND w.available_points=8.90 AND w.reserved_points=0.44 AND k.consumed_points=0.66 AND k.reserved_points=0
+		AND two.status='failed' AND two.charged_points=0 AND two.quoted_points=0.44 AND two.reserved_points=0
+		AND w.available_points=9.34 AND w.reserved_points=0 AND k.consumed_points=0.66 AND k.reserved_points=0
 		AND (SELECT count(*) FROM public.wallet_ledger WHERE source_id IN (one.id,two.id) AND entry_type='generation_charge')=1
+		AND (SELECT count(*) FROM public.wallet_ledger WHERE source_id=two.id AND entry_type='generation_release'
+		     AND delta_available=0.44 AND delta_reserved=-0.44)=1
 		AND (SELECT count(*) FROM public.usage_records WHERE job_id=one.id AND user_charged_points=0.66 AND source='upstream_log')=1
 		FROM public.generation_jobs one JOIN public.generation_jobs two ON two.user_id=one.user_id
 		JOIN public.wallets w ON w.user_id=one.user_id JOIN public.api_keys k ON k.id=one.api_key_id

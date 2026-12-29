@@ -10,10 +10,19 @@ import { chartColors } from '../src/components/chart-colors.ts'
 import { activityChart, aiPressureChart, businessQueueChart, dollarsChart, pointsChart, rankChart, rankSwatch } from '../src/modules/admin-overview/charts.ts'
 import { availableHistory, count, decimal, generationSuccessRate, gib, lastCoveredDay, percent, pressureLatency, pressureTimeoutRate, taskSuccessRate, totalCalls, workerExecutionCounts } from '../src/modules/admin-overview/presentation.ts'
 
-test('worker counts distinguish unavailable and idle without the old dispatch lane', () => {
-  const billing = state => workerExecutionCounts({ lanes: [{ kind: 'regular_settlement', state, active: 0 }] })[1].value
-  assert.equal(count(billing('not_configured')), '—')
-  assert.equal(count(billing('idle')), '0')
+test('worker counts show actual pool capacity and distinguish unavailable from idle', () => {
+  const workers = [
+    { kind: 'processing', active: 3, capacity: 100 },
+    { kind: 'billing', active: 0, capacity: 100 },
+    { kind: 'processing_failed', active: 2, capacity: 20 },
+    { kind: 'billing_failed', active: 0, capacity: 20 },
+  ]
+  const counts = workerExecutionCounts({ state: 'busy', workers })
+  assert.deepEqual(counts.map(({ value, capacity }) => [value, capacity]), [[3, 100], [0, 100], [2, 20], [0, 20]])
+  assert.equal(counts[2].percent, 10)
+  assert.equal(count(workerExecutionCounts({ state: 'stale', workers })[0].value), '—')
+  assert.equal(count(workerExecutionCounts({ state: 'idle' })[0].value), '—')
+  assert.equal(count(workerExecutionCounts({ state: 'idle', workers: [{ kind: 'billing', active: 101, capacity: 100 }] })[1].value), '—')
 })
 
 test('live queue and pressure charts fill the spare height of their cards', () => {
@@ -402,7 +411,8 @@ test('operator view renders independent live data and clears a replaced date ran
     '../../shared/business-time.ts': new URL('../src/shared/business-time.ts', import.meta.url).href,
     './presentation': new URL(`${feature}presentation.ts`, import.meta.url).href, './charts': new URL(`${feature}charts.ts`, import.meta.url).href,
     '../generations/status': new URL('../src/modules/generations/status.ts', import.meta.url).href,
-    '../../components/EChart.vue': chartStub, '../../components/ModelIcon.vue': iconStub, '../admin-generations/GenerationFlow.vue': flowStub }
+    '../../components/EChart.vue': chartStub, '../../components/ModelIcon.vue': iconStub,
+    '../../components/SmoothProgress.vue': chartStub, '../admin-generations/GenerationFlow.vue': flowStub }
   const linked = content.replace(/from ['"]([^'"]+)['"]/g, (original, name) => specifiers[name] ? `from ${JSON.stringify(specifiers[name])}` : original)
   const js = ts.transpileModule(linked, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText
   const { default: component } = await import(`data:text/javascript,${encodeURIComponent(js)}`)
@@ -490,7 +500,7 @@ test('operator view renders independent live data and clears a replaced date ran
    const queueChart = () => collect(root).find(node => node.type === 'chart-stub' && node.props.label.startsWith('实时生成任务'))
    assert.equal(queueChart().props.label, '实时生成任务：请求处理中 —，已受理 —，待确认 2，结算中 —')
   assert.match(text(), /等上游账单\s+0\s+等计费凭证\s+8\s+待核算\s+—\s+待入账\s+4/)
-   assert.match(text(), /本节点 Worker · 正在执行\s+交付处理 — 结算执行中 —/)
+   assert.match(text(), /本节点 Worker · 正在执行\s+处理任务 — \/ — 计费任务 — \/ —/)
    assert.doesNotMatch(text(), /异常补查/)
   assert.doesNotMatch(text(), /异常待办|提交待确认超 15 分钟|待入账超 30 分钟|等上游账单超 30 分钟|账单金额不一致|查看等上游账单任务/)
   assert.doesNotMatch(text(), /未结束任务|预占阶段|待复核交付/)
@@ -554,6 +564,11 @@ test('operator view renders independent live data and clears a replaced date ran
     { kind: 'delivery_deadline', state: 'busy', active: 1 },
     { kind: 'regular_settlement', state: 'idle', active: 0, last_error: { code: 'worker_task_failed', occurred_at: '2026-12-19T00:00:00Z' } },
     { kind: 'ledger_audit', state: 'busy', active: 5 },
+  ], workers: [
+    { kind: 'processing', active: 3, capacity: 100 },
+    { kind: 'billing', active: 0, capacity: 100 },
+    { kind: 'processing_failed', active: 1, capacity: 20 },
+    { kind: 'billing_failed', active: 0, capacity: 20 },
   ] } } })
   await flush()
   assert.equal(workerSection(), undefined)
@@ -561,7 +576,7 @@ test('operator view renders independent live data and clears a replaced date ran
   assert.doesNotMatch(text(), /上次读取/)
    assert.equal(queueChart().props.label, '实时生成任务：请求处理中 0，已受理 9，待确认 0，结算中 77')
   assert.match(text(), /等上游账单\s+70\s+等计费凭证\s+5\s+待核算\s+0\s+待入账\s+2/)
-   assert.match(text(), /交付处理 3 结算执行中 0/)
+   assert.match(text(), /处理任务 3 \/ 100 计费任务 0 \/ 100 任务失败处理 1 \/ 20 计费失败处理 0 \/ 20/)
    assert.doesNotMatch(text(), /异常补查/)
   assert.doesNotMatch(text(), /异常待办|超 30 分钟|账单金额不一致|查看等上游账单任务/)
   assert.equal(flow().queue.flow_running, 9, 'the refreshed active count feeds the diagram')

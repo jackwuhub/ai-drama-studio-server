@@ -1,0 +1,12 @@
+{
+  "scope": "isolated database, live upstream, worker execution",
+  "model": "seedance-2.0-mini",
+  "paid_submissions": 1,
+  "elapsed_seconds": 277.95,
+  "delivery": "delivered",
+  "exact_statement_confirmed": true,
+  "wallet_key_reconciled": true,
+  "unique_charge": true,
+  "replay_no_new_submission": true,
+  "result": "pass"
+}

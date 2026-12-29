@@ -61,3 +61,28 @@ func TestNextVersion(t *testing.T) {
 		t.Fatalf("invalid version: %v", err)
 	}
 }
+
+func TestCompareVersions(t *testing.T) {
+	for _, tc := range []struct {
+		a, b string
+		want int
+	}{
+		{"1.2.10", "1.2.9", 1},
+		{"1.10.0", "1.9.99", 1},
+		{"2.0.0", "10.0.0", -1},
+		{"1.2.3", "1.2.3", 0},
+		{"01.2.3", "1.2.3", 0},
+		{"1.2.3", "1.2.3-rc.1", 1},
+		{"1.2.3-beta.10", "1.2.3-beta.2", 1},
+		{"1.2.3-1", "1.2.3-alpha", -1},
+		{"1.2.3-alpha", "1.2.3-alpha.1", -1},
+	} {
+		got, err := compareVersions(tc.a, tc.b)
+		if err != nil || (got < 0 && tc.want != -1) || (got > 0 && tc.want != 1) || (got == 0 && tc.want != 0) {
+			t.Errorf("compareVersions(%q, %q) = %d, %v; want %d", tc.a, tc.b, got, err, tc.want)
+		}
+	}
+	if _, err := compareVersions("invalid", "1.0.0"); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("invalid version: %v", err)
+	}
+}

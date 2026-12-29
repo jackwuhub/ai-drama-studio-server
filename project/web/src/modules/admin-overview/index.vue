@@ -4,6 +4,7 @@ import { ApiError } from '../../api'
 import type { AdminOverviewAiPressure, AdminOverviewHistory, AdminOverviewLive } from '../../api/types'
 import EChart from '../../components/EChart.vue'
 import ModelIcon from '../../components/ModelIcon.vue'
+import SmoothProgress from '../../components/SmoothProgress.vue'
 import GenerationFlow from '../admin-generations/GenerationFlow.vue'
 import type { WorkspaceState } from '../../workspace/use-workspace'
 import { formatBusinessTime as time } from '../../shared/business-time.ts'
@@ -289,7 +290,13 @@ onBeforeUnmount(() => {
         </dl>
         <p class="queue-worker-heading muted">本节点 Worker · 正在执行</p>
         <dl class="queue-workers" aria-label="本节点 Worker 当前执行数" data-workspace-reveal="content">
-          <div v-for="{ label, value } in workerCounts" :key="label"><dt>{{ label }}</dt><dd>{{ count(value) }}</dd></div>
+          <div v-for="{ kind, label, value, capacity, percent: usage } in workerCounts" :key="kind">
+            <dt>{{ label }}</dt>
+            <dd>
+              <span>{{ count(value) }} / {{ count(capacity) }}</span>
+              <SmoothProgress v-if="usage !== undefined" :percent="usage" :label="label + '并发占用'" />
+            </dd>
+          </div>
         </dl>
       </section>
 
@@ -568,6 +575,8 @@ onBeforeUnmount(() => {
   .queue-workers { grid-template-columns: minmax(0, 1fr); }
 }
 .queue-workers > div { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px; padding: 8px; border: 1px solid var(--pro-line); border-radius: 12px; background: var(--pro-subtle); }
+.queue-workers > div { grid-template-columns: minmax(0, 1fr); }
+.queue-workers dd { display: grid; gap: 4px; }
 .queue-workers dt { color: var(--pro-muted); font-size: 11px; overflow-wrap: anywhere; }
 .queue-workers dd { margin: 0; font-size: 16px; font-weight: 650; font-variant-numeric: tabular-nums; text-align: end; white-space: nowrap; }
 .pressure-chart-slot { min-height: 112px; }

@@ -422,7 +422,7 @@ func TestOperatorModelConfigurationPG(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
-	t.Run("saved Gemini Omni markup becomes a fixed video tariff after catalog pricing", func(t *testing.T) {
+	t.Run("saved Gemini Omni markup remains a fixed video tariff after catalog sync", func(t *testing.T) {
 		const model = "Gemini Omni 1.2 Flash"
 		const row = `{"id":"Gemini Omni 1.2 Flash","category":"video","endpoint":"POST /v1/videos · GET /v1/videos/{id}","currency":"CNY","pricing_cny":"¥0.4/次","billing_mode":"tiered_expr","description":"Gemini Omni 1.2 Flash 原生音视频生成线路（POST /v1/videos · 一口价 ¥0.4/次，自带同步音轨）。\n• 清晰度与时长：360P / 720P 支持 3–15 整数秒，1080P 支持 3–11 整数秒（默认 720P、5 秒）；画幅支持 16:9 / 9:16。\n• 支持模式：文生视频（0 图）、首帧图生（1 图）、首尾帧过渡（2 图，全清晰度上限 10 秒）与多图参考（最多 9 张 JPG/PNG/WebP，单张 ≤18MB）；不支持参考视频与参考音频。\n• 提示词与保障：提示词 1–25,000 字；一口价 ¥0.4/次，生成失败自动全额退额。"}`
 		raw := []byte(`{"currency":"CNY","count":6,"data":[` + genericXiaoxiaoRows + `,` + pilotXiaoxiaoImage + `,` + advertisedOnlyChat + `,` + row + `]}`)
@@ -435,16 +435,22 @@ func TestOperatorModelConfigurationPG(t *testing.T) {
 			t.Fatal(err)
 		}
 		markup := "10"
-		created, err := service.CreateOperatorModel(ctx, store, operator, models.XiaoxiaoCatalogScope, CreateOperatorModelInput{
+		input := CreateOperatorModelInput{
 			ModelID: model, RequestProtocol: "openai_videos", SnapshotID: snapshotID, MarkupPercent: &markup,
 			Template: Template{SchemaVersion: 1, Capabilities: []Capability{{ID: "video_generation", Label: "视频生成", Adapter: "aicost_video",
 				Parameters: []Field{{Name: "prompt", Type: "text", Label: "提示词", Required: true}}}}},
-		})
-		if err != nil || created.View.MarkupPercent != "10" || created.View.PricingRule != nil {
-			t.Fatalf("save markup without applicable observed tariff: %+v (%v)", created.View, err)
+		}
+		if _, err := service.CreateOperatorModel(ctx, store, operator, models.XiaoxiaoCatalogScope, input); err == nil {
+			t.Fatal("markup without an explicit reference price must be rejected")
+		}
+		input.PriceMode = "follow"
+		input.PricingRule = &pricing.Rule{Unit: pricing.Request, PerRequest: "0.4"}
+		created, err := service.CreateOperatorModel(ctx, store, operator, models.XiaoxiaoCatalogScope, input)
+		if err != nil || created.View.MarkupPercent != "10" || created.View.PricingRule == nil || created.View.PricingRule.PerRequest != "0.44" {
+			t.Fatalf("save explicit video reference price and markup: %+v (%v)", created.View, err)
 		}
 		if err := store.SetOperatorOfferingEnabled(ctx, operator, created.View.OfferingID, true); err != nil {
-			t.Fatalf("pending price sync must not block listing: %v", err)
+			t.Fatalf("explicit price must allow listing: %v", err)
 		}
 		if err := store.ApplyXiaoxiaoCatalogPrices(ctx, snapshotID, snapshot, raw); err != nil {
 			t.Fatal(err)

@@ -1,4 +1,4 @@
-import type { AdminOverviewDay, AdminOverviewHistory, AdminOverviewRuntime, AdminOverviewWorkerLaneKind } from '../../api/types'
+import type { AdminOverviewDay, AdminOverviewHistory, AdminOverviewRuntime, AdminOverviewWorkerKind } from '../../api/types'
 import { formatBusinessNumber, formatBusinessPercent } from '../../shared/business-number.ts'
 import { toBusinessWallTime } from '../../shared/business-time.ts'
 export const queueStages = [
@@ -17,15 +17,19 @@ export function count(value: unknown) {
 }
 
 export function workerExecutionCounts(worker: AdminOverviewRuntime['worker']) {
-  const active = (kind: AdminOverviewWorkerLaneKind) => {
-    const lane = worker?.lanes?.find(item => item.kind === kind)
-    return lane && (lane.state === 'idle' || lane.state === 'busy') && validCount(lane.active) ? lane.active : undefined
-  }
-  const query = active('delivery_query'), deadline = active('delivery_deadline')
-  return [
-    { label: '交付处理', value: query !== undefined && deadline !== undefined ? query + deadline : undefined },
-    { label: '结算执行中', value: active('regular_settlement') },
+  const definitions: { kind: AdminOverviewWorkerKind; label: string }[] = [
+    { kind: 'processing', label: '处理任务' },
+    { kind: 'billing', label: '计费任务' },
+    { kind: 'processing_failed', label: '任务失败处理' },
+    { kind: 'billing_failed', label: '计费失败处理' },
   ]
+  return definitions.map(({ kind, label }) => {
+    const pool = worker?.workers?.find(item => item.kind === kind)
+    const available = worker && (worker.state === 'idle' || worker.state === 'busy')
+      && pool && validCount(pool.active) && validCount(pool.capacity) && pool.capacity > 0 && pool.active <= pool.capacity
+    return { kind, label, value: available ? pool.active : undefined, capacity: available ? pool.capacity : undefined,
+      percent: available ? pool.active / pool.capacity * 100 : undefined }
+  })
 }
 
 export function decimal(value?: string | null) {

@@ -19,10 +19,10 @@ func TestBillingPriorityStartsWithoutWaitingForTick(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		runReconciliationScheduler(ctx, make(chan time.Time), reconciliationScheduler{
+		runTestReconciliationScheduler(ctx, make(chan time.Time), reconciliationScheduler{
 			concurrency: 1, capacity: 1, timeout: time.Second, priority: priority, monitor: new(workermetrics.Reconciliation),
 			scan:    func(context.Context, string) ([]pendingDispatch, error) { scanned <- struct{}{}; return nil, nil },
-			refresh: func(_ context.Context, d pendingDispatch) { started <- d.JobID },
+			refresh: func(_ context.Context, d pendingDispatch) error { started <- d.JobID; return nil },
 		})
 	}()
 	receiveScheduler(t, scanned)
@@ -42,16 +42,17 @@ func TestBillingPriorityBypassesFullScanQueue(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		runReconciliationScheduler(ctx, make(chan time.Time), reconciliationScheduler{
+		runTestReconciliationScheduler(ctx, make(chan time.Time), reconciliationScheduler{
 			concurrency: 1, capacity: 1, timeout: time.Minute, priority: priority, monitor: new(workermetrics.Reconciliation),
 			scan: func(context.Context, string) ([]pendingDispatch, error) {
 				return []pendingDispatch{{JobID: "scan-1"}, {JobID: "scan-2"}, {JobID: "scan-3"}}, nil
 			},
-			refresh: func(ctx context.Context, d pendingDispatch) {
+			refresh: func(ctx context.Context, d pendingDispatch) error {
 				started <- d.JobID
 				if d.JobID != "fresh" {
 					<-ctx.Done()
 				}
+				return nil
 			},
 		})
 	}()

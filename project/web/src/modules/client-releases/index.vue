@@ -115,7 +115,10 @@ onMounted(refresh)
     :footer="null" :mask-closable="!uploading" :closable="!uploading" :keyboard="!uploading">
     <a-form v-if="open" layout="vertical" @submit.prevent="upload">
       <a-alert v-if="current" type="warning" show-icon message="上传成功后将覆盖该架构的当前包，旧版本将无法下载。" class="upload-notice" />
-      <a-form-item label="版本号" required><a-input v-model:value="version" :maxlength="64" placeholder="例如 1.2.3" :disabled="uploading" /></a-form-item>
+      <a-form-item label="版本号" required>
+        <a-input v-model:value="version" :maxlength="64" placeholder="例如 1.2.3" :disabled="uploading" />
+        <div class="muted">默认递增末位，修改后须高于当前线上版本。</div>
+      </a-form-item>
       <a-form-item label="发布文件" required>
         <input type="file" accept=".zip,.exe" :disabled="uploading" @change="chooseFile" />
         <div class="muted">ZIP 或 EXE，最大 512 MiB。版本号和架构须与构建产物一致。</div>

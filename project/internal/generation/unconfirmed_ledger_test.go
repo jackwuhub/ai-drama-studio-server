@@ -1,12 +1,53 @@
 package generation
 
 import (
+	"context"
 	"math/big"
 	"strings"
 	"testing"
+	"time"
 
 	"ai-drama-studio-server/internal/aicosttest"
 )
+
+func TestLedgerCheckBatchRunsBoundedConcurrentChecks(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	started := make(chan struct{}, ledgerAuditConcurrency)
+	release := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		executor := newTaskExecutor(ctx, map[taskKind]int{taskBilling: ledgerAuditConcurrency}, nil)
+		defer executor.stop()
+		runLedgerCheckBatch(ctx, executor, func(work context.Context) {
+			started <- struct{}{}
+			select {
+			case <-release:
+			case <-work.Done():
+			}
+		})
+	}()
+	defer close(release)
+	for range ledgerAuditConcurrency {
+		select {
+		case <-started:
+		case <-time.After(3 * time.Second):
+			t.Fatal("ledger checks did not start concurrently")
+		}
+	}
+	select {
+	case <-done:
+		t.Fatal("batch finished before checks completed")
+	default:
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("batch did not stop after cancellation")
+	}
+}
 
 func TestUnconfirmedLedgerAmountsPreserveEvidence(t *testing.T) {
 	for _, tc := range []struct {

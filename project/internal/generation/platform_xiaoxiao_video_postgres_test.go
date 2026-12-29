@@ -165,7 +165,7 @@ func TestPlatformXiaoxiaoVideoCompletionBeforeCachePostgres(t *testing.T) {
 				if _, err := pool.Exec(ctx, `UPDATE public.upstream_calls SET xiaoxiao_statement_checked_at=NULL WHERE job_id=$1`, out.JobID); err != nil {
 					t.Fatal(err)
 				}
-				if _, err := s.refreshDispatch(ctx, owner, "", dispatchRecord{JobID: out.JobID}, "billing"); err != nil && !errors.Is(err, ErrEvidence) {
+				if _, err := scheduledDispatch(ctx, s, owner, "", dispatchRecord{JobID: out.JobID}, "billing"); err != nil && !errors.Is(err, ErrEvidence) {
 					t.Fatal(err)
 				}
 			}
@@ -201,7 +201,7 @@ func TestPlatformXiaoxiaoVideoCompletionBeforeCachePostgres(t *testing.T) {
 					}
 					response := func() {
 						t.Helper()
-						if _, err := s.refreshDispatch(ctx, owner, "", dispatchRecord{JobID: out.JobID}, responseBillingLane); err != nil {
+						if _, err := scheduledDispatch(ctx, s, owner, "", dispatchRecord{JobID: out.JobID}, responseBillingLane); err != nil {
 							t.Fatal(err)
 						}
 					}
@@ -232,7 +232,7 @@ func TestPlatformXiaoxiaoVideoCompletionBeforeCachePostgres(t *testing.T) {
 						}
 						done := make(chan error, 1)
 						go func() {
-							_, err := s.refreshDispatch(ctx, owner, "", dispatchRecord{JobID: out.JobID}, statementBillLane)
+							_, err := scheduledDispatch(ctx, s, owner, "", dispatchRecord{JobID: out.JobID}, statementBillLane)
 							done <- err
 						}()
 						select {
@@ -270,7 +270,7 @@ func TestPlatformXiaoxiaoVideoCompletionBeforeCachePostgres(t *testing.T) {
 				}
 				return nil, tempassets.ErrUnavailable
 			}
-			if err := s.Refresh(ctx, owner, "", out.JobID); !errors.Is(err, tempassets.ErrUnavailable) {
+			if err := scheduledDelivery(ctx, s, owner, "", out.JobID); !errors.Is(err, tempassets.ErrUnavailable) {
 				t.Fatalf("initial cache failure: %v", err)
 			}
 			items, err := s.pendingReconciliation(ctx, "", "delivery")
@@ -283,7 +283,7 @@ func TestPlatformXiaoxiaoVideoCompletionBeforeCachePostgres(t *testing.T) {
 				}
 				return testProbeMP4(), nil
 			}
-			if err := s.Refresh(ctx, owner, "", out.JobID); err != nil {
+			if err := scheduledDelivery(ctx, s, owner, "", out.JobID); err != nil {
 				t.Fatal(err)
 			}
 			up.finalBill = true

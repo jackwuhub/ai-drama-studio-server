@@ -1,0 +1,42 @@
+{
+  "scope": "isolated worker tests and read-only historical projection audit",
+  "xiaoxiao_text": {
+    "model": "glm-5.3-flash",
+    "paid_submissions": 1,
+    "delivery": "passed",
+    "exact_statement_wallet_key_idempotency": "passed"
+  },
+  "xiaoxiao_image": {
+    "model": "gpt-image-2",
+    "paid_submissions": 1,
+    "http_status": 400,
+    "upstream_error_code": "upstream_text_reply",
+    "delivery": "not_verified",
+    "settlement": "not_verified",
+    "resubmitted": false,
+    "note": "No exact request identifier retained by the initial fixture. Read-only panel inspection found no nearby matching model rows, which does not prove no charge."
+  },
+  "capacity": {
+    "pools": [
+      100,
+      100,
+      20,
+      20
+    ],
+    "rounds": 5,
+    "tasks_per_round": 480,
+    "scope": "local executor saturation and backlog; no upstream load"
+  },
+  "history": {
+    "rows": 2792,
+    "matching_projections": 2792,
+    "mismatches": 0,
+    "scope": "read-only direct versus scheduled projection; no historical writes or upstream replay"
+  },
+  "regression": {
+    "go_full": "passed",
+    "go_vet": "passed",
+    "frontend_tests": 412,
+    "frontend_build": "passed"
+  }
+}

@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,24 +16,48 @@ import (
 )
 
 func TestWorkerClaimsAndPostsUnknownBillPostgres(t *testing.T) {
-	url := os.Getenv("GENERATION_TEST_DATABASE_URL")
-	if url == "" {
-		t.Skip("GENERATION_TEST_DATABASE_URL not configured")
-	}
-	if err := testdb.Validate(url); err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
-	pool, err := pgxpool.New(ctx, url)
-	if err != nil {
-		t.Fatal(err)
+	var tx pgx.Tx
+	var err error
+	if socket := os.Getenv("XIAOXIAO_VIDEO_TEST_SOCKET_DIR"); socket != "" {
+		info, statErr := os.Stat(socket)
+		if statErr != nil || !filepath.IsAbs(socket) || !strings.HasPrefix(filepath.Base(socket), "model-current-xiaoxiao-") || !info.IsDir() || info.Mode().Perm() != 0700 {
+			t.Fatal("requires private disposable socket")
+		}
+		cfg, err := pgx.ParseConfig("host=" + socket + " port=5432 user=postgres dbname=postgres sslmode=disable")
+		if err != nil || cfg.Host != socket || len(cfg.Fallbacks) != 0 {
+			t.Fatal("requires isolated socket")
+		}
+		cfg.DefaultQueryExecMode = pgx.QueryExecModeDescribeExec
+		conn, err := pgx.ConnectConfig(ctx, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close(context.Background())
+		var isolated bool
+		if err := conn.QueryRow(ctx, "SELECT isolated FROM public.xiaoxiao_video_test_marker").Scan(&isolated); err != nil || !isolated {
+			t.Fatal("requires isolated marker")
+		}
+		tx, err = conn.Begin(ctx)
+	} else {
+		url := os.Getenv("GENERATION_TEST_DATABASE_URL")
+		if url == "" {
+			t.Skip("disposable database not configured")
+		}
+		if err := testdb.Validate(url); err != nil {
+			t.Fatal(err)
+		}
+		pool, poolErr := pgxpool.New(ctx, url)
+		if poolErr != nil {
+			t.Fatal(poolErr)
+		}
+		defer pool.Close()
+		if err := testdb.VerifyConnected(ctx, pool); err != nil {
+			t.Fatal(err)
+		}
+		tx, err = pool.Begin(ctx)
 	}
-	defer pool.Close()
-	if err := testdb.VerifyConnected(ctx, pool); err != nil {
-		t.Fatal(err)
-	}
-	tx, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,7 +130,7 @@ func TestWorkerClaimsAndPostsUnknownBillPostgres(t *testing.T) {
 	e := PostpayEvidence{Source: "upstream_log", UpstreamEventID: call.request, ConsumeRaw: "1", RefundRaw: "0.25"}
 	apply := func() {
 		t.Helper()
-		if err := r.applyWorkerBill(ctx, call, d, models.AICostUSDPricing{}, e); err != nil {
+		if err := runFixtureWorker(ctx, taskBilling, pendingDispatch{JobID: call.job, UserID: call.owner}, func(ctx context.Context) error { return r.applyWorkerBill(ctx, call, d, models.AICostUSDPricing{}, e) }); err != nil {
 			t.Fatal(err)
 		}
 	}

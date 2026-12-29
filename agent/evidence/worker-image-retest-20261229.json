@@ -1,0 +1,12 @@
+{
+  "model": "gpt-image-2",
+  "quality": "standard",
+  "size": "1024x1024",
+  "paid_submissions": 1,
+  "http_status": 200,
+  "elapsed_seconds": 20.45,
+  "delivery": "passed",
+  "exact_statement_wallet_key_idempotency": "passed",
+  "charged_points": "0.004829",
+  "result": "pass"
+}

@@ -85,9 +85,14 @@ func TestSingleReleaseReplacementPostgres(t *testing.T) {
 	if _, err := upload("bad", "amd64", "invalid"); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("invalid upload: %v", err)
 	}
-	rollback, err := upload("0.9.0", "amd64", "rollback")
-	if err != nil || rollback.Version != "0.9.0" {
-		t.Fatalf("rollback: %+v %v", rollback, err)
+	for _, version := range []string{"0.9.0", "1.0.2", "1.0.2-beta"} {
+		if _, err := upload(version, "amd64", "rejected"); !errors.Is(err, ErrVersionNotHigher) {
+			t.Fatalf("version %s should be rejected: %v", version, err)
+		}
+	}
+	replacement, err := upload("1.1.0", "amd64", "replacement")
+	if err != nil || replacement.Version != "1.1.0" {
+		t.Fatalf("higher version: %+v %v", replacement, err)
 	}
 	var wg sync.WaitGroup
 	errs := make(chan error, 2)
@@ -114,7 +119,7 @@ func TestSingleReleaseReplacementPostgres(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(s.dir, next.SHA256)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("retired file not removed: %v", err)
 	}
-	_, f, err := s.File(ctx, rollback.ID)
+	_, f, err := s.File(ctx, replacement.ID)
 	if err != nil {
 		t.Fatalf("current file missing: %v", err)
 	}

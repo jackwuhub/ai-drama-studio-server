@@ -62,6 +62,15 @@ func replace(ctx context.Context, tx pgx.Tx, v Release) (Release, error) {
 		}
 	}
 	if old.ID != "" {
+		cmp, err := compareVersions(v.Version, old.Version)
+		if err != nil {
+			return Release{}, err
+		}
+		if cmp <= 0 {
+			return Release{}, ErrVersionNotHigher
+		}
+	}
+	if old.ID != "" {
 		if _, err := tx.Exec(ctx, "INSERT INTO public.client_release_retired_blobs (sha256) VALUES ($1) ON CONFLICT DO NOTHING", old.SHA256); err != nil {
 			return Release{}, err
 		}
