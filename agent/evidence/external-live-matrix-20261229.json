@@ -1,0 +1,137 @@
+{
+  "scope": "Production external API, test user, paid generation. Job durations are created-to-last-update, not HTTP latency.",
+  "results": [
+    {
+      "channel": "AICost",
+      "kind": "text_to_video",
+      "model": "seedance2.5-flash-480p",
+      "job_id": "51adee01-1ce5-4dcb-b901-cf5c923a38e3",
+      "status": "completed",
+      "delivery_status": "delivered",
+      "settlement_status": "settled",
+      "request_http_status": 202,
+      "request_seconds": 0.53,
+      "job_observed_seconds": 93.2
+    },
+    {
+      "channel": "AICost",
+      "kind": "text",
+      "model": "gpt-6.1-sol-z",
+      "job_id": "a784f831-53b6-4277-878f-8a5b5bf1da98",
+      "status": "succeeded",
+      "delivery_status": "delivered",
+      "settlement_status": "settled",
+      "request_http_status": 200,
+      "request_seconds": 2.46,
+      "job_observed_seconds": 2.359
+    },
+    {
+      "channel": "Xiaoxiao",
+      "kind": "text",
+      "model": "gpt-6.1-sol",
+      "job_id": "9f7e4bd4-9072-44b5-b89e-9abd299c0bd7",
+      "status": "succeeded",
+      "delivery_status": "delivered",
+      "settlement_status": "settled",
+      "request_http_status": 200,
+      "request_seconds": 3.04,
+      "job_observed_seconds": 5.383
+    },
+    {
+      "channel": "AICost",
+      "kind": "text_to_image",
+      "model": "gpt-image-2-z",
+      "job_id": "c2140998-7e02-44e3-95a7-0e4a2121ea9a",
+      "status": "completed",
+      "delivery_status": "delivered",
+      "settlement_status": "settled",
+      "request_http_status": 200,
+      "request_seconds": 17.64,
+      "job_observed_seconds": 17.453
+    },
+    {
+      "channel": "Xiaoxiao",
+      "kind": "text_to_video",
+      "model": "muse-video-2.0",
+      "job_id": "eb2008d7-d8cc-4ac5-b621-48e8560d7073",
+      "status": "completed",
+      "delivery_status": "delivered",
+      "settlement_status": "settled",
+      "request_http_status": 202,
+      "request_seconds": 1.63,
+      "job_observed_seconds": 558.739
+    },
+    {
+      "channel": "Xiaoxiao",
+      "kind": "image_to_image",
+      "model": "gpt-image-2",
+      "job_id": "d5530c8d-5f72-4d50-b48f-2cf8df86fbb4",
+      "status": "completed",
+      "delivery_status": "delivered",
+      "settlement_status": "settled",
+      "request_http_status": 200,
+      "request_seconds": 16.07,
+      "job_observed_seconds": 15.958
+    },
+    {
+      "channel": "Xiaoxiao",
+      "kind": "text_to_image",
+      "model": "gpt-image-2",
+      "job_id": "69a64b39-6133-4b36-ab3d-df47fdeddd4e",
+      "status": "completed",
+      "delivery_status": "delivered",
+      "settlement_status": "settled",
+      "request_http_status": 200,
+      "request_seconds": 18.02,
+      "job_observed_seconds": 19.062
+    },
+    {
+      "channel": "Xiaoxiao",
+      "kind": "image_to_video",
+      "model": "muse-video-2.0",
+      "job_id": "4702b91a-4b46-4392-8009-6174aa34a266",
+      "status": "completed",
+      "delivery_status": "delivered",
+      "settlement_status": "settled",
+      "request_http_status": 202,
+      "request_seconds": 7.76,
+      "job_observed_seconds": 277.046
+    },
+    {
+      "channel": "AICost",
+      "kind": "image_to_video",
+      "model": "seedance2.5-flash-480p",
+      "job_id": "08d91b36-8ed1-4470-9f96-b4b45b900811",
+      "status": "unknown",
+      "delivery_status": "unconfirmed",
+      "settlement_status": "awaiting_bill",
+      "request_http_status": 502,
+      "request_seconds": 0.38,
+      "job_observed_seconds": 0.224
+    },
+    {
+      "channel": "AICost",
+      "kind": "image_to_image",
+      "model": "gpt-image-2-z",
+      "job_id": null,
+      "request_http_status": 422,
+      "error_code": "GENERATION_UNAVAILABLE",
+      "request_seconds": 0.21,
+      "note": "No published edit capability for this model; no job created."
+    },
+    {
+      "channel": "AICost",
+      "kind": "image_to_video",
+      "request_http_status": 422,
+      "note": "Initial JSON request rejected before job creation; retried once with multipart reference_images."
+    }
+  ],
+  "aicost_unconfirmed": {
+    "job_id": "08d91b36-8ed1-4470-9f96-b4b45b900811",
+    "upstream_task_id_present": false,
+    "exact_request_ledger_matches_at_check": 0,
+    "reserved_points": 5.915,
+    "charged_points_at_check": 0,
+    "last_billing_check": "2026-12-29T11:37:08+08:00"
+  }
+}

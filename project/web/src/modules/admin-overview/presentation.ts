@@ -19,7 +19,7 @@ export function count(value: unknown) {
 export function workerExecutionCounts(worker: AdminOverviewRuntime['worker']) {
   const definitions: { kind: AdminOverviewWorkerKind; label: string }[] = [
     { kind: 'processing', label: '处理任务' },
-    { kind: 'billing', label: '计费任务' },
+    { kind: 'billing', label: '计费处理' },
     { kind: 'processing_failed', label: '任务失败处理' },
     { kind: 'billing_failed', label: '计费失败处理' },
   ]

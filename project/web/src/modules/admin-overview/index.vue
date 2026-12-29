@@ -292,9 +292,9 @@ onBeforeUnmount(() => {
         <dl class="queue-workers" aria-label="本节点 Worker 当前执行数" data-workspace-reveal="content">
           <div v-for="{ kind, label, value, capacity, percent: usage } in workerCounts" :key="kind">
             <dt>{{ label }}</dt>
-            <dd>
-              <span>{{ count(value) }} / {{ count(capacity) }}</span>
-              <SmoothProgress v-if="usage !== undefined" :percent="usage" :label="label + '并发占用'" />
+            <dd>{{ count(value) }} / {{ count(capacity) }}</dd>
+            <dd v-if="usage !== undefined" class="queue-worker-progress">
+              <SmoothProgress :percent="usage" :label="label + '并发占用'" />
             </dd>
           </div>
         </dl>
@@ -545,7 +545,8 @@ onBeforeUnmount(() => {
 .stat-note { font-size: 12px; color: var(--pro-muted); }
 .live-section { container: overview-live / inline-size; }
 .live-grid { grid-template-columns: minmax(0, 1fr); align-items: stretch; gap: 12px; }
-.live-flow { grid-column: 1 / -1; align-self: start; }
+.live-flow { grid-column: 1 / -1; align-self: stretch; display: flex; flex-direction: column; }
+.live-flow :deep(.flow-rail) { flex: 1 0 auto; display: grid; align-content: center; }
 @container overview-live (width < 640px) {
   .live-flow { --flow-compact-max: 350px; }
 }
@@ -574,11 +575,10 @@ onBeforeUnmount(() => {
 @container overview-queue (width < 12rem) {
   .queue-workers { grid-template-columns: minmax(0, 1fr); }
 }
-.queue-workers > div { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px; padding: 8px; border: 1px solid var(--pro-line); border-radius: 12px; background: var(--pro-subtle); }
-.queue-workers > div { grid-template-columns: minmax(0, 1fr); }
-.queue-workers dd { display: grid; gap: 4px; }
+.queue-workers > div { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 3px 6px; padding: 6px 8px; border: 1px solid var(--pro-line); border-radius: 10px; background: var(--pro-subtle); }
+.queue-workers .queue-worker-progress { grid-column: 1 / -1; --progress-height: 5px; }
 .queue-workers dt { color: var(--pro-muted); font-size: 11px; overflow-wrap: anywhere; }
-.queue-workers dd { margin: 0; font-size: 16px; font-weight: 650; font-variant-numeric: tabular-nums; text-align: end; white-space: nowrap; }
+.queue-workers dd { margin: 0; font-size: 13px; font-weight: 650; font-variant-numeric: tabular-nums; text-align: end; white-space: nowrap; }
 .pressure-chart-slot { min-height: 112px; }
 .live-title { display: flex; align-items: center; gap: 6px; }
 .live-help { display: inline-grid; place-items: center; flex: none; width: 22px; height: 22px; padding: 0; border: 1px solid var(--pro-line); border-radius: 50%; color: var(--pro-muted); background: var(--pro-subtle); font: inherit; font-size: 12px; font-weight: 600; cursor: help; }
