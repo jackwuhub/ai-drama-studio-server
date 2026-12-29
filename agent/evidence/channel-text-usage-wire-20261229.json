@@ -1,0 +1,315 @@
+{
+  "date": "2026-12-29",
+  "method": "Direct non-streaming requests to channel API using configured channel credentials; synthetic repeated prefix, no response content retained. Each attempt is a separate request. Network errors have unknown upstream outcome.",
+  "results": [
+    {
+      "channel": "aicost",
+      "case": "claude_chat",
+      "model": "claude-haiku-4-5-20251001",
+      "attempt": 1,
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 2365,
+        "completion_tokens": 1,
+        "total_tokens": 2366,
+        "prompt_tokens_details": {
+          "cached_tokens": 0,
+          "text_tokens": 0,
+          "audio_tokens": 0,
+          "image_tokens": 0
+        },
+        "completion_tokens_details": {
+          "text_tokens": 0,
+          "audio_tokens": 0,
+          "image_tokens": 0,
+          "reasoning_tokens": 0
+        },
+        "input_tokens": 2365,
+        "output_tokens": 0,
+        "claude_cache_creation_5_m_tokens": 0,
+        "claude_cache_creation_1_h_tokens": 0
+      },
+      "usage_container": "usage"
+    },
+    {
+      "channel": "aicost",
+      "case": "claude_chat",
+      "model": "claude-haiku-4-5-20251001",
+      "attempt": 2,
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 2365,
+        "completion_tokens": 1,
+        "total_tokens": 2366,
+        "prompt_tokens_details": {
+          "cached_tokens": 0,
+          "text_tokens": 0,
+          "audio_tokens": 0,
+          "image_tokens": 0
+        },
+        "completion_tokens_details": {
+          "text_tokens": 0,
+          "audio_tokens": 0,
+          "image_tokens": 0,
+          "reasoning_tokens": 0
+        },
+        "input_tokens": 2365,
+        "output_tokens": 0,
+        "claude_cache_creation_5_m_tokens": 0,
+        "claude_cache_creation_1_h_tokens": 0
+      },
+      "usage_container": "usage"
+    },
+    {
+      "channel": "aicost",
+      "case": "claude_native",
+      "model": "claude-haiku-4-5-20251001",
+      "attempt": 1,
+      "status": 200,
+      "usage": {
+        "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": 0,
+        "input_tokens": 2365,
+        "output_tokens": 1,
+        "output_tokens_details": {
+          "thinking_tokens": 0
+        }
+      },
+      "usage_container": "usage"
+    },
+    {
+      "channel": "aicost",
+      "case": "claude_native",
+      "model": "claude-haiku-4-5-20251001",
+      "attempt": 2,
+      "error_type": "URLError"
+    },
+    {
+      "channel": "aicost",
+      "case": "deepseek_chat",
+      "model": "deepseek-v4.1-flash",
+      "attempt": 1,
+      "status": 200,
+      "usage": {
+        "completion_tokens": 1,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        },
+        "prompt_tokens": 1913,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "total_tokens": 1914
+      },
+      "usage_container": "usage"
+    },
+    {
+      "channel": "aicost",
+      "case": "deepseek_chat",
+      "model": "deepseek-v4.1-flash",
+      "attempt": 2,
+      "status": 200,
+      "usage": {
+        "completion_tokens": 3,
+        "prompt_cache_hit_tokens": 0,
+        "prompt_cache_miss_tokens": 1913,
+        "prompt_tokens": 1913,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "total_tokens": 1916
+      },
+      "usage_container": "usage"
+    },
+    {
+      "channel": "aicost",
+      "case": "gpt_chat",
+      "model": "gpt-6.1-sol",
+      "attempt": 1,
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 1914,
+        "completion_tokens": 5,
+        "total_tokens": 1919,
+        "input_tokens": 1914,
+        "output_tokens": 5
+      },
+      "usage_container": "usage"
+    },
+    {
+      "channel": "aicost",
+      "case": "gpt_responses",
+      "model": "gpt-6.1-sol",
+      "attempt": 1,
+      "status": 200,
+      "usage": {
+        "input_tokens": 1914,
+        "input_tokens_details": {
+          "cached_tokens": 0,
+          "cache_write_tokens": 0,
+          "cache_write_tokens_details": {
+            "ttl_30m_tokens": 0,
+            "ttl_12h_tokens": 0
+          }
+        },
+        "output_tokens": 5,
+        "output_tokens_details": {
+          "reasoning_tokens": 0
+        },
+        "total_tokens": 1919
+      },
+      "usage_container": "usage"
+    },
+    {
+      "channel": "aicost",
+      "case": "gemini_native",
+      "model": "gemini-3.8-flash",
+      "attempt": 1,
+      "status": 200,
+      "usage": {
+        "promptTokenCount": 2828,
+        "candidatesTokenCount": 1,
+        "totalTokenCount": 2829
+      },
+      "usage_container": "usageMetadata"
+    },
+    {
+      "channel": "xiaoxiao",
+      "case": "claude_chat",
+      "model": "claude-haiku-4-5-20251001",
+      "attempt": 1,
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 20524,
+        "completion_tokens": 164,
+        "total_tokens": 20688,
+        "prompt_tokens_details": {
+          "cached_tokens": 15435,
+          "cache_creation_tokens": 2724
+        }
+      },
+      "usage_container": "usage"
+    },
+    {
+      "channel": "xiaoxiao",
+      "case": "claude_chat",
+      "model": "claude-haiku-4-5-20251001",
+      "attempt": 2,
+      "status": 200,
+      "usage": {
+        "prompt_tokens": 16889,
+        "completion_tokens": 166,
+        "total_tokens": 17055,
+        "prompt_tokens_details": {
+          "cached_tokens": 14524
+        }
+      },
+      "usage_container": "usage"
+    },
+    {
+      "channel": "xiaoxiao",
+      "case": "claude_native",
+      "model": "claude-haiku-4-5-20251001",
+      "attempt": 1,
+      "status": 200,
+      "usage": {
+        "input_tokens": 2365,
+        "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": 18297,
+        "output_tokens": 1,
+        "claude_cache_creation_5_m_tokens": 0,
+        "claude_cache_creation_1_h_tokens": 0,
+        "billing_usage": {
+          "openai_usage": {
+            "prompt_tokens": 20662,
+            "completion_tokens": 1,
+            "total_tokens": 20663,
+            "prompt_tokens_details": {
+              "cached_tokens": 18297,
+              "text_tokens": 0,
+              "audio_tokens": 0,
+              "image_tokens": 0
+            },
+            "completion_tokens_details": {
+              "text_tokens": 0,
+              "audio_tokens": 0,
+              "image_tokens": 0,
+              "reasoning_tokens": 0
+            },
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "claude_cache_creation_5_m_tokens": 0,
+            "claude_cache_creation_1_h_tokens": 0
+          }
+        }
+      },
+      "usage_container": "usage"
+    },
+    {
+      "channel": "xiaoxiao",
+      "case": "claude_native",
+      "model": "claude-haiku-4-5-20251001",
+      "attempt": 2,
+      "error_type": "URLError"
+    },
+    {
+      "channel": "xiaoxiao",
+      "case": "deepseek_chat",
+      "model": "deepseek-v4.1-flash",
+      "attempt": 1,
+      "error_type": "URLError"
+    },
+    {
+      "channel": "xiaoxiao",
+      "case": "deepseek_chat",
+      "model": "deepseek-v4.1-flash",
+      "attempt": 2,
+      "error_type": "URLError"
+    },
+    {
+      "channel": "xiaoxiao",
+      "case": "gpt_chat",
+      "model": "gpt-6.1-sol",
+      "attempt": 1,
+      "error_type": "URLError"
+    },
+    {
+      "channel": "xiaoxiao",
+      "case": "gpt_responses",
+      "model": "gpt-6.1-sol",
+      "attempt": 1,
+      "error_type": "URLError"
+    },
+    {
+      "channel": "xiaoxiao",
+      "case": "gemini_native",
+      "model": "gemini-3.8-flash",
+      "attempt": 1,
+      "error_type": "URLError"
+    },
+    {
+      "channel": "xiaoxiao",
+      "case": "deepseek_chat",
+      "model": "deepseek-v4-flash",
+      "attempt": 1,
+      "error_type": "URLError",
+      "reason_type": "SSLEOFError"
+    },
+    {
+      "channel": "xiaoxiao",
+      "case": "gpt_chat",
+      "model": "gpt-6-sol",
+      "attempt": 1,
+      "error_type": "URLError",
+      "reason_type": "SSLEOFError"
+    },
+    {
+      "channel": "xiaoxiao",
+      "case": "gemini_native",
+      "model": "gemini-3.5-flash-lite",
+      "attempt": 1,
+      "error_type": "URLError",
+      "reason_type": "SSLEOFError"
+    }
+  ]
+}

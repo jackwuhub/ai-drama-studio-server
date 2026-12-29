@@ -145,8 +145,8 @@ func TestLateResultCanSettleAnUnpostedWorkerBill(t *testing.T) {
 	if err != nil || got.Status != Succeeded || got.Replayed || got.ChargedPoints.String() != due || len(tx.steps) != 0 {
 		t.Fatalf("late settlement: %+v, %v, remaining %d", got, err, len(tx.steps))
 	}
-	if !strings.Contains(claimUnconfirmedLedgerSQL, "j.status='failed' AND to_jsonb(j)->>'error_code'='DELIVERY_DEADLINE_EXCEEDED'") {
-		t.Fatal("only delivery deadline failures remain claimable for billing")
+	if !strings.Contains(claimUnconfirmedLedgerSQL, "j.status='failed' AND j.error_code IN ('DELIVERY_DEADLINE_EXCEEDED','"+textStreamIncompleteCode+"')") {
+		t.Fatal("undelivered text failures must remain claimable for billing")
 	}
 }
 

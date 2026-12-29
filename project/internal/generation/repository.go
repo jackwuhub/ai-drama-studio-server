@@ -362,7 +362,7 @@ func (r repository) checkKeyLiabilities(ctx context.Context, keyID, userID, offe
 			LEFT JOIN public.model_publication_reviews r ON r.id=c.dispatch_review_id
 			`+activationJoin+`
 			WHERE k.points_limit IS NOT NULL AND j.api_key_id=k.id AND j.reservation_id IS NULL
-			AND (j.status IN ('submitting','running','submit_unknown','settlement_pending') OR (j.status='failed' AND (j.due_points IS NOT NULL OR j.error_code='DELIVERY_DEADLINE_EXCEEDED')))
+			AND (j.status IN ('submitting','running','submit_unknown','settlement_pending') OR (j.status='failed' AND (j.due_points IS NOT NULL OR j.error_code IN ('DELIVERY_DEADLINE_EXCEEDED','`+textStreamIncompleteCode+`'))))
 			AND NOT EXISTS (SELECT 1 FROM public.wallet_ledger l WHERE l.entry_type='generation_charge' AND l.source_id=j.id)) liabilities
 		WHERE k.id=$1 AND k.user_id=$2 AND k.status='active'
 		AND `+apikey.ModelAccessPredicateSQL("$3::uuid")+`

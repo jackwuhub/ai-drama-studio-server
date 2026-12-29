@@ -1,0 +1,129 @@
+{
+  "date": "2026-12-29",
+  "method": "Direct channel calls using synthetic prefix. Captured numeric usage fields from JSON and SSE usage events, omitting generated content and credentials. HTTP 403 requests were not retried.",
+  "results": [
+    {
+      "channel": "aicost",
+      "model": "claude-haiku-4-5-20251001",
+      "wire": "messages",
+      "stream": true,
+      "status": 403,
+      "elapsed_ms": 1634
+    },
+    {
+      "channel": "xiaoxiao",
+      "model": "claude-haiku-4-5-20251001",
+      "wire": "messages",
+      "stream": true,
+      "status": 200,
+      "usage": [
+        {
+          "event": "message_start",
+          "fields": {
+            "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": 0,
+            "claude_cache_creation_1_h_tokens": 0,
+            "claude_cache_creation_5_m_tokens": 0,
+            "input_tokens": 1660,
+            "output_tokens": 0
+          },
+          "source": "usage"
+        },
+        {
+          "event": "message_delta",
+          "fields": {
+            "billing_usage": {
+              "openai_usage": {
+                "claude_cache_creation_1_h_tokens": 0,
+                "claude_cache_creation_5_m_tokens": 0,
+                "completion_tokens": 1,
+                "completion_tokens_details": {
+                  "audio_tokens": 0,
+                  "image_tokens": 0,
+                  "reasoning_tokens": 0,
+                  "text_tokens": 0
+                },
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "prompt_tokens": 15440,
+                "prompt_tokens_details": {
+                  "audio_tokens": 0,
+                  "cached_tokens": 11188,
+                  "image_tokens": 0,
+                  "text_tokens": 0
+                },
+                "total_tokens": 15441
+              }
+            },
+            "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": 11188,
+            "claude_cache_creation_1_h_tokens": 0,
+            "claude_cache_creation_5_m_tokens": 0,
+            "input_tokens": 4252,
+            "output_tokens": 1
+          },
+          "source": "usage"
+        }
+      ],
+      "elapsed_ms": 2777
+    },
+    {
+      "channel": "aicost",
+      "model": "claude-haiku-4-5-20251001",
+      "wire": "chat",
+      "stream": true,
+      "status": 403,
+      "elapsed_ms": 3205
+    },
+    {
+      "channel": "xiaoxiao",
+      "model": "claude-haiku-4-5-20251001",
+      "wire": "chat",
+      "stream": true,
+      "status": 200,
+      "usage": [
+        {
+          "fields": {
+            "completion_tokens": 2,
+            "prompt_tokens": 18238,
+            "prompt_tokens_details": {
+              "cached_tokens": 16455
+            },
+            "total_tokens": 18240
+          },
+          "source": "usage"
+        }
+      ],
+      "elapsed_ms": 3282
+    },
+    {
+      "channel": "aicost",
+      "model": "claude-haiku-4-5-20251001",
+      "wire": "chat",
+      "stream": false,
+      "status": 403,
+      "elapsed_ms": 3629
+    },
+    {
+      "channel": "xiaoxiao",
+      "model": "claude-haiku-4-5-20251001",
+      "wire": "chat",
+      "stream": false,
+      "status": 200,
+      "usage": [
+        {
+          "fields": {
+            "completion_tokens": 1,
+            "prompt_tokens": 14398,
+            "prompt_tokens_details": {
+              "cached_tokens": 12615
+            },
+            "total_tokens": 14399
+          },
+          "source": "usage"
+        }
+      ],
+      "elapsed_ms": 5812
+    }
+  ]
+}

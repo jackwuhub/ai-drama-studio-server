@@ -119,7 +119,7 @@ func (r repository) pendingDispatchLaneForScopes(ctx context.Context, after, lan
 		AND NOT (j.status='failed' AND c.reconciliation_status='not_required') AND `+dispatchProvenanceSQL+`
 		AND (j.status IN ('running','settlement_pending','submit_unknown') OR (j.status='succeeded' AND $4 IN ('billing','response_billing') AND `+dispatchStatementPricedSQL+`)
           OR (j.status='succeeded' AND $4='delivery' AND `+pendingCacheSQL+`)
-          OR (j.status='failed' AND (j.error_code='DELIVERY_DEADLINE_EXCEEDED' OR c.status='failed') AND $4 IN ('billing','response_billing') AND `+dispatchStatementPricedSQL+`))
+          OR (j.status='failed' AND (j.error_code IN ('DELIVERY_DEADLINE_EXCEEDED','`+textStreamIncompleteCode+`') OR c.status='failed') AND $4 IN ('billing','response_billing') AND `+dispatchStatementPricedSQL+`))
 		AND NOT `+needsWorkerBillSQL+`
 		AND (c.observed_result IS NOT NULL OR (`+mediaTaskIDSQL+` IS NOT NULL AND j.capability <> 'text')
 		 OR (`+dispatchStatementPricedSQL+` AND NULLIF(c.upstream_request_id,'') IS NOT NULL AND $4='billing'))`+filter+`

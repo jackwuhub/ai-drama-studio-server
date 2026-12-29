@@ -26,7 +26,7 @@ const mediaDeadlineCandidateSQL = `(` + mediaCapabilitySQL + `) AND j.reservatio
           AND ` + mediaTaskIDSQL + ` IS NULL
           AND (j.error_code IS DISTINCT FROM '` + mediaDeliveryReviewCode + `' OR j.updated_at <= statement_timestamp()-interval '5 minutes')
           AND (COALESCE(NULLIF(c.upstream_request_id,''),NULLIF(j.upstream_request_id,'')) IS NULL
-               OR GREATEST(COALESCE(c.submitted_at,j.created_at),j.updated_at) <= statement_timestamp()-interval '30 minutes'))
+               OR COALESCE(c.submitted_at,j.created_at) <= statement_timestamp()-interval '30 minutes'))
        OR (j.status='failed' AND j.error_code='DELIVERY_DEADLINE_EXCEEDED' AND ` + mediaNoCustomerBillSQL + `))`
 
 // Never release through this path once a customer bill is prepared or posted.

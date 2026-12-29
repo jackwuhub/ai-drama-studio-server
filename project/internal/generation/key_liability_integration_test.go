@@ -297,18 +297,18 @@ func TestKeyLiabilitiesUnidentifiedSubmissionsPostgres(t *testing.T) {
 	update(`UPDATE upstream_calls SET observed_result='{}' WHERE job_id=$1`, observed)
 	update(`INSERT INTO wallets (user_id,reserved_points) VALUES ($1,2)`, testUser)
 	deadlines, err := r.expireTraceableDeliveries(ctx)
-	if err != nil || len(deadlines) != 1 || deadlines[0].JobID != traceable {
-		t.Fatalf("expected only traceable, unfinished overdue text job: %v %v", deadlines, err)
+	if err != nil || len(deadlines) != 2 {
+		t.Fatalf("expected both unfinished text jobs, including the billed one: %v %v", deadlines, err)
 	}
 	for _, step := range []struct{ id, status, call, task, request, code string }{
-		{traceable, "failed", "unknown", "", "original-request", deliveryDeadlineCode},
+		{traceable, "failed", "unknown", "", "original-request", textStreamIncompleteCode},
 		{lostResult, "failed", "unknown", "", "known-bill", deliveryDeadlineCode},
 		{queryable, "running", "accepted", "known-task", "known-task-bill", ""},
 		{young, "running", "accepted", "task", "", ""},
 		{observed, "running", "accepted", "task", "", ""},
-		{billedText, "submit_unknown", "unknown", "", "billed-text", ""},
+		{billedText, "failed", "unknown", "", "billed-text", textStreamIncompleteCode},
 	} {
-		if step.id != traceable {
+		if step.id != traceable && step.id != billedText {
 			if code, err := r.finishMediaDeadline(ctx, pendingDispatch{JobID: step.id, UserID: testUser}, nil); err != nil || code != step.code {
 				t.Fatalf("media deadline: got %q %v; want %+v", code, err, step)
 			}

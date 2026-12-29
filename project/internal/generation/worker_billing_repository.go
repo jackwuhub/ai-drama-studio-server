@@ -48,7 +48,7 @@ func (r repository) applyWorkerBill(ctx context.Context, call unconfirmedLedgerC
 			return nil // Definitive upstream failure is not a delivery deadline.
 		}
 		var timedOut bool
-		if err := r.tx.QueryRow(ctx, `SELECT COALESCE(error_code=$2,false) FROM public.generation_jobs WHERE id=$1`, req.JobID, deliveryDeadlineCode).Scan(&timedOut); err != nil || !timedOut {
+		if err := r.tx.QueryRow(ctx, `SELECT COALESCE(error_code IN ($2,$3),false) FROM public.generation_jobs WHERE id=$1`, req.JobID, deliveryDeadlineCode, textStreamIncompleteCode).Scan(&timedOut); err != nil || !timedOut {
 			return err
 		}
 	default:

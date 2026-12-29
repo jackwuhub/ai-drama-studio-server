@@ -181,7 +181,7 @@ func TestChatMessagesBridgeAcceptsTerminalKeepalivesAndRefusals(t *testing.T) {
 }
 
 func TestStreamMessagesNoFabricatedUsage(t *testing.T) {
-	for _, delta := range []string{
+	for i, delta := range []string{
 		messagesEvent("message_delta", `"delta":{"stop_reason":"end_turn"}`),
 		messagesEvent("message_delta", `"delta":{},"usage":{"output_tokens":4}`) + messagesEvent("message_delta", `"delta":{"stop_reason":"end_turn"}`),
 	} {
@@ -191,7 +191,7 @@ func TestStreamMessagesNoFabricatedUsage(t *testing.T) {
 		})
 		var out strings.Builder
 		result, err := c.StreamMessages(context.Background(), []byte(claudeBody), func(frame []byte) error { _, err := out.Write(frame); return err })
-		if err != nil || !result.Complete || result.Usage == nil || !result.Usage.CompletionMissing || strings.Contains(out.String(), `"usage"`) || !strings.Contains(out.String(), "[DONE]") {
+		if err != nil || !result.Complete || result.Usage == nil || result.Usage.CompletionMissing != (i == 0) || strings.Contains(out.String(), `"usage"`) != (i != 0) || !strings.Contains(out.String(), "[DONE]") {
 			t.Fatalf("result=%+v, out=%q, err=%v", result, out.String(), err)
 		}
 	}

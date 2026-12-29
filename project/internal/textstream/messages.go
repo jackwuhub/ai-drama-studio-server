@@ -273,7 +273,6 @@ type messagesStream struct {
 	diagnostic                     string
 	nextBlock, frames              int
 	counters                       messagesCounters
-	usageConflicts                 [4]bool
 	finalOutput                    *int64
 	emit                           func([]byte) error
 }
@@ -482,41 +481,27 @@ func (s *messagesStream) consume(frame []byte) error {
 }
 
 func (s *messagesStream) mergeUsage(usage messagesCounters, delta bool) {
-	for i, field := range []struct {
+	// Some gateways revise the initial usage in message_delta. Keep the
+	// largest count seen for each dimension for provisional billing.
+	for _, field := range []struct {
 		saved **int64
 		got   *int64
 	}{
-		{&s.counters.Input, usage.Input}, {&s.counters.CacheWrite, usage.CacheWrite}, {&s.counters.CacheRead, usage.CacheRead},
+		{&s.counters.Input, usage.Input}, {&s.counters.CacheWrite, usage.CacheWrite},
+		{&s.counters.CacheRead, usage.CacheRead}, {&s.counters.Output, usage.Output},
 	} {
-		if s.usageConflicts[i] {
-			continue
-		}
-		if n := field.got; n != nil {
-			if *n < 0 || *field.saved != nil && **field.saved != *n {
-				s.usageConflicts[i], *field.saved = true, nil
-				continue
-			}
+		if n := field.got; n != nil && *n >= 0 && (*field.saved == nil || *n > **field.saved) {
 			*field.saved = n
 		}
 	}
-	if n := usage.Output; n != nil && !s.usageConflicts[3] {
-		if *n < 0 || s.counters.Output != nil && *n < *s.counters.Output {
-			s.usageConflicts[3], s.counters.Output = true, nil
-		} else {
-			s.counters.Output = n
-		}
-	}
-	if delta && !s.usageConflicts[3] {
-		s.finalOutput = usage.Output
-	}
-	if s.usageConflicts[3] {
-		s.finalOutput = nil
+	if delta && usage.Output != nil && *usage.Output >= 0 {
+		s.finalOutput = s.counters.Output
 	}
 }
 
 func (s *messagesStream) usage() (*Usage, error) {
 	var aggregate *int64
-	if s.counters.Input != nil && !s.usageConflicts[1] && !s.usageConflicts[2] {
+	if s.counters.Input != nil {
 		n := *s.counters.Input
 		aggregate = &n
 	}

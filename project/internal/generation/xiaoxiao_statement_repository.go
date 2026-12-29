@@ -18,7 +18,7 @@ func (r repository) claimXiaoxiaoStatement(ctx context.Context, owner string, d 
 	// billing. Never hold it (or an owner/settlement lock) across network I/O.
 	err = r.tx.QueryRow(ctx, `UPDATE public.upstream_calls c SET xiaoxiao_statement_checked_at=statement_timestamp()
 	 FROM public.generation_jobs j WHERE j.id=$1 AND j.user_id=$2 AND c.id=$3 AND c.job_id=j.id AND c.sequence_no=1
-	 AND (j.status IN ('running','submit_unknown','settlement_pending','succeeded') OR (j.status='failed' AND (j.error_code='DELIVERY_DEADLINE_EXCEEDED' OR c.status='failed'))) AND c.xiaoxiao_statement_quota_per_cny IS NOT NULL
+	 AND (j.status IN ('running','submit_unknown','settlement_pending','succeeded') OR (j.status='failed' AND (j.error_code IN ('DELIVERY_DEADLINE_EXCEEDED','`+textStreamIncompleteCode+`') OR c.status='failed'))) AND c.xiaoxiao_statement_quota_per_cny IS NOT NULL
 	 AND j.error_code IS DISTINCT FROM 'DELIVERY_TIMEOUT_SETTLEMENT_ABORTED'
 	 AND c.reconciliation_status<>'not_required'
 	 AND NOT (EXISTS (SELECT 1 FROM public.wallet_ledger l WHERE l.user_id=j.user_id AND l.source_id=j.id AND l.entry_type='generation_charge')
@@ -62,7 +62,7 @@ func (r repository) lockXiaoxiaoSettlement(ctx context.Context, owner string, d 
 	 c.dispatch_constraints,c.credential_scope,COALESCE(j.error_code,'')
 	 FROM public.generation_jobs j JOIN public.upstream_calls c ON c.job_id=j.id AND c.sequence_no=1
 	 LEFT JOIN public.price_versions p ON `+dispatchPriceJoinSQL+`
-	 WHERE j.id=$1 AND j.user_id=$2 AND c.id=$3 AND (j.status IN ('running','submit_unknown','settlement_pending','succeeded') OR (j.status='failed' AND (j.error_code='DELIVERY_DEADLINE_EXCEEDED' OR c.status='failed'))) AND j.reservation_id IS NULL
+	 WHERE j.id=$1 AND j.user_id=$2 AND c.id=$3 AND (j.status IN ('running','submit_unknown','settlement_pending','succeeded') OR (j.status='failed' AND (j.error_code IN ('DELIVERY_DEADLINE_EXCEEDED','`+textStreamIncompleteCode+`') OR c.status='failed'))) AND j.reservation_id IS NULL
 	 AND c.provider='xiaoxiao' AND c.credential_scope='channel:xiaoxiao' AND c.xiaoxiao_statement_quota_per_cny IS NOT NULL
 	 AND j.error_code IS DISTINCT FROM 'DELIVERY_TIMEOUT_SETTLEMENT_ABORTED'
 	 AND c.reconciliation_status<>'not_required'

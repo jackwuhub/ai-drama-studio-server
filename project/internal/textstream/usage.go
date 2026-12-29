@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"math"
+	"slices"
 )
 
 func usageCounter(raw json.RawMessage) *int64 {
@@ -44,11 +45,48 @@ func ChatUsage(raw json.RawMessage) *Usage {
 	if json.Unmarshal(raw, &fields) != nil || fields == nil {
 		return nil
 	}
-	u := newUsage(usageCounter(fields["prompt_tokens"]), usageCounter(fields["completion_tokens"]), fields["total_tokens"])
+	inputs := usageAliases(fields["prompt_tokens"], fields["input_tokens"])
+	outputs := usageAliases(fields["completion_tokens"], fields["output_tokens"])
+	var input, output *int64
+	if len(inputs) != 0 {
+		input = &inputs[len(inputs)-1]
+	}
+	if len(outputs) != 0 {
+		output = &outputs[len(outputs)-1]
+	}
+	total := fields["total_tokens"]
+	if len(inputs) > 1 || len(outputs) > 1 {
+		// The selected counts may disagree with the reported total.
+		total = nil
+	}
+	u := newUsage(input, output, total)
 	if u != nil {
 		u.Raw = raw
 	}
 	return u
+}
+
+func usageAliases(fields ...json.RawMessage) []int64 {
+	var counts []int64
+	for _, field := range fields {
+		n := usageCounter(field)
+		if n == nil {
+			continue
+		}
+		duplicate := false
+		for _, count := range counts {
+			if count == *n {
+				duplicate = true
+				break
+			}
+		}
+		if !duplicate {
+			counts = append(counts, *n)
+		}
+	}
+	// Keep the largest reported count for each item.
+	slices.Sort(counts)
+	return counts
 }
 
 func mergeChatUsage(current **Usage, conflict *bool, next *Usage) {

@@ -1493,6 +1493,21 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 		stopCache()
 	}
 	if submitErr != nil || observationErr != nil {
+		if d.Capability == "text" && !text.Complete && (d.Status == "submit_unknown" || d.Status == "running") {
+			persist, stop := context.WithTimeout(context.WithoutCancel(work), 10*time.Second)
+			var finished bool
+			finishErr := s.updateDispatch(persist, func(r repository) error {
+				var err error
+				finished, err = r.finishIncompleteText(persist, d)
+				return err
+			})
+			stop()
+			if finishErr == nil && finished {
+				d.Status = "failed"
+			} else if finishErr != nil {
+				slog.WarnContext(work, "incomplete text delivery not persisted", "job_id", d.JobID)
+			}
+		}
 		result := d.result(false)
 		result.UpstreamHTTPStatus, result.UpstreamErrorBody = upstreamHTTPStatus, bytes.Clone(upstreamErrorBody)
 		return result, ErrReconciliation

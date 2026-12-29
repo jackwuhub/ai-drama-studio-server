@@ -3,9 +3,7 @@ package generation
 import (
 	"context"
 	"errors"
-	"strings"
 
-	"ai-drama-studio-server/internal/jobstate"
 	"ai-drama-studio-server/internal/textstream"
 	"ai-drama-studio-server/internal/upstreammedia"
 	"ai-drama-studio-server/internal/wallet"
@@ -53,6 +51,28 @@ const recoverableRunningPredicate = `j.reservation_id IS NULL AND ` + dispatchPr
  AND j.completed_at IS NULL AND c.completed_at IS NULL`
 
 const deliveryDeadlineCode = "DELIVERY_DEADLINE_EXCEEDED"
+const textStreamIncompleteCode = "TEXT_STREAM_INCOMPLETE"
+
+// A synchronous text response cannot be fetched again after its stream ends.
+// Keep the original call open for accounting when it has a request ID.
+func (r repository) finishIncompleteText(ctx context.Context, d dispatchRecord) (bool, error) {
+	var owner string
+	if err := r.tx.QueryRow(ctx, `SELECT u.id::text FROM public.users u
+ JOIN public.generation_jobs j ON j.user_id=u.id WHERE j.id=$1 FOR NO KEY UPDATE OF u`, d.JobID).Scan(&owner); err != nil {
+		return false, err
+	}
+	tag, err := r.tx.Exec(ctx, `WITH active AS (
+ SELECT j.id FROM public.generation_jobs j JOIN public.upstream_calls c ON c.job_id=j.id AND c.sequence_no=1
+ WHERE j.id=$1 AND j.user_id=$2 AND c.id=$3 AND j.capability='text' AND j.reservation_id IS NULL
+ AND j.status IN ('running','submit_unknown') AND c.status IN ('running','unknown','accepted')
+ AND NULLIF(c.upstream_request_id,'') IS NOT NULL AND NULLIF(c.upstream_task_id,'') IS NULL
+ AND j.result_reference IS NULL AND c.observed_result IS NULL AND c.inline_result IS NULL
+ AND j.completed_at IS NULL AND c.completed_at IS NULL FOR UPDATE OF j,c
+ ) UPDATE public.generation_jobs j SET status='failed',error_code=$4,
+ completed_at=clock_timestamp(),updated_at=clock_timestamp() FROM active a WHERE j.id=a.id`,
+		d.JobID, owner, d.CallID, textStreamIncompleteCode)
+	return err == nil && tag.RowsAffected() == 1, err
+}
 
 func definitivePreSendFailure(d dispatchRecord, err error) bool {
 	if d.RequestID != "" || d.TaskID != "" {
@@ -71,19 +91,20 @@ const deliveryDeadlineElapsedSQL = `COALESCE(c.submitted_at,j.created_at) <= sta
 
 func (r repository) expireTraceableDeliveries(ctx context.Context) ([]pendingDispatch, error) {
 	rows, err := r.tx.Query(ctx, `WITH candidates AS (
- SELECT j.id FROM public.generation_jobs j
+ SELECT j.id, CASE WHEN j.capability='text' AND j.status='submit_unknown' THEN $2::text ELSE $1::text END AS code
+ FROM public.generation_jobs j
  JOIN public.upstream_calls c ON c.job_id=j.id AND c.sequence_no=1
  WHERE j.reservation_id IS NULL AND `+dispatchProvenanceSQL+` AND NOT (`+mediaCapabilitySQL+`)
  AND ((j.status='running' AND c.status IN ('accepted','running','unknown')) OR (j.status='submit_unknown' AND c.status='unknown'))
  AND COALESCE(NULLIF(c.upstream_request_id,''),NULLIF(j.upstream_request_id,''),NULLIF(c.upstream_task_id,''),NULLIF(j.upstream_task_id,'')) IS NOT NULL
  AND j.result_reference IS NULL AND c.observed_result IS NULL AND c.inline_result IS NULL
-  AND j.completed_at IS NULL AND c.completed_at IS NULL AND `+deliveryDeadlineElapsedSQL+`
+ AND j.completed_at IS NULL AND c.completed_at IS NULL
+ AND ((j.capability='text' AND j.status='submit_unknown') OR `+deliveryDeadlineElapsedSQL+`)
   AND NOT (j.capability='text' AND j.status='running' AND c.status='running'
     AND j.updated_at > statement_timestamp()-interval '5 minutes')
- AND NOT COALESCE(`+strings.ReplaceAll(jobstate.TextLedgerDelivery, "state_call", "c")+`,false)
  ORDER BY COALESCE(c.submitted_at,j.created_at),j.id LIMIT 12 FOR UPDATE OF j,c SKIP LOCKED
- ) UPDATE public.generation_jobs j SET status='failed',error_code=$1,completed_at=clock_timestamp(),updated_at=clock_timestamp()
- FROM candidates x WHERE j.id=x.id RETURNING j.id::text,j.user_id::text`, deliveryDeadlineCode)
+ ) UPDATE public.generation_jobs j SET status='failed',error_code=x.code,completed_at=clock_timestamp(),updated_at=clock_timestamp()
+ FROM candidates x WHERE j.id=x.id RETURNING j.id::text,j.user_id::text`, deliveryDeadlineCode, textStreamIncompleteCode)
 	if err != nil {
 		return nil, err
 	}

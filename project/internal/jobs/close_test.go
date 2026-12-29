@@ -43,7 +43,7 @@ func TestClosePostedUndeliveredOnPostgres(t *testing.T) {
           observed_result jsonb, inline_result bytea, upstream_task_id text, consume_raw numeric DEFAULT 0, refund_raw numeric DEFAULT 0,
           upstream_request_id text, submitted_at timestamptz)`,
 		`CREATE TEMP TABLE unconfirmed_submission_checks(call_id uuid, matched_at timestamptz, checked_at timestamptz, consume_amount numeric, refund_amount numeric)`,
-		`CREATE TEMP TABLE usage_records(job_id uuid,upstream_call_id uuid,sequence_no int,source text)`,
+		`CREATE TEMP TABLE usage_records(job_id uuid,upstream_call_id uuid,sequence_no int,source text,upstream_event_id text,reconciliation_status text)`,
 		`CREATE TEMP TABLE wallet_ledger(user_id uuid, source_id uuid, entry_type text, delta_available numeric, delta_reserved numeric)`,
 		`CREATE TEMP TABLE xiaoxiao_billing_adjustments(id uuid,job_id uuid,call_id uuid,request_id text)`,
 		`INSERT INTO generation_jobs(id,user_id,status,upstream_request_id,due_points,charged_points) VALUES ('` + refundJobID + `','` + owner + `','submit_unknown','original',2,2)`,
@@ -60,6 +60,13 @@ func TestClosePostedUndeliveredOnPostgres(t *testing.T) {
 		t.Fatalf("unposted liability cannot be closed: %v", err)
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO wallet_ledger VALUES ($1,$2,'generation_charge',-2,0)`, owner, refundJobID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE upstream_calls SET consume_raw=2;
+	`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO usage_records SELECT job_id,id,1,'upstream_log','original','matched' FROM upstream_calls`); err != nil {
 		t.Fatal(err)
 	}
 	if err := lookup.QueryRow(ctx, closeGenerationSQL, refundJobID).Scan(&id); err != nil || id != refundJobID {

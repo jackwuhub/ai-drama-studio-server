@@ -1,0 +1,745 @@
+{
+  "date": "2026-12-29",
+  "method": "Direct channel requests, non-streaming and streaming, synthetic repeated prefix. Second phase retried only explicit HTTP 403 responses serially. Network errors were not retried. Numeric usage fields only; generated content and credentials omitted.",
+  "results": [
+    {
+      "channel": "aicost",
+      "model": "gpt-6.1-sol",
+      "wire": "chat",
+      "stream": false,
+      "status": 200,
+      "usage": [
+        {
+          "fields": {
+            "completion_tokens": 5,
+            "input_tokens": 1318,
+            "output_tokens": 5,
+            "prompt_tokens": 1318,
+            "total_tokens": 1323
+          },
+          "source": "usage"
+        }
+      ],
+      "elapsed_ms": 3548,
+      "phase": "first"
+    },
+    {
+      "channel": "aicost",
+      "model": "claude-haiku-4-5-20251001",
+      "wire": "chat",
+      "stream": true,
+      "error": "transport",
+      "elapsed_ms": 10003,
+      "phase": "first"
+    },
+    {
+      "channel": "aicost",
+      "model": "gpt-6.1-sol",
+      "wire": "chat",
+      "stream": true,
+      "error": "transport",
+      "elapsed_ms": 10003,
+      "phase": "first"
+    },
+    {
+      "channel": "aicost",
+      "model": "claude-haiku-4-5-20251001",
+      "wire": "chat",
+      "stream": false,
+      "error": "transport",
+      "elapsed_ms": 10003,
+      "phase": "first"
+    },
+    {
+      "channel": "aicost",
+      "model": "kimi-k3.1-pro",
+      "wire": "chat",
+      "stream": false,
+      "status": 403,
+      "elapsed_ms": 1475,
+      "phase": "first"
+    },
+    {
+      "channel": "aicost",
+      "model": "gemini-3.8-flash",
+      "wire": "chat",
+      "stream": false,
+      "status": 403,
+      "elapsed_ms": 1174,
+      "phase": "first"
+    },
+    {
+      "channel": "aicost",
+      "model": "gemini-3.8-flash",
+      "wire": "chat",
+      "stream": true,
+      "status": 403,
+      "elapsed_ms": 900,
+      "phase": "first"
+    },
+    {
+      "channel": "aicost",
+      "model": "claude-haiku-4-5-20251001",
+      "wire": "messages",
+      "stream": false,
+      "status": 403,
+      "elapsed_ms": 1026,
+      "phase": "first"
+    },
+    {
+      "channel": "aicost",
+      "model": "claude-haiku-4-5-20251001",
+      "wire": "messages",
+      "stream": true,
+      "status": 403,
+      "elapsed_ms": 897,
+      "phase": "first"
+    },
+    {
+      "channel": "aicost",
+      "model": "deepseek-v4.1-flash",
+      "wire": "chat",
+      "stream": false,
+      "status": 200,
+      "usage": [
+        {
+          "fields": {
+            "completion_tokens": 11,
+            "prompt_tokens": 1351,
+            "total_tokens": 1362
+          },
+          "source": "usage"
+        }
+      ],
+      "elapsed_ms": 13637,
+      "phase": "first"
+    },
+    {
+      "channel": "aicost",
+      "model": "gpt-6.1-sol",
+      "wire": "responses",
+      "stream": false,
+      "status": 403,
+      "elapsed_ms": 1837,
+      "phase": "first"
+    },
+    {
+      "channel": "aicost",
+      "model": "gpt-6.1-sol",
+      "wire": "responses",
+      "stream": true,
+      "status": 403,
+      "elapsed_ms": 989,
+      "phase": "first"
+    },
+    {
+      "channel": "aicost",
+      "model": "gemini-3.8-flash",
+      "wire": "gemini",
+      "stream": false,
+      "status": 403,
+      "elapsed_ms": 1547,
+      "phase": "first"
+    },
+    {
+      "channel": "aicost",
+      "model": "gemini-3.8-flash",
+      "wire": "gemini",
+      "stream": true,
+      "status": 403,
+      "elapsed_ms": 3497,
+      "phase": "first"
+    },
+    {
+      "channel": "aicost",
+      "model": "deepseek-v4.1-flash",
+      "wire": "chat",
+      "stream": true,
+      "status": 200,
+      "usage": [
+        {
+          "fields": {
+            "completion_tokens": 11,
+            "prompt_tokens": 1351,
+            "prompt_tokens_details": {
+              "cached_tokens": 1152
+            },
+            "total_tokens": 1362
+          },
+          "source": "usage"
+        }
+      ],
+      "elapsed_ms": 12056,
+      "phase": "first"
+    },
+    {
+      "channel": "aicost",
+      "model": "kimi-k3.1-pro",
+      "wire": "chat",
+      "stream": true,
+      "status": 200,
+      "usage": [
+        {
+          "fields": {
+            "completion_tokens": 35,
+            "prompt_tokens": 1398,
+            "total_tokens": 1433
+          },
+          "source": "usage"
+        }
+      ],
+      "elapsed_ms": 14282,
+      "phase": "first"
+    },
+    {
+      "channel": "xiaoxiao",
+      "model": "claude-haiku-4-5-20251001",
+      "wire": "chat",
+      "stream": false,
+      "status": 200,
+      "usage": [
+        {
+          "fields": {
+            "completion_tokens": 1,
+            "prompt_tokens": 18238,
+            "prompt_tokens_details": {
+              "cache_creation_tokens": 2469,
+              "cached_tokens": 13986
+            },
+            "total_tokens": 18239
+          },
+          "source": "usage"
+        }
+      ],
+      "elapsed_ms": 2240,
+      "phase": "first"
+    },
+    {
+      "channel": "xiaoxiao",
+      "model": "claude-haiku-4-5-20251001",
+      "wire": "chat",
+      "stream": true,
+      "status": 200,
+      "usage": [
+        {
+          "fields": {
+            "completion_tokens": 1,
+            "prompt_tokens": 18238,
+            "prompt_tokens_details": {
+              "cached_tokens": 16455
+            },
+            "total_tokens": 18239
+          },
+          "source": "usage"
+        }
+      ],
+      "elapsed_ms": 1788,
+      "phase": "first"
+    },
+    {
+      "channel": "xiaoxiao",
+      "model": "gpt-6.1-sol",
+      "wire": "chat",
+      "stream": false,
+      "status": 200,
+      "usage": [
+        {
+          "fields": {
+            "completion_tokens": 5,
+            "prompt_tokens": 1318,
+            "total_tokens": 1323
+          },
+          "source": "usage"
+        }
+      ],
+      "elapsed_ms": 5047,
+      "phase": "first"
+    },
+    {
+      "channel": "xiaoxiao",
+      "model": "deepseek-v4.1-flash",
+      "wire": "chat",
+      "stream": false,
+      "status": 200,
+      "usage": [
+        {
+          "fields": {
+            "completion_tokens": 2,
+            "prompt_tokens": 1317,
+            "total_tokens": 1319
+          },
+          "source": "usage"
+        }
+      ],
+      "elapsed_ms": 3765,
+      "phase": "first"
+    },
+    {
+      "channel": "xiaoxiao",
+      "model": "gpt-6.1-sol",
+      "wire": "chat",
+      "stream": true,
+      "error": "transport",
+      "elapsed_ms": 10002,
+      "phase": "first"
+    },
+    {
+      "channel": "xiaoxiao",
+      "model": "kimi-k3",
+      "wire": "chat",
+      "stream": false,
+      "status": 200,
+      "usage": [
+        {
+          "fields": {
+            "completion_tokens": 183,
+            "prompt_tokens": 1397,
+            "total_tokens": 1580
+          },
+          "source": "usage"
+        }
+      ],
+      "elapsed_ms": 8458,
+      "phase": "first"
+    },
+    {
+      "channel": "xiaoxiao",
+      "model": "kimi-k3",
+      "wire": "chat",
+      "stream": true,
+      "status": 200,
+      "usage": [
+        {
+          "fields": {
+            "completion_tokens": 178,
+            "prompt_tokens": 1397,
+            "total_tokens": 1575
+          },
+          "source": "usage"
+        }
+      ],
+      "elapsed_ms": 7578,
+      "phase": "first"
+    },
+    {
+      "channel": "xiaoxiao",
+      "model": "claude-haiku-4-5-20251001",
+      "wire": "messages",
+      "stream": false,
+      "error": "transport",
+      "elapsed_ms": 363,
+      "phase": "first"
+    },
+    {
+      "channel": "xiaoxiao",
+      "model": "claude-haiku-4-5-20251001",
+      "wire": "messages",
+      "stream": true,
+      "status": 200,
+      "usage": [
+        {
+          "event": "message_start",
+          "fields": {
+            "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": 0,
+            "claude_cache_creation_1_h_tokens": 0,
+            "claude_cache_creation_5_m_tokens": 0,
+            "input_tokens": 1660,
+            "output_tokens": 0
+          },
+          "source": "usage"
+        },
+        {
+          "event": "message_delta",
+          "fields": {
+            "billing_usage": {
+              "openai_usage": {
+                "claude_cache_creation_1_h_tokens": 0,
+                "claude_cache_creation_5_m_tokens": 0,
+                "completion_tokens": 1,
+                "completion_tokens_details": {
+                  "audio_tokens": 0,
+                  "image_tokens": 0,
+                  "reasoning_tokens": 0,
+                  "text_tokens": 0
+                },
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "prompt_tokens": 18238,
+                "prompt_tokens_details": {
+                  "audio_tokens": 0,
+                  "cached_tokens": 16455,
+                  "image_tokens": 0,
+                  "text_tokens": 0
+                },
+                "total_tokens": 18239
+              }
+            },
+            "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": 16455,
+            "claude_cache_creation_1_h_tokens": 0,
+            "claude_cache_creation_5_m_tokens": 0,
+            "input_tokens": 1783,
+            "output_tokens": 1
+          },
+          "source": "usage"
+        }
+      ],
+      "elapsed_ms": 2398,
+      "phase": "first"
+    },
+    {
+      "channel": "xiaoxiao",
+      "model": "gpt-6.1-sol",
+      "wire": "responses",
+      "stream": false,
+      "status": 200,
+      "usage": [
+        {
+          "fields": {
+            "attribution": {
+              "items": {}
+            },
+            "input_tokens": 1318,
+            "input_tokens_details": {
+              "cache_write_tokens": 0,
+              "cache_write_tokens_details": {
+                "ttl_12h_tokens": 0,
+                "ttl_30m_tokens": 0
+              },
+              "cached_tokens": 0
+            },
+            "output_tokens": 5,
+            "output_tokens_details": {
+              "reasoning_tokens": 0
+            },
+            "total_tokens": 1323
+          },
+          "source": "usage"
+        }
+      ],
+      "elapsed_ms": 4441,
+      "phase": "first"
+    },
+    {
+      "channel": "xiaoxiao",
+      "model": "gemini-3.8-flash",
+      "wire": "chat",
+      "stream": true,
+      "status": 200,
+      "usage": [
+        {
+          "fields": {
+            "billing_usage": {
+              "gemini_usage_metadata": {
+                "cachedContentTokenCount": 0,
+                "candidatesTokenCount": 1,
+                "promptTokenCount": 1529,
+                "thoughtsTokenCount": 19,
+                "toolUsePromptTokenCount": 0,
+                "totalTokenCount": 1549
+              }
+            },
+            "claude_cache_creation_1_h_tokens": 0,
+            "claude_cache_creation_5_m_tokens": 0,
+            "completion_tokens": 20,
+            "completion_tokens_details": {
+              "audio_tokens": 0,
+              "image_tokens": 0,
+              "reasoning_tokens": 19,
+              "text_tokens": 0
+            },
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "prompt_tokens": 1529,
+            "prompt_tokens_details": {
+              "audio_tokens": 0,
+              "cached_tokens": 0,
+              "image_tokens": 0,
+              "text_tokens": 1529
+            },
+            "total_tokens": 1549
+          },
+          "source": "usage"
+        }
+      ],
+      "elapsed_ms": 10143,
+      "phase": "first"
+    },
+    {
+      "channel": "xiaoxiao",
+      "model": "gpt-6.1-sol",
+      "wire": "responses",
+      "stream": true,
+      "status": 200,
+      "usage": [
+        {
+          "event": "response.completed",
+          "fields": {
+            "attribution": {
+              "items": {}
+            },
+            "input_tokens": 1318,
+            "input_tokens_details": {
+              "cache_write_tokens": 0,
+              "cache_write_tokens_details": {
+                "ttl_12h_tokens": 0,
+                "ttl_30m_tokens": 0
+              },
+              "cached_tokens": 1152
+            },
+            "output_tokens": 5,
+            "output_tokens_details": {
+              "reasoning_tokens": 0
+            },
+            "total_tokens": 1323
+          },
+          "source": "usage"
+        }
+      ],
+      "elapsed_ms": 3027,
+      "phase": "first"
+    },
+    {
+      "channel": "xiaoxiao",
+      "model": "gemini-3.8-flash",
+      "wire": "chat",
+      "stream": false,
+      "status": 200,
+      "usage": [
+        {
+          "fields": {
+            "billing_usage": {
+              "gemini_usage_metadata": {
+                "cachedContentTokenCount": 0,
+                "candidatesTokenCount": 1,
+                "promptTokenCount": 1529,
+                "thoughtsTokenCount": 0,
+                "toolUsePromptTokenCount": 0,
+                "totalTokenCount": 1530
+              }
+            },
+            "claude_cache_creation_1_h_tokens": 0,
+            "claude_cache_creation_5_m_tokens": 0,
+            "completion_tokens": 1,
+            "completion_tokens_details": {
+              "audio_tokens": 0,
+              "image_tokens": 0,
+              "reasoning_tokens": 0,
+              "text_tokens": 0
+            },
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "prompt_tokens": 1529,
+            "prompt_tokens_details": {
+              "audio_tokens": 0,
+              "cached_tokens": 0,
+              "image_tokens": 0,
+              "text_tokens": 1529
+            },
+            "total_tokens": 1530
+          },
+          "source": "usage"
+        }
+      ],
+      "elapsed_ms": 15744,
+      "phase": "first"
+    },
+    {
+      "channel": "xiaoxiao",
+      "model": "gemini-3.8-flash",
+      "wire": "gemini",
+      "stream": true,
+      "status": 200,
+      "usage": [
+        {
+          "fields": {
+            "candidatesTokenCount": 1,
+            "promptTokenCount": 1529,
+            "thoughtsTokenCount": 24,
+            "totalTokenCount": 1554
+          },
+          "source": "usageMetadata"
+        }
+      ],
+      "elapsed_ms": 9193,
+      "phase": "first"
+    },
+    {
+      "channel": "xiaoxiao",
+      "model": "gemini-3.8-flash",
+      "wire": "gemini",
+      "stream": false,
+      "status": 200,
+      "usage": [
+        {
+          "fields": {
+            "candidatesTokenCount": 1,
+            "promptTokenCount": 1529,
+            "thoughtsTokenCount": 24,
+            "totalTokenCount": 1554
+          },
+          "source": "usageMetadata"
+        }
+      ],
+      "elapsed_ms": 10189,
+      "phase": "first"
+    },
+    {
+      "channel": "xiaoxiao",
+      "model": "deepseek-v4.1-flash",
+      "wire": "chat",
+      "stream": true,
+      "status": 200,
+      "usage": [
+        {
+          "fields": {
+            "completion_tokens": 3,
+            "prompt_tokens": 1784,
+            "total_tokens": 1787
+          },
+          "source": "usage"
+        }
+      ],
+      "elapsed_ms": 57738,
+      "phase": "first"
+    },
+    {
+      "channel": "aicost",
+      "model": "kimi-k3.1-pro",
+      "wire": "chat",
+      "stream": false,
+      "status": 403,
+      "error": "upstream_new_api_error",
+      "elapsed_ms": 3024,
+      "phase": "serial_after_403"
+    },
+    {
+      "channel": "aicost",
+      "model": "gemini-3.8-flash",
+      "wire": "chat",
+      "stream": false,
+      "status": 403,
+      "error": "upstream_new_api_error",
+      "elapsed_ms": 2041,
+      "phase": "serial_after_403"
+    },
+    {
+      "channel": "aicost",
+      "model": "gemini-3.8-flash",
+      "wire": "chat",
+      "stream": true,
+      "status": 403,
+      "error": "upstream_new_api_error",
+      "elapsed_ms": 2730,
+      "phase": "serial_after_403"
+    },
+    {
+      "channel": "aicost",
+      "model": "claude-haiku-4-5-20251001",
+      "wire": "messages",
+      "stream": false,
+      "status": 200,
+      "usage": [
+        {
+          "fields": {
+            "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": 0,
+            "input_tokens": 1783,
+            "output_tokens": 1,
+            "output_tokens_details": {
+              "thinking_tokens": 0
+            }
+          },
+          "source": "usage"
+        }
+      ],
+      "elapsed_ms": 2897,
+      "phase": "serial_after_403"
+    },
+    {
+      "channel": "aicost",
+      "model": "claude-haiku-4-5-20251001",
+      "wire": "messages",
+      "stream": true,
+      "status": 200,
+      "usage": [
+        {
+          "event": "message_start",
+          "fields": {
+            "cache_creation": {
+              "ephemeral_1h_input_tokens": 1024,
+              "ephemeral_5m_input_tokens": 0
+            },
+            "cache_creation_input_tokens": 1024,
+            "cache_read_input_tokens": 0,
+            "input_tokens": 1528,
+            "output_tokens": 1,
+            "output_tokens_details": {
+              "thinking_tokens": 0
+            }
+          },
+          "source": "usage"
+        },
+        {
+          "event": "message_delta",
+          "fields": {
+            "cache_creation": {
+              "ephemeral_1h_input_tokens": 1024
+            },
+            "cache_creation_input_tokens": 1024,
+            "cache_read_input_tokens": 0,
+            "input_tokens": 1783,
+            "output_tokens": 1,
+            "output_tokens_details": {
+              "thinking_tokens": 0
+            }
+          },
+          "source": "usage"
+        }
+      ],
+      "elapsed_ms": 6387,
+      "phase": "serial_after_403"
+    },
+    {
+      "channel": "aicost",
+      "model": "gpt-6.1-sol",
+      "wire": "responses",
+      "stream": false,
+      "status": 403,
+      "error": "upstream_new_api_error",
+      "elapsed_ms": 3788,
+      "phase": "serial_after_403"
+    },
+    {
+      "channel": "aicost",
+      "model": "gpt-6.1-sol",
+      "wire": "responses",
+      "stream": true,
+      "status": 403,
+      "error": "upstream_new_api_error",
+      "elapsed_ms": 2145,
+      "phase": "serial_after_403"
+    },
+    {
+      "channel": "aicost",
+      "model": "gemini-3.8-flash",
+      "wire": "gemini",
+      "stream": false,
+      "status": 403,
+      "error": "upstream_new_api_error",
+      "elapsed_ms": 6141,
+      "phase": "serial_after_403"
+    },
+    {
+      "channel": "aicost",
+      "model": "gemini-3.8-flash",
+      "wire": "gemini",
+      "stream": true,
+      "status": 403,
+      "error": "upstream_new_api_error",
+      "elapsed_ms": 1233,
+      "phase": "serial_after_403"
+    }
+  ]
+}
