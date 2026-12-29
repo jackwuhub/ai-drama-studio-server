@@ -42,12 +42,6 @@ const queueStale = computed(() => !!queue.value && (live.value?.queue_snapshot?.
 const queueSampledAt = computed(() => live.value?.queue_snapshot?.sampled_at ?? null)
 const queueOption = computed(() => businessQueueChart(queue.value))
 const queueLabel = computed(() => `实时生成任务：${queueStages.map(({ key, label }) => `${label} ${count(queue.value?.[key])}`).join('，')}`)
-const settlementDetails = [
-  { key: 'billing_awaiting_bill', label: '等上游账单' },
-  { key: 'billing_awaiting_evidence', label: '等计费凭证' },
-  { key: 'flow_billing_ready', label: '待核算' },
-  { key: 'billing_pending', label: '待入账' },
-] as const
 const workerCounts = computed(() => workerExecutionCounts(live.value?.runtime?.worker))
 const queueHelp = '实时任务仅统计笑笑渠道。请求处理中包括正在提交或等待同步结果的任务；已受理包括开始回传的文本流和待交付的视频任务。结算中包含等待计费、核算或入账的任务，交付失败后仍需核对的任务也计入。结算执行中显示本节点正在处理的工作数量，可能与结算中任务数不同。0 表示没有任务，— 表示未取得数据。'
 const pressureHelp = '仅统计当前 API 进程。下游是用户侧业务和模型网关请求，不含运营端和健康检查；上游是本进程向模型供应商发出的 HTTP 请求，包括后台轮询、对账和目录请求。每 5 秒按请求开始时间计数，快速完成的请求也会计入。P95 至少需要 5 个完成样本；超时率按已完成请求计算。'
@@ -285,9 +279,6 @@ onBeforeUnmount(() => {
           <EChart v-if="queueOption" class="chart-stage" :option="queueOption" :label="queueLabel" height="fill" />
           <p v-else class="live-chart-placeholder muted">{{ loading && !live ? '正在读取生成任务…' : queue ? 'API 未返回当前版本的任务状态计数。' : '未取得生成任务快照，不能视为 0 单。' }}</p>
         </div>
-        <dl v-if="queue" class="queue-settlement" aria-label="结算明细" data-workspace-reveal="content">
-          <div v-for="{ key, label } in settlementDetails" :key="key"><dt>{{ label }}</dt><dd>{{ count(queue[key]) }}</dd></div>
-        </dl>
         <p class="queue-worker-heading muted">本节点 Worker · 正在执行</p>
         <dl class="queue-workers" aria-label="本节点 Worker 当前执行数" data-workspace-reveal="content">
           <div v-for="{ kind, label, value, capacity, percent: usage } in workerCounts" :key="kind">
@@ -566,10 +557,6 @@ onBeforeUnmount(() => {
 .live-chart-slot { position: relative; flex: 1 0 auto; min-width: 0; margin-top: 6px; }
 .live-chart-slot > .chart-stage { position: absolute; inset: 0; }
 .queue-chart-slot { min-height: 128px; }
-.queue-settlement { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 5px; margin: 6px 0 0; }
-.queue-settlement > div { padding: 4px; border-radius: 6px; background: var(--pro-subtle); text-align: center; }
-.queue-settlement dt { color: var(--pro-muted); font-size: 11px; }
-.queue-settlement dd { margin: 0; font-weight: 650; font-variant-numeric: tabular-nums; }
 .queue-worker-heading { margin: 10px 0 0; font-size: 12px; }
 .queue-workers { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 6px 0 0; }
 @container overview-queue (width < 12rem) {

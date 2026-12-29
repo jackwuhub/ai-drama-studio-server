@@ -23,6 +23,27 @@ func TestNormalizeDays(t *testing.T) {
 	}
 }
 
+func TestQueueOmitsSettlementBreakdown(t *testing.T) {
+	raw, err := json.Marshal(Queue{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"billing_awaiting_bill", "billing_awaiting_evidence", "flow_billing_ready", "billing_pending"} {
+		if _, ok := fields[key]; ok {
+			t.Errorf("unexpected settlement breakdown field %s", key)
+		}
+	}
+	for _, key := range []string{"flow_settling", "billing_awaiting_bill_stale", "billing_mismatch"} {
+		if _, ok := fields[key]; !ok {
+			t.Errorf("missing retained field %s", key)
+		}
+	}
+}
+
 func TestFinanceResponseKeepsOnlyUsedTotalsAndDailyFields(t *testing.T) {
 	raw, err := json.Marshal(Report{Trend: []Day{{}}})
 	if err != nil {
@@ -198,7 +219,7 @@ func TestPostgresReport(t *testing.T) {
 		t.Fatalf("partial match finance: %+v", f)
 	}
 	q := first.Queue
-	if q == nil || q.Queued != 1 || q.SubmitUnknownStale != 1 || q.SettlementPendingStale != 1 || q.OldestSettlementPendingAt == nil || q.OldestSubmitUnknownAt == nil || q.BillingPending != 1 {
+	if q == nil || q.Queued != 1 || q.SubmitUnknownStale != 1 || q.SettlementPendingStale != 1 || q.OldestSettlementPendingAt == nil || q.OldestSubmitUnknownAt == nil {
 		t.Fatalf("live queue including old job outside reporting dates: %+v", q)
 	}
 	if q.FlowRunning != 2 || q.FlowSubmitUnknown != 1 {
@@ -211,21 +232,21 @@ func TestPostgresReport(t *testing.T) {
 	// Retry/progress updates must not restart the persisted billing clock.
 	exec(`UPDATE public.upstream_calls SET observed_result='{}' WHERE job_id='00000000-0000-0000-0000-000000000013';
          UPDATE public.generation_jobs SET status='running',due_points=NULL,updated_at=statement_timestamp() WHERE idempotency_key='13'`)
-	if state, err := s.ReadQueue(ctx); err != nil || state.BillingAwaitingEvidence != 1 || state.BillingAwaitingBill != 0 || state.BillingPending != 0 {
+	if state, err := s.ReadQueue(ctx); err != nil || state.FlowSettling < 1 {
 		t.Fatalf("result without usable bill counted as due: %+v, %v", state, err)
 	}
 	exec(`UPDATE public.upstream_calls SET upstream_request_id='stats-waiting-bill',reconciliation_status='mismatch' WHERE job_id='00000000-0000-0000-0000-000000000013';
          UPDATE public.generation_jobs SET billing_pending_since=statement_timestamp()-interval '31 minutes' WHERE idempotency_key='13'`)
-	if state, err := s.ReadQueue(ctx); err != nil || state.BillingAwaitingBill != 1 || state.BillingAwaitingBillStale != 1 || state.BillingMismatch != 1 || state.SettlementPendingStale != 0 {
+	if state, err := s.ReadQueue(ctx); err != nil || state.BillingAwaitingBillStale != 1 || state.BillingMismatch != 1 || state.SettlementPendingStale != 0 {
 		t.Fatalf("overdue upstream bill and mismatch must be visible separately from pending debit: %+v, %v", state, err)
 	}
 	exec(`UPDATE public.generation_jobs SET billing_pending_since=statement_timestamp()-interval '1 minute' WHERE idempotency_key='13'`)
-	if state, err := s.ReadQueue(ctx); err != nil || state.BillingAwaitingBill != 1 || state.BillingAwaitingBillStale != 0 || state.BillingMismatch != 1 {
+	if state, err := s.ReadQueue(ctx); err != nil || state.BillingAwaitingBillStale != 0 || state.BillingMismatch != 1 {
 		t.Fatalf("a fresh wait is not overdue even if the bill mismatches: %+v, %v", state, err)
 	}
 	exec(`UPDATE public.upstream_calls SET upstream_request_id=NULL,reconciliation_status='matched' WHERE job_id='00000000-0000-0000-0000-000000000013'`)
 	exec(`UPDATE public.generation_jobs SET status='settlement_pending',due_points=2 WHERE idempotency_key='13'`)
-	if state, err := s.ReadQueue(ctx); err != nil || state.BillingAwaitingBill != 0 || state.BillingPending != 1 || state.SettlementPendingStale != 0 || state.BillingAwaitingBillStale != 0 || state.BillingMismatch != 0 {
+	if state, err := s.ReadQueue(ctx); err != nil || state.SettlementPendingStale != 0 || state.BillingAwaitingBillStale != 0 || state.BillingMismatch != 0 {
 		t.Fatalf("verified due should start its own timer: %+v, %v", state, err)
 	}
 	execFile("testdata/late.sql")
@@ -336,8 +357,7 @@ func TestPostgresReport(t *testing.T) {
 	      WHERE j.idempotency_key IN ('xx-video','xx-result');
 	`)
 	current, err := s.WithLiveChannel("channel:xiaoxiao").ReadQueue(ctx)
-	if err != nil || current.FlowSubmitting != 1 || current.FlowRunning != 1 || current.FlowBillingReady != 1 ||
-		current.BillingAwaitingEvidence != 1 || current.BillingAwaitingBill != 0 || current.FlowSettling != 2 ||
+	if err != nil || current.FlowSubmitting != 1 || current.FlowRunning != 1 || current.FlowSettling != 2 ||
 		current.FlowFailed != 1 || current.SubmitTimeout24h != 1 {
 		t.Fatalf("current generation snapshot does not reflect request, result, video receipt and deadlines: %+v, %v", current, err)
 	}
@@ -396,13 +416,13 @@ func TestPostgresReport(t *testing.T) {
 	       status,request_fingerprint,500000 FROM public.generation_jobs
 	     WHERE idempotency_key IN ('xx-late-success','xx-late-failure')`)
 	after, err := channel.ReadQueue(ctx)
-	if err != nil || after.FlowSettling != before.FlowSettling+2 || after.BillingAwaitingBill != before.BillingAwaitingBill+2 {
+	if err != nil || after.FlowSettling != before.FlowSettling+2 {
 		t.Fatalf("old delivered and failed jobs must remain in the settlement backlog: before=%+v after=%+v err=%v", before, after, err)
 	}
 	exec(`UPDATE public.generation_jobs SET error_code='DELIVERY_TIMEOUT_SETTLEMENT_ABORTED' WHERE idempotency_key='xx-late-failure';
 	      UPDATE public.generation_jobs SET due_points=2 WHERE idempotency_key='xx-late-success'`)
 	after, err = channel.ReadQueue(ctx)
-	if err != nil || after.FlowSettling != before.FlowSettling+1 || after.BillingPending != before.BillingPending+1 {
+	if err != nil || after.FlowSettling != before.FlowSettling+1 {
 		t.Fatalf("ended jobs must leave the backlog and verified dues must be pending: %+v, %v", after, err)
 	}
 	exec(`INSERT INTO public.generation_jobs(id,user_id,offering_id,price_version_id,capability,status,idempotency_key,
@@ -411,7 +431,7 @@ func TestPostgresReport(t *testing.T) {
 	       request_fingerprint,'{}',0,0,2,now()-interval '3 days',now()-interval '2 days'
 	     FROM public.generation_jobs WHERE idempotency_key='xx-late-success'`)
 	due, err := channel.ReadQueue(ctx)
-	if err != nil || due.FlowSettling != after.FlowSettling+1 || due.BillingPending != after.BillingPending+1 {
+	if err != nil || due.FlowSettling != after.FlowSettling+1 {
 		t.Fatalf("a delivered job with a verified unposted amount must remain pending: %+v, %v", due, err)
 	}
 	exec(`INSERT INTO public.generation_jobs(id,user_id,offering_id,price_version_id,capability,status,idempotency_key,
@@ -424,16 +444,14 @@ func TestPostgresReport(t *testing.T) {
 	     SELECT gen_random_uuid(),id,1,'xiaoxiao','channel:xiaoxiao','test','failed',request_fingerprint,500000
 	     FROM public.generation_jobs WHERE idempotency_key='xx-rejected'`)
 	rejected, err := channel.ReadQueue(ctx)
-	if err != nil || rejected.FlowSettling != due.FlowSettling ||
-		rejected.BillingAwaitingEvidence != due.BillingAwaitingEvidence || rejected.BillingAwaitingBill != due.BillingAwaitingBill {
+	if err != nil || rejected.FlowSettling != due.FlowSettling {
 		t.Fatalf("a rejected submission without a request or usage must not enter settlement: %+v, %v", rejected, err)
 	}
 	exec(`UPDATE public.upstream_calls SET upstream_request_id='xx-502-request',reconciliation_status='not_required'
 	      WHERE job_id=(SELECT id FROM public.generation_jobs WHERE idempotency_key='xx-rejected');
 	      UPDATE public.generation_jobs SET upstream_request_id='xx-502-request' WHERE idempotency_key='xx-rejected'`)
 	closed, err := channel.ReadQueue(ctx)
-	if err != nil || closed.FlowSettling != rejected.FlowSettling ||
-		closed.BillingAwaitingBill != rejected.BillingAwaitingBill || closed.BillingAwaitingEvidence != rejected.BillingAwaitingEvidence {
+	if err != nil || closed.FlowSettling != rejected.FlowSettling {
 		t.Fatalf("a closed 502 must not reenter the settlement backlog: %+v, %v", closed, err)
 	}
 

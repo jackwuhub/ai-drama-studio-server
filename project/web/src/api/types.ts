@@ -292,7 +292,6 @@ export interface AdminOverviewQueue {
   settlement_pending_stale: number
   oldest_submit_unknown_at: string | null
   oldest_settlement_pending_at: string | null
-  flow_billing_ready?: number
   flow_settling?: number
   flow_submitting?: number
   flow_running?: number
@@ -302,10 +301,7 @@ export interface AdminOverviewQueue {
   flow_failed_from_submit_unknown?: number
   completed_unsettled?: number
   flow_submit_unknown?: number
-  billing_awaiting_bill?: number
   billing_awaiting_bill_stale?: number
-  billing_awaiting_evidence?: number
-  billing_pending?: number
   billing_mismatch?: number
   delivery_review?: number
   submit_timeout_24h?: number

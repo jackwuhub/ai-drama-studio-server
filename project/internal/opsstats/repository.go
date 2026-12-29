@@ -76,12 +76,8 @@ type Queue struct {
 	OldestSubmitUnknownAt     *time.Time `json:"oldest_submit_unknown_at"`
 	OldestSettlementPendingAt *time.Time `json:"oldest_settlement_pending_at"`
 	FlowSubmitUnknown         int64      `json:"flow_submit_unknown"`
-	BillingAwaitingBill       int64      `json:"billing_awaiting_bill"`
-	BillingAwaitingEvidence   int64      `json:"billing_awaiting_evidence"`
-	BillingPending            int64      `json:"billing_pending"`
 	DeliveryReview            int64      `json:"delivery_review"`
 	SubmitTimeout24h          int64      `json:"submit_timeout_24h"`
-	FlowBillingReady          int64      `json:"flow_billing_ready"`
 	FlowSettling              int64      `json:"flow_settling"`
 	FlowSubmitting            int64      `json:"flow_submitting"`
 	FlowRunning               int64      `json:"flow_running"`
@@ -132,8 +128,8 @@ func (s *Service) ReadQueue(ctx context.Context) (Queue, error) {
 	var q Queue
 	dest := []any{&q.Reserved, &q.Submitting, &q.Queued, &q.Running, &q.SubmitUnknown, &q.SettlementPending,
 		&q.SubmitUnknownStale, &q.SettlementPendingStale, &q.OldestSubmitUnknownAt, &q.OldestSettlementPendingAt, &q.FlowSubmitUnknown,
-		&q.BillingAwaitingBill, &q.BillingAwaitingEvidence, &q.BillingPending, &q.DeliveryReview, &q.SubmitTimeout24h,
-		&q.FlowBillingReady, &q.FlowSettling, &q.FlowSubmitting, &q.FlowRunning, &q.FlowFailed,
+		&q.DeliveryReview, &q.SubmitTimeout24h,
+		&q.FlowSettling, &q.FlowSubmitting, &q.FlowRunning, &q.FlowFailed,
 		&q.FlowFailedFromSubmitting, &q.FlowFailedFromRunning, &q.FlowFailedFromUnknown, &q.CompletedUnsettled,
 		&q.BillingAwaitingBillStale, &q.BillingMismatch}
 	if s.liveChannel != "" {
