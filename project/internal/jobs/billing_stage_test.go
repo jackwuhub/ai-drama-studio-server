@@ -56,7 +56,7 @@ func TestAdminBillingStagePostgres(t *testing.T) {
 	CROSS JOIN (SELECT $2::boolean posted) state_evidence
 	CROSS JOIN (SELECT $3::integer id,1 sequence_no,'request'::text upstream_request_id,$4::text provider,
 	  'channel:xiaoxiao'::text credential_scope,$5::bigint xiaoxiao_statement_quota_per_cny,$6::text reconciliation_status) state_call
-	CROSS JOIN (SELECT $7::numeric charged_points,$8::int id,1 user_id,'text'::text capability,
+	CROSS JOIN (SELECT $7::numeric charged_points,NULL::numeric due_points,$8::int id,1 user_id,'text'::text capability,
 	  'succeeded'::text status,'request'::text upstream_request_id) j
 	CROSS JOIN (SELECT '{"billing_mode":"response_usage"}'::jsonb upstream_reference) state_price`
 	stage := strings.ReplaceAll(adminBillingStageSQL, "public.", "pg_temp.")
@@ -106,6 +106,39 @@ func TestAdminBillingStagePostgres(t *testing.T) {
 			var matches bool
 			if err := tx.QueryRow(ctx, "SELECT "+filter+from, append(args, choice)...).Scan(&matches); err != nil || matches != (choice == tc.want) {
 				t.Fatalf("stage filter %s %+v: %t, %v", choice, tc, matches, err)
+			}
+		}
+	}
+	// Explicit worker decisions override provider-specific display stages.
+	for _, provider := range []string{"xiaoxiao", "aicost", "platform", "other"} {
+		for _, disposition := range []string{"awaiting_verification", "failed"} {
+			decisionFrom := strings.Replace(from, "1 sequence_no,", "1 sequence_no,$9::text billing_disposition,", 1)
+			want := "awaiting_accounting"
+			status := "awaiting_bill"
+			if disposition == "failed" {
+				want, status = "failed", "failed"
+			}
+			args := []any{status, false, 2, provider, testStatementQuota(), "pending", 0, 1, disposition}
+			var got string
+			if err := tx.QueryRow(ctx, "SELECT "+stage+decisionFrom, args...).Scan(&got); err != nil || got != want {
+				t.Fatalf("decision %s %s: %s, %v", provider, disposition, got, err)
+			}
+		}
+	}
+	// Failed delivery without a calculated charge remains subject to verification.
+	failedFrom := strings.Replace(from, "'pending'::text delivery_status", "'failed'::text delivery_status", 1)
+	for _, provider := range []string{"xiaoxiao", "aicost", "platform", "other"} {
+		for _, status := range []string{"awaiting_bill", "awaiting_evidence"} {
+			args := []any{status, false, 2, provider, testStatementQuota(), "pending", 0, 1}
+			var got string
+			if err := tx.QueryRow(ctx, "SELECT "+stage+failedFrom, args...).Scan(&got); err != nil || got != "awaiting_accounting" {
+				t.Fatalf("failed %s %s: %s, %v", provider, status, got, err)
+			}
+			for _, choice := range []string{"awaiting_calculation", "awaiting_accounting"} {
+				var matches bool
+				if err := tx.QueryRow(ctx, "SELECT "+filter+failedFrom, append(args, choice)...).Scan(&matches); err != nil || matches != (choice == got) {
+					t.Fatalf("failed %s %s filter %s: %t, %v", provider, status, choice, matches, err)
+				}
 			}
 		}
 	}

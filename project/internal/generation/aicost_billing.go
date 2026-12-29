@@ -240,6 +240,15 @@ func (s *Service) refreshAICostBilling(ctx context.Context, item pendingDispatch
 		return ErrEvidence
 	}
 	if !final {
+		var observation observedGeneration
+		if len(d.Observation) == 0 || (json.Unmarshal(d.Observation, &observation) == nil && observation.UsageUnavailable) {
+			decided, err := s.decideUnbillableResponse(ctx, d)
+			if err != nil || decided {
+				return err
+			}
+		}
+	}
+	if !final {
 		return s.updateDispatch(ctx, func(r repository) error { return r.postAICostResponse(ctx, item.UserID, d) })
 	}
 	if upstream.CaptureLedgerRequestID(context.Background(), []string{d.RequestID}) == "" {

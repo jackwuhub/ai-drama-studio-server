@@ -70,7 +70,7 @@ func TestWorkerClaimsAndPostsUnknownBillPostgres(t *testing.T) {
 	}
 	for _, sql := range []string{
 		`CREATE TEMP TABLE users (id uuid PRIMARY KEY)`,
-		`CREATE TEMP TABLE generation_jobs (id uuid PRIMARY KEY,user_id uuid,api_key_id uuid,offering_id uuid,price_version_id uuid,reservation_id uuid,
+		`CREATE TEMP TABLE generation_jobs (error_code text, refunded_points numeric DEFAULT 0, id uuid PRIMARY KEY,user_id uuid,api_key_id uuid,offering_id uuid,price_version_id uuid,reservation_id uuid,
 		 model_billing_snapshot jsonb,request_fingerprint text,status text,capability text DEFAULT 'text',upstream_request_id text,upstream_task_id text,result_reference text,
 		 completed_at timestamptz,created_at timestamptz DEFAULT now(),updated_at timestamptz DEFAULT now(),due_points numeric(20,6),
 		 reserved_points numeric(20,6) DEFAULT 0,charged_points numeric(20,6) DEFAULT 0)`,

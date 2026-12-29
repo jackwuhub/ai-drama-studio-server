@@ -316,6 +316,17 @@ func (s *Service) refreshDispatch(ctx context.Context, userID, keyID string, d d
 	if err != nil {
 		return d, err
 	}
+	if lane == responseBillingLane {
+		var observation observedGeneration
+		unusable := len(d.Observation) == 0 ||
+			(json.Unmarshal(d.Observation, &observation) == nil && observation.UsageUnavailable)
+		if unusable {
+			decided, err := s.decideUnbillableResponse(ctx, d)
+			if err != nil || decided {
+				return d, err
+			}
+		}
+	}
 	if lane == "delivery" && aicostDirectMedia(d) {
 		return s.refreshAICostDirectDelivery(ctx, d)
 	}
@@ -960,4 +971,16 @@ func (s *Service) VideoContent(ctx context.Context, userID, keyID, jobID string)
 		return nil, jobs.ErrNotFound
 	}
 	return data, err
+}
+
+// Decide only while holding the same owner/job/call locks as wallet settlement.
+// The scan is a hint; concurrent posting or confirmation wins over this decision.
+func (s *Service) decideUnbillableResponse(ctx context.Context, d dispatchRecord) (bool, error) {
+	var decided bool
+	err := s.updateDispatch(ctx, func(r repository) error {
+		var err error
+		decided, err = r.decideUnbillableResponse(ctx, d)
+		return err
+	})
+	return decided, err
 }

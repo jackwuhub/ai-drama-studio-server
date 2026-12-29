@@ -1,0 +1,46 @@
+{
+  "scope": "local isolated databases and authorized paid AICost acceptance",
+  "database_regression": {
+    "generation": "passed",
+    "operator_billing_projection": "passed",
+    "race_disposition": "passed",
+    "cases": [
+      "failed delivery with statement receipt",
+      "AICost failed delivery with receipt",
+      "failed delivery without query capability",
+      "unusable completed response",
+      "unusable usage with statement receipt",
+      "running task remains waiting",
+      "repeated decision and reservation release"
+    ]
+  },
+  "paid_acceptance": [
+    {
+      "modality": "text",
+      "model": "glm-5.3-flash",
+      "submissions": 1,
+      "delivery": "passed",
+      "original_bill_and_wallet": "passed",
+      "unique_posting": true
+    },
+    {
+      "modality": "image",
+      "model": "gpt-image-2",
+      "submissions": 1,
+      "delivery": "passed",
+      "original_bill_and_wallet": "passed",
+      "unique_posting": true
+    },
+    {
+      "modality": "video",
+      "model": "muse-2",
+      "submissions": 1,
+      "delivery": "upstream_failed",
+      "original_bill_and_wallet": "passed",
+      "unique_posting": true,
+      "resubmitted": false
+    }
+  ],
+  "production_deployed": false,
+  "shared_database_migrated": false
+}

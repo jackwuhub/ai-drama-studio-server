@@ -201,6 +201,9 @@ const adminStatusReasonSQL = `CASE WHEN job_state.delivery_status='delivered' TH
 // original statement. Cost-only historical evidence does not finalize it either.
 const adminBillingStageSQL = `(CASE
  WHEN job_state.settlement_status IN ('failed','not_applicable') THEN job_state.settlement_status
+ WHEN to_jsonb(state_call)->>'billing_disposition'='awaiting_verification' AND NOT state_evidence.posted THEN 'awaiting_accounting'
+ WHEN job_state.delivery_status='failed' AND job_state.settlement_status IN ('awaiting_bill','awaiting_evidence')
+   AND j.due_points IS NULL AND NOT state_evidence.posted THEN 'awaiting_accounting'
  WHEN state_call.provider='xiaoxiao' THEN CASE
    WHEN ` + jobstate.XiaoxiaoFinalPosted + ` THEN 'settled'
    WHEN state_evidence.posted THEN 'awaiting_accounting'

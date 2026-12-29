@@ -112,22 +112,34 @@ func (r repository) pendingDispatchLaneForScopes(ctx context.Context, after, lan
 		  AND c.observed_result IS NOT NULL AND ` + pendingCacheSQL + ` IS NOT TRUE))`
 		limit = billingBatchSize
 	}
-	rows, err := r.tx.Query(ctx, `SELECT j.id::text,j.user_id::text
+	query := `SELECT j.id AS id,j.user_id AS user_id
 		FROM public.generation_jobs j JOIN public.upstream_calls c ON c.job_id=j.id AND c.sequence_no=1
-		LEFT JOIN public.price_versions p ON `+dispatchPriceJoinSQL+`
+		LEFT JOIN public.price_versions p ON ` + dispatchPriceJoinSQL + `
 		WHERE j.reservation_id IS NULL AND j.error_code IS DISTINCT FROM 'DELIVERY_TIMEOUT_SETTLEMENT_ABORTED'
-		AND NOT (j.status='failed' AND c.reconciliation_status='not_required') AND `+dispatchProvenanceSQL+`
-		AND (j.status IN ('running','settlement_pending','submit_unknown') OR (j.status='succeeded' AND $4 IN ('billing','response_billing') AND `+dispatchStatementPricedSQL+`)
-          OR (j.status='succeeded' AND $4='delivery' AND `+pendingCacheSQL+`)
-          OR (j.status='failed' AND (j.error_code IN ('DELIVERY_DEADLINE_EXCEEDED','`+textStreamIncompleteCode+`') OR c.status='failed') AND $4 IN ('billing','response_billing') AND `+dispatchStatementPricedSQL+`))
-		AND NOT `+needsWorkerBillSQL+`
-		AND (c.observed_result IS NOT NULL OR (`+mediaTaskIDSQL+` IS NOT NULL AND j.capability <> 'text')
-		 OR (`+dispatchStatementPricedSQL+` AND NULLIF(c.upstream_request_id,'') IS NOT NULL AND $4='billing'))`+filter+`
+		AND NOT (j.status='failed' AND c.reconciliation_status='not_required') AND ` + dispatchProvenanceSQL + `
+		AND (j.status IN ('running','settlement_pending','submit_unknown') OR (j.status='succeeded' AND $4 IN ('billing','response_billing') AND ` + dispatchStatementPricedSQL + `)
+          OR (j.status='succeeded' AND $4='delivery' AND ` + pendingCacheSQL + `)
+          OR (j.status='failed' AND (j.error_code IN ('DELIVERY_DEADLINE_EXCEEDED','` + textStreamIncompleteCode + `') OR c.status='failed') AND $4 IN ('billing','response_billing') AND ` + dispatchStatementPricedSQL + `))
+		AND NOT ` + needsWorkerBillSQL + `
+		AND (c.observed_result IS NOT NULL OR (` + mediaTaskIDSQL + ` IS NOT NULL AND j.capability <> 'text')
+		 OR (` + dispatchStatementPricedSQL + ` AND NULLIF(c.upstream_request_id,'') IS NOT NULL AND $4='billing'))` + filter + `
 		AND (NULLIF($1,'')::uuid IS NULL OR j.id>NULLIF($1,'')::uuid)
-		AND (NOT `+aicostDispatchSQL+` OR ($5 AND $4='delivery' AND `+aicostFrozenSQL+`))
-		AND ($3='' OR (c.credential_scope=$3 AND (`+dispatchStatementPricedSQL+` OR (`+dispatchResponsePricedSQL+`)))
-		 OR ($5 AND $4='delivery' AND `+aicostFrozenSQL+`))
-		ORDER BY j.id LIMIT $2`, after, limit, scope, lane, aicostDelivery)
+		AND (NOT ` + aicostDispatchSQL + ` OR ($5 AND $4='delivery' AND ` + aicostFrozenSQL + `))
+		AND ($3='' OR (c.credential_scope=$3 AND (` + dispatchStatementPricedSQL + ` OR (` + dispatchResponsePricedSQL + `)))
+		 OR ($5 AND $4='delivery' AND ` + aicostFrozenSQL + `))
+		`
+	// The exceptional scan uses its own partial index. Keep the normal scan's
+	// plan intact and avoid returning a row from both branches.
+	if lane == responseBillingLane {
+		query += ` UNION ALL SELECT j.id,j.user_id
+		 FROM public.upstream_calls c JOIN public.generation_jobs j ON j.id=c.job_id
+		 WHERE c.sequence_no=1 AND NOT ` + aicostFrozenSQL + ` AND ` + billingDecisionCandidateSQL + `
+		 AND (c.observed_result IS NULL OR c.observed_result->>'usage_unavailable'='true')
+		 AND (NULLIF($1,'')::uuid IS NULL OR j.id>NULLIF($1,'')::uuid)
+		 AND ($3='' OR c.credential_scope=$3)
+		 `
+	}
+	rows, err := r.tx.Query(ctx, `SELECT candidate.id::text,candidate.user_id::text FROM (`+query+`) candidate ORDER BY candidate.id LIMIT $2`, after, limit, scope, lane, aicostDelivery)
 	if err != nil {
 		return nil, err
 	}
@@ -243,7 +255,8 @@ func (r repository) recordDispatch(ctx context.Context, d dispatchRecord, callSt
 	 UPDATE public.upstream_calls c SET
 	  upstream_request_id=COALESCE(NULLIF(c.upstream_request_id,''),NULLIF(j.upstream_request_id,''),NULLIF($3,'')),
 	  upstream_task_id=COALESCE(NULLIF(c.upstream_task_id,''),NULLIF(j.upstream_task_id,''),NULLIF($4,'')),
-	  status=$5,submitted_at=COALESCE(c.submitted_at,clock_timestamp()),completed_at=CASE WHEN $5='succeeded' THEN COALESCE(c.completed_at,clock_timestamp()) ELSE c.completed_at END,observed_result=COALESCE(c.observed_result,$7::jsonb)
+	  status=$5,submitted_at=COALESCE(c.submitted_at,clock_timestamp()),completed_at=CASE WHEN $5='succeeded' THEN COALESCE(c.completed_at,clock_timestamp()) ELSE c.completed_at END,observed_result=COALESCE(c.observed_result,$7::jsonb),
+	  billing_response_unusable=c.billing_response_unusable OR COALESCE($7::jsonb->>'usage_unavailable'='true',false)
 	 FROM active_job j WHERE c.id=$2 AND c.job_id=j.id
 	 AND ((j.status='submitting' AND c.status='submitting') OR (j.status='running' AND c.status='running' AND c.observed_result IS NULL))
 	 RETURNING c.job_id,c.upstream_request_id,c.upstream_task_id,c.observed_result
@@ -287,7 +300,8 @@ func (r repository) recordObservation(ctx context.Context, d dispatchRecord, obs
 		`+deadline+`
 		FOR UPDATE OF j
 	), recorded AS (
-	 UPDATE public.upstream_calls c SET observed_result=$2::jsonb
+	 UPDATE public.upstream_calls c SET observed_result=$2::jsonb,
+		 billing_response_unusable=c.billing_response_unusable OR COALESCE($2::jsonb->>'usage_unavailable'='true',false)
 	 WHERE id=$1 AND job_id IN (SELECT id FROM active_job)
 	 AND observed_result IS NULL AND status IN ('accepted','running','unknown')
 	 RETURNING job_id,observed_result,(`+dispatchStatementPricedSQL+` OR `+aicostFrozenSQL+`) AS statement_billing

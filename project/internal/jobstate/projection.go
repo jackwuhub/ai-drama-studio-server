@@ -86,7 +86,11 @@ const Join = `
           WHEN state_call.reconciliation_status='matched' AND state_evidence.posted THEN 'settled'
           WHEN state_evidence.has_request THEN 'awaiting_bill'
           ELSE 'awaiting_evidence' END
-       WHEN state_evidence.posted OR (j.status='succeeded' AND j.charged_points=0) THEN 'settled'
+           WHEN state_evidence.posted THEN 'settled'
+       WHEN to_jsonb(state_call)->>'billing_disposition'='failed' THEN 'failed'
+       WHEN to_jsonb(state_call)->>'billing_disposition'='awaiting_verification' THEN
+         CASE WHEN state_evidence.has_request THEN 'awaiting_bill' ELSE 'awaiting_evidence' END
+       WHEN j.status='succeeded' AND j.charged_points=0 THEN 'settled'
        WHEN j.status='failed' AND state_call.reconciliation_status='not_required' THEN 'not_applicable'
 	        WHEN j.due_points IS NOT NULL THEN 'pending'
 	        WHEN state_evidence.observed AND state_evidence.statement_billing THEN

@@ -65,12 +65,12 @@ func (r repository) pendingAICostBills(ctx context.Context, after, activeRef str
 		}
 		return nil, err
 	}
-	filter := ` AND c.observed_result IS NOT NULL AND c.observed_result->>'usage_unavailable' IS DISTINCT FROM 'true' AND j.status<>'submitting'
- AND NOT EXISTS (SELECT 1 FROM public.wallet_ledger l WHERE l.source_id=j.id AND l.user_id=j.user_id AND l.entry_type='generation_charge')`
+	filter := ` AND $3::text<>'' AND ((c.observed_result IS NOT NULL
+ AND c.observed_result->>'usage_unavailable' IS DISTINCT FROM 'true' AND j.status<>'submitting'
+ AND NOT EXISTS (SELECT 1 FROM public.wallet_ledger l WHERE l.source_id=j.id AND l.user_id=j.user_id AND l.entry_type='generation_charge'))
+ OR (` + billingDecisionCandidateSQL + `))`
 	if final {
 		filter = ` AND c.aicost_credential_ref=$3 AND c.upstream_request_id ~ '^[A-Za-z0-9_-]{1,128}$' AND ` + aicostRetrySQL
-	} else {
-		filter += ` AND $3::text<>''` // A trusted exit enables this worker, even for an older receipt.
 	}
 	rows, err := r.tx.Query(ctx, `SELECT j.id::text,j.user_id::text
  FROM public.generation_jobs j JOIN public.upstream_calls c ON c.job_id=j.id AND c.sequence_no=1

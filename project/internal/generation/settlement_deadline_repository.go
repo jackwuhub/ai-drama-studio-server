@@ -14,6 +14,7 @@ import (
 const unverifiedSettlementSQL = `j.status='failed' AND j.reservation_id IS NULL
  AND j.completed_at IS NOT NULL AND j.completed_at <= statement_timestamp()-interval '30 minutes'
  AND j.error_code IS DISTINCT FROM 'DELIVERY_TIMEOUT_SETTLEMENT_ABORTED'
+ AND to_jsonb(c)->>'billing_disposition' IS DISTINCT FROM 'failed'
  AND j.task_completed_at IS NULL AND j.result_reference IS NULL
  AND j.due_points IS NULL AND j.charged_points=0 AND j.refunded_points=0
  AND c.observed_result IS NULL AND c.inline_result IS NULL

@@ -1436,7 +1436,16 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 		if err != nil {
 			return err
 		}
-		return r.recordDispatch(persistDispatch, d, callStatus, raw)
+		if err := r.recordDispatch(persistDispatch, d, callStatus, raw); err != nil {
+			return err
+		}
+		// Record a parsing fact only for a completed synchronous response.
+		// An accepted media task can still produce its usage on a later poll.
+		if observationErr != nil && !imageHostingFailed && submitErr == nil && d.TaskID == "" &&
+			(d.Capability != "text" || text.Complete) {
+			return r.recordUnusableBillingResponse(persistDispatch, d)
+		}
+		return nil
 	})
 	stopDispatch()
 	if saveErr != nil {
