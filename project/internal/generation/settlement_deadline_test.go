@@ -64,7 +64,7 @@ func TestUnverifiedSettlementDeadlinePostgres(t *testing.T) {
 		{"aicost", "UPDATE upstream_calls SET provider='aicost'", true},
 		{"xiaoxiao", "UPDATE upstream_calls SET provider='xiaoxiao'", true},
 		{"other", "UPDATE upstream_calls SET provider='platform'", true},
-		{"recent", "UPDATE generation_jobs SET completed_at=now()-interval '59 minutes'", false},
+		{"recent", "UPDATE generation_jobs SET completed_at=now()-interval '29 minutes'", false},
 		{"delivered", "UPDATE generation_jobs SET task_completed_at=now()", false},
 		{"result", "UPDATE upstream_calls SET observed_result='{}'", false},
 		{"verified zero", "UPDATE upstream_calls SET reconciliation_status='matched'", false},
@@ -84,7 +84,7 @@ func TestUnverifiedSettlementDeadlinePostgres(t *testing.T) {
 			defer sub.Rollback(ctx)
 			for _, sql := range []string{
 				`INSERT INTO users VALUES ('95000000-0000-4000-8000-000000000002')`,
-				`INSERT INTO generation_jobs VALUES ('95000000-0000-4000-8000-000000000001','95000000-0000-4000-8000-000000000002','failed','DELIVERY_DEADLINE_EXCEEDED',NULL,0,0,NULL,3,NULL,NULL,now()-interval '61 minutes',now())`,
+				`INSERT INTO generation_jobs VALUES ('95000000-0000-4000-8000-000000000001','95000000-0000-4000-8000-000000000002','failed','DELIVERY_DEADLINE_EXCEEDED',NULL,0,0,NULL,3,NULL,NULL,now()-interval '31 minutes',now())`,
 				`INSERT INTO upstream_calls VALUES ('95000000-0000-4000-8000-000000000003','95000000-0000-4000-8000-000000000001',1,'test','unknown','pending',0,0,NULL,NULL)`,
 				`INSERT INTO wallets(user_id,available_points,reserved_points) VALUES ('95000000-0000-4000-8000-000000000002',7,3)`,
 				tc.change,

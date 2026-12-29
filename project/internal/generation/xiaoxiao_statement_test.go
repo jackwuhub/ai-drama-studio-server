@@ -79,6 +79,30 @@ func TestXiaoxiaoStatementUsesBilledFactsForEveryCapability(t *testing.T) {
 	}
 }
 
+func TestAssociatedXiaoxiaoTaskRequiresExactIdentity(t *testing.T) {
+	d := dispatchRecord{RequestID: "req_1", Model: "model", Capability: "video_generation", Status: string(SubmitUnknown)}
+	e := xiaoxiao.BillingEvidence{Source: xiaoxiao.BillingEvidenceLog, RequestID: "req_1",
+		ModelName: "model", TaskID: "task_1", LogID: 1, LogType: 2}
+	if got := associatedXiaoxiaoTask(d, e); got != "task_1" {
+		t.Fatalf("associated task = %q", got)
+	}
+	for _, change := range []func(*dispatchRecord, *xiaoxiao.BillingEvidence){
+		func(_ *dispatchRecord, e *xiaoxiao.BillingEvidence) { e.RequestID = "other" },
+		func(_ *dispatchRecord, e *xiaoxiao.BillingEvidence) { e.ModelName = "other" },
+		func(_ *dispatchRecord, e *xiaoxiao.BillingEvidence) { e.TaskID = "req_1" },
+		func(_ *dispatchRecord, e *xiaoxiao.BillingEvidence) { e.TaskID = "../task" },
+		func(d *dispatchRecord, _ *xiaoxiao.BillingEvidence) { d.Status = string(Failed) },
+		func(d *dispatchRecord, _ *xiaoxiao.BillingEvidence) { d.TaskID = "existing" },
+		func(d *dispatchRecord, _ *xiaoxiao.BillingEvidence) { d.Capability = "text" },
+	} {
+		copyD, copyE := d, e
+		change(&copyD, &copyE)
+		if got := associatedXiaoxiaoTask(copyD, copyE); got != "" {
+			t.Fatalf("unsafe association %q", got)
+		}
+	}
+}
+
 func TestXiaoxiaoStatementDimensionsUseOnlyBilledFacts(t *testing.T) {
 	seconds, count := 15.0, uint64(1)
 	e := xiaoxiao.BillingEvidence{LogID: 1, ModelName: "billed", Quota: 247000,

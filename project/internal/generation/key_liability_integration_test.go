@@ -80,6 +80,7 @@ func TestKeyLiabilitiesUnidentifiedSubmissionsPostgres(t *testing.T) {
 		`CREATE TEMP TABLE unconfirmed_submission_checks (call_id uuid PRIMARY KEY,checked_at timestamptz,matched_at timestamptz,
 			consume_amount numeric,refund_amount numeric)`,
 		`CREATE TEMP TABLE xiaoxiao_statement_confirmations (call_id uuid PRIMARY KEY)`,
+		`CREATE TEMP TABLE aicost_original_bills (call_id uuid PRIMARY KEY)`,
 		`CREATE TEMP TABLE model_publication_reviews (id uuid, max_points numeric)`,
 		`CREATE TEMP TABLE model_activation_contracts (id uuid, max_points numeric)`,
 	}
@@ -265,7 +266,7 @@ func TestKeyLiabilitiesUnidentifiedSubmissionsPostgres(t *testing.T) {
 	}
 
 	lostResult := insertUnknown("2 hours")
-	update(`UPDATE generation_jobs SET user_id=$1,status='running',due_points=3,updated_at=statement_timestamp()-interval '2 hours' WHERE id=$2`, testUser, lostResult)
+	update(`UPDATE generation_jobs SET user_id=$1,status='running',capability='text',due_points=3,updated_at=statement_timestamp()-interval '2 hours' WHERE id=$2`, testUser, lostResult)
 	update(`UPDATE upstream_calls SET status='accepted',dispatch_activation_id=$2,upstream_request_id='known-bill',reconciliation_status='matched' WHERE job_id=$1`, lostResult, testActivation)
 	queryable := insertUnknown("2 hours")
 	update(`UPDATE generation_jobs SET user_id=$1,status='running',updated_at=statement_timestamp()-interval '2 hours' WHERE id=$2`, testUser, queryable)
@@ -278,6 +279,9 @@ func TestKeyLiabilitiesUnidentifiedSubmissionsPostgres(t *testing.T) {
 		Scan(&jobStatus, &callStatus, &reconciliationStatus); err != nil || jobStatus != "submit_unknown" || callStatus != "unknown" || reconciliationStatus != "matched" {
 		t.Fatalf("running recovery cannot change verified money: %s %s %s %v", jobStatus, callStatus, reconciliationStatus, err)
 	}
+	update(`UPDATE generation_jobs SET capability='video_generation',status='submit_unknown',error_code='UPSTREAM_RESULT_UNTRACEABLE',
+		updated_at=statement_timestamp()-interval '2 hours' WHERE id=$1`, lostResult)
+	update(`UPDATE upstream_calls SET status='unknown' WHERE job_id=$1`, lostResult)
 	update(`UPDATE generation_jobs SET updated_at=statement_timestamp(),reserved_points=2 WHERE id=$1`, queryable)
 	update(`UPDATE upstream_calls SET upstream_request_id='known-task-bill' WHERE job_id=$1`, queryable)
 	update(`UPDATE upstream_calls SET consume_raw=1 WHERE job_id=$1`, lostResult)
@@ -349,18 +353,20 @@ func TestKeyLiabilitiesUnidentifiedSubmissionsPostgres(t *testing.T) {
 		bill                                      bool
 	}{
 		{"image_generation", "14 minutes", "submit_unknown", "", "", "", false},
-		{"image_generation", "16 minutes", "submit_unknown", "", "", mediaSubmitNoChargeCode, false},
-		{"image_edit", "16 minutes", "submit_unknown", "", "", mediaSubmitNoChargeCode, false},
+		{"image_generation", "16 minutes", "submit_unknown", "", "", "", false},
+		{"image_generation", "31 minutes", "submit_unknown", "", "", mediaSubmitNoChargeCode, false},
+		{"image_edit", "31 minutes", "submit_unknown", "", "", mediaSubmitNoChargeCode, false},
 		{"video_generation", "16 minutes", "submit_unknown", "", "recovered-task", "", false},
 		{"image_generation", "2 hours", "submit_unknown", "UPSTREAM_RESPONSE_INCOMPLETE", "known-image", "", false},
 		{"image_edit", "2 hours", "submit_unknown", "UPSTREAM_RESPONSE_INCOMPLETE", "known-edit", "", false},
 		{"video_generation", "61 minutes", "failed", deliveryDeadlineCode, "", mediaDeliveryNoChargeCode, false},
-		{"video_generation", "16 minutes", "submit_unknown", "", "", mediaDeliveryCostAbsorbedCode, true},
+		{"video_generation", "31 minutes", "submit_unknown", "", "", mediaDeliveryCostAbsorbedCode, true},
 		{"video_generation", "61 minutes", "failed", deliveryDeadlineCode, "", mediaDeliveryCostAbsorbedCode, true},
 	} {
 		id := insertUnknown(tc.age)
 		update(`UPDATE generation_jobs SET user_id=$1,capability=$3,status=$4,error_code=NULLIF($5,''),
-			completed_at=CASE WHEN $4='failed' THEN now() END WHERE id=$2`, testUser, id, tc.capability, tc.status, tc.code)
+			completed_at=CASE WHEN $4='failed' THEN now() END,updated_at=statement_timestamp()-$6::interval WHERE id=$2`,
+			testUser, id, tc.capability, tc.status, tc.code, tc.age)
 		update(`UPDATE upstream_calls SET dispatch_activation_id=$2,upstream_request_id='original',upstream_task_id=NULLIF($3,'') WHERE job_id=$1`, id, testActivation, tc.task)
 		releasesHold := tc.want == mediaSubmitNoChargeCode || tc.want == mediaDeliveryNoChargeCode || tc.want == mediaDeliveryCostAbsorbedCode
 		if releasesHold || tc.bill {
@@ -558,4 +564,59 @@ func TestKeyLiabilitiesUnidentifiedSubmissionsPostgres(t *testing.T) {
 	assertDownload(false)
 	update(`UPDATE generation_jobs SET result_expires_at=now()+interval '1 day',result_reference='unverified' WHERE id=$1`, image)
 	assertDownload(false)
+
+	for _, tc := range []struct {
+		request, task, reconciliation string
+	}{
+		{"", "", "not_required"},
+		{"original-request", "", "pending"},
+		{"", "original-task", "pending"},
+	} {
+		id := insertUnknown("0 seconds")
+		update(`UPDATE generation_jobs SET user_id=$1,status='running',capability='video_generation',
+			upstream_request_id=NULLIF($3,''),upstream_task_id=NULLIF($4,'') WHERE id=$2`, testUser, id, tc.request, tc.task)
+		update(`UPDATE upstream_calls SET status='accepted',upstream_request_id=NULLIF($2,''),upstream_task_id=NULLIF($3,'') WHERE job_id=$1`,
+			id, tc.request, tc.task)
+		var callID string
+		if err := tx.QueryRow(ctx, `SELECT id::text FROM upstream_calls WHERE job_id=$1`, id).Scan(&callID); err != nil {
+			t.Fatal(err)
+		}
+		changed, err := r.markDispatchFailure(ctx, dispatchRecord{JobID: id, CallID: callID}, "upstream_rejected", true)
+		if err != nil || !changed {
+			t.Fatalf("explicit failure %+v: %t %v", tc, changed, err)
+		}
+		var status, reconciliation string
+		if err := tx.QueryRow(ctx, `SELECT j.status,c.reconciliation_status FROM generation_jobs j
+			JOIN upstream_calls c ON c.job_id=j.id WHERE j.id=$1`, id).Scan(&status, &reconciliation); err != nil ||
+			status != "failed" || reconciliation != tc.reconciliation {
+			t.Fatalf("explicit failure %+v: %s %s %v", tc, status, reconciliation, err)
+		}
+	}
+	for _, status := range []string{"submitting", "submit_unknown"} {
+		id := insertUnknown("0 seconds")
+		update(`UPDATE generation_jobs SET user_id=$1,status=$3,capability='image_generation' WHERE id=$2`, testUser, id, status)
+		update(`UPDATE upstream_calls SET status=CASE WHEN $2='submitting' THEN 'submitting' ELSE 'unknown' END,
+			dispatch_activation_id=$3 WHERE job_id=$1`, id, status, testActivation)
+		code, err := r.finishMediaDeadline(ctx, pendingDispatch{JobID: id, UserID: testUser}, nil)
+		if err != nil || (status == "submitting" && code != "") || (status == "submit_unknown" && code != mediaSubmitNoChargeCode) {
+			t.Fatalf("untracked media %s: %q %v", status, code, err)
+		}
+	}
+	for _, tc := range []struct {
+		status, age string
+		seconds     int
+	}{
+		{"failed", "30 seconds", 5},
+		{"failed", "2 minutes", 15},
+		{"failed", "11 minutes", 60},
+		{"running", "11 minutes", 5},
+	} {
+		var seconds int
+		err := tx.QueryRow(ctx, `SELECT extract(epoch FROM `+xiaoxiaoStatementRetryIntervalSQL+`)::int
+			FROM (SELECT $1::text AS status,statement_timestamp()-$2::interval AS completed_at) j`,
+			tc.status, tc.age).Scan(&seconds)
+		if err != nil || seconds != tc.seconds {
+			t.Fatalf("billing backoff %+v: %d %v", tc, seconds, err)
+		}
+	}
 }

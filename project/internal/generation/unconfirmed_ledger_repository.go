@@ -24,7 +24,7 @@ const claimUnconfirmedLedgerSQL = `WITH candidate AS (
   FROM public.generation_jobs j JOIN public.upstream_calls c ON c.job_id=j.id AND c.sequence_no=1
   LEFT JOIN public.price_versions p ON ` + dispatchPriceJoinSQL + `
   LEFT JOIN public.unconfirmed_submission_checks a ON a.call_id=c.id
-	   WHERE j.reservation_id IS NULL AND ` + dispatchProvenanceSQL + ` AND NOT (` + dispatchStatementPricedSQL + ` OR ` + aicostFrozenSQL + `)
+	   WHERE j.reservation_id IS NULL AND c.reconciliation_status<>'not_required' AND ` + dispatchProvenanceSQL + ` AND NOT (` + dispatchStatementPricedSQL + ` OR ` + aicostFrozenSQL + `)
      AND ((` + ledgerRecoverableMediaSQL + ` AND c.submitted_at <= statement_timestamp()-interval '5 minutes')
        OR (` + mediaNoChargeTerminalSQL + ` AND GREATEST(j.updated_at,j.completed_at) >= statement_timestamp()-interval '24 hours'
            AND (a.call_id IS NULL OR a.checked_at <= statement_timestamp()-interval '30 minutes'))

@@ -562,27 +562,16 @@ func (s *Service) recordTerminalUpstreamFailure(ctx context.Context, d dispatchR
 const upstreamBadGatewayCode = "UPSTREAM_BAD_GATEWAY"
 
 // A gateway error or timeout can occur after the provider accepted work.
-// A 502 needs an explicit provider error code. A bare gateway response is ambiguous.
+// A code in a gateway error envelope does not prove the provider rejected it.
 func definitiveUpstreamRejection(status int, body []byte) bool {
 	switch status {
-	case 400, 401, 403, 404, 405, 413, 415, 422, 429, 502:
+	case 400, 401, 403, 404, 405, 413, 415, 422, 429:
 	default:
 		return false
 	}
 	var envelope map[string]json.RawMessage
 	if json.Unmarshal(body, &envelope) != nil || envelope == nil {
 		return false
-	}
-	if status == 502 {
-		// A message from a gateway alone does not establish a provider rejection.
-		// Require a machine-readable code in the provider's error envelope.
-		var nested map[string]json.RawMessage
-		if json.Unmarshal(envelope["error"], &nested) == nil && nested != nil {
-			return hasUpstreamErrorCode(nested["code"])
-		}
-		var message string
-		return hasUpstreamErrorCode(envelope["code"]) &&
-			json.Unmarshal(envelope["error"], &message) == nil && strings.TrimSpace(message) != ""
 	}
 	for _, key := range []string{"error", "message"} {
 		raw := strings.TrimSpace(string(envelope[key]))
@@ -597,15 +586,6 @@ func definitiveUpstreamRejection(status int, body []byte) bool {
 		}
 	}
 	return false
-}
-
-func hasUpstreamErrorCode(raw json.RawMessage) bool {
-	var code string
-	if json.Unmarshal(raw, &code) == nil {
-		return strings.TrimSpace(code) != ""
-	}
-	var number json.Number
-	return json.Unmarshal(raw, &number) == nil && number.String() != "" && number.String() != "0"
 }
 
 func upstreamFailureCode(status, code string) string {

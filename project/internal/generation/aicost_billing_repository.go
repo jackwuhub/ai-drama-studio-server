@@ -16,7 +16,7 @@ const (
 	aicostDispatchSQL     = `(c.credential_scope='channel:aicost')`
 	aicostFrozenRefSQL    = `to_jsonb(c)->>'aicost_credential_ref'`
 	aicostFrozenSQL       = `(NULLIF(` + aicostFrozenRefSQL + `,'') IS NOT NULL AND ` + aicostDispatchSQL + `)`
-	aicostRetrySQL        = `(c.aicost_billing_checked_at IS NULL OR c.aicost_billing_checked_at <= statement_timestamp()-interval '15 seconds')`
+	aicostRetrySQL        = `(c.aicost_billing_checked_at IS NULL OR c.aicost_billing_checked_at <= statement_timestamp()-` + failedBillingBackoffSQL + `interval '15 seconds' END)`
 	aicostBillingReadySQL = `to_regclass('public.aicost_original_bills') IS NOT NULL AND EXISTS (SELECT 1 FROM public.schema_migrations WHERE version=144)`
 )
 
@@ -50,6 +50,9 @@ const aicostBillableSQL = `c.aicost_credential_ref IS NOT NULL AND ` + aicostDis
  AND c.provider='aicost' AND c.sequence_no=1 AND c.reconciliation_status IN ('pending','mismatch')
  AND j.reservation_id IS NULL AND j.status IN ('submitting','running','settlement_pending','submit_unknown','succeeded','failed')
  AND j.error_code IS DISTINCT FROM 'DELIVERY_TIMEOUT_SETTLEMENT_ABORTED'
+ AND j.error_code IS DISTINCT FROM '` + mediaSubmitNoChargeCode + `'
+ AND j.error_code IS DISTINCT FROM '` + mediaDeliveryNoChargeCode + `'
+ AND j.error_code IS DISTINCT FROM '` + mediaDeliveryCostAbsorbedCode + `'
  AND c.request_fingerprint=j.request_fingerprint
  AND (NULLIF(j.upstream_request_id,'') IS NULL OR j.upstream_request_id=c.upstream_request_id)
  AND c.observed_result->>'operator_confirmed' IS DISTINCT FROM 'true'

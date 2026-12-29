@@ -25,13 +25,18 @@ const mediaDeadlineCandidateSQL = `(` + mediaCapabilitySQL + `) AND j.reservatio
  AND ( (j.status IN ('running','submit_unknown') AND j.completed_at IS NULL AND c.status IN ('accepted','running','unknown')
           AND ` + mediaTaskIDSQL + ` IS NULL
           AND (j.error_code IS DISTINCT FROM '` + mediaDeliveryReviewCode + `' OR j.updated_at <= statement_timestamp()-interval '5 minutes')
-          AND COALESCE(c.submitted_at,j.created_at) <= statement_timestamp()-interval '15 minutes')
+          AND (COALESCE(NULLIF(c.upstream_request_id,''),NULLIF(j.upstream_request_id,'')) IS NULL
+               OR GREATEST(COALESCE(c.submitted_at,j.created_at),j.updated_at) <= statement_timestamp()-interval '30 minutes'))
        OR (j.status='failed' AND j.error_code='DELIVERY_DEADLINE_EXCEEDED' AND ` + mediaNoCustomerBillSQL + `))`
 
 // Never release through this path once a customer bill is prepared or posted.
 // The separate upstream audit is evidence of our cost, not a wallet charge.
 const mediaNoCustomerBillSQL = `j.due_points IS NULL AND j.charged_points=0 AND j.refunded_points=0
-	 AND NOT (` + aicostFrozenSQL + ` AND NULLIF(c.upstream_request_id,'') IS NOT NULL)
+	 AND c.reconciliation_status<>'matched'
+	 AND NOT EXISTS (SELECT 1 FROM public.aicost_original_bills b WHERE b.call_id=c.id)
+	 AND NOT EXISTS (SELECT 1 FROM public.xiaoxiao_statement_confirmations f WHERE f.call_id=c.id)
+	 AND NOT (` + aicostFrozenSQL + ` AND EXISTS (
+	   SELECT 1 FROM public.unconfirmed_submission_checks a WHERE a.call_id=c.id AND a.matched_at IS NOT NULL))
  AND NOT EXISTS (SELECT 1 FROM public.wallet_ledger l WHERE l.user_id=j.user_id AND l.source_id=j.id AND l.entry_type='generation_charge')
  AND NOT EXISTS (SELECT 1 FROM public.usage_records u WHERE u.job_id=j.id)`
 const mediaNoNetUpstreamCostSQL = `c.consume_raw <= c.refund_raw
@@ -92,6 +97,12 @@ func (r repository) finishMediaDeadline(ctx context.Context, item pendingDispatc
 			return "", err
 		}
 		if err := wallet.ReleasePostpayTx(ctx, r.tx, owner, item.JobID, hold); err != nil {
+			return "", err
+		}
+		// The platform has closed the unconfirmed customer liability. Do not
+		// keep polling it as an outstanding bill after releasing the hold.
+		if _, err := r.tx.Exec(ctx, `UPDATE public.upstream_calls SET reconciliation_status='not_required'
+		 WHERE id=$1 AND reconciliation_status IN ('pending','mismatch')`, callID); err != nil {
 			return "", err
 		}
 		code, held = mediaDeliveryNoChargeCode, "0"

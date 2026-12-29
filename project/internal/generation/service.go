@@ -1466,13 +1466,10 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 			if err == nil && failed {
 				d.Status = "failed"
 			}
-		} else {
-			code := "upstream_rejected"
-			if statementBilling && d.Capability == "text" && !textResponseSeen && upstreamHTTPStatus == 502 {
-				code = upstreamBadGatewayCode
-			}
-			d, err = s.recordUpstreamFailure(persist, d, "rejected", code)
 		}
+		// A transport or ambiguous HTTP error does not establish rejection.
+		// Keep the persisted unknown submission for exact-ID recovery or
+		// untraceable-submission cleanup. Never submit it again.
 		if err == nil && statementBilling && (d.RequestID != "" || d.TaskID != "") {
 			s.queueXiaoxiaoBilling(req.UserID, d.JobID)
 		}

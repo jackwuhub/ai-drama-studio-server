@@ -13,6 +13,7 @@ import (
 
 	"ai-drama-studio-server/internal/models"
 	"ai-drama-studio-server/internal/pricing"
+	"ai-drama-studio-server/internal/upstream"
 	"ai-drama-studio-server/internal/wallet"
 	"ai-drama-studio-server/internal/xiaoxiao"
 )
@@ -297,6 +298,17 @@ func verifiesXiaoxiaoStatement(d dispatchRecord, e xiaoxiao.BillingEvidence) boo
 		d.RequestID != "" && e.RequestID == d.RequestID
 }
 
+// A billed request can also carry the original media task ID. Only bind it
+// when the request and model match the admitted call exactly.
+func associatedXiaoxiaoTask(d dispatchRecord, e xiaoxiao.BillingEvidence) string {
+	if !isGeneratedMedia(d.Capability) || d.TaskID != "" || len(d.Observation) != 0 ||
+		(d.Status != string(Running) && d.Status != string(SubmitUnknown)) ||
+		!verifiesXiaoxiaoStatement(d, e) || e.ModelName != d.Model {
+		return ""
+	}
+	return (upstream.UsageSummary{TaskID: e.TaskID}).AssociatedTaskID(d.RequestID)
+}
+
 func (s *Service) postXiaoxiaoResponse(ctx context.Context, owner string, d dispatchRecord) error {
 	if len(d.Observation) == 0 || d.BillPosted || d.StatementConfirmed {
 		return nil
@@ -364,6 +376,22 @@ func (s *Service) reconcileXiaoxiaoStatement(ctx context.Context, owner string, 
 		cancel()
 		if err != nil || !verifiesXiaoxiaoStatement(d, exact) {
 			return errors.Join(ErrEvidence, err)
+		}
+		if task := associatedXiaoxiaoTask(d, exact); task != "" {
+			call := unconfirmedLedgerCall{job: d.JobID, owner: owner, call: d.CallID, request: d.RequestID}
+			var bound bool
+			err := s.updateDispatch(ctx, func(r repository) error {
+				var err error
+				bound, err = r.recordLedgerTask(ctx, call, d, task)
+				return err
+			})
+			if err != nil {
+				return err
+			}
+			if !bound {
+				return ErrReconciliation // The next pass reloads the current task.
+			}
+			d.TaskID = task
 		}
 		evidence = &exact
 	}

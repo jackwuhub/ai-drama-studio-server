@@ -37,8 +37,13 @@ func (r repository) activationAvailable(ctx context.Context) (bool, error) {
 	return available, err
 }
 
-// The scheduler and the transactional claim must use the same retry interval.
-const xiaoxiaoStatementRetryIntervalSQL = `interval '5 seconds'`
+// Failed deliveries back off as the billing window ages. Scans and claims
+// must use the same interval, including after a process restart.
+const failedBillingBackoffSQL = `CASE
+ WHEN j.status='failed' AND j.completed_at <= statement_timestamp()-interval '10 minutes' THEN interval '60 seconds'
+ WHEN j.status='failed' AND j.completed_at <= statement_timestamp()-interval '1 minute' THEN interval '15 seconds'
+ ELSE `
+const xiaoxiaoStatementRetryIntervalSQL = `(` + failedBillingBackoffSQL + `interval '5 seconds' END)`
 
 // Whole-row JSON lookups work even before the queried columns were added.
 // Use ->> for presence: -> returns a JSON null for an existing SQL NULL.
@@ -340,6 +345,8 @@ func (r repository) markDispatchFailure(ctx context.Context, d dispatchRecord, c
 		tag, err := r.tx.Exec(ctx, `UPDATE public.upstream_calls c SET reconciliation_status='not_required'
 		 FROM public.generation_jobs j WHERE c.id=$1 AND j.id=c.job_id AND j.id=$2
 		 AND c.status='failed' AND c.observed_result IS NULL AND c.inline_result IS NULL
+		 AND NULLIF(c.upstream_request_id,'') IS NULL AND NULLIF(j.upstream_request_id,'') IS NULL
+		 AND NULLIF(c.upstream_task_id,'') IS NULL AND NULLIF(j.upstream_task_id,'') IS NULL
 		 AND c.consume_raw=0 AND c.refund_raw=0 AND c.reconciliation_status='pending'
 		 AND j.result_reference IS NULL AND j.due_points IS NULL AND j.charged_points=0 AND j.refunded_points=0
 		 AND NOT EXISTS (SELECT 1 FROM public.usage_records u WHERE u.job_id=j.id)

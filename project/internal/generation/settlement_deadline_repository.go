@@ -12,7 +12,7 @@ import (
 // Only an undelivered, financially unconfirmed failure can expire. A verified
 // zero bill is evidence too. The original provider call is retained unchanged.
 const unverifiedSettlementSQL = `j.status='failed' AND j.reservation_id IS NULL
- AND j.completed_at IS NOT NULL AND j.completed_at <= statement_timestamp()-interval '60 minutes'
+ AND j.completed_at IS NOT NULL AND j.completed_at <= statement_timestamp()-interval '30 minutes'
  AND j.error_code IS DISTINCT FROM 'DELIVERY_TIMEOUT_SETTLEMENT_ABORTED'
  AND j.task_completed_at IS NULL AND j.result_reference IS NULL
  AND j.due_points IS NULL AND j.charged_points=0 AND j.refunded_points=0
@@ -73,6 +73,6 @@ func (r repository) finishUnverifiedSettlement(ctx context.Context, item pending
 	}
 	_, err = r.tx.Exec(ctx, `INSERT INTO public.audit_events(id,actor_type,action,resource_type,resource_id,outcome,metadata)
  VALUES(gen_random_uuid(),'system','generation.settlement_aborted','generation_job',$1,'succeeded',
- jsonb_build_object('reason','delivery_failed_60_minutes','previous_error_code',$2::text,'upstream_cost_verified',false,'wallet_release',$3::boolean))`, item.JobID, previousCode, hold.Sign() > 0)
+ jsonb_build_object('reason','delivery_failed_30_minutes','previous_error_code',$2::text,'upstream_cost_verified',false,'wallet_release',$3::boolean))`, item.JobID, previousCode, hold.Sign() > 0)
 	return err
 }

@@ -77,7 +77,7 @@ func TestWorkerClaimsAndPostsUnknownBillPostgres(t *testing.T) {
 		`CREATE TEMP TABLE upstream_calls (id uuid PRIMARY KEY,job_id uuid,sequence_no int DEFAULT 1,dispatch_review_id uuid,
 		 request_fingerprint text,status text,provider text DEFAULT 'aicost',credential_scope text DEFAULT 'primary-token',
 		 upstream_request_id text,upstream_task_id text,submitted_at timestamptz,completed_at timestamptz,
-		 dispatch_constraints jsonb,consume_raw numeric(30,12),refund_raw numeric(30,12),reconciliation_status text)`,
+		 dispatch_constraints jsonb,consume_raw numeric(30,12),refund_raw numeric(30,12),reconciliation_status text DEFAULT 'pending')`,
 		`CREATE TEMP TABLE price_versions (id uuid,offering_id uuid,billing_unit text,pricing_rule jsonb,upstream_reference jsonb)`,
 		`CREATE TEMP TABLE unconfirmed_submission_checks (call_id uuid PRIMARY KEY,checked_at timestamptz,matched_at timestamptz,
 		 consume_amount numeric,refund_amount numeric)`,
@@ -125,6 +125,9 @@ func TestWorkerClaimsAndPostsUnknownBillPostgres(t *testing.T) {
 	}
 	claim(false)
 	exec(`UPDATE upstream_calls SET submitted_at=clock_timestamp()-interval '11 minutes'`)
+	exec(`UPDATE upstream_calls SET reconciliation_status='not_required'`)
+	claim(false) // Closed customer liability must not be claimed again.
+	exec(`UPDATE upstream_calls SET reconciliation_status='pending'`)
 	call := claim(true)
 	d := dispatchRecord{Status: string(SubmitUnknown)}
 	e := PostpayEvidence{Source: "upstream_log", UpstreamEventID: call.request, ConsumeRaw: "1", RefundRaw: "0.25"}

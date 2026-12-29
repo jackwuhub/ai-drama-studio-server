@@ -19,7 +19,7 @@ const unconfirmedTimeoutPredicate = `j.reservation_id IS NULL AND ` + dispatchPr
  AND NOT (j.status='submit_unknown' AND ` + mediaCapabilitySQL + `)
  AND CASE WHEN j.error_code='UPSTREAM_RESULT_UNTRACEABLE' OR j.status='submitting' THEN GREATEST(c.submitted_at,j.updated_at)
   ELSE COALESCE(c.submitted_at,j.updated_at) END <= statement_timestamp()-CASE
-  WHEN j.status='submit_unknown' AND j.capability='text' AND j.reserved_points=0 THEN interval '2 minutes'
+  WHEN j.status='submit_unknown' AND j.capability='text' THEN interval '0 seconds'
   WHEN j.status='submitting' AND j.capability='text' AND j.reserved_points=0 THEN interval '5 minutes'
   ELSE interval '15 minutes' END
  AND NULLIF(j.upstream_request_id,'') IS NULL AND NULLIF(j.upstream_task_id,'') IS NULL
@@ -47,9 +47,8 @@ const recoverableSubmissionPredicate = `j.reservation_id IS NULL AND ` + dispatc
 // observed result is never demoted by elapsed time alone.
 const recoverableRunningPredicate = `j.reservation_id IS NULL AND ` + dispatchProvenanceSQL + `
  AND j.status='running' AND c.status IN ('accepted','running','unknown')
- AND GREATEST(c.submitted_at,j.updated_at) <= statement_timestamp()-CASE
-  WHEN j.capability='text' THEN interval '15 minutes' ELSE interval '60 minutes' END
- AND (j.capability='text' OR COALESCE(NULLIF(c.upstream_task_id,''),NULLIF(j.upstream_task_id,'')) IS NULL)
+ AND j.capability='text'
+ AND GREATEST(c.submitted_at,j.updated_at) <= statement_timestamp()-interval '15 minutes'
  AND c.observed_result IS NULL AND c.inline_result IS NULL AND j.result_reference IS NULL
  AND j.completed_at IS NULL AND c.completed_at IS NULL`
 
@@ -68,7 +67,7 @@ func definitivePreSendFailure(d dispatchRecord, err error) bool {
 // Use the original submission time, never updated_at: progress, ledger reads,
 // and retries of status GETs must not extend the delivery window.
 const deliveryDeadlineElapsedSQL = `COALESCE(c.submitted_at,j.created_at) <= statement_timestamp()-CASE
-  WHEN j.capability='text' THEN interval '15 minutes' ELSE interval '60 minutes' END`
+  WHEN j.capability='text' THEN interval '15 minutes' ELSE interval '30 minutes' END`
 
 func (r repository) expireTraceableDeliveries(ctx context.Context) ([]pendingDispatch, error) {
 	rows, err := r.tx.Query(ctx, `WITH candidates AS (
