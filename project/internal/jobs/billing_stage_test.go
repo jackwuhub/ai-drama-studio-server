@@ -52,7 +52,7 @@ func TestAdminBillingStagePostgres(t *testing.T) {
 	  INSERT INTO wallet_ledger VALUES (6,'generation_statement_adjustment',1,1,0);`); err != nil {
 		t.Fatal(err)
 	}
-	const from = ` FROM (SELECT $1::text settlement_status) job_state
+	const from = ` FROM (SELECT $1::text settlement_status,'pending'::text delivery_status) job_state
 	CROSS JOIN (SELECT $2::boolean posted) state_evidence
 	CROSS JOIN (SELECT $3::integer id,1 sequence_no,'request'::text upstream_request_id,$4::text provider,
 	  'channel:xiaoxiao'::text credential_scope,$5::bigint xiaoxiao_statement_quota_per_cny,$6::text reconciliation_status) state_call

@@ -345,7 +345,7 @@ type mockQueryer struct {
 
 func (q *mockQueryer) Query(_ context.Context, sql string, args ...any) (pgx.Rows, error) {
 	q.calls++
-	if sql == userStatusCountsSQL || sql == userKeyStatusCountsSQL || sql == adminStatusCountsSQL {
+	if sql == userStatusCountsSQL || sql == userKeyStatusCountsSQL || sql == adminStatusCountsSQL || sql == adminBillingStatusCountsSQL {
 		q.countQuery, q.countArgs = sql, args
 		return &mockReadRows{values: q.countRows}, nil
 	}

@@ -261,6 +261,18 @@ var adminStatusCountsSQL = `SELECT ` + adminTaskFilterStatusSQL + `,count(*)` + 
   AND (NOT $8::boolean OR ` + jobstate.DeliveryReview + `)
   AND (NULLIF($9::text,'') IS NULL OR j.id=NULLIF($9::text,'')::uuid) GROUP BY ` + adminTaskFilterStatusSQL
 
+// Prevent PostgreSQL from inlining the lateral projections repeatedly when a
+// billing filter uses them. Keep the unfiltered plan available because it can
+// avoid evaluating the expensive accounting evidence altogether.
+func billingFilteredSQL(sql string) string {
+	join := strings.Replace(jobstate.Join, ") state_evidence", " OFFSET 0) state_evidence", 1)
+	join = strings.Replace(join, ") job_state", " OFFSET 0) job_state", 1)
+	return strings.Replace(sql, jobstate.Join, join, 1)
+}
+
+var adminBillingListSQL = billingFilteredSQL(adminListSQL)
+var adminBillingStatusCountsSQL = billingFilteredSQL(adminStatusCountsSQL)
+
 // readRepository owns only the SQL projections and scans. Validation, public
 // capability mapping, error translation and pagination remain Service policy.
 type readRepository struct{ q Queryer }
@@ -356,6 +368,9 @@ func (r readRepository) adminUpstreamDetail(ctx context.Context, id string) (Adm
 func (r readRepository) adminList(ctx context.Context, f AdminFilter, anchor *pageAnchor, fetchLimit int) ([]AdminJob, error) {
 	afterTime, afterID := anchorArgs(anchor)
 	query := adminListSQL
+	if f.SettlementStatus != "" {
+		query = adminBillingListSQL
+	}
 	rows, err := r.q.Query(ctx, query, f.Username, f.Type, f.From, f.To, f.ModelID, f.OfferingID, f.Status, fetchLimit, afterTime, afterID, f.SettlementStatus, f.NeedsReview, f.TaskID)
 	if err != nil {
 		return nil, err

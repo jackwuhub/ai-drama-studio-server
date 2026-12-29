@@ -45,6 +45,7 @@ func TestClosePostedUndeliveredOnPostgres(t *testing.T) {
 		`CREATE TEMP TABLE unconfirmed_submission_checks(call_id uuid, matched_at timestamptz, checked_at timestamptz, consume_amount numeric, refund_amount numeric)`,
 		`CREATE TEMP TABLE usage_records(job_id uuid,upstream_call_id uuid,sequence_no int,source text)`,
 		`CREATE TEMP TABLE wallet_ledger(user_id uuid, source_id uuid, entry_type text, delta_available numeric, delta_reserved numeric)`,
+		`CREATE TEMP TABLE xiaoxiao_billing_adjustments(id uuid,job_id uuid,call_id uuid,request_id text)`,
 		`INSERT INTO generation_jobs(id,user_id,status,upstream_request_id,due_points,charged_points) VALUES ('` + refundJobID + `','` + owner + `','submit_unknown','original',2,2)`,
 		`INSERT INTO upstream_calls(id,job_id,sequence_no,status,reconciliation_status,upstream_request_id,submitted_at) VALUES
           (gen_random_uuid(),'` + refundJobID + `',1,'unknown','matched','original',now()-interval '20 minutes')`,

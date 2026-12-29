@@ -463,6 +463,9 @@ func (s *Service) AdminList(ctx context.Context, f AdminFilter, cursor string, l
 	}
 	r := readRepository{q: s.reader()}
 	countSQL := adminStatusCountsSQL
+	if f.SettlementStatus != "" {
+		countSQL = adminBillingStatusCountsSQL
+	}
 	counts, err := r.statusCounts(ctx, countSQL, f.Username, f.Type, f.From, f.To, f.ModelID, f.OfferingID, f.SettlementStatus, f.NeedsReview, f.TaskID)
 	if err != nil {
 		return Page[AdminJob]{}, err
