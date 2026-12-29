@@ -135,26 +135,18 @@ func (s *chatProjection) complete(usage *textstream.Usage) error {
 		return ErrTextProtocolOutput
 	}
 	var counters json.RawMessage
-	if usage != nil {
+	if usage != nil && !usage.PromptMissing && !usage.CompletionMissing && validTextUsageTotals(usage) {
 		// Build usage from normalized counters, not a supplier-controlled object.
-		if usage.PromptTokens < 0 || usage.CompletionTokens < 0 || usage.TotalTokens < usage.CompletionTokens ||
-			usage.TotalTokens-usage.CompletionTokens != usage.PromptTokens {
-			return ErrTextProtocolOutput
-		}
 		var detail struct {
 			Prompt struct {
 				Cached *int64 `json:"cached_tokens"`
 			} `json:"prompt_tokens_details"`
 		}
-		if len(usage.Raw) > 0 && json.Unmarshal(usage.Raw, &detail) != nil {
-			return ErrTextProtocolOutput
-		}
 		var prompt map[string]int64
-		if cached := detail.Prompt.Cached; cached != nil {
-			if *cached < 0 || *cached > usage.PromptTokens {
-				return ErrTextProtocolOutput
+		if json.Unmarshal(usage.Raw, &detail) == nil {
+			if cached := detail.Prompt.Cached; cached != nil && *cached >= 0 && *cached <= usage.PromptTokens {
+				prompt = map[string]int64{"cached_tokens": *cached}
 			}
-			prompt = map[string]int64{"cached_tokens": *cached}
 		}
 		counters, _ = json.Marshal(struct {
 			*textstream.Usage

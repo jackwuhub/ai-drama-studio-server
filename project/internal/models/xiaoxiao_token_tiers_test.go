@@ -18,4 +18,13 @@ func TestXiaoxiaoCatalogTokenTiers(t *testing.T) {
 	if xiaoxiaoTokenTiers("≤272K 标准档；>300K 自动切换长上下文档", e) != nil {
 		t.Fatal("accepted conflicting thresholds")
 	}
+	for i, rate := range e.CatalogRates {
+		if rate.Tier == "long_context" && rate.Dimension == "cache_read" {
+			e.CatalogRates = append(e.CatalogRates[:i], e.CatalogRates[i+1:]...)
+			break
+		}
+	}
+	if got := xiaoxiaoTokenTiers("≤272K 标准档；>272K 自动切换长上下文档", e); got == nil || got.Base.CacheRead != "0.00845" || got.Long.CacheRead != "" {
+		t.Fatalf("optional cache rates must be independent per tier: %+v", got)
+	}
 }

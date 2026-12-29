@@ -236,8 +236,16 @@ func tokenPublicationPrice(constraints []byte, rule pricing.Rule) (string, strin
 		return "", "", ErrReviewConflict
 	}
 	r := rule.MillionTokenRates()
-	publicRule := "每百万 Token 积分：未缓存输入 " + r.Per1000000UncachedInput + "，输出 " + r.Per1000000Output +
-		"，缓存读取 " + r.Per1000000CacheRead + "，缓存写入 " + r.Per1000000CacheWrite
+	publicRule := "每百万 Token 积分：未缓存输入 " + r.Per1000000UncachedInput + "，输出 " + r.Per1000000Output
+	if r.IsTwoRateToken() {
+		publicRule = "每百万 Token 积分：输入（含缓存） " + r.Per1000000Input + "，输出 " + r.Per1000000Output
+	}
+	if r.Per1000000CacheRead != "" {
+		publicRule += "，缓存读取 " + r.Per1000000CacheRead
+	}
+	if r.Per1000000CacheWrite != "" {
+		publicRule += "，缓存写入 " + r.Per1000000CacheWrite
+	}
 	return points.String(), publicRule, nil
 }
 

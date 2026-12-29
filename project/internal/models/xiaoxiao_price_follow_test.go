@@ -47,8 +47,11 @@ func TestXiaoxiaoFollowRule(t *testing.T) {
 		t.Fatal("rule comparisons must preserve billing dimension and ignore decimal formatting")
 	}
 	text := pricing.Rule{Unit: pricing.Token, Per1000UncachedInput: "1", Per1000Output: "2", Per1000CacheRead: "0"}
-	if _, valid := xiaoxiaoFollowRule(text, "10"); valid {
-		t.Fatal("missing cache-write rate silently converted to zero")
+	if got, valid := xiaoxiaoFollowRule(text, "10"); !valid || got.Per1000CacheWrite != "" || got.Per1000CacheRead != "0" {
+		t.Fatalf("missing and explicitly zero cache rates were not preserved: %+v (%v)", got, valid)
+	}
+	if got, valid := xiaoxiaoFollowRule(text.MillionTokenRates(), "10"); !valid || got.Per1000000CacheWrite != "" || got.Per1000000CacheRead != "0" {
+		t.Fatalf("per-million cache rates were not preserved: %+v (%v)", got, valid)
 	}
 	text.Per1000CacheWrite = "0.5"
 	if got, valid := xiaoxiaoFollowRule(text, "5"); !valid || got != (pricing.Rule{

@@ -36,10 +36,14 @@ func TestResponsesNativeTransport(t *testing.T) {
 		!strings.Contains(string(result.Usage.Raw), `"cached_tokens":4`) || out.String() != responseArgsDelta+responseDone {
 		t.Fatalf("unexpected Responses result: %+v %v %s", result, err, out.String())
 	}
-	for _, bad := range []string{responseArgsDelta, responseDone + responseDone, strings.Replace(responseDone, `"status":"incomplete"`, `"status":"failed"`, 1), strings.Replace(responseDone, `"total_tokens":15`, `"total_tokens":14`, 1)} {
+	for _, bad := range []string{responseArgsDelta, responseDone + responseDone, strings.Replace(responseDone, `"status":"incomplete"`, `"status":"failed"`, 1)} {
 		if _, _, err := nativeResponseEvents(strings.NewReader(bad), func([]byte) error { return nil }); !errors.Is(err, ErrResponse) {
 			t.Fatalf("accepted invalid Responses stream: %s", bad)
 		}
+	}
+	badUsage := strings.Replace(responseDone, `"total_tokens":15`, `"total_tokens":14`, 1)
+	if u, frames, err := nativeResponseEvents(strings.NewReader(badUsage), func([]byte) error { return nil }); u != nil || frames != 1 || err != nil {
+		t.Fatalf("conflicting usage changed delivery: %+v %d %v", u, frames, err)
 	}
 	if _, err := client.Responses(t.Context(), []byte(`{"model":"mapped","stream":true,"store":true,"input":"hi"}`), true, func([]byte) error { return nil }); !errors.Is(err, ErrRequest) {
 		t.Fatalf("accepted stateful request: %v", err)

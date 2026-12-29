@@ -111,8 +111,7 @@ func aicostProvisionalPoints(d dispatchRecord, t aicostBillingTerms, o observedG
 	switch d.Capability {
 	case "text":
 		if t.Rule.Unit == pricing.Token {
-			if o.InputTokens == nil || o.OutputTokens == nil || *o.InputTokens < 0 || *o.OutputTokens < 0 ||
-				!matchesResponseTokenUsage(o.Usage, uint64(*o.InputTokens), uint64(*o.OutputTokens)) {
+			if !responseTokensBillable(o, true) {
 				return wallet.Amount{}, false
 			}
 		} else if t.Rule.Unit != pricing.Request || o.Usage != (pricing.Usage{Requests: 1}) {

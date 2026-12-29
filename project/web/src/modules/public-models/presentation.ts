@@ -37,7 +37,7 @@ const statementNote = '仅为起步参考，不是报价或扣费上限。每次
 const fixedUnits: Readonly<Record<string, string>> = { request: '次', image: '张', second: '秒' }
 const tokenDimensions = ['未缓存输入', '输出', '缓存读取', '缓存写入']
 const decimal = '\\d+(?:\\.\\d{1,6})?'
-const tokenRatePattern = new RegExp(`^(${tokenDimensions.join('|')}) (${decimal})$`)
+const tokenRatePattern = new RegExp(`^(${tokenDimensions.join('|')}) (\\d{1,14}(?:\\.\\d{1,14})?)$`)
 const inputOutputRatePattern = /^输入（含缓存） (\d{1,14}(?:\.\d{1,14})?)，输出 (\d{1,14}(?:\.\d{1,14})?)$/
 const fixedRatePattern = new RegExp(`^(?:约 )?(${decimal}) 积分 / (次|张|秒)(?:；按实际用量结算)?$`)
 const additiveRatePattern = new RegExp(`^约 (${decimal})–(${decimal}) 积分 / (次|张|秒)基础用量；按参数累计$`)
@@ -90,7 +90,8 @@ export function publicPriceView(price?: PublicModel['price']): { billing: string
       for (const part of match[1].split('，')) {
         const rate = tokenRatePattern.exec(part)
         if (!rate || rates.has(rate[1])) return { ...view, note: noEstimate }
-        rates.set(rate[1], formatBusinessNumber(rate[2]))
+        // Keep sub-micropoint rates distinct from an explicitly free item.
+        rates.set(rate[1], (rate[2].split('.')[1]?.length ?? 0) > 6 ? rate[2] : formatBusinessNumber(rate[2]))
       }
       return { ...view, unitLabel: '积分 / 百万 Token', rates: tokenDimensions.flatMap(label => rates.has(label) ? [{ label, points: rates.get(label)! }] : []) }
     }

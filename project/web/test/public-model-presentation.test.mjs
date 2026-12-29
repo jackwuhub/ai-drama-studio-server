@@ -102,6 +102,12 @@ test('public token pricing formats available dimensions and distinguishes zero f
   assert.deepEqual(result.rates, [{ label: '未缓存输入', points: '0.001234' }, { label: '输出', points: '12.35万' }, { label: '缓存读取', points: '0' }, { label: '缓存写入', points: '1234.57' }])
 })
 
+test('public split tariff omits unconfigured dimensions and preserves a precise cache rate', () => {
+  const result = publicPriceView({ unit: 'token', rule: '每 100 万 Token 参考积分：未缓存输入 0，输出 2，缓存读取 0.00000000000001；按实际用量结算' })
+  assert.deepEqual(result.rates, [{ label: '未缓存输入', points: '0' }, { label: '输出', points: '2' },
+    { label: '缓存读取', points: '0.00000000000001' }])
+})
+
 test('input/output-only tariff keeps both per-million rates and exact saved decimal prices', () => {
   const pricing_rule = { unit: 'token', per_1000000_input: '0.00000100000001', per_1000000_output: '123450.12345678901234' }
   const result = publicPriceView({ unit: 'token', rule: '每 100 万 Token 参考积分：输入（含缓存） 0.00000100000001，输出 123450.12345678901234；按实际用量结算' })

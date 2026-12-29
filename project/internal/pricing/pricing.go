@@ -32,8 +32,8 @@ const (
 	Tiered  Unit = "tiered"
 )
 
-// Rule contains CUSTOMER prices in points (not upstream costs). Every enabled
-// dimension requires an explicit price, including an intentional "0". Prices
+// Rule contains CUSTOMER prices in points (not upstream costs). In split token
+// rules an omitted cache rate is skipped; an explicit "0" is a known zero rate. Prices
 // have at most six fractional places, except explicit two-rate per-million
 // prices, which retain up to fourteen fractional places for exact markup.
 // Historical token prices use four separate per-thousand rates.
@@ -83,10 +83,10 @@ func (r Rule) MillionTokenRates() Rule {
 	return r
 }
 
-// IsFourRateMillionToken uses independent per-million rates for all token dimensions.
+// IsFourRateMillionToken identifies split token pricing. The two independent
+// cache rates are optional; the uncached input and output rates are required.
 func (r Rule) IsFourRateMillionToken() bool {
 	return r.Per1000000UncachedInput != "" && r.Per1000000Output != "" &&
-		r.Per1000000CacheRead != "" && r.Per1000000CacheWrite != "" &&
 		r == (Rule{Unit: Token, Per1000000UncachedInput: r.Per1000000UncachedInput,
 			Per1000000Output: r.Per1000000Output, Per1000000CacheRead: r.Per1000000CacheRead,
 			Per1000000CacheWrite: r.Per1000000CacheWrite})
@@ -201,7 +201,7 @@ func validRule(r Rule) bool {
 	case Second:
 		return r.PerSecond != "" && r.PerRequest == "" && r.PerImage == "" && r.Per1000UncachedInput == "" && r.Per1000Output == "" && r.Per1000CacheRead == "" && r.Per1000CacheWrite == ""
 	case Token:
-		return r.PerRequest == "" && r.PerImage == "" && r.PerSecond == "" && r.Per1000UncachedInput != "" && r.Per1000Output != "" && r.Per1000CacheRead != "" && r.Per1000CacheWrite != ""
+		return r.PerRequest == "" && r.PerImage == "" && r.PerSecond == "" && r.Per1000UncachedInput != "" && r.Per1000Output != ""
 	default:
 		return false
 	}
@@ -253,6 +253,10 @@ func Calculate(r Rule, u Usage) (wallet.Amount, error) {
 		}
 	}
 	for _, item := range items {
+		if item.rate == "" {
+			// Only validated split token rules can have an omitted rate.
+			continue
+		}
 		var rate *big.Rat
 		if item.denominator == 1_000_000 {
 			if len(item.rate) > 29 || !perMillionDecimal.MatchString(item.rate) {

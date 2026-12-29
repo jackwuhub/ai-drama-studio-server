@@ -70,7 +70,7 @@ func TestPrepareExplicitXiaoxiaoDraftUsesExactCatalogIdentity(t *testing.T) {
 	}
 }
 
-func TestXiaoxiaoManualTermsRequireCompatibleBillingAndCompleteRates(t *testing.T) {
+func TestXiaoxiaoManualTermsRequireCompatibleBillingAndBaseRates(t *testing.T) {
 	source := PriceSource{ModelID: "Unclassified Model"}
 	for _, tc := range []struct {
 		capability string
@@ -80,7 +80,8 @@ func TestXiaoxiaoManualTermsRequireCompatibleBillingAndCompleteRates(t *testing.
 		{"image_edit", pricing.Rule{Unit: pricing.Request, PerRequest: "2"}, true},
 		{"video_generation", pricing.Rule{Unit: pricing.Second, PerSecond: "0.1"}, true},
 		{"video_generation", pricing.Rule{Unit: pricing.Request, PerRequest: "2"}, false},
-		{"text", pricing.Rule{Unit: pricing.Token, Per1000UncachedInput: "1", Per1000Output: "2"}, false},
+		{"text", pricing.Rule{Unit: pricing.Token, Per1000UncachedInput: "1"}, false},
+		{"text", pricing.Rule{Unit: pricing.Token, Per1000UncachedInput: "1", Per1000Output: "2"}, true},
 		{"text", pricing.Rule{Unit: pricing.Token, Per1000UncachedInput: "1", Per1000Output: "2", Per1000CacheRead: "0", Per1000CacheWrite: "0"}, true},
 	} {
 		_, err := xiaoxiaoOperatorTerms(source, tc.capability, tc.rule)

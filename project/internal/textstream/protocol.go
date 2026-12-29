@@ -172,9 +172,11 @@ func nativeJSONUsage(payload []byte, anthropic bool) (*Usage, error) {
 	}
 	var counters messagesCounters
 	var state messagesStream
-	if value.Usage == nil || json.Unmarshal(value.Usage, &counters) != nil || !state.mergeUsage(counters, true) {
-		return nil, ErrResponse
+	if value.Usage == nil {
+		return nil, nil
 	}
+	_ = json.Unmarshal(value.Usage, &counters)
+	state.mergeUsage(counters, true)
 	return state.usage()
 }
 
@@ -227,7 +229,8 @@ func nativeMessagesEvents(body io.Reader, emit func([]byte) error) (*Usage, int,
 				case "ping":
 					valid = true
 				case "message_start":
-					valid = !started && payload.Message.Role == "assistant" && len(payload.Message.Content) == 0 && requestIDPattern.MatchString(payload.Message.ID) && state.mergeUsage(payload.Message.Usage, false)
+					valid = !started && payload.Message.Role == "assistant" && len(payload.Message.Content) == 0 && requestIDPattern.MatchString(payload.Message.ID)
+					state.mergeUsage(payload.Message.Usage, false)
 					started = valid
 				case "content_block_start":
 					valid = started && !open && !delta && index && payload.Block.Type != ""
@@ -239,7 +242,8 @@ func nativeMessagesEvents(body io.Reader, emit func([]byte) error) (*Usage, int,
 					open = false
 					nextIndex++
 				case "message_delta":
-					valid = started && !open && state.mergeUsage(payload.Usage, true)
+					valid = started && !open
+					state.mergeUsage(payload.Usage, true)
 					if payload.Delta.StopReason != "" {
 						if state.reason != "" && state.reason != payload.Delta.StopReason {
 							valid = false

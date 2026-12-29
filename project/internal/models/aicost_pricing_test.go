@@ -105,12 +105,12 @@ func TestAICostTokenCacheRequiresExplicitRates(t *testing.T) {
 	if _, err := price.CalculateUSD(pricing.Usage{CacheWrite: 1}); !errors.Is(err, pricing.ErrUsage) {
 		t.Fatalf("accepted unpriced cache writes: %v", err)
 	}
-	if _, err := price.ToPricingRule(); !errors.Is(err, ErrAICostPoints) {
-		t.Fatalf("converted incomplete point rule: %v", err)
+	if got, err := price.ToPricingRule(); err != nil || got.Per1000000CacheRead != "0" || got.Per1000000CacheWrite != "" {
+		t.Fatalf("converted quote did not preserve zero and unquoted rates: %+v %v", got, err)
 	}
 }
 
-func TestPartialAICostEstimateCanListButCannotPriceUnknownUsage(t *testing.T) {
+func TestPartialAICostEstimateSkipsUnpricedUsage(t *testing.T) {
 	raw := json.RawMessage(aicostTextPricingSpec + `,"cache_ratio":0.1` + `}`)
 	if !json.Valid(raw) {
 		t.Fatal("invalid test catalog fixture")
@@ -120,8 +120,14 @@ func TestPartialAICostEstimateCanListButCannotPriceUnknownUsage(t *testing.T) {
 	if err != nil || group != "g" || rule.Per1000000CacheRead == "" || rule.Per1000000CacheWrite != "" || validateListingRule(rule) != nil {
 		t.Fatalf("partial estimate was rejected or invented a cache price: %+v %s %v", rule, group, err)
 	}
-	if _, err := pricing.Calculate(rule, pricing.Usage{CacheWrite: 1}); err == nil {
-		t.Fatal("partial estimate became a chargeable rule")
+	known := pricing.Usage{UncachedInput: 1000, Output: 1000, CacheRead: 1000}
+	want, err := pricing.Calculate(rule, known)
+	if err != nil || want.Sign() <= 0 {
+		t.Fatalf("known usage: %v %v", want, err)
+	}
+	known.CacheWrite = 1000
+	if got, err := pricing.Calculate(rule, known); err != nil || got.Cmp(want) != 0 {
+		t.Fatalf("unpriced cache write changed known charges: %v %v", got, err)
 	}
 }
 
@@ -304,8 +310,8 @@ func TestAICostLowestPricingRuleRejectsUnrepresentableRates(t *testing.T) {
 
 	billing = AICostBilling{QuotaPerUSD: 500000}
 	incomplete := json.RawMessage(aicostTextPricingSpec + `,"cache_ratio":0}`)
-	if _, _, err := billing.lowestPricingRule(incomplete, "1"); !errors.Is(err, ErrAICostPoints) {
-		t.Fatalf("missing cache dimension: %v", err)
+	if got, _, err := billing.lowestPricingRule(incomplete, "1"); err != nil || got.Per1000000CacheRead != "0" || got.Per1000000CacheWrite != "" {
+		t.Fatalf("missing and zero cache dimensions: %+v %v", got, err)
 	}
 }
 

@@ -89,9 +89,7 @@ func xiaoxiaoProvisionalCost(d dispatchRecord, rule pricing.Rule, o observedGene
 		}
 		switch rule.Unit {
 		case pricing.Token:
-			if d.Capability != "text" || o.InputTokens == nil || o.OutputTokens == nil ||
-				*o.InputTokens < 0 || *o.OutputTokens < 0 ||
-				!matchesResponseTokenUsage(o.Usage, uint64(*o.InputTokens), uint64(*o.OutputTokens)) {
+			if d.Capability != "text" || !responseTokensBillable(o, true) {
 				return wallet.Amount{}, false
 			}
 		case pricing.Second:
@@ -173,12 +171,19 @@ func xiaoxiaoProvisionalCost(d dispatchRecord, rule pricing.Rule, o observedGene
 		}
 	case pricing.Token:
 		if tiers := source.XiaoxiaoCatalogTokenTiers; tiers != nil {
-			if d.Capability != "text" || o.InputTokens == nil || o.OutputTokens == nil || *o.InputTokens < 0 || *o.OutputTokens < 0 ||
-				!matchesResponseTokenUsage(o.Usage, uint64(*o.InputTokens), uint64(*o.OutputTokens)) || tiers.InputThreshold == 0 {
+			if d.Capability != "text" || !responseTokensBillable(o, true) || tiers.InputThreshold == 0 {
 				return wallet.Amount{}, false
 			}
+			var input uint64
+			if o.TokenTierInput != nil {
+				input = *o.TokenTierInput
+			} else if !o.ResponseTokensMatched {
+				input = uint64(*o.InputTokens)
+			} else {
+				return wallet.Amount{}, false // No verified input on which to choose a tier.
+			}
 			tier := tiers.Base
-			if uint64(*o.InputTokens) > tiers.InputThreshold {
+			if input > tiers.InputThreshold {
 				tier = tiers.Long
 			}
 			base := new(big.Rat)
@@ -189,7 +194,7 @@ func xiaoxiaoProvisionalCost(d dispatchRecord, rule pricing.Rule, o observedGene
 				{o.Usage.UncachedInput, tier.Input}, {o.Usage.Output, tier.Output},
 				{o.Usage.CacheRead, tier.CacheRead}, {o.Usage.CacheWrite, tier.CacheWrite},
 			} {
-				if part.count == 0 {
+				if part.count == 0 || part.rate == "" {
 					continue
 				}
 				rate, ok := new(big.Rat).SetString(part.rate)
@@ -205,8 +210,7 @@ func xiaoxiaoProvisionalCost(d dispatchRecord, rule pricing.Rule, o observedGene
 		// A two-rate rule can also be the *display-only* floor of a tiered
 		// model. Require an exact frozen plain-token receipt, not just rates.
 		if d.Capability != "text" || len(d.Catalog) == 0 || protocol != "openai_chat" ||
-			o.InputTokens == nil || o.OutputTokens == nil || *o.InputTokens < 0 || *o.OutputTokens < 0 ||
-			!matchesResponseTokenUsage(o.Usage, uint64(*o.InputTokens), uint64(*o.OutputTokens)) ||
+			!responseTokensBillable(o, true) ||
 			(rule.IsTwoRateToken() && (o.Usage.CacheRead != 0 || o.Usage.CacheWrite != 0)) {
 			return wallet.Amount{}, false
 		}

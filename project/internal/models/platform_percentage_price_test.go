@@ -55,3 +55,21 @@ func TestPlatformReferenceRequiresSavedValue(t *testing.T) {
 		t.Fatal("saved reference missing")
 	}
 }
+
+func TestPlatformReferenceTokenRatesPreserveBlankAndZeroAcrossChannels(t *testing.T) {
+	base := pricing.Rule{Unit: pricing.Token, Per1000000UncachedInput: "0.169", Per1000000Output: "0.845", Per1000000CacheRead: "0.00845"}
+	for _, scope := range []string{XiaoxiaoCatalogScope, AICostCatalogScope, "channel:other"} {
+		for _, write := range []string{"", "0"} {
+			base.Per1000000CacheWrite = write
+			c, err := PlatformReferencePriceTerms(CurrentConfiguration{}, base, "10", "11111111-1111-4111-8111-111111111111", "model", scope)
+			var sale pricing.Rule
+			if err != nil || json.Unmarshal(c.PricingRule, &sale) != nil || sale.Per1000000CacheRead != "0.009295" || sale.Per1000000CacheWrite != write {
+				t.Fatalf("%s write=%q: %+v %v", scope, write, sale, err)
+			}
+			points, err := pricing.Calculate(sale, pricing.Usage{UncachedInput: 1688, Output: 68, CacheRead: 42996, CacheWrite: 100})
+			if err != nil || points.String() != "0.000776" {
+				t.Fatalf("%s write=%q: %v %v", scope, write, points, err)
+			}
+		}
+	}
+}

@@ -72,12 +72,20 @@ func TestNativeTextProtocolsPreserveBodyAndExtractUsage(t *testing.T) {
 func TestNativeClaudeRequiresCompleteEvidence(t *testing.T) {
 	for _, data := range []string{
 		strings.TrimSuffix(nativeClaudeEvents, "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"),
-		strings.Replace(nativeClaudeEvents, `"output_tokens":3`, `"output_tokens":-1`, 1),
 		strings.Replace(nativeClaudeEvents, `"index":0,"delta"`, `"index":2,"delta"`, 1),
 		nativeClaudeEvents + "event: ping\ndata: {\"type\":\"ping\"}\n\n",
 	} {
 		if _, _, err := nativeMessagesEvents(strings.NewReader(data), func([]byte) error { return nil }); !errors.Is(err, ErrResponse) {
 			t.Fatalf("accepted invalid SSE: %v", err)
 		}
+	}
+}
+
+func TestNativeClaudeDeliverySurvivesMalformedUsage(t *testing.T) {
+	data := strings.Replace(nativeClaudeEvents, `"output_tokens":3`, `"output_tokens":"unknown"`, 1)
+	var out strings.Builder
+	u, _, err := nativeMessagesEvents(strings.NewReader(data), func(frame []byte) error { _, err := out.Write(frame); return err })
+	if err != nil || u == nil || !u.CompletionMissing || out.String() != data {
+		t.Fatalf("usage=%+v output=%q error=%v", u, out.String(), err)
 	}
 }

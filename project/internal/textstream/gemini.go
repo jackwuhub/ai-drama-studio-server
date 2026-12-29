@@ -59,13 +59,7 @@ func (s *geminiEvidence) consume(raw []byte) error {
 			Index  int    `json:"index"`
 			Finish string `json:"finishReason"`
 		} `json:"candidates"`
-		Usage *struct {
-			Prompt    *int64 `json:"promptTokenCount"`
-			Output    *int64 `json:"candidatesTokenCount"`
-			Reasoning *int64 `json:"thoughtsTokenCount"`
-			Total     *int64 `json:"totalTokenCount"`
-			Cached    *int64 `json:"cachedContentTokenCount"`
-		} `json:"usageMetadata"`
+		Usage json.RawMessage `json:"usageMetadata"`
 	}
 	if !utf8.Valid(raw) || json.Unmarshal(raw, &data) != nil || data.Error != nil && !bytes.Equal(data.Error, []byte("null")) ||
 		(len(data.Candidates) == 0 && data.Usage == nil && data.PromptFeedback.BlockReason == "") {
@@ -87,44 +81,44 @@ func (s *geminiEvidence) consume(raw []byte) error {
 	if data.Usage == nil {
 		return nil
 	}
-	u := data.Usage
-	if u.Prompt != nil && *u.Prompt < 0 || u.Output != nil && *u.Output < 0 || u.Total != nil && *u.Total < 0 ||
-		u.Reasoning != nil && *u.Reasoning < 0 || u.Cached != nil && *u.Cached < 0 {
-		return ErrResponse
-	}
-	if u.Prompt == nil || u.Total == nil {
-		return nil // incomplete optional counters, still reconcile against ledger
-	}
-	if *u.Prompt > *u.Total || u.Cached != nil && *u.Cached > *u.Prompt {
-		return ErrResponse
-	}
-	// Avoid assigning undisclosed tool-use tokens to outputs. The normalized
-	// count is only used when upstream's listed counts reconcile exactly.
-	remaining := *u.Total - *u.Prompt
-	if u.Output != nil {
-		if *u.Output > remaining {
-			return ErrResponse
-		}
-		remaining -= *u.Output
-	}
-	if u.Reasoning != nil {
-		if *u.Reasoning > remaining {
-			return ErrResponse
-		}
-		remaining -= *u.Reasoning
-	}
-	if remaining != 0 {
-		s.usage = nil
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(data.Usage, &fields) != nil || fields == nil {
 		return nil
 	}
-	s.usage = &Usage{PromptTokens: *u.Prompt, CompletionTokens: *u.Total - *u.Prompt, TotalTokens: *u.Total}
-	details := map[string]int64{}
-	if u.Cached != nil {
-		details["cached_tokens"] = *u.Cached
+	prompt, output, reasoning := usageCounter(fields["promptTokenCount"]), usageCounter(fields["candidatesTokenCount"]), usageCounter(fields["thoughtsTokenCount"])
+	reportedTotal := fields["totalTokenCount"]
+	// An explicitly reported output is not replaced with the difference from
+	// the total, which can include undisclosed tool-use tokens. Attribute
+	// reasoning to output only when the complete disclosed counters agree.
+	if total := usageCounter(reportedTotal); total != nil {
+		if prompt != nil && *prompt > *total {
+			prompt = nil
+		}
+		if output != nil && (*output > *total || prompt != nil && *output > *total-*prompt) {
+			output = nil
+		}
+		if prompt != nil && reasoning != nil {
+			remaining := *total - *prompt
+			if output != nil {
+				remaining -= *output
+			}
+			if *reasoning == remaining {
+				n := *total - *prompt
+				output = &n
+			}
+		}
+	}
+	s.usage = newUsage(prompt, output, nil)
+	if s.usage == nil {
+		return nil
+	}
+	details := map[string]json.RawMessage{}
+	if cached := fields["cachedContentTokenCount"]; len(cached) != 0 {
+		details["cached_tokens"] = cached
 	}
 	s.usage.Raw, _ = json.Marshal(struct {
 		*Usage
-		Details map[string]int64 `json:"prompt_tokens_details,omitempty"`
+		Details map[string]json.RawMessage `json:"prompt_tokens_details,omitempty"`
 	}{s.usage, details})
 	return nil
 }

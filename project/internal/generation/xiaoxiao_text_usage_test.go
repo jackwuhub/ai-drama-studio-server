@@ -23,20 +23,24 @@ func TestXiaoxiaoHaikuTextResponseUsage(t *testing.T) {
 	two := pricing.Rule{Unit: pricing.Token, Per1000000Input: "0.104", Per1000000Output: "0.52"}
 	four := pricing.Rule{Unit: pricing.Token, Per1000UncachedInput: "1", Per1000Output: "2", Per1000CacheRead: "3", Per1000CacheWrite: "4"}
 	whole := pricing.Usage{UncachedInput: 281, Output: 3}
+	output := pricing.Usage{Output: 3}
 	split := pricing.Usage{UncachedInput: 17, Output: 3, CacheRead: 85, CacheWrite: 179}
 	for _, tc := range []struct {
 		name, fields string
 		two, four    pricing.Usage // zero value in this fixture means not billable
 	}{
-		{"no split", validTotals, whole, whole},
-		{"partitioned input", validTotals + `,"prompt_tokens_details":{"cached_tokens":85,"cached_creation_tokens":179}`, split, split},
-		{"missing combined total", `"prompt_tokens":281,"completion_tokens":3`, whole, whole},
-		{"overlapping cache detail", validTotals + `,"prompt_tokens_details":{"cached_tokens":85,"cache_write_tokens":197}`, whole, pricing.Usage{}},
-		{"conflicting cache aliases", validTotals + `,"prompt_tokens_details":{"cached_tokens":85,"cache_write_tokens":179,"cached_creation_tokens":178}`, whole, pricing.Usage{}},
-		{"malformed cache detail", validTotals + `,"prompt_tokens_details":{"cached_tokens":"unavailable"}`, whole, pricing.Usage{}},
+		{"no split", validTotals, whole, output},
+		{"explicitly no cache", validTotals + `,"prompt_tokens_details":{"cached_tokens":0}`, whole, whole},
+		{"partitioned input", validTotals + `,"prompt_tokens_details":{"cached_tokens":85,"cached_creation_tokens":179}`, whole, split},
+		{"missing combined total", `"prompt_tokens":281,"completion_tokens":3`, whole, output},
+		{"overlapping cache detail", validTotals + `,"prompt_tokens_details":{"cached_tokens":85,"cache_write_tokens":197}`, whole, output},
+		{"conflicting cache aliases", validTotals + `,"prompt_tokens_details":{"cached_tokens":85,"cache_write_tokens":179,"cached_creation_tokens":178}`, whole, pricing.Usage{Output: 3, CacheRead: 85}},
+		{"malformed first write alias", validTotals + `,"prompt_tokens_details":{"cached_tokens":85,"cache_write_tokens":"bad","cached_creation_tokens":179}`, whole, pricing.Usage{Output: 3, CacheRead: 85}},
+		{"malformed cache detail", validTotals + `,"prompt_tokens_details":{"cached_tokens":"unavailable"}`, whole, output},
 		{"conflicting combined total", `"prompt_tokens":281,"completion_tokens":3,"total_tokens":285`, pricing.Usage{}, pricing.Usage{}},
-		{"cache only", `"completion_tokens":3,"prompt_tokens_details":{"cached_tokens":85}`, pricing.Usage{}, pricing.Usage{}},
-		{"missing output", `"prompt_tokens":281,"total_tokens":284`, pricing.Usage{}, pricing.Usage{}},
+		{"missing input", `"completion_tokens":3,"prompt_tokens_details":{"cached_tokens":85}`, output, pricing.Usage{Output: 3, CacheRead: 85}},
+		{"unbounded cache count", `"completion_tokens":3,"prompt_tokens_details":{"cached_tokens":18446744073709551615}`, output, output},
+		{"missing output", `"prompt_tokens":281,"total_tokens":284`, pricing.Usage{UncachedInput: 281}, pricing.Usage{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			reply := `{"object":"chat.completion","model":"` + model + `","choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{` + tc.fields + `}}`
@@ -67,16 +71,10 @@ func TestXiaoxiaoHaikuTextResponseUsage(t *testing.T) {
 				if err != nil || o == nil || o.Usage != plan.want || o.UsageUnavailable != (plan.want == pricing.Usage{}) {
 					t.Fatalf("observation=%+v error=%v want=%+v", o, err, plan.want)
 				}
-				if tc.two == (pricing.Usage{}) {
-					if o.InputTokens != nil || o.OutputTokens != nil {
-						t.Fatalf("projected unverified counters: %+v", o)
-					}
-					continue
+				if (o.InputTokens != nil) != (tc.two.UncachedInput == 281) || (o.OutputTokens != nil) != (tc.two.Output == 3) {
+					t.Fatalf("reported counters do not match available fields: %+v", o)
 				}
-				if o.InputTokens == nil || o.OutputTokens == nil || *o.InputTokens != 281 || *o.OutputTokens != 3 {
-					t.Fatalf("missing trusted counters: %+v", o)
-				}
-				if plan.rule.IsTwoRateToken() {
+				if plan.rule.IsTwoRateToken() && plan.want == whole {
 					// Exercise the durable representation used by the billing worker.
 					data, err := json.Marshal(o)
 					var stored observedGeneration

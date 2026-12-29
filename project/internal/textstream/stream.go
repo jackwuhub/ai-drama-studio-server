@@ -41,10 +41,15 @@ var (
 // Usage is only collected from an upstream usage event, never estimated from
 // delivered characters. A completed stream without Usage still needs review.
 type Usage struct {
-	PromptTokens     int64           `json:"prompt_tokens"`
-	CompletionTokens int64           `json:"completion_tokens"`
-	TotalTokens      int64           `json:"total_tokens"`
-	Raw              json.RawMessage `json:"-"`
+	PromptTokens      int64           `json:"prompt_tokens"`
+	CompletionTokens  int64           `json:"completion_tokens"`
+	TotalTokens       int64           `json:"total_tokens"`
+	Raw               json.RawMessage `json:"-"`
+	PromptMissing     bool            `json:"-"`
+	CompletionMissing bool            `json:"-"`
+	// UncachedPrompt is supplied only by protocols that report uncached input
+	// explicitly, rather than a total that must be partitioned.
+	UncachedPrompt *int64 `json:"-"`
 }
 
 // Result is conservative: Complete means the protocol's terminal event was
@@ -163,6 +168,7 @@ func (c *Client) Stream(ctx context.Context, body []byte, emit func([]byte) erro
 	var frame []byte
 	var total int64
 	var usage *Usage
+	var usageConflict bool
 	var done bool
 	var frames int
 	for {
@@ -181,12 +187,7 @@ func (c *Client) Stream(ctx context.Context, body []byte, emit func([]byte) erro
 				if parseErr != nil {
 					return unknown, ErrResponse
 				}
-				if eventUsage != nil {
-					if usage != nil {
-						return unknown, ErrResponse
-					}
-					usage = eventUsage
-				}
+				mergeChatUsage(&usage, &usageConflict, eventUsage)
 				if err := emit(frame); err != nil {
 					return unknown, ErrDelivery
 				}
@@ -249,17 +250,5 @@ func parseFrame(frame []byte) (bool, *Usage, error) {
 	if len(payload.Usage) == 0 || string(payload.Usage) == "null" {
 		return false, nil, nil
 	}
-	var counts struct {
-		Prompt     *int64 `json:"prompt_tokens"`
-		Completion *int64 `json:"completion_tokens"`
-		Total      *int64 `json:"total_tokens"`
-	}
-	if json.Unmarshal(payload.Usage, &counts) != nil || counts.Prompt == nil || counts.Completion == nil || counts.Total == nil ||
-		*counts.Prompt < 0 || *counts.Completion < 0 || *counts.Total < 0 || *counts.Prompt > *counts.Total || *counts.Completion > *counts.Total {
-		return false, nil, ErrResponse
-	}
-	return false, &Usage{
-		PromptTokens: *counts.Prompt, CompletionTokens: *counts.Completion, TotalTokens: *counts.Total,
-		Raw: payload.Usage,
-	}, nil
+	return false, ChatUsage(payload.Usage), nil
 }

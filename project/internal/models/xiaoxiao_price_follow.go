@@ -171,6 +171,9 @@ func xiaoxiaoFollowRule(base pricing.Rule, markup string) (pricing.Rule, bool) {
 			fields = []*string{&result.Per1000000UncachedInput, &result.Per1000000Output, &result.Per1000000CacheRead, &result.Per1000000CacheWrite}
 		}
 		for _, dst := range fields {
+			if *dst == "" {
+				continue
+			}
 			amount, _ := new(big.Rat).SetString(*dst)
 			amount.Mul(amount, factor)
 			decimal := amount.FloatString(14)

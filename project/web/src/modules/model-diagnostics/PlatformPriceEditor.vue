@@ -3,6 +3,7 @@ import { computed, ref } from 'vue'
 import type { PricingRule, UpstreamModelType } from '../../api/types'
 import type { ModelCapability } from '../../api/model-templates'
 import { markedPrice } from './statement-price'
+import { isCacheRateField, omitBlankCacheRates } from './token-price'
 
 const props = defineProps<{ modelType: UpstreamModelType; rule: PricingRule;
   disabled: boolean; capabilities: ModelCapability[]; markupPercent: string; active?: boolean; showErrors?: boolean }>()
@@ -22,17 +23,16 @@ const tokenCache = computed(() => props.rule.per_1000000_uncached_input !== unde
 const millionRule = computed<PricingRule>(() => {
   const r = props.rule
   if (r.per_1000_uncached_input === undefined) return r
-  return { unit: 'token', per_1000000_uncached_input: convertTokenRate(r.per_1000_uncached_input, 3, 14),
+  return omitBlankCacheRates({ unit: 'token', per_1000000_uncached_input: convertTokenRate(r.per_1000_uncached_input, 3, 14),
     per_1000000_output: convertTokenRate(r.per_1000_output ?? '', 3, 14),
     per_1000000_cache_read: convertTokenRate(r.per_1000_cache_read ?? '', 3, 14),
-    per_1000000_cache_write: convertTokenRate(r.per_1000_cache_write ?? '', 3, 14) }
+    per_1000000_cache_write: convertTokenRate(r.per_1000_cache_write ?? '', 3, 14) })
 })
 const conversionError = ref('')
 const tokenRows = computed(() => fields.value.map(field => ({
   field, label: labels[field].replace(/^每(?:百万|千)/, '').replace(/ Token$/, ''),
   rate: millionRule.value[field] ?? '',
-  fallback: field === 'per_1000000_cache_read' || field === 'per_1000000_cache_write'
-    ? millionRule.value.per_1000000_uncached_input ?? '' : '',
+  optional: isCacheRateField(field),
 })))
 const tokenColumns = computed(() => [
   { title: '计费项目', key: 'label', width: 140 },
@@ -61,7 +61,7 @@ const saleSummary = computed(() => {
   }
   const missing = '填写价格后显示汇总'
   if (props.rule.unit === 'token') {
-    const values = tokenRows.value.map(row => amount(row.rate || row.fallback))
+    const values = tokenRows.value.filter(row => !row.optional || row.rate !== '').map(row => amount(row.rate))
     if (!values.length || values.some(v => v === undefined)) return missing
     const valid = values as bigint[]
     return range(valid.reduce((a, b) => a < b ? a : b), valid.reduce((a, b) => a > b ? a : b))
@@ -211,10 +211,7 @@ const additionRange = computed(() => {
 })
 const footerSummary = computed(() => {
   if (props.rule.unit === 'token') {
-    const rows = tokenRows.value.map(row => {
-      const rate = row.rate || row.fallback
-      return `${row.label} ${rate ? rate : '—'}`
-    })
+    const rows = tokenRows.value.map(row => `${row.label} ${row.rate || '—'}`)
     return `元 / 百万 Token · ${rows.join('，')}`
   }
   const media = props.rule.media_prices?.rows
@@ -244,14 +241,14 @@ function setCachePricing(enabled: boolean) {
   conversionError.value = ''
   if (enabled) {
     emit('update:rule', { unit: 'token', per_1000000_uncached_input: props.rule.per_1000000_input ?? '',
-      per_1000000_output: props.rule.per_1000000_output ?? '', per_1000000_cache_read: '', per_1000000_cache_write: '' })
+      per_1000000_output: props.rule.per_1000000_output ?? '' })
   } else {
     emit('update:rule', { unit: 'token', per_1000000_input: millionRule.value.per_1000000_uncached_input ?? '',
       per_1000000_output: millionRule.value.per_1000000_output ?? '' })
   }
 }
 function setRate(field: Exclude<keyof PricingRule, 'unit' | 'media_prices' | 'additive_prices'>, value: string) {
-  emit('update:rule', { ...millionRule.value, [field]: value })
+  emit('update:rule', omitBlankCacheRates({ ...millionRule.value, [field]: value }))
 }
 function updateRate(index: number, rate: string) {
   const media = props.rule.media_prices
@@ -268,8 +265,11 @@ function rateInvalid(value: string, token = false, perMillion = false) {
     : /^(0|[1-9][0-9]*)(\.[0-9]{1,6})?$/.test(value)
   return !valid
 }
+function tokenRateInvalid(row: { optional: boolean; rate: string }) {
+  return (!row.optional || row.rate !== '') && rateInvalid(row.rate, true, true)
+}
 const invalidTokenLabels = computed(() => tokenRows.value
-  .filter(row => rateInvalid(row.rate || row.fallback, true, true))
+  .filter(tokenRateInvalid)
   .map(row => row.label))
 const invalidMediaRates = computed(() => props.rule.media_prices?.rows.some(row => rateInvalid(row.rate, true)) ?? false)
 </script>
@@ -307,11 +307,11 @@ const invalidMediaRates = computed(() => props.rule.media_prices?.rows.some(row 
         <a-table :columns="tokenColumns" :data-source="tokenRows" row-key="field" :pagination="false">
           <template #bodyCell="{ column, record }">
             <a-input v-if="column.key === 'rate'" :value="record.rate" inputmode="decimal" :disabled="disabled"
-              :status="rateInvalid(record.rate || record.fallback, true, true) ? 'error' : undefined"
-              :aria-invalid="rateInvalid(record.rate || record.fallback, true, true)"
+              :status="tokenRateInvalid(record) ? 'error' : undefined"
+              :aria-invalid="tokenRateInvalid(record)"
               :aria-label="'上游参考价（元） · ' + labels[record.field]"
-              :placeholder="record.fallback ? '同输入价' : '填写价格'" @update:value="setRate(record.field, $event)" />
-            <span v-else-if="column.key === 'sale'">{{ saleRate(record.rate || record.fallback, 14) }}</span>
+              :placeholder="record.optional ? '未配置则跳过' : '填写价格'" @update:value="setRate(record.field, $event)" />
+            <span v-else-if="column.key === 'sale'">{{ saleRate(record.rate, 14) }}</span>
             <span v-else>{{ record.label }}</span>
           </template>
         </a-table>

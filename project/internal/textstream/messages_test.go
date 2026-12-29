@@ -151,8 +151,6 @@ func TestStreamMessagesRequiresStrictTerminal(t *testing.T) {
 		{"post-terminal data", complete + `data: {}` + "\n\n"},
 		{"post-terminal partial", complete + "extra"},
 		{"provider failure", messagesPrefix() + messagesEvent("error", `"error":{"message":"the server secret"}`)},
-		{"usage regresses", messagesPrefix() + messagesEvent("message_delta", strings.Replace(msgDelta, `":9`, `":0`, 1)) + messagesEvent("message_stop", "")},
-		{"usage overflow", strings.Replace(complete, `"input_tokens":12`, `"input_tokens":9223372036854775807`, 1)},
 		{"oversized frame", ":" + strings.Repeat("x", maxFrameBytes) + "\n\n" + complete},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -193,7 +191,7 @@ func TestStreamMessagesNoFabricatedUsage(t *testing.T) {
 		})
 		var out strings.Builder
 		result, err := c.StreamMessages(context.Background(), []byte(claudeBody), func(frame []byte) error { _, err := out.Write(frame); return err })
-		if err != nil || !result.Complete || result.Usage != nil || strings.Contains(out.String(), `"usage"`) || !strings.Contains(out.String(), "[DONE]") {
+		if err != nil || !result.Complete || result.Usage == nil || !result.Usage.CompletionMissing || strings.Contains(out.String(), `"usage"`) || !strings.Contains(out.String(), "[DONE]") {
 			t.Fatalf("result=%+v, out=%q, err=%v", result, out.String(), err)
 		}
 	}

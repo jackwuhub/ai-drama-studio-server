@@ -81,12 +81,8 @@ func TestIncompleteAndUnknownCannotSettle(t *testing.T) {
 		{"disconnect without done", "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n", ErrResponse},
 		{"truncated done", "data: [DONE]\n", ErrResponse},
 		{"reserved result event", "event: result\ndata: {}\n\ndata: [DONE]\n\n", ErrResponse},
-		{"malformed usage", "data: {\"usage\":{\"prompt_tokens\":1}}\n\ndata: [DONE]\n\n", ErrResponse},
-		{"null token count", "data: {\"usage\":{\"prompt_tokens\":null,\"completion_tokens\":1,\"total_tokens\":1}}\n\ndata: [DONE]\n\n", ErrResponse},
 		{"error event", "event: error\ndata: {\"error\":\"server-secret\"}\n\n", ErrResponse},
 		{"after done", "data: [DONE]\n\ndata: {\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":1,\"total_tokens\":2}}\n\n", ErrResponse},
-		{"conflicting usage frames", "data: {\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":1,\"total_tokens\":2}}\n\ndata: {\"usage\":{\"prompt_tokens\":2,\"completion_tokens\":1,\"total_tokens\":3}}\n\ndata: [DONE]\n\n", ErrResponse},
-		{"repeated usage frames", "data: {\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":1,\"total_tokens\":2}}\n\ndata: {\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":1,\"total_tokens\":2}}\n\ndata: [DONE]\n\n", ErrResponse},
 		{"oversized", strings.Repeat("x", maxResponseBytes+1), ErrResponse},
 	}
 	for _, tt := range tests {
@@ -98,6 +94,32 @@ func TestIncompleteAndUnknownCannotSettle(t *testing.T) {
 			result, _, err := stream(c)
 			if !errors.Is(err, tt.want) || result.Complete || result.Usage != nil || strings.Contains(fmt.Sprint(err), "server-secret") {
 				t.Fatalf("unexpected completion or unredacted error: %+v %v", result, err)
+			}
+		})
+	}
+}
+
+func TestUsageMetadataNeverInterruptsChatSSE(t *testing.T) {
+	for _, tt := range []struct {
+		name, body                                   string
+		promptMissing, outputMissing, usageDiscarded bool
+	}{
+		{"partial", "data: {\"usage\":{\"prompt_tokens\":1}}\n\n", false, true, false},
+		{"null input", "data: {\"usage\":{\"prompt_tokens\":null,\"completion_tokens\":1,\"total_tokens\":1}}\n\n", true, false, false},
+		{"conflicting usage", "data: {\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":1,\"total_tokens\":2}}\n\ndata: {\"usage\":{\"prompt_tokens\":2,\"completion_tokens\":1,\"total_tokens\":3}}\n\n", false, false, true},
+		{"repeated usage", "data: {\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":1,\"total_tokens\":2}}\n\ndata: {\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":1,\"total_tokens\":2}}\n\n", false, false, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			const prefix = "data: {\"choices\":[{\"delta\":{\"content\":\"OK\"}}]}\n\n"
+			body := prefix + tt.body + "data: [DONE]\n\n"
+			c := testClient(t, func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				fmt.Fprint(w, body)
+			})
+			r, out, err := stream(c)
+			if err != nil || !r.Complete || out != body || (r.Usage == nil) != tt.usageDiscarded ||
+				r.Usage != nil && (r.Usage.PromptMissing != tt.promptMissing || r.Usage.CompletionMissing != tt.outputMissing) {
+				t.Fatalf("result=%+v output=%q error=%v", r, out, err)
 			}
 		})
 	}

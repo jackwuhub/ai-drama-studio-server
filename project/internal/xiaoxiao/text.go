@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"math"
 	"net/http"
 
 	"ai-drama-studio-server/internal/media"
@@ -193,25 +192,7 @@ func validChatFinish(finish, calls string) bool {
 }
 
 func chatUsage(raw json.RawMessage) *textstream.Usage {
-	var usage struct {
-		Prompt     *int64          `json:"prompt_tokens"`
-		Completion *int64          `json:"completion_tokens"`
-		Total      json.RawMessage `json:"total_tokens"`
-	}
-	if json.Unmarshal(raw, &usage) != nil || usage.Prompt == nil || usage.Completion == nil ||
-		*usage.Prompt < 0 || *usage.Completion < 0 || *usage.Prompt > math.MaxInt64-*usage.Completion {
-		return nil
-	}
-	// The explicit prompt and completion counters supply both billing dimensions.
-	// Never infer a missing dimension from a total, cache detail, or request cap.
-	total := *usage.Prompt + *usage.Completion
-	if len(usage.Total) != 0 {
-		var reported *int64
-		if json.Unmarshal(usage.Total, &reported) != nil || reported == nil || *reported != total {
-			return nil
-		}
-	}
-	return &textstream.Usage{PromptTokens: *usage.Prompt, CompletionTokens: *usage.Completion, TotalTokens: total, Raw: raw}
+	return textstream.ChatUsage(raw)
 }
 
 func (c *Client) Stream(context.Context, []byte, func([]byte) error) (textstream.Result, error) {

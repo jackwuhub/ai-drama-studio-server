@@ -1416,10 +1416,9 @@ func xiaoxiaoTokenEvidence(raw, description string) (pricing.Rule, string) {
 	}
 	_, hasCacheRead := rates["缓存读"]
 	_, hasCacheWrite := rates["缓存写"]
-	if !hasCacheRead || !hasCacheWrite {
-		// A cache discount described in prose, or a cache rate quoted for only
-		// one component, is not an executable cache tariff. Apply ordinary
-		// prices to total input and output without creating cache rate fields.
+	if !hasCacheRead && !hasCacheWrite {
+		// Without a quoted cache component, retain the two-field reference.
+		// A discount described only in prose is not a configured rate.
 		return pricing.Rule{Unit: pricing.Token, Per1000000Input: rates["输入"], Per1000000Output: rates["输出"]}, ""
 	}
 	for dimension, amount := range rates {

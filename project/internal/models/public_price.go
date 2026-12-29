@@ -150,7 +150,14 @@ func publicTokenRateRule(rule pricing.Rule) string {
 		if _, err := pricing.Calculate(rule, pricing.Usage{}); err != nil {
 			return TieredPublicRule
 		}
-		return "每 100 万 Token 参考积分：未缓存输入 " + rule.Per1000000UncachedInput + "，输出 " + rule.Per1000000Output + "，缓存读取 " + rule.Per1000000CacheRead + "，缓存写入 " + rule.Per1000000CacheWrite + "；按实际用量结算"
+		text := "每 100 万 Token 参考积分：未缓存输入 " + rule.Per1000000UncachedInput + "，输出 " + rule.Per1000000Output
+		if rule.Per1000000CacheRead != "" {
+			text += "，缓存读取 " + rule.Per1000000CacheRead
+		}
+		if rule.Per1000000CacheWrite != "" {
+			text += "，缓存写入 " + rule.Per1000000CacheWrite
+		}
+		return text + "；按实际用量结算"
 	}
 	if rule.Per1000000Input != "" || rule.Per1000000Output != "" {
 		if _, err := pricing.Calculate(rule, pricing.Usage{}); err != nil {

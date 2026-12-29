@@ -91,8 +91,7 @@ func xiaoxiaoTokenTiers(description string, evidence XiaoxiaoPriceEvidence) *Xia
 			return nil
 		}
 	}
-	if tiers.Base.Input == "" || tiers.Base.Output == "" || tiers.Long.Input == "" || tiers.Long.Output == "" ||
-		(tiers.Base.CacheRead == "") != (tiers.Long.CacheRead == "") || (tiers.Base.CacheWrite == "") != (tiers.Long.CacheWrite == "") {
+	if tiers.Base.Input == "" || tiers.Base.Output == "" || tiers.Long.Input == "" || tiers.Long.Output == "" {
 		return nil
 	}
 	return tiers

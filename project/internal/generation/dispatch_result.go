@@ -59,8 +59,10 @@ func (s *Service) ImageURL(ctx context.Context, userID, keyID, jobID string) (st
 type observedGeneration struct {
 	Stream                  *bool `json:"stream,omitempty"`
 	Usage                   pricing.Usage
-	UsageUnavailable        bool `json:"usage_unavailable,omitempty"`
-	OperatorConfirmed       bool `json:"operator_confirmed,omitempty"`
+	UsageUnavailable        bool    `json:"usage_unavailable,omitempty"`
+	ResponseTokensMatched   bool    `json:"response_tokens_matched,omitempty"`
+	TokenTierInput          *uint64 `json:"token_tier_input,omitempty"`
+	OperatorConfirmed       bool    `json:"operator_confirmed,omitempty"`
 	Reference               string
 	Expires                 *time.Time
 	RequestedSeconds        uint64     `json:"requested_seconds,omitempty"`
@@ -208,10 +210,7 @@ func (s *Service) reconcile(ctx context.Context, userID string, d dispatchRecord
 			}
 			usage = pricing.Usage{Requests: 1}
 		case pricing.Token:
-			if o.UsageUnavailable || o.InputTokens == nil || o.OutputTokens == nil || *o.InputTokens < 0 || *o.OutputTokens < 0 {
-				return d, ErrEvidence
-			}
-			if d.Scope == models.XiaoxiaoCatalogScope && !matchesResponseTokenUsage(usage, uint64(*o.InputTokens), uint64(*o.OutputTokens)) {
+			if !responseTokensBillable(o, d.Scope == models.XiaoxiaoCatalogScope) {
 				return d, ErrEvidence
 			}
 		case pricing.Second:

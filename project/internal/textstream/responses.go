@@ -25,17 +25,10 @@ func (c *Client) Responses(ctx context.Context, body []byte, stream bool, emit f
 
 func responseUsage(raw []byte, event string) (*Usage, error) {
 	var response struct {
-		Object string `json:"object"`
-		Status string `json:"status"`
-		Usage  *struct {
-			Input   *int64 `json:"input_tokens"`
-			Output  *int64 `json:"output_tokens"`
-			Total   *int64 `json:"total_tokens"`
-			Details struct {
-				Cached *int64 `json:"cached_tokens"`
-			} `json:"input_tokens_details"`
-		} `json:"usage"`
-		Error json.RawMessage `json:"error"`
+		Object string          `json:"object"`
+		Status string          `json:"status"`
+		Usage  json.RawMessage `json:"usage"`
+		Error  json.RawMessage `json:"error"`
 	}
 	if !utf8.Valid(raw) || json.Unmarshal(raw, &response) != nil || response.Object != "response" && (event == "" || response.Object != "") ||
 		(response.Status != "completed" && response.Status != "incomplete") ||
@@ -43,26 +36,19 @@ func responseUsage(raw []byte, event string) (*Usage, error) {
 		(response.Error != nil && !bytes.Equal(response.Error, []byte("null"))) {
 		return nil, ErrResponse
 	}
-	u := response.Usage
-	if u == nil { // Ledger-priced contracts can still reconcile by request ID.
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(response.Usage, &fields) != nil || fields == nil {
 		return nil, nil
 	}
-	if u.Input == nil || u.Output == nil || u.Total == nil || *u.Input < 0 || *u.Output < 0 || *u.Total < *u.Output || *u.Total-*u.Output != *u.Input {
-		return nil, ErrResponse
+	u := newUsage(usageCounter(fields["input_tokens"]), usageCounter(fields["output_tokens"]), fields["total_tokens"])
+	if u == nil {
+		return nil, nil
 	}
-	usage := &Usage{PromptTokens: *u.Input, CompletionTokens: *u.Output, TotalTokens: *u.Total}
-	details := map[string]int64{}
-	if cached := u.Details.Cached; cached != nil {
-		if *cached < 0 || *cached > *u.Input {
-			return nil, ErrResponse
-		}
-		details["cached_tokens"] = *cached
-	}
-	usage.Raw, _ = json.Marshal(struct {
+	u.Raw, _ = json.Marshal(struct {
 		*Usage
-		Details map[string]int64 `json:"prompt_tokens_details,omitempty"`
-	}{usage, details})
-	return usage, nil
+		Details json.RawMessage `json:"prompt_tokens_details,omitempty"`
+	}{u, fields["input_tokens_details"]})
+	return u, nil
 }
 
 func nativeResponseEvents(body io.Reader, emit func([]byte) error) (*Usage, int, error) {

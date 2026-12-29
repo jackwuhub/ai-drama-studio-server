@@ -12,6 +12,7 @@ import CapabilityTemplateModal from './CapabilityTemplateModal.vue'
 import OperatorModelTestModal from './OperatorModelTestModal.vue'
 import PlatformPriceEditor from './PlatformPriceEditor.vue'
 import { validXiaoxiaoMarkup } from './statement-price'
+import { omitBlankCacheRates } from './token-price'
 import { isXiaoxiaoChannel, XIAOXIAO_SCOPE } from './xiaoxiao-pilot'
 
 const props = defineProps<{ state: WorkspaceState; modelId: string; modelType: UpstreamModelType; snapshotId?: string; importModelId?: string; catalogModel?: UpstreamCatalogModel; icon?: unknown;
@@ -29,26 +30,18 @@ const validPercent = computed(() => validXiaoxiaoMarkup(markupInput.value.trim()
 const priceDraft = computed({ get: () => fixedRule.value,
   set: (rule: PricingRule) => { fixedRule.value = rule; priceTouched.value = true } })
 function acceptPriceSuggestion(rule: PricingRule) { fixedRule.value = rule }
-function normalizedPrice(rule: PricingRule): PricingRule {
-  if (rule.unit === 'token' && rule.per_1000000_uncached_input !== undefined) {
-    return { ...rule, per_1000000_cache_read: rule.per_1000000_cache_read || rule.per_1000000_uncached_input,
-      per_1000000_cache_write: rule.per_1000000_cache_write || rule.per_1000000_uncached_input }
-  }
-  if (rule.unit !== 'token' || rule.per_1000_uncached_input === undefined) return rule
-  return { ...rule, per_1000_cache_read: rule.per_1000_cache_read || rule.per_1000_uncached_input,
-    per_1000_cache_write: rule.per_1000_cache_write || rule.per_1000_uncached_input }
-}
 function pricingInput() {
   return { price_mode: aicost.value ? 'platform_manual' as const : 'follow' as const,
-    pricing_rule: normalizedPrice(fixedRule.value), markup_percent: markupInput.value.trim() }
+    pricing_rule: omitBlankCacheRates(fixedRule.value), markup_percent: markupInput.value.trim() }
 }
 const priceDraftValid = computed(() => {
-  const rule = priceDraft.value
+  const rule = omitBlankCacheRates(priceDraft.value)
+  const configuredRates = (...rates: (string | undefined)[]) => rates.filter(rate => rate !== undefined)
   const rates = rule.media_prices ? rule.media_prices.rows.map(row => row.rate)
     : rule.unit === 'token' ? (rule.per_1000000_uncached_input !== undefined
-      ? [rule.per_1000000_uncached_input, rule.per_1000000_output, rule.per_1000000_cache_read || rule.per_1000000_uncached_input, rule.per_1000000_cache_write || rule.per_1000000_uncached_input]
+      ? [rule.per_1000000_uncached_input, rule.per_1000000_output, ...configuredRates(rule.per_1000000_cache_read, rule.per_1000000_cache_write)]
       : rule.per_1000_uncached_input !== undefined
-      ? [rule.per_1000_uncached_input, rule.per_1000_output, rule.per_1000_cache_read || rule.per_1000_uncached_input, rule.per_1000_cache_write || rule.per_1000_uncached_input]
+      ? [rule.per_1000_uncached_input, rule.per_1000_output, ...configuredRates(rule.per_1000_cache_read, rule.per_1000_cache_write)]
       : [rule.per_1000000_input, rule.per_1000000_output])
     : [rule.unit === 'second' ? rule.per_second : rule.unit === 'image' ? rule.per_image : rule.per_request]
   const validRate = (v?: string) => !!v && (rule.unit === 'token' && (rule.per_1000_uncached_input === undefined || rule.per_1000000_uncached_input !== undefined)

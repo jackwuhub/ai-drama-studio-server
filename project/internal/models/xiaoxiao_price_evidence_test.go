@@ -25,6 +25,14 @@ func TestXiaoxiaoPartialQuoteIsDisplayOnly(t *testing.T) {
 	}
 }
 
+func TestXiaoxiaoQuotePreservesOnlyExplicitCacheRates(t *testing.T) {
+	got, reason := xiaoxiaoTokenEvidence("输入¥1/M · 输出¥2/M · 缓存读¥0.1/M", "")
+	want := pricing.Rule{Unit: pricing.Token, Per1000000UncachedInput: "1", Per1000000Output: "2", Per1000000CacheRead: "0.1"}
+	if reason != "" || got != want {
+		t.Fatalf("quoted cache read lost or unquoted cache write added: %+v (%s)", got, reason)
+	}
+}
+
 func TestXiaoxiaoAdvertisedTokenTiers(t *testing.T) {
 	const raw = "输入¥0.169/M · 输出¥0.845/M · 缓存读¥0.00845/M | long_context: 输入¥0.338/M · 输出¥1.2675/M · 缓存读¥0.0169/M"
 	const prose = "规格参数：256K 上下文窗口；缓存读低至 0.5 折。\n• 分档计费：≤272K 标准档（输入 ¥0.169/M · 输出 ¥0.8450/1M tokens · 缓存读 ¥0.00845/M）；>272K 自动切换长上下文档。"
@@ -320,7 +328,7 @@ func TestXiaoxiaoPriceEvidenceUsesExactBasisAcrossModelIDs(t *testing.T) {
 		{"URL is not an endpoint declaration", "image", "https://any.example/v1/images/generations", "per_request", "¥0.13/次", "", "", "", "endpoint_changed"},
 		{"token explicit zero dimensions", "chat", "/v1/chat/completions", "ratio", "输入¥1/M · 输出¥2/M · 缓存读¥0/M · 缓存写¥0/M", "输入 ¥1 / 1M tokens", "openai_chat", XiaoxiaoBasisTokenUsage, ""},
 		{"token ordinary rates precise", "chat", "/v1/chat/completions", "ratio", "输入¥0.104/M · 输出¥0.52/M", "输入 ¥0.1040 / 1M tokens，缓存读 1 折", "openai_chat", XiaoxiaoBasisTokenInputOutput, ""},
-		{"token partial cache information", "chat", "/v1/chat/completions", "ratio", "输入¥0.104/M · 输出¥0.52/M · 缓存读¥0.01/M", "缓存读：¥0.01/M", "openai_chat", XiaoxiaoBasisTokenInputOutput, ""},
+		{"token partial cache information", "chat", "/v1/chat/completions", "ratio", "输入¥0.104/M · 输出¥0.52/M · 缓存读¥0.01/M", "缓存读：¥0.01/M", "openai_chat", XiaoxiaoBasisTokenUsage, ""},
 		{"token description cannot supply missing component", "chat", "/v1/chat/completions", "ratio", "输入¥0.104/M", "输出 ¥0.52/M", "openai_chat", "", "token_rates_missing"},
 		{"token description conflicts with ordinary price", "chat", "/v1/chat/completions", "ratio", "输入¥0.104/M · 输出¥0.52/M", "输入 ¥0.105/M", "openai_chat", XiaoxiaoBasisTokenInputOutput, ""},
 		{"token description declares tiered price", "chat", "/v1/chat/completions", "ratio", "输入¥0.104/M · 输出¥0.52/M", "分档按 Token 计费，272K 以上自动切换", "openai_chat", "", "pricing_basis_changed"},

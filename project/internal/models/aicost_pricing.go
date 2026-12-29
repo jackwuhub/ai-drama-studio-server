@@ -506,31 +506,31 @@ func (p AICostUSDPricing) pricingRuleForEstimate(uplift *big.Rat, roundEstimate 
 	rate := new(big.Rat).Set(uplift)
 	rule := pricing.Rule{Unit: p.unit}
 	type dimension struct {
-		usd    *big.Rat
-		points *string
+		usd      *big.Rat
+		points   *string
+		optional bool
 	}
 	var prices []dimension
 	switch p.unit {
 	case pricing.Request:
-		prices = append(prices, dimension{p.fixed, &rule.PerRequest})
+		prices = append(prices, dimension{usd: p.fixed, points: &rule.PerRequest})
 	case pricing.Second:
-		prices = append(prices, dimension{p.fixed, &rule.PerSecond})
+		prices = append(prices, dimension{usd: p.fixed, points: &rule.PerSecond})
 	case pricing.Token:
 		rate.Mul(rate, big.NewRat(1000, 1))
 		prices = append(prices,
-			dimension{p.input, &rule.Per1000UncachedInput},
-			dimension{p.output, &rule.Per1000Output},
-			dimension{p.cacheRead, &rule.Per1000CacheRead},
-			dimension{p.cacheWrite, &rule.Per1000CacheWrite},
+			dimension{usd: p.input, points: &rule.Per1000UncachedInput},
+			dimension{usd: p.output, points: &rule.Per1000Output},
+			dimension{usd: p.cacheRead, points: &rule.Per1000CacheRead, optional: true},
+			dimension{usd: p.cacheWrite, points: &rule.Per1000CacheWrite, optional: true},
 		)
 	default:
 		return pricing.Rule{}, ErrAICostPricing
 	}
 	for _, price := range prices {
 		if price.usd == nil {
-			// Global-markup prices are catalog estimates. Preserve unknown cache
-			// dimensions rather than inventing a free or fallback rate.
-			if roundEstimate && p.unit == pricing.Token {
+			// Preserve unknown cache dimensions rather than inventing a rate.
+			if price.optional {
 				continue
 			}
 			return pricing.Rule{}, fmt.Errorf("%w: missing catalog dimension", ErrAICostPoints)
@@ -561,24 +561,6 @@ func validateListingRule(rule pricing.Rule) error {
 			return nil
 		}
 		return pricing.ErrRule
-	}
-	if rule.Per1000000UncachedInput != "" {
-		if rule.Per1000000CacheRead == "" {
-			rule.Per1000000CacheRead = "0"
-		}
-		if rule.Per1000000CacheWrite == "" {
-			rule.Per1000000CacheWrite = "0"
-		}
-	}
-	// This local copy exists only to validate the shape and known rates. The
-	// saved rule retains omitted fields; charging still validates it strictly.
-	if rule.Unit == pricing.Token && rule.Per1000000Input == "" && rule.Per1000000Output == "" && rule.Per1000000UncachedInput == "" {
-		if rule.Per1000CacheRead == "" {
-			rule.Per1000CacheRead = "0"
-		}
-		if rule.Per1000CacheWrite == "" {
-			rule.Per1000CacheWrite = "0"
-		}
 	}
 	_, err := pricing.Calculate(rule, pricing.Usage{})
 	return err

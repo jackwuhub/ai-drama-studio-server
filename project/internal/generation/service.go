@@ -1367,7 +1367,13 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 	var observation *observedGeneration
 	var observationErr error
 	if submitErr == nil && !failedUpstream(upstreamStatus) {
-		observation, observationErr = synchronousObservation(d, contract, job.Price.Rule, img, text, req.rawMedia != "")
+		observationRule := job.Price.Rule
+		if job.priceSource.XiaoxiaoCatalogTokenTiers != nil && !job.priceSource.PlatformConfiguredSettlement {
+			// A catalog tier already has an independent split tariff. The
+			// scalar public rule may only display a two-rate floor.
+			observationRule = pricing.Rule{Unit: pricing.Token}
+		}
+		observation, observationErr = synchronousObservation(d, contract, observationRule, img, text, req.rawMedia != "")
 		if imageHostingFailed {
 			observation, observationErr = nil, ErrEvidence
 		}
@@ -1548,30 +1554,10 @@ func synchronousObservation(d dispatchRecord, contract dispatchContract, rule pr
 		if !text.Complete {
 			return nil, ErrEvidence
 		}
-		// The optional user-facing totals are independent of the billing unit.
-		// Persist only counts from a complete, internally consistent response.
-		if u := text.Usage; validTextUsageTotals(u) {
-			observation.InputTokens, observation.OutputTokens = &u.PromptTokens, &u.CompletionTokens
-		}
+		matchObservedText(&observation, text.Usage, rule)
 		if rule.Unit == pricing.Request {
 			observation.Usage = pricing.Usage{Requests: 1}
-		} else if d.LedgerPriced {
-			if usage, usageErr := textUsage(text); usageErr == nil {
-				observation.Usage = usage
-			}
-		} else {
-			var err error
-			observation.Usage, err = textUsage(text)
-			if err != nil && d.Scope == models.XiaoxiaoCatalogScope && contract.BillingMode == models.BillingResponseUsage &&
-				rule.IsTwoRateToken() && observation.InputTokens != nil && observation.OutputTokens != nil {
-				// The two-rate contract prices total input. When cache details cannot
-				// be partitioned, put the whole observed input in one bucket rather
-				// than guessing a split or adding cache tokens to the prompt total.
-				observation.Usage = pricing.Usage{UncachedInput: uint64(*observation.InputTokens), Output: uint64(*observation.OutputTokens)}
-				err = nil
-			}
-			// Preserve completion but never infer billable units from missing usage.
-			observation.UsageUnavailable = err != nil
+			observation.UsageUnavailable = false
 		}
 	case "image_generation", "image_edit":
 		if aicostDirectMedia(d) {

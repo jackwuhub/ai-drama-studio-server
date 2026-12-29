@@ -22,6 +22,9 @@ func TestCalculateUnitsAndTruncationOnce(t *testing.T) {
 		{Rule{Unit: Token, Per1000UncachedInput: "2", Per1000Output: "3", Per1000CacheRead: "0.5", Per1000CacheWrite: "1"}, Usage{UncachedInput: 100, Output: 200, CacheRead: 300, CacheWrite: 400}, "1.350000"},
 		{Rule{Unit: Token, Per1000000Input: "0.104", Per1000000Output: "0.52"}, Usage{UncachedInput: 1000, CacheRead: 200, CacheWrite: 300, Output: 200}, "0.000260"},
 		{Rule{Unit: Token, Per1000000Input: "0.104", Per1000000Output: "0.52"}, Usage{UncachedInput: 5, Output: 1}, "0.000001"},
+		{Rule{Unit: Token, Per1000000UncachedInput: "0.1859", Per1000000Output: "0.9295", Per1000000CacheRead: "0.009295"}, Usage{UncachedInput: 1688, Output: 68, CacheRead: 42996, CacheWrite: 100}, "0.000776"},
+		{Rule{Unit: Token, Per1000000UncachedInput: "0.1859", Per1000000Output: "0.9295", Per1000000CacheRead: "0"}, Usage{UncachedInput: 1688, Output: 68, CacheRead: 42996, CacheWrite: 100}, "0.000377"},
+		{Rule{Unit: Token, Per1000UncachedInput: "2", Per1000Output: "3"}, Usage{UncachedInput: 100, Output: 200, CacheRead: 300, CacheWrite: 400}, "0.800000"},
 	} {
 		got, err := Calculate(tc.rule, tc.usage)
 		if err != nil || got.String() != tc.want {
@@ -35,7 +38,7 @@ func TestFailClosedUnknownRulesAndOverflow(t *testing.T) {
 		{Unit: Tiered}, {Unit: Tiered, PerRequest: "1"}, {Unit: "", PerRequest: "1"},
 		{Unit: Request, PerRequest: ""}, {Unit: Request, PerRequest: "-1"},
 		{Unit: Request, PerRequest: "0.0000001"}, {Unit: Request, PerRequest: "1", PerImage: "1"},
-		{Unit: Token, Per1000UncachedInput: "1", Per1000Output: "1"},
+		{Unit: Token, Per1000UncachedInput: "1", Per1000Output: "1", Per1000000CacheRead: "0"},
 		{Unit: Token, Per1000000Input: "0.104"},
 		{Unit: Token, Per1000000Input: "0.104", Per1000000Output: "0.52", Per1000CacheRead: "0"},
 		{Unit: Request, PerRequest: "1", Per1000000Input: "0.104"},

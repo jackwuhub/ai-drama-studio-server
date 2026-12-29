@@ -255,6 +255,17 @@ type messagesCounters struct {
 	CacheRead  *int64 `json:"cache_read_input_tokens"`
 }
 
+// Billing metadata is optional and decoded independently of message content.
+func (u *messagesCounters) UnmarshalJSON(raw []byte) error {
+	var fields map[string]json.RawMessage
+	_ = json.Unmarshal(raw, &fields)
+	*u = messagesCounters{
+		Input: usageCounter(fields["input_tokens"]), Output: usageCounter(fields["output_tokens"]),
+		CacheWrite: usageCounter(fields["cache_creation_input_tokens"]), CacheRead: usageCounter(fields["cache_read_input_tokens"]),
+	}
+	return nil
+}
+
 type messagesStream struct {
 	model, id, reason, finish      string
 	started, open, deltas, stopped bool
@@ -262,6 +273,7 @@ type messagesStream struct {
 	diagnostic                     string
 	nextBlock, frames              int
 	counters                       messagesCounters
+	usageConflicts                 [4]bool
 	finalOutput                    *int64
 	emit                           func([]byte) error
 }
@@ -310,7 +322,7 @@ func (s *messagesStream) read(body io.Reader) (*Usage, error) {
 	if err := s.chunk(nil, s.finish, nil); err != nil {
 		return nil, err
 	}
-	if usage != nil {
+	if usage != nil && !usage.PromptMissing && !usage.CompletionMissing {
 		if err := s.chunk(nil, "", usage.Raw); err != nil {
 			return nil, err
 		}
@@ -387,9 +399,10 @@ func (s *messagesStream) consume(frame []byte) error {
 		return nil
 	case "message_start":
 		if s.started || !requestIDPattern.MatchString(payload.Message.ID) || payload.Message.Role != "assistant" ||
-			len(payload.Message.Content) != 0 || !s.mergeUsage(payload.Message.Usage, false) {
+			len(payload.Message.Content) != 0 {
 			return ErrResponse
 		}
+		s.mergeUsage(payload.Message.Usage, false)
 		s.started, s.id = true, payload.Message.ID
 		return s.chunk(map[string]string{"role": "assistant"}, "", nil)
 	case "content_block_start":
@@ -432,9 +445,10 @@ func (s *messagesStream) consume(frame []byte) error {
 		s.nextBlock++
 		return nil
 	case "message_delta":
-		if !s.started || s.open || !s.mergeUsage(payload.Usage, true) {
+		if !s.started || s.open {
 			return ErrResponse
 		}
+		s.mergeUsage(payload.Usage, true)
 		s.deltas = true
 		reason := payload.Delta.StopReason
 		if reason == "" { // A cumulative usage update need not end the message.
@@ -467,51 +481,66 @@ func (s *messagesStream) consume(frame []byte) error {
 	}
 }
 
-func (s *messagesStream) mergeUsage(usage messagesCounters, delta bool) bool {
-	for _, field := range []struct {
+func (s *messagesStream) mergeUsage(usage messagesCounters, delta bool) {
+	for i, field := range []struct {
 		saved **int64
 		got   *int64
 	}{
 		{&s.counters.Input, usage.Input}, {&s.counters.CacheWrite, usage.CacheWrite}, {&s.counters.CacheRead, usage.CacheRead},
 	} {
+		if s.usageConflicts[i] {
+			continue
+		}
 		if n := field.got; n != nil {
 			if *n < 0 || *field.saved != nil && **field.saved != *n {
-				return false
+				s.usageConflicts[i], *field.saved = true, nil
+				continue
 			}
 			*field.saved = n
 		}
 	}
-	if n := usage.Output; n != nil {
+	if n := usage.Output; n != nil && !s.usageConflicts[3] {
 		if *n < 0 || s.counters.Output != nil && *n < *s.counters.Output {
-			return false
+			s.usageConflicts[3], s.counters.Output = true, nil
+		} else {
+			s.counters.Output = n
 		}
-		s.counters.Output = n
 	}
-	if delta {
+	if delta && !s.usageConflicts[3] {
 		s.finalOutput = usage.Output
 	}
-	return true
+	if s.usageConflicts[3] {
+		s.finalOutput = nil
+	}
 }
 
 func (s *messagesStream) usage() (*Usage, error) {
-	if s.counters.Input == nil || s.finalOutput == nil {
-		return nil, nil
+	var aggregate *int64
+	if s.counters.Input != nil && !s.usageConflicts[1] && !s.usageConflicts[2] {
+		n := *s.counters.Input
+		aggregate = &n
 	}
-	prompt, completion := *s.counters.Input, *s.finalOutput
 	details := make(map[string]int64, 2)
 	for name, count := range map[string]*int64{"cached_tokens": s.counters.CacheRead, "cache_write_tokens": s.counters.CacheWrite} {
 		if count != nil {
-			if *count > math.MaxInt64-prompt {
-				return nil, ErrResponse
+			if aggregate != nil {
+				if *count > math.MaxInt64-*aggregate {
+					aggregate = nil
+				} else {
+					*aggregate += *count
+				}
 			}
-			prompt += *count
 			details[name] = *count
 		}
 	}
-	if completion > math.MaxInt64-prompt {
-		return nil, ErrResponse
+	if aggregate == nil && s.counters.Input == nil && s.finalOutput == nil && len(details) == 0 {
+		return nil, nil
 	}
-	u := &Usage{PromptTokens: prompt, CompletionTokens: completion, TotalTokens: prompt + completion}
+	u := newUsage(aggregate, s.finalOutput, nil)
+	if u == nil {
+		return nil, nil
+	}
+	u.UncachedPrompt = s.counters.Input
 	u.Raw, _ = json.Marshal(struct {
 		*Usage
 		Details map[string]int64 `json:"prompt_tokens_details,omitempty"`
