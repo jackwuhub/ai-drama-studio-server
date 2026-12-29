@@ -21,7 +21,7 @@ var taskLimits = map[taskKind]int{
 }
 
 func (k taskKind) retryKind() taskKind {
-	if k == taskBilling {
+	if k == taskBilling || k == taskBillingFailed {
 		return taskBillingFailed
 	}
 	return taskProcessingFailed

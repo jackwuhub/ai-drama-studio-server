@@ -355,22 +355,6 @@ func (s *Service) reconcileXiaoxiaoStatement(ctx context.Context, owner string, 
 			err = s.xiaoxiaoStatus.verify(query, panel, t.QuotaPerCNY)
 			if err == nil {
 				exact, err = panel.BillingConsumption(query, d.RequestID, d.Model)
-				if errors.Is(err, xiaoxiao.ErrBillingEvidenceNotFound) && d.Status == string(Failed) {
-					var closed bool
-					closeErr := s.updateDispatch(ctx, func(r repository) error {
-						var saveErr error
-						closed, saveErr = r.closeUnbilledSubmission(ctx, owner, d)
-						return saveErr
-					})
-					if closeErr != nil {
-						cancel()
-						return closeErr
-					}
-					if closed {
-						cancel()
-						return nil
-					}
-				}
 			}
 		}
 		cancel()

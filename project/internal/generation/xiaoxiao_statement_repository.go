@@ -13,70 +13,13 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// closeUnbilledSubmission is called only after a successful exact panel lookup
-// returned no consumption record. Absence at this time is not proof of no
-// upstream cost. Keep the original request and an audit record for later review.
-func (r repository) closeUnbilledSubmission(ctx context.Context, owner string, d dispatchRecord) (bool, error) {
-	if err := r.lockXiaoxiaoOwner(ctx, owner); err != nil {
-		return false, err
-	}
-	var callID string
-	var heldText string
-	err := r.tx.QueryRow(ctx, `SELECT c.id::text,j.reserved_points::text FROM public.generation_jobs j
-	 JOIN public.upstream_calls c ON c.job_id=j.id AND c.sequence_no=1
-	 WHERE j.id=$1 AND j.user_id=$2 AND c.id=$3
-	 AND j.status='failed' AND j.error_code IN ('UPSTREAM_BAD_GATEWAY','upstream_rejected') AND j.reservation_id IS NULL
-	 AND j.charged_points=0 AND j.refunded_points=0 AND j.due_points IS NULL
-	 AND j.result_reference IS NULL AND j.task_completed_at IS NULL
-	 AND c.provider='xiaoxiao' AND c.credential_scope='channel:xiaoxiao'
-	 AND c.request_fingerprint=j.request_fingerprint
-	 AND c.status='failed' AND c.reconciliation_status='pending'
-	 AND c.upstream_request_id=$4 AND c.upstream_model_id=$5
-	 AND NULLIF(c.upstream_task_id,'') IS NULL AND NULLIF(j.upstream_task_id,'') IS NULL
-	 AND COALESCE(NULLIF(j.upstream_request_id,''),c.upstream_request_id)=c.upstream_request_id
-	 AND c.observed_result IS NULL AND c.inline_result IS NULL AND c.consume_raw=0 AND c.refund_raw=0
-	 AND c.completed_at <= statement_timestamp()-interval '30 minutes'
-	 AND NOT EXISTS (SELECT 1 FROM public.usage_records u WHERE u.job_id=j.id)
-	 AND NOT EXISTS (SELECT 1 FROM public.xiaoxiao_statement_confirmations f WHERE f.call_id=c.id)
-	 AND NOT EXISTS (SELECT 1 FROM public.wallet_ledger l WHERE l.user_id=j.user_id AND l.source_id=j.id AND l.entry_type<>'generation_reserve')
-	 AND NOT EXISTS (SELECT 1 FROM public.unconfirmed_submission_checks a WHERE a.call_id=c.id
-	   AND (a.matched_at IS NOT NULL OR a.consume_amount IS NOT NULL OR a.refund_amount IS NOT NULL))
-	 FOR UPDATE OF j,c`, d.JobID, owner, d.CallID, d.RequestID, d.Model).Scan(&callID, &heldText)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	held, err := wallet.ParseAmount(heldText)
-	if err != nil {
-		return false, err
-	}
-	if err = wallet.ReleasePostpayTx(ctx, r.tx, owner, d.JobID, held); err != nil {
-		return false, err
-	}
-	if held.Sign() > 0 {
-		if _, err = r.tx.Exec(ctx, `UPDATE public.generation_jobs SET reserved_points=0,updated_at=clock_timestamp() WHERE id=$1`, d.JobID); err != nil {
-			return false, err
-		}
-	}
-	if _, err = r.tx.Exec(ctx, `UPDATE public.upstream_calls SET reconciliation_status='not_required' WHERE id=$1`, callID); err != nil {
-		return false, err
-	}
-	_, err = r.tx.Exec(ctx, `INSERT INTO public.audit_events
-	 (id,actor_type,action,resource_type,resource_id,outcome,metadata)
-	 VALUES(gen_random_uuid(),'system','generation.billing_wait_closed','generation_job',$1,'succeeded',
-	 jsonb_build_object('reason','failed_submission_no_matching_bill_after_30_minutes',
-	   'upstream_cost_verified',false,'wallet_changed',$2::boolean))`, d.JobID, held.Sign() > 0)
-	return err == nil, err
-}
-
 func (r repository) claimXiaoxiaoStatement(ctx context.Context, owner string, d dispatchRecord) (claimed, confirmed bool, err error) {
 	// This short, call-only claim throttles the panel lookup, not response
 	// billing. Never hold it (or an owner/settlement lock) across network I/O.
 	err = r.tx.QueryRow(ctx, `UPDATE public.upstream_calls c SET xiaoxiao_statement_checked_at=statement_timestamp()
 	 FROM public.generation_jobs j WHERE j.id=$1 AND j.user_id=$2 AND c.id=$3 AND c.job_id=j.id AND c.sequence_no=1
 	 AND (j.status IN ('running','submit_unknown','settlement_pending','succeeded') OR (j.status='failed' AND (j.error_code='DELIVERY_DEADLINE_EXCEEDED' OR c.status='failed'))) AND c.xiaoxiao_statement_quota_per_cny IS NOT NULL
+	 AND j.error_code IS DISTINCT FROM 'DELIVERY_TIMEOUT_SETTLEMENT_ABORTED'
 	 AND c.reconciliation_status<>'not_required'
 	 AND NOT (EXISTS (SELECT 1 FROM public.wallet_ledger l WHERE l.user_id=j.user_id AND l.source_id=j.id AND l.entry_type='generation_charge')
 	 AND EXISTS (SELECT 1 FROM public.xiaoxiao_statement_confirmations f WHERE f.call_id=c.id))
@@ -121,6 +64,7 @@ func (r repository) lockXiaoxiaoSettlement(ctx context.Context, owner string, d 
 	 LEFT JOIN public.price_versions p ON `+dispatchPriceJoinSQL+`
 	 WHERE j.id=$1 AND j.user_id=$2 AND c.id=$3 AND (j.status IN ('running','submit_unknown','settlement_pending','succeeded') OR (j.status='failed' AND (j.error_code='DELIVERY_DEADLINE_EXCEEDED' OR c.status='failed'))) AND j.reservation_id IS NULL
 	 AND c.provider='xiaoxiao' AND c.credential_scope='channel:xiaoxiao' AND c.xiaoxiao_statement_quota_per_cny IS NOT NULL
+	 AND j.error_code IS DISTINCT FROM 'DELIVERY_TIMEOUT_SETTLEMENT_ABORTED'
 	 AND c.reconciliation_status<>'not_required'
 	 AND c.observed_result->>'operator_confirmed' IS DISTINCT FROM 'true'
 	 AND c.request_fingerprint=j.request_fingerprint

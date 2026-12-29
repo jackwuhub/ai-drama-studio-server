@@ -88,7 +88,28 @@ func (s *Service) runMonitoredReconciliation(ctx context.Context, logger *slog.L
 			},
 		})
 	}()
-	defer func() { cancelDeadlines(); <-deadlineDone }()
+
+	settlementDone := make(chan struct{})
+	go func() {
+		defer close(settlementDone)
+		tick := time.NewTicker(reconciliationInterval)
+		defer tick.Stop()
+		runReconciliationScheduler(deadlineCtx, tick.C, reconciliationScheduler{
+			executor: executor, kind: taskBillingFailed, concurrency: 20, capacity: reconciliationBatchSize, timeout: 15 * time.Second, monitor: billingMonitor,
+			scan: func(ctx context.Context, cursor string) (items []pendingDispatch, err error) {
+				err = s.updateDispatch(ctx, func(r repository) error {
+					var e error
+					items, e = r.pendingUnverifiedSettlementDeadlines(ctx, cursor)
+					return e
+				})
+				return
+			},
+			refresh: func(ctx context.Context, item pendingDispatch) error {
+				return s.updateDispatch(ctx, func(r repository) error { return r.finishUnverifiedSettlement(ctx, item) })
+			},
+		})
+	}()
+	defer func() { cancelDeadlines(); <-deadlineDone; <-settlementDone }()
 	monitor.Heartbeat(time.Now())
 	logger.Info("generation reconciliation worker started", "interval_seconds", reconciliationInterval.Seconds(),
 		"batch_size", deliveryQueryBatchSize, "concurrency", deliveryQueryConcurrency)
@@ -213,7 +234,7 @@ func (s *Service) startBillingLanes(ctx context.Context, logger *slog.Logger, mo
 				refresh: func(ctx context.Context, item pendingDispatch) error {
 					_, err := s.refreshDispatch(ctx, item.UserID, "", dispatchRecord{JobID: item.JobID}, lane)
 					if errors.Is(err, upstream.ErrUnreconciled) || errors.Is(err, upstream.ErrUsageRateLimited) {
-						return nil
+						return err
 					}
 					if err != nil && ctx.Err() == nil && !errors.Is(err, ErrEvidence) {
 						monitor.RecordError(workermetrics.ErrorWorkerTaskFailed, time.Now())

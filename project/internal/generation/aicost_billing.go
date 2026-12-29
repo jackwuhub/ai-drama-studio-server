@@ -217,7 +217,7 @@ func (s *Service) startAICostBillingLanes(ctx context.Context, logger *slog.Logg
 				refresh: func(ctx context.Context, item pendingDispatch) error {
 					err := s.refreshAICostBilling(ctx, item, final)
 					if errors.Is(err, upstream.ErrUnreconciled) || errors.Is(err, upstream.ErrUsageRateLimited) {
-						return nil
+						return err
 					}
 					if err != nil && ctx.Err() == nil {
 						monitor.RecordError(workermetrics.ErrorWorkerTaskFailed, time.Now())
