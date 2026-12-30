@@ -1,3 +1,4 @@
+import { assertReadableSelectPopup } from './select-popup-assertions.mjs'
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
@@ -41,6 +42,9 @@ try {
     for (const appearance of ['light', 'dark']) {
       const page = await browser.newPage({ viewport: { width, height: 800 } })
       await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/task-id-test?theme=${appearance}`)
+      await page.locator('.ant-select').nth(1).click()
+      await assertReadableSelectPopup(page)
+      await page.keyboard.press('Escape')
       const input = page.getByLabel('任务 ID', { exact: true })
       await input.fill('00000000-0000-4000-8000-000000000123')
       await input.press('Enter')

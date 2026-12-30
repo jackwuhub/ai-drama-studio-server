@@ -1,3 +1,4 @@
+import { assertReadableSelectPopup } from './select-popup-assertions.mjs'
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
@@ -8,7 +9,7 @@ const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_MODUL
 const root = fileURLToPath(new URL('..', import.meta.url))
 const fixture = `
 import { createApp, h, reactive } from 'vue'
-import Antd, { ConfigProvider, theme } from 'ant-design-vue'
+import Antd, { ConfigProvider, Select, theme } from 'ant-design-vue'
 import 'ant-design-vue/dist/reset.css'
 import '/src/styles/app.css'
 import '/src/styles/liquid-glass.css'
@@ -33,7 +34,7 @@ const state = reactive({
     created_at:new Date().toISOString(),updated_at:new Date().toISOString(),result_expires_at:new Date(Date.now()+120000).toISOString()
   } : null,
 })
-createApp({render:()=>h(ConfigProvider,{componentSize:'small',theme:{algorithm:dark ? theme.darkAlgorithm : theme.defaultAlgorithm}},()=>h(Page,{state}))}).use(Antd).mount('#app')
+createApp({render:()=>h(ConfigProvider,{componentSize:'small',theme:{algorithm:dark ? theme.darkAlgorithm : theme.defaultAlgorithm}},()=>h('div',[h(Page,{state}),h(Select,{class:'long-select',dropdownMatchSelectWidth:false,options:[{value:'long',label:'超长选项文字用于检查窄屏换行和完整显示'.repeat(12)}]})]))}).use(Antd).mount('#app')
 `
 let server, browser
 try {
@@ -60,6 +61,7 @@ try {
     await page.getByText('1080p · 16:9 · 10 秒',{exact:true}).waitFor()
     assert.equal(await page.locator('.task-filters').count(),0)
     await page.locator('.ant-select').filter({has:page.locator('#generation-status-filter')}).click()
+    await assertReadableSelectPopup(page)
     await page.getByText('可下载',{exact:true}).click()
     await page.locator('.ant-select').filter({has:page.locator('#generation-status-filter')}).click()
     await page.getByText('未完成',{exact:true}).click()
@@ -67,6 +69,9 @@ try {
     await page.locator('.ant-select-item-option').getByText('图片',{exact:true}).click()
     assert.equal(await page.locator('.ant-select-selection-item').count(),2)
     await page.waitForFunction(()=>document.documentElement.scrollWidth <= innerWidth)
+    await page.locator('.long-select').click()
+    await assertReadableSelectPopup(page)
+    await page.keyboard.press('Escape')
     await page.clock.install()
     await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/filter-test?theme=${theme}&expiry=1`)
     const result = page.getByRole('dialog').filter({hasText:'任务详情'})

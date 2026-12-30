@@ -356,7 +356,7 @@ function prepareAnother() {
 
       <div v-if="!blocker && !attempt && modes.length > 1" class="test-mode">
         <label for="operator-model-test-mode">测试方式</label>
-        <a-select id="operator-model-test-mode" v-model:value="mode" :disabled="checkingModes || storageBlocked"
+        <a-select :dropdown-match-select-width="false" id="operator-model-test-mode" v-model:value="mode" :disabled="checkingModes || storageBlocked"
           :options="capabilities.map(item => ({ value: item.id, label: item.label || configuredModeLabels[item.id] }))" />
       </div>
       <p v-if="!blocker && !attempt && selectedRoute">将测试的接口：<code>{{ selectedRoute.method }} {{ selectedRoute.path }}</code></p>

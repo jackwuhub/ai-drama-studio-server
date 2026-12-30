@@ -1,3 +1,4 @@
+import { assertReadableSelectPopup } from './select-popup-assertions.mjs'
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
@@ -52,6 +53,9 @@ try {
   const go=async name=>page.goto(`http://127.0.0.1:${server.httpServer.address().port}/point-test?theme=${theme}&page=${name}`)
   await go('points')
   await page.getByText('P-ABCDEFGHIJ').waitFor()
+  await page.locator('.ant-select').first().click()
+  await assertReadableSelectPopup(page)
+  await page.keyboard.press('Escape')
   await page.getByRole('button',{name:'生成兑换码'}).click()
   await page.getByPlaceholder('最多六位小数').fill('12.5')
   await page.locator('.ant-modal-footer .ant-btn-primary').click()

@@ -47,8 +47,8 @@ function serviceName(value: string) {
       <strong>示例 · 约 100 万 Token</strong>
       <p class="muted">每次 {{ amount(preview.example.inputTokens) }} 输入 + {{ amount(preview.example.outputTokens) }} 输出，无缓存。AICost 上游金额按人民币元计，不换汇；示例不代表实际结算。</p>
       <div class="scenario">
-        <div class="scenario-field">上下文 <a-select v-model:value="branch" size="small" aria-label="上下文档位"><a-select-option value="lower">短档</a-select-option><a-select-option value="upper">长档</a-select-option></a-select></div>
-        <div class="scenario-field">服务档位 <a-select v-model:value="serviceTier" size="small" aria-label="服务档位"><a-select-option value="">默认</a-select-option><a-select-option v-for="tier in preview.serviceTiers" :key="tier.value" :value="tier.value">{{ serviceName(tier.value) }} · {{ amount(tier.multiplier) }}×</a-select-option></a-select></div>
+        <div class="scenario-field">上下文 <a-select :dropdown-match-select-width="false" v-model:value="branch" size="small" aria-label="上下文档位"><a-select-option value="lower">短档</a-select-option><a-select-option value="upper">长档</a-select-option></a-select></div>
+        <div class="scenario-field">服务档位 <a-select :dropdown-match-select-width="false" v-model:value="serviceTier" size="small" aria-label="服务档位"><a-select-option value="">默认</a-select-option><a-select-option v-for="tier in preview.serviceTiers" :key="tier.value" :value="tier.value">{{ serviceName(tier.value) }} · {{ amount(tier.multiplier) }}×</a-select-option></a-select></div>
       </div>
       <p class="muted">以 {{ amount(preview.threshold) }} Token 为上下文分档点。本例按 {{ amount(preview.example.repetitions) }} 次请求折算至 {{ amount(preview.example.totalTokens) }} Token；不同分组、上下文与服务档位结果不同。</p>
       <table class="tiered-table">

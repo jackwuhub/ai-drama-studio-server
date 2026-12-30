@@ -178,13 +178,13 @@ function closeReverse() {
         <a-col :xs="24" :sm="12" :xl="6"><a-form-item label="结束时间"><BusinessDatePicker v-model:value="state.rechargeFilters.to" show-time format="YYYY-MM-DD HH:mm" value-format="YYYY-MM-DDTHH:mm:ss" style="width:100%" /></a-form-item></a-col>
         <a-col :xs="24" :sm="12" :xl="3">
           <a-form-item label="来源">
-            <a-select v-if="state.paymentHistoryAvailable" v-model:value="source" @change="statusFilter = ''">
+            <a-select :dropdown-match-select-width="false" v-if="state.paymentHistoryAvailable" v-model:value="source" @change="statusFilter = ''">
               <a-select-option value="">全部</a-select-option>
               <a-select-option value="manual">人工充值</a-select-option>
               <a-select-option value="wechat">微信支付</a-select-option>
               <a-select-option value="point_code">充值码兑换</a-select-option>
             </a-select>
-            <a-select v-else v-model:value="state.rechargeFilters.source">
+            <a-select :dropdown-match-select-width="false" v-else v-model:value="state.rechargeFilters.source">
               <a-select-option value="">全部</a-select-option>
               <a-select-option value="manual">人工充值</a-select-option>
               <a-select-option value="point_code">充值码兑换</a-select-option>
@@ -193,7 +193,7 @@ function closeReverse() {
         </a-col>
         <a-col v-if="state.paymentHistoryAvailable" :xs="24" :sm="12" :xl="5">
           <a-form-item label="状态">
-            <a-select v-model:value="statusFilter">
+            <a-select :dropdown-match-select-width="false" v-model:value="statusFilter">
               <a-select-option value="">全部</a-select-option>
               <a-select-option v-for="(entry, value) in statuses" :key="value" :value="value" :disabled="source === 'wechat' && ['credited', 'reversed'].includes(value) || (source === 'manual' || source === 'point_code') && !['credited', 'reversed'].includes(value)">{{ entry.label }}</a-select-option>
             </a-select>

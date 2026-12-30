@@ -452,6 +452,13 @@ button, input, textarea, select { font: inherit; }
 .pro-content .filter-form .ant-form-item-control-input-content > .ant-select,
 .pro-content .filter-form .ant-form-item-control-input-content > .ant-picker,
 .pro-content .filter-form .ant-form-item-control-input-content > .ant-input { width: 100%; }
+/* Select popups are mounted under body. Keep long option labels readable
+   while limiting the popup to the available viewport. */
+.ant-select-dropdown { max-width: calc(100vw - 24px); }
+.ant-select-dropdown .ant-select-item-option-content {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .pro-content .ant-table-wrapper { min-width: 0; }
 .pro-content .ant-table-content { overflow-x: auto; scrollbar-width: thin; scrollbar-color: var(--pro-control-line) transparent; }
 .pro-content .ant-table-thead > tr > th { white-space: nowrap; }

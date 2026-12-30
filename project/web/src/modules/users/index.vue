@@ -49,7 +49,7 @@ defineProps<{ state: WorkspaceState }>()
       <a-divider>用户激活码</a-divider>
       <p class="muted">完整激活码保存在运营库存；有效会员续期按顺序排队。</p>
       <a-form layout="vertical" @submit.prevent="state.bindUserActivation">
-        <a-row :gutter="12" align="bottom"><a-col :xs="24" :sm="12"><a-form-item label="期限"><a-select v-model:value="state.userActivationDuration"><a-select-option value="1d">1 天</a-select-option><a-select-option value="7d">7 天</a-select-option><a-select-option value="1mo">1 个月</a-select-option><a-select-option value="1y">1 年</a-select-option></a-select></a-form-item></a-col>
+        <a-row :gutter="12" align="bottom"><a-col :xs="24" :sm="12"><a-form-item label="期限"><a-select :dropdown-match-select-width="false" v-model:value="state.userActivationDuration"><a-select-option value="1d">1 天</a-select-option><a-select-option value="7d">7 天</a-select-option><a-select-option value="1mo">1 个月</a-select-option><a-select-option value="1y">1 年</a-select-option></a-select></a-form-item></a-col>
         <a-col :xs="24" :sm="12"><a-form-item><a-button type="primary" html-type="submit" :loading="state.busy">生成并绑定</a-button></a-form-item></a-col></a-row>
       </a-form>
       <a-alert v-if="state.boundActivationCode" type="success" show-icon class="fresh-secret"><template #message>完整激活码已保存至运营库存，请安全保管</template><template #description><CredentialValue :value="state.boundActivationCode" label="完整激活码" /></template></a-alert>

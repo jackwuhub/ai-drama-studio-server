@@ -131,7 +131,7 @@ onScopeDispose(clearPreview)
         <div class="task-toolbar-filters">
           <div class="task-field">
             <label class="muted" for="generation-type-filter">任务类型</label>
-            <a-select id="generation-type-filter" class="generation-type-select" :value="state.generationType" :disabled="state.busy" @change="state.selectGenerationType">
+            <a-select :dropdown-match-select-width="false" id="generation-type-filter" class="generation-type-select" :value="state.generationType" :disabled="state.busy" @change="state.selectGenerationType">
               <a-select-option value="">全部</a-select-option>
               <a-select-option value="image">图片</a-select-option>
               <a-select-option value="video">视频</a-select-option>
@@ -139,7 +139,7 @@ onScopeDispose(clearPreview)
           </div>
           <div class="task-field">
             <label class="muted" for="generation-status-filter">任务状态</label>
-            <a-select id="generation-status-filter" class="generation-type-select" :value="activeFilter" :disabled="state.busy" @change="selectFilter">
+            <a-select :dropdown-match-select-width="false" id="generation-status-filter" class="generation-type-select" :value="activeFilter" :disabled="state.busy" @change="selectFilter">
               <a-select-option v-for="filter in filters" :key="filter.key" :value="filter.key">{{ filter.label }}</a-select-option>
             </a-select>
           </div>

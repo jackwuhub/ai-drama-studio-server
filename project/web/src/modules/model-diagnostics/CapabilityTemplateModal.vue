@@ -1039,7 +1039,7 @@ defineExpose({ pricingTemplate: template, save, canSave, canTest, currentTestTem
             <template v-for="input in [activeInput(name)]" :key="name">
               <a-switch size="small" :checked="!!input" :aria-label="`启用${inputLabels[name]}`" :disabled="busy || lockedField(name)" @change="(checked: boolean) => commonToggle(name, checked)" />
               <div v-if="input" class="common-controls">
-                    <a-select v-if="!platformConfigured && current.id === 'image_generation' && name === 'images'"
+                    <a-select :dropdown-match-select-width="false" v-if="!platformConfigured && current.id === 'image_generation' && name === 'images'"
                    :value="input.required ? 'required' : 'optional'" aria-label="参考图片必填设置" :disabled="busy"
                    :options="[{ value: 'optional', label: '选填' }, { value: 'required', label: '必填' }]"
                    @change="(value: string) => input.required = value === 'required'" />
@@ -1090,9 +1090,9 @@ defineExpose({ pricingTemplate: template, save, canSave, canTest, currentTestTem
                     :disabled="busy" @change="(value: number | string | null) => setNumericBound(field, key, value)" />
                 </label>
               </div>
-               <a-select v-if="(!xiaoxiaoModelId || unrestrictedEditor) && field.type === 'boolean'" class="common-default" :value="field.default === true ? 'true' : field.default === false ? 'false' : undefined" :aria-label="`${label}默认值`" :disabled="busy" allow-clear placeholder="默认值" :options="[{ value: 'true', label: '开启' }, { value: 'false', label: '关闭' }]" @change="(value: string | undefined) => field.default = value === undefined ? undefined : value === 'true'" />
+               <a-select :dropdown-match-select-width="false" v-if="(!xiaoxiaoModelId || unrestrictedEditor) && field.type === 'boolean'" class="common-default" :value="field.default === true ? 'true' : field.default === false ? 'false' : undefined" :aria-label="`${label}默认值`" :disabled="busy" allow-clear placeholder="默认值" :options="[{ value: 'true', label: '开启' }, { value: 'false', label: '关闭' }]" @change="(value: string | undefined) => field.default = value === undefined ? undefined : value === 'true'" />
                <div v-if="commonChoiceField(field)" class="parameter-choices">
-                 <a-select class="common-choice-select" :mode="canAddCommonOption(name) ? 'tags' : 'multiple'" :open="false" :show-search="canAddCommonOption(name)"
+                 <a-select :dropdown-match-select-width="false" class="common-choice-select" :mode="canAddCommonOption(name) ? 'tags' : 'multiple'" :open="false" :show-search="canAddCommonOption(name)"
                    @mousedown.capture="canAddCommonOption(name) && !busy && focusChoiceInput($event)"
                    :value="choices(field).map(String)" :aria-label="`${label}选项`"
                    :disabled="busy || fixedVideoOption(field)" placeholder="选择或输入选项"
@@ -1107,7 +1107,7 @@ defineExpose({ pricingTemplate: template, save, canSave, canTest, currentTestTem
                  </div>
                  <div v-else-if="(!xiaoxiaoModelId || unrestrictedEditor) && choices(field).length" class="parameter-default">
                  <span class="muted">默认值</span>
-                 <a-select class="common-default" :value="field.default as string | number | undefined" :aria-label="`${label}默认值`" :disabled="busy" allow-clear placeholder="默认值" :options="choices(field).map(value => ({ value, label: choiceLabel(name, value) }))" @change="(value: string | number | undefined) => setCommonDefault(field, value)" />
+                 <a-select :dropdown-match-select-width="false" class="common-default" :value="field.default as string | number | undefined" :aria-label="`${label}默认值`" :disabled="busy" allow-clear placeholder="默认值" :options="choices(field).map(value => ({ value, label: choiceLabel(name, value) }))" @change="(value: string | number | undefined) => setCommonDefault(field, value)" />
                  </div>
                  <div v-else-if="(!xiaoxiaoModelId || unrestrictedEditor) && numeric(field)" class="parameter-default">
                  <span class="muted">默认值</span>
@@ -1132,12 +1132,12 @@ defineExpose({ pricingTemplate: template, save, canSave, canTest, currentTestTem
             <a-form layout="vertical" :disabled="busy">
               <div class="settings-grid">
                 <a-form-item label="配置名称"><a-input v-model:value="current.label" /></a-form-item>
-                <a-form-item label="请求适配器"><a-select :value="current.adapter" :options="adapterOptions" :disabled="!!pilot || !!saveConfiguration && !createConfiguration" @change="setAdapter" /></a-form-item>
+                <a-form-item label="请求适配器"><a-select :dropdown-match-select-width="false" :value="current.adapter" :options="adapterOptions" :disabled="!!pilot || !!saveConfiguration && !createConfiguration" @change="setAdapter" /></a-form-item>
                 <a-form-item v-if="xiaoxiaoVideo && supportsMediaTransport(current)" label="发送给上游的素材方式">
                   <span>临时 HTTPS 链接（固定）</span>
                 </a-form-item>
                 <a-form-item v-else-if="supportsMediaTransport(current)" label="发送给上游的素材方式">
-                  <a-select :value="current.media_input_transport ?? 'multipart'" :options="mediaTransportOptions" @change="setMediaTransport" />
+                  <a-select :dropdown-match-select-width="false" :value="current.media_input_transport ?? 'multipart'" :options="mediaTransportOptions" @change="setMediaTransport" />
                 </a-form-item>
               </div>
                 <p v-if="current.id === 'video_upscale'" class="muted">视频超分固定使用临时 HTTPS 链接。</p>

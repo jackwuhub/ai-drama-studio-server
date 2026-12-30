@@ -113,7 +113,7 @@ const taskTypes: Record<string, string> = { text: '文本', image: '图片', ima
       <a-row :gutter="12" align="bottom">
         <a-col :xs="24" :sm="12" :lg="6">
           <a-form-item label="模型">
-            <a-select v-model:value="state.consumptionModel" :options="modelOptions" show-search option-filter-prop="label" allow-clear placeholder="全部模型" aria-label="筛选模型">
+            <a-select :dropdown-match-select-width="false" v-model:value="state.consumptionModel" :options="modelOptions" show-search option-filter-prop="label" allow-clear placeholder="全部模型" aria-label="筛选模型">
               <template #option="{ model, label }">
                 <span class="model-filter-label"><ModelIcon :model-id="model" size="small" /><span>{{ label }}</span></span>
               </template>
@@ -123,7 +123,7 @@ const taskTypes: Record<string, string> = { text: '文本', image: '图片', ima
             </a-select>
           </a-form-item>
         </a-col>
-        <a-col :xs="24" :sm="12" :lg="4"><a-form-item label="任务类型"><a-select v-model:value="state.consumptionType" allow-clear placeholder="全部类型"><a-select-option value="text">文本</a-select-option><a-select-option value="image">图片</a-select-option><a-select-option value="video">视频</a-select-option></a-select></a-form-item></a-col>
+        <a-col :xs="24" :sm="12" :lg="4"><a-form-item label="任务类型"><a-select :dropdown-match-select-width="false" v-model:value="state.consumptionType" allow-clear placeholder="全部类型"><a-select-option value="text">文本</a-select-option><a-select-option value="image">图片</a-select-option><a-select-option value="video">视频</a-select-option></a-select></a-form-item></a-col>
         <a-col :xs="24" :sm="12" :lg="5"><a-form-item label="开始时间"><BusinessDatePicker v-model:value="state.consumptionFrom" show-time format="YYYY-MM-DD HH:mm" value-format="YYYY-MM-DDTHH:mm:ss" style="width:100%" /></a-form-item></a-col>
         <a-col :xs="24" :sm="12" :lg="5"><a-form-item label="结束时间"><BusinessDatePicker v-model:value="state.consumptionTo" show-time format="YYYY-MM-DD HH:mm" value-format="YYYY-MM-DDTHH:mm:ss" style="width:100%" /></a-form-item></a-col>
         <a-col :xs="24" :sm="12" :lg="4"><a-form-item><a-button type="primary" html-type="submit" :loading="state.busy">查询</a-button></a-form-item></a-col>

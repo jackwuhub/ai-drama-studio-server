@@ -159,7 +159,7 @@ function continueConfiguration() {
       <a-alert v-if="aicost && snapshotStatus === 'pending'" type="info" show-icon message="首次目录同步尚未完成，可以稍后重新读取快照。" />
       <a-alert v-if="(xiaoxiao || aicost) && !offeringsLoaded && !busy" type="warning" show-icon message="未能读取平台上架状态，暂不能选择模型。" />
       <div class="picker-filters">
-        <a-select aria-label="渠道" placeholder="选择渠道" :value="selectedChannel?.id" :options="channels.map(item => ({ label: isAICostChannel(item) && !isConfiguredAICost(item) ? item.name + '（未配置凭据）' : item.name, value: item.id, disabled: isAICostChannel(item) && !isConfiguredAICost(item) }))" :disabled="busy" @change="chooseChannel" />
+        <a-select :dropdown-match-select-width="false" aria-label="渠道" placeholder="选择渠道" :value="selectedChannel?.id" :options="channels.map(item => ({ label: isAICostChannel(item) && !isConfiguredAICost(item) ? item.name + '（未配置凭据）' : item.name, value: item.id, disabled: isAICostChannel(item) && !isConfiguredAICost(item) }))" :disabled="busy" @change="chooseChannel" />
         <a-input v-model:value="search" aria-label="搜索可添加的模型" :placeholder="aicost ? '搜索候选模型 ID' : '搜索或输入模型 ID'" :maxlength="200" allow-clear />
         <a-button v-if="aicost && (error || !offeringsLoaded)" :disabled="busy" @click="run(loadModels)">重试</a-button>
         <a-button v-else-if="aicost && snapshotStatus === 'pending'" :disabled="busy" @click="run(loadModels)">重新读取</a-button>

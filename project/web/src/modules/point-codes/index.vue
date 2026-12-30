@@ -63,7 +63,7 @@ onScopeDispose(() => controller.abort())
 <template>
   <a-card title="积分兑换码">
     <template #extra><a-space wrap>
-      <a-select v-model:value="filter" :options="[{value:'all',label:'全部'},{value:'redeemed',label:'已兑换'},{value:'unused',label:'未兑换'}]" aria-label="导出范围" />
+      <a-select :dropdown-match-select-width="false" v-model:value="filter" :options="[{value:'all',label:'全部'},{value:'redeemed',label:'已兑换'},{value:'unused',label:'未兑换'}]" aria-label="导出范围" />
       <a-button :loading="busy" @click="download">下载 Excel</a-button>
       <a-button type="primary" :disabled="busy" @click="error = ''; open = true">生成兑换码</a-button>
     </a-space></template>
@@ -83,7 +83,7 @@ onScopeDispose(() => controller.abort())
   <a-modal :open="open" title="生成兑换码" :mask-closable="false" :confirm-loading="busy" @ok="create" @cancel="open = false; error = ''">
     <a-form layout="vertical" @submit.prevent="create">
       <a-form-item label="每码积分"><a-input v-model:value="points" placeholder="最多六位小数" /></a-form-item>
-      <a-form-item label="有效期"><a-select v-model:value="duration" :options="durations" /></a-form-item>
+      <a-form-item label="有效期"><a-select :dropdown-match-select-width="false" v-model:value="duration" :options="durations" /></a-form-item>
       <a-form-item label="生成数量"><a-input-number v-model:value="count" :min="1" :max="1000" :precision="0" /></a-form-item>
       <a-alert v-if="error" class="form-error" type="error" :message="error" show-icon />
     </a-form>

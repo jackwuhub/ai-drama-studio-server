@@ -248,7 +248,7 @@ const invalidMediaRates = computed(() => props.rule.media_prices?.rows.some(row 
       <div class="price-settings">
         <a-form-item label="计费单位" html-for="platform-price-unit">
           <span v-if="modelType === 'image'">{{ rule.unit === 'image' ? '按张（原多张规则）' : '按次' }}</span>
-          <a-select v-else id="platform-price-unit" :value="rule.unit" :options="units" @update:value="updateUnit" />
+          <a-select :dropdown-match-select-width="false" v-else id="platform-price-unit" :value="rule.unit" :options="units" @update:value="updateUnit" />
         </a-form-item>
       </div>
       <section v-if="rule.media_prices" class="dimension-section">

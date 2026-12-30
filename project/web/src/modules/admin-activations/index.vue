@@ -66,7 +66,7 @@ onUnmounted(() => { exportRequest?.abort(); props.state.freshActivation = '' })
 </script>
 <template>
   <a-card title="运营激活码库存">
-    <template #extra><a-space wrap><a-select v-model:value="exportStatus" aria-label="导出范围" :options="[{value:'all',label:'全部'},{value:'redeemed',label:'已兑换'},{value:'unused',label:'未兑换'}]" /><a-button :loading="exporting" @click="exportCodes">下载 Excel</a-button><a-button type="primary" :disabled="state.busy" @click="createOpen = true">生成激活码</a-button></a-space></template>
+    <template #extra><a-space wrap><a-select :dropdown-match-select-width="false" v-model:value="exportStatus" aria-label="导出范围" :options="[{value:'all',label:'全部'},{value:'redeemed',label:'已兑换'},{value:'unused',label:'未兑换'}]" /><a-button :loading="exporting" @click="exportCodes">下载 Excel</a-button><a-button type="primary" :disabled="state.busy" @click="createOpen = true">生成激活码</a-button></a-space></template>
     <p class="muted">有完整内容的激活码直接显示；原文不可找回的记录仅显示前缀。可按状态下载 Excel，请妥善保存。</p>
     <a-table :data-source="state.operatorCodes" :loading="state.busy && !state.operatorCodes.length" :pagination="false" row-key="ID" :scroll="state.operatorCodes.length ? { x: 918 } : undefined" table-layout="fixed">
       <template #emptyText>{{ state.busy ? '正在读取…' : '暂无激活码记录' }}</template>
@@ -86,7 +86,7 @@ onUnmounted(() => { exportRequest?.abort(); props.state.freshActivation = '' })
     </template>
     <a-form v-else layout="vertical" @submit.prevent="createBatch">
       <p>选择会员有效期和生成数量。</p>
-      <a-form-item label="有效期"><a-select v-model:value="state.activationDuration" :disabled="state.busy"><a-select-option v-for="(label, duration) in durationLabel" :key="duration" :value="duration">{{ label }}</a-select-option></a-select></a-form-item>
+      <a-form-item label="有效期"><a-select :dropdown-match-select-width="false" v-model:value="state.activationDuration" :disabled="state.busy"><a-select-option v-for="(label, duration) in durationLabel" :key="duration" :value="duration">{{ label }}</a-select-option></a-select></a-form-item>
       <a-form-item label="生成数量" :validate-status="countError ? 'error' : undefined" :help="countError || undefined"><a-input-number v-model:value="count" :min="1" :max="1000" :precision="0" /></a-form-item>
       <a-space><a-button :disabled="creating" @click="closeCreate">取消</a-button><a-button type="primary" html-type="submit" :loading="creating">生成激活码</a-button></a-space>
     </a-form>
