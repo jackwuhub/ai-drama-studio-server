@@ -19,10 +19,10 @@ type readQuerier interface {
 
 type readRepository struct{ q readQuerier }
 
-const manualRechargeHistorySQL = `SELECT r.id,'manual'::text AS source,r.points::text,r.created_at,v.recovered_points::text,
+const manualRechargeHistorySQL = `SELECT r.id,CASE WHEN r.source='point_code_recharge' THEN 'point_code' ELSE 'manual' END::text AS source,r.points::text,r.created_at,v.recovered_points::text,
  NULL::text AS package_name,NULL::bigint AS paid_fen,CASE WHEN v.recharge_id IS NULL THEN 'credited' ELSE 'reversed' END AS status,NULL::timestamptz AS expires_at
  FROM public.recharges r LEFT JOIN public.recharge_reversals v ON v.recharge_id=r.id
- WHERE r.user_id=$1 AND r.source='manual_recharge'`
+ WHERE r.user_id=$1 AND r.source IN ('manual_recharge','point_code_recharge')`
 
 const wechatRechargeHistorySQL = ` UNION ALL
  SELECT id,'wechat',points::text,created_at,NULL::text,package_name,

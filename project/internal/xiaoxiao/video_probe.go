@@ -7,6 +7,7 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"ai-drama-studio-server/internal/media"
@@ -59,6 +60,17 @@ func (c *Client) probedVideoContent(ctx context.Context, model, id string, legac
 	if err != nil {
 		return nil, ErrResponse
 	}
+	// The official origin can authenticate range requests. Only use the
+	// resumable path for a private staging writer and this fixed origin.
+	if parsed.Scheme == "https" && parsed.Host == "xiaoxiao.lat" && parsed.User == nil && media.HasVideoDestination(ctx) {
+		err := media.DownloadResumableVideo(ctx, func(work context.Context, index int, offset int64, etag string) (*http.Response, error) {
+			return c.openOfficialVideoRange(work, raw, offset, etag)
+		})
+		if errors.Is(err, media.ErrResultExpired) {
+			return nil, upstreammedia.ErrVideoResultExpired
+		}
+		return nil, err
+	}
 	probe := media.ProbeVideoStream
 	// Replace slow official requests while keeping five probes active.
 	if parsed.Scheme == "https" && parsed.Host == "xiaoxiao.lat" && parsed.User == nil {
@@ -105,4 +117,40 @@ func (c *Client) openOfficialVideo(ctx context.Context, raw string) (io.ReadClos
 		return nil, ErrResponse
 	}
 	return media.VideoDownloadBody(resp), nil
+}
+
+// openOfficialVideoRange never sends credentials to a redirect or another host.
+func (c *Client) openOfficialVideoRange(ctx context.Context, raw string, offset int64, etag string) (*http.Response, error) {
+	u, err := url.Parse(raw)
+	if c == nil || c.http == nil || err != nil || u.Scheme != "https" || u.Host != "xiaoxiao.lat" || u.User != nil || !validResultURL(raw) {
+		return nil, ErrResponse
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
+	if err != nil {
+		return nil, ErrResponse
+	}
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	req.Header.Set("Accept", "video/mp4")
+	req.Header.Set("Accept-Encoding", "identity")
+	if offset > 0 {
+		req.Header.Set("Range", "bytes="+strconv.FormatInt(offset, 10)+"-")
+		if etag != "" {
+			req.Header.Set("If-Range", etag)
+		}
+	}
+	client := *c.http
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, ErrTransport
+	}
+	if resp.StatusCode == http.StatusGone {
+		resp.Body.Close()
+		return nil, media.ErrResultExpired
+	}
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
+		resp.Body.Close()
+		return nil, ErrResponse
+	}
+	return resp, nil
 }

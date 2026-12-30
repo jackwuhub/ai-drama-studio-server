@@ -29,15 +29,19 @@ const money = (value: number | null) => value === null ? '–' : formatMoney(val
 </template>
 
 <style scoped>
-/* Keep a single package the same width as one in a full row. */
-.package-grid { display: grid; grid-template-columns: repeat(auto-fill, min(100%, 260px)); gap: 12px; }
-.package-option { display: grid; gap: 8px; padding: 14px; border: 1px solid var(--pro-line); border-radius: 9px; color: var(--pro-text); background: var(--pro-subtle); }
+.package-grid { display: flex; flex-wrap: wrap; gap: 12px; container-type: inline-size; }
+.package-option { display: grid; grid-template-rows: auto auto 1fr auto; flex: 1 1 100%; min-width: 0; gap: 8px; padding: 14px; border: 1px solid var(--pro-line); border-radius: 9px; color: var(--pro-text); background: var(--pro-subtle); }
+@container (min-width: 452px) { .package-option { flex-basis: calc((100% - 12px) / 2); } }
+@container (min-width: 684px) { .package-option { flex-basis: calc((100% - 24px) / 3); } }
+@container (min-width: 1380px) { .package-option { flex-basis: calc((100% - 60px) / 6); } }
 .package-option:hover { border-color: var(--pro-primary); }
 .package-name { color: var(--pro-muted); overflow-wrap: anywhere; }
 .package-points { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .package-points strong { font-size: 24px; line-height: 1.2; }
 .package-price { color: var(--pro-primary); font-size: 16px; font-variant-numeric: tabular-nums; font-weight: 650; }
-.package-breakdown { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 10px; align-items: baseline; margin: 0; }
+.package-breakdown { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, auto); gap: 6px 10px; align-content: start; align-items: baseline; margin: 0; }
+.package-breakdown dt, .package-breakdown dd { overflow-wrap: anywhere; }
 .package-breakdown dt { color: var(--pro-muted); }
 .package-breakdown dd { margin: 0; text-align: end; font-variant-numeric: tabular-nums; }
+.package-option :deep(.ant-btn) { min-width: 0; width: 100%; }
 </style>

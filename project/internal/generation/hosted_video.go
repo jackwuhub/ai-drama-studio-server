@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
+	"strings"
 	"time"
 
 	"ai-drama-studio-server/internal/media"
@@ -89,7 +91,16 @@ func (s *Service) hostVideoResult(ctx context.Context, owner, job string, observ
 			case <-timer.C:
 			}
 		}
-		work, cancel := context.WithTimeout(ctx, 3*time.Minute)
+		timeout := 3 * time.Minute
+		if strings.HasPrefix(observation.Reference, "xiaoxiao-video:") {
+			timeout = 8 * time.Minute
+		}
+		work, cancel := context.WithTimeout(ctx, timeout)
+		work = media.WithVideoProbeObserver(work, func(e media.VideoProbeEvent) {
+			if e.Stage == "sample" || e.Stage == "selected" || e.Stage == "slow_switch" || e.Stage == "interrupted" || e.Stage == "resumed" || e.Stage == "range_ignored" {
+				slog.Info("video download transfer", "job_id", job, "stage", e.Stage, "route", e.Route+1, "bytes", e.Bytes, "elapsed_ms", e.Elapsed.Milliseconds(), "bytes_per_second", float64(e.Bytes)/max(e.Elapsed.Seconds(), 0.000001))
+			}
+		})
 		if attempt > 0 {
 			s.cacheProgress(work, job, nil)
 		}

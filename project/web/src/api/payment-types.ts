@@ -17,7 +17,7 @@ export interface PaymentPackage extends PaymentPackageInput {
 export type PaymentOrderStatus = 'pending' | 'paid' | 'refunding' | 'partially_refunded' | 'refunded' | 'closed'
 
 export type RechargeHistoryItem = { id: string; points: string; created_at: string } & (
-  | { source: 'manual'; status: 'credited' | 'reversed'; recovered_points?: string }
+  | { source: 'manual' | 'point_code'; status: 'credited' | 'reversed'; recovered_points?: string }
   | { source: 'wechat'; status: PaymentOrderStatus; package_name: string; paid_fen?: number; expires_at: string }
 )
 

@@ -138,7 +138,7 @@ func TestInventoryProjectionAndExport(t *testing.T) {
 	if err := xml.Unmarshal(contents, &document); err != nil {
 		t.Fatal(err)
 	}
-	for i, want := range []string{"激活码", "000ABC1234", "00****", "ADS-historical", "XX****"} {
+	for i, want := range []string{"激活码", "000ABC1234", "000ABC", "ADS-historical", "HIDDEN"} {
 		if document.Rows[i].Cells[0].Text != want || document.Rows[i].Cells[0].Type != "inlineStr" {
 			t.Fatal("invalid code cell")
 		}
@@ -146,7 +146,7 @@ func TestInventoryProjectionAndExport(t *testing.T) {
 	if document.Rows[0].Cells[3].Text != "创建时间" || document.Rows[0].Cells[5].Text != "兑换时间" || document.Rows[2].Cells[5].Text != "2026-12-18 12:34:56" {
 		t.Fatal("workbook creation and redemption times must use UTC+8")
 	}
-	if document.Rows[2].Cells[2].Text != "已兑换" || document.Rows[4].Cells[2].Text != "已撤销" || document.Rows[1].Cells[3].Text != "2026-12-18 12:34:56" || bytes.Contains(contents, []byte("HIDDEN")) {
+	if document.Rows[2].Cells[2].Text != "已兑换" || document.Rows[4].Cells[2].Text != "已撤销" || document.Rows[1].Cells[3].Text != "2026-12-18 12:34:56" {
 		t.Fatal("workbook diverges from displayed inventory")
 	}
 }

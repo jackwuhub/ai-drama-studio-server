@@ -3,7 +3,7 @@ import { randomUUID } from '../shared/uuid.ts'
 import { businessFilterISO } from '../shared/business-time.ts'
 import type { PaymentApi, PaymentOrder, PaymentOrderFilters, PaymentPackage, PaymentPackageInput, PaymentRefund } from './payment-types.ts'
 import type {
-  ActivationCode, AdminGeneration, AdminGenerationClose, AdminGenerationFilters, AdminMediaDetail, AdminOverview, AdminOverviewAiPressure, AdminOverviewHistory, AdminOverviewLive, AdminOverviewTask, AdminOverviewTaskFilter, AdminRecharge, AdminRedemption,
+  ActivationCode, PointCode, AdminGeneration, AdminGenerationClose, AdminGenerationFilters, AdminMediaDetail, AdminOverview, AdminOverviewAiPressure, AdminOverviewHistory, AdminOverviewLive, AdminOverviewTask, AdminOverviewTaskFilter, AdminRecharge, AdminRedemption,
   AdminReferral, AdminReferralFilters, AdminUser, AdminUserDetail, AdminUserKeys, BoundActivation, ConsumptionPage,
   CreatedInviteCode, CreatedKey, Domain, Generation, GenerationListOptions, GenerationPage, GenerationRefund, GenerationSubmission, InviteCode, KeyJob, KeyModels, KeySummary, LoginResult,
   MediaGenerationInput, Membership, Model, ModelReviewGap, ModelUsage, OperatorCode, Page, PendingModelSnapshot, TextGenerationInput,
@@ -322,9 +322,16 @@ export class ApiClient implements PaymentApi {
   redeem(code: string) { return this.request('/activation-codes/redeem', 'POST', { code }) }
   createActivationCode(duration: string, key: string) { return this.request<ActivationCode>('/admin/activation-codes', 'POST', { duration }, true, key) }
   operatorCodes(cursor = '') { return this.request<Page<OperatorCode>>(`/admin/activation-codes?limit=20&cursor=${encodeURIComponent(cursor)}`) }
-  async exportOperatorCodes(signal?: AbortSignal) {
+  createActivationBatch(duration: string, count: number, key: string) { return this.request<{ items: ActivationCode[] }>('/admin/activation-codes', 'POST', { duration, count }, true, key) }
+  createPointCodes(points: string, duration: string, count: number, key: string) { return this.request<{ items: PointCode[] }>('/admin/point-codes', 'POST', { points, duration, count }, true, key) }
+  pointCode(id: string) { return this.request<{ code: string }>(`/admin/point-codes/${encodeURIComponent(id)}`, 'GET', undefined, true, undefined, undefined, 'no-store') }
+  pointCodes(cursor = '') { return this.request<Page<PointCode>>(`/admin/point-codes?limit=20&cursor=${encodeURIComponent(cursor)}`) }
+  redeemPoints(code: string) { return this.request<{ points: string }>('/point-codes/redeem', 'POST', { code }) }
+  async exportPointCodes(status: string, signal?: AbortSignal) { return this.exportCodes('point-codes', status, signal) }
+  async exportOperatorCodes(signal?: AbortSignal, status = 'all') { return this.exportCodes('activation-codes', status, signal) }
+  private async exportCodes(kind: 'point-codes' | 'activation-codes', status: string, signal?: AbortSignal) {
     const mime = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-    const response = await this.send('/admin/activation-codes/export', 'GET', undefined, true, undefined, mime, signal)
+    const response = await this.send(`/admin/${kind}/export${status === 'all' ? '' : `?status=${encodeURIComponent(status)}`}`, 'GET', undefined, true, undefined, mime, signal)
     if (response.headers.get('Content-Type')?.split(';')[0] !== mime) throw new ApiError('服务器未返回 Excel 文件', response.status)
     return response.blob()
   }

@@ -50,6 +50,19 @@ try {
     for (const mode of ['disabled','enabled','error']) {
       await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/recharge-test?theme=${theme}&mode=${mode}`)
       await page.getByText('人工充值',{exact:true}).first().waitFor()
+      const sources = await page.locator('.recharge-source').evaluateAll(elements => elements.map(element => {
+        const icon = element.querySelector('.anticon').getBoundingClientRect()
+        const label = element.lastElementChild.getBoundingClientRect()
+        const cell = element.closest('td').getBoundingClientRect()
+        return { iconTop: icon.top, iconBottom: icon.bottom, labelTop: label.top, labelBottom: label.bottom,
+          labelRight: label.right, cellRight: cell.right, whiteSpace: getComputedStyle(element).whiteSpace }
+      }))
+      assert.ok(sources.length > 0)
+      for (const source of sources) {
+        assert.equal(source.whiteSpace, 'nowrap')
+        assert.ok(source.iconTop < source.labelBottom && source.iconBottom > source.labelTop, 'icon and label share a line')
+        assert.ok(source.labelRight <= source.cellRight, 'label fits inside the source cell')
+      }
       if (mode === 'error') await page.getByText('微信支付订单加载失败').waitFor()
       else {
         await page.getByText('微信支付',{exact:true}).first().waitFor()

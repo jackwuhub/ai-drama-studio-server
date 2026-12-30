@@ -41,16 +41,21 @@ try {
     for (const theme of ['light','dark']) for (const mode of ['manual','disabled','mixed']) {
       await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/recharge-test?theme=${theme}&mode=${mode}`)
       await page.getByText('人工充值',{exact:true}).waitFor()
+      const sourceFits = await page.locator('.recharge-source').evaluateAll(elements => elements.every(element => {
+        const label = element.lastElementChild.getBoundingClientRect()
+        return getComputedStyle(element).whiteSpace === 'nowrap' && label.right <= element.closest('td').getBoundingClientRect().right
+      }))
+      assert.ok(sourceFits, 'recharge source labels fit inside their cells')
       if (mode !== 'manual') {
         await page.getByText('微信支付',{exact:true}).waitFor()
         assert.ok(await page.locator('.anticon-wechat').count() > 0)
       }
       assert.ok(await page.locator('.anticon-user').count() > 0)
       if(mode === 'mixed') {
-        await page.getByRole('columnheader',{name:'操作'}).waitFor()
+        await page.locator('th').filter({hasText:'操作'}).waitFor()
         await page.getByRole('button',{name:'继续支付'}).waitFor()
       } else {
-        assert.equal(await page.getByRole('columnheader',{name:'操作'}).count(),0)
+        assert.equal(await page.locator('th').filter({hasText:'操作'}).count(),0)
       }
       await page.waitForFunction(() => document.documentElement.scrollWidth <= innerWidth, null, { timeout: 3000 })
     }

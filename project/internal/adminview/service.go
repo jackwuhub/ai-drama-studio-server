@@ -173,7 +173,7 @@ func validateRechargeFilter(f RechargeFilter) error {
 	if f.Username != "" && !auth.ValidExistingAccount(f.Username) {
 		return ErrInvalid
 	}
-	if f.Source != "" && f.Source != "manual" && f.Source != "self" {
+	if f.Source != "" && f.Source != "manual" && f.Source != "self" && f.Source != "point_code" {
 		return ErrInvalid
 	}
 	if f.From != nil && f.To != nil && !f.From.Before(*f.To) {

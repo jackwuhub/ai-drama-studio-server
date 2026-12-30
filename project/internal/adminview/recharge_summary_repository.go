@@ -27,7 +27,7 @@ func (r poolReadRepository) rechargeSummary(ctx context.Context, f RechargeSumma
 			SELECT r.points, 0::numeric AS paid_fen
 			FROM public.recharges r JOIN public.users u ON u.id=r.user_id
 			LEFT JOIN public.recharge_reversals v ON v.recharge_id=r.id
-			WHERE ($2='' OR $2='manual') AND ($1='' OR u.account_normalized=lower($1))
+			WHERE ($2='' OR ($2='manual' AND r.source='manual_recharge') OR ($2='point_code' AND r.source='point_code_recharge')) AND ($1='' OR u.account_normalized=lower($1))
 			  AND ($3='' OR $3=CASE WHEN v.id IS NULL THEN 'credited' ELSE 'reversed' END)
 			  AND ($4='' OR strpos(lower(r.id::text),lower($4))>0)
 			  AND ($5::timestamptz IS NULL OR r.created_at >= $5)
@@ -52,7 +52,7 @@ func (s *Service) RechargeSummary(ctx context.Context, f RechargeSummaryFilter) 
 		return RechargeSummary{}, ErrInvalid
 	}
 	switch f.Source {
-	case "", "manual", "wechat":
+	case "", "manual", "wechat", "point_code":
 	default:
 		return RechargeSummary{}, ErrInvalid
 	}

@@ -50,6 +50,7 @@ const adminPages: Record<string, ReturnType<typeof defineAsyncComponent>> = {
   '用户管理': defineAsyncComponent(() => import('../modules/users/index.vue')),
   '充值记录': defineAsyncComponent(() => import('../modules/recharges/index.vue')),
   '积分套餐': defineAsyncComponent(() => import('../modules/recharges/Packages.vue')),
+  '积分兑换码': defineAsyncComponent(() => import('../modules/point-codes/index.vue')),
   '激活码': defineAsyncComponent(() => import('../modules/admin-activations/index.vue')),
   '邀请关系': defineAsyncComponent(() => import('../modules/admin-referrals/index.vue')),
   '生成任务': defineAsyncComponent(() => import('../modules/admin-generations/index.vue')),
@@ -106,6 +107,7 @@ const navigationIcons = {
   用户管理: TeamOutlined,
   邀请关系: NodeIndexOutlined,
   激活码: GiftOutlined,
+  积分兑换码: GiftOutlined,
   模型配置: SettingOutlined,
   客户端版本: DownloadOutlined,
 }
@@ -113,7 +115,7 @@ type NavigationGroup = { title: string; items: (keyof typeof navigationIcons)[] 
 const navigationGroups = computed<NavigationGroup[]>(() => state.admin
   ? [
       { title: '工作台', items: ['概览'] },
-      { title: '财务与积分', items: ['积分套餐', '充值记录'] },
+      { title: '财务与积分', items: ['积分套餐', '充值记录', '积分兑换码'] },
       { title: '用户与权限', items: ['用户管理', '邀请关系', '激活码'] },
       { title: '模型与执行', items: ['模型配置', '生成任务'] },
       { title: '产品管理', items: ['客户端版本'] },

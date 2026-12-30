@@ -30,6 +30,8 @@ function refundAttempt(id: string) {
 }
 const rechargeAttempt = new SensitiveAttempt()
 const activationAttempt = new SensitiveAttempt()
+const activationBatchAttempt = new SensitiveAttempt()
+const pointBatchAttempt = new SensitiveAttempt()
 const bindingAttempt = new SensitiveAttempt()
 const reversalAttempt = new SensitiveAttempt()
 const admin = props.domain === 'admin'
@@ -172,7 +174,7 @@ const upstreamChanges = ref<Awaited<ReturnType<typeof api.upstreamModelChanges>>
 let upstreamCatalogEpoch = 0
 let upstreamOfferingRefresh = 0
 const tabs = computed(() => admin
-  ? ['我的账户', '用户管理', '充值记录', '积分套餐', '激活码', '邀请关系', '生成任务', '模型配置', '客户端版本']
+  ? ['我的账户', '用户管理', '充值记录', '积分套餐', '积分兑换码', '激活码', '邀请关系', '生成任务', '模型配置', '客户端版本']
   : ['我的账户', '积分钱包', '购买积分', '我的充值记录', '邀请码', '模型目录', 'API Key', '生成任务'])
 const displayName = computed(() => String(profile.value?.account ?? profile.value?.username ?? account.value))
 watch(() => profile.value?.id, async (owner, _, onCleanup) => {
@@ -224,6 +226,7 @@ function credentialSessionGuard() {
   }
 }
 function clearSession() {
+  activationBatchAttempt.clear(); pointBatchAttempt.clear()
   clearCredentialReceipts()
   publicModelsEpoch++
   operatorCodeEpoch++
@@ -1029,7 +1032,7 @@ async function viewUser(user: Pick<AdminUser, 'id'>) {
   })
 }
 async function moreUserActivations() { if (!selectedUser.value) return; await run(async () => { const page = await api.adminUserActivations(selectedUser.value!.id, userActivationCursor.value); userActivations.value.push(...page.items); userActivationOffset.value += page.items.length; userActivationCursor.value = page.next_cursor || ''; userActivationHasMore.value = !!page.next_cursor }) }
-async function bindUserActivation() { if (!selectedUser.value) return; await run(async () => { const user = selectedUser.value!; const key = bindingAttempt.keyFor({ user: user.id, duration: userActivationDuration.value }); try { const result = await api.bindActivation(user.id, userActivationDuration.value, key); boundActivationCode.value = result.code.code; bindingAttempt.clear(); success.value = '新激活码已绑定用户；完整码仅本次展示'; try { selectedUser.value = await api.adminUser(user.id); users.value = users.value.map(item => item.id === user.id ? selectedUser.value! : item); const userHistory = await api.adminUserActivations(user.id); userActivations.value = userHistory.items; userActivationOffset.value = userHistory.items.length; userActivationCursor.value = userHistory.next_cursor || ''; userActivationHasMore.value = !!userHistory.next_cursor } catch { /* preserve one-time code; refresh details later */ } } catch (error) { if (error instanceof ApiError && error.code === 'ALREADY_COMMITTED') throw new Error('续期已提交但完整码不可恢复；请查看该用户激活记录'); throw error } }) }
+async function bindUserActivation() { if (!selectedUser.value) return; await run(async () => { const user = selectedUser.value!; const key = bindingAttempt.keyFor({ user: user.id, duration: userActivationDuration.value }); try { const result = await api.bindActivation(user.id, userActivationDuration.value, key); boundActivationCode.value = result.code.code; bindingAttempt.clear(); success.value = '新激活码已绑定用户；完整码已保存'; try { selectedUser.value = await api.adminUser(user.id); users.value = users.value.map(item => item.id === user.id ? selectedUser.value! : item); const userHistory = await api.adminUserActivations(user.id); userActivations.value = userHistory.items; userActivationOffset.value = userHistory.items.length; userActivationCursor.value = userHistory.next_cursor || ''; userActivationHasMore.value = !!userHistory.next_cursor } catch { /* preserve one-time code; refresh details later */ } } catch (error) { if (error instanceof ApiError && error.code === 'ALREADY_COMMITTED') throw new Error('续期已提交但完整码不可恢复；请查看该用户激活记录'); throw error } }) }
 function openRecharge() {
   clearMessages()
   rechargeResult.value = ''
@@ -1129,7 +1132,7 @@ async function viewKey(key: KeySummary) {
 }
 function modelId(model: Model) { return model.offering_id || '' }
 
-  return { adminReferralQueryRevision, readAdminReferralBranch, paymentEnabled, paymentHistoryAvailable, paymentApi, orderAttempt, pendingOrderPackage, orderRecoveryKeys, refundAttempt, pendingRefundAmounts, consumptionFocus, consumptionModel, openConfiguredModelConsumption, openKeyConsumption, clearConsumptionFocus, userRecharges, userRechargeCursor, userRechargeError, refreshUserRecharges, moreUserRecharges, closeUser, openReferralUser, openRecharge, closeRecharge,
+  return { activationBatchAttempt, pointBatchAttempt, adminReferralQueryRevision, readAdminReferralBranch, paymentEnabled, paymentHistoryAvailable, paymentApi, orderAttempt, pendingOrderPackage, orderRecoveryKeys, refundAttempt, pendingRefundAmounts, consumptionFocus, consumptionModel, openConfiguredModelConsumption, openKeyConsumption, clearConsumptionFocus, userRecharges, userRechargeCursor, userRechargeError, refreshUserRecharges, moreUserRecharges, closeUser, openReferralUser, openRecharge, closeRecharge,
     defaultOfferingsLoaded, aicostOfferingsLoaded, generationCounts, generationSummary, generationStatus, generationDownloadable, generationUnfinished, generationLastChecked, selectGenerationStatus, selectGenerationType, selectGenerationDownloadable, selectGenerationUnfinished, refreshGenerationProgress, loadGenerationPage, openRecentGeneration, downloadGeneration,
     adminGenerationCounts, adminGenerationStatus, selectAdminGenerationStatus, refreshAdminGenerations, refundAdminGeneration, closeAdminGeneration, openModelFailureTasks, openQueueTasks, openModelBillingTasks,
   upstreamSnapshots, upstreamConfiguredExits, upstreamHasPrimary, modelImportsDisabled, selectUpstreamSnapshot, refreshUpstreamOfferings, props, api, consumptionFrom, consumptionTo, rechargeSubmittedFilters, rechargeAttempt, activationAttempt, bindingAttempt, reversalAttempt, admin, title, account, password, inviteCode, confirmPassword, mode, profile, restoringSession, currentTab, busy, alert, success, currentPassword, newPassword, newPasswordAgain, newAccount, inviteCodes, inviteCursor, referralCursor, inviteNote, freshInvite, referrals, adminReferrals, adminReferralCursor, adminReferralFilters, submittedReferralFilters, wallet, consumption, consumptionItems, consumptionCursor, consumptionType, operatorCodes, operatorCodeOffset, operatorCodeCursor, operatorCodeHasMore, operatorCodeEpoch, activationDuration, freshActivation, userSearch, userSearchSubmitted, users, userCursor, selectedUser, userActivations, userActivationOffset, userActivationCursor, userActivationHasMore, userActivationDuration, boundActivationCode, rechargeOpen, rechargeRows, rechargeCursor, rechargeFilters, rechargePoints, rechargeReason, rechargeResult, reverseId, reverseReason, keys, models, modelCatalogLoaded, publicModels, publicModelsLoading, publicModelsLoaded, publicModelsError, publicModelsEpoch, publicParameterNames, visibleParameterNames, publicText, freshKey, keyAlias, keyLimit, keyExpiry, selectedModels, selectedKey, keyUsage, keyUsageLoaded, keyUsageError, keyDetailEpoch, closeKey, generations, generationCursor, generationType, selectedGeneration, adminGenerations, adminGenerationCursor, adminGenerationFilters, upstreamSnapshot, upstreamCatalog, upstreamOfferings, upstreamChanges, modelCatalogWarnings, tabs, displayName, clearMessages, explain, run, clearSession, logout, checkAccount, checkPassword, authenticate, refreshProfile, changePassword, rename, chooseTab, loadPublicModels, loadTab, loadOperatorCodes, moreOperatorCodes, queryAdminReferrals, applyRechargeFilters, applyAdminGenerationFilters, loadUpstreamCatalog, saveUpstreamPriceDraft, setUpstreamOfferingEnabled, syncUpstream, nextInvites, nextConsumption, nextGenerations, viewGeneration, nextAdminGenerations, nextReferrals, nextAdminReferrals, makeInvite, makeActivation, nextUsers, nextRecharges, viewUser, moreUserActivations, bindUserActivation, recharge, reverse, makeKey, updateKey, viewKey, modelId, formatTime, formatPoints }

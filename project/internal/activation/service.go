@@ -379,13 +379,9 @@ func (s *Service) insertCode(ctx context.Context, tx pgx.Tx, operatorID, userID 
 			return Code{}, err
 		}
 		hash := keyedDigest(s.keys.lookup[:], plain)
-		// A bound code is consumed in this transaction and never needs recovery.
-		var ciphertext []byte
-		if userID == "" {
-			ciphertext, err = s.keys.seal(id, plain)
-			if err != nil {
-				return Code{}, err
-			}
+		ciphertext, err := s.keys.seal(id, plain)
+		if err != nil {
+			return Code{}, err
 		}
 		prefix := plain[:2] + "********"
 		inserted, err := (writeRepository{tx: tx}).insertCode(ctx, id, hash, prefix, d, operatorID, userID, ciphertext)

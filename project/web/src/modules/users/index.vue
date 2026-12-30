@@ -41,18 +41,18 @@ defineProps<{ state: WorkspaceState }>()
       <a-table :data-source="state.userRecharges" :loading="state.busy" :pagination="false" row-key="id" :scroll="{ x: 728 }" size="small" :locale="{ emptyText: state.userRechargeError ? '充值记录暂不可用' : '暂无充值记录' }" table-layout="fixed">
         <a-table-column key="created_at" title="时间" :width="166"><template #default="{ record }">{{ state.formatTime(record.created_at) }}</template></a-table-column>
         <a-table-column key="points" title="积分" :width="96"><template #default="{ record }">{{ state.formatPoints(record.points) }}</template></a-table-column>
-        <a-table-column key="source" title="来源" :width="88"><template #default="{ record }">{{ record.source === 'manual_recharge' ? '手动充值' : record.source }}</template></a-table-column>
+        <a-table-column key="source" title="来源" :width="88"><template #default="{ record }">{{ record.source === 'manual_recharge' ? '人工充值' : record.source === 'point_code_recharge' ? '充值码兑换' : record.source }}</template></a-table-column>
         <a-table-column key="reason" title="备注" ellipsis><template #default="{ record }"><span class="recharge-note">{{ record.reason || '—' }}</span></template></a-table-column>
         <a-table-column key="reversal" title="冲正" :width="200"><template #default="{ record }"><span v-if="record.reversal">已扣回 {{ state.formatPoints(record.reversal.recovered_points) }}，未追回 {{ state.formatPoints(record.reversal.unrecovered_points) }}</span><span v-else>—</span></template></a-table-column>
       </a-table>
       <a-button v-if="state.userRechargeCursor" class="more" :disabled="state.busy" @click="state.moreUserRecharges">加载更多充值记录</a-button>
       <a-divider>用户激活码</a-divider>
-      <p class="muted">新码仅创建时展示；有效会员续期按顺序排队。</p>
+      <p class="muted">完整激活码保存在运营库存；有效会员续期按顺序排队。</p>
       <a-form layout="vertical" @submit.prevent="state.bindUserActivation">
         <a-row :gutter="12" align="bottom"><a-col :xs="24" :sm="12"><a-form-item label="期限"><a-select v-model:value="state.userActivationDuration"><a-select-option value="1d">1 天</a-select-option><a-select-option value="7d">7 天</a-select-option><a-select-option value="1mo">1 个月</a-select-option><a-select-option value="1y">1 年</a-select-option></a-select></a-form-item></a-col>
         <a-col :xs="24" :sm="12"><a-form-item><a-button type="primary" html-type="submit" :loading="state.busy">生成并绑定</a-button></a-form-item></a-col></a-row>
       </a-form>
-      <a-alert v-if="state.boundActivationCode" type="success" show-icon class="fresh-secret"><template #message>完整激活码仅本次展示，请安全保存</template><template #description><CredentialValue :value="state.boundActivationCode" label="完整激活码" /></template></a-alert>
+      <a-alert v-if="state.boundActivationCode" type="success" show-icon class="fresh-secret"><template #message>完整激活码已保存至运营库存，请安全保管</template><template #description><CredentialValue :value="state.boundActivationCode" label="完整激活码" /></template></a-alert>
       <h3 class="user-activation-heading">该用户激活记录</h3>
       <a-table :data-source="state.userActivations" :loading="state.busy && !state.userActivations.length" :pagination="false" row-key="ID" :scroll="state.userActivations.length ? { x: 714 } : undefined" table-layout="fixed">
         <template #emptyText>{{ state.busy ? '正在读取…' : '暂无激活记录' }}</template>

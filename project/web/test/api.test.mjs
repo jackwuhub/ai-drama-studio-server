@@ -903,3 +903,32 @@ test('review migration and upstream configuration errors retain safe diagnostic 
   await assert.rejects(client.pendingModelSnapshots(), error => error instanceof ApiError && error.code === 'REVIEW_UNAVAILABLE')
   await assert.rejects(client.syncUpstreamModels(), error => error instanceof ApiError && error.code === 'UPSTREAM_UNCONFIGURED')
 })
+
+test('point code batches, redemption and filtered exports use their own authenticated routes', async () => {
+  const admin = mockClient('admin', [{ status: 201, body: { items: [] } }, { status: 201, body: { items: [] } }])
+  admin.client.setToken('operator-session')
+  await admin.client.createPointCodes('12.345678', '7d', 3, 'point-batch-key')
+  await admin.client.createActivationBatch('1mo', 2, 'activation-batch-key')
+  assert.equal(admin.calls[0].url, '/api/v1/admin/point-codes')
+  assert.deepEqual(JSON.parse(admin.calls[0].body), { points: '12.345678', duration: '7d', count: 3 })
+  assert.equal(admin.calls[0].headers['Idempotency-Key'], 'point-batch-key')
+  assert.equal(admin.calls[1].url, '/api/v1/admin/activation-codes')
+  assert.deepEqual(JSON.parse(admin.calls[1].body), { duration: '1mo', count: 2 })
+  const user = mockClient('user', [{ body: { points: '12.345678' } }])
+  user.client.setToken('user-session')
+  await user.client.redeemPoints('P-ABCDEFGHIJ')
+  assert.equal(user.calls[0].url, '/api/v1/point-codes/redeem')
+  assert.equal(user.calls[0].headers.Authorization, 'Bearer user-session')
+  const downloads = []
+  const exporter = new ApiClient('admin', async (url, init) => {
+    downloads.push({ url, init })
+    return new Response(new Uint8Array([0x50, 0x4b]), { headers: { 'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' } })
+  })
+  exporter.setToken('operator-session')
+  await exporter.exportPointCodes('redeemed')
+  await exporter.exportOperatorCodes(undefined, 'unused')
+  assert.deepEqual(downloads.map(item => item.url), [
+    '/api/v1/admin/point-codes/export?status=redeemed',
+    '/api/v1/admin/activation-codes/export?status=unused',
+  ])
+})

@@ -25,7 +25,7 @@ type RechargeHistoryPage struct {
 
 func (s Service) RechargeHistory(ctx context.Context, userID, cursor string, limit int) (RechargeHistoryPage, error) {
 	source, id, ok := strings.Cut(cursor, ":")
-	if !s.Available() || !validUUID(userID) || (cursor != "" && (!ok || !validUUID(id) || (source != "manual" && source != "wechat"))) || limit < 1 || limit > 100 {
+	if !s.Available() || !validUUID(userID) || (cursor != "" && (!ok || !validUUID(id) || (source != "manual" && source != "wechat" && source != "point_code"))) || limit < 1 || limit > 100 {
 		return RechargeHistoryPage{}, ErrInput
 	}
 	return (readRepository{q: s.pool}).rechargeHistory(ctx, userID, source, id, limit)

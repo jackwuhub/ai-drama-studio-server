@@ -117,7 +117,7 @@ export interface AdminRecharge { id: string; user_id: string; username: string; 
 export interface UserRechargeResult { id: string; user_id: string; points: string; available_after: string; replayed: boolean }
 export interface AdminRedemption { ID: string; CodeID: string; CodePrefix: string; Duration: string; QueuePosition: number; RedeemedAt: string; EffectiveAt: string; ExpiresAt: string }
 export interface BoundActivation { code: ActivationCode; redemption: AdminRedemption }
-export interface RechargeFilters { username?: string; from?: string; to?: string; amount_min?: string; amount_max?: string; source?: 'manual' | 'manual_recharge' | 'self' | ''; order_no?: string; status?: 'credited' | 'reversed' }
+export interface RechargeFilters { username?: string; from?: string; to?: string; amount_min?: string; amount_max?: string; source?: 'manual' | 'manual_recharge' | 'point_code' | 'self' | ''; order_no?: string; status?: 'credited' | 'reversed' }
 export interface PixelSize { width: number; height: number }
 export interface GenerationDetails {
   parameters?: { name: string; label: string; value: string }[]
@@ -593,3 +593,5 @@ export interface PriceDraftResult {
   created_at?: string
   upstream_reference: { snapshot_id?: string; catalog_version?: string; model_id?: string; group: string; price_multiplier?: string; aicost_billing?: AICostBilling }
 }
+
+export interface PointCode { id: string; code: string; points: string; duration: string; status: 'unused' | 'redeemed' | 'expired'; created_at: string; expires_at: string; redeemed_user_id: string | null; redeemed_username: string | null; redeemed_at: string | null }

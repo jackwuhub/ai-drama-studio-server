@@ -116,7 +116,7 @@ func (r writeRepository) reversalReplay(ctx context.Context, id string, out *Rev
 }
 
 func (r writeRepository) rechargeForUpdate(ctx context.Context, id string) (userID, points string, err error) {
-	err = r.q.QueryRow(ctx, `SELECT user_id::text,points::text FROM public.recharges WHERE id=$1 FOR UPDATE`, id).Scan(&userID, &points)
+	err = r.q.QueryRow(ctx, `SELECT user_id::text,points::text FROM public.recharges WHERE id=$1 AND source='manual_recharge' FOR UPDATE`, id).Scan(&userID, &points)
 	return
 }
 

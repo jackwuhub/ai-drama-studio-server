@@ -734,7 +734,7 @@ func TestPostgresCreationIdempotency(t *testing.T) {
 		t.Fatal(err)
 	}
 	var remaining int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM public.activation_codes WHERE created_by=$1 AND code_ciphertext IS NOT NULL`, op).Scan(&remaining); err != nil || remaining != 1 {
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM public.activation_codes WHERE created_by=$1 AND code_ciphertext IS NOT NULL`, op).Scan(&remaining); err != nil || remaining != 2 {
 		t.Fatalf("ciphertext retention: remaining=%d error=%v", remaining, err)
 	}
 }

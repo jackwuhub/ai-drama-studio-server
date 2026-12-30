@@ -82,12 +82,26 @@ func RegisterActivationRoutes(user, admin *gin.RouterGroup, service *activation.
 		}
 		var req struct {
 			Duration activation.Duration `json:"duration"`
+			Count    *int                `json:"count"`
 		}
 		if !body(c, &req) {
 			return
 		}
 		if _, err := activation.End(time.Now(), req.Duration); err != nil {
 			businessError(c, err)
+			return
+		}
+		if req.Count != nil {
+			codes, err := service.CreateBatch(c.Request.Context(), OperatorID(c), req.Duration, *req.Count, key)
+			if err != nil {
+				businessError(c, err)
+				return
+			}
+			items := make([]gin.H, 0, len(codes))
+			for _, code := range codes {
+				items = append(items, gin.H{"id": code.ID, "code": code.Plaintext, "prefix": code.Prefix, "duration": code.Duration})
+			}
+			c.JSON(201, gin.H{"items": items})
 			return
 		}
 		v, err := service.CreateWithKey(c.Request.Context(), OperatorID(c), req.Duration, key)
@@ -139,7 +153,8 @@ func RegisterActivationRoutes(user, admin *gin.RouterGroup, service *activation.
 		}
 		ctx, cancel := context.WithTimeout(c.Request.Context(), 60*time.Second)
 		defer cancel()
-		payload, err := service.ExportOperatorCodes(ctx, OperatorID(c))
+		status := c.DefaultQuery("status", "all")
+		payload, err := service.ExportOperatorCodesFiltered(ctx, OperatorID(c), status)
 		if errors.Is(err, activation.ErrExportTooLarge) {
 			authError(c, 422, "EXPORT_TOO_LARGE", "库存超出单份 Excel 的行数上限")
 			return
@@ -151,6 +166,100 @@ func RegisterActivationRoutes(user, admin *gin.RouterGroup, service *activation.
 		c.Header("Content-Disposition", `attachment; filename="activation-codes.xlsx"`)
 		c.Header("X-Content-Type-Options", "nosniff")
 		c.Data(http.StatusOK, activation.ExcelContentType, payload)
+	})
+	user.POST("/point-codes/redeem", func(c *gin.Context) {
+		c.Header("Cache-Control", "no-store")
+		source, _, err := net.SplitHostPort(c.Request.RemoteAddr)
+		if err != nil {
+			source = c.Request.RemoteAddr
+		}
+		if !limiter.allow(time.Now(), UserID(c), source) {
+			c.Header("Retry-After", "60")
+			authError(c, 429, "RATE_LIMITED", "兑换请求过于频繁，请稍后重试")
+			return
+		}
+		var req struct {
+			Code string `json:"code"`
+		}
+		if !body(c, &req) {
+			return
+		}
+		points, err := service.RedeemPoints(c.Request.Context(), UserID(c), req.Code)
+		if err != nil {
+			businessError(c, err)
+			return
+		}
+		c.JSON(200, gin.H{"points": points})
+	})
+	admin.POST("/point-codes", func(c *gin.Context) {
+		c.Header("Cache-Control", "no-store")
+		key := idempotency(c)
+		if key == "" {
+			return
+		}
+		var req struct {
+			Points   string              `json:"points"`
+			Duration activation.Duration `json:"duration"`
+			Count    int                 `json:"count"`
+		}
+		if !body(c, &req) {
+			return
+		}
+		codes, err := service.CreatePointCodes(c.Request.Context(), OperatorID(c), req.Points, req.Duration, req.Count, key)
+		if err != nil {
+			businessError(c, err)
+			return
+		}
+		c.JSON(201, gin.H{"items": codes})
+	})
+	admin.GET("/point-codes", func(c *gin.Context) {
+		c.Header("Cache-Control", "no-store")
+		limit, _, ok := pagination(c)
+		if !ok {
+			return
+		}
+		page, err := service.PointCodesPage(c.Request.Context(), OperatorID(c), c.Query("cursor"), limit)
+		if err != nil {
+			businessError(c, err)
+			return
+		}
+		c.JSON(200, page)
+	})
+	admin.GET("/point-codes/:id", func(c *gin.Context) {
+		c.Header("Cache-Control", "no-store")
+		if !requiredID(c, c.Param("id")) {
+			return
+		}
+		code, err := service.OperatorPointCode(c.Request.Context(), OperatorID(c), c.Param("id"))
+		if err != nil {
+			businessError(c, err)
+			return
+		}
+		c.JSON(200, gin.H{"code": code})
+	})
+	admin.GET("/point-codes/export", func(c *gin.Context) {
+		c.Header("Cache-Control", "no-store")
+		select {
+		case <-activationExportSlot:
+			defer func() { activationExportSlot <- struct{}{} }()
+		default:
+			authError(c, 429, "EXPORT_BUSY", "兑换码正在导出，请稍后重试")
+			return
+		}
+		ctx, cancel := context.WithTimeout(c.Request.Context(), 60*time.Second)
+		defer cancel()
+		payload, err := service.ExportPointCodes(ctx, OperatorID(c), c.DefaultQuery("status", "all"))
+		if errors.Is(err, activation.ErrExportTooLarge) {
+			authError(c, 422, "EXPORT_TOO_LARGE", "库存超出单份 Excel 的行数上限")
+			return
+		}
+		if err != nil {
+			businessError(c, err)
+			return
+		}
+		c.Header("Content-Disposition", `attachment; filename="point-codes.xlsx"`)
+		c.Header("X-Content-Type-Options", "nosniff")
+		c.Data(200, activation.ExcelContentType, payload)
 	})
 	admin.POST("/users/:id/activation-codes", func(c *gin.Context) {
 		c.Header("Cache-Control", "no-store")

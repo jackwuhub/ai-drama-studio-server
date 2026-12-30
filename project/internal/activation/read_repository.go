@@ -126,7 +126,11 @@ func (r readRepository) operatorCodes(ctx context.Context, limit, offset int) ([
 }
 
 func (r readRepository) visitCodes(ctx context.Context, limit int, emit func(CodeRecord) error) error {
-	rows, err := r.q.Query(ctx, codesProjectionSQL+`ORDER BY c.created_at DESC, c.id DESC LIMIT $1`, limit)
+	return r.visitCodesFiltered(ctx, "all", limit, emit)
+}
+
+func (r readRepository) visitCodesFiltered(ctx context.Context, status string, limit int, emit func(CodeRecord) error) error {
+	rows, err := r.q.Query(ctx, codesProjectionSQL+`WHERE ($2='all' OR c.status=$2) ORDER BY c.created_at DESC, c.id DESC LIMIT $1`, limit, status)
 	if err != nil {
 		return err
 	}

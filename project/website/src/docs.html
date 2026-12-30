@@ -16,7 +16,7 @@
 <header class="header"><nav class="nav wrap" aria-label="主导航"><a class="brand" href="/"><img class="brand-mark" src="/yuchuang.webp" width="42" height="42" alt=""><span>禹创工坊<small>YUCHUANG WORKS</small></span></a>
 <div class="links"><a href="/">产品功能</a><a href="/docs.html" aria-current="page">API 文档</a><a href="/downloads.html">下载中心</a></div>
 <a class="nav-button" href="https://console.yuchuangworks.com/">进入工作台 ↗</a></nav></header>
-<div class="docs-layout wrap"><aside class="doc-sidebar"><nav aria-label="文档目录"><strong>开发者文档</strong><a href="#start">快速开始</a><a href="#models">模型目录</a><a href="#text">文本生成</a><a href="#images">图片生成</a><a href="#videos">视频生成</a><a href="#tasks">任务查询与下载</a><a href="#errors">计费与错误处理</a></nav></aside>
+<div class="docs-layout wrap"><aside class="doc-sidebar"><nav aria-label="文档目录"><strong>开发者文档</strong><a href="#start">快速开始</a><a href="#models">模型目录</a><a href="#text">文本生成</a><a href="#images">图片生成</a><a href="#videos">视频生成</a><a href="#tasks">任务查询与下载</a><a href="#errors">计费与错误处理</a><a href="#point-codes">积分兑换</a></nav></aside>
 <main id="main" class="doc-main"><div class="doc-intro"><div class="eyebrow">DEVELOPER DOCUMENTATION</div>
 <h1>API 接入指南</h1><p>通过统一接口调用文本、图片和视频模型，查询任务并下载生成结果。</p><div class="base-url"><span>API 地址</span><code>https://api.yuchuangworks.com</code></div>
 </div>
@@ -196,6 +196,10 @@ curl &quot;$API_BASE/v1/models&quot; -H &quot;Authorization: Bearer $PLATFORM_AP
 <div class="code-block"><div class="code-head"><span>HTTP header</span><button type="button" data-copy>复制</button></div>
 <pre><code>-H &quot;Idempotency-Key: 你的本次请求 UUID&quot;</code></pre></div>
 </section>
+<section id="point-codes" class="doc-section"><h2>积分兑换</h2>
+<p>用户工作台通过登录会话兑换运营发放的积分码。每码只能兑换一次，到账后可在充值记录查看。会员激活码使用独立的会员兑换接口。</p>
+<p><code>POST /api/v1/point-codes/redeem</code> 接收 JSON 字段 <code>code</code>，使用用户登录凭证。成功返回 <code>points</code>，为六位小数字符串。网络异常时先查询充值记录，避免将已兑换提示误认为未到账。</p>
+<p><code>GET /api/v1/wallet/recharges</code> 的记录来源 <code>point_code</code> 表示充值码兑换。</p></section>
 </main></div>
 
 

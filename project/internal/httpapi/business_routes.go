@@ -24,13 +24,13 @@ func businessError(c *gin.Context, err error) {
 	case errors.Is(err, invitation.ErrInvalidInput), errors.Is(err, invitation.ErrInvalidCursor), errors.Is(err, wallet.ErrInput), errors.Is(err, activation.ErrInvalid), errors.Is(err, apikey.ErrInvalid):
 		authError(c, 422, "INVALID_INPUT", "输入不符合要求")
 	case errors.Is(err, activation.ErrAlreadyCommitted):
-		authError(c, 409, "ALREADY_COMMITTED", "请求可能已完成；请查询激活记录，不要更换幂等键重新提交")
+		authError(c, 409, "ALREADY_COMMITTED", "请求可能已完成；请查询码库存或相关记录，不要更换幂等键重新提交")
 	case errors.Is(err, activation.ErrIdempotencyConflict):
 		authError(c, 409, "IDEMPOTENCY_CONFLICT", "同一幂等键的请求参数冲突")
 	case errors.Is(err, activation.ErrCommitUnknown):
 		authError(c, 503, "COMMIT_UNKNOWN", "提交结果未知；请查询记录，不要更换幂等键重新提交")
 	case errors.Is(err, invitation.ErrInvalidCode), errors.Is(err, activation.ErrUnavailable):
-		authError(c, 422, "INVALID_CODE", "兑换码无效或已使用")
+		authError(c, 422, "INVALID_CODE", "兑换码无效、已过期或已使用")
 	case errors.Is(err, wallet.ErrConflict), errors.Is(err, wallet.ErrAlreadyReversed), errors.Is(err, invitation.ErrAlreadyBound):
 		authError(c, 409, "CONFLICT", "操作冲突")
 	case errors.Is(err, apikey.ErrLimit):

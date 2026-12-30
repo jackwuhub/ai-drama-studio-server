@@ -25,6 +25,20 @@ const detailLoading = ref(false)
 const pageError = ref('')
 const detailError = ref('')
 const paymentOpen = ref(false)
+const redeemOpen = ref(false)
+const redeemCode = ref('')
+const redeemError = ref('')
+const redeeming = ref(false)
+async function redeemPoints() {
+  if (redeeming.value || !redeemCode.value.trim()) return
+  redeeming.value = true; redeemError.value = ''
+  try {
+    const result = await props.state.api.redeemPoints(redeemCode.value.trim())
+    redeemOpen.value = false; redeemCode.value = ''
+    pageError.value = ''
+    props.state.success = `兑换成功，已到账 ${props.state.formatPoints(result.points)} 积分`
+  } catch (e) { redeemError.value = props.state.explain(e) } finally { redeeming.value = false }
+}
 const paymentMethod = ref<'wechat' | 'alipay'>('wechat')
 const order = ref<PaymentOrder>()
 const now = ref(Date.now())
@@ -152,13 +166,14 @@ onScopeDispose(() => { disposed = true; window.clearInterval(clock); document.re
 
 <template>
   <a-card v-if="!recordsPage && !state.paymentEnabled" title="购买积分">
+    <template #extra><a-space wrap><a-button type="primary" @click="redeemError = ''; redeemOpen = true">兑换积分</a-button><a-button @click="state.chooseTab('我的充值记录')">查看充值记录</a-button></a-space></template>
     <a-alert type="info" message="微信支付暂不可用" description="支付服务可用后可在此购买积分。" show-icon />
   </a-card>
   <a-card v-else-if="!recordsPage" class="points-purchase" data-workspace-collection :data-workspace-collection-settled="packagesSettled ? '' : undefined">
     <template #title>
       <div class="purchase-heading"><h2>购买积分</h2></div>
     </template>
-    <template #extra><a-button @click="state.chooseTab('我的充值记录')">查看充值记录</a-button></template>
+    <template #extra><a-space wrap><a-button type="primary" @click="redeemError = ''; redeemOpen = true">兑换积分</a-button><a-button @click="state.chooseTab('我的充值记录')">查看充值记录</a-button></a-space></template>
     <p class="purchase-note" data-workspace-reveal="content">选择固定积分套餐并通过微信扫码。支付成功后，积分将自动入账。</p>
     <a-alert v-if="pageError" class="wallet-note" type="error" :message="pageError" show-icon />
     <a-button v-if="uncertain" class="wallet-note" :loading="creating" @click="createOrder(uncertain)">重试上次下单</a-button>
@@ -172,10 +187,10 @@ onScopeDispose(() => { disposed = true; window.clearInterval(clock); document.re
     <p class="purchase-note" data-workspace-reveal="content">仅展示当前账号的充值记录。人工充值不计为在线实付。</p>
     <a-alert v-if="pageError" class="wallet-note" type="error" :message="pageError" show-icon />
     <a-button v-if="pageError" class="wallet-note" @click="loadPage()">重新加载</a-button>
-    <a-table :loading="loading" :data-source="history" :row-key="(record: RechargeHistoryItem) => `${record.source}:${record.id}`" :pagination="false" :scroll="history.length ? { x: 754 } : undefined" table-layout="fixed">
+    <a-table :loading="loading" :data-source="history" :row-key="(record: RechargeHistoryItem) => `${record.source}:${record.id}`" :pagination="false" :scroll="history.length ? { x: 770 } : undefined" table-layout="fixed">
       <template #emptyText>{{ loading ? '正在读取…' : pageError ? '充值记录暂不可用' : '暂无充值记录' }}</template>
       <a-table-column key="createdAt" title="充值时间" :width="166"><template #default="{ record }">{{ formatBusinessTime(record.created_at) }}</template></a-table-column>
-      <a-table-column key="source" title="充值类型" :width="96"><template #default="{ record }"><RechargeSource :source="record.source" /></template></a-table-column>
+      <a-table-column key="source" title="充值类型" :width="112"><template #default="{ record }"><RechargeSource :source="record.source" /></template></a-table-column>
       <a-table-column key="packageName" title="套餐" ellipsis><template #default="{ record }">{{ record.package_name ?? '—' }}</template></a-table-column>
       <a-table-column key="points" title="积分" align="right" :width="96"><template #default="{ record }">{{ state.formatPoints(record.points) }}</template></a-table-column>
       <a-table-column key="paidAmount" title="实付金额" align="right" :width="96"><template #default="{ record }">{{ record.paid_fen == null ? '—' : money(record.paid_fen) }}</template></a-table-column>
@@ -193,6 +208,14 @@ onScopeDispose(() => { disposed = true; window.clearInterval(clock); document.re
     <a-button v-if="cursor" class="more" :loading="loading" @click="loadPage(true)">加载更多</a-button>
   </a-card>
 
+  <a-modal :open="redeemOpen" title="兑换积分" :confirm-loading="redeeming" :mask-closable="false" @ok="redeemPoints" @cancel="!redeeming && (redeemOpen = false)">
+    <div class="redeem-form">
+      <a-form layout="vertical" @submit.prevent="redeemPoints">
+        <a-form-item label="充值码"><a-input v-model:value="redeemCode" placeholder="请输入充值码" @press-enter="redeemPoints" /></a-form-item>
+      </a-form>
+      <a-alert v-if="redeemError" type="error" :message="redeemError" show-icon />
+    </div>
+  </a-modal>
   <a-modal :open="paymentOpen" title="积分购买 · 订单详情" :mask-closable="false" width="520px" @cancel="closePayment">
     <template v-if="order">
       <a-tabs v-model:active-key="paymentMethod" aria-label="支付方式">
@@ -261,4 +284,8 @@ onScopeDispose(() => { disposed = true; window.clearInterval(clock); document.re
 .order-summary .bill-total { margin-block: 4px; padding-block: 10px; border-block-start: 1px solid var(--pro-line); }
 .order-summary .bill-total dt { color: var(--pro-text); }
 .order-summary .bill-total dd { font-size: 17px; }
+</style>
+
+<style scoped>
+.redeem-form { display: grid; gap: 14px; }
 </style>
