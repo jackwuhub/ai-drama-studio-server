@@ -678,7 +678,7 @@ func writeRawMedia(c *gin.Context, service RawMediaService, userID, keyID string
 			result["result_url"] = link
 		}
 	} else if phase == "succeeded" && available.Download {
-		if protocol != generation.RawGeminiImage && responseFormat != "b64_json" {
+		if protocol != generation.RawGeminiImage && (responseFormat != "b64_json" || res.DirectImageURLs) {
 			urls := res.ImageURLs
 			if len(urls) == 0 {
 				link, ok := rawResultURL(c, service, userID, keyID, res.JobID)

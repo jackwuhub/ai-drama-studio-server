@@ -62,6 +62,22 @@ func TestRejectInvalidMapping(t *testing.T) {
 	}
 }
 
+func TestOpenAIImageRoutesKeepEditsSeparate(t *testing.T) {
+	for _, tc := range []struct {
+		submit, generate, edit string
+	}{
+		{"", "/v1/images/generations", "/v1/images/edits"},
+		{"/v1/images/generations", "/v1/images/generations", "/v1/images/edits"},
+		{"/v1/images/edits", "/v1/images/generations", "/v1/images/edits"},
+		{"/custom/images", "/custom/images", "/custom/images"},
+	} {
+		cfg := Config{Version: 1, SubmitPath: tc.submit}
+		if cfg.Route("/v1/images/generations") != tc.generate || cfg.Route("/v1/images/edits") != tc.edit {
+			t.Fatalf("incorrect routes for %q", tc.submit)
+		}
+	}
+}
+
 func TestResponseMappingSkipsOnlyMissingFields(t *testing.T) {
 	cfg := Config{Version: 1, Submit: map[string]string{
 		"width": "/metadata/width", "height": "/metadata/height",

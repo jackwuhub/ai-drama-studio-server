@@ -17,7 +17,7 @@ func TestImageReferenceDiagnosticsRedactResponse(t *testing.T) {
 		name, image, reason, check string
 		hasURL, hasBase64          bool
 	}{
-		{"both", `{"url":"https://xiaoxiao.lat/image?secret=private","b64_json":"private-base64"}`, "url_and_base64", "allowed", true, true},
+		{"both_invalid", `{"url":"https://xiaoxiao.lat:8443/image?secret=private","b64_json":"private-base64"}`, "url_not_allowed", "invalid_url", true, true},
 		{"missing", `{}`, "missing_image_data", "missing", false, false},
 		{"port", `{"url":"https://xiaoxiao.lat:8443/image?secret=private"}`, "url_not_allowed", "invalid_url", true, false},
 	} {

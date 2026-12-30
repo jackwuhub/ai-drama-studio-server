@@ -17,7 +17,9 @@ func mappedMediaRequest(ctx context.Context, path, contentType string, payload [
 	if !ok {
 		return payload, true
 	}
-	if m.SubmitPath != "" && m.SubmitPath != path {
+	canonicalImages := (path == "/v1/images/edits" || path == "/v1/images/generations") &&
+		(m.SubmitPath == "/v1/images/edits" || m.SubmitPath == "/v1/images/generations")
+	if m.SubmitPath != "" && m.SubmitPath != path && !canonicalImages {
 		return nil, false
 	}
 	if contentType != "application/json" {

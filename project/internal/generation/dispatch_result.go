@@ -35,11 +35,20 @@ func (s *Service) ImageURL(ctx context.Context, userID, keyID, jobID string) (st
 	if json.Unmarshal(d.Observation, &o) != nil || o.OperatorConfirmed || o.ImageCachePending {
 		return "", jobs.ErrNotFound
 	}
+	if links := xiaoxiaoImageURLs(d, o, time.Now()); len(links) > 0 {
+		return links[0], nil
+	}
+	if d.Scope == models.XiaoxiaoCatalogScope && len(o.DirectURLs) > 0 {
+		return "", jobs.ErrNotFound
+	}
 	if len(o.HostedImages) > 0 && o.HostedExpires != nil && o.HostedExpires.After(time.Now()) {
 		if _, err := s.ResultAssets.AssetForURL(ctx, userID, jobID, o.HostedImages[0]); err == nil {
 			return o.HostedImages[0], nil
 		}
 		return "", jobs.ErrNotFound
+	}
+	if d.Scope == models.XiaoxiaoCatalogScope && o.URLDelivered && media.ValidAnonymousResultURL(o.Reference) {
+		return o.Reference, nil
 	}
 	// Historical images are cached on first preview, using the same validated
 	// download path and owner-scoped cache as new results.

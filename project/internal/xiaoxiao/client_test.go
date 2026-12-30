@@ -280,7 +280,7 @@ func TestSynchronousImageRequiresOneAllowedHTTPSResult(t *testing.T) {
 		calls++
 		assertAPIRequest(t, req, http.MethodPost, "/v1/images/generations", "Bearer fixture-token")
 		var fields map[string]json.RawMessage
-		if err := json.NewDecoder(req.Body).Decode(&fields); err != nil || string(fields["n"]) != "1" || string(fields["response_format"]) != `"url"` {
+		if err := json.NewDecoder(req.Body).Decode(&fields); err != nil || string(fields["n"]) != "1" || string(fields["response_format"]) != `"b64_json"` {
 			t.Fatalf("incorrect image request: %v", err)
 		}
 		u := resultURL
@@ -319,9 +319,8 @@ func TestSynchronousImageAcceptsValidatedInlineBase64Result(t *testing.T) {
 	}
 }
 
-func TestSynchronousImageRejectsAmbiguousOrInvalidInlineBase64(t *testing.T) {
+func TestSynchronousImageRejectsInvalidInlineBase64WithoutFallback(t *testing.T) {
 	for _, data := range []string{
-		`{"url":"https://api.xiaoxiao.lat/result.png","b64_json":"aGVsbG8="}`,
 		`{"b64_json":"not-base64!"}`,
 		`{"b64_json":"aGVsbG8="}`,
 	} {
@@ -394,7 +393,7 @@ func TestGenericSynchronousImageRejectsAsynchronousOrMultipleResults(t *testing.
 			calls++
 			assertAPIRequest(t, req, http.MethodPost, "/v1/images/generations", "Bearer fixture-token")
 			var fields map[string]json.RawMessage
-			if err := json.NewDecoder(req.Body).Decode(&fields); err != nil || string(fields["model"]) != `"gpt-image-2.5"` || string(fields["n"]) != "1" || string(fields["response_format"]) != `"url"` {
+			if err := json.NewDecoder(req.Body).Decode(&fields); err != nil || string(fields["model"]) != `"gpt-image-2.5"` || string(fields["n"]) != "1" || string(fields["response_format"]) != `"b64_json"` {
 				t.Fatalf("incorrect request: %s (%v)", fields, err)
 			}
 			return fixtureResponse(200, result), nil
@@ -519,7 +518,7 @@ func TestSingleImageGenerationQualityReachesWireUnchanged(t *testing.T) {
 			var fields map[string]json.RawMessage
 			if r.URL.Path != "/v1/images/generations" || json.NewDecoder(r.Body).Decode(&fields) != nil ||
 				stringField(fields["quality"]) != "high" || string(fields["n"]) != "1" ||
-				!diagnostic && stringField(fields["response_format"]) != "url" || fields["output_format"] != nil {
+				!diagnostic && stringField(fields["response_format"]) != "b64_json" || fields["output_format"] != nil {
 				t.Fatalf("bad outgoing settings: %s %v", r.URL.Path, fields)
 			}
 			if calls == 2 {

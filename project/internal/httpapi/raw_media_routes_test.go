@@ -118,6 +118,23 @@ func TestRawImageReturnsUpstreamURL(t *testing.T) {
 	}
 }
 
+func TestRawImageReturnsDirectURLWhenBase64Unavailable(t *testing.T) {
+	for _, protocol := range []generation.RawMediaProtocol{generation.RawImageGeneration, generation.RawImageEdit} {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, "/image", nil)
+		result := generation.SubmitResult{
+			JobID: testRawMediaJob, Status: "succeeded",
+			Output:    []byte(`{"download_available":true}`),
+			ImageURLs: []string{"https://xiaoxiao.lat/dl/image"}, DirectImageURLs: true,
+		}
+		writeRawMedia(c, &rawMediaRoutesFake{}, "owner-user", "owner-key", protocol, result, nil, "b64_json")
+		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"url":"https://xiaoxiao.lat/dl/image"`) {
+			t.Fatalf("%s: %d %s", protocol, w.Code, w.Body.String())
+		}
+	}
+}
+
 func TestRawImageInlineOnlyIsDeliveredOnPOST(t *testing.T) {
 	var pixels bytes.Buffer
 	if err := png.Encode(&pixels, image.NewRGBA(image.Rect(0, 0, 2, 3))); err != nil {

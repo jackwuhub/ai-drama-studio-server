@@ -199,10 +199,11 @@ type SubmitResult struct {
 	TextProtocolComplete bool `json:"-"`
 	// InlineImage is available only on the original native media response.
 	// Never persist it or include it in job/status JSON.
-	InlineImage  []byte   `json:"-"`
-	InlineImages [][]byte `json:"-"`
-	ImageURLs    []string `json:"-"`
-	VideoURL     string   `json:"-"`
+	InlineImage     []byte   `json:"-"`
+	InlineImages    [][]byte `json:"-"`
+	ImageURLs       []string `json:"-"`
+	DirectImageURLs bool     `json:"-"`
+	VideoURL        string   `json:"-"`
 }
 
 type dispatchContract struct {
@@ -1396,8 +1397,13 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 	// The same pending record lets billing proceed and delivery retry independently.
 	var pendingImage *observedGeneration
 	if observation != nil && !aicostDirectMedia(d) && (d.Capability == "image_generation" || d.Capability == "image_edit") {
+		direct := d.Scope == models.XiaoxiaoCatalogScope && hasRemoteImageOutput(img)
 		sources := imageSources(img)
-		if len(sources) == 0 || len(sources) > 16 {
+		if direct {
+			if err := s.setXiaoxiaoImageURLs(work, req.UserID, d.JobID, img, observation); err != nil {
+				observation, observationErr = nil, err
+			}
+		} else if len(sources) == 0 || len(sources) > 16 {
 			observation, observationErr = nil, ErrEvidence
 		} else if statementBilling {
 			observation.ImageCachePending = true
@@ -1538,10 +1544,13 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 	result.TextProtocolComplete = text.Complete
 	if observation != nil && aicostDirectMedia(d) {
 		result.ImageURLs = aicostDirectURLs(d, *observation, time.Now())
+	} else if observation != nil && !observation.ImageCachePending && d.Scope == models.XiaoxiaoCatalogScope && len(observation.DirectURLs) > 0 {
+		result.ImageURLs = append(result.ImageURLs, observation.DirectURLs...)
+		result.DirectImageURLs = true
 	} else if observation != nil && !observation.ImageCachePending {
 		result.ImageURLs = append(result.ImageURLs, observation.HostedImages...)
 	}
-	if observation != nil && !aicostDirectMedia(d) && !observation.ImageCachePending &&
+	if observation != nil && !aicostDirectMedia(d) && !observation.ImageCachePending && len(observation.DirectURLs) == 0 &&
 		(req.rawMedia == RawImageGeneration || req.rawMedia == RawImageEdit) {
 		var options map[string]json.RawMessage
 		_ = json.Unmarshal(req.Body, &options)
@@ -1699,6 +1708,15 @@ func (s *Service) lookup(ctx context.Context, userID, keyID, jobID string, conte
 
 func (d dispatchRecord) result(replayed bool) SubmitResult {
 	result := SubmitResult{JobID: d.JobID, Status: d.Status, Replayed: replayed}
+	var direct observedGeneration
+	if json.Unmarshal(d.Observation, &direct) == nil {
+		if links := xiaoxiaoImageURLs(d, direct, time.Now()); len(links) > 0 {
+			result.Output = json.RawMessage(`{"download_available":true}`)
+			result.ImageURLs = links
+			result.DirectImageURLs = true
+			return result
+		}
+	}
 	if aicostDirectMedia(d) {
 		var observation observedGeneration
 		if json.Unmarshal(d.Observation, &observation) == nil {

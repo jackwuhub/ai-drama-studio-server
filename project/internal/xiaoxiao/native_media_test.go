@@ -32,7 +32,7 @@ func TestVerifiedGenerationPrefersBase64WithSameResponseURLFallback(t *testing.T
 				}
 				return fixtureResponse(200, `{"data":[{"url":"`+source+`"}]}`), nil
 			})
-			body := json.RawMessage(`{"model":"gpt-image-2","prompt":"draw","n":1,"size":"1024x1024","response_format":"url"}`)
+			body := json.RawMessage(`{"model":"gpt-image-2","prompt":"draw","n":1,"size":"1024x1024"}`)
 			if native {
 				got, err := c.SubmitNativeImage(t.Context(), body, nil)
 				if err != nil || calls != 1 || inline && !bytes.Equal(got.ImageBytes(), payload.Bytes()) || !inline && got.ResultReference() != source {
@@ -48,16 +48,20 @@ func TestVerifiedGenerationPrefersBase64WithSameResponseURLFallback(t *testing.T
 	}
 }
 
-func TestBase64PreferenceDoesNotChangeOtherGenerationRequests(t *testing.T) {
+func TestBase64PreferencePreservesExplicitFormat(t *testing.T) {
 	for _, body := range []string{
-		`{"model":"gpt-image-2","size":"2048x2048","n":1,"response_format":"url"}`,
-		`{"model":"gpt-image-2","size":"1024x1024","n":2,"response_format":"url"}`,
-		`{"model":"gpt-image-2.5","size":"1024x1024","n":1,"response_format":"url"}`,
+		`{"model":"gpt-image-2","size":"2048x2048","n":1}`,
+		`{"model":"gpt-image-2","size":"1024x1024","n":2}`,
+		`{"model":"gpt-image-2.5","size":"1024x1024","n":1}`,
 	} {
 		fields := probeFields([]byte(body))
-		if fields == nil || preferInlineGeneration(fields) || stringField(fields["response_format"]) != "url" {
-			t.Fatal("changed an unverified request")
+		if fields == nil || !preferInlineGeneration(fields) || stringField(fields["response_format"]) != "b64_json" {
+			t.Fatal("missing default Base64 format")
 		}
+	}
+	fields := probeFields([]byte(`{"model":"fixture","response_format":"url"}`))
+	if preferInlineGeneration(fields) || stringField(fields["response_format"]) != "url" {
+		t.Fatal("changed explicit format")
 	}
 }
 
@@ -74,7 +78,15 @@ func TestNativeMediaForwardsUncataloguedOptions(t *testing.T) {
 			client := fixtureClient(t, nil, func(req *http.Request) (*http.Response, error) {
 				calls++
 				body, err := io.ReadAll(req.Body)
-				if err != nil || req.URL.Path != tc.path || string(body) != tc.body {
+				expected := tc.body
+				if !tc.video {
+					var fields map[string]json.RawMessage
+					_ = json.Unmarshal([]byte(tc.body), &fields)
+					fields["response_format"] = json.RawMessage(`"b64_json"`)
+					encoded, _ := json.Marshal(fields)
+					expected = string(encoded)
+				}
+				if err != nil || req.URL.Path != tc.path || string(body) != expected {
 					t.Fatalf("unexpected request path=%s body=%s err=%v", req.URL.Path, body, err)
 				}
 				return fixtureResponse(200, tc.response), nil

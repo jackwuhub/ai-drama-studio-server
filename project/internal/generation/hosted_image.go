@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"ai-drama-studio-server/internal/media"
+	"ai-drama-studio-server/internal/models"
 	"ai-drama-studio-server/internal/tempassets"
 	"ai-drama-studio-server/internal/upstreammedia"
 )
@@ -178,6 +179,63 @@ func imageSources(img upstreammedia.ImageResult) []string {
 	return sources
 }
 
+func hasRemoteImageOutput(img upstreammedia.ImageResult) bool {
+	outputs := append([]upstreammedia.ImageOutput{{Reference: img.ResultReference(), Bytes: img.ImageBytes()}}, img.AdditionalImages()...)
+	for _, output := range outputs {
+		if output.Reference != "" && len(output.Bytes) == 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// URL outputs remain on the supplier's origin. Inline outputs have already
+// been stored by storeGeneratedImages and retain their signed links.
+func (s *Service) setXiaoxiaoImageURLs(ctx context.Context, owner, job string, img upstreammedia.ImageResult, o *observedGeneration) error {
+	outputs := append([]upstreammedia.ImageOutput{{Reference: img.ResultReference(), Bytes: img.ImageBytes()}}, img.AdditionalImages()...)
+	if len(outputs) == 0 || len(outputs) > 16 {
+		return ErrEvidence
+	}
+	links := make([]string, 0, len(outputs))
+	for _, output := range outputs {
+		if !media.ValidAnonymousResultURL(output.Reference) {
+			return ErrEvidence
+		}
+		if len(output.Bytes) > 0 {
+			if s.ResultAssets == nil {
+				return ErrEvidence
+			}
+			asset, _, err := s.ResultAssets.DescribeResultURL(ctx, owner, job, output.Reference)
+			if err != nil {
+				return err
+			}
+			if o.Expires == nil || asset.ExpiresAt.Before(*o.Expires) {
+				expiry := asset.ExpiresAt
+				o.Expires = &expiry
+			}
+		}
+		links = append(links, output.Reference)
+	}
+	o.Reference = links[0]
+	o.DirectURLs = links
+	o.URLDelivered = true
+	return nil
+}
+
+func xiaoxiaoImageURLs(d dispatchRecord, o observedGeneration, now time.Time) []string {
+	if d.Scope != models.XiaoxiaoCatalogScope || (d.Capability != "image_generation" && d.Capability != "image_edit") ||
+		!d.Downloadable || o.OperatorConfirmed || o.ImageCachePending || !o.URLDelivered ||
+		o.Expires == nil || !o.Expires.After(now) || len(o.DirectURLs) == 0 || len(o.DirectURLs) > 16 || o.Reference != o.DirectURLs[0] {
+		return nil
+	}
+	for _, link := range o.DirectURLs {
+		if !media.ValidAnonymousResultURL(link) {
+			return nil
+		}
+	}
+	return o.DirectURLs
+}
+
 func (o *observedGeneration) setHostedImages(links []string, expiry time.Time) {
 	o.ImageCachePending = false
 	o.ImageSources = nil
@@ -303,6 +361,47 @@ func (s *Service) finishPendingImageCache(ctx context.Context, owner string, d d
 		return o, err
 	}
 	d.Observation = pending
+	if d.Scope == models.XiaoxiaoCatalogScope {
+		// Older pending jobs may still contain supplier URLs. Finish their
+		// delivery without downloading those files.
+		var remote bool
+		var assetExpiry time.Time
+		for _, source := range o.ImageSources {
+			if asset, _, err := s.ResultAssets.DescribeResultURL(ctx, owner, d.JobID, source); err == nil {
+				if assetExpiry.IsZero() || asset.ExpiresAt.Before(assetExpiry) {
+					assetExpiry = asset.ExpiresAt
+				}
+			} else {
+				if !media.ValidAnonymousResultURL(source) {
+					return o, ErrEvidence
+				}
+				remote = true
+			}
+		}
+		if remote {
+			o.DirectURLs = append([]string(nil), o.ImageSources...)
+			o.Reference = o.DirectURLs[0]
+			o.ImageSources = nil
+			o.ImageCachePending = false
+			o.URLDelivered = true
+			err = s.updateDispatch(ctx, func(r repository) error {
+				expiry, err := r.dispatchExpiry(ctx)
+				if err != nil {
+					return err
+				}
+				if !assetExpiry.IsZero() && assetExpiry.Before(expiry) {
+					expiry = assetExpiry
+				}
+				o.Expires = &expiry
+				raw, err := json.Marshal(o)
+				if err != nil {
+					return err
+				}
+				return r.completeImageCache(ctx, owner, d, raw, o.Reference, expiry)
+			})
+			return o, err
+		}
+	}
 	links, expiry, err := s.cacheImageOutputs(ctx, owner, d.JobID, o.ImageSources, func(work context.Context, source string) ([]byte, error) {
 		data, _, err := downloadBoundImage(work, d.Model, source, contract.ResultHosts, clients.Media)
 		return data, err

@@ -248,6 +248,11 @@ var liveQueueSQL = liveQueueProjection()
 // Every terminal transition sets updated_at at or after completed_at.
 var channelQueueSQL = liveQueueQuery()
 
+// Use the same bounded projection for the all-channel overview without a
+// channel restriction. Jobs retain their original offering and evidence.
+var allChannelQueueSQL = strings.Replace(channelQueueSQL,
+	"   JOIN public.model_offerings o ON o.id=j.offering_id AND o.channel_scope=$1\n", "", 1)
+
 func liveQueueQuery() string {
 	query := `WITH live_jobs AS MATERIALIZED (
    SELECT j.* FROM public.generation_jobs j

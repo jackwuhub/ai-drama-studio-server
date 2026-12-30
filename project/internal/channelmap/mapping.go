@@ -112,6 +112,12 @@ func (c Config) RequestBody(raw []byte) ([]byte, error) {
 }
 
 func (c Config) Route(original string) string {
+	// A canonical OpenAI Images path identifies the protocol. Preserve the
+	// operation selected by the adapter for generation and editing alike.
+	if (original == "/v1/images/generations" || original == "/v1/images/edits") &&
+		(c.SubmitPath == "/v1/images/generations" || c.SubmitPath == "/v1/images/edits") {
+		return original
+	}
 	if c.SubmitPath != "" && (original == "/v1/chat/completions" || original == "/v1/images/generations" || original == "/v1/images/edits" || original == "/v1/videos") {
 		return c.SubmitPath
 	}

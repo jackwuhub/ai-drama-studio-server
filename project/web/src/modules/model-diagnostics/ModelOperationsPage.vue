@@ -103,7 +103,7 @@ onMounted(async () => {
 })
 const descriptionLength = computed(() => Array.from(publicDescriptionInput.value.trim()).length)
 const descriptionChange = computed(() => publicDescriptionInput.value.trim() !== savedDescription.value ? publicDescriptionInput.value.trim() : undefined)
-const testBlocker = computed(() => aicost.value ? '当前阶段不提供 AICost 连通测试。' : props.blocker || (!props.newModel && !props.offering ? '请先选择模型和渠道。' : !editor.value?.canTest ? '请先检查当前配置并启用至少一项能力。' : ''))
+const testBlocker = computed(() => props.blocker || (!props.newModel && !props.offering ? '请先选择模型和渠道。' : !editor.value?.canTest ? '请先检查当前配置并启用至少一项能力。' : ''))
 const canEdit = computed(() => !!props.newModel && !props.newModel.existingOffering || !!current.value && (!!props.newModel || current.value.revision > 0 || !!current.value.legacy_price_version_id))
 const footerPriceSummary = computed(() => priceEditor.value?.saleSummary ?? '暂无价格汇总')
 const readOnlyReason = computed(() => current.value && !canEdit.value ? '此历史模型没有可编辑的当前配置，不能在此处改写。' : '')
@@ -196,7 +196,7 @@ function prepareTest() {
   if (draftBusy.value || testBlocker.value || testControls.value?.hasAttempt) return
   const template = editor.value?.currentTestTemplate()
   if (!template) return
-  const next = { ...template, model_id: props.newModel?.modelId ?? props.offering?.offering_id ?? props.modelId }
+  const next = { ...(aicost.value ? withMapping(template) : template), model_id: props.newModel?.modelId ?? props.offering?.offering_id ?? props.modelId }
   if (JSON.stringify(next) !== JSON.stringify(testTemplate.value)) testTemplate.value = next
 }
 const activeTab = ref(aicost.value && props.initialTab === 'configuration' ? 'configuration' : 'description')
@@ -244,7 +244,7 @@ const popupContainer = () => document.body
               :published="offering?.status === 'published'" :load-configuration="!newModel || newModel.existingOffering ? loadConfiguration : undefined" :save-configuration="newModel ? undefined : saveConfiguration"
               :create-configuration="newModel ? createConfiguration : undefined" :initial-protocol="newModel?.requestProtocol" :save-blocked="saveBlocked"
               :text-features="current?.text_features"
-              @busy="draftBusy = $event" @saved="configurationSaved" @created="emit('created', $event)" />
+              :allow-candidate-test="aicost" @busy="draftBusy = $event" @saved="configurationSaved" @created="emit('created', $event)" />
         </section>
           </a-tab-pane>
           <a-tab-pane key="pricing" tab="价格配置" force-render>
@@ -265,8 +265,9 @@ const popupContainer = () => document.body
             </section>
         </section>
           </a-tab-pane>
-           <a-tab-pane v-if="!aicost" key="test" tab="配置测试" force-render>
+           <a-tab-pane key="test" tab="配置测试" force-render>
             <section class="operations-section">
+              <p v-if="aicost" class="muted">开始测试会向 AICost 发起真实请求，可能产生费用。测试不会保存配置或改变上架状态。</p>
               <OperatorModelTestModal v-if="testTemplate" ref="testControls" :state="state" :model-id="testTemplate.model_id"
                 :legacy-model-id="offering?.public_model_id" :blocker="testBlocker" :preferred-mode="preferredMode"
                 :candidate-channel="newModel?.channel.id" :editing-template="testTemplate" :video-contract="videoContract" :xiaoxiao="xiaoxiao" embedded current-only />

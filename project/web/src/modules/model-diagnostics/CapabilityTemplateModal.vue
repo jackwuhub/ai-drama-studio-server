@@ -17,7 +17,7 @@ const props = defineProps<{
   modelId: string; modelType?: UpstreamModelType; snapshotId?: string; importModelId?: string; published?: boolean; embedded?: boolean; publicDescription?: string
   loadConfiguration?: () => Promise<OperatorModelConfiguration>; saveConfiguration?: (template: CapabilityTemplate) => Promise<OperatorModelConfiguration>
   createConfiguration?: (template: CapabilityTemplate) => Promise<CreateOperatorModelResult>; initialProtocol?: string; saveBlocked?: boolean
-  xiaoxiaoModelId?: string; catalogModel?: UpstreamCatalogModel; platformConfigured?: boolean; textFeatures?: ModelProtocol[]
+  xiaoxiaoModelId?: string; catalogModel?: UpstreamCatalogModel; platformConfigured?: boolean; allowCandidateTest?: boolean; textFeatures?: ModelProtocol[]
 }>()
 const emit = defineEmits<{ busy: [busy: boolean]; saved: [status: CapabilitySaveStatus, description?: string]; created: [result: CreateOperatorModelResult]; cancel: [] }>()
 const { modelId, snapshotId } = props
@@ -920,7 +920,7 @@ async function save() {
 }
 const validTemplate = computed(() => loaded.value && !busy.value && !invalidCapabilities.value.length)
 const canSave = computed(() => (pilot.value ? validTemplate.value && !!enabledCapability(pilot.value.capability) : props.createConfiguration ? loaded.value && !busy.value && !incompatibleCapabilities.value.length : props.saveConfiguration ? loaded.value && !busy.value : validTemplate.value) && !props.saveBlocked && !creationCommitted.value)
-const canTest = computed(() => validTemplate.value && (!props.createConfiguration || !!props.xiaoxiaoModelId) && template.value.capabilities.length > 0)
+const canTest = computed(() => validTemplate.value && (!props.createConfiguration || !!props.xiaoxiaoModelId || !!props.allowCandidateTest) && template.value.capabilities.length > 0)
 function currentTestTemplate() { return canTest.value ? copy(template.value) : undefined }
 function clearError() { error.value = '' }
 defineExpose({ pricingTemplate: template, save, canSave, canTest, currentTestTemplate, clearError, error, success })

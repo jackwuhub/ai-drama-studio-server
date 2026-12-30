@@ -170,7 +170,7 @@ func main() {
 			os.Exit(1)
 		}
 	}
-	overview, host := opsstats.New(pool).WithLiveChannel(models.XiaoxiaoCatalogScope), &hostmetrics.Sampler{}
+	overview, host := opsstats.New(pool), &hostmetrics.Sampler{}
 	creator := creatorstats.New(pool)
 	worker := &workermetrics.Reconciliation{}
 	workerControl := generation.NewReconciliationController(generationService, logger, worker)

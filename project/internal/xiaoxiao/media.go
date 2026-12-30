@@ -206,8 +206,7 @@ func (c *Client) CreateImage(ctx context.Context, p json.RawMessage) (upstreamme
 	if !valid {
 		return upstreammedia.ImageResult{}, upstreammedia.ErrImageInput
 	}
-	fields["response_format"] = json.RawMessage(`"url"`)
-	preferInlineGeneration(fields)
+	fields["response_format"] = json.RawMessage(`"b64_json"`)
 	payload, _ := json.Marshal(fields)
 	if len(payload) > requestlimit.GenerationBytes {
 		return upstreammedia.ImageResult{}, upstreammedia.ErrImageRequestTooLarge
@@ -215,11 +214,9 @@ func (c *Client) CreateImage(ctx context.Context, p json.RawMessage) (upstreamme
 	return c.submitSingleImage(ctx, imageGenerationPath, "application/json", fields, payload)
 }
 
-// Limit Base64 preference to the exact model and size verified upstream. Both
-// formats can be consumed by submitSingleImage without replaying the paid POST.
+// Native requests retain an explicit format and prefer inline data by default.
 func preferInlineGeneration(fields map[string]json.RawMessage) bool {
-	if stringField(fields["model"]) != "gpt-image-2" || stringField(fields["size"]) != xiao.DefaultImageSize ||
-		(fields["n"] != nil && string(fields["n"]) != "1") {
+	if _, specified := fields["response_format"]; specified {
 		return false
 	}
 	fields["response_format"] = json.RawMessage(`"b64_json"`)
@@ -267,7 +264,7 @@ func (c *Client) EditImage(ctx context.Context, fields map[string]json.RawMessag
 		return upstreammedia.ImageResult{}, upstreammedia.ErrImageInput
 	}
 	for _, field := range []struct{ name, value string }{
-		{"model", model}, {"prompt", prompt}, {"n", string(fields["n"])}, {"size", stringField(fields["size"])}, {"response_format", "url"},
+		{"model", model}, {"prompt", prompt}, {"n", string(fields["n"])}, {"size", stringField(fields["size"])}, {"response_format", "b64_json"},
 	} {
 		if err := form.WriteField(field.name, field.value); err != nil {
 			return upstreammedia.ImageResult{}, upstreammedia.ErrImageInput
@@ -358,23 +355,22 @@ func (c *Client) submitSingleImage(ctx context.Context, path, contentType string
 	}
 	outputs := make([]upstreammedia.ImageOutput, 0, len(x.Data))
 	for index, image := range x.Data {
+		// Prefer validated inline bytes even when the supplier also sends a URL.
+		if image.Base64 != "" {
+			if decoded, ok := decodeImageBase64(image.Base64); ok {
+				outputs = append(outputs, upstreammedia.ImageOutput{Bytes: decoded})
+				continue
+			}
+			if image.URL == "" {
+				return invalidImageResponse(ctx, "invalid_inline_image", partial)
+			}
+		}
 		switch {
-		case image.URL != "" && image.Base64 == "" && validResultURL(image.URL):
+		case image.URL != "" && validResultURL(image.URL):
 			outputs = append(outputs, upstreammedia.ImageOutput{Reference: image.URL})
-		case image.URL == "" && image.Base64 != "":
-			decoded, err := base64.StdEncoding.DecodeString(image.Base64)
-			if err != nil || len(decoded) > maxResponse {
-				return invalidImageResponse(ctx, "invalid_inline_image", partial)
-			}
-			if _, err := media.ValidateImage(decoded); err != nil {
-				return invalidImageResponse(ctx, "invalid_inline_image", partial)
-			}
-			outputs = append(outputs, upstreammedia.ImageOutput{Bytes: decoded})
 		default:
 			reason := "url_not_allowed"
-			if image.URL != "" && image.Base64 != "" {
-				reason = "url_and_base64"
-			} else if image.URL == "" {
+			if image.URL == "" {
 				reason = "missing_image_data"
 			}
 			return invalidImageResponse(ctx, "reference_or_encoding", partial,
@@ -386,6 +382,20 @@ func (c *Client) submitSingleImage(ctx context.Context, path, contentType string
 	result := upstreammedia.NewSynchronousImageResult(id, first.Reference, first.Bytes).WithAdditionalImages(outputs[1:])
 	result.PriceParameters = upstreammedia.MediaPriceParameters{Size: stringField(x.Size), Quality: stringField(x.Quality)}
 	return result, nil
+}
+
+func decodeImageBase64(encoded string) ([]byte, bool) {
+	if len(encoded) > base64.StdEncoding.EncodedLen(maxResponse) {
+		return nil, false
+	}
+	decoded, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil || len(decoded) > maxResponse {
+		return nil, false
+	}
+	if _, err := media.ValidateImage(decoded); err != nil {
+		return nil, false
+	}
+	return decoded, true
 }
 
 // Describe the URL check without recording the URL, hostname or query string.
@@ -496,6 +506,8 @@ func (c *Client) SubmitNativeImage(ctx context.Context, body json.RawMessage, re
 	if ctx == nil || fields == nil {
 		return upstreammedia.ImageResult{}, upstreammedia.ErrImageInput
 	}
+	preferInlineGeneration(fields)
+	body, _ = json.Marshal(fields)
 	path, contentType, payload := imageGenerationPath, "application/json", []byte(body)
 	if len(refs) > 0 {
 		var err error
@@ -504,11 +516,9 @@ func (c *Client) SubmitNativeImage(ctx context.Context, body json.RawMessage, re
 		if err != nil {
 			return upstreammedia.ImageResult{}, err
 		}
-	} else if preferInlineGeneration(fields) {
-		payload, _ = json.Marshal(fields)
-		if len(payload) > requestlimit.GenerationBytes {
-			return upstreammedia.ImageResult{}, upstreammedia.ErrImageRequestTooLarge
-		}
+	}
+	if len(payload) > requestlimit.GenerationBytes {
+		return upstreammedia.ImageResult{}, upstreammedia.ErrImageRequestTooLarge
 	}
 	return c.submitSingleImage(ctx, path, contentType, fields, payload)
 }

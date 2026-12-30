@@ -3,7 +3,6 @@ package xiaoxiao
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -76,16 +75,13 @@ func (c *Client) ProbeImage(ctx context.Context, raw json.RawMessage, references
 		return result, mediaAPIError(ErrResponse)
 	}
 	image := output.Data[0]
-	if image.URL != "" && image.Base64 == "" && validResultURL(image.URL) {
-		return upstreammedia.NewSynchronousImageResult(result.RequestID, image.URL, nil), nil
-	}
-	if image.URL == "" && image.Base64 != "" {
-		data, err := base64.StdEncoding.DecodeString(image.Base64)
-		if err == nil {
-			if _, err := media.ValidateImage(data); err == nil {
-				return upstreammedia.NewSynchronousImageResult(result.RequestID, "", data), nil
-			}
+	if image.Base64 != "" {
+		if data, ok := decodeImageBase64(image.Base64); ok {
+			return upstreammedia.NewSynchronousImageResult(result.RequestID, "", data), nil
 		}
+	}
+	if image.URL != "" && validResultURL(image.URL) {
+		return upstreammedia.NewSynchronousImageResult(result.RequestID, image.URL, nil), nil
 	}
 	return result, mediaAPIError(ErrResponse)
 }

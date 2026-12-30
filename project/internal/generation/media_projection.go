@@ -45,7 +45,11 @@ func (s *Service) ResolveMediaResults(ctx context.Context, owner, key string, id
 			kind = "video"
 		}
 		result := &jobs.TaskMediaResult{}
-		if aicostDirectMedia(d) {
+		if links := xiaoxiaoImageURLs(d, o, now); len(links) > 0 {
+			for _, link := range links {
+				result.Outputs = append(result.Outputs, jobs.MediaOutput{Type: kind, URL: link, ExpiresAt: o.Expires})
+			}
+		} else if aicostDirectMedia(d) {
 			for _, link := range aicostDirectURLs(d, o, now) {
 				output := jobs.MediaOutput{Type: kind, URL: link, ExpiresAt: o.Expires}
 				if kind == "video" {

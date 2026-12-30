@@ -138,7 +138,7 @@ func (s *Service) ReadQueue(ctx context.Context) (Queue, error) {
 		}
 		return q, nil
 	}
-	if err := s.db.QueryRow(ctx, liveQueueSQL).Scan(dest...); err != nil {
+	if err := s.db.QueryRow(ctx, allChannelQueueSQL).Scan(dest...); err != nil {
 		return Queue{}, fmt.Errorf("read current job queue: %w", err)
 	}
 	return q, nil

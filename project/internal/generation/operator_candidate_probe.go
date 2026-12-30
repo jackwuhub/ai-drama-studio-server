@@ -21,13 +21,18 @@ func (s *Service) planCandidateProbe(ctx context.Context, model, mode string, in
 	if s == nil {
 		return empty, ErrServiceUnavailable
 	}
-	if input.CandidateChannel != "xiaoxiao" {
+	var scope string
+	switch input.CandidateChannel {
+	case "xiaoxiao":
+		scope = models.XiaoxiaoCatalogScope
+	case "aicost":
+		scope = models.AICostCatalogScope
+	default:
 		return empty, ErrOperatorProbeChannel
 	}
-	scope := models.XiaoxiaoCatalogScope
 	// This registry is configured at startup; never accept a raw scope,
 	// credential, or URL, or fall back to another channel's visibility.
-	clients, ok := s.Exits[scope]
+	clients, ok := s.upstreamClients(scope)
 	if !ok || clients.Visibility == nil {
 		return empty, ErrOperatorProbeChannel
 	}
@@ -43,6 +48,9 @@ func (s *Service) planCandidateProbe(ctx context.Context, model, mode string, in
 	// send exact vendor IDs such as "vendor/model" without treating them as paths.
 	t := *input.Template
 	t.ModelID = models.ChannelModelID(scope, model)
+	if scope == models.AICostCatalogScope && !t.PlatformOwned {
+		return empty, ErrOperatorProbeInput
+	}
 	if err := modeltemplate.ValidateOperatorFields(t); err != nil {
 		return empty, err
 	}

@@ -63,6 +63,21 @@ func TestLiveQueueQueryKeepsEvidenceProjectionsBounded(t *testing.T) {
 	}
 }
 
+func TestAllChannelLiveQueueHasNoChannelRestriction(t *testing.T) {
+	if strings.Contains(allChannelQueueSQL, "channel_scope=$1") || strings.Contains(allChannelQueueSQL, "$1") {
+		t.Fatal("all-channel queue must not require a channel parameter")
+	}
+	if !strings.Contains(allChannelQueueSQL, "FROM public.generation_jobs j") ||
+		!strings.Contains(allChannelQueueSQL, "FROM live_jobs j") {
+		t.Fatal("all-channel queue must materialize and project generation jobs")
+	}
+	for _, alias := range []string{"state_evidence", "job_state", "job_review"} {
+		if strings.Count(allChannelQueueSQL, "OFFSET 0) "+alias) != 1 {
+			t.Errorf("missing projection barrier for %s", alias)
+		}
+	}
+}
+
 func TestLiveQueueOnDemandStopsOnCanceledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()

@@ -41,7 +41,7 @@ func TestEditImagePostsOneFixedMultipartWithCheckedReference(t *testing.T) {
 			t.Fatal("edit is not a fixed, non-replayable multipart request")
 		}
 		reader := multipart.NewReader(req.Body, params["boundary"])
-		want := map[string]string{"image": string(data), "model": "fixture-model", "prompt": "edit this", "n": "1", "size": xiao.DefaultImageSize, "response_format": "url", "output_format": "png", "vendor_config": `{"strength":0.25}`}
+		want := map[string]string{"image": string(data), "model": "fixture-model", "prompt": "edit this", "n": "1", "size": xiao.DefaultImageSize, "response_format": "b64_json", "output_format": "png", "vendor_config": `{"strength":0.25}`}
 		for {
 			part, err := reader.NextRawPart()
 			if err == io.EOF {

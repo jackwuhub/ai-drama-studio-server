@@ -233,7 +233,14 @@ func (s *Service) planUnsavedProbe(ctx context.Context, model, mode string, inpu
 	if target.Status == "" {
 		return OperatorProbePlan{}, ErrOperatorProbeMode
 	} // Never trust an unbound request model.
-	if target.Scope != models.XiaoxiaoCatalogScope {
+	if target.Scope == models.AICostCatalogScope {
+		if !t.PlatformOwned {
+			return OperatorProbePlan{}, ErrOperatorProbeInput
+		}
+		if err := modeltemplate.ValidateOperatorFields(t); err != nil {
+			return OperatorProbePlan{}, err
+		}
+	} else if target.Scope != models.XiaoxiaoCatalogScope {
 		if err := modeltemplate.Validate(t); err != nil {
 			return OperatorProbePlan{}, err
 		}
