@@ -3,14 +3,15 @@ package generation
 import (
 	"context"
 	"encoding/json"
-	"errors"
+
 	"net/http"
 	"testing"
 
 	"ai-drama-studio-server/internal/models"
 	"ai-drama-studio-server/internal/modeltemplate"
-	"ai-drama-studio-server/internal/pricing"
+
 	"ai-drama-studio-server/internal/xiaoxiao"
+	xiao "ai-drama-studio-server/internal/xiaoxiao/contract"
 )
 
 const xiaoxiaoQualityModel = "gpt-image-2.6"
@@ -61,56 +62,17 @@ func TestXiaoxiaoCandidateImageQualityUsesOperatorConfiguration(t *testing.T) {
 	}
 }
 
-func TestXiaoxiaoDispatchQualityUsesFrozenCatalogBoundValues(t *testing.T) {
-	for _, tc := range []struct {
-		name, spec, body, want string
-		badContract, badBody   bool
-	}{
-		{"explicit", `{"values":["high"]}`, `{"quality":"high"}`, `"high"`, false, false},
-		{"default", `{"values":["high"],"optional":true,"default":"high"}`, `{}`, `"high"`, false, false},
-		{"optional omitted", `{"values":["high"],"optional":true}`, `{}`, "", false, false},
-		{"required omitted", `{"values":["high"]}`, `{}`, "", false, true},
-		{"catalog value not enabled", `{"values":["high"]}`, `{"quality":"standard"}`, "", false, true},
-		{"unapproved frozen value", `{"values":["high","medium"]}`, `{}`, "", true, false},
-		{"null frozen spec", `null`, `{}`, "", true, false},
-		{"unconfigured", ``, `{"quality":"high"}`, "", false, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			parameters := ""
-			if tc.spec != "" {
-				parameters = `"quality":` + tc.spec
-			}
-			d := dispatchRecord{Scope: models.XiaoxiaoCatalogScope, Capability: "image_generation", Model: xiaoxiaoQualityModel,
-				BillingMode: models.BillingResponseUsage, Catalog: json.RawMessage(xiaoxiaoQualityCatalog),
-				Constraints: json.RawMessage(`{"result_hosts":["api.xiaoxiao.lat"],"quote_contract":{"parameters":{` + parameters + `}}}`)}
-			contract, _, err := readContract(d)
-			if tc.badContract {
-				if !errors.Is(err, ErrAdmission) {
-					t.Fatalf("expected dispatch contract rejection: %v", err)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			body := rawMediaObject(t, tc.body)
-			err = bindXiaoxiaoImageQuality(body, contract.xiaoxiaoImageQuality)
-			if tc.badBody {
-				if !errors.Is(err, ErrStoreInput) {
-					t.Fatalf("expected dispatch request rejection: %v", err)
-				}
-				return
-			}
-			if err != nil || string(body["quality"]) != tc.want {
-				t.Fatalf("bound quality %s: %v", body["quality"], err)
-			}
-		})
-	}
-	for _, fallback := range []string{"", "high"} {
-		params := map[string]pricing.ParameterSpec{"quality": {Values: []string{"high"}, Optional: true, Default: fallback}}
-		normalized, err := normalizeRawMediaQuoteParameters("image_generation", json.RawMessage(`{}`), params, true)
-		if err != nil || (rawMediaObject(t, string(normalized))["quality"] != nil) != (fallback != "") {
-			t.Fatalf("raw quote guessed or lost quality default: %s %v", normalized, err)
+func TestImageOptionsUseConfiguredValuesWithoutCatalogMatching(t *testing.T) {
+	fields := rawMediaObject(t, `{"model":"fixture","prompt":"draw","quality":"custom","n":1}`)
+	for _, generation := range []bool{true, false} {
+		out, ok := xiao.NormalizeImageRequest(fields, generation, 1)
+		if !ok || string(out["quality"]) != `"custom"` {
+			t.Fatalf("configured option was changed or rejected: %s", out["quality"])
 		}
+	}
+	delete(fields, "quality")
+	out, ok := xiao.NormalizeImageRequest(fields, true, 1)
+	if !ok || out["quality"] != nil {
+		t.Fatal("unconfigured quality must remain absent")
 	}
 }

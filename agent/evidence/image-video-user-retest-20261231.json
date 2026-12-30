@@ -1,0 +1,165 @@
+{
+  "scope": "Local isolated PostgreSQL, real upstream calls through user generation service. No production database or deployment.",
+  "notes": [
+    "AICost Gemini uses native generateContent; Xiaoxiao Gemini uses OpenAI Images generations/edits.",
+    "Xiaoxiao image-to-video used a generated AICost HTTPS image and a test DNS resolver because the local environment resolves public hosts to a benchmark proxy address.",
+    "Delivery checks use persisted service delivery state; result URLs were not independently downloaded.",
+    "Unknown AICost GPT edit was not resubmitted."
+  ],
+  "cases": [
+    {
+      "channel": "AICost",
+      "modality": "text",
+      "model": "glm-5.3-flash",
+      "result": "passed",
+      "post_attempts": 1,
+      "http_status": 200,
+      "delivery": "delivered",
+      "original_bill": "matched",
+      "wallet_key": "reconciled"
+    },
+    {
+      "channel": "AICost",
+      "modality": "text_to_image",
+      "model": "gpt-image-2",
+      "result": "passed",
+      "post_attempts": 1,
+      "http_status": 200,
+      "delivery": "delivered",
+      "original_bill": "matched",
+      "wallet_key": "reconciled"
+    },
+    {
+      "channel": "AICost",
+      "modality": "image_to_image",
+      "model": "gpt-image-2",
+      "result": "submission_unknown",
+      "post_attempts": 1,
+      "http_status": null,
+      "delivery": "unconfirmed",
+      "original_bill": "pending",
+      "wallet_key": "pending"
+    },
+    {
+      "channel": "AICost",
+      "modality": "text_to_image",
+      "model": "gemini-3-pro-image-preview",
+      "result": "passed",
+      "post_attempts": 1,
+      "http_status": 200,
+      "delivery": "delivered",
+      "original_bill": "matched",
+      "wallet_key": "reconciled"
+    },
+    {
+      "channel": "AICost",
+      "modality": "image_to_image",
+      "model": "gemini-3-pro-image-preview",
+      "result": "passed",
+      "post_attempts": 1,
+      "http_status": 200,
+      "delivery": "delivered",
+      "original_bill": "matched",
+      "wallet_key": "reconciled"
+    },
+    {
+      "channel": "AICost",
+      "modality": "text_to_video",
+      "model": "seedance2.5-flash-480p",
+      "result": "passed",
+      "post_attempts": 1,
+      "http_status": 200,
+      "delivery": "delivered",
+      "original_bill": "matched",
+      "wallet_key": "reconciled"
+    },
+    {
+      "channel": "AICost",
+      "modality": "image_to_video",
+      "model": "seedance2.5-flash-480p",
+      "result": "passed",
+      "post_attempts": 1,
+      "http_status": 200,
+      "delivery": "delivered",
+      "original_bill": "matched",
+      "wallet_key": "reconciled"
+    },
+    {
+      "channel": "Xiaoxiao",
+      "modality": "text",
+      "model": "glm-5.3-flash",
+      "result": "passed",
+      "post_attempts": 1,
+      "http_status": 200,
+      "delivery": "delivered",
+      "original_bill": "matched",
+      "wallet_key": "reconciled"
+    },
+    {
+      "channel": "Xiaoxiao",
+      "modality": "text_to_image",
+      "model": "gpt-image-2",
+      "result": "passed",
+      "post_attempts": 1,
+      "http_status": 200,
+      "delivery": "delivered",
+      "original_bill": "matched",
+      "wallet_key": "reconciled"
+    },
+    {
+      "channel": "Xiaoxiao",
+      "modality": "image_to_image",
+      "model": "gpt-image-2",
+      "result": "passed",
+      "post_attempts": 1,
+      "http_status": 200,
+      "delivery": "delivered",
+      "original_bill": "matched",
+      "wallet_key": "reconciled"
+    },
+    {
+      "channel": "Xiaoxiao",
+      "modality": "text_to_image",
+      "model": "gemini-3-pro-image-preview",
+      "result": "passed",
+      "post_attempts": 1,
+      "http_status": 200,
+      "delivery": "delivered",
+      "original_bill": "matched",
+      "wallet_key": "reconciled"
+    },
+    {
+      "channel": "Xiaoxiao",
+      "modality": "image_to_image",
+      "model": "gemini-3-pro-image-preview",
+      "result": "passed",
+      "post_attempts": 1,
+      "http_status": 200,
+      "delivery": "delivered",
+      "original_bill": "matched",
+      "wallet_key": "reconciled"
+    },
+    {
+      "channel": "Xiaoxiao",
+      "modality": "text_to_video",
+      "model": "seedance-2.6-flash官方",
+      "result": "passed",
+      "post_attempts": 1,
+      "http_status": 200,
+      "delivery": "delivered",
+      "original_bill": "matched",
+      "wallet_key": "reconciled"
+    },
+    {
+      "channel": "Xiaoxiao",
+      "modality": "image_to_video",
+      "model": "seedance-2.6-flash官方",
+      "result": "passed",
+      "post_attempts": 1,
+      "http_status": 200,
+      "delivery": "delivered",
+      "original_bill": "matched",
+      "wallet_key": "reconciled"
+    }
+  ]
+}

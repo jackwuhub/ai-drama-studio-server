@@ -4,13 +4,11 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"slices"
 	"strings"
 	"time"
 
 	"ai-drama-studio-server/internal/media"
 	"ai-drama-studio-server/internal/models"
-	"ai-drama-studio-server/internal/pricing"
 	"ai-drama-studio-server/internal/textstream"
 	"ai-drama-studio-server/internal/upstreammedia"
 	"ai-drama-studio-server/internal/xiaoxiao"
@@ -113,7 +111,7 @@ func validBoundXiaoxiaoProbe(p *operatorProbePrepared) bool {
 	case ProbeText:
 		return xiao.ValidChatRequest(p.body)
 	case ProbeTextToImage:
-		return models.XiaoxiaoApprovedImageSizes(p.target.Catalog, []string{p.requestedImageSize})
+		return true
 	case ProbeTextToVideo:
 		return true // prepareXiaoxiaoProbeMedia enforces the video wire contract.
 	}
@@ -129,25 +127,8 @@ func (p *operatorProbePrepared) prepareXiaoxiaoProbeMedia() error {
 	}
 	switch p.mode {
 	case ProbeTextToImage:
-		for field := range p.body {
-			switch field {
-			case "prompt", "n", "size", "quality":
-			default:
-				return probeProblem(field, "笑笑图片测试不支持此参数")
-			}
-		}
-		if p.body["size"] == nil {
-			p.body["size"], _ = json.Marshal(xiao.DefaultImageSize)
-		}
 		_ = json.Unmarshal(p.body["size"], &p.requestedImageSize)
-		if w, _ := xiao.ImageDimensions(p.requestedImageSize); w == 0 {
-			return probeProblem("size", "笑笑图片测试仅支持目录明确列出的像素尺寸")
-		}
-		if raw := p.body["n"]; raw != nil && string(raw) != "1" {
-			return probeProblem("count", "笑笑图片测试只支持单张图片")
-		}
-		p.body["n"] = json.RawMessage(`1`)
-		return p.checkXiaoxiaoProbeImageQuality()
+		return nil
 	case ProbeTextToVideo:
 		if p.contract.XiaoxiaoVideo != nil {
 			return p.prepareBoundXiaoxiaoVideo()
@@ -192,76 +173,6 @@ func (p *operatorProbePrepared) prepareBoundXiaoxiaoVideo() error {
 	return nil
 }
 
-func (p *operatorProbePrepared) checkXiaoxiaoProbeImageQuality() error {
-	if raw := p.body["quality"]; raw != nil {
-		catalog := p.target.Catalog
-		if p.target.xiaoxiaoProbeCatalog != nil {
-			catalog = p.target.xiaoxiaoProbeCatalog
-		}
-		if !rawStringIn(raw, models.XiaoxiaoImageQualityOptions(p.target.Model, catalog)...) {
-			return probeProblem("quality", "此型号的目录未确认所选的同步单张出图质量。")
-		}
-		if count := p.body["n"]; count != nil && string(count) != "1" {
-			return probeProblem("count", "此质量选项的测试仅支持单张图片。")
-		}
-		p.body["n"] = json.RawMessage(`1`)
-	}
-	return nil
-}
-
-func readXiaoxiaoImageQualityContract(d dispatchRecord, contract *dispatchContract) error {
-	var input struct {
-		Quote struct {
-			Parameters map[string]json.RawMessage `json:"parameters"`
-		} `json:"quote_contract"`
-	}
-	if json.Unmarshal(d.Constraints, &input) != nil {
-		return ErrAdmission
-	}
-	if raw, ok := input.Quote.Parameters["quality"]; ok {
-		var quality pricing.ParameterSpec
-		if json.Unmarshal(raw, &quality) != nil || !validXiaoxiaoImageQualityContract(d, quality) {
-			return ErrAdmission
-		}
-		contract.xiaoxiaoImageQuality = &quality
-	}
-	return nil
-}
-
-func validXiaoxiaoImageQualityContract(d dispatchRecord, spec pricing.ParameterSpec) bool {
-	options := models.XiaoxiaoImageQualityOptions(d.Model, d.Catalog)
-	if len(spec.Values) == 0 || spec.Boolean || spec.Minimum != 0 || spec.Maximum != 0 || spec.Step != 0 || len(spec.Numbers) != 0 ||
-		spec.Default != "" && (!spec.Optional || !slices.Contains(spec.Values, spec.Default)) {
-		return false
-	}
-	for i, value := range spec.Values {
-		if !slices.Contains(options, value) || slices.Contains(spec.Values[:i], value) {
-			return false
-		}
-	}
-	return true
-}
-
-func bindXiaoxiaoImageQuality(body map[string]json.RawMessage, spec *pricing.ParameterSpec) error {
-	raw, present := body["quality"]
-	if spec == nil {
-		if present {
-			return ErrStoreInput
-		}
-		return nil
-	}
-	if present {
-		if !rawStringIn(raw, spec.Values...) {
-			return ErrStoreInput
-		}
-	} else if spec.Default != "" {
-		body["quality"], _ = json.Marshal(spec.Default)
-	} else if !spec.Optional {
-		return ErrStoreInput
-	}
-	return nil
-}
-
 func validateXiaoxiaoMediaRequest(capability string, body map[string]json.RawMessage, specs ...*xiao.VideoContract) error {
 	if capability == "video_generation" {
 		if len(specs) > 0 && specs[0] != nil {
@@ -285,7 +196,7 @@ func validateXiaoxiaoMediaRequest(capability string, body map[string]json.RawMes
 		if !valid {
 			return ErrStoreInput
 		}
-		body["n"], body["size"] = fields["n"], fields["size"]
+		body["n"] = fields["n"]
 		return nil
 	}
 	return ErrStoreInput

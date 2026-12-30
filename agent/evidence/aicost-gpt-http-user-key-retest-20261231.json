@@ -1,0 +1,18 @@
+{
+  "channel": "AICost",
+  "model": "gpt-image-2",
+  "modality": "text_to_image",
+  "scope": "Local platform HTTP API with an issued test-user platform key and isolated PostgreSQL",
+  "missing_key_http_status": 401,
+  "generation_post_attempts": 1,
+  "client_result": "timeout",
+  "server_reported_status": 504,
+  "delivery": "unconfirmed",
+  "job_status": "submit_unknown",
+  "original_bill": "matched",
+  "settlement": "matched",
+  "key_charge_matched": true,
+  "unique_charge_count": 1,
+  "resubmitted": false,
+  "production_modified": false
+}

@@ -40,11 +40,9 @@ func TestXiaoxiaoImageQualityPublication(t *testing.T) {
 		{"default", `{"name":"quality","type":"enum","required":true,"options":["standard","high"],"default":"high"}`, "high", raw, true, true},
 		{"required", `{"name":"quality","type":"enum","required":true,"options":["high"]}`, "", raw, true, false},
 		{"optional", `{"name":"quality","type":"enum","options":["high"]}`, "", raw, true, true},
-		{"bad value", `{"name":"quality","type":"enum","options":["hd"]}`, "", raw, false, false},
+		{"custom value", `{"name":"quality","type":"enum","options":["custom"]}`, "", raw, true, true},
 		{"bad default", `{"name":"quality","type":"enum","options":["high"],"default":"standard"}`, "", raw, false, false},
-		{"legacy", `{"name":"quality","type":"enum","options":["high"]}`, "", legacy, false, false},
-		{"transport", `{"name":"response_format","type":"enum","options":["url"]}`, "", raw, false, false},
-		{"codec", `{"name":"output_format","type":"enum","options":["png"]}`, "", raw, false, false},
+		{"legacy", `{"name":"quality","type":"enum","options":["high"]}`, "", legacy, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			source := PriceSource{ModelID: model, Provider: xiaoxiaoPriceProvider, BillingMode: BillingResponseUsage, Specification: tc.catalog}
@@ -68,8 +66,8 @@ func TestXiaoxiaoImageQualityPublication(t *testing.T) {
 				t.Fatalf("unexpected frozen quote %+v: %v", q, err)
 			}
 			for input, valid := range map[string]bool{
-				`{"n":1,"size":"1024x1024"}`:                  tc.optional,
-				`{"n":1,"size":"1024x1024","quality":"high"}`: true,
+				`{"n":1,"size":"1024x1024"}`: tc.optional,
+				`{"n":1,"size":"1024x1024","quality":"` + map[bool]string{true: "custom", false: "high"}[tc.name == "custom value"] + `"}`: true,
 				`{"n":2,"size":"1024x1024","quality":"high"}`: false,
 				`{"n":1,"size":"1024x1024","quality":"hd"}`:   false,
 			} {
@@ -83,6 +81,9 @@ func TestXiaoxiaoImageQualityPublication(t *testing.T) {
 			item.API = apiCapabilities(item.Capability, p.Activation.Constraints)
 			_ = json.Unmarshal(p.params, &item.Parameters)
 			projectPublicCapabilities(&item, p.Activation.Constraints, false)
+			if tc.name == "custom value" {
+				return
+			}
 			quality, ok := item.Parameters["quality"].(map[string]any)
 			fallback, _ := quality["default"].(string)
 			if !ok || quality["required"] != !tc.optional || fallback != tc.fallback || item.Parameters["output_format"] != nil || item.Parameters["response_format"] != nil {

@@ -253,20 +253,39 @@ var channelQueueSQL = liveQueueQuery()
 var allChannelQueueSQL = strings.Replace(channelQueueSQL,
 	"   JOIN public.model_offerings o ON o.id=j.offering_id AND o.channel_scope=$1\n", "", 1)
 
+// Completed jobs with a matching base charge and final billing evidence cannot
+// contribute to any live counter. Keep uncertain or adjusted jobs in the set
+// so the full state projection can determine their status.
+const settledLiveJobSQL = `(j.status='succeeded' AND j.due_points IS NULL AND j.charged_points>0
+  AND EXISTS (SELECT 1 FROM public.wallet_ledger l WHERE l.entry_type='generation_charge'
+    AND l.source_id=COALESCE(j.reservation_id,j.id) AND l.user_id=j.user_id
+    AND -(l.delta_available+l.delta_reserved)=j.charged_points)
+  AND NOT EXISTS (SELECT 1 FROM public.xiaoxiao_billing_adjustments a WHERE a.job_id=j.id)
+  AND NOT EXISTS (SELECT 1 FROM public.aicost_settlement_adjustments a WHERE a.job_id=j.id)
+  AND NOT EXISTS (SELECT 1 FROM public.upstream_calls c WHERE c.job_id=j.id AND c.sequence_no=1 AND (
+    c.observed_result->>'image_cache_pending'='true' OR c.observed_result->>'video_cache_pending'='true'
+    OR (c.observed_result->>'operator_confirmed'='true' AND to_jsonb(j)->>'task_completed_at' IS NULL)
+    OR (c.xiaoxiao_statement_quota_per_cny IS NOT NULL AND NOT EXISTS (
+      SELECT 1 FROM public.xiaoxiao_statement_confirmations f WHERE f.call_id=c.id
+        AND f.request_id=c.upstream_request_id AND f.quota_per_cny=c.xiaoxiao_statement_quota_per_cny
+        AND f.final_points=j.charged_points AND c.reconciliation_status='matched'))
+    OR (to_jsonb(c)->>'aicost_credential_ref' IS NOT NULL AND c.reconciliation_status IS DISTINCT FROM 'matched'))))`
+
 func liveQueueQuery() string {
 	query := `WITH live_jobs AS MATERIALIZED (
    SELECT j.* FROM public.generation_jobs j
    JOIN public.model_offerings o ON o.id=j.offering_id AND o.channel_scope=$1
-   WHERE j.status IN ('reserved','submitting','queued','running','submit_unknown','settlement_pending')
+   WHERE (j.status IN ('reserved','submitting','queued','running','submit_unknown','settlement_pending')
      OR (j.status IN ('failed','expired') AND j.updated_at>=statement_timestamp()-interval '24 hours')
      OR (j.status='failed' AND j.error_code='DELIVERY_DEADLINE_EXCEEDED')
      OR (j.status='succeeded' AND (j.due_points IS NOT NULL OR j.charged_points IS DISTINCT FROM 0 OR EXISTS (
        SELECT 1 FROM public.upstream_calls c WHERE c.job_id=j.id AND c.sequence_no=1
-         AND to_jsonb(c)->>'xiaoxiao_statement_quota_per_cny' IS NOT NULL)))
+         AND (c.xiaoxiao_statement_quota_per_cny IS NOT NULL OR c.aicost_credential_ref IS NOT NULL))))
      OR (j.status='failed' AND (j.due_points IS NOT NULL OR EXISTS (
        SELECT 1 FROM public.upstream_calls c WHERE c.job_id=j.id AND c.sequence_no=1
          AND (c.observed_result IS NOT NULL OR
            (c.status='failed' AND to_jsonb(c)->>'xiaoxiao_statement_quota_per_cny' IS NOT NULL)))))
+   ) AND NOT ` + settledLiveJobSQL + `
 ) ` + strings.Replace(liveQueueSQL, `FROM public.generation_jobs j`, `FROM live_jobs j`, 1)
 	// Keep each lateral projection evaluated once per live job. Without the
 	// barriers PostgreSQL inlines the expressions into every aggregate filter,

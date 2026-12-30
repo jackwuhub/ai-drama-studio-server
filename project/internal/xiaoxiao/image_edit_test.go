@@ -28,6 +28,7 @@ func editFixture(t *testing.T) ([]byte, map[string]json.RawMessage) {
 func TestEditImagePostsOneFixedMultipartWithCheckedReference(t *testing.T) {
 	data, fields := editFixture(t)
 	fields["response_format"] = []byte(`"b64_json"`)
+	fields["size"] = []byte(`"2K"`)
 	fields["output_format"] = []byte(`"png"`)
 	fields["vendor_config"] = []byte(`{"strength":0.25}`)
 	const resultURL = "https://images.fixture.com/private?signature=fixture"
@@ -41,7 +42,7 @@ func TestEditImagePostsOneFixedMultipartWithCheckedReference(t *testing.T) {
 			t.Fatal("edit is not a fixed, non-replayable multipart request")
 		}
 		reader := multipart.NewReader(req.Body, params["boundary"])
-		want := map[string]string{"image": string(data), "model": "fixture-model", "prompt": "edit this", "n": "1", "size": xiao.DefaultImageSize, "response_format": "b64_json", "output_format": "png", "vendor_config": `{"strength":0.25}`}
+		want := map[string]string{"image": string(data), "model": "fixture-model", "prompt": "edit this", "n": "1", "size": "2K", "response_format": "b64_json", "output_format": "png", "vendor_config": `{"strength":0.25}`}
 		for {
 			part, err := reader.NextRawPart()
 			if err == io.EOF {
@@ -79,7 +80,6 @@ func TestEditImageRejectsInvalidInputWithoutSending(t *testing.T) {
 	for _, tc := range []struct{ name, field, raw, ext string }{
 		{"multi-output", "n", "2", "png"}, {"URL input", "image", `"https://example.com/image.png"`, "png"},
 		{"wrong MIME", "", "", "jpeg"}, {"header injection", "", "", "png\r\nContent-Type: text/html"},
-		{"quality unsupported", "quality", `"high"`, "png"}, {"null size", "size", "null", "png"},
 		{"reserved alias", "FileId", `"upstream-file"`, "png"}, {"encoded nested material", "vendor_config", `"{\"source\":\"fixture\"}"`, "png"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

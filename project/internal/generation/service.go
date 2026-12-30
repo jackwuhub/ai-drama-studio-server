@@ -249,8 +249,7 @@ type dispatchContract struct {
 	VideoQuote                  struct {
 		OptionalSeconds bool `json:"optional_seconds"`
 	} `json:"quote_contract"`
-	PlatformImageUpload  *models.VideoUploadInput `json:"platform_image_upload"`
-	xiaoxiaoImageQuality *pricing.ParameterSpec
+	PlatformImageUpload *models.VideoUploadInput `json:"platform_image_upload"`
 }
 
 func readContract(d dispatchRecord) (dispatchContract, models.AICostUSDPricing, error) {
@@ -350,11 +349,7 @@ func readDispatchContract(d dispatchRecord, diagnostic bool) (dispatchContract, 
 	if temp := contract.XiaoxiaoTemperatureDefault; temp != nil && (!localResponse && !statement || d.Capability != "text" || *temp < 0 || *temp > 2) {
 		return contract, models.AICostUSDPricing{}, ErrAdmission
 	}
-	if (localResponse || statement) && d.Capability == "image_generation" && !contract.PlatformOwned {
-		if err := readXiaoxiaoImageQualityContract(d, &contract); err != nil {
-			return contract, models.AICostUSDPricing{}, err
-		}
-	}
+
 	if contract.TextWireProtocol != "" && (d.Capability != "text" || !validTextWire(contract.TextWireProtocol)) {
 		return contract, models.AICostUSDPricing{}, ErrAdmission
 	}
@@ -968,11 +963,7 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 	}
 	body["model"], _ = json.Marshal(job.UpstreamModel)
 	if d.Scope == models.XiaoxiaoCatalogScope && d.Capability != "text" && !req.rawMediaPassthrough {
-		if d.Capability == "image_generation" {
-			if err := bindXiaoxiaoImageQuality(body, contract.xiaoxiaoImageQuality); err != nil {
-				return SubmitResult{}, err
-			}
-		}
+
 		if contract.XiaoxiaoFlexibleVideo {
 			syntax := contract
 			syntax.PlatformVideoUploads = map[string]models.VideoUploadInput{}

@@ -311,7 +311,7 @@ func TestXiaoxiaoProbeImageTrustAndOutput(t *testing.T) {
 			client := xiaoxiaoProbeMedia{postImage: func(raw json.RawMessage) (upstreammedia.ImageResult, error) {
 				posts++
 				body := rawMediaObject(t, string(raw))
-				if string(body["n"]) != "1" || !rawStringIn(body["size"], "1536x1024") || !rawStringIn(body["model"], model) {
+				if body["n"] != nil || !rawStringIn(body["size"], "1536x1024") || !rawStringIn(body["model"], model) {
 					t.Fatalf("incorrect image body: %s", raw)
 				}
 				return tc.result, nil
@@ -335,8 +335,8 @@ func TestXiaoxiaoProbeImageTrustAndOutput(t *testing.T) {
 			}
 			tmpl := configuredProbeTemplate(model, c)
 			input := ConfiguredProbeInput{Parameters: rawMediaObject(t, `{"prompt":"fixture","size":"4000x4000"}`)}
-			if _, err := s.buildConfiguredProbe(tmpl, choice, input); !errors.Is(err, modeltemplate.ErrInvalid) || posts != 0 {
-				t.Fatalf("bad image size not blocked during planning: %v", err)
+			if _, err := s.buildConfiguredProbe(tmpl, choice, input); err != nil || posts != 0 {
+				t.Fatalf("configured image size rejected during planning: %v", err)
 			}
 			input.Parameters["size"] = json.RawMessage(`"1536x1024"`)
 			plan, err := s.buildConfiguredProbe(tmpl, choice, input)
@@ -390,7 +390,11 @@ func TestXiaoxiaoProbeOmittedEnumsUseOnlyConfiguredChoices(t *testing.T) {
 					t.Fatal(err)
 				}
 				plan, err := s.buildConfiguredProbe(configuredProbeTemplate(tc.model, c), choice, ConfiguredProbeInput{Parameters: rawMediaObject(t, tc.parameters)})
-				if selection.want == "" {
+				if tc.capability == "image_generation" && selection.fallback == "" {
+					if err != nil || plan.prepared.body[tc.field] != nil {
+						t.Fatalf("omitted optional image parameter changed: %v", err)
+					}
+				} else if selection.want == "" {
 					if !errors.Is(err, modeltemplate.ErrInvalid) {
 						t.Fatalf("omission unexpectedly fell back for a multi-choice without a default: %v", err)
 					}

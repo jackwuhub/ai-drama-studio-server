@@ -264,7 +264,7 @@ func (c *Client) EditImage(ctx context.Context, fields map[string]json.RawMessag
 		return upstreammedia.ImageResult{}, upstreammedia.ErrImageInput
 	}
 	for _, field := range []struct{ name, value string }{
-		{"model", model}, {"prompt", prompt}, {"n", string(fields["n"])}, {"size", stringField(fields["size"])}, {"response_format", "b64_json"},
+		{"model", model}, {"prompt", prompt}, {"n", string(fields["n"])}, {"response_format", "b64_json"},
 	} {
 		if err := form.WriteField(field.name, field.value); err != nil {
 			return upstreammedia.ImageResult{}, upstreammedia.ErrImageInput
@@ -272,10 +272,13 @@ func (c *Client) EditImage(ctx context.Context, fields map[string]json.RawMessag
 	}
 	for _, name := range slices.Sorted(maps.Keys(fields)) {
 		switch name {
-		case "model", "prompt", "n", "size", "response_format":
+		case "model", "prompt", "n", "response_format":
 			continue
 		}
 		raw := bytes.TrimSpace(fields[name])
+		if len(raw) == 0 || !json.Valid(raw) {
+			return upstreammedia.ImageResult{}, upstreammedia.ErrImageInput
+		}
 		value := string(raw)
 		if raw[0] == '"' {
 			value = stringField(raw)

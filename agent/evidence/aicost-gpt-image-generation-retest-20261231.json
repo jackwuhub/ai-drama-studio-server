@@ -1,0 +1,18 @@
+{
+  "channel": "AICost",
+  "model": "gpt-image-2",
+  "modality": "text_to_image",
+  "scope": "isolated test user and platform key, real upstream via generation service",
+  "post_attempts": 1,
+  "http_status": 200,
+  "delivery": "delivered",
+  "settlement": "settled",
+  "exact_original_confirmed": true,
+  "wallet_key_reconciled": true,
+  "unique_ledger_posting": true,
+  "replay_no_additional_get": true,
+  "direct_url": true,
+  "one_hour_expiry": true,
+  "elapsed_seconds": 16,
+  "production_modified": false
+}

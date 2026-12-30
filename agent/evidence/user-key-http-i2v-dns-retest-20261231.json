@@ -1,0 +1,23 @@
+{
+  "scope": "Isolated PostgreSQL and full platform HTTP API, fresh issued test-user keys; real upstream. No production writes. Video delivery checked by persisted result reference, not downloaded.",
+  "cases": [
+    {
+      "channel": "Xiaoxiao",
+      "modality": "image_to_video",
+      "model": "seedance-2.6-flash官方",
+      "post_attempts": 1,
+      "unauthenticated_status": 401,
+      "http_status": 202,
+      "job_recorded": true,
+      "job_status": "failed",
+      "job_error_code": "UPSTREAM_FAILED",
+      "wallet_settled": true,
+      "original_bill_matched": true,
+      "key_reconciled": true,
+      "key_ownership": true,
+      "charge_entries": 1,
+      "result_reference_present": false,
+      "result": "incomplete_or_failed"
+    }
+  ]
+}

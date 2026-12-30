@@ -691,7 +691,7 @@ func (p *operatorProbePrepared) prepareConfiguredPayload(choice configuredProbeC
 	if err != nil {
 		return err
 	}
-	if p.target.Scope == models.XiaoxiaoCatalogScope && p.mode != ProbeText {
+	if p.target.Scope == models.XiaoxiaoCatalogScope && p.mode != ProbeText && p.mode != ProbeTextToImage {
 		for _, candidate := range choice.capability.Parameters {
 			if candidate.Name != "size" && candidate.Name != "aspect_ratio" || p.body[candidate.Name] != nil {
 				continue
@@ -910,6 +910,13 @@ func (p *operatorProbePrepared) prepareConfiguredMedia(fields map[string]json.Ra
 			case "prompt":
 				allowed = true
 			}
+		case p.mode == ProbeImageToImage || p.mode == ProbeTextToImage:
+			// Parameters have already been checked against the selected template.
+			// Preserve configured values for the provider's OpenAI Images adapter.
+			allowed = true
+			if name == "count" {
+				key = "n"
+			}
 		default:
 			switch name {
 			case "prompt", "size", "quality", "output_format", "moderation":
@@ -921,7 +928,8 @@ func (p *operatorProbePrepared) prepareConfiguredMedia(fields map[string]json.Ra
 		if !allowed {
 			return probeProblem(name, "当前请求适配器不支持此参数或选项，不会替换输入后提交")
 		}
-		if key != "count" && key != "n" && key != "fps" && key != "audio" {
+		imagePassthrough := (p.mode == ProbeImageToImage || p.mode == ProbeTextToImage) && p.contract.ImageWireProtocol != "gemini_generate_content"
+		if !imagePassthrough && key != "count" && key != "n" && key != "fps" && key != "audio" {
 			var value string
 			if json.Unmarshal(raw, &value) != nil || strings.TrimSpace(value) == "" || key != "prompt" && len(value) > 160 {
 				return probeProblem(name, "此参数需要有效的字符串")
@@ -941,9 +949,6 @@ func (p *operatorProbePrepared) prepareConfiguredMedia(fields map[string]json.Ra
 		}
 		return nil
 	}
-	if (p.mode == ProbeImageToImage || p.mode == ProbeTextToImage) && p.contract.ImageWireProtocol == "" && p.body["n"] == nil {
-		p.body["n"] = json.RawMessage("1") // This adapter verifies exactly one image per test.
-	}
 	if raw := p.body["output_format"]; raw != nil {
 		var format string
 		_ = json.Unmarshal(raw, &format)
@@ -953,7 +958,9 @@ func (p *operatorProbePrepared) prepareConfiguredMedia(fields map[string]json.Ra
 		case "jpg":
 			p.expectedImageMIME = "image/jpeg"
 		default:
-			return probeProblem("output_format", "目前只能验证 PNG、JPEG、WebP 或 GIF 图片输出")
+			if p.mode != ProbeImageToImage && p.mode != ProbeTextToImage {
+				return probeProblem("output_format", "目前只能验证 PNG、JPEG、WebP 或 GIF 图片输出")
+			}
 		}
 	}
 	if p.target.Capability == "video_generation" {

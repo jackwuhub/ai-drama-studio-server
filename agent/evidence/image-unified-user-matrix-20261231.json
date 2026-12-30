@@ -1,0 +1,123 @@
+{
+  "scope": "isolated PostgreSQL, real upstream via user generation service with seeded user and API key; no production data",
+  "successful_cases": 10,
+  "upstream_post_attempts": 12,
+  "cases": [
+    {
+      "channel": "AICost",
+      "modality": "text",
+      "model": "glm-5.3-flash",
+      "http_status": 200,
+      "delivery": "verified",
+      "original_bill": "matched",
+      "wallet_key": "reconciled",
+      "elapsed_seconds": 3.7
+    },
+    {
+      "channel": "AICost",
+      "modality": "text_to_image",
+      "model": "gpt-image-2",
+      "http_status": 200,
+      "delivery": "verified",
+      "original_bill": "matched",
+      "wallet_key": "reconciled",
+      "elapsed_seconds": 17.66
+    },
+    {
+      "channel": "AICost",
+      "modality": "image_to_image",
+      "model": "gpt-image-2",
+      "http_status": 200,
+      "delivery": "verified",
+      "original_bill": "matched",
+      "wallet_key": "reconciled",
+      "elapsed_seconds": 16.05
+    },
+    {
+      "channel": "AICost",
+      "modality": "text_to_video",
+      "model": "seedance2.6-aa-flash-720p",
+      "http_status": 200,
+      "delivery": "verified",
+      "original_bill": "matched",
+      "wallet_key": "reconciled",
+      "elapsed_seconds": 94.22
+    },
+    {
+      "channel": "AICost",
+      "modality": "image_to_video",
+      "model": "seedance2.5-flash-480p",
+      "http_status": 200,
+      "delivery": "verified",
+      "original_bill": "matched",
+      "wallet_key": "reconciled",
+      "elapsed_seconds": 109.64
+    },
+    {
+      "channel": "Xiaoxiao",
+      "modality": "text",
+      "model": "glm-5.3-flash",
+      "http_status": 200,
+      "delivery": "verified",
+      "original_bill": "matched",
+      "wallet_key": "reconciled",
+      "elapsed_seconds": 6.92
+    },
+    {
+      "channel": "Xiaoxiao",
+      "modality": "text_to_image",
+      "model": "gpt-image-2",
+      "http_status": 200,
+      "delivery": "verified",
+      "original_bill": "matched",
+      "wallet_key": "reconciled",
+      "elapsed_seconds": 17.71
+    },
+    {
+      "channel": "Xiaoxiao",
+      "modality": "image_to_image",
+      "model": "gpt-image-2",
+      "http_status": 200,
+      "delivery": "verified",
+      "original_bill": "matched",
+      "wallet_key": "reconciled",
+      "elapsed_seconds": 146.95
+    },
+    {
+      "channel": "Xiaoxiao",
+      "modality": "text_to_video",
+      "model": "seedance-2.6-flash官方",
+      "http_status": 200,
+      "delivery": "verified",
+      "original_bill": "matched",
+      "wallet_key": "reconciled",
+      "elapsed_seconds": 214.26
+    },
+    {
+      "channel": "Xiaoxiao",
+      "modality": "image_to_video",
+      "model": "seedance-2.6-flash官方",
+      "http_status": 200,
+      "delivery": "verified",
+      "original_bill": "matched",
+      "wallet_key": "reconciled",
+      "elapsed_seconds": 202.82
+    }
+  ],
+  "additional_attempts": [
+    {
+      "channel": "Xiaoxiao",
+      "modality": "text_to_video",
+      "outcome": "HTTP 400 with 480p; corrected to documented 720p"
+    },
+    {
+      "channel": "AICost",
+      "modality": "image_to_video",
+      "outcome": "upstream accepted but delivery failed with seedance2.6-aa-flash-720p; alternate visible model succeeded"
+    }
+  ],
+  "limitations": [
+    "User service entry, not HTTP authentication middleware or browser.",
+    "AICost direct result URL delivery verified by service; no separate download or visual review."
+  ]
+}

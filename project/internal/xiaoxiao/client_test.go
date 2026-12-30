@@ -472,7 +472,7 @@ func TestMediaAllowlistRejectsAmbiguousHosts(t *testing.T) {
 }
 
 func TestCatalogImageSizesReachWireWithoutFallback(t *testing.T) {
-	for _, size := range []string{"1024x1024", "1536x1024", "2048x2048", "1920x1080", "1024x1536"} {
+	for _, size := range []string{"1024x1024", "1536x1024", "2048x2048", "1920x1080", "1024x1536", "2K", "4000x4000"} {
 		calls := 0
 		client := fixtureClient(t, nil, func(r *http.Request) (*http.Response, error) {
 			calls++
@@ -485,7 +485,7 @@ func TestCatalogImageSizesReachWireWithoutFallback(t *testing.T) {
 		if _, err := client.CreateImage(t.Context(), json.RawMessage(`{"model":"gpt-image-2.6","prompt":"fixture","size":"`+size+`"}`)); err != nil || calls != 1 {
 			t.Fatalf("size %s: %d calls %v", size, calls, err)
 		}
-		for _, field := range []string{`"size":"2K"`, `"size":"4000x4000"`, `"quality":"custom"`, `"quality":null`, `"n":2`, `"Size":"4000x4000"`, `"vendor_config":{"image_url":"https://x.invalid"}`} {
+		for _, field := range []string{`"n":2`, `"Size":"4000x4000"`, `"vendor_config":{"image_url":"https://x.invalid"}`} {
 			if _, err := client.CreateImage(t.Context(), json.RawMessage(`{"model":"gpt-image-2.6","prompt":"fixture",`+field+`}`)); !errors.Is(err, upstreammedia.ErrImageInput) || calls != 1 {
 				t.Fatalf("blocked image field unexpectedly dispatched: %s %d %v", field, calls, err)
 			}
@@ -516,8 +516,12 @@ func TestSingleImageGenerationQualityReachesWireUnchanged(t *testing.T) {
 		client := fixtureClient(t, nil, func(r *http.Request) (*http.Response, error) {
 			calls++
 			var fields map[string]json.RawMessage
+			wantCount := "1"
+			if calls == 3 && diagnostic {
+				wantCount = "2"
+			}
 			if r.URL.Path != "/v1/images/generations" || json.NewDecoder(r.Body).Decode(&fields) != nil ||
-				stringField(fields["quality"]) != "high" || string(fields["n"]) != "1" ||
+				stringField(fields["quality"]) != "high" || string(fields["n"]) != wantCount ||
 				!diagnostic && stringField(fields["response_format"]) != "b64_json" || fields["output_format"] != nil {
 				t.Fatalf("bad outgoing settings: %s %v", r.URL.Path, fields)
 			}
@@ -536,10 +540,14 @@ func TestSingleImageGenerationQualityReachesWireUnchanged(t *testing.T) {
 		if _, err := submit(t.Context(), input); err != nil || calls != 1 {
 			t.Fatalf("single-image quality: %d calls %v", calls, err)
 		}
-		if _, err := submit(t.Context(), input); !errors.Is(err, ErrResponse) || calls != 2 {
-			t.Fatalf("multiple output accepted: %d calls %v", calls, err)
+		if _, err := submit(t.Context(), input); diagnostic && err != nil || !diagnostic && !errors.Is(err, ErrResponse) || calls != 2 {
+			t.Fatalf("multiple response handling: %d calls %v", calls, err)
 		}
-		if _, err := submit(t.Context(), json.RawMessage(`{"model":"gpt-image-2.6","prompt":"fixture","quality":"high","n":2}`)); !errors.Is(err, upstreammedia.ErrImageInput) || calls != 2 {
+		wantCalls := 2
+		if diagnostic {
+			wantCalls = 3
+		}
+		if _, err := submit(t.Context(), json.RawMessage(`{"model":"gpt-image-2.6","prompt":"fixture","quality":"high","n":2}`)); diagnostic && err != nil || !diagnostic && !errors.Is(err, upstreammedia.ErrImageInput) || calls != wantCalls {
 			t.Fatalf("multiple output request sent: %d calls %v", calls, err)
 		}
 	}

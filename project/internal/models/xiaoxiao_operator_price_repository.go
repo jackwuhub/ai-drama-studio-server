@@ -282,13 +282,11 @@ func prepareXiaoxiaoExecution(c activationCandidate, next CurrentConfiguration, 
 		contract["platform_media_config_version"] = next.Revision + 1
 		contract["platform_image_sync_only"] = true
 		public["n"], public["prompt"] = 1, "text"
-		params, err := xiaoxiaoMediaParameters("image_generation", selected.Parameters, contract, public, XiaoxiaoImageQualityOptions(c.UpstreamModel, source.Specification))
+		params, err := xiaoxiaoMediaParameters("image_generation", selected.Parameters, contract, public)
 		if err != nil {
 			return invalid, err
 		}
-		if !XiaoxiaoApprovedImageSizes(source.Specification, params["size"].Values) {
-			return invalid, &ActivationBlocker{Reason: "选中的图片尺寸未在该上游型号的接口规格中确认。"}
-		}
+
 		maximum := XiaoxiaoImageBatchMaximum(source.Specification)
 		if maximum == 0 {
 			maximum = 1
@@ -406,7 +404,7 @@ func prepareXiaoxiaoExecution(c activationCandidate, next CurrentConfiguration, 
 			}
 			break
 		}
-		params, err := xiaoxiaoMediaParameters(capability, selected.Parameters, contract, public, nil)
+		params, err := xiaoxiaoMediaParameters(capability, selected.Parameters, contract, public)
 		if err != nil {
 			return invalid, err
 		}
@@ -467,7 +465,7 @@ type xiaoxiaoParameter struct {
 	AllowedValues          []uint64 `json:"allowed_values"`
 }
 
-func xiaoxiaoMediaParameters(capability string, fields []xiaoxiaoParameter, contract, public map[string]any, imageQuality []string) (map[string]pricing.ParameterSpec, error) {
+func xiaoxiaoMediaParameters(capability string, fields []xiaoxiaoParameter, contract, public map[string]any) (map[string]pricing.ParameterSpec, error) {
 	image := capability == "image_generation"
 	params := map[string]pricing.ParameterSpec{}
 	choices := map[string]struct {
@@ -496,6 +494,28 @@ func xiaoxiaoMediaParameters(capability string, fields []xiaoxiaoParameter, cont
 		}
 		seen[f.Name] = true
 		hasBounds := f.Minimum != nil || f.Maximum != nil || f.Step != nil || len(f.AllowedValues) > 0
+		// Image enum options come from the saved configuration.
+		if image && f.Type == "enum" {
+			if hasBounds || len(f.Options) == 0 {
+				return nil, block
+			}
+			spec := pricing.ParameterSpec{Values: f.Options, Optional: !f.Required}
+			seenOptions := map[string]bool{}
+			for _, value := range f.Options {
+				if strings.TrimSpace(value) == "" || seenOptions[value] {
+					return nil, block
+				}
+				seenOptions[value] = true
+			}
+			if f.Default != nil {
+				if json.Unmarshal(f.Default, &spec.Default) != nil || !slices.Contains(spec.Values, spec.Default) {
+					return nil, block
+				}
+				spec.Optional = true
+			}
+			params[f.Name] = spec
+			continue
+		}
 		switch f.Name {
 		case "prompt":
 			if f.Type != "text" || hasBounds || len(f.Options) != 0 {
@@ -517,23 +537,7 @@ func xiaoxiaoMediaParameters(capability string, fields []xiaoxiaoParameter, cont
 				return nil, &ActivationBlocker{Reason: "笑笑视频时长必须是 4–30 内的整数；默认值必须属于允许选项。"}
 			}
 			params["count"] = spec
-		case "quality":
-			if !image || f.Type != "enum" || hasBounds || len(f.Options) == 0 {
-				return nil, block
-			}
-			for i, value := range f.Options {
-				if !slices.Contains(imageQuality, value) || slices.Contains(f.Options[:i], value) {
-					return nil, &ActivationBlocker{Reason: "选中的图片质量未在该上游型号的同步单张出图规格中确认。"}
-				}
-			}
-			spec := pricing.ParameterSpec{Values: f.Options, Optional: !f.Required}
-			if f.Default != nil {
-				if json.Unmarshal(f.Default, &spec.Default) != nil || !slices.Contains(spec.Values, spec.Default) {
-					return nil, block
-				}
-				spec.Optional = true // A trusted default can be bound during dispatch.
-			}
-			params[f.Name] = spec
+
 		default:
 			choice, ok := choices[f.Name]
 			if !ok || f.Type != "enum" || hasBounds || len(f.Options) == 0 {

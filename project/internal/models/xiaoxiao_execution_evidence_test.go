@@ -73,7 +73,7 @@ func TestXiaoxiaoGenericExecutionEvidence(t *testing.T) {
 	for _, size := range []string{"1536x1024", "2048x2048"} {
 		next := CurrentConfiguration{Revision: 8, Specification: []byte(fmt.Sprintf(`{"schema_version":1,"operator_request_protocol":"openai_images","capabilities":[{"id":"image_generation","adapter":"openai_image","parameters":[{"name":"size","type":"enum","options":[%q]}]}]}`, size))}
 		p, err := prepareXiaoxiaoExecution(c, next, source, pricing.Rule{Unit: pricing.Request, PerRequest: "2.5"})
-		if (err == nil) != (size == "1536x1024") || err == nil && p.Activation.MaxPoints != "2.500000" {
+		if (err == nil) != true || err == nil && p.Activation.MaxPoints != "2.500000" {
 			t.Fatalf("unexpected projection for %s: %v, %v", size, p.Activation.MaxPoints, err)
 		}
 	}

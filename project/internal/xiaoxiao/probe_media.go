@@ -19,7 +19,6 @@ import (
 	"ai-drama-studio-server/internal/media"
 	"ai-drama-studio-server/internal/requestlimit"
 	"ai-drama-studio-server/internal/upstreammedia"
-	xiao "ai-drama-studio-server/internal/xiaoxiao/contract"
 )
 
 // ProbeImage sends a synchronous diagnostic request and previews its first image. Zero
@@ -31,16 +30,6 @@ func (c *Client) ProbeImage(ctx context.Context, raw json.RawMessage, references
 	}
 	fields := probeFields(raw)
 	if ctx == nil || fields == nil || len(references) > upstreammedia.MaxImageEditReferences {
-		return upstreammedia.ImageResult{}, upstreammedia.ErrImageInput
-	}
-	var count int
-	if n := fields["n"]; n != nil && (json.Unmarshal(n, &count) != nil || count < 1 || count > 4) {
-		return upstreammedia.ImageResult{}, upstreammedia.ErrImageInput
-	}
-	// The new generation quality contract is single-output. Do not change
-	// the pre-existing diagnostic shape for other requests or image edits.
-	singleQuality := len(references) == 0 && fields["quality"] != nil
-	if singleQuality && (!xiao.ValidImageQuality(stringField(fields["quality"])) || count > 1) {
 		return upstreammedia.ImageResult{}, upstreammedia.ErrImageInput
 	}
 	path, contentType, payload := imageGenerationPath, "application/json", []byte(raw)
@@ -70,7 +59,7 @@ func (c *Client) ProbeImage(ctx context.Context, raw json.RawMessage, references
 		return upstreammedia.ImageResult{RequestID: requestID}, mediaAPIError(ErrResponse)
 	}
 	result := upstreammedia.ImageResult{RequestID: responseID(ctx, requestID, output.RequestID)}
-	if len(output.Data) < 1 || len(output.Data) > 4 || singleQuality && len(output.Data) != 1 || hasError(output.Error) ||
+	if len(output.Data) < 1 || hasError(output.Error) ||
 		output.Status != "" && videoStatus(output.Status) != "succeeded" || hasError(output.TaskID) && string(output.TaskID) != `""` {
 		return result, mediaAPIError(ErrResponse)
 	}
