@@ -24,7 +24,7 @@ const row={id:'1',code:'P-ABCDEFGHIJ',points:'12.500000',duration:'7d',status:'r
 const attempt={keyFor:()=> 'test',clear:()=>{}}
 const state=reactive({pointBatchAttempt:attempt,activationBatchAttempt:attempt,activationDuration:'1d',operatorCodes:[],busy:false,
  formatPoints:v=>v,explain:e=>e.message,loadOperatorCodes:async()=>{},chooseTab:()=>{},
- api:{pointCodes:async()=>({items:[row]}),createPointCodes:async()=>{throw Error('很长的错误提示，请检查积分面额和生成数量。'.repeat(8))},
+ api:{pointCodes:async()=>({items:[row,{...row,id:'2',code:'P-LONGNAME',redeemed_username:'g598193361_very_long_redeemer_username'}]}),createPointCodes:async()=>{throw Error('很长的错误提示，请检查积分面额和生成数量。'.repeat(8))},
  redeemPoints:async()=>({points:'12.5'}),rechargePackages:async()=>({items:[]})}})
 const Page=params.get('page')==='purchase'?Purchase:params.get('page')==='activation'?Activation:params.get('page')==='recharges'?Recharges:Points
 if(Page===Recharges) Object.assign(state,{
@@ -53,6 +53,15 @@ try {
   const go=async name=>page.goto(`http://127.0.0.1:${server.httpServer.address().port}/point-test?theme=${theme}&page=${name}`)
   await go('points')
   await page.getByText('P-ABCDEFGHIJ').waitFor()
+  const redeemer = page.locator('.redeemer-name').last()
+  await redeemer.scrollIntoViewIfNeeded()
+  assert.equal(await redeemer.getAttribute('title'),'g598193361_very_long_redeemer_username')
+  const nameStyle = await redeemer.evaluate(el=>({whiteSpace:getComputedStyle(el).whiteSpace,overflow:getComputedStyle(el).textOverflow,width:el.clientWidth,scroll:el.scrollWidth}))
+  assert.equal(nameStyle.whiteSpace,'nowrap')
+  assert.equal(nameStyle.overflow,'ellipsis')
+  assert.ok(nameStyle.width >= 120 && nameStyle.scroll > nameStyle.width)
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+
   await page.locator('.ant-select').first().click()
   await assertReadableSelectPopup(page)
   await page.keyboard.press('Escape')
