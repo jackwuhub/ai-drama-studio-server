@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -163,6 +164,7 @@ func (s *Service) Upload(ctx context.Context, version, arch, filename, notes str
 	r := Release{ID: id, Version: version, Platform: "windows", Architecture: arch, Filename: filename, SHA256: digest, Size: n, Notes: notes}
 	// A blob can be referenced by several releases. Serialize linking and
 	// garbage collection using the same database lock.
+	var retired string
 	err = s.Repo.blobLock(ctx, digest, func(tx pgx.Tx) error {
 		if err := os.Link(name, filepath.Join(s.dir, digest)); err != nil {
 			if !errors.Is(err, os.ErrExist) || s.verifyFile(r) != nil {
@@ -170,13 +172,20 @@ func (s *Service) Upload(ctx context.Context, version, arch, filename, notes str
 			}
 		}
 		var err error
-		r, err = replace(ctx, tx, r)
+		r, err = replace(ctx, tx, r, &retired)
 		return err
 	})
 	if err != nil {
 		s.collectBlob(ctx, digest)
 		return empty, err
 	}
+	// Replacement is committed. Reclaim retired blobs immediately when no
+	// architecture still references them; failures remain queued for startup
+	// or the next upload.
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	s.collectRetiredHash(cleanup, retired)
+	s.CollectRetired(cleanup)
 	return r, nil
 }
 
@@ -207,7 +216,10 @@ func (s *Service) Delete(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	s.collectBlob(ctx, r.SHA256)
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	s.collectRetiredHash(cleanup, r.SHA256)
+	s.CollectRetired(cleanup)
 	return nil
 }
 

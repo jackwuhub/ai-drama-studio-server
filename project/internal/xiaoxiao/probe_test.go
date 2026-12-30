@@ -127,8 +127,8 @@ func TestProbeChatStreamingUsageAndDeliveryFailure(t *testing.T) {
 		{probeChatChunk + usage + usage + probeChatDone, 7},
 		{probeChatChunk + usage + reordered + probeChatDone, 7},
 		{probeChatChunk + usage + conflicting + usage + probeChatDone, 0},
-		{probeChatChunk + usage + cacheChanged + probeChatDone, 0},
-		{probeChatChunk + invalid + usage + probeChatDone, 0},
+		{probeChatChunk + usage + cacheChanged + probeChatDone, 7},
+		{probeChatChunk + invalid + usage + probeChatDone, 7},
 	} {
 		c := fixtureClient(t, nil, func(*http.Request) (*http.Response, error) {
 			resp := fixtureResponse(200, tc.frames)

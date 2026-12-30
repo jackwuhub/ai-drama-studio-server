@@ -172,6 +172,11 @@ func TestPostgresReport(t *testing.T) {
 	s := &Service{db: rollbackDB{tx}}
 	read := func() Report {
 		t.Helper()
+		// Each fixture read observes mutations in this transaction. Production
+		// requests share a five-second cache, covered by the live queue tests.
+		s.liveMu.Lock()
+		s.liveAttempt = time.Time{}
+		s.liveMu.Unlock()
 		report, err := s.Read(ctx, 2)
 		if err != nil {
 			t.Fatal(err)
@@ -250,6 +255,14 @@ func TestPostgresReport(t *testing.T) {
 		t.Fatalf("verified due should start its own timer: %+v, %v", state, err)
 	}
 	execFile("testdata/late.sql")
+	// A request within the cache window sees the previous sample even when
+	// the underlying transaction has changed.
+	s.liveMu.Lock()
+	s.liveAttempt = time.Now()
+	s.liveMu.Unlock()
+	if cached := s.LiveQueueOnDemand(ctx); cached.Queue != first.Queue {
+		t.Fatal("live queue was not reused inside the cache window")
+	}
 	if interim := read(); deref(interim.Finance.MatchedUpstreamUSD) != "2.500000000000" || interim.Queue == nil || interim.Queue.SettlementPending != 0 {
 		t.Fatalf("live queue should change before materialized history: %+v", interim)
 	}

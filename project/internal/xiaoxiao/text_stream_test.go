@@ -9,9 +9,33 @@ import (
 	"testing"
 	"time"
 
+	"ai-drama-studio-server/internal/channelmap"
 	"ai-drama-studio-server/internal/textstream"
 	"ai-drama-studio-server/internal/upstream"
 )
+
+func TestNativeChatMappedStream(t *testing.T) {
+	mapping := channelmap.Config{Version: 1, Submit: map[string]string{
+		"choices": "/result/choices", "usage": "/usage", "request_id": "/request_id",
+	}}
+	chunk := strings.Replace(productionChunk, `"choices":`, `"result":{"choices":`, 1)
+	chunk = strings.Replace(chunk, `}]}`, `}]}}`, 1)
+	wire := chunk + productionFinish + productionUsage + probeChatDone
+	c := fixtureClient(t, nil, func(*http.Request) (*http.Response, error) {
+		resp := fixtureResponse(200, wire)
+		resp.Header.Set("Content-Type", "text/event-stream")
+		return resp, nil
+	})
+	var forwarded bytes.Buffer
+	result, err := c.Native(channelmap.With(t.Context(), mapping), []byte(productionStreamBody), false, true, func(frame []byte) error {
+		_, err := forwarded.Write(frame)
+		return err
+	})
+	if err != nil || !result.Complete || result.Usage == nil || result.Usage.TotalTokens != 7 ||
+		!strings.Contains(forwarded.String(), `"choices":[{"delta":{"content":"hi"}`) {
+		t.Fatalf("mapped stream failed: %+v %v", result, err)
+	}
+}
 
 const productionStreamBody = `{"model":"gpt-6.2-sol","messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{"include_usage":true}}`
 const productionChunk = "data: {\"object\":\"chat.completion.chunk\",\"model\":\"gpt-6.2-sol\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"},\"finish_reason\":null}]}\n\n"

@@ -17,8 +17,7 @@ import (
 type overviewReader interface {
 	Read(context.Context, int) (opsstats.Report, error)
 	ReadHistory(context.Context, int) (opsstats.Report, error)
-	ReadQueue(context.Context) (opsstats.Queue, error)
-	LiveQueue() opsstats.QueueSnapshot
+	LiveQueueOnDemand(context.Context) opsstats.QueueSnapshot
 }
 
 type opsRuntimeReader interface {
@@ -51,18 +50,18 @@ func registerOverviewRoutes(admin *gin.RouterGroup, stats overviewReader, host *
 	readRuntime := func() gin.H {
 		return gin.H{"worker": worker.Read(time.Now())}
 	}
-	readHost := func() hostmetrics.Snapshot {
+	readHost := func(ctx context.Context) hostmetrics.Snapshot {
 		local := hostmetrics.Snapshot{Scope: "local_host"}
 		if host != nil {
-			local = host.Read(time.Now().UTC())
+			local = host.Sample(ctx)
 		}
 		return local
 	}
 	admin.GET("/overview/live", func(c *gin.Context) {
 		c.Header("Cache-Control", "no-store")
-		out := gin.H{"queue": nil, "host": readHost(), "runtime": readRuntime()}
+		out := gin.H{"queue": nil, "host": readHost(c.Request.Context()), "runtime": readRuntime()}
 		if stats != nil {
-			snapshot := stats.LiveQueue()
+			snapshot := stats.LiveQueueOnDemand(c.Request.Context())
 			out["queue"] = snapshot.Queue
 			out["queue_snapshot"] = snapshot
 		}
@@ -90,7 +89,7 @@ func registerOverviewRoutes(admin *gin.RouterGroup, stats overviewReader, host *
 		if !ok {
 			return
 		}
-		out := gin.H{"stats": nil, "queue": nil, "host": readHost()}
+		out := gin.H{"stats": nil, "queue": nil, "host": readHost(c.Request.Context())}
 		runtime := readRuntime()
 		if live != nil {
 			ctx, cancel := context.WithTimeout(c.Request.Context(), time.Second)
@@ -117,9 +116,7 @@ func registerOverviewRoutes(admin *gin.RouterGroup, stats overviewReader, host *
 			cancel()
 			if !haveQueue {
 				ctx, cancel := context.WithTimeout(c.Request.Context(), time.Second)
-				if queue, err := stats.ReadQueue(ctx); err == nil {
-					out["queue"] = queue
-				}
+				out["queue"] = stats.LiveQueueOnDemand(ctx).Queue
 				cancel()
 			}
 		}

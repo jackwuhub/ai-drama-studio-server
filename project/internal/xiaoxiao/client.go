@@ -127,11 +127,15 @@ func (c *Client) requestWithContentType(ctx context.Context, method, path, conte
 	if mapped {
 		path = mapping.Route(path)
 		if payload != nil && len(mapping.Request) > 0 {
-			if contentType != "application/json" {
+			var err error
+			switch {
+			case contentType == "application/json":
+				payload, err = mapping.RequestBody(payload)
+			case strings.HasPrefix(contentType, "multipart/form-data;"):
+				payload, contentType, err = mapping.MultipartBody(payload, contentType)
+			default:
 				return nil, "", ErrUnsupported
 			}
-			var err error
-			payload, err = mapping.RequestBody(payload)
 			if err != nil {
 				return nil, "", ErrResponse
 			}

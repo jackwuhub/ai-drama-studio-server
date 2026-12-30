@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"ai-drama-studio-server/internal/aicost"
+	"ai-drama-studio-server/internal/background"
 )
 
 const snapshotFixtureCatalog = `{"success":true,"data":{"models":[{"model_name":"gpt-image-2","model_type":"language","supported_endpoint_types":["image-edit"],"description":"private-description","model_price":199,"group_ratios":{"secret-group":0.1}},{"model_name":"distributor-only","model_type":"video"}]}}`
@@ -113,13 +114,15 @@ func TestSnapshotWorkerStartupAndEveryThirtyMinutes(t *testing.T) {
 		logger := slog.New(slog.NewTextHandler(&logs, nil))
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
-		ticker := time.NewTicker(candidateSyncInterval)
-		defer ticker.Stop()
 		start := time.Now()
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			runSnapshotSync(ctx, logger, client, store, ticker.C)
+			background.Run(ctx, background.Job{Interval: 30 * time.Minute, Run: func(work context.Context) {
+				if err := refreshSnapshot(work, client, store); err != nil && work.Err() == nil {
+					logger.Warn("AICost candidate snapshot refresh failed", "stage", err.Error())
+				}
+			}})
 		}()
 		synctest.Wait()
 		pair := []string{"/v1/models", "/api/distributor/models"}

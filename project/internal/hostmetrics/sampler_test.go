@@ -1,8 +1,8 @@
 package hostmetrics
 
 import (
+	"context"
 	"testing"
-	"time"
 )
 
 func TestCPUCountsDeltaWithoutDoubleCountingGuest(t *testing.T) {
@@ -32,11 +32,11 @@ func TestMemoryUsesMemAvailableAndDoesNotInventFallback(t *testing.T) {
 	}
 }
 
-func TestExpiredSampleDoesNotExposeCounts(t *testing.T) {
-	now := time.Now()
-	pct := 5.0
-	s := Sampler{latest: Snapshot{Scope: "local_host", SampledAt: now, CPUPercent: &pct}}
-	if s.Read(now).CPUPercent == nil || s.Read(now.Add(time.Minute)).CPUPercent != nil {
-		t.Fatal("unavailable and fresh CPU samples are not distinguished")
+func TestSampleCanceledContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	s := Sampler{}
+	if sample := s.Sample(ctx); sample.Scope != "local_host" || !sample.SampledAt.IsZero() {
+		t.Fatal("incorrect host scope")
 	}
 }

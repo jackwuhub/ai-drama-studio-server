@@ -10,33 +10,17 @@ import (
 )
 
 const (
-	candidateSyncInterval = 30 * time.Minute
-	candidateSyncTimeout  = 20 * time.Second
+	candidateSyncTimeout = 20 * time.Second
 )
 
 type snapshotWriter interface {
 	save(context.Context, Snapshot) error
 }
 
-// Run pulls once immediately, then every 30 minutes until the API shuts down.
-// It uses only the configured client's read-only catalog endpoints.
-func (s *Snapshots) Run(ctx context.Context, logger *slog.Logger, source upstream.Catalog) {
-	ticker := time.NewTicker(candidateSyncInterval)
-	defer ticker.Stop()
-	runSnapshotSync(ctx, logger, source, s, ticker.C)
-}
-
-func runSnapshotSync(ctx context.Context, logger *slog.Logger, source upstream.Catalog, store snapshotWriter, ticks <-chan time.Time) {
-	for ctx.Err() == nil {
-		if err := refreshSnapshot(ctx, source, store); err != nil && ctx.Err() == nil {
-			// Only sanitized stage labels are returned by refreshSnapshot.
-			logger.Warn("AICost candidate snapshot refresh failed", "stage", err.Error())
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticks:
-		}
+// Sync refreshes the catalog once. The shared scheduler controls its cadence.
+func (s *Snapshots) Sync(ctx context.Context, logger *slog.Logger, source upstream.Catalog) {
+	if err := refreshSnapshot(ctx, source, s); err != nil && ctx.Err() == nil {
+		logger.Warn("AICost candidate snapshot refresh failed", "stage", err.Error())
 	}
 }
 

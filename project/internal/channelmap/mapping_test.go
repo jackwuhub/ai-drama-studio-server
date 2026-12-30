@@ -61,3 +61,20 @@ func TestRejectInvalidMapping(t *testing.T) {
 		}
 	}
 }
+
+func TestResponseMappingSkipsOnlyMissingFields(t *testing.T) {
+	cfg := Config{Version: 1, Submit: map[string]string{
+		"width": "/metadata/width", "height": "/metadata/height",
+		"resolution": "/metadata/resolution", "seconds": "/metadata/seconds",
+	}}
+	raw, err := cfg.ResponseBody([]byte(`{"metadata":{"width":1280,"height":720,"seconds":4},"quality":"high"}`), false)
+	var result map[string]any
+	if err != nil || json.Unmarshal(raw, &result) != nil ||
+		result["width"] != float64(1280) || result["height"] != float64(720) ||
+		result["seconds"] != float64(4) || result["quality"] != "high" {
+		t.Fatalf("incorrect partial mapping: %s %v", raw, err)
+	}
+	if _, exists := result["resolution"]; exists {
+		t.Fatal("missing field was fabricated")
+	}
+}

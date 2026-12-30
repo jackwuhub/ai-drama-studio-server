@@ -41,6 +41,39 @@ func sameChatUsage(a, b *textstream.Usage) bool {
 	return leftErr == nil && rightErr == nil && reflect.DeepEqual(left, right)
 }
 
+// Merge partial usage frames without discarding fields supplied by another
+// frame. Conflicting values for the same field remain ambiguous for billing.
+func mergePartialChatUsage(a, b *textstream.Usage) (*textstream.Usage, bool) {
+	var merge func(json.RawMessage, json.RawMessage) (json.RawMessage, bool)
+	merge = func(left, right json.RawMessage) (json.RawMessage, bool) {
+		if len(left) == 0 || string(left) == "null" {
+			return right, true
+		}
+		if len(right) == 0 || string(right) == "null" || bytes.Equal(left, right) {
+			return left, true
+		}
+		var l, r map[string]json.RawMessage
+		if json.Unmarshal(left, &l) != nil || json.Unmarshal(right, &r) != nil || l == nil || r == nil {
+			return nil, false
+		}
+		for key, value := range r {
+			combined, ok := merge(l[key], value)
+			if !ok {
+				return nil, false
+			}
+			l[key] = combined
+		}
+		raw, err := json.Marshal(l)
+		return raw, err == nil
+	}
+	raw, ok := merge(a.Raw, b.Raw)
+	if !ok {
+		return nil, false
+	}
+	u := chatUsage(raw)
+	return u, u != nil
+}
+
 // probeFields checks transport shape only. Unlike production generation, these
 // operator diagnostics do not apply a published model's billing contract.
 func probeFields(raw json.RawMessage) map[string]json.RawMessage {
@@ -155,12 +188,10 @@ func (c *Client) readChatSSE(ctx context.Context, raw []byte, model string, emit
 		return result, textstream.ErrCredential
 	}
 	path := probeChatPath
-	if mapping, ok := channelmap.From(ctx); ok {
-		// Streaming frames have a different wire format. Reject response
-		// mappings rather than delivering unconverted frames.
-		if len(mapping.Submit) != 0 || len(mapping.Statuses) != 0 {
-			return result, textstream.ErrRequest
-		}
+	var mapping channelmap.Config
+	var mapped bool
+	mapping, mapped = channelmap.From(ctx)
+	if mapped {
 		path = mapping.Route(path)
 		var err error
 		raw, err = mapping.RequestBody(raw)
@@ -251,6 +282,16 @@ func (c *Client) readChatSSE(ctx context.Context, raw []byte, model string, emit
 				}
 				done = true
 			} else {
+				if mapped {
+					converted, mapErr := mapping.ResponseBodyWithFields(data, false, "object", "model", "choices", "usage", "request_id")
+					if mapErr != nil {
+						return reject("invalid_mapping_response")
+					}
+					if !bytes.Equal(converted, data) {
+						frame = replaceSSEData(frame, converted)
+						data = converted
+					}
+				}
 				var output probeChatEnvelope
 				if !probeJSONObject(data) || json.Unmarshal(data, &output) != nil || hasError(output.Error) {
 					return reject("invalid_json_or_error_event")
@@ -273,10 +314,14 @@ func (c *Client) readChatSSE(ctx context.Context, raw []byte, model string, emit
 					nextUsage := chatUsage(output.Usage)
 					// Some upstreams repeat the same usage in the finish and final
 					// frames. Keep identical evidence once, while rejecting conflicts.
-					if nextUsage == nil || usageAmbiguous || usage != nil && !sameChatUsage(usage, nextUsage) {
+					if nextUsage == nil || usageAmbiguous {
 						usageAmbiguous, usage = true, nil
 					} else if usage == nil {
 						usage = nextUsage
+					} else if !sameChatUsage(usage, nextUsage) {
+						var ok bool
+						usage, ok = mergePartialChatUsage(usage, nextUsage)
+						usageAmbiguous = !ok
 					}
 				}
 			}
@@ -290,6 +335,26 @@ func (c *Client) readChatSSE(ctx context.Context, raw []byte, model string, emit
 		}
 		frame, data, hasData = nil, data[:0], false
 	}
+}
+
+// replaceSSEData preserves event metadata while replacing the JSON data.
+func replaceSSEData(frame, data []byte) []byte {
+	var out bytes.Buffer
+	written := false
+	for _, line := range bytes.SplitAfter(frame, []byte{'\n'}) {
+		name, _, _ := bytes.Cut(bytes.TrimRight(line, "\r\n"), []byte{':'})
+		if string(name) == "data" {
+			if !written {
+				out.WriteString("data: ")
+				out.Write(data)
+				out.WriteByte('\n')
+				written = true
+			}
+			continue
+		}
+		out.Write(line)
+	}
+	return out.Bytes()
 }
 
 func validUpstreamErrorBody(body []byte) bool {

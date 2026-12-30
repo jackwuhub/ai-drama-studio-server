@@ -15,7 +15,10 @@ import (
 	"net/textproto"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"ai-drama-studio-server/internal/media"
 	"ai-drama-studio-server/internal/requestlimit"
@@ -72,6 +75,89 @@ func (c *Client) DownloadImageResult(ctx context.Context, model, raw string, hos
 		return nil, "", ErrResponse
 	}
 	return data, actual, nil
+}
+
+// DownloadImageResultProbed uses bounded, resumable reads for the fixed
+// official origin. Other origins retain the credentialless download policy.
+func (c *Client) DownloadImageResultProbed(ctx context.Context, model, raw string, hosts []string) ([]byte, string, error) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Host != "xiaoxiao.lat" || u.User != nil {
+		return c.DownloadImageResult(ctx, model, raw, hosts)
+	}
+	if ctx == nil {
+		return nil, "", ErrResponse
+	}
+	// Limit whole downloads as well as individual probes, so queued jobs do
+	// not consume their probe deadline while waiting for stream capacity.
+	select {
+	case imageJobSlots <- struct{}{}:
+		defer func() { <-imageJobSlots }()
+	case <-ctx.Done():
+		return nil, "", ctx.Err()
+	}
+	work, cancel := context.WithTimeout(ctx, 3*time.Minute)
+	defer cancel()
+	return media.DownloadProbedImage(work, func(attempt context.Context, _ int, offset int64, etag string) (*http.Response, error) {
+		select {
+		case imageStreamSlots <- struct{}{}:
+		case <-attempt.Done():
+			return nil, attempt.Err()
+		}
+		resp, err := c.openOfficialImageRange(attempt, raw, offset, etag)
+		if err != nil {
+			<-imageStreamSlots
+			return nil, err
+		}
+		resp.Body = &imageSlotBody{ReadCloser: resp.Body, release: func() { <-imageStreamSlots }}
+		return resp, nil
+	})
+}
+
+// Bound all official image streams across jobs, including probe requests.
+var imageStreamSlots = make(chan struct{}, 8)
+var imageJobSlots = make(chan struct{}, 2)
+
+type imageSlotBody struct {
+	io.ReadCloser
+	once    sync.Once
+	release func()
+}
+
+func (b *imageSlotBody) Close() error {
+	err := b.ReadCloser.Close()
+	b.once.Do(b.release)
+	return err
+}
+
+func (c *Client) openOfficialImageRange(ctx context.Context, raw string, offset int64, etag string) (*http.Response, error) {
+	u, err := url.Parse(raw)
+	if c == nil || c.http == nil || err != nil || u.Scheme != "https" || u.Host != "xiaoxiao.lat" || u.User != nil || !validResultURL(raw) {
+		return nil, ErrResponse
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
+	if err != nil {
+		return nil, ErrResponse
+	}
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	req.Header.Set("Accept", "image/png, image/jpeg, image/webp, image/gif")
+	req.Header.Set("Accept-Encoding", "identity")
+	if offset > 0 {
+		req.Header.Set("Range", "bytes="+strconv.FormatInt(offset, 10)+"-")
+		if etag != "" {
+			req.Header.Set("If-Range", etag)
+		}
+	}
+	client := *c.http
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, ErrTransport
+	}
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
+		resp.Body.Close()
+		return nil, ErrResponse
+	}
+	return resp, nil
 }
 
 type mediaFetcher func(context.Context, string, media.Endpoint, string, []string) ([]byte, string, error)

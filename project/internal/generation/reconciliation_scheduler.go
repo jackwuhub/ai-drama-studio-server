@@ -2,9 +2,11 @@ package generation
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 
+	"ai-drama-studio-server/internal/media"
 	"ai-drama-studio-server/internal/workermetrics"
 )
 
@@ -61,12 +63,20 @@ func runReconciliationScheduler(ctx context.Context, ticks <-chan time.Time, cfg
 	var mu sync.Mutex
 	pending := make(map[string]bool)
 	retries := make(map[string]time.Time)
+	type slowRetry struct {
+		next     time.Time
+		attempts int
+	}
+	slowRetries := make(map[string]slowRetry)
 	var cursor string
 	enqueue := func(item pendingDispatch, priority bool) bool {
 		mu.Lock()
 		defer mu.Unlock()
 		if pending[item.JobID] {
 			return true
+		}
+		if retry, ok := slowRetries[item.JobID]; ok && time.Now().Before(retry.next) {
+			return true // Advance the cursor; the next scan can revisit this job.
 		}
 		limit := cfg.concurrency
 		if priority {
@@ -96,8 +106,16 @@ func runReconciliationScheduler(ctx context.Context, ticks <-chan time.Time, cfg
 			delete(pending, item.JobID)
 			if err != nil && ctx.Err() == nil {
 				retries[item.JobID] = time.Now()
+				if errors.Is(err, media.ErrSlowImageResult) {
+					retry := slowRetries[item.JobID]
+					retry.attempts++
+					delay := min(5*time.Second*time.Duration(1<<min(retry.attempts-1, 4)), time.Minute)
+					retry.next = time.Now().Add(delay)
+					slowRetries[item.JobID] = retry
+				}
 			} else {
 				delete(retries, item.JobID)
+				delete(slowRetries, item.JobID)
 			}
 			mu.Unlock()
 		}) {
@@ -115,6 +133,7 @@ func runReconciliationScheduler(ctx context.Context, ticks <-chan time.Time, cfg
 		for id, at := range retries {
 			if time.Since(at) > time.Hour {
 				delete(retries, id)
+				delete(slowRetries, id)
 			}
 		}
 		mu.Unlock()

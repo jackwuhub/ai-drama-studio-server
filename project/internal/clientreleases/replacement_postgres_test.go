@@ -94,6 +94,9 @@ func TestSingleReleaseReplacementPostgres(t *testing.T) {
 	if err != nil || replacement.Version != "1.1.0" {
 		t.Fatalf("higher version: %+v %v", replacement, err)
 	}
+	if _, err := os.Stat(filepath.Join(s.dir, next.SHA256)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("replacement did not immediately remove retired blob: %v", err)
+	}
 	var wg sync.WaitGroup
 	errs := make(chan error, 2)
 	for _, body := range []string{"one", "two"} {
@@ -124,4 +127,32 @@ func TestSingleReleaseReplacementPostgres(t *testing.T) {
 		t.Fatalf("current file missing: %v", err)
 	}
 	f.Close()
+	// A failed filesystem removal must remain queued for startup recovery.
+	path := filepath.Join(s.dir, replacement.SHA256)
+	if err := os.Rename(path, path+".saved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(path, "block"), []byte("fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Delete(ctx, replacement.ID); err != nil {
+		t.Fatal(err)
+	}
+	var queued bool
+	if err := pool.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM public.client_release_retired_blobs WHERE sha256=$1)", replacement.SHA256).Scan(&queued); err != nil || !queued {
+		t.Fatalf("failed deletion was not queued: %v", err)
+	}
+	if err := os.RemoveAll(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(path+".saved", path); err != nil {
+		t.Fatal(err)
+	}
+	s.CollectRetired(ctx)
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("queued blob not recovered: %v", err)
+	}
 }

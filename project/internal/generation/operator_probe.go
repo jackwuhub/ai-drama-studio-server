@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"ai-drama-studio-server/internal/channelmap"
 	"ai-drama-studio-server/internal/media"
 	"ai-drama-studio-server/internal/models"
 	"ai-drama-studio-server/internal/modeltemplate"
@@ -492,6 +493,10 @@ func (s *Service) runOperatorProbeWithObservation(ctx context.Context, plan Oper
 }
 
 func (p *operatorProbePrepared) generate(ctx, submit context.Context, observeFor, interval time.Duration, u *OperatorProbeUpdate, report func(OperatorProbeUpdate)) (string, string) {
+	if p.contract.ChannelMapping != nil {
+		submit = channelmap.With(submit, *p.contract.ChannelMapping)
+		ctx = channelmap.With(ctx, *p.contract.ChannelMapping)
+	}
 	const unknown = "无法确认上游提交结果；没有自动重新提交。"
 	if p.mode == ProbeText {
 		var text strings.Builder

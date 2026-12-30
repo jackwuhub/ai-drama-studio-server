@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"net/url"
 	"sync"
 	"time"
 
@@ -94,6 +96,11 @@ func (s *Service) cacheImageOutputs(ctx context.Context, owner, job string, sour
 			}
 			var err error
 			transfer := media.WithDownloadProgress(work, func(downloaded, total int64) { reporter.update(i, downloaded, total) })
+			transfer = media.WithImageProbeObserver(transfer, func(stage string, route int, n int64, elapsed time.Duration) {
+				if stage == "selected" || stage == "slow_switch" || stage == "interrupted" || stage == "resumed" || stage == "range_ignored" {
+					slog.Info("image download transfer", "job_id", job, "stage", stage, "route", route+1, "bytes", n, "elapsed_ms", elapsed.Milliseconds())
+				}
+			})
 			data[i], mimes[i], err = fetchVerifiedImage(transfer, source, fetch)
 			if err != nil {
 				fail(err)
@@ -185,6 +192,16 @@ func (o *observedGeneration) setHostedImages(links []string, expiry time.Time) {
 // fetchVerifiedImage hedges a slow download. Only a fully downloaded, validated
 // image wins. Cancellation stops the other requests as soon as a winner exists.
 func fetchVerifiedImage(ctx context.Context, source string, fetch func(context.Context, string) ([]byte, error)) ([]byte, string, error) {
+	// The official Xiaoxiao reader owns probing and retries. Avoid nesting
+	// five independent probes around its own bounded stream selection.
+	if u, err := url.Parse(source); err == nil && u.Scheme == "https" && u.Host == "xiaoxiao.lat" && u.User == nil {
+		data, err := fetch(ctx, source)
+		if err != nil {
+			return nil, "", err
+		}
+		mime, err := media.ValidateImage(data)
+		return data, mime, err
+	}
 	work, cancel := context.WithCancel(ctx)
 	defer cancel()
 	type result struct {

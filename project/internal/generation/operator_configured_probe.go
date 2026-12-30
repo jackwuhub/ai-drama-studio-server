@@ -622,6 +622,7 @@ func (s *Service) buildConfiguredProbeWithContext(ctx context.Context, t modelte
 	prepared := &operatorProbePrepared{owner: s, mode: mode, target: config.target, contract: config.contract,
 		upstream: config.clients, reference: reference, extension: extension, videoFile: files, textImages: textImages,
 		imageReferences: imageReferences, nonStreamingText: nonStreamingText, xiaoxiaoProbe: diagnostic}
+	prepared.contract.ChannelMapping = t.ChannelMapping
 	if err := prepared.prepareConfiguredPayload(choice, checked.Parameters, ""); err != nil {
 		return OperatorProbePlan{}, err
 	}

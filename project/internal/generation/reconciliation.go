@@ -171,6 +171,8 @@ func (s *Service) runMonitoredReconciliation(ctx context.Context, logger *slog.L
 				errorCode := workermetrics.ErrorReconciliationPending
 				if errors.Is(err, media.ErrSlowVideoResult) {
 					cause = "video_download_slow"
+				} else if errors.Is(err, media.ErrSlowImageResult) {
+					cause = "image_download_slow"
 				} else if errors.Is(err, tempassets.ErrQuota) {
 					cause = "result_cache_quota"
 				} else if errors.Is(err, ErrServiceUnavailable) {

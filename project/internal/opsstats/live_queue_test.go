@@ -5,8 +5,11 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 func TestLiveQueuePreservesLastSuccessfulSample(t *testing.T) {
@@ -60,12 +63,106 @@ func TestLiveQueueQueryKeepsEvidenceProjectionsBounded(t *testing.T) {
 	}
 }
 
-func TestRunLiveStopsOnCanceledContext(t *testing.T) {
+func TestLiveQueueOnDemandStopsOnCanceledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	s := &Service{}
-	s.RunLive(ctx)
-	if !s.LiveQueue().Stale || !errors.Is(ctx.Err(), context.Canceled) {
-		t.Fatal("canceled worker should not read the database")
+	snapshot := s.LiveQueueOnDemand(ctx)
+	if !snapshot.Stale || !errors.Is(ctx.Err(), context.Canceled) {
+		t.Fatal("canceled request should not read the database")
+	}
+}
+
+type queueTestDB struct {
+	calls   atomic.Int32
+	started chan struct{}
+	release chan struct{}
+	err     error
+}
+
+func (db *queueTestDB) BeginTx(context.Context, pgx.TxOptions) (pgx.Tx, error) {
+	panic("unexpected transaction")
+}
+func (db *queueTestDB) QueryRow(ctx context.Context, _ string, _ ...any) pgx.Row {
+	db.calls.Add(1)
+	return queueTestRow{ctx: ctx, db: db}
+}
+
+type queueTestRow struct {
+	ctx context.Context
+	db  *queueTestDB
+}
+
+func (r queueTestRow) Scan(dest ...any) error {
+	select {
+	case r.db.started <- struct{}{}:
+	case <-r.ctx.Done():
+		return r.ctx.Err()
+	}
+	select {
+	case <-r.ctx.Done():
+		return r.ctx.Err()
+	case <-r.db.release:
+		if r.db.err != nil {
+			return r.db.err
+		}
+		*dest[3].(*int64) = 7
+		return nil
+	}
+}
+
+func TestLiveQueueCachesFailureAndPreservesSample(t *testing.T) {
+	db := &queueTestDB{started: make(chan struct{}, 1), release: make(chan struct{}), err: errors.New("unavailable")}
+	close(db.release)
+	s := &Service{db: db}
+	stamp := time.Now().UTC()
+	s.recordLiveQueue(Queue{Running: 3}, stamp, nil)
+	for range 2 {
+		snap := s.LiveQueueOnDemand(context.Background())
+		if snap.Queue == nil || snap.Queue.Running != 3 || !snap.Stale || !snap.SampledAt.Equal(stamp) {
+			t.Fatalf("failure lost previous sample: %+v", snap)
+		}
+	}
+	if db.calls.Load() != 1 {
+		t.Fatalf("failed query was not cached: %d", db.calls.Load())
+	}
+}
+
+func TestLiveQueueCoalescesAndCaches(t *testing.T) {
+	db := &queueTestDB{started: make(chan struct{}, 1), release: make(chan struct{})}
+	s := &Service{db: db}
+	var wg sync.WaitGroup
+	for range 20 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			snap := s.LiveQueueOnDemand(context.Background())
+			if snap.Queue == nil || snap.Queue.Running != 7 || snap.Stale {
+				t.Errorf("bad snapshot: %+v", snap)
+			}
+		}()
+	}
+	<-db.started
+	close(db.release)
+	wg.Wait()
+	_ = s.LiveQueueOnDemand(context.Background())
+	if db.calls.Load() != 1 {
+		t.Fatalf("queries = %d", db.calls.Load())
+	}
+}
+
+func TestLiveQueueCanceledLeaderCanRetry(t *testing.T) {
+	db := &queueTestDB{started: make(chan struct{}, 1), release: make(chan struct{})}
+	s := &Service{db: db}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); s.LiveQueueOnDemand(ctx) }()
+	<-db.started
+	cancel()
+	<-done
+	close(db.release)
+	snap := s.LiveQueueOnDemand(context.Background())
+	if db.calls.Load() != 2 || snap.Queue == nil || snap.Queue.Running != 7 || snap.Stale {
+		t.Fatalf("retry failed: calls=%d snapshot=%+v", db.calls.Load(), snap)
 	}
 }

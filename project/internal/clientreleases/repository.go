@@ -46,7 +46,7 @@ type querier interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }
 
-func replace(ctx context.Context, tx pgx.Tx, v Release) (Release, error) {
+func replace(ctx context.Context, tx pgx.Tx, v Release, retired *string) (Release, error) {
 	// Serialize replacements for an architecture even when its first slot is empty.
 	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", "client-release-slot:"+v.Platform+":"+v.Architecture); err != nil {
 		return Release{}, err
@@ -71,6 +71,7 @@ func replace(ctx context.Context, tx pgx.Tx, v Release) (Release, error) {
 		}
 	}
 	if old.ID != "" {
+		*retired = old.SHA256
 		if _, err := tx.Exec(ctx, "INSERT INTO public.client_release_retired_blobs (sha256) VALUES ($1) ON CONFLICT DO NOTHING", old.SHA256); err != nil {
 			return Release{}, err
 		}
@@ -108,7 +109,8 @@ func deleteRelease(ctx context.Context, tx pgx.Tx, id, hash string) error {
 	if tag.RowsAffected() == 0 {
 		return ErrNotFound
 	}
-	return nil
+	_, err = tx.Exec(ctx, "INSERT INTO public.client_release_retired_blobs (sha256) VALUES ($1) ON CONFLICT DO NOTHING", hash)
+	return err
 }
 
 func blobReferenced(ctx context.Context, tx pgx.Tx, hash string) (bool, error) {

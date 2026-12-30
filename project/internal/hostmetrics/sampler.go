@@ -6,7 +6,6 @@ import (
 	"context"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -22,55 +21,41 @@ type Snapshot struct {
 	DiskPercent      *float64  `json:"disk_percent,omitempty"`
 }
 
-const sampleInterval = 5 * time.Second
+// Sampler reads local host metrics when requested.
+type Sampler struct{}
 
-type Sampler struct {
-	mu     sync.RWMutex
-	latest Snapshot
-}
-
-func (s *Sampler) Read(now time.Time) Snapshot {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	out := s.latest
-	if out.SampledAt.IsZero() || now.Sub(out.SampledAt) > 3*sampleInterval {
-		return Snapshot{Scope: "local_host"}
+// Sample reads host metrics on demand. CPU utilization requires two counters
+// separated by a short interval; memory and disk are point-in-time readings.
+func (s *Sampler) Sample(ctx context.Context) Snapshot {
+	out := Snapshot{Scope: "local_host"}
+	if ctx.Err() != nil {
+		return out
 	}
-	return out
-}
-
-func (s *Sampler) Run(ctx context.Context) {
-	ticker := time.NewTicker(sampleInterval)
-	defer ticker.Stop()
-	var previous cpuCounters
-	for ctx.Err() == nil {
-		out := Snapshot{Scope: "local_host"}
-		if next, ok := hostCPU(); ok {
-			out.CPUPercent = cpuPercent(previous, next)
-			previous = next
-		} else {
-			previous = cpuCounters{}
-		}
-		if total, used, ok := hostMemory(); ok {
-			percent := 100 * float64(used) / float64(total)
-			out.MemoryTotalBytes, out.MemoryUsedBytes, out.MemoryPercent = &total, &used, &percent
-		}
-		if total, used, ok := hostDisk(); ok {
-			percent := 100 * float64(used) / float64(total)
-			out.DiskTotalBytes, out.DiskUsedBytes, out.DiskPercent = &total, &used, &percent
-		}
-		if out.CPUPercent != nil || out.MemoryPercent != nil || out.DiskPercent != nil {
-			out.SampledAt = time.Now().UTC()
-		}
-		s.mu.Lock()
-		s.latest = out
-		s.mu.Unlock()
+	first, ok := hostCPU()
+	if ok {
+		timer := time.NewTimer(200 * time.Millisecond)
 		select {
 		case <-ctx.Done():
-			return
-		case <-ticker.C:
+			timer.Stop()
+			return out
+		case <-timer.C:
+		}
+		if second, valid := hostCPU(); valid {
+			out.CPUPercent = cpuPercent(first, second)
 		}
 	}
+	if total, used, ok := hostMemory(); ok {
+		percent := 100 * float64(used) / float64(total)
+		out.MemoryTotalBytes, out.MemoryUsedBytes, out.MemoryPercent = &total, &used, &percent
+	}
+	if total, used, ok := hostDisk(); ok {
+		percent := 100 * float64(used) / float64(total)
+		out.DiskTotalBytes, out.DiskUsedBytes, out.DiskPercent = &total, &used, &percent
+	}
+	if out.CPUPercent != nil || out.MemoryPercent != nil || out.DiskPercent != nil {
+		out.SampledAt = time.Now().UTC()
+	}
+	return out
 }
 
 func diskUsage(blocks, free, blockSize uint64) (total, used uint64, ok bool) {

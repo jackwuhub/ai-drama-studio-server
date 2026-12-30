@@ -66,6 +66,7 @@ CREATE TEMP TABLE generation_jobs(id uuid PRIMARY KEY,user_id uuid NOT NULL,offe
   reservation_id uuid UNIQUE,created_at timestamptz NOT NULL,updated_at timestamptz,status text,capability text,result_expires_at timestamptz);
 CREATE TEMP TABLE wallet_ledger(user_id uuid,entry_type text,source_id uuid,occurred_at timestamptz,
   delta_available numeric(20,6),delta_reserved numeric(20,6));
+CREATE TEMP TABLE xiaoxiao_billing_adjustments(id uuid PRIMARY KEY,job_id uuid);
 CREATE TEMP TABLE audit_events(id uuid PRIMARY KEY,resource_id uuid,action text,resource_type text,outcome text,metadata jsonb);
  CREATE TEMP TABLE api_keys(id uuid PRIMARY KEY,user_id uuid,alias text,status text,created_at timestamptz,revoked_at timestamptz);`)
 	migration, err := os.ReadFile("../../migrations/000029_creator_stats.sql")

@@ -31,18 +31,31 @@ func (s *Service) CollectRetired(ctx context.Context) {
 		if !hashPattern.MatchString(hash) {
 			continue
 		}
-		err := s.Repo.blobLock(ctx, hash, func(tx pgx.Tx) error {
-			referenced, err := blobReferenced(ctx, tx, hash)
-			if err != nil || referenced {
-				return err
-			}
-			if err := os.Remove(filepath.Join(s.dir, hash)); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return err
-			}
-			return removeRetiredHash(ctx, tx, hash)
-		})
-		if err != nil {
-			slog.Warn("retired client release cleanup failed")
+		s.collectRetiredHash(ctx, hash)
+	}
+}
+
+// collectRetiredHash verifies references under the same lock as uploads.
+// The caller supplies only a hash from the retired queue or a committed replacement.
+func (s *Service) collectRetiredHash(ctx context.Context, hash string) {
+	if s.Repo == nil || !hashPattern.MatchString(hash) || !filepath.IsAbs(s.dir) {
+		return
+	}
+	info, err := os.Lstat(s.dir)
+	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || info.Mode().Perm()&0077 != 0 {
+		return
+	}
+	err = s.Repo.blobLock(ctx, hash, func(tx pgx.Tx) error {
+		referenced, err := blobReferenced(ctx, tx, hash)
+		if err != nil || referenced {
+			return err
 		}
+		if err := os.Remove(filepath.Join(s.dir, hash)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return removeRetiredHash(ctx, tx, hash)
+	})
+	if err != nil {
+		slog.Warn("retired client release cleanup failed")
 	}
 }

@@ -18,6 +18,7 @@ import (
 	"ai-drama-studio-server/internal/aicosttest"
 	"ai-drama-studio-server/internal/apikey"
 	"ai-drama-studio-server/internal/auth"
+	"ai-drama-studio-server/internal/background"
 	"ai-drama-studio-server/internal/clientreleases"
 	"ai-drama-studio-server/internal/config"
 	"ai-drama-studio-server/internal/creatorinsights"
@@ -212,33 +213,54 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	go func() {
-		ticker := time.NewTicker(10 * time.Minute)
-		defer ticker.Stop()
-		for {
-			cleanupCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-			business.ClientReleases.CollectRetired(cleanupCtx)
-			cancel()
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
+	// Maintenance, catalog synchronization and reporting have independent
+	// schedules, with bounded work and no overlapping runs of the same job.
+	maintenance := []background.Job{{Timeout: 30 * time.Second, Run: business.ClientReleases.CollectRetired}}
+	sweep := func(store *tempassets.Store, state tempassets.JobState) func(context.Context) {
+		return func(work context.Context) {
+			n, err := store.Sweep(work, state)
+			if err != nil && work.Err() == nil {
+				logger.Warn("asset cleanup incomplete")
+			}
+			if n > 0 {
+				logger.Info("expired assets removed", "files", n)
 			}
 		}
-	}()
-	if aicostSnapshots != nil {
-		go aicostSnapshots.Run(ctx, logger, aicostCatalog)
 	}
+	if temporaryAssets != nil {
+		maintenance = append(maintenance,
+			background.Job{Interval: time.Minute, Timeout: 15 * time.Second, Run: sweep(temporaryAssets, tempassets.JobStates(pool))},
+			background.Job{Interval: time.Minute, Timeout: 15 * time.Second, Run: sweep(resultAssets, nil)})
+	}
+	if operatorTests != nil {
+		maintenance = append(maintenance, background.Job{Interval: 5 * time.Minute, Run: func(context.Context) { operatorTests.CleanupReceipts(time.Now()) }})
+	}
+	go background.Run(ctx, maintenance...)
+	var catalogs []background.Job
+	if aicostSnapshots != nil {
+		catalogs = append(catalogs, background.Job{Interval: 30 * time.Minute, Timeout: 20 * time.Second, Run: func(work context.Context) { aicostSnapshots.Sync(work, logger, aicostCatalog) }})
+	}
+	if !disableModelImports && xiaoxiaoCatalog != nil {
+		catalogs = append(catalogs, background.Job{Interval: 30 * time.Minute, Timeout: 20 * time.Second, Run: func(work context.Context) { httpapi.SyncXiaoxiaoCatalog(work, logger, xiaoxiaoCatalog, catalogStore) }})
+	}
+	if len(catalogs) > 0 {
+		go background.Run(ctx, catalogs...)
+	}
+	go background.Run(ctx,
+		background.Job{Interval: 30 * time.Minute, Align: true, Timeout: 5 * time.Minute, Run: func(work context.Context) {
+			if err := overview.Refresh(work); err != nil && work.Err() == nil {
+				logger.Error("operations statistics refresh failed", "error", err)
+			}
+		}},
+		background.Job{Interval: 30 * time.Second, Timeout: 25 * time.Second, Run: func(work context.Context) {
+			if err := creator.Refresh(work); err != nil && work.Err() == nil {
+				logger.Warn("creator statistics refresh failed", "error", err)
+			}
+		}},
+	)
 	if paymentService != nil {
 		go paymentService.RunReconciliation(ctx, logger)
 	}
-	if operatorTests != nil {
-		go operatorTests.RunReceiptCleanup(ctx)
-	}
-	go overview.Run(ctx)
-	go overview.RunLive(ctx)
-	go creator.Run(ctx, logger)
-	go host.Run(ctx)
 	go func() {
 		logger.Info("generation reconciliation controller starting")
 		workerControl.Run(ctx)
@@ -246,13 +268,6 @@ func main() {
 			logger.Error("generation reconciliation controller exited unexpectedly")
 		}
 	}()
-	if temporaryAssets != nil {
-		go temporaryAssets.Run(ctx, logger, tempassets.JobStates(pool))
-		go resultAssets.Run(ctx, logger, nil)
-	}
-	if !disableModelImports {
-		go httpapi.RunXiaoxiaoCatalogSync(ctx, logger, xiaoxiaoCatalog, catalogStore)
-	}
 	serverErr := make(chan error, 1)
 	go func() {
 		logger.Info("api starting", "addr", cfg.HTTPAddr, "database", "postgresql-connected")

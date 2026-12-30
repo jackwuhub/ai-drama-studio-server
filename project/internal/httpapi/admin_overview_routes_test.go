@@ -78,7 +78,7 @@ func (overviewReaderFunc) ReadQueue(context.Context) (opsstats.Queue, error) {
 	return opsstats.Queue{Running: 4}, nil
 }
 
-func (overviewReaderFunc) LiveQueue() opsstats.QueueSnapshot {
+func (overviewReaderFunc) LiveQueueOnDemand(context.Context) opsstats.QueueSnapshot {
 	stamp := time.Now()
 	return opsstats.QueueSnapshot{Queue: &opsstats.Queue{Running: 4}, SampledAt: &stamp}
 }
@@ -154,7 +154,7 @@ type unavailableLiveQueue struct{ overviewReaderFunc }
 
 type staleLiveQueue struct{ overviewReaderFunc }
 
-func (staleLiveQueue) LiveQueue() opsstats.QueueSnapshot {
+func (staleLiveQueue) LiveQueueOnDemand(context.Context) opsstats.QueueSnapshot {
 	stamp := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
 	return opsstats.QueueSnapshot{Queue: &opsstats.Queue{Running: 7}, SampledAt: &stamp, Stale: true}
 }
@@ -176,7 +176,7 @@ func (unavailableLiveQueue) ReadQueue(context.Context) (opsstats.Queue, error) {
 	return opsstats.Queue{Running: 7}, errors.New("private database details")
 }
 
-func (unavailableLiveQueue) LiveQueue() opsstats.QueueSnapshot {
+func (unavailableLiveQueue) LiveQueueOnDemand(context.Context) opsstats.QueueSnapshot {
 	return opsstats.QueueSnapshot{Stale: true}
 }
 

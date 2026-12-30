@@ -4,7 +4,6 @@ package creatorstats
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"time"
 	_ "time/tzdata"
 
@@ -18,7 +17,6 @@ const (
 	retainDays   = 14 // 7 current calendar days incl. today, plus 7 previous days and a rollover buffer
 	lateDays     = 2
 	batchDays    = 3
-	pollInterval = 30 * time.Second
 	queryTimeout = 12 * time.Second
 )
 
@@ -153,25 +151,8 @@ func parseUUID(s string, u *pgtype.UUID) bool {
 	return len(s) == 36 && s[8] == '-' && s[13] == '-' && s[18] == '-' && s[23] == '-' && u.Scan(s) == nil && u.Valid
 }
 
-// Run processes only completed days. The per-transaction advisory lock lets
-// every API replica run this loop without producing concurrent rebuilds.
-func (s *Service) Run(ctx context.Context, logger *slog.Logger) {
-	ticker := time.NewTicker(pollInterval)
-	defer ticker.Stop()
-	for ctx.Err() == nil {
-		refreshCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
-		err := s.refresh(refreshCtx)
-		cancel()
-		if err != nil && ctx.Err() == nil {
-			logger.Warn("creator statistics refresh failed", "error", err)
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
-	}
-}
+// Refresh updates completed-day snapshots once.
+func (s *Service) Refresh(ctx context.Context) error { return s.refresh(ctx) }
 
 func dayFloor(t time.Time) time.Time {
 	t = t.In(reportingLocation)

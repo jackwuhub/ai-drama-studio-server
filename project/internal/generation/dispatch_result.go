@@ -132,6 +132,11 @@ func downloadImage(ctx context.Context, model, reference string, hosts []string)
 
 func downloadBoundImage(ctx context.Context, model, reference string, hosts []string, provider any) ([]byte, string, error) {
 	if reader, ok := provider.(interface {
+		DownloadImageResultProbed(context.Context, string, string, []string) ([]byte, string, error)
+	}); ok {
+		return reader.DownloadImageResultProbed(ctx, model, reference, hosts)
+	}
+	if reader, ok := provider.(interface {
 		DownloadImageResult(context.Context, string, string, []string) ([]byte, string, error)
 	}); ok {
 		return reader.DownloadImageResult(ctx, model, reference, hosts)

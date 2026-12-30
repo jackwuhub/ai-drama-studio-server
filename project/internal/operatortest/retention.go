@@ -1,7 +1,6 @@
 package operatortest
 
 import (
-	"context"
 	"encoding/json"
 	"io"
 	"os"
@@ -17,20 +16,8 @@ const (
 	mediaLifetime   = 20 * time.Minute
 )
 
-// RunReceiptCleanup sweeps the local journal until the API shuts down. The
-// idempotency reservations are intentionally not subject to expiry.
-func (s *Service) RunReceiptCleanup(ctx context.Context) {
-	ticker := time.NewTicker(5 * time.Minute)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case now := <-ticker.C:
-			s.cleanupReceipts(now)
-		}
-	}
-}
+// CleanupReceipts performs one maintenance pass. Idempotency reservations remain.
+func (s *Service) CleanupReceipts(now time.Time) { s.cleanupReceipts(now) }
 
 func (s *Service) cleanupReceipts(now time.Time) {
 	dirs, _ := os.ReadDir(s.dir)
