@@ -78,6 +78,16 @@ func TestAllChannelLiveQueueHasNoChannelRestriction(t *testing.T) {
 	}
 }
 
+func TestLiveQueueAggregatesAicostPostingsOnce(t *testing.T) {
+	for _, query := range []string{channelQueueSQL, allChannelQueueSQL} {
+		if strings.Count(query, "FROM public.wallet_ledger\n   WHERE entry_type='generation_aicost_adjustment'") != 1 ||
+			!strings.Contains(query, "COALESCE(live_adjustment.points,0)") ||
+			strings.Contains(query, "to_jsonb(a)->>'settled_ledger_job_id'") {
+			t.Fatal("live queue must aggregate AICost postings once by job and owner")
+		}
+	}
+}
+
 func TestLiveQueueOnDemandStopsOnCanceledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()

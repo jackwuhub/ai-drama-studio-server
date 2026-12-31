@@ -114,4 +114,14 @@ func TestPostgresAllChannelLiveQueue(t *testing.T) {
 	if got := check(); got.FlowSettling < before.FlowSettling+1 {
 		t.Fatalf("unverified AICost billing must remain in the live backlog: %+v", got)
 	}
+	exec(`UPDATE public.generation_jobs SET charged_points=3 WHERE idempotency_key='channel:aicost';
+ INSERT INTO public.aicost_original_bills(id,call_id,job_id,request_id,provider_model,consume_quota,refund_quota,
+   quota_per_unit,log_count,markup_percent,final_points,delta_points)
+ SELECT md5('live-adjustment')::uuid,c.id,j.id,'fixture','test',4,0,1,1,0,4,1
+ FROM public.generation_jobs j JOIN public.upstream_calls c ON c.job_id=j.id
+ WHERE j.idempotency_key='channel:aicost';
+ INSERT INTO public.wallet_ledger(id,user_id,entry_type,source_id,delta_available,delta_reserved,available_after,reserved_after)
+ SELECT gen_random_uuid(),user_id,'generation_aicost_adjustment',md5('live-adjustment')::uuid,-1,0,0,0
+ FROM public.generation_jobs WHERE idempotency_key='channel:aicost';`)
+	check()
 }

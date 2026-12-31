@@ -262,6 +262,7 @@ const settledLiveJobSQL = `(j.status='succeeded' AND j.due_points IS NULL AND j.
     AND -(l.delta_available+l.delta_reserved)=j.charged_points)
   AND NOT EXISTS (SELECT 1 FROM public.xiaoxiao_billing_adjustments a WHERE a.job_id=j.id)
   AND NOT EXISTS (SELECT 1 FROM public.aicost_settlement_adjustments a WHERE a.job_id=j.id)
+  AND NOT EXISTS (SELECT 1 FROM live_aicost_adjustments a WHERE a.job_id=j.id AND a.user_id=j.user_id)
   AND NOT EXISTS (SELECT 1 FROM public.upstream_calls c WHERE c.job_id=j.id AND c.sequence_no=1 AND (
     c.observed_result->>'image_cache_pending'='true' OR c.observed_result->>'video_cache_pending'='true'
     OR (c.observed_result->>'operator_confirmed'='true' AND to_jsonb(j)->>'task_completed_at' IS NULL)
@@ -272,7 +273,13 @@ const settledLiveJobSQL = `(j.status='succeeded' AND j.due_points IS NULL AND j.
     OR (to_jsonb(c)->>'aicost_credential_ref' IS NOT NULL AND c.reconciliation_status IS DISTINCT FROM 'matched'))))`
 
 func liveQueueQuery() string {
-	query := `WITH live_jobs AS MATERIALIZED (
+	query := `WITH live_aicost_adjustments AS MATERIALIZED (
+   SELECT settled_ledger_job_id AS job_id, user_id,
+     sum(greatest(-(delta_available+delta_reserved),0)) AS points
+   FROM public.wallet_ledger
+   WHERE entry_type='generation_aicost_adjustment' AND settled_ledger_job_id IS NOT NULL
+   GROUP BY settled_ledger_job_id,user_id
+), live_jobs AS MATERIALIZED (
    SELECT j.* FROM public.generation_jobs j
    JOIN public.model_offerings o ON o.id=j.offering_id AND o.channel_scope=$1
    WHERE (j.status IN ('reserved','submitting','queued','running','submit_unknown','settlement_pending')
@@ -287,6 +294,11 @@ func liveQueueQuery() string {
            (c.status='failed' AND to_jsonb(c)->>'xiaoxiao_statement_quota_per_cny' IS NOT NULL)))))
    ) AND NOT ` + settledLiveJobSQL + `
 ) ` + strings.Replace(liveQueueSQL, `FROM public.generation_jobs j`, `FROM live_jobs j`, 1)
+	// Aggregate adjustment postings once. Looking them up through to_jsonb
+	// for each job scans a large part of the user's ledger repeatedly.
+	query = strings.Replace(query, jobstate.AicostPostedAdjustment, "COALESCE(live_adjustment.points,0)", 1)
+	query = strings.Replace(query, "FROM live_jobs j", `FROM live_jobs j
+   LEFT JOIN live_aicost_adjustments live_adjustment ON live_adjustment.job_id=j.id AND live_adjustment.user_id=j.user_id`, 1)
 	// Keep each lateral projection evaluated once per live job. Without the
 	// barriers PostgreSQL inlines the expressions into every aggregate filter,
 	// repeating correlated ledger and evidence lookups under load.

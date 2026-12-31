@@ -47,6 +47,13 @@ const XiaoxiaoFinalPosted = `(state_evidence.posted AND EXISTS (
     WHERE x.job_id=j.id AND x.call_id=f.call_id AND x.request_id=f.request_id
   ),0)))`
 
+// AicostPostedAdjustment calculates additional debits for a job.
+const AicostPostedAdjustment = `COALESCE((
+       SELECT sum(greatest(-(a.delta_available+a.delta_reserved),0))
+       FROM public.wallet_ledger a WHERE a.entry_type='generation_aicost_adjustment' AND a.user_id=j.user_id
+         AND to_jsonb(a)->>'settled_ledger_job_id'=j.id::text
+     ),0)`
+
 // Join expects generation_jobs aliased j. Delivery and settlement still use
 // separate evidence: a confirmed upstream bill need not be posted locally yet.
 const Join = `
@@ -61,11 +68,7 @@ const Join = `
       FROM public.xiaoxiao_billing_adjustments x JOIN public.wallet_ledger a
         ON a.source_id=x.id AND a.entry_type='generation_statement_adjustment' AND a.user_id=j.user_id
       WHERE x.job_id=j.id
-     ),0)+CASE WHEN to_jsonb(state_call)->>'aicost_credential_ref' IS NOT NULL THEN COALESCE((
-       SELECT sum(greatest(-(a.delta_available+a.delta_reserved),0))
-       FROM public.wallet_ledger a WHERE a.entry_type='generation_aicost_adjustment' AND a.user_id=j.user_id
-         AND to_jsonb(a)->>'settled_ledger_job_id'=j.id::text
-     ),0) ELSE 0 END=j.charged_points
+     ),0)+CASE WHEN to_jsonb(state_call)->>'aicost_credential_ref' IS NOT NULL THEN ` + AicostPostedAdjustment + ` ELSE 0 END=j.charged_points
  ) AS posted,
  (jsonb_typeof(state_call.observed_result)='object'
    AND state_call.observed_result->>'operator_confirmed' IS DISTINCT FROM 'true') AS observed,
