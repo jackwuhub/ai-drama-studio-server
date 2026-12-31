@@ -54,6 +54,30 @@ const AicostPostedAdjustment = `COALESCE((
          AND to_jsonb(a)->>'settled_ledger_job_id'=j.id::text
      ),0)`
 
+// A submission timeout can close locally without establishing an upstream
+// outcome. Only terminate billing when no financial or result evidence exists.
+// This rule applies to every provider.
+const ClosedUnbilledSubmission = `(j.status='expired' AND to_jsonb(j)->>'error_code'='SUBMIT_TIMEOUT_UNCONFIRMED'
+ AND j.due_points IS NULL AND j.charged_points=0 AND j.refunded_points=0 AND j.reserved_points=0
+ AND NULLIF(to_jsonb(j)->>('upstream_'||'request_id'),'') IS NULL
+ AND NULLIF(to_jsonb(j)->>('upstream_'||'task_id'),'') IS NULL
+ AND NULLIF(to_jsonb(state_call)->>('upstream_'||'request_id'),'') IS NULL
+ AND NULLIF(to_jsonb(state_call)->>('upstream_'||'task_id'),'') IS NULL
+ AND to_jsonb(state_call)->>'observed_result' IS NULL
+ AND to_jsonb(state_call)->>'inline_result' IS NULL
+ AND COALESCE((to_jsonb(state_call)->>'consume_raw')::numeric,0)=0 AND COALESCE((to_jsonb(state_call)->>'refund_raw')::numeric,0)=0
+ AND (to_jsonb(j)->>('result_'||'reference')) IS NULL
+ AND NOT EXISTS (SELECT 1 FROM public.usage_records u WHERE u.job_id=j.id)
+ AND NOT EXISTS (SELECT 1 FROM public.upstream_calls other WHERE other.job_id=j.id AND other.sequence_no<>1
+   AND (NULLIF(to_jsonb(other)->>('upstream_'||'request_id'),'') IS NOT NULL
+     OR NULLIF(to_jsonb(other)->>('upstream_'||'task_id'),'') IS NOT NULL
+     OR to_jsonb(other)->>'observed_result' IS NOT NULL OR to_jsonb(other)->>'inline_result' IS NOT NULL
+     OR COALESCE((to_jsonb(other)->>'consume_raw')::numeric,0)<>0
+     OR COALESCE((to_jsonb(other)->>'refund_raw')::numeric,0)<>0))
+ AND NOT EXISTS (SELECT 1 FROM public.wallet_ledger l WHERE l.user_id=j.user_id
+   AND l.entry_type='generation_charge' AND (l.source_id=j.id OR l.source_id=j.reservation_id))
+ AND COALESCE(to_jsonb(state_call)->>'billing_disposition','')='')`
+
 // Join expects generation_jobs aliased j. Delivery and settlement still use
 // separate evidence: a confirmed upstream bill need not be posted locally yet.
 const Join = `
@@ -83,14 +107,15 @@ const Join = `
         WHEN state_call.observed_result->>'image_cache_pending'='true' OR state_call.observed_result->>'video_cache_pending'='true' THEN 'pending'
        WHEN to_jsonb(j)->>'task_completed_at' IS NOT NULL OR state_evidence.observed OR (j.status='succeeded' AND state_call.observed_result->>'operator_confirmed' IS DISTINCT FROM 'true') THEN 'delivered'
       WHEN j.status IN ('submit_unknown','succeeded') THEN 'unconfirmed' ELSE 'pending' END AS delivery_status,
-   CASE WHEN to_jsonb(j)->>'error_code'='` + SettlementAbortedCode + `' THEN 'failed'
+   CASE WHEN to_jsonb(state_call)->>'billing_disposition'='failed' AND NOT state_evidence.posted THEN 'failed'
+        WHEN ` + ClosedUnbilledSubmission + ` THEN 'not_applicable'
+        WHEN to_jsonb(j)->>'error_code'='` + SettlementAbortedCode + `' THEN 'failed'
         WHEN state_evidence.aicost_statement_billing THEN CASE
           WHEN state_call.reconciliation_status='not_required' THEN 'not_applicable'
           WHEN state_call.reconciliation_status='matched' AND state_evidence.posted THEN 'settled'
           WHEN state_evidence.has_request THEN 'awaiting_bill'
           ELSE 'awaiting_evidence' END
            WHEN state_evidence.posted THEN 'settled'
-       WHEN to_jsonb(state_call)->>'billing_disposition'='failed' THEN 'failed'
        WHEN to_jsonb(state_call)->>'billing_disposition'='awaiting_verification' THEN
          CASE WHEN state_evidence.has_request THEN 'awaiting_bill' ELSE 'awaiting_evidence' END
        WHEN j.status='succeeded' AND j.charged_points=0 THEN 'settled'
@@ -106,6 +131,20 @@ const Join = `
        WHEN j.status='failed' AND state_evidence.statement_billing AND state_evidence.has_request
          AND state_call.status='failed' THEN 'awaiting_bill'
        WHEN state_evidence.observed THEN CASE WHEN state_evidence.has_request THEN 'awaiting_bill' ELSE 'awaiting_evidence' END
+       WHEN j.status='expired' AND to_jsonb(j)->>'error_code'='SUBMIT_TIMEOUT_UNCONFIRMED' AND
+         (state_evidence.has_request OR NULLIF(to_jsonb(j)->>('upstream_'||'request_id'),'') IS NOT NULL) THEN 'awaiting_bill'
+       WHEN j.status='expired' AND to_jsonb(j)->>'error_code'='SUBMIT_TIMEOUT_UNCONFIRMED' AND
+         (NULLIF(to_jsonb(state_call)->>('upstream_'||'task_id'),'') IS NOT NULL OR
+          NULLIF(to_jsonb(j)->>('upstream_'||'task_id'),'') IS NOT NULL OR
+          to_jsonb(state_call)->>'inline_result' IS NOT NULL OR
+          COALESCE((to_jsonb(state_call)->>'consume_raw')::numeric,0)<>0 OR COALESCE((to_jsonb(state_call)->>'refund_raw')::numeric,0)<>0 OR
+          EXISTS (SELECT 1 FROM public.upstream_calls other WHERE other.job_id=j.id AND other.sequence_no<>1
+            AND (NULLIF(to_jsonb(other)->>('upstream_'||'request_id'),'') IS NOT NULL
+              OR NULLIF(to_jsonb(other)->>('upstream_'||'task_id'),'') IS NOT NULL
+              OR to_jsonb(other)->>'observed_result' IS NOT NULL OR to_jsonb(other)->>'inline_result' IS NOT NULL
+              OR COALESCE((to_jsonb(other)->>'consume_raw')::numeric,0)<>0
+              OR COALESCE((to_jsonb(other)->>'refund_raw')::numeric,0)<>0)) OR
+          EXISTS (SELECT 1 FROM public.usage_records u WHERE u.job_id=j.id)) THEN 'awaiting_evidence'
        WHEN j.status IN ('failed','expired') THEN 'not_applicable' ELSE 'processing' END AS settlement_status
  ) job_state
  CROSS JOIN LATERAL (SELECT CASE
