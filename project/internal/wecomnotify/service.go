@@ -39,18 +39,24 @@ type alertState struct {
 }
 
 type Service struct {
-	webhook      string
-	client       *http.Client
-	log          *slog.Logger
-	queue        chan message
-	mu           sync.Mutex
-	snapshot     opsstats.NotificationSnapshot
-	lastDaily    string
-	aicostIDs    map[string]bool
-	aicostPrices map[string]string
-	alerts       map[string]*alertState
-	node         string
-	host         *hostmetrics.Sampler
+	publicationLookup func(context.Context, string, []string) (map[string]bool, error)
+	webhook           string
+	client            *http.Client
+	log               *slog.Logger
+	queue             chan message
+	mu                sync.Mutex
+	snapshot          opsstats.NotificationSnapshot
+	lastDaily         string
+	aicostIDs         map[string]bool
+	aicostPrices      map[string]string
+	alerts            map[string]*alertState
+	node              string
+	host              *hostmetrics.Sampler
+}
+
+// WithPublicationLookup adds publication status to catalog notifications.
+func (s *Service) WithPublicationLookup(lookup func(context.Context, string, []string) (map[string]bool, error)) {
+	s.publicationLookup = lookup
 }
 
 // New returns nil when disabled. The webhook must never appear in logs.
@@ -230,6 +236,30 @@ func (s *Service) ObserveXiaoxiao(result models.XiaoxiaoModelIDs) {
 }
 
 func (s *Service) catalogMessage(channel string, at time.Time, lines []string) {
+	if s.publicationLookup != nil {
+		ids := make([]string, 0, len(lines))
+		for _, line := range lines {
+			id, _, _ := strings.Cut(line, "  ")
+			ids = append(ids, id)
+		}
+		scope := models.AICostCatalogScope
+		if channel == "笑笑" {
+			scope = models.XiaoxiaoCatalogScope
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		published, err := s.publicationLookup(ctx, scope, ids)
+		cancel()
+		if err != nil {
+			s.log.Warn("WeCom publication status unavailable")
+		} else {
+			for i, line := range lines {
+				id, rest, found := strings.Cut(line, "  ")
+				if found && published[id] {
+					lines[i] = id + "（已上架）  " + rest
+				}
+			}
+		}
+	}
 	sort.Strings(lines)
 	var b strings.Builder
 	fmt.Fprintf(&b, "🔔 AI Drama · 模型更新\n━━━━━━━━━━━━\n渠道　%s\n变更　%d 个\n\n", channel, len(lines))

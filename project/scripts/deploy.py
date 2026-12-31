@@ -16,6 +16,8 @@ import tarfile
 import tempfile
 import uuid
 
+from wecom_release_notice import notify_release
+
 ROOT = Path(__file__).resolve().parent.parent
 CONFIG = ROOT / "config"
 APP_ENV_FILE = "app.env"
@@ -384,6 +386,7 @@ def main():
         return
     if args.action == "rollback":
         run_remote_script(ssh, "activate.sh", cfg["deploy_dir"], args.version, cfg["service_name"], str(cfg["api_port"]), cfg["ssh_user"], "rollback")
+        notify_release(args.version, "rollback", rollback=True)
         return
     if args.action == "smoke":
         run_remote_script(ssh, "smoke.sh", str(cfg["api_port"]))
@@ -413,7 +416,12 @@ def main():
     print(f"发布包{'（含线上凭据，请妥善保存）' if scope != 'web' else ''}：{archive}", flush=True)
     if args.action != "package":
         require_clean_head(git_commit)
-        release_to_server(ssh, cfg, release, archive, scope)
+        try:
+            release_to_server(ssh, cfg, release, archive, scope)
+        except (OSError, subprocess.CalledProcessError):
+            notify_release(release, scope, failed=True)
+            raise
+        notify_release(release, scope)
         if go_cache is not None:
             clean_deploy_go_cache(go_cache)
         try:

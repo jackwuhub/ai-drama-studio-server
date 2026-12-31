@@ -218,6 +218,7 @@ type CatalogChanges struct {
 }
 
 type CatalogModelChange struct {
+	Published      bool                  `json:"published"`
 	SourceScope    string                `json:"source_scope,omitempty"`
 	Kind           string                `json:"kind"`
 	ModelID        string                `json:"model_id"`

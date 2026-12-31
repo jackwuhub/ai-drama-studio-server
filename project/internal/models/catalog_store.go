@@ -165,6 +165,9 @@ func (s CatalogStore) OperatorCatalogChanges(ctx context.Context, operatorID str
 			change.CurrentPricing = catalogChangePricing(change.currentSpec, quota)
 		}
 	}
+	if err := s.markPublished(ctx, AICostCatalogScope, changes.Changes); err != nil {
+		return CatalogChanges{}, ErrCatalogStorage
+	}
 	return changes, nil
 }
 

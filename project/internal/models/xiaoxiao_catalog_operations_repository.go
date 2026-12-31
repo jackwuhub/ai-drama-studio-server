@@ -41,6 +41,9 @@ func (s CatalogStore) OperatorXiaoxiaoCatalogChanges(ctx context.Context, operat
 	if err != nil {
 		return CatalogChanges{}, ErrCatalogStorage
 	}
+	if err := s.markPublished(ctx, XiaoxiaoCatalogScope, out.Changes); err != nil {
+		return CatalogChanges{}, ErrCatalogStorage
+	}
 	return out, nil
 }
 

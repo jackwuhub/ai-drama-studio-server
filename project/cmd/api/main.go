@@ -222,6 +222,7 @@ func main() {
 	var observeAICost func(aicostcatalog.Snapshot)
 	var observeXiaoxiao func(models.XiaoxiaoModelIDs)
 	if notifications != nil {
+		notifications.WithPublicationLookup(catalogStore.PublishedCatalogModels)
 		overview.WithNotificationObserver(notifications.ObserveStats)
 		observeAICost = notifications.ObserveAICost
 		observeXiaoxiao = notifications.ObserveXiaoxiao

@@ -462,6 +462,7 @@ async function acknowledgeChange(id: string) {
               <span class="change-chevron" aria-hidden="true"></span>
               <a-tag>{{ change.source }}</a-tag>
               <a-tag :color="changeColors[change.kind]">{{ changeLabel(change) }}</a-tag>
+              <a-tag v-if="change.published" color="green">已上架</a-tag>
               <strong class="model-identity change-model">
                 <ModelIcon :model-id="change.model_id" />
                 <span class="model-id">{{ change.model_id }}</span>

@@ -461,6 +461,7 @@ export interface UpstreamCatalogChanges {
   }[]
   changes: {
     source_scope?: string
+    published?: boolean
     id?: string
     snapshot_id?: string
     observed_at?: string

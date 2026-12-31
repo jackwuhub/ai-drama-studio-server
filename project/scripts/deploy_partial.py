@@ -47,5 +47,6 @@ if args.scope == "website":
     d.run_remote_script(ssh, "activate_website.sh", base, args.version, site_dir)
 else:
     d.release_to_server(ssh, cfg, args.version, archive, args.scope)
+d.notify_release(args.version, args.scope)
 d.record_release(ssh, cfg, args.version, args.scope, "独立发布 " + args.scope, head)
 print("独立发布完成", args.scope, args.version)
