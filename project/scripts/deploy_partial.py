@@ -14,7 +14,10 @@ spec.loader.exec_module(d)
 parser = argparse.ArgumentParser()
 parser.add_argument("scope", choices=("user", "admin", "website"))
 parser.add_argument("--version", required=True)
+parser.add_argument("--notes", help="本次发布的非敏感功能摘要")
 args = parser.parse_args()
+if args.notes is not None and (not args.notes.strip() or len(args.notes) > 1000 or any(ord(c) < 32 for c in args.notes)):
+    parser.error("--notes 需提供 1–1000 字单行摘要")
 head = d.verify_publish_source(args.version)
 cfg = d.load_config(d.CONFIG / "deploy.json")
 ssh = d.ssh_command(cfg) + ["--", f'{cfg["ssh_user"]}@{cfg["ssh_host"]}']
@@ -47,6 +50,5 @@ if args.scope == "website":
     d.run_remote_script(ssh, "activate_website.sh", base, args.version, site_dir)
 else:
     d.release_to_server(ssh, cfg, args.version, archive, args.scope)
-d.notify_release(args.version, args.scope)
-d.record_release(ssh, cfg, args.version, args.scope, "独立发布 " + args.scope, head)
+d.record_release(ssh, cfg, args.version, args.scope, args.notes or "独立发布 " + args.scope, head)
 print("独立发布完成", args.scope, args.version)

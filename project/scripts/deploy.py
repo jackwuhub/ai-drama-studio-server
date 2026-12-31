@@ -16,8 +16,6 @@ import tarfile
 import tempfile
 import uuid
 
-from wecom_release_notice import notify_release
-
 ROOT = Path(__file__).resolve().parent.parent
 CONFIG = ROOT / "config"
 APP_ENV_FILE = "app.env"
@@ -360,7 +358,7 @@ def main():
     parser.add_argument("version", nargs="?", help="回滚目标完整版本号")
     parser.add_argument("--version", dest="publish_version", help="发布版本：r-YYYYMMDD-HHMMSS-<HEAD 首 12 位>（北京时间；先推送同名 Git tag）")
     parser.add_argument("--confirm", action="store_true", help="确认执行清理或已核对数据库兼容性的回滚")
-    parser.add_argument("--notes", help="本次发布的非敏感功能摘要（推荐）")
+    parser.add_argument("--notes", help="本次发布的非敏感功能摘要")
     args = parser.parse_args()
     if args.action == "rollback":
         target = args.version or ""
@@ -386,7 +384,6 @@ def main():
         return
     if args.action == "rollback":
         run_remote_script(ssh, "activate.sh", cfg["deploy_dir"], args.version, cfg["service_name"], str(cfg["api_port"]), cfg["ssh_user"], "rollback")
-        notify_release(args.version, "rollback", rollback=True)
         return
     if args.action == "smoke":
         run_remote_script(ssh, "smoke.sh", str(cfg["api_port"]))
@@ -416,12 +413,7 @@ def main():
     print(f"发布包{'（含线上凭据，请妥善保存）' if scope != 'web' else ''}：{archive}", flush=True)
     if args.action != "package":
         require_clean_head(git_commit)
-        try:
-            release_to_server(ssh, cfg, release, archive, scope)
-        except (OSError, subprocess.CalledProcessError):
-            notify_release(release, scope, failed=True)
-            raise
-        notify_release(release, scope)
+        release_to_server(ssh, cfg, release, archive, scope)
         if go_cache is not None:
             clean_deploy_go_cache(go_cache)
         try:

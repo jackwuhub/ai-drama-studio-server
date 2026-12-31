@@ -304,7 +304,7 @@ class PackageTests(unittest.TestCase):
             "deploy_dir": "/srv/test", "linux_arch": "amd64", "service_name": "test", "api_port": 8080,
         }
         for action in ("package", "deploy"):
-            argv = ["deploy.py", action] + (["--version", VERSION] if action == "deploy" else [])
+            argv = ["deploy.py", action] + (["--version", VERSION, "--notes", "测试功能"] if action == "deploy" else [])
             with self.subTest(action=action), patch.object(sys, "argv", argv), \
                     patch("deploy.load_config", return_value=cfg), patch("deploy.load_release_env", return_value=(b"env", "db.internal", 5432)), \
                     patch("deploy.validate_release_secrets"), patch("deploy.load_nginx", return_value={}), patch("deploy.build_package", return_value=Path("package.tar.gz")) as build, \
@@ -374,7 +374,7 @@ class PackageTests(unittest.TestCase):
                     if failure == "activation":
                         raise ValueError("activation failed")
 
-                with patch("deploy.ROOT", Path(directory)), patch.object(sys, "argv", ["deploy.py", "deploy-api", "--version", VERSION]), \
+                with patch("deploy.ROOT", Path(directory)), patch.object(sys, "argv", ["deploy.py", "deploy-api", "--version", VERSION, "--notes", "测试功能"]), \
                         patch.multiple("deploy", load_config=Mock(return_value=cfg),
                                        load_release_env=Mock(return_value=(b"env", "db.internal", 5432)),
                                        validate_release_secrets=Mock(), load_nginx=Mock(return_value={}),
