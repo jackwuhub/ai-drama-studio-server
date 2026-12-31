@@ -223,6 +223,13 @@ func main() {
 	var observeXiaoxiao func(models.XiaoxiaoModelIDs)
 	if notifications != nil {
 		notifications.WithPublicationLookup(catalogStore.PublishedCatalogModels)
+		if paymentService != nil {
+			paymentService.OnPaid = func(order paymentstorage.Order) {
+				if order.PaidAt != nil {
+					notifications.ObservePayment(order.Username, order.PriceFen, *order.PaidAt)
+				}
+			}
+		}
 		overview.WithNotificationObserver(notifications.ObserveStats)
 		observeAICost = notifications.ObserveAICost
 		observeXiaoxiao = notifications.ObserveXiaoxiao

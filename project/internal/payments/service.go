@@ -26,6 +26,7 @@ var (
 )
 
 type Service struct {
+	OnPaid func(storage.Order)
 	// Package/query administration uses the same repository as the orchestrator.
 	Store             *storage.Repository
 	provider          Provider
@@ -101,10 +102,14 @@ func (s *Service) applyOrderEvidence(ctx context.Context, order storage.Order, t
 		if txn.TradeType != "NATIVE" || txn.Amount.Currency != "CNY" || txn.Amount.Total != order.PriceFen {
 			return order, ErrReceipt
 		}
-		return s.Store.ApplyPayment(ctx, storage.VerifiedPayment{
+		paid, err := s.Store.ApplyPayment(ctx, storage.VerifiedPayment{
 			MerchantOrderNo: txn.OutTradeNo, TransactionID: txn.TransactionID, AmountFen: txn.Amount.Total,
 			Currency: txn.Amount.Currency, PaidAt: txn.SuccessTime,
 		})
+		if err == nil && paid.PaidNow && s.OnPaid != nil {
+			s.OnPaid(paid)
+		}
+		return paid, err
 	case "CLOSED", "REVOKED":
 		return s.Store.CloseOrder(ctx, order.MerchantOrderNo)
 	case "NOTPAY", "USERPAYING", "PAYERROR", "REFUND":

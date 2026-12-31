@@ -8,16 +8,22 @@ import (
 
 // NotificationDay is the same daily projection used by the operations overview.
 type NotificationDay struct {
-	Date           string   `json:"date"`
-	NewUsers       *int64   `json:"new_users"`
-	ActiveUsers    int64    `json:"active_users"`
-	Calls          int64    `json:"calls"`
-	Failed         int64    `json:"failed"`
-	Cost           *string  `json:"cost"`
-	Profit         *string  `json:"profit"`
-	Coverage       *float64 `json:"coverage"`
-	TopFailedModel string   `json:"top_failed_model"`
-	TopFailedCount int64    `json:"top_failed_count"`
+	Recharge       *RechargeSummary `json:"recharge"`
+	Date           string           `json:"date"`
+	NewUsers       *int64           `json:"new_users"`
+	ActiveUsers    int64            `json:"active_users"`
+	Calls          int64            `json:"calls"`
+	Failed         int64            `json:"failed"`
+	Cost           *string          `json:"cost"`
+	Profit         *string          `json:"profit"`
+	Coverage       *float64         `json:"coverage"`
+	TopFailedModel string           `json:"top_failed_model"`
+	TopFailedCount int64            `json:"top_failed_count"`
+}
+
+type RechargeSummary struct {
+	Count     int64 `json:"count"`
+	AmountFen int64 `json:"amount_fen"`
 }
 
 type NotificationSnapshot struct {
@@ -68,6 +74,13 @@ SELECT COALESCE(jsonb_agg(jsonb_build_object(
  THEN (SELECT count(*) FROM public.users WHERE created_at >=
    (($1::timestamptz AT TIME ZONE 'Asia/Shanghai')::date)::timestamp AT TIME ZONE 'Asia/Shanghai'
    AND created_at < $1::timestamptz) END,
+ 'recharge',CASE WHEN d.day=($1::timestamptz AT TIME ZONE 'Asia/Shanghai')::date
+   AND EXTRACT(hour FROM $1::timestamptz AT TIME ZONE 'Asia/Shanghai')=21
+   AND EXTRACT(minute FROM $1::timestamptz AT TIME ZONE 'Asia/Shanghai')<30
+ THEN (SELECT jsonb_build_object('count',count(*),'amount_fen',COALESCE(sum(price_fen),0))
+   FROM public.payment_orders WHERE paid_at >=
+   (($1::timestamptz AT TIME ZONE 'Asia/Shanghai')::date)::timestamp AT TIME ZONE 'Asia/Shanghai'
+   AND paid_at < $1::timestamptz) END,
  'calls',COALESCE((SELECT sum(m.calls) FROM model_daily m WHERE m.day=d.day),0),
  'failed',COALESCE(a.failed,0), 'cost',round(a.cost,12)::text, 'profit',round(a.profit,12)::text,
  'coverage',a.matched::double precision/NULLIF(a.matched+a.unknown,0)::double precision,

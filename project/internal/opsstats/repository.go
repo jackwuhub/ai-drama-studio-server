@@ -114,13 +114,43 @@ func (s *Service) refresh(ctx context.Context, asOf *time.Time) error {
 	}
 	// All projections are rebuilt in one SQL statement to share a source
 	// snapshot. Never partially show the new generation in Read either.
-	if _, err := tx.Exec(ctx, refreshSQL, stamp, maxDays); err != nil {
+	var notificationDays []NotificationDay
+	if s.notificationObserver != nil {
+		// The notification projection shares the refresh transaction. If it fails,
+		// retain the ordinary overview refresh and skip this notification batch.
+		if _, err := tx.Exec(ctx, "SAVEPOINT notification_projection"); err != nil {
+			return err
+		}
+		var raw []byte
+		err := tx.QueryRow(ctx, notificationRefreshSQL(), stamp, maxDays).Scan(&raw)
+		if err == nil {
+			notificationDays, err = decodeNotificationDays(raw)
+		}
+		if err != nil {
+			if _, rollbackErr := tx.Exec(ctx, "ROLLBACK TO SAVEPOINT notification_projection"); rollbackErr != nil {
+				return fmt.Errorf("recover statistics refresh: %w", rollbackErr)
+			}
+			notificationDays = nil
+			if _, err := tx.Exec(ctx, refreshSQL, stamp, maxDays); err != nil {
+				return fmt.Errorf("rebuild statistics buckets: %w", err)
+			}
+		}
+		if _, err := tx.Exec(ctx, "RELEASE SAVEPOINT notification_projection"); err != nil {
+			return err
+		}
+	} else if _, err := tx.Exec(ctx, refreshSQL, stamp, maxDays); err != nil {
 		return fmt.Errorf("rebuild statistics buckets: %w", err)
 	}
 	if _, err := tx.Exec(ctx, writeCutoffSQL, stamp); err != nil {
 		return fmt.Errorf("record statistics cutoff: %w", err)
 	}
-	return tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	if notificationDays != nil && s.notificationObserver != nil {
+		s.notificationObserver(NotificationSnapshot{GeneratedAt: stamp, Days: notificationDays})
+	}
+	return nil
 }
 
 // ReadQueue does not depend on the reporting migration or the aggregation job.

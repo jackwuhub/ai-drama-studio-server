@@ -84,6 +84,12 @@ func (s *Service) enqueue(m message) bool {
 	}
 }
 
+// ObservePayment is called only after a newly paid order and wallet credit commit.
+func (s *Service) ObservePayment(username string, amountFen int64, paidAt time.Time) {
+	s.enqueue(message{Text: fmt.Sprintf("💰 用户充值成功\n━━━━━━━━━━━━\n用户　%s\n金额　¥%d.%02d\n方式　微信支付\n时间　%s",
+		cleanName(username), amountFen/100, amountFen%100, paidAt.In(businessZone).Format("2006-01-02 15:04:05"))})
+}
+
 func (s *Service) ObserveStats(snapshot opsstats.NotificationSnapshot) {
 	s.mu.Lock()
 	s.snapshot = snapshot
@@ -262,7 +268,7 @@ func (s *Service) catalogMessage(channel string, at time.Time, lines []string) {
 	}
 	sort.Strings(lines)
 	var b strings.Builder
-	fmt.Fprintf(&b, "🔔 AI Drama · 模型更新\n━━━━━━━━━━━━\n渠道　%s\n变更　%d 个\n\n", channel, len(lines))
+	fmt.Fprintf(&b, "🔔 禹创工坊 · 模型更新\n━━━━━━━━━━━━\n渠道　%s\n变更　%d 个\n\n", channel, len(lines))
 	for i, line := range lines {
 		if i >= 10 {
 			fmt.Fprintf(&b, "其余 %d 个请查看运营后台\n", len(lines)-i)
@@ -299,12 +305,15 @@ func FormatDaily(snapshot opsstats.NotificationSnapshot) (string, bool) {
 			return fmt.Sprintf("¥%.2f", n)
 		}
 		var b strings.Builder
-		fmt.Fprintf(&b, "📊 AI Drama · 今日运营\n━━━━━━━━━━━━\n日期　%s\n\n👥 活跃用户　%d 人\n💰 已核实利润　%s\n💸 已核实上游成本　%s\n📈 模型调用　%d 次\n❌ 失败任务　%d 次\n", day.Date, day.ActiveUsers, formatMoney(day.Profit), formatMoney(day.Cost), day.Calls, day.Failed)
+		fmt.Fprintf(&b, "📊 禹创工坊 · 今日运营\n━━━━━━━━━━━━\n日期　%s\n\n👥 活跃用户　%d 人\n💰 已核实利润　%s\n💸 已核实上游成本　%s\n📈 模型调用　%d 次\n❌ 失败任务　%d 次\n", day.Date, day.ActiveUsers, formatMoney(day.Profit), formatMoney(day.Cost), day.Calls, day.Failed)
 		if day.NewUsers != nil {
 			// Place registrations beside activity in the same daily summary.
 			text := b.String()
 			b.Reset()
 			b.WriteString(strings.Replace(text, "👥 活跃用户", fmt.Sprintf("🆕 新增用户　%d 人\n👥 活跃用户", *day.NewUsers), 1))
+		}
+		if day.Recharge != nil {
+			fmt.Fprintf(&b, "💳 充值次数　%d 次\n💰 充值金额　¥%d.%02d\n", day.Recharge.Count, day.Recharge.AmountFen/100, day.Recharge.AmountFen%100)
 		}
 		if day.Coverage != nil && *day.Coverage < 1 {
 			fmt.Fprintf(&b, "利润核实覆盖率　%.1f%%\n", *day.Coverage*100)
@@ -352,14 +361,14 @@ func (s *Service) Tick(ctx context.Context) {
 				state.started = now
 			}
 			if now.Sub(state.started) >= metric.duration && (!state.alerted || now.Sub(state.lastSent) >= 30*time.Minute) {
-				if s.enqueue(message{Text: fmt.Sprintf("⚠️ AI Drama · 系统告警\n━━━━━━━━━━━━\n节点　%s\n%s　%.1f%%\n告警阈值　85%%\n持续时间　%d 分钟\n告警时间　%s", cleanName(s.node), metric.name, *metric.value, int(now.Sub(state.started).Minutes()), now.In(businessZone).Format("15:04"))}) {
+				if s.enqueue(message{Text: fmt.Sprintf("⚠️ 禹创工坊 · 系统告警\n━━━━━━━━━━━━\n节点　%s\n%s　%.1f%%\n告警阈值　85%%\n持续时间　%d 分钟\n告警时间　%s", cleanName(s.node), metric.name, *metric.value, int(now.Sub(state.started).Minutes()), now.In(businessZone).Format("15:04"))}) {
 					state.alerted = true
 					state.lastSent = now
 				}
 			}
 		} else {
 			if state.alerted {
-				s.enqueue(message{Text: fmt.Sprintf("✅ AI Drama · 系统恢复\n━━━━━━━━━━━━\n节点　%s\n%s　%.1f%%\n恢复时间　%s", cleanName(s.node), metric.name, *metric.value, now.In(businessZone).Format("15:04"))})
+				s.enqueue(message{Text: fmt.Sprintf("✅ 禹创工坊 · 系统恢复\n━━━━━━━━━━━━\n节点　%s\n%s　%.1f%%\n恢复时间　%s", cleanName(s.node), metric.name, *metric.value, now.In(businessZone).Format("15:04"))})
 			}
 			*state = alertState{}
 		}

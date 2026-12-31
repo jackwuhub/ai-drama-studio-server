@@ -150,11 +150,14 @@ func TestStoragePostgres(t *testing.T) {
 	expect(err, ErrConflict)
 	paid, err := r.ApplyPayment(ctx, pay)
 	must(err)
-	if paid.Status != "paid" || paid.Points != 1 || paid.PackageName != "package A" || paid.CodeURL != "" || !paid.CanRefund {
+	if !paid.PaidNow || paid.Status != "paid" || paid.Points != 1 || paid.PackageName != "package A" || paid.CodeURL != "" || !paid.CanRefund {
 		t.Fatalf("paid order = %+v", paid)
 	}
-	_, err = r.ApplyPayment(ctx, pay)
+	replayed, err := r.ApplyPayment(ctx, pay)
 	must(err)
+	if replayed.PaidNow {
+		t.Fatal("replayed payment marked as newly paid")
+	}
 	badPayment = pay
 	badPayment.TransactionID = "different"
 	_, err = r.ApplyPayment(ctx, badPayment)

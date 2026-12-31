@@ -45,6 +45,7 @@ type PackageInput struct {
 }
 
 type Order struct {
+	PaidNow          bool       `json:"-"`
 	Created          bool       `json:"-"`
 	ID               string     `json:"id"`
 	UserID           string     `json:"-"`

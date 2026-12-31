@@ -274,7 +274,9 @@ func (r *Repository) ApplyPayment(ctx context.Context, in VerifiedPayment) (Orde
 		}
 		paidAt := in.PaidAt.Truncate(time.Microsecond)
 		o.Status, o.TransactionID, o.PaidAt, o.CodeURL = "paid", in.TransactionID, &paidAt, ""
-		return hydrateOne(ctx, tx, o)
+		hydrated, err := hydrateOne(ctx, tx, o)
+		hydrated.PaidNow = err == nil
+		return hydrated, err
 	})
 }
 
