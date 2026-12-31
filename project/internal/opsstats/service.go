@@ -25,14 +25,15 @@ type statsDB interface {
 }
 
 type Service struct {
-	db          statsDB
-	liveChannel string
-	liveMu      sync.RWMutex
-	liveQueue   *Queue
-	liveSampled time.Time
-	liveFailed  bool
-	livePending chan struct{}
-	liveAttempt time.Time
+	notificationObserver func(NotificationSnapshot)
+	db                   statsDB
+	liveChannel          string
+	liveMu               sync.RWMutex
+	liveQueue            *Queue
+	liveSampled          time.Time
+	liveFailed           bool
+	livePending          chan struct{}
+	liveAttempt          time.Time
 }
 
 const (

@@ -15,7 +15,7 @@ const (
 )
 
 // SyncXiaoxiaoCatalog performs one observation for the shared scheduler.
-func SyncXiaoxiaoCatalog(ctx context.Context, logger *slog.Logger, client *xiaoxiao.Client, store models.CatalogStore) {
+func SyncXiaoxiaoCatalog(ctx context.Context, logger *slog.Logger, client *xiaoxiao.Client, store models.CatalogStore, observers ...func(models.XiaoxiaoModelIDs)) {
 	if client == nil || !store.Available() {
 		return
 	}
@@ -27,7 +27,11 @@ func SyncXiaoxiaoCatalog(ctx context.Context, logger *slog.Logger, client *xiaox
 		var catalog []byte
 		catalog, err = client.FetchCatalog(work)
 		if err == nil {
-			_, err = store.ObserveXiaoxiaoUpstreamCatalog(work, ids, catalog, startedAt)
+			var result models.XiaoxiaoModelIDs
+			result, err = store.ObserveXiaoxiaoUpstreamCatalog(work, ids, catalog, startedAt)
+			if err == nil && len(observers) > 0 && observers[0] != nil {
+				observers[0](result)
+			}
 		}
 	}
 	if err != nil && ctx.Err() == nil && !errors.Is(err, models.ErrCatalogSnapshotStale) {

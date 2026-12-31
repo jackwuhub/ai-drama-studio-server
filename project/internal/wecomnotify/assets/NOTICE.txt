@@ -1,0 +1,5 @@
+Chart glyph atlas derived from Noto Sans CJK SC Regular.
+Copyright © 2014-2021 Adobe (http://www.adobe.com/).
+Source: https://github.com/notofonts/noto-cjk/tree/main/Sans
+Licensed under the SIL Open Font License, Version 1.1.
+See Noto-CJK-OFL.txt for the license text.

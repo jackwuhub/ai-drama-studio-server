@@ -37,6 +37,7 @@ import (
 	"ai-drama-studio-server/internal/tempassets"
 	"ai-drama-studio-server/internal/textstream"
 	"ai-drama-studio-server/internal/wallet"
+	"ai-drama-studio-server/internal/wecomnotify"
 	"ai-drama-studio-server/internal/workermetrics"
 	"ai-drama-studio-server/internal/xiaoxiao"
 )
@@ -213,6 +214,20 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	// Enable on one API instance to avoid duplicate group messages.
+	notifications, notifyErr := wecomnotify.New(os.Getenv("APP_WECOM_WEBHOOK_URL"), os.Getenv("APP_WECOM_ENABLED") == "1", logger, host)
+	if notifyErr != nil {
+		logger.Warn("WeCom notifications disabled: invalid configuration")
+	}
+	var observeAICost func(aicostcatalog.Snapshot)
+	var observeXiaoxiao func(models.XiaoxiaoModelIDs)
+	if notifications != nil {
+		overview.WithNotificationObserver(notifications.ObserveStats)
+		observeAICost = notifications.ObserveAICost
+		observeXiaoxiao = notifications.ObserveXiaoxiao
+		go notifications.Run(ctx)
+		go background.Run(ctx, background.Job{Interval: time.Minute, Timeout: 5 * time.Second, Run: notifications.Tick})
+	}
 	// Maintenance, catalog synchronization and reporting have independent
 	// schedules, with bounded work and no overlapping runs of the same job.
 	maintenance := []background.Job{{Timeout: 30 * time.Second, Run: business.ClientReleases.CollectRetired}}
@@ -238,10 +253,12 @@ func main() {
 	go background.Run(ctx, maintenance...)
 	var catalogs []background.Job
 	if aicostSnapshots != nil {
-		catalogs = append(catalogs, background.Job{Interval: 30 * time.Minute, Timeout: 20 * time.Second, Run: func(work context.Context) { aicostSnapshots.Sync(work, logger, aicostCatalog) }})
+		catalogs = append(catalogs, background.Job{Interval: 30 * time.Minute, Timeout: 20 * time.Second, Run: func(work context.Context) { aicostSnapshots.Sync(work, logger, aicostCatalog, observeAICost) }})
 	}
 	if !disableModelImports && xiaoxiaoCatalog != nil {
-		catalogs = append(catalogs, background.Job{Interval: 30 * time.Minute, Timeout: 20 * time.Second, Run: func(work context.Context) { httpapi.SyncXiaoxiaoCatalog(work, logger, xiaoxiaoCatalog, catalogStore) }})
+		catalogs = append(catalogs, background.Job{Interval: 30 * time.Minute, Timeout: 20 * time.Second, Run: func(work context.Context) {
+			httpapi.SyncXiaoxiaoCatalog(work, logger, xiaoxiaoCatalog, catalogStore, observeXiaoxiao)
+		}})
 	}
 	if len(catalogs) > 0 {
 		go background.Run(ctx, catalogs...)

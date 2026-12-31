@@ -18,8 +18,12 @@ type snapshotWriter interface {
 }
 
 // Sync refreshes the catalog once. The shared scheduler controls its cadence.
-func (s *Snapshots) Sync(ctx context.Context, logger *slog.Logger, source upstream.Catalog) {
-	if err := refreshSnapshot(ctx, source, s); err != nil && ctx.Err() == nil {
+func (s *Snapshots) Sync(ctx context.Context, logger *slog.Logger, source upstream.Catalog, observers ...func(Snapshot)) {
+	var store snapshotWriter = s
+	if len(observers) > 0 && observers[0] != nil {
+		store = observedSnapshotWriter{next: s, observe: observers[0]}
+	}
+	if err := refreshSnapshot(ctx, source, store); err != nil && ctx.Err() == nil {
 		logger.Warn("AICost candidate snapshot refresh failed", "stage", err.Error())
 	}
 }
@@ -40,8 +44,21 @@ func refreshSnapshot(ctx context.Context, source upstream.Catalog, store snapsho
 	if err != nil {
 		return errors.New("classification")
 	}
-	if err := store.save(work, Snapshot{ObservedAt: observedAt, Candidates: candidates}); err != nil {
+	if err := store.save(work, Snapshot{ObservedAt: observedAt, Candidates: candidates, Catalog: raw}); err != nil {
 		return errors.New("storage")
 	}
+	return nil
+}
+
+type observedSnapshotWriter struct {
+	next    snapshotWriter
+	observe func(Snapshot)
+}
+
+func (w observedSnapshotWriter) save(ctx context.Context, snapshot Snapshot) error {
+	if err := w.next.save(ctx, snapshot); err != nil {
+		return err
+	}
+	w.observe(snapshot)
 	return nil
 }

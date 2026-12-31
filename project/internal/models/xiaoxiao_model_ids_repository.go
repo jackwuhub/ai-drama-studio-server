@@ -12,10 +12,11 @@ import (
 )
 
 type XiaoxiaoModelIDs struct {
-	IDs        []string          `json:"model_ids"`
-	Added      []string          `json:"added_ids"`
-	Removed    []string          `json:"removed_ids"`
-	Categories map[string]string `json:"model_categories,omitempty"`
+	Changes    []CatalogModelChange `json:"-"`
+	IDs        []string             `json:"model_ids"`
+	Added      []string             `json:"added_ids"`
+	Removed    []string             `json:"removed_ids"`
+	Categories map[string]string    `json:"model_categories,omitempty"`
 }
 
 func (s CatalogStore) ReadXiaoxiaoModelIDs(ctx context.Context) (XiaoxiaoModelIDs, error) {

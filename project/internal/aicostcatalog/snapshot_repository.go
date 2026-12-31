@@ -12,6 +12,7 @@ import (
 // Snapshot carries only the presentation data from the most recent successful
 // observation. A zero ObservedAt means no success exists for this credential.
 type Snapshot struct {
+	Catalog    []byte `json:"-"` // transient validated response for local observers
 	ObservedAt time.Time
 	Candidates []Candidate
 }

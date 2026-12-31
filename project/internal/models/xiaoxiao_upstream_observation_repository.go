@@ -126,6 +126,7 @@ func (s CatalogStore) ObserveXiaoxiaoUpstreamCatalog(ctx context.Context, ids []
 		}
 		if previous != nil {
 			for _, change := range diffXiaoxiaoUpstreamModels(previous, models) {
+				result.Changes = append(result.Changes, change)
 				switch change.Kind {
 				case "added":
 					result.Added = append(result.Added, change.ModelID)
