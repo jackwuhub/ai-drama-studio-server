@@ -9,7 +9,7 @@ import GenerationFlow from '../admin-generations/GenerationFlow.vue'
 import type { WorkspaceState } from '../../workspace/use-workspace'
 import { formatBusinessTime as time } from '../../shared/business-time.ts'
 import { activityChart, aiPressureChart, businessQueueChart, capabilityCount, capabilityKeys, capabilityName, dollarsChart, pointsChart, rankChart, rankSwatch } from './charts'
-import { availableHistory, count, decimal, gib, lastCoveredDay, percent, percentValue, pressureLatency, pressureTimeoutRate, queueStages, ratioPercent, totalCalls, validCount, workerExecutionCounts } from './presentation'
+import { availableHistory, count, decimal, gib, lastCoveredDay, percent, percentValue, pressureLatency, pressureRate, queueStages, ratioPercent, totalCalls, validCount, workerExecutionCounts } from './presentation'
 
 const props = defineProps<{ state: WorkspaceState }>()
 const options = [1, 7, 30] as const
@@ -44,7 +44,7 @@ const queueOption = computed(() => businessQueueChart(queue.value))
 const queueLabel = computed(() => `实时生成任务：${queueStages.map(({ key, label }) => `${label} ${count(queue.value?.[key])}`).join('，')}`)
 const workerCounts = computed(() => workerExecutionCounts(live.value?.runtime?.worker))
 const queueHelp = '实时任务统计所有渠道。请求处理中包括正在提交或等待同步结果的任务；已受理包括开始回传的文本流和待交付的视频任务。结算中包含等待计费、核算或入账的任务，交付失败后仍需核对的任务也计入。结算执行中显示本节点正在处理的工作数量，可能与结算中任务数不同。0 表示没有任务，— 表示未取得数据。'
-const pressureHelp = '仅统计当前 API 进程。下游是用户侧业务和模型网关请求，不含运营端和健康检查；上游是本进程向模型供应商发出的 HTTP 请求，包括后台轮询、对账和目录请求。每 5 秒按请求开始时间计数，快速完成的请求也会计入。P95 至少需要 5 个完成样本；超时率按已完成请求计算。'
+const pressureHelp = '仅统计当前 API 进程。下游是用户侧业务和模型网关请求，不含运营端和健康检查；上游是向模型供应商发出的 HTTP 请求，包括后台轮询、对账和目录请求。每 5 秒按请求开始时间计数。P95 至少需要 5 个完成样本。失败率按近 5 分钟结束的请求计算，包含服务端错误、限流、超时、网络异常和文字流不完整或交付失败。'
 const pressureDirections = computed(() => [
   { label: '下游', sample: pressure.value?.downstream },
   { label: '上游', sample: pressure.value?.upstream },
@@ -318,10 +318,17 @@ onBeforeUnmount(() => {
            <EChart v-if="pressureOption" class="chart-stage" :option="pressureOption" label="最近 5 分钟上下游每 5 秒请求数" height="fill" />
            <p v-else class="live-chart-placeholder muted">{{ pressureLoading && !pressure && !pressureError ? '正在读取 API 压力…' : pressure ? '暂无上下游请求趋势' : 'API 压力暂不可用' }}</p>
          </div>
-        <dl class="pressure-stats" data-workspace-reveal="content" aria-label="近 5 分钟延迟与超时">
+        <dl class="pressure-stats" data-workspace-reveal="content" aria-label="近 5 分钟延迟与失败率">
           <template v-for="{ label, sample } in pressureDirections" :key="label">
             <div><dt>{{ label }} P95</dt><dd class="pressure-latency" :title="sample?.p95_ms == null ? undefined : `${sample.p95_ms} ms`">{{ pressureLatency(sample?.p95_ms) }}</dd></div>
-            <div><dt>{{ label }}超时率</dt><dd>{{ pressureTimeoutRate(sample?.timeout_rate) }}</dd></div>
+            <div>
+              <dt>{{ label }}失败率</dt>
+              <dd>
+                <a-tooltip :title="sample?.completed == null ? '暂无完成样本' : `失败 ${sample.failed ?? 0} / ${sample.completed}，其中超时 ${sample.timed_out ?? 0}`" :trigger="['hover', 'focus']">
+                  <span tabindex="0">{{ pressureRate(sample?.failure_rate) }}</span>
+                </a-tooltip>
+              </dd>
+            </div>
           </template>
         </dl>
          <p v-if="pressure" class="muted footnote sample-meta">

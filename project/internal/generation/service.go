@@ -25,6 +25,7 @@ import (
 	"ai-drama-studio-server/internal/pricing"
 	"ai-drama-studio-server/internal/requestdiag"
 	"ai-drama-studio-server/internal/requestlimit"
+	"ai-drama-studio-server/internal/requestoutcome"
 	"ai-drama-studio-server/internal/tempassets"
 	"ai-drama-studio-server/internal/textstream"
 	"ai-drama-studio-server/internal/upstream"
@@ -1220,6 +1221,9 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 			// A projection error does not erase completed upstream evidence.
 			// Continue persisting observation and reconciling as for native text.
 			textOutputErr, err = err, nil
+		}
+		if textDeliveryFailed || textResponseSeen && (!text.Complete || textOutputErr != nil) {
+			requestoutcome.MarkDeliveryFailed(ctx)
 		}
 		d.RequestID = text.RequestID
 		if err != nil {

@@ -60,7 +60,7 @@ export function ratioPercent(ratio?: number | null) {
   return formatBusinessPercent(`${fraction}e${Number(exponent) + 2}`)
 }
 
-export const pressureTimeoutRate = ratioPercent
+export const pressureRate = ratioPercent
 
 const capacityFormat = new Intl.NumberFormat('en-US', { useGrouping: false, maximumFractionDigits: 2 })
 

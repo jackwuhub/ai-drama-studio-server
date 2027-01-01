@@ -114,7 +114,7 @@ func newClient(origin, token string) (*Client, error) {
 // upstream path. emit gets each original, complete SSE frame verbatim in
 // order. Its byte slice is only valid during the call; copy if retaining it.
 // The transport may reconnect once before submission, never after uncertainty.
-func (c *Client) Stream(ctx context.Context, body []byte, emit func([]byte) error) (Result, error) {
+func (c *Client) Stream(ctx context.Context, body []byte, emit func([]byte) error) (_ Result, finalErr error) {
 	var unknown Result
 	if c == nil || c.http == nil || c.token == "" {
 		return unknown, ErrCredential
@@ -147,6 +147,11 @@ func (c *Client) Stream(ctx context.Context, body []byte, emit func([]byte) erro
 		return unknown, transportFailure(err)
 	}
 	defer resp.Body.Close()
+	defer func() {
+		if errors.Is(finalErr, ErrResponse) {
+			upstream.MarkIncompleteResponse(resp.Body)
+		}
+	}()
 	unknown.RequestID = upstream.CaptureLedgerRequestID(ctx, resp.Header.Values(upstream.LedgerRequestIDHeader))
 	if resp.StatusCode != http.StatusOK {
 		unknown.HTTPStatus = resp.StatusCode

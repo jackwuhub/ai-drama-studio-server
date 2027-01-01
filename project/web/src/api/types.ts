@@ -182,6 +182,10 @@ export interface AdminOverviewPressureSample {
   requests: number
   p95_ms?: number
   timeout_rate?: number
+  failure_rate?: number
+  completed?: number
+  failed?: number
+  timed_out?: number
   trend: { time: string; active: number; requests?: number }[]
 }
 export interface AdminOverviewAiPressure extends AdminOverviewPressureSample {

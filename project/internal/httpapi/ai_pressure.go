@@ -7,8 +7,10 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"ai-drama-studio-server/internal/requestoutcome"
 	"ai-drama-studio-server/internal/workermetrics"
 	"github.com/gin-gonic/gin"
 )
@@ -19,9 +21,9 @@ const pressureSlots = 60
 var latencyBounds = [...]int{25, 50, 100, 200, 350, 500, 750, 1000, 1500, 2000, 3000, 5000, 8000, 12000, 20000, 30000, 45000, 60000, 90000, 120000, 180000, 300000, 600000}
 
 type pressureBucket struct {
-	peak, started, completed, timedOut int
-	latency                            [len(latencyBounds) + 1]int
-	maxMS                              int
+	peak, started, completed, timedOut, failed int
+	latency                                    [len(latencyBounds) + 1]int
+	maxMS                                      int
 }
 
 type aiPressure struct {
@@ -54,6 +56,10 @@ type pressureSnapshot struct {
 	Requests    int             `json:"requests"`
 	P95MS       *int            `json:"p95_ms,omitempty"`
 	TimeoutRate *float64        `json:"timeout_rate,omitempty"`
+	FailureRate *float64        `json:"failure_rate,omitempty"`
+	Completed   int             `json:"completed"`
+	Failed      int             `json:"failed"`
+	TimedOut    int             `json:"timed_out"`
 	Trend       []pressurePoint `json:"trend"`
 }
 
@@ -76,9 +82,12 @@ func (s *APIPressure) downstreamMiddleware(c *gin.Context) {
 		return
 	}
 	started := time.Now()
+	c.Request = c.Request.WithContext(requestoutcome.WithTracking(c.Request.Context()))
 	s.downstream.begin(0, started)
 	defer func() {
-		s.downstream.end(0, started, time.Now(), pressureTimeout(c.Writer.Status(), c.Request.Context().Err()))
+		status, err := c.Writer.Status(), c.Request.Context().Err()
+		s.downstream.end(0, started, time.Now(), pressureTimeout(status, err),
+			pressureFailure(status, err) || requestoutcome.DeliveryFailed(c.Request.Context()))
 	}()
 	c.Next()
 }
@@ -103,11 +112,13 @@ func (t pressureTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 			workermetrics.ObserveRateLimit(req.Context())
 		}
 	}
-	finish := func(err error) {
-		t.meter.end(0, started, time.Now(), pressureTimeout(status, err) || pressureTimeout(status, req.Context().Err()))
+	finish := func(err error, incomplete bool) {
+		ctxErr := req.Context().Err()
+		t.meter.end(0, started, time.Now(), pressureTimeout(status, err) || pressureTimeout(status, ctxErr),
+			incomplete || pressureFailure(status, err) || ctxErr != nil)
 	}
 	if err != nil || res == nil || res.Body == nil || res.Body == http.NoBody {
-		finish(err)
+		finish(err, res == nil)
 	} else {
 		res.Body = &pressureBody{ReadCloser: res.Body, finish: finish}
 	}
@@ -116,21 +127,38 @@ func (t pressureTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 
 type pressureBody struct {
 	io.ReadCloser
-	once   sync.Once
-	finish func(error)
+	once       sync.Once
+	finish     func(error, bool)
+	incomplete atomic.Bool
+	timedOut   atomic.Bool
 }
 
 func (b *pressureBody) Read(p []byte) (int, error) {
 	n, err := b.ReadCloser.Read(p)
-	if err != nil {
-		b.once.Do(func() { b.finish(err) })
+	if err != nil && err != io.EOF {
+		b.incomplete.Store(true)
+		b.timedOut.Store(pressureTimeout(0, err))
 	}
 	return n, err
 }
+
+// Protocol readers can detect a missing terminal event even after a clean EOF.
+func (b *pressureBody) MarkIncompleteResponse() { b.incomplete.Store(true) }
+
 func (b *pressureBody) Close() error {
 	err := b.ReadCloser.Close()
-	b.once.Do(func() { b.finish(err) })
+	b.once.Do(func() {
+		if b.timedOut.Load() {
+			b.finish(context.DeadlineExceeded, true)
+		} else {
+			b.finish(err, b.incomplete.Load())
+		}
+	})
 	return err
+}
+
+func pressureFailure(status int, err error) bool {
+	return status >= 500 || status == http.StatusTooManyRequests || status == http.StatusRequestTimeout || err != nil
 }
 
 func pressureTimeout(status int, err error) bool {
@@ -163,7 +191,7 @@ func (s *aiPressure) begin(kind int, now time.Time) {
 	b.peak = max(b.peak, s.total())
 }
 
-func (s *aiPressure) end(kind int, started, now time.Time, timeout bool) {
+func (s *aiPressure) end(kind int, started, now time.Time, timeout, failed bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	b := s.advance(now)
@@ -171,6 +199,9 @@ func (s *aiPressure) end(kind int, started, now time.Time, timeout bool) {
 	b.completed++
 	if timeout {
 		b.timedOut++
+	}
+	if failed || timeout {
+		b.failed++
 	}
 	ms := max(0, int(now.Sub(started).Milliseconds()))
 	b.maxMS = max(b.maxMS, ms)
@@ -187,7 +218,7 @@ func (s *aiPressure) snapshot(now time.Time) pressureSnapshot {
 	s.advance(now)
 	r := pressureSnapshot{Scope: "local_process", SampledAt: now.UTC(), Active: pressureActive{s.active[0], s.active[1], s.active[2], s.total()}, Trend: make([]pressurePoint, 0, s.filled)}
 	var histogram [len(latencyBounds) + 1]int
-	var completed, timeouts, maxMS int
+	var completed, timeouts, failures, maxMS int
 	for offset := s.filled - 1; offset >= 0; offset-- {
 		b := &s.buckets[(s.index+pressureSlots-offset)%pressureSlots]
 		r.Trend = append(r.Trend, pressurePoint{s.latest.Add(-time.Duration(offset) * pressureStep).UTC(), b.peak, b.started})
@@ -195,6 +226,7 @@ func (s *aiPressure) snapshot(now time.Time) pressureSnapshot {
 		r.Requests += b.started
 		completed += b.completed
 		timeouts += b.timedOut
+		failures += b.failed
 		maxMS = max(maxMS, b.maxMS)
 		for i, n := range b.latency {
 			histogram[i] += n
@@ -203,7 +235,10 @@ func (s *aiPressure) snapshot(now time.Time) pressureSnapshot {
 	if completed > 0 {
 		rate := float64(timeouts) / float64(completed)
 		r.TimeoutRate = &rate
+		failureRate := float64(failures) / float64(completed)
+		r.FailureRate = &failureRate
 	}
+	r.Completed, r.Failed, r.TimedOut = completed, failures, timeouts
 	if completed >= 5 {
 		rank := completed - completed/20
 		for i, n := range histogram {
@@ -268,6 +303,6 @@ func trackAIRequest(c *gin.Context, capability string) func() {
 	return func() {
 		status := c.Writer.Status()
 		timeout := pressureTimeout(status, c.Request.Context().Err())
-		s.end(kind, started, time.Now(), timeout)
+		s.end(kind, started, time.Now(), timeout, pressureFailure(status, c.Request.Context().Err()))
 	}
 }

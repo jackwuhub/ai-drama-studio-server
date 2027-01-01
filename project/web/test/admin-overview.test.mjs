@@ -8,7 +8,7 @@ import { ApiClient } from '../src/api/client.ts'
 import { createMockApi } from './fixtures/mock.ts'
 import { chartColors } from '../src/components/chart-colors.ts'
 import { activityChart, aiPressureChart, businessQueueChart, dollarsChart, pointsChart, rankChart, rankSwatch } from '../src/modules/admin-overview/charts.ts'
-import { availableHistory, count, decimal, generationSuccessRate, gib, lastCoveredDay, percent, pressureLatency, pressureTimeoutRate, taskSuccessRate, totalCalls, workerExecutionCounts } from '../src/modules/admin-overview/presentation.ts'
+import { availableHistory, count, decimal, generationSuccessRate, gib, lastCoveredDay, percent, pressureLatency, pressureRate, taskSuccessRate, totalCalls, workerExecutionCounts } from '../src/modules/admin-overview/presentation.ts'
 
 test('worker counts show actual pool capacity and distinguish unavailable from idle', () => {
   const workers = [
@@ -263,12 +263,12 @@ test('finance and resource labels abbreviate large values and distinguish unavai
   assert.equal(pressureLatency(33_800), '33.8 s')
   assert.equal(pressureLatency(30_000), '30 s')
   assert.equal(pressureLatency(90_000), '1.5 min')
-  assert.equal(pressureTimeoutRate(null), '—')
-  assert.equal(pressureTimeoutRate(0), '0%')
-  assert.equal(pressureTimeoutRate(0.025), '2.5%')
-  assert.equal(pressureTimeoutRate(0.00001), '0%')
-  assert.equal(pressureTimeoutRate(0.07), '7%')
-  assert.equal(pressureTimeoutRate(1.01), '—')
+  assert.equal(pressureRate(null), '—')
+  assert.equal(pressureRate(0), '0%')
+  assert.equal(pressureRate(0.025), '2.5%')
+  assert.equal(pressureRate(0.00001), '0%')
+  assert.equal(pressureRate(0.07), '7%')
+  assert.equal(pressureRate(1.01), '—')
 })
 
 test('AI pressure draws the server-time five-minute window and keeps unknown points as gaps', () => {
@@ -557,7 +557,7 @@ test('operator view renders independent live data and clears a replaced date ran
   assert.doesNotMatch(text(), /10万/)
   refreshInterval()
   assert.equal(histories.length, 2, 'live refresh does not reload history')
-  pressureReads[2].resolve({ ...pressureLegacy, downstream: { ...pressureLegacy, p95_ms: 2480, timeout_rate: 0, trend: [] } })
+  pressureReads[2].resolve({ ...pressureLegacy, downstream: { ...pressureLegacy, p95_ms: 2480, failure_rate: 0, completed: 5, failed: 0, timed_out: 0, trend: [] } })
   reads[1].resolve({ queue: { flow_submitting: 0, flow_running: 9, flow_submit_unknown: 0, flow_billing_ready: 0, flow_settling: 77, billing_awaiting_bill: 70, billing_awaiting_bill_stale: 15, billing_awaiting_evidence: 5, billing_pending: 2, billing_mismatch: 0, flow_failed: 3, completed_unsettled: 3 }, host: null, runtime: { worker: { state: 'busy', active: 2, lanes: [
     { kind: 'generation_dispatch', state: 'busy', active: 3, heartbeat_at: '2026-12-19T00:00:00Z' },
     { kind: 'delivery_query', state: 'busy', active: 2 },
@@ -572,7 +572,7 @@ test('operator view renders independent live data and clears a replaced date ran
   ] } } })
   await flush()
   assert.equal(workerSection(), undefined)
-  assert.match(text(), /暂无上下游请求趋势.*下游 P95 2\.48 s 下游超时率 0%/)
+  assert.match(text(), /暂无上下游请求趋势.*下游 P95 2\.48 s 下游失败率 0%/)
   assert.doesNotMatch(text(), /上次读取/)
    assert.equal(queueChart().props.label, '实时生成任务：请求处理中 0，已受理 9，待确认 0，结算中 77')
   assert.doesNotMatch(text(), /等上游账单|等计费凭证|待核算|待入账/)

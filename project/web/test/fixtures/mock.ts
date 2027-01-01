@@ -760,7 +760,8 @@ export function createMockApi(domain: Domain, { canRevealAdminKeys = true } = {}
       return {
         scope: 'local_process', sampled_at: new Date(sampled).toISOString(),
         active: { text: 3, image: 2, video: 1, total: 6 },
-        peak: 8, requests: 80, p95_ms: 2_480, timeout_rate: 0.025,
+        peak: 8, requests: 80, p95_ms: 2_480, timeout_rate: 0.025, failure_rate: 0.05,
+        completed: 80, failed: 4, timed_out: 2,
         trend: Array.from({ length: 60 }, (_, index) => ({ time: new Date(bucket - (59 - index) * 5_000).toISOString(), active: points[(59 - index) % points.length] })),
       }
     },

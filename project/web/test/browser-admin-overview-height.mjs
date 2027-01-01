@@ -35,7 +35,10 @@ const state = { api: {
       { kind: 'billing_failed', active: 0, capacity: 20 }
     ]
   } } } },
-  async adminOverviewAiPressure() { return {} },
+  async adminOverviewAiPressure() {
+    const sample = { scope: 'local_process', sampled_at: new Date().toISOString(), active: { total: 1 }, requests: 20, p95_ms: 1000, failure_rate: 0.1, completed: 20, failed: 2, timed_out: 1, trend: [] }
+    return { ...sample, downstream: sample, upstream: sample }
+  },
   async adminOverviewHistory() { return { stats: { generated_at: '2027-01-01T00:00:00Z', trend, models } } }
 } }
 createApp({ render: () => h(ConfigProvider, { theme: { algorithm: dark ? theme.darkAlgorithm : theme.defaultAlgorithm } }, () => h(Page, { state })) }).use(Antd).mount('#app')
@@ -58,6 +61,10 @@ try {
     const page = await browser.newPage({ viewport: { width, height: 900 }, reducedMotion: 'reduce' })
     for (const theme of ['light', 'dark']) {
       await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/height-test?theme=${theme}`)
+      await page.getByText('下游失败率', { exact: true }).waitFor()
+      assert.equal(await page.getByText('10%', { exact: true }).count(), 2)
+      await page.getByText('10%', { exact: true }).first().focus()
+      await page.getByText('失败 2 / 20，其中超时 1', { exact: true }).first().waitFor()
       const workers = page.locator('.queue-workers > div')
       await workers.first().waitFor()
       if (width === 900) {

@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"math"
 	"net/http"
@@ -197,7 +198,7 @@ func requestContent(raw json.RawMessage) (any, bool) {
 // StreamMessages posts one text-only request to the native AICost Claude
 // endpoint and emits its synthesized OpenAI-compatible chat completion SSE.
 // Only a complete message_stop followed by clean EOF can emit [DONE].
-func (c *Client) StreamMessages(ctx context.Context, body []byte, emit func([]byte) error) (Result, error) {
+func (c *Client) StreamMessages(ctx context.Context, body []byte, emit func([]byte) error) (_ Result, finalErr error) {
 	var unknown Result
 	if c == nil || c.http == nil || c.token == "" {
 		return unknown, ErrCredential
@@ -227,6 +228,11 @@ func (c *Client) StreamMessages(ctx context.Context, body []byte, emit func([]by
 		return unknown, transportFailure(err)
 	}
 	defer resp.Body.Close()
+	defer func() {
+		if errors.Is(finalErr, ErrResponse) {
+			upstream.MarkIncompleteResponse(resp.Body)
+		}
+	}()
 	unknown.RequestID = upstream.CaptureLedgerRequestID(ctx, resp.Header.Values(upstream.LedgerRequestIDHeader))
 	if resp.StatusCode != http.StatusOK {
 		unknown.Diagnostic = "messages_http_status"

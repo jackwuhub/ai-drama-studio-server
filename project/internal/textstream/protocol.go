@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -56,7 +57,7 @@ func (c *Client) nativePost(ctx context.Context, body []byte, path string, strea
 }
 
 func (c *Client) postText(ctx context.Context, body []byte, path string, stream, anthropic bool, emit func([]byte) error,
-	parseStream func(io.Reader, func([]byte) error) (*Usage, int, error), parseJSON func([]byte) (*Usage, error)) (Result, error) {
+	parseStream func(io.Reader, func([]byte) error) (*Usage, int, error), parseJSON func([]byte) (*Usage, error)) (_ Result, finalErr error) {
 	var result Result
 	if c == nil || c.http == nil || c.token == "" {
 		return result, ErrCredential
@@ -85,6 +86,11 @@ func (c *Client) postText(ctx context.Context, body []byte, path string, stream,
 		return result, transportFailure(err)
 	}
 	defer resp.Body.Close()
+	defer func() {
+		if errors.Is(finalErr, ErrResponse) {
+			upstream.MarkIncompleteResponse(resp.Body)
+		}
+	}()
 	result.RequestID = upstream.CaptureLedgerRequestID(ctx, resp.Header.Values(upstream.LedgerRequestIDHeader))
 	if resp.StatusCode != http.StatusOK {
 		result.HTTPStatus = resp.StatusCode

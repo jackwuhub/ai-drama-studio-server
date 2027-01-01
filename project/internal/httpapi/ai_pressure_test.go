@@ -1,7 +1,10 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -11,6 +14,8 @@ import (
 	"time"
 
 	"ai-drama-studio-server/internal/auth"
+	"ai-drama-studio-server/internal/requestoutcome"
+	"ai-drama-studio-server/internal/textstream"
 	"ai-drama-studio-server/internal/workermetrics"
 	"github.com/gin-gonic/gin"
 )
@@ -26,7 +31,7 @@ func TestAIPressureWindowKeepsSpikesAndExpiresSamples(t *testing.T) {
 		t.Fatalf("unexpected active snapshot: %+v", busy)
 	}
 	for i := 0; i < 5; i++ {
-		s.end(i%3, start, start.Add(100*time.Millisecond), i == 0)
+		s.end(i%3, start, start.Add(100*time.Millisecond), i == 0, i == 0)
 	}
 	done := s.snapshot(start.Add(6 * time.Second))
 	if len(done.Trend) != 2 || done.Trend[0].Active != 5 || done.Trend[0].Requests != 5 || done.Trend[1].Active != 0 || done.Trend[1].Requests != 0 || done.Active.Total != 0 || done.Requests != 5 || *done.P95MS != 100 || *done.TimeoutRate != .2 {
@@ -35,6 +40,64 @@ func TestAIPressureWindowKeepsSpikesAndExpiresSamples(t *testing.T) {
 	expired := s.snapshot(start.Add(5 * time.Minute))
 	if len(expired.Trend) != pressureSlots || expired.Peak != 0 || expired.Requests != 0 || expired.P95MS != nil || expired.TimeoutRate != nil {
 		t.Fatalf("unexpected expired snapshot: %+v", expired)
+	}
+}
+
+func TestPressureCountsStreamFailuresAndDeliverySeparately(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	meter := NewAPIPressure()
+	status, body := http.StatusOK, "data: {\"choices\":[]}\n\ndata: [DONE]\n\n"
+	deliveryFails := false
+	client, err := textstream.NewClient("test-token", func(http.RoundTripper) http.RoundTripper {
+		return meter.WrapUpstream(pressureTestTransport(func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(body))}, nil
+		}))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := gin.New()
+	r.Use(meter.downstreamMiddleware)
+	r.POST("/v1/chat/completions", func(c *gin.Context) {
+		_, err := client.Stream(c.Request.Context(), []byte(`{"model":"test","stream":true,"messages":[{"role":"user","content":"hi"}]}`), func([]byte) error {
+			if deliveryFails {
+				return errors.New("client write failed")
+			}
+			return nil
+		})
+		if err != nil {
+			requestoutcome.MarkDeliveryFailed(c.Request.Context())
+		}
+		c.Status(http.StatusOK)
+	})
+	call := func() {
+		r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil))
+	}
+	call()
+	body = "data: {\"choices\":[]}\n\n"
+	call()
+	status = http.StatusTooManyRequests
+	call()
+	status, body, deliveryFails = http.StatusOK, "data: [DONE]\n\n", true
+	call()
+	up, down := meter.upstream.snapshot(time.Now()), meter.downstream.snapshot(time.Now())
+	if up.Completed != 4 || up.Failed != 2 || up.TimedOut != 0 || up.FailureRate == nil || *up.FailureRate != 0.5 ||
+		down.Completed != 4 || down.Failed != 3 || down.FailureRate == nil || *down.FailureRate != 0.75 {
+		t.Fatalf("unexpected upstream=%+v downstream=%+v", up, down)
+	}
+}
+
+func TestPressureCountsTransportErrorsAndTimeoutOnce(t *testing.T) {
+	meter := NewAPIPressure()
+	for _, failure := range []error{context.DeadlineExceeded, fmt.Errorf("network failure")} {
+		client := &http.Client{Transport: meter.WrapUpstream(pressureTestTransport(func(*http.Request) (*http.Response, error) {
+			return nil, failure
+		}))}
+		_, _ = client.Get("https://example.invalid")
+	}
+	got := meter.upstream.snapshot(time.Now())
+	if got.Completed != 2 || got.Failed != 2 || got.TimedOut != 1 || got.FailureRate == nil || *got.FailureRate != 1 {
+		t.Fatalf("unexpected snapshot: %+v", got)
 	}
 }
 
