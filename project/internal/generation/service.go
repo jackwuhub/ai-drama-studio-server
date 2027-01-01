@@ -729,7 +729,7 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 	}
 	body, admission, err := prepareGeneration(req)
 	if err != nil {
-		return SubmitResult{}, err
+		return SubmitResult{}, videoStage(err, req.rawMedia, "prepare", "invalid_request")
 	}
 	var referenceSnapshots map[string][]byte
 	if admission.referenceVideoPresent {
@@ -809,7 +809,7 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 	}
 	job, err := (Store{}).AdmitPostpayTx(ctx, tx, admission)
 	if err != nil {
-		return SubmitResult{}, err
+		return SubmitResult{}, videoStage(err, req.rawMedia, "admission", "admission_rejected")
 	}
 	r := repository{tx: tx}
 	if job.Replayed {
@@ -913,7 +913,7 @@ func (s *Service) submit(ctx context.Context, tx pgx.Tx, req SubmitRequest, emit
 		req.rawMediaPassthrough = d.Scope == models.XiaoxiaoCatalogScope && req.rawMedia != RawGeminiImage
 		req.rawSourceResolver = s.rawSourceResolver
 		if err := bindRawMediaContract(ctx, req, body, job.rawParameters, contract); err != nil {
-			return SubmitResult{}, err
+			return SubmitResult{}, videoStage(err, req.rawMedia, "contract_binding", "contract_validation")
 		}
 	}
 	if contract.VideoUpscale != "" && s.TemporaryAssets == nil {

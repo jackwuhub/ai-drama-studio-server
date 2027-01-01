@@ -580,8 +580,10 @@ func writeRawMedia(c *gin.Context, service RawMediaService, userID, keyID string
 	_ = json.Unmarshal(res.Output, &available)
 	knownPending := errors.Is(err, generation.ErrReconciliation) && (res.Status == "running" || res.Status == "settlement_pending" || available.Download)
 	if err != nil && res.UpstreamHTTPStatus >= 400 {
+		c.Set("video_rejection", gin.H{"stage": "upstream_response", "reason": "upstream_http_status", "upstream_status": res.UpstreamHTTPStatus})
 		_, code, message, param := publicUpstreamTextError(http.StatusBadRequest, res.UpstreamErrorBody)
 		status := res.UpstreamHTTPStatus
+		c.Set("generation_error_code", code)
 		if res.JobID != "" {
 			c.Header("X-Generation-Job-Id", res.JobID)
 		}
@@ -598,6 +600,8 @@ func writeRawMedia(c *gin.Context, service RawMediaService, userID, keyID string
 		}
 		if res.JobID != "" {
 			status, code, message := generationErrorDetails(err)
+			c.Set("generation_error_code", code)
+			recordVideoRejection(c, err)
 			c.Header("X-Generation-Job-Id", res.JobID)
 			c.JSON(status, gin.H{"error": gin.H{"code": code, "message": message}, "task_id": res.JobID, "status": res.Status})
 		} else {

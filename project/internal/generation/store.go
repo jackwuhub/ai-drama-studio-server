@@ -192,6 +192,9 @@ func (s Store) AdmitPostpayTx(ctx context.Context, tx pgx.Tx, req PostpayRequest
 			if req.rawMedia || platform.Owned {
 				contract, _, _, err := models.ReadReservationQuoteModelByOffering(ctx, tx, offeringID, now)
 				if err != nil {
+					if req.rawMedia && req.Capability == "video_generation" {
+						return job, videoRejection(err, "quote_contract", "", "contract_read")
+					}
 					return job, err
 				}
 				var media struct {
@@ -247,6 +250,9 @@ func (s Store) AdmitPostpayTx(ctx context.Context, tx pgx.Tx, req PostpayRequest
 					req.RequestParameters, err = normalizeRawMediaQuoteParameters(req.Capability, req.RequestParameters, contract.AllowedParameters, useConfiguredDefaults || media.PlatformOwned)
 				}
 				if err != nil {
+					if req.rawMedia && req.Capability == "video_generation" {
+						return job, videoRejection(err, "quote_parameters", "", "parameter_validation")
+					}
 					return job, err
 				}
 				if err := bindReferenceVideoPrice(&req, job.Price.Rule); err != nil {
@@ -256,6 +262,9 @@ func (s Store) AdmitPostpayTx(ctx context.Context, tx pgx.Tx, req PostpayRequest
 			}
 			quote, err := models.CreateReviewedQuoteByOfferingTx(ctx, tx, req.UserID, req.KeyID, offeringID, req.RequestParameters, now)
 			if err != nil {
+				if req.rawMedia && req.Capability == "video_generation" {
+					return job, videoRejection(err, "quote", "", "quote_validation")
+				}
 				return job, err
 			}
 			req.QuoteID = quote.ID

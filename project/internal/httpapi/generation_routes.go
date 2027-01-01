@@ -294,6 +294,7 @@ func writeGenerationResponse(c *gin.Context, result generation.SubmitResult, err
 }
 
 func generationError(c *gin.Context, err error) {
+	recordVideoRejection(c, err)
 	var problem *pricing.ParameterError
 	if errors.As(err, &problem) {
 		detail := *problem

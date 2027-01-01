@@ -55,7 +55,7 @@ func (s *Service) SubmitRawMedia(ctx context.Context, in RawMediaRequest) (Submi
 	}
 	body, err := DecodeRawMediaObject(in.Body)
 	if err != nil {
-		return SubmitResult{}, err
+		return SubmitResult{}, videoStage(err, in.Protocol, "decode", "invalid_json_object")
 	}
 	var modelID, capability string
 	var geminiImageBody json.RawMessage
@@ -77,6 +77,9 @@ func (s *Service) SubmitRawMedia(ctx context.Context, in RawMediaRequest) (Submi
 		body, modelID = fields, in.ModelID
 	case RawImageGeneration, RawImageEdit, RawVideo:
 		if in.ModelID != "" || json.Unmarshal(body["model"], &modelID) != nil {
+			if in.Protocol == RawVideo {
+				return SubmitResult{}, videoRejection(ErrStoreInput, "decode", "model", "expected_model_string")
+			}
 			return SubmitResult{}, ErrStoreInput
 		}
 		delete(body, "model")
@@ -108,7 +111,7 @@ func (s *Service) SubmitRawMedia(ctx context.Context, in RawMediaRequest) (Submi
 					}
 				}
 				if err := validateVideoUploads(in.VideoFiles); err != nil {
-					return SubmitResult{}, err
+					return SubmitResult{}, videoStage(err, in.Protocol, "video_uploads", "invalid_upload")
 				}
 			}
 		}
@@ -116,6 +119,9 @@ func (s *Service) SubmitRawMedia(ctx context.Context, in RawMediaRequest) (Submi
 		return SubmitResult{}, ErrStoreInput
 	}
 	if modelID == "" || len(modelID) > 160 || strings.TrimSpace(modelID) != modelID || strings.ContainsRune(modelID, 0) {
+		if in.Protocol == RawVideo {
+			return SubmitResult{}, videoRejection(ErrStoreInput, "decode", "model", "invalid_model")
+		}
 		return SubmitResult{}, ErrStoreInput
 	}
 	payload, _ := json.Marshal(body)
@@ -499,8 +505,11 @@ func normalizeRawMediaQuoteParameters(capability string, raw json.RawMessage, al
 func bindVideoPrompt(body map[string]json.RawMessage, contract dispatchContract) error {
 	var value string
 	if raw := body["prompt"]; raw != nil {
-		if contract.PlatformVideoPrompt == "disabled" || json.Unmarshal(raw, &value) != nil {
-			return ErrStoreInput
+		if contract.PlatformVideoPrompt == "disabled" {
+			return videoRejection(ErrStoreInput, "video_prompt", "prompt", "field_disabled")
+		}
+		if json.Unmarshal(raw, &value) != nil {
+			return videoRejection(ErrStoreInput, "video_prompt", "prompt", "expected_string")
 		}
 	}
 	if strings.TrimSpace(value) == "" {
@@ -515,7 +524,7 @@ func bindVideoPrompt(body map[string]json.RawMessage, contract dispatchContract)
 		return nil
 	}
 	if contract.PlatformVideoPrompt == "" || contract.PlatformVideoPrompt == "required" {
-		return ErrStoreInput
+		return videoRejection(ErrStoreInput, "video_prompt", "prompt", "required")
 	}
 	return nil
 }
@@ -575,7 +584,7 @@ func bindRawMediaContract(ctx context.Context, req SubmitRequest, body map[strin
 	if req.rawMediaPassthrough {
 		for name := range body {
 			if xiao.ReservedForwardField(name) {
-				return ErrStoreInput
+				return videoRejection(ErrStoreInput, "contract_binding", "", "reserved_forward_field")
 			}
 		}
 		if req.rawMedia == RawVideo {
@@ -793,16 +802,16 @@ func validateRawVideoSources(body map[string]json.RawMessage, contract dispatchC
 		if !list {
 			var value string
 			if json.Unmarshal(raw, &value) != nil {
-				return ErrStoreInput
+				return videoRejection(ErrStoreInput, "video_sources", field, "expected_string")
 			}
 			values = []string{value}
 		} else {
 			if json.Unmarshal(raw, &values) != nil {
-				return ErrStoreInput
+				return videoRejection(ErrStoreInput, "video_sources", field, "expected_string_array")
 			}
 		}
 		if len(values) == 0 || len(values) > limit {
-			return ErrStoreInput
+			return videoRejection(ErrStoreInput, "video_sources", field, "invalid_source_count")
 		}
 		changed := false
 		for i, value := range values {
@@ -810,14 +819,14 @@ func validateRawVideoSources(body map[string]json.RawMessage, contract dispatchC
 				encoded, _ := json.Marshal(value)
 				_, extension, err := decodeEditImage(encoded)
 				if err != nil {
-					return err
+					return videoRejection(err, "video_sources", field, "invalid_inline_image")
 				}
 				values[i] = "data:image/" + extension + ";base64," + value
 				changed = true
 				continue
 			}
 			if err := validateRawMediaSource(value, kind); err != nil {
-				return err
+				return videoRejection(err, "video_sources", field, "invalid_source")
 			}
 		}
 		if changed {
@@ -835,7 +844,7 @@ func validateRawVideoSources(body map[string]json.RawMessage, contract dispatchC
 	if contract.PlatformVideoUploads == nil && (frames && (ordinary || counts["video"] > 0 || counts["audio"] > 0) ||
 		!frames && counts["image"] > 1 || counts["audio"] > 1 ||
 		used["audio_reference"] && !used["reference_images"]) {
-		return ErrStoreInput
+		return videoRejection(ErrStoreInput, "video_sources", "", "incompatible_source_fields")
 	}
 	// For contracts frozen before the raw surface was added, normalize either
 	// supported single-image spelling to the one already verified upstream.
@@ -904,15 +913,15 @@ func checkRawSourceDNS(ctx context.Context, body map[string]json.RawMessage, res
 				continue
 			}
 			if len(hosts) == 8 {
-				return ErrStoreInput
+				return videoRejection(ErrStoreInput, "video_source_dns", "", "too_many_hosts")
 			}
 			ips, err := resolver(ctx, host+".")
 			if err != nil || len(ips) == 0 {
-				return ErrStoreInput
+				return videoRejection(ErrStoreInput, "video_source_dns", "", "resolution_failed")
 			}
 			for _, ip := range ips {
 				if media.ValidateResolvedIP(ip.IP) != nil {
-					return ErrStoreInput
+					return videoRejection(ErrStoreInput, "video_source_dns", "", "non_public_address")
 				}
 			}
 			hosts[host] = true
