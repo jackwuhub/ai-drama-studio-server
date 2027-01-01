@@ -29,3 +29,7 @@
 ## 任务账务状态
 
 提交超时且本地已关闭、预占已释放并无上游标识或计费证据的任务，所有渠道统一返回 `not_applicable`。有可核查证据的任务继续按账务状态处理，交付状态独立返回。
+
+## 认证头兼容
+
+平台 Key 使用 `Authorization: Bearer <Key>`。Messages 协议和模型目录也支持 `X-Api-Key`。文本协议与模型目录允许两个头同时携带相同 Key，认证一次；不同 Key 或重复认证头返回 401。Chat Completions 和 Responses 单独使用时仍需 Bearer Authorization。

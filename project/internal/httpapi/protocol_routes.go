@@ -57,21 +57,14 @@ func serveTextProtocol(service protocolTextSubmitter, keys protocolKeyAuthentica
 		}
 		secret, ok := protocolSecret(c, protocol)
 		if !ok {
-			logTextAuthRejection(c, protocol, "req_"+requestID, textAuthHeaderReason(c, protocol), false)
 			writeProtocolError(c, protocol, http.StatusUnauthorized, "invalid_api_key", "Invalid platform API key.")
 			return
 		}
 		actor, err := keys.Authenticate(c.Request.Context(), secret)
 		if err != nil {
 			if errors.Is(err, apikey.ErrNotFound) || errors.Is(err, apikey.ErrInactive) {
-				reason := "key_not_found"
-				if errors.Is(err, apikey.ErrInactive) {
-					reason = "key_inactive"
-				}
-				logTextAuthRejection(c, protocol, "req_"+requestID, reason, true)
 				writeProtocolError(c, protocol, http.StatusUnauthorized, "invalid_api_key", "Invalid platform API key.")
 			} else {
-				logTextAuthRejection(c, protocol, "req_"+requestID, "authentication_unavailable", true)
 				writeProtocolError(c, protocol, http.StatusServiceUnavailable, "service_unavailable", "Authentication is temporarily unavailable.")
 			}
 			return
@@ -235,16 +228,7 @@ func protocolHeaderEquals(header http.Header, name, value string) bool {
 }
 
 func protocolSecret(c *gin.Context, protocol generation.TextProtocol) (string, bool) {
-	auth := c.Request.Header.Values("Authorization")
-	key := c.Request.Header.Values("X-Api-Key")
-	if protocol == generation.TextAnthropic && len(key) == 1 && len(auth) == 0 {
-		return key[0], apikey.ValidSecret(key[0])
-	}
-	if len(auth) != 1 || len(key) != 0 {
-		return "", false
-	}
-	scheme, secret, ok := strings.Cut(auth[0], " ")
-	return secret, ok && strings.EqualFold(scheme, "Bearer") && apikey.ValidSecret(secret)
+	return platformRequestSecret(c.Request.Header, protocol == generation.TextAnthropic)
 }
 
 type protocolTextInput struct {

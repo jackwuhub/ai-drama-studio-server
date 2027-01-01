@@ -42,7 +42,7 @@ func registerProtocolModelRoutes(router *gin.Engine, list func(context.Context, 
 		apiKeys := c.Request.Header.Values("X-Api-Key")
 		versions := c.Request.Header.Values("Anthropic-Version")
 		authorizations := c.Request.Header.Values("Authorization")
-		anthropic := len(apiKeys) != 0 || len(versions) != 0
+		anthropic := len(versions) != 0 || len(apiKeys) != 0 && len(authorizations) == 0
 		fail := func(status int, kind, message string) {
 			detail := gin.H{"type": kind, "message": message}
 			if anthropic {
@@ -52,17 +52,8 @@ func registerProtocolModelRoutes(router *gin.Engine, list func(context.Context, 
 			detail["code"] = kind
 			c.JSON(status, gin.H{"error": detail})
 		}
-		if len(apiKeys) > 1 || len(authorizations) > 1 || (len(apiKeys) > 0 && len(authorizations) > 0) {
-			fail(401, "authentication_error", "平台 Key 无效")
-			return
-		}
-		var secret string
-		if len(apiKeys) == 1 {
-			secret = apiKeys[0]
-		} else if scheme, value, ok := strings.Cut(c.GetHeader("Authorization"), " "); ok && strings.EqualFold(scheme, "Bearer") {
-			secret = value
-		}
-		if !apikey.ValidSecret(secret) {
+		secret, ok := platformRequestSecret(c.Request.Header, true)
+		if !ok {
 			fail(401, "authentication_error", "平台 Key 无效")
 			return
 		}

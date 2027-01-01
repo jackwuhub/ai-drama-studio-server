@@ -87,9 +87,25 @@ func TestKeyModelCatalogProtocolShapesAndPagination(t *testing.T) {
 			}
 		}
 	}
-	check("/v1/models", true, true, 401, `"type":"authentication_error"`)
+	conflict := httptest.NewRequest("GET", "/v1/models", nil)
+	conflict.Header.Set("Authorization", "Bearer "+key)
+	conflict.Header.Set("X-API-Key", "sk-"+strings.Repeat("B", 43))
+	rejected := httptest.NewRecorder()
+	router.ServeHTTP(rejected, conflict)
+	if rejected.Code != 401 {
+		t.Fatalf("different credentials: %d", rejected.Code)
+	}
 	if reads != 0 {
 		t.Fatal("ambiguous credentials were read")
+	}
+	check("/v1/models", true, true, 200, `"type":"model"`, `"api":`)
+	openAI := httptest.NewRequest("GET", "/v1/models", nil)
+	openAI.Header.Set("Authorization", "Bearer "+key)
+	openAI.Header.Set("X-API-Key", key)
+	accepted := httptest.NewRecorder()
+	router.ServeHTTP(accepted, openAI)
+	if accepted.Code != 200 || !strings.Contains(accepted.Body.String(), `"object":"list"`) {
+		t.Fatalf("matching OpenAI credentials: %d %s", accepted.Code, accepted.Body)
 	}
 	check("/v1/models", false, false, 200, `"object":"list"`, `"owned_by":"platform"`, `"id":"image"`, `"api":`)
 	check("/v1/models?limit=1", true, false, 200, `"has_more":true`, `"last_id":"a"`, `"type":"model"`, `"created_at":"2026-12-18T12:00:00Z"`)
