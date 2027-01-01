@@ -57,14 +57,21 @@ func serveTextProtocol(service protocolTextSubmitter, keys protocolKeyAuthentica
 		}
 		secret, ok := protocolSecret(c, protocol)
 		if !ok {
+			logTextAuthRejection(c, protocol, "req_"+requestID, textAuthHeaderReason(c, protocol), false)
 			writeProtocolError(c, protocol, http.StatusUnauthorized, "invalid_api_key", "Invalid platform API key.")
 			return
 		}
 		actor, err := keys.Authenticate(c.Request.Context(), secret)
 		if err != nil {
 			if errors.Is(err, apikey.ErrNotFound) || errors.Is(err, apikey.ErrInactive) {
+				reason := "key_not_found"
+				if errors.Is(err, apikey.ErrInactive) {
+					reason = "key_inactive"
+				}
+				logTextAuthRejection(c, protocol, "req_"+requestID, reason, true)
 				writeProtocolError(c, protocol, http.StatusUnauthorized, "invalid_api_key", "Invalid platform API key.")
 			} else {
+				logTextAuthRejection(c, protocol, "req_"+requestID, "authentication_unavailable", true)
 				writeProtocolError(c, protocol, http.StatusServiceUnavailable, "service_unavailable", "Authentication is temporarily unavailable.")
 			}
 			return
