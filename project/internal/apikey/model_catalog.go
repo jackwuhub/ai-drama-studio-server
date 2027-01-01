@@ -3,7 +3,7 @@ package apikey
 import (
 	"context"
 	"errors"
-	"slices"
+	"strings"
 	"time"
 
 	"ai-drama-studio-server/internal/models"
@@ -17,19 +17,20 @@ var ErrPublicModelNotFound = errors.New("model is not available for platform key
 // has no upstream identifier, internal reference or private prompt. Media controls
 // are selected by name from the already sanitized published specification.
 type ModelEntry struct {
-	ParameterPairs  []pricing.ParameterPairRule `json:"parameter_pairs,omitempty"`
-	MaxOutputTokens uint64                      `json:"max_output_tokens,omitempty"`
-	ID              string                      `json:"id"`
-	Object          string                      `json:"object"`
-	Created         int64                       `json:"created"`
-	OwnedBy         string                      `json:"owned_by"`
-	Name            string                      `json:"-"`
-	Published       time.Time                   `json:"-"`
-	Capability      string                      `json:"capability"`
-	Modes           []string                    `json:"modes"`
-	API             []models.APICapability      `json:"api"`
-	Price           models.PublicPrice          `json:"price"`
-	Parameters      map[string]any              `json:"parameters,omitempty"`
+	ParameterPairs []pricing.ParameterPairRule `json:"parameter_pairs,omitempty"`
+	ID             string                      `json:"id"`
+	Object         string                      `json:"object"`
+	Created        int64                       `json:"created"`
+	OwnedBy        string                      `json:"owned_by"`
+	Name           string                      `json:"name"`
+	Description    string                      `json:"description,omitempty"`
+	Icon           string                      `json:"icon,omitempty"`
+	Published      time.Time                   `json:"-"`
+	Capability     string                      `json:"capability"`
+	Modes          []string                    `json:"modes"`
+	API            []models.APICapability      `json:"api"`
+	Price          models.PublicPrice          `json:"price"`
+	Parameters     map[string]any              `json:"parameters,omitempty"`
 }
 
 // ListModelsWithSecret authenticates the platform Key and intersects its
@@ -87,25 +88,22 @@ func catalogEntry(item models.PublicModel) ModelEntry {
 	if !item.PublishedAt.IsZero() {
 		created = item.PublishedAt.Unix()
 	}
-	entry := ModelEntry{ID: item.ID, Object: "model", OwnedBy: "platform", Created: created,
-		Name: item.Name, Published: item.PublishedAt, Capability: item.Capability, Modes: item.Modes, API: item.API, Price: item.Price, MaxOutputTokens: item.MaxOutputTokens, ParameterPairs: item.ParameterPairs}
-	if item.Capability == "video_generation" && slices.Contains(item.Modes, "video_upscale") {
-		entry.Parameters = make(map[string]any)
-		for _, name := range []string{"resolution", "fps", "videos"} {
-			if value, ok := item.Parameters[name]; ok {
-				entry.Parameters[name] = value
-			}
-		}
-		return entry
+	entry := ModelEntry{
+		ID: item.ID, Object: "model", OwnedBy: "platform", Created: created,
+		Name: item.Name, Description: item.Description, Icon: item.Icon, Published: item.PublishedAt,
+		Capability: item.Capability, Modes: item.Modes, API: item.API, Price: item.Price,
+		ParameterPairs: item.ParameterPairs,
 	}
-	switch item.Capability {
-	case "image_generation", "image_edit", "video_generation":
-		entry.Parameters = make(map[string]any)
-		for _, name := range []string{"count", "n", "size", "quality", "output_format", "moderation", "seconds", "duration", "resolution", "aspect_ratio"} {
-			if value, ok := item.Parameters[name]; ok {
-				entry.Parameters[name] = value
-			}
+	// PublicStore supplies the reviewed projection. Exclude internal fields
+	// defensively if a caller ever supplies an unreviewed parameter map.
+	entry.Parameters = make(map[string]any, len(item.Parameters))
+	for name, value := range item.Parameters {
+		key := strings.ToLower(name)
+		if key == "count" || strings.Contains(key, "internal") || strings.Contains(key, "secret") ||
+			strings.Contains(key, "provider") || strings.Contains(key, "credential") || strings.Contains(key, "cost") {
+			continue
 		}
+		entry.Parameters[name] = value
 	}
 	return entry
 }

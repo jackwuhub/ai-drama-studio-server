@@ -255,6 +255,16 @@ func (s PublicStore) readPublicProjection(ctx context.Context, keyID string, all
 			if decorate != nil {
 				decorate(&item, row)
 			}
+			// These are execution settings. Public guides use the published
+			// capabilities and model options without asking for them as inputs.
+			item.MaxOutputTokens = 0
+			for i := range item.API {
+				item.API[i].Temperature = nil
+			}
+			delete(item.Parameters, "max_output_tokens")
+			delete(item.Parameters, "temperature")
+			delete(item.Parameters, "stream")
+			delete(item.Parameters, "n")
 			result = append(result, item)
 		}
 	}

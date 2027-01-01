@@ -50,6 +50,15 @@ export function hasStartingPrice(price?: PublicModel['price']) {
 }
 
 export function publicPriceView(price?: PublicModel['price']): { billing: string; unitLabel: string; rates: { label: string; points: string }[]; note: string } {
+  const decimalPrice = /^(?:0|[1-9]\d{0,17})(?:\.\d{1,20})?$/
+  if (price && Object.hasOwn(fixedUnits, price.unit) && price.min_price !== undefined && price.max_price !== undefined &&
+      decimalPrice.test(price.min_price) && decimalPrice.test(price.max_price)) {
+    const low = formatBusinessNumber(price.min_price)
+    const high = formatBusinessNumber(price.max_price)
+    return { billing: billingUnitLabels[price.unit] ?? '按单结算', unitLabel: `积分 / ${fixedUnits[price.unit]}`,
+      rates: [{ label: '参考价', points: low === high ? low : `${low}–${high}` }],
+      note: price.provisional ? statementNote : '参考价格随所选参数和实际用量变化，最终以结算为准。' }
+  }
   if (price?.starting_points && hasStartingPrice(price)) {
     const unitLabel = `积分 / ${fixedUnits[price.unit]}`
     return { billing: '按单结算', unitLabel, rates: [{ label: '最低档', points: `${formatBusinessNumber(price.starting_points)} 起` }],

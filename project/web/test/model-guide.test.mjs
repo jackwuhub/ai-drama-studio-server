@@ -43,30 +43,28 @@ test('request JSON uses the selected protocol body and no embedded credential', 
   const text = show('text', [route('openai_chat', '/v1/chat/completions', { streaming: true }), route('anthropic_messages', '/v1/messages'), route('gemini_generate_content', '/v1beta/models/{id}:generateContent')])
   const [chat, claude, gemini] = text.routes.map(route => guideConnection(route, 'published-model', root))
   assert.equal(JSON.parse(chat.json).model, 'published-model')
-  assert.equal(JSON.parse(chat.json).stream, true)
+  assert.equal(JSON.parse(chat.json).stream, undefined)
   assert.equal(JSON.parse(claude.json).max_tokens, 128)
   assert.equal(gemini.url, root + '/v1beta/models/published-model:generateContent')
   assert.equal(JSON.parse(gemini.json).contents[0].role, 'user')
   assert.doesNotMatch(gemini.json, /"model"|API_KEY/)
 })
 
-test('guide token limits are formatted only in prose; the copied request stays exact', () => {
+test('guide omits optional execution settings from example requests', () => {
   const [chat] = guideModel({ capability: 'text', max_output_tokens: 123456,
     parameters: { max_output_tokens: { maximum: 123456, default: 87654 } },
     api: [route('openai_chat', '/v1/chat/completions')] }, value => value).routes
-  assert.match(chat.fields.find(field => field.key === 'max_tokens').condition, /上限 12\.35万.*默认值 8\.77万/)
-  assert.equal(JSON.parse(guideConnection(chat, 'published-model', PUBLIC_GATEWAY).json).max_tokens, 87654)
+  assert.equal(chat.fields.find(field => field.key === 'max_tokens'), undefined)
+  assert.equal(JSON.parse(guideConnection(chat, 'published-model', PUBLIC_GATEWAY).json).max_tokens, undefined)
 })
 
-test('text temperature follows each native protocol and keeps decimal values', () => {
+test('text examples omit optional temperatures for each protocol', () => {
   const routes = guideModel({ capability: 'text', api: [
     { ...route('openai_chat', '/v1/chat/completions'), temperature: { minimum: 0.2, maximum: 0.8, required: true } },
     { ...route('gemini_generate_content', '/v1beta/models/{id}:generateContent'), temperature: { maximum: 1, default: 0.7 } },
   ] }, value => value).routes
-  assert.equal(JSON.parse(guideConnection(routes[0], 'model', PUBLIC_GATEWAY).json).temperature, 0.2)
-  const gemini = JSON.parse(guideConnection(routes[1], 'model', PUBLIC_GATEWAY).json)
-  assert.equal(gemini.generationConfig.temperature, 0.7)
-  assert.equal(gemini.temperature, undefined)
+  assert.equal(JSON.parse(guideConnection(routes[0], 'model', PUBLIC_GATEWAY).json).temperature, undefined)
+  assert.equal(JSON.parse(guideConnection(routes[1], 'model', PUBLIC_GATEWAY).json).generationConfig, undefined)
 })
 
 test('video reference mode and legacy Gemini square size use their wire fields', () => {
@@ -193,7 +191,7 @@ test('guide shows configured Gemini options and OpenAI reference image arrays', 
   assert.equal(guideConnection(edit, 'openai-fixture', PUBLIC_GATEWAY).requiredFiles[0].field, 'image[]')
 })
 
-test('published text routes ignore legacy image options but keep token defaults', () => {
+test('published text routes omit optional execution settings and retain required Claude tokens', () => {
   const text = guideModel({ capability: 'text', max_output_tokens: 256,
     parameters: { max_output_tokens: { maximum: 256, default: 128 }, stream: true }, api: [
       route('openai_chat', '/v1/chat/completions', { streaming: true, text_image_input: slot('images', ['image/webp'], 2, 128 * 1024, true) }),
@@ -202,16 +200,16 @@ test('published text routes ignore legacy image options but keep token defaults'
       route('gemini_generate_content', '/v1beta/models/{id}:streamGenerateContent?alt=sse', { streaming: true }),
     ] }, value => value)
   const [chat, responses, claude, gemini] = text.routes
-  assert.equal(text.parameters.find(row => row.key === 'max_output_tokens').defaultValue, '128')
   assert.match(field(chat, 'messages').example, /"role":"user"/)
   assert.equal(field(responses, 'input').purpose, '传入文字提示。')
-  assert.match(field(responses, 'max_output_tokens').condition, /上限 256.*省略时使用默认值 128/)
-  assert.match(field(chat, 'max_tokens').condition, /max_completion_tokens.*不能同时/)
-  assert.match(field(claude, 'max_tokens').condition, /必填.*默认值 128/)
-  assert.doesNotMatch(field(claude, 'max_tokens').condition, /省略/)
-  assert.equal(field(gemini, 'generationConfig.maxOutputTokens').example, '128')
-  assert.ok(field(chat, 'stream'))
-  for (const other of [responses, claude, gemini]) assert.equal(field(other, 'stream'), undefined)
+  for (const other of [chat, responses, gemini]) {
+    assert.equal(field(other, 'max_tokens'), undefined)
+    assert.equal(field(other, 'max_output_tokens'), undefined)
+    assert.equal(field(other, 'generationConfig.maxOutputTokens'), undefined)
+    assert.equal(field(other, 'stream'), undefined)
+  }
+  assert.match(field(claude, 'max_tokens').condition, /必填/)
+  assert.equal(JSON.parse(guideConnection(claude, 'model', PUBLIC_GATEWAY).json).max_tokens, 128)
   for (const other of [chat, responses, claude, gemini]) assert.doesNotMatch(JSON.stringify(other), /image_url|inlineData|图片/)
 })
 
@@ -223,7 +221,7 @@ test('published image edit uses the same restrictions on distinct wire formats',
   const [edit, gemini] = result.routes
   assert.equal(field(edit, 'image').example, 'input.jpg')
   assert.match(field(edit, 'image').condition, /必填.*1 张.*80 KiB.*image\/jpeg/)
-  assert.equal(field(edit, 'quality').example, '"high"')
+  assert.equal(field(edit, 'quality'), undefined)
   assert.match(field(gemini, 'contents[].parts[].inlineData').example, /"mimeType":"image\/jpeg"/)
   assert.match(gemini.body, /responseModalities.*imageSize.*1K.*aspectRatio.*1:1/)
   assert.equal(field(gemini, 'size'), undefined, 'Gemini image size uses nested wire fields, not OpenAI size')

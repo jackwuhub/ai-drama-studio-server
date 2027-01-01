@@ -16,7 +16,7 @@
 <header class="header"><nav class="nav wrap" aria-label="主导航"><a class="brand" href="/"><img class="brand-mark" src="/yuchuang.webp" width="42" height="42" alt=""><span>禹创工坊<small>YUCHUANG WORKS</small></span></a>
 <div class="links"><a href="/">产品功能</a><a href="/docs.html" aria-current="page">API 文档</a><a href="/downloads.html">下载中心</a></div>
 <a class="nav-button" href="https://console.yuchuangworks.com/">进入工作台 ↗</a></nav></header>
-<div class="docs-layout wrap"><aside class="doc-sidebar"><nav aria-label="文档目录"><strong>开发者文档</strong><a href="#start">快速开始</a><a href="#models">模型目录</a><a href="#text">文本生成</a><a href="#images">图片生成</a><a href="#videos">视频生成</a><a href="#tasks">任务查询与下载</a><a href="#errors">计费与错误处理</a><a href="#point-codes">积分兑换</a></nav></aside>
+<div class="docs-layout wrap"><aside class="doc-sidebar"><nav aria-label="文档目录"><strong>开发者文档</strong><a href="#start">快速开始</a><a href="#models">模型目录</a><a href="#text">文本生成</a><a href="#images">图片生成</a><a href="#videos">视频生成</a><a href="#tasks">任务查询与下载</a><a href="#errors">计费与错误处理</a></nav></aside>
 <main id="main" class="doc-main"><div class="doc-intro"><div class="eyebrow">DEVELOPER DOCUMENTATION</div>
 <h1>API 接入指南</h1><p>通过统一接口调用文本、图片和视频模型，查询任务并下载生成结果。</p><div class="base-url"><span>API 地址</span><code>https://api.yuchuangworks.com</code></div>
 </div>
@@ -35,11 +35,13 @@ curl &quot;$API_BASE/v1/models&quot; -H &quot;Authorization: Bearer $PLATFORM_AP
 <div class="doc-table" tabindex="0" role="region" aria-label="参数与字段表"><table><thead><tr><th scope="col">字段</th><th scope="col">类型</th><th scope="col">说明</th></tr>
 </thead>
 <tbody><tr><td><code>data[].id</code></td><td>string</td><td>公开 API 调用名</td></tr>
+<tr><td><code>name</code></td><td>string</td><td>模型公开名称</td></tr>
+<tr><td><code>description</code>、<code>icon</code></td><td>string</td><td>有公开简介或图标时返回</td></tr>
 <tr><td><code>modes</code></td><td>string[]</td><td>模型支持的生成模式</td></tr>
 <tr><td><code>api</code></td><td>object[]</td><td>协议、端点、流式与异步能力</td></tr>
-<tr><td><code>parameters</code></td><td>object</td><td>公开参数的可选值、范围和默认值</td></tr>
+<tr><td><code>parameters</code></td><td>object</td><td>运营生效配置公开的参数选项和范围。上传素材时查看 api 中对应接口的上传规格。</td></tr>
 <tr><td><code>parameter_pairs</code></td><td>object[]</td><td>若提供，表示参数组合限制</td></tr>
-<tr><td><code>price</code></td><td>object</td><td>公开积分价格信息，包含 unit、rule。max_points、starting_points、tiered_estimate 等字段在有适用数据时返回，最终以结算为准。</td></tr>
+<tr><td><code>price</code></td><td>object</td><td>公开积分价格信息。unit 为计费单位，min_price 和 max_price 为每单位参考价格的最低与最高值，固定单价时相同。rule 为价格说明。无法确定单一单位价格范围时不返回这两个字段。max_points 为预占上限，最终以结算为准。</td></tr>
 </tbody>
 </table>
 </div>
@@ -59,9 +61,6 @@ curl &quot;$API_BASE/v1/models&quot; -H &quot;Authorization: Bearer $PLATFORM_AP
 </thead>
 <tbody><tr><td><code>model</code></td><td>string</td><td>是</td><td>模型调用名</td></tr>
 <tr><td><code>messages</code></td><td>object[]</td><td>是</td><td>消息列表，每项包含 role 和 content</td></tr>
-<tr><td><code>stream</code></td><td>boolean</td><td>否</td><td>模型支持时设为 true 接收 SSE</td></tr>
-<tr><td><code>temperature</code></td><td>number</td><td>否</td><td>仅在所选模型和协议支持时填写，范围参考 api 中的 temperature 配置</td></tr>
-<tr><td><code>max_tokens</code></td><td>integer</td><td>否</td><td>输出 Token 上限，按模型协议支持情况填写</td></tr>
 </tbody>
 </table>
 </div>
@@ -70,12 +69,12 @@ curl &quot;$API_BASE/v1/models&quot; -H &quot;Authorization: Bearer $PLATFORM_AP
 <pre><code>curl &quot;$API_BASE/v1/chat/completions&quot; \
   -H &quot;Authorization: Bearer $PLATFORM_API_KEY&quot; \
   -H &quot;Content-Type: application/json&quot; \
-  -d &#x27;{&quot;model&quot;:&quot;MODEL_ID&quot;,&quot;messages&quot;:[{&quot;role&quot;:&quot;user&quot;,&quot;content&quot;:&quot;写一句故事开场白&quot;}],&quot;stream&quot;:false}&#x27;</code></pre></div>
+  -d &#x27;{&quot;model&quot;:&quot;MODEL_ID&quot;,&quot;messages&quot;:[{&quot;role&quot;:&quot;user&quot;,&quot;content&quot;:&quot;写一句故事开场白&quot;}]}&#x27;</code></pre></div>
 
 <div class="code-block"><div class="code-head"><span>JSON · 响应示意</span><button type="button" data-copy>复制</button></div>
 <pre><code>{&quot;choices&quot;:[{&quot;message&quot;:{&quot;role&quot;:&quot;assistant&quot;,&quot;content&quot;:&quot;故事的开场白……&quot;}}]}</code></pre></div>
 
-<aside class="doc-note">流式请求设置 stream: true，按 SSE 逐段读取。非流式读取 choices[0].message.content。模型也可能提供 Responses、Claude 或 Gemini 协议，请按 api 中的协议组织请求。</aside>
+<aside class="doc-note">Chat Completions 响应读取 choices[0].message.content。支持图片输入的模型可按所选协议在消息中附带图片，纯文本请求无需上传图片。模型也可能提供 Responses、Claude 或 Gemini 协议，请按 api 中的协议组织请求。</aside>
 <div class="doc-table" tabindex="0" role="region" aria-label="参数与字段表"><table><thead><tr><th scope="col">协议</th><th scope="col">路径</th><th scope="col">结果读取</th></tr>
 </thead>
 <tbody><tr><td>OpenAI Responses</td><td><code>/v1/responses</code></td><td>output[]</td></tr>
@@ -93,7 +92,6 @@ curl &quot;$API_BASE/v1/models&quot; -H &quot;Authorization: Bearer $PLATFORM_AP
 </thead>
 <tbody><tr><td><code>model</code></td><td>string</td><td>是</td><td>支持文生图的模型调用名</td></tr>
 <tr><td><code>prompt</code></td><td>string</td><td>是</td><td>画面描述</td></tr>
-<tr><td><code>n</code></td><td>integer</td><td>否</td><td>输出数量，依模型支持情况填写</td></tr>
 <tr><td><code>size</code></td><td>string</td><td>否</td><td>尺寸，如 1024x1024，以模型配置为准</td></tr>
 <tr><td><code>resolution</code></td><td>string</td><td>按模型</td><td>模型 parameters 公布的输出分辨率</td></tr>
 <tr><td><code>aspect_ratio</code></td><td>string</td><td>按模型</td><td>模型 parameters 公布的画幅比例</td></tr>
@@ -105,7 +103,7 @@ curl &quot;$API_BASE/v1/models&quot; -H &quot;Authorization: Bearer $PLATFORM_AP
 <pre><code>curl &quot;$API_BASE/v1/images/generations&quot; \
   -H &quot;Authorization: Bearer $PLATFORM_API_KEY&quot; \
   -H &quot;Content-Type: application/json&quot; \
-  -d &#x27;{&quot;model&quot;:&quot;IMAGE_MODEL_ID&quot;,&quot;prompt&quot;:&quot;雨中的老车站&quot;,&quot;n&quot;:1}&#x27;</code></pre></div>
+  -d &#x27;{&quot;model&quot;:&quot;IMAGE_MODEL_ID&quot;,&quot;prompt&quot;:&quot;雨中的老车站&quot;}&#x27;</code></pre></div>
 
 <div class="endpoint"><b>POST</b><code>/v1/images/edits</code></div>
 <p>图生图使用 multipart 上传原图。支持的文件格式和大小以模型 api[].image_upload 为准。</p>
@@ -114,6 +112,9 @@ curl &quot;$API_BASE/v1/models&quot; -H &quot;Authorization: Bearer $PLATFORM_AP
 <tbody><tr><td><code>model</code></td><td>string</td><td>支持图生图的模型调用名</td></tr>
 <tr><td><code>prompt</code></td><td>string</td><td>修改描述</td></tr>
 <tr><td><code>image</code></td><td>file</td><td>上传原图文件</td></tr>
+<tr><td><code>size</code></td><td>string</td><td>按模型配置的尺寸填写</td></tr>
+<tr><td><code>resolution</code></td><td>string</td><td>模型公布分辨率时可填写</td></tr>
+<tr><td><code>aspect_ratio</code></td><td>string</td><td>模型公布画幅比例时可填写</td></tr>
 </tbody>
 </table>
 </div>
@@ -137,6 +138,8 @@ curl &quot;$API_BASE/v1/models&quot; -H &quot;Authorization: Bearer $PLATFORM_AP
 <tr><td><code>seconds</code></td><td>integer</td><td>按模型</td><td>输出时长，整数秒。快捷值之间的整数也可使用，须满足运营配置的范围和联动规则；部分协议支持 duration，二选一</td></tr>
 <tr><td><code>resolution</code></td><td>string</td><td>按模型</td><td>分辨率，例如 720p</td></tr>
 <tr><td><code>aspect_ratio</code></td><td>string</td><td>按模型</td><td>画面比例，例如 16:9</td></tr>
+<tr><td><code>reference_mode</code></td><td>string</td><td>按模型</td><td>模型公布参考素材模式时使用</td></tr>
+<tr><td><code>audio</code></td><td>boolean</td><td>按模型</td><td>模型公布音轨开关时使用，与参考音频文件不同</td></tr>
 <tr><td><code>images</code></td><td>file[]</td><td>按模式</td><td>参考图片，multipart 文件</td></tr>
 <tr><td><code>videos</code></td><td>file[]</td><td>按模式</td><td>源视频，multipart 文件</td></tr>
 <tr><td><code>audios</code></td><td>file[]</td><td>按模式</td><td>参考音频，需模型支持</td></tr>
@@ -165,7 +168,7 @@ curl &quot;$API_BASE/v1/models&quot; -H &quot;Authorization: Bearer $PLATFORM_AP
 <div class="code-block"><div class="code-head"><span>JSON · 异步响应示意</span><button type="button" data-copy>复制</button></div>
 <pre><code>{&quot;id&quot;:&quot;TASK_ID&quot;,&quot;object&quot;:&quot;video&quot;,&quot;status&quot;:&quot;queued&quot;,&quot;progress&quot;:0}</code></pre></div>
 
-<aside class="doc-note">示例时长和素材须在所选模型的支持范围内。图片数量使用 n，视频时长使用 seconds，不使用 count。</aside></section>
+<aside class="doc-note">示例时长和素材须在所选模型的支持范围内。视频时长使用 seconds 或模型支持的 duration。</aside></section>
 
 <section id="tasks" class="doc-section"><h2>任务查询与下载</h2>
 <div class="doc-table" tabindex="0" role="region" aria-label="参数与字段表"><table><thead><tr><th scope="col">用途</th><th scope="col">方法与路径</th></tr>
@@ -196,10 +199,6 @@ curl &quot;$API_BASE/v1/models&quot; -H &quot;Authorization: Bearer $PLATFORM_AP
 <div class="code-block"><div class="code-head"><span>HTTP header</span><button type="button" data-copy>复制</button></div>
 <pre><code>-H &quot;Idempotency-Key: 你的本次请求 UUID&quot;</code></pre></div>
 </section>
-<section id="point-codes" class="doc-section"><h2>积分兑换</h2>
-<p>用户工作台通过登录会话兑换运营发放的积分码。每码只能兑换一次，到账后可在充值记录查看。会员激活码使用独立的会员兑换接口。</p>
-<p><code>POST /api/v1/point-codes/redeem</code> 接收 JSON 字段 <code>code</code>，使用用户登录凭证。成功返回 <code>points</code>，为六位小数字符串。网络异常时先查询充值记录，避免将已兑换提示误认为未到账。</p>
-<p><code>GET /api/v1/wallet/recharges</code> 的记录来源 <code>point_code</code> 表示充值码兑换。</p></section>
 </main></div>
 
 

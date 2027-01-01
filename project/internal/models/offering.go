@@ -183,6 +183,8 @@ type PublicPrice struct {
 	Provisional    bool                       `json:"provisional,omitempty"`
 	MaxPoints      string                     `json:"max_points,omitempty"`
 	StartingPoints string                     `json:"starting_points,omitempty"` // Display only; uses Unit.
+	MinPrice       string                     `json:"min_price,omitempty"`       // Public unit rate, not a reservation.
+	MaxPrice       string                     `json:"max_price,omitempty"`       // Public unit rate, not a reservation.
 	TieredEstimate *PublicTieredPriceEstimate `json:"tiered_estimate,omitempty"`
 }
 

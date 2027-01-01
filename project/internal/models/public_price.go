@@ -91,6 +91,7 @@ func publicCatalogPrice(price PublicPrice, rawRule []byte) PublicPrice {
 	if len(rawRule) > 128<<10 || strictJSON(rawRule, &rule) != nil || hasDuplicateJSONKeys(rawRule) || string(rule.Unit) != price.Unit {
 		return price
 	}
+	price.MinPrice, price.MaxPrice = publicUnitPriceRange(rule)
 	if rule.AdditivePrices != nil {
 		low, high, err := pricing.AdditiveRange(rule)
 		if err == nil {
@@ -119,6 +120,76 @@ func publicCatalogPrice(price PublicPrice, rawRule []byte) PublicPrice {
 		price.Rule = "约 " + rate + " 积分 / " + label + "；按实际用量结算"
 	}
 	return price
+}
+
+// publicUnitPriceRange describes the published platform tariff for one unit.
+// Token tariffs with distinct input/output rates have no single unit price.
+func publicUnitPriceRange(rule pricing.Rule) (string, string) {
+	if _, err := pricing.Calculate(rule, pricing.Usage{}); err != nil {
+		return "", ""
+	}
+	if rule.AdditivePrices != nil {
+		low, high, err := pricing.AdditiveRange(rule)
+		if err != nil {
+			return "", ""
+		}
+		return low.String(), high.String()
+	}
+	if rule.MediaPrices != nil {
+		rates := make([]string, 0, len(rule.MediaPrices.Rows)+1)
+		for _, row := range rule.MediaPrices.Rows {
+			rates = append(rates, row.Rate)
+		}
+		if rule.MediaPrices.DefaultRate != "" {
+			rates = append(rates, rule.MediaPrices.DefaultRate)
+		}
+		var low, high *big.Rat
+		var minRate, maxRate string
+		for _, rate := range rates {
+			n, ok := new(big.Rat).SetString(rate)
+			if !ok {
+				return "", ""
+			}
+			if low == nil || n.Cmp(low) < 0 {
+				low, minRate = n, rate
+			}
+			if high == nil || n.Cmp(high) > 0 {
+				high, maxRate = n, rate
+			}
+		}
+		return minRate, maxRate
+	}
+	var rate string
+	switch rule.Unit {
+	case pricing.Request:
+		rate = rule.PerRequest
+	case pricing.Image:
+		rate = rule.PerImage
+	case pricing.Second:
+		rate = rule.PerSecond
+	case pricing.Token:
+		input := rule.Per1000000UncachedInput
+		if input == "" {
+			input = rule.Per1000000Input
+		}
+		// Preserve distinct token rates in rule instead of presenting them as
+		// a single price. Zero cache rates are still distinct rates.
+		base, ok := new(big.Rat).SetString(input)
+		if !ok {
+			return "", ""
+		}
+		for _, value := range []string{rule.Per1000000Output, rule.Per1000000CacheRead, rule.Per1000000CacheWrite} {
+			if value == "" {
+				continue
+			}
+			n, ok := new(big.Rat).SetString(value)
+			if !ok || n.Cmp(base) != 0 {
+				return "", ""
+			}
+		}
+		rate = input
+	}
+	return rate, rate
 }
 
 func lowestMediaPrice(rule pricing.Rule) string {

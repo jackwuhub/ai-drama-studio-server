@@ -21,7 +21,7 @@ func TestHistoricAliasIsHiddenFromDiscoveryButRemainsAvailableByExplicitID(t *te
 	allowed := map[string]bool{reviewedOfferingUUID: true}
 	db.rows = &reviewTestRows{rows: [][]any{makeRow(realID, false), makeRow(alias, true)}}
 	items, err := store.ListPublic(t.Context(), "key", allowed, time.Now())
-	if err != nil || len(items) != 1 || items[0].ID != realID || items[0].MaxOutputTokens != 4096 {
+	if err != nil || len(items) != 1 || items[0].ID != realID || items[0].MaxOutputTokens != 0 {
 		t.Fatalf("discovery includes alias: %+v, %v", items, err)
 	}
 	db.rows = &reviewTestRows{rows: [][]any{makeRow(alias, true)}}
@@ -142,6 +142,19 @@ func TestPublicCatalogPriceDoesNotGuessAmounts(t *testing.T) {
 		got := publicCatalogPrice(PublicPrice{Unit: tc.unit, Rule: "private tier formula"}, []byte(tc.rule))
 		if got.Rule != tc.expected {
 			t.Errorf("rule=%s: got %q; want %q", tc.rule, got.Rule, tc.expected)
+		}
+	}
+}
+
+func TestPublicCatalogUnitPriceRange(t *testing.T) {
+	for _, tc := range []struct{ unit, rule, low, high string }{
+		{"second", `{"unit":"second","per_second":"0.010101"}`, "0.010101", "0.010101"},
+		{"token", `{"unit":"token","per_1000000_input":"0.1","per_1000000_output":"0.5"}`, "", ""},
+		{"request", `{"unit":"request","per_request":"invalid"}`, "", ""},
+	} {
+		price := publicCatalogPrice(PublicPrice{Unit: tc.unit}, []byte(tc.rule))
+		if price.MinPrice != tc.low || price.MaxPrice != tc.high {
+			t.Errorf("range for %s = %q–%q, want %q–%q", tc.rule, price.MinPrice, price.MaxPrice, tc.low, tc.high)
 		}
 	}
 }

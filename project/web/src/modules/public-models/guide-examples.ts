@@ -69,14 +69,6 @@ function slotLimit(slot: PublishedModelInput, item: string) {
   return `${slot.required ? '必填' : '可选'} · 最多 ${formatBusinessNumber(slot.max_count)} ${item} · 每个不超过 ${byteLimit(slot.max_bytes)} · ${slot.mime_types.join('、')}。`
 }
 
-function tokenParameters(model: GuideModel, parameters: Parameter[]) {
-  const cap = parameters.find(row => row.key === 'max_output_tokens')
-  const spec = model.parameters?.max_output_tokens as { maximum?: unknown; default?: unknown; gateway_only?: unknown } | undefined
-  if (!cap || !spec || spec.gateway_only === true || spec.maximum !== model.max_output_tokens || !positiveInt(spec.default) || spec.default > Number(cap.value)) return cap
-  cap.defaultValue = String(spec.default)
-  return cap
-}
-
 function publicSetting(key: string, parameter: Parameter, purpose: string, numeric = false, note = ''): GuideField {
   const value = parameter.defaultValue || parameter.value.split(numeric ? /–|、/ : '、')[0]
   return { key, example: numeric ? value : JSON.stringify(value), purpose,
@@ -143,8 +135,7 @@ function requestFormat(protocol: string, endpoint: string, capability: string, h
   return undefined
 }
 
-function textFields(protocol: string, streaming: boolean, cap: Parameter | undefined, temperature?: ModelProtocol['temperature']) {
-  const outputKey = protocol === 'openai_responses' ? 'max_output_tokens' : protocol === 'gemini_generate_content' ? 'generationConfig.maxOutputTokens' : 'max_tokens'
+function textFields(protocol: string) {
   const messages = '[{"role":"user","content":"介绍故事背景"}]'
   const input: GuideField = protocol === 'openai_responses'
     ? { key: 'input', example: '"介绍故事背景"', purpose: '传入文字提示。' }
@@ -152,28 +143,12 @@ function textFields(protocol: string, streaming: boolean, cap: Parameter | undef
       ? { key: 'contents', example: '[{"role":"user","parts":[{"text":"介绍故事背景"}]}]', purpose: '按 Gemini 原生结构提交文字。' }
       : { key: 'messages', example: messages, purpose: '提交对话消息。' }
   const fields = [input]
-  if (cap || protocol === 'anthropic_messages') {
-    const alias = protocol === 'openai_chat' ? '也可用 max_completion_tokens，但不能同时填写两者。' : ''
-    const limit = cap ? `公布上限 ${formatBusinessNumber(cap.value)}。` : ''
-    const defaultValue = cap?.defaultValue ? formatBusinessNumber(cap.defaultValue) : ''
-    const omission = protocol === 'anthropic_messages' ? `必填。${defaultValue ? `可显式填写公布的默认值 ${defaultValue}。` : ''}`
-      : defaultValue ? `省略时使用默认值 ${defaultValue}。` : ''
-    fields.push({ key: outputKey, example: cap?.defaultValue || cap?.value, purpose: '限制输出 Token 数量，不是上下文窗口。', condition: `${limit}${omission}${alias}` })
-  }
-  if (streaming && protocol !== 'gemini_generate_content') fields.push({ key: 'stream', example: 'true', purpose: '设置为 true 接收 SSE。' })
-  if (temperature) {
-    const { minimum, maximum, required, default: defaultValue } = temperature
-    const example = defaultValue ?? (required ? Math.min(maximum ?? Infinity, Math.max(minimum ?? -Infinity, 0)) : undefined)
-    fields.push({ key: protocol === 'gemini_generate_content' ? 'generationConfig.temperature' : 'temperature',
-      example: example !== undefined && Number.isFinite(example) ? String(example) : undefined,
-      purpose: '设置采样温度。', condition: [required && defaultValue === undefined ? '必填。' : '可选。',
-        minimum !== undefined ? `最小 ${minimum}。` : '', maximum !== undefined ? `最大 ${maximum}。` : '',
-        defaultValue !== undefined ? `默认 ${defaultValue}。` : ''].join('') })
-  }
+  if (protocol === 'anthropic_messages') fields.push({ key: 'max_tokens', example: '128',
+    purpose: 'Claude Messages 协议要求提供输出上限。', condition: '协议必填。' })
   return fields
 }
 
-const imageSettings: Readonly<Record<string, string>> = { size: '设置输出尺寸。', resolution: '设置输出分辨率。', aspect_ratio: '设置图片画幅。', quality: '选择输出质量。', output_format: '选择输出文件格式。', moderation: '设置内容审核模式。', n: '设置输出张数。' }
+const imageSettings: Readonly<Record<string, string>> = { size: '设置输出尺寸。', resolution: '设置输出分辨率。', aspect_ratio: '设置图片画幅。' }
 
 function imageFields(protocol: string, edit: boolean, parameters: Parameter[], slot: PublishedModelInput | undefined) {
   const gemini = protocol === 'gemini_generate_content'
@@ -226,7 +201,6 @@ export function guideModel(model: GuideModel, sanitize: (text: string) => string
   const isImage = model.capability === 'image_generation' || model.capability === 'image_edit'
   const category = isImage ? image : model.capability === 'video_generation' ? video : model.capability === 'text' ? text : undefined
   const parameters = publicModelParameters(model.parameters, sanitize, model.max_output_tokens)
-  const cap = model.capability === 'text' ? tokenParameters(model, parameters) : undefined
   const find = (key: string) => parameters.find(parameter => parameter.key === key)
   const routes = (model.api ?? []).flatMap<GuideRoute>(route => {
     if (!/^\/v1(?:beta)?(?:\/[\w{}:-]+)+(?:\?alt=sse)?$/.test(route.endpoint)) return []
@@ -262,7 +236,7 @@ export function guideModel(model: GuideModel, sanitize: (text: string) => string
     let files: GuideFile[] = []
     let inlineImage: string | undefined
     if (model.capability === 'text') {
-      fields = textFields(route.protocol, streaming, cap, route.temperature)
+      fields = textFields(route.protocol)
     } else if (isImage) {
       const slot = uploadSlot(route.image_upload, 'image', imageMimes, route.protocol === 'gemini_generate_content' ? 1 : 5, 20 * 1024 * 1024)
       fields = imageFields(route.protocol, imageEdit, parameters, slot?.required ? slot : undefined)
@@ -369,7 +343,6 @@ export function guideConnection(route: GuideRoute, modelID: string, root: string
   } else if (route.mode !== 'video_upscale' && (route.protocol !== 'openai_videos' || route.fields.some(field => field.key === 'prompt'))) {
     body.prompt = mediaPrompt
   }
-  if (route.streaming && !gemini && !route.async) body.stream = true
   const requiredFiles = (route.files ?? []).filter(file => file.required)
   if (route.protocol === 'openai_videos' && route.mode !== 'video_upscale' && body.prompt === undefined && !requiredFiles.length && route.files?.[0]) requiredFiles.push(route.files[0])
   const optionalReference = route.files?.find(file => file.field === 'reference_images')
