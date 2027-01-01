@@ -39,7 +39,7 @@ curl &quot;$API_BASE/v1/models&quot; -H &quot;Authorization: Bearer $PLATFORM_AP
 <tr><td><code>api</code></td><td>object[]</td><td>协议、端点、流式与异步能力</td></tr>
 <tr><td><code>parameters</code></td><td>object</td><td>公开参数的可选值、范围和默认值</td></tr>
 <tr><td><code>parameter_pairs</code></td><td>object[]</td><td>若提供，表示参数组合限制</td></tr>
-<tr><td><code>price</code></td><td>object</td><td>公开参考价格及计费单位，最终以结算为准</td></tr>
+<tr><td><code>price</code></td><td>object</td><td>公开积分价格信息，包含 unit、rule。max_points、starting_points、tiered_estimate 等字段在有适用数据时返回，最终以结算为准。</td></tr>
 </tbody>
 </table>
 </div>
@@ -60,7 +60,7 @@ curl &quot;$API_BASE/v1/models&quot; -H &quot;Authorization: Bearer $PLATFORM_AP
 <tbody><tr><td><code>model</code></td><td>string</td><td>是</td><td>模型调用名</td></tr>
 <tr><td><code>messages</code></td><td>object[]</td><td>是</td><td>消息列表，每项包含 role 和 content</td></tr>
 <tr><td><code>stream</code></td><td>boolean</td><td>否</td><td>模型支持时设为 true 接收 SSE</td></tr>
-<tr><td><code>temperature</code></td><td>number</td><td>否</td><td>采样温度，范围以模型配置为准</td></tr>
+<tr><td><code>temperature</code></td><td>number</td><td>否</td><td>仅在所选模型和协议支持时填写，范围参考 api 中的 temperature 配置</td></tr>
 <tr><td><code>max_tokens</code></td><td>integer</td><td>否</td><td>输出 Token 上限，按模型协议支持情况填写</td></tr>
 </tbody>
 </table>
@@ -95,8 +95,8 @@ curl &quot;$API_BASE/v1/models&quot; -H &quot;Authorization: Bearer $PLATFORM_AP
 <tr><td><code>prompt</code></td><td>string</td><td>是</td><td>画面描述</td></tr>
 <tr><td><code>n</code></td><td>integer</td><td>否</td><td>输出数量，依模型支持情况填写</td></tr>
 <tr><td><code>size</code></td><td>string</td><td>否</td><td>尺寸，如 1024x1024，以模型配置为准</td></tr>
-<tr><td><code>quality</code></td><td>string</td><td>否</td><td>仅在模型公布质量选项时传入</td></tr>
-<tr><td><code>response_format</code></td><td>string</td><td>否</td><td>支持 url 或 b64_json 的协议可选择结果包装</td></tr>
+<tr><td><code>resolution</code></td><td>string</td><td>按模型</td><td>模型 parameters 公布的输出分辨率</td></tr>
+<tr><td><code>aspect_ratio</code></td><td>string</td><td>按模型</td><td>模型 parameters 公布的画幅比例</td></tr>
 </tbody>
 </table>
 </div>
@@ -108,7 +108,7 @@ curl &quot;$API_BASE/v1/models&quot; -H &quot;Authorization: Bearer $PLATFORM_AP
   -d &#x27;{&quot;model&quot;:&quot;IMAGE_MODEL_ID&quot;,&quot;prompt&quot;:&quot;雨中的老车站&quot;,&quot;n&quot;:1}&#x27;</code></pre></div>
 
 <div class="endpoint"><b>POST</b><code>/v1/images/edits</code></div>
-<p>图生图使用 multipart 上传原图。支持的文件格式和大小以对应接口的 image_upload 为准。</p>
+<p>图生图使用 multipart 上传原图。支持的文件格式和大小以模型 api[].image_upload 为准。</p>
 <div class="doc-table" tabindex="0" role="region" aria-label="参数与字段表"><table><thead><tr><th scope="col">字段</th><th scope="col">类型</th><th scope="col">说明</th></tr>
 </thead>
 <tbody><tr><td><code>model</code></td><td>string</td><td>支持图生图的模型调用名</td></tr>
@@ -149,7 +149,7 @@ curl &quot;$API_BASE/v1/models&quot; -H &quot;Authorization: Bearer $PLATFORM_AP
   -H &quot;Authorization: Bearer $PLATFORM_API_KEY&quot; \
   -H &quot;Content-Type: application/json&quot; \
   -d &#x27;{&quot;model&quot;:&quot;VIDEO_MODEL_ID&quot;,&quot;prompt&quot;:&quot;镜头缓慢推进&quot;,&quot;seconds&quot;:5}&#x27;</code></pre></div>
-<h3>图生视频与视频生视频</h3><p>上传文件时使用 multipart。按模型公布的 video_uploads 选择素材字段，首尾帧字段与普通参考图字段不可随意互换。</p>
+<h3>图生视频与视频生视频</h3><p>上传文件时使用 multipart。按模型公布的 api[].video_uploads 选择素材字段，首尾帧字段与普通参考图字段不可随意互换。以下示例仅适用于公布相应字段的模型。</p>
 <div class="code-block"><div class="code-head"><span>Bash</span><button type="button" data-copy>复制</button></div>
 <pre><code>curl &quot;$API_BASE/v1/videos&quot; \
   -H &quot;Authorization: Bearer $PLATFORM_API_KEY&quot; \

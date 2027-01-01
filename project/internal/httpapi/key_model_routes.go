@@ -147,7 +147,7 @@ func hasAnthropicRoute(item apikey.ModelEntry) bool {
 
 func anthropicModel(item apikey.ModelEntry) gin.H {
 	out := gin.H{"type": "model", "id": item.ID, "display_name": item.Name, "created_at": item.Published.UTC().Format(time.RFC3339),
-		"capability": item.Capability, "modes": item.Modes, "api": item.API}
+		"capability": item.Capability, "modes": item.Modes, "api": item.API, "price": item.Price}
 	if item.MaxOutputTokens > 0 {
 		out["max_output_tokens"] = item.MaxOutputTokens
 	}

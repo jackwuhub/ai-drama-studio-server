@@ -1,5 +1,9 @@
 # API 接入指南
 
+## 平台 Key 模型价格
+
+`GET /v1/models` 和 `GET /v1/models/{id}` 返回模型的公开 `price` 对象，复用已生效的公开价格信息。`unit` 为计费单位，`rule` 为价格规则说明。`max_points`、`starting_points`、`tiered_estimate` 和 `provisional` 仅在适用时返回。积分数值以字符串表示，最终扣费以结算为准。价格字段不包含渠道成本。生成请求无需新增参数。
+
 ## 图片生成与编辑
 
 使用 OpenAI Images 兼容协议时，无参考图请求使用 `POST /v1/images/generations`，请求体为 JSON。有参考图的编辑请求使用 `POST /v1/images/edits`，本地文件使用 multipart/form-data 上传。具体可用参数和图片输入以模型目录公开的能力为准。

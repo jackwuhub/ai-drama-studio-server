@@ -14,7 +14,7 @@ var ErrCatalogUnavailable = errors.New("platform key model catalog unavailable")
 var ErrPublicModelNotFound = errors.New("model is not available for platform key")
 
 // ModelEntry is the narrow, public model listing projection. It intentionally
-// has no upstream identifier, price, internal reference or private prompt. Media controls
+// has no upstream identifier, internal reference or private prompt. Media controls
 // are selected by name from the already sanitized published specification.
 type ModelEntry struct {
 	ParameterPairs  []pricing.ParameterPairRule `json:"parameter_pairs,omitempty"`
@@ -28,6 +28,7 @@ type ModelEntry struct {
 	Capability      string                      `json:"capability"`
 	Modes           []string                    `json:"modes"`
 	API             []models.APICapability      `json:"api"`
+	Price           models.PublicPrice          `json:"price"`
 	Parameters      map[string]any              `json:"parameters,omitempty"`
 }
 
@@ -87,7 +88,7 @@ func catalogEntry(item models.PublicModel) ModelEntry {
 		created = item.PublishedAt.Unix()
 	}
 	entry := ModelEntry{ID: item.ID, Object: "model", OwnedBy: "platform", Created: created,
-		Name: item.Name, Published: item.PublishedAt, Capability: item.Capability, Modes: item.Modes, API: item.API, MaxOutputTokens: item.MaxOutputTokens, ParameterPairs: item.ParameterPairs}
+		Name: item.Name, Published: item.PublishedAt, Capability: item.Capability, Modes: item.Modes, API: item.API, Price: item.Price, MaxOutputTokens: item.MaxOutputTokens, ParameterPairs: item.ParameterPairs}
 	if item.Capability == "video_generation" && slices.Contains(item.Modes, "video_upscale") {
 		entry.Parameters = make(map[string]any)
 		for _, name := range []string{"resolution", "fps", "videos"} {
