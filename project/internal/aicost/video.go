@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"ai-drama-studio-server/internal/media"
 	"ai-drama-studio-server/internal/requestlimit"
@@ -18,6 +19,7 @@ import (
 const (
 	maxVideoRequestBytes = requestlimit.GenerationBytes
 	maxVideoContentBytes = 128 << 20
+	videoSubmitTimeout   = 3 * time.Minute
 )
 
 // CreateVideo submits a single JSON video task and returns the raw response.
@@ -226,14 +228,12 @@ func (c *Client) videoRequest(ctx context.Context, method, path string, payload 
 	}
 	var resp *http.Response
 	if method == http.MethodPost {
-		// Keep the original video timeout but do not parse redirects and lose
-		// the original request's ledger ID on a malformed Location.
+		// Video submission can take longer than ordinary API requests. Keep
+		// the caller's cancellation and deadline, and never replay the POST.
 		var cancel context.CancelFunc
-		if c.http.Timeout > 0 {
-			ctx, cancel = context.WithTimeout(ctx, c.http.Timeout)
-			defer cancel()
-			req = req.WithContext(ctx)
-		}
+		ctx, cancel = context.WithTimeout(ctx, videoSubmitTimeout)
+		defer cancel()
+		req = req.WithContext(ctx)
 		resp, err = c.submitNoRedirect(req)
 	} else {
 		resp, err = c.http.Do(req)

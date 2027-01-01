@@ -183,3 +183,37 @@ func TestVideoCancellationAndNoRetry(t *testing.T) {
 		t.Fatalf("query cancellation: %v; requests=%d", err, requests.Load())
 	}
 }
+
+func TestVideoSubmitHasIndependentDeadline(t *testing.T) {
+	c, err := newClient("https://example.invalid", "test-secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.http.Transport = catalogRoundTripper(func(r *http.Request) (*http.Response, error) {
+		deadline, ok := r.Context().Deadline()
+		if !ok {
+			t.Fatal("missing request deadline")
+		}
+		remaining := time.Until(deadline)
+		switch r.Method {
+		case http.MethodPost:
+			if remaining < videoSubmitTimeout-time.Second || remaining > videoSubmitTimeout {
+				t.Fatalf("video submission deadline: %v", remaining)
+			}
+			if r.GetBody != nil {
+				t.Fatal("video submission must not be replayable")
+			}
+		case http.MethodGet:
+			if remaining > requestTimeout || remaining < requestTimeout-time.Second {
+				t.Fatalf("video query deadline changed: %v", remaining)
+			}
+		}
+		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("{}"))}, nil
+	})
+	if _, err := c.CreateVideo(t.Context(), []byte(`{"model":"video"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.GetVideo(t.Context(), "task_1"); err != nil {
+		t.Fatal(err)
+	}
+}
