@@ -1,6 +1,7 @@
 # Model icons
 
 - SVG brand assets come from [LobeHub Icons, static SVG v1.107.0](https://www.npmjs.com/package/@lobehub/icons-static-svg/v/1.107.0), under the accompanying MIT license.
+- `suno-official.png` is the [Suno official 192px favicon](https://cdn-o.suno.com/favicon-192x192.png), linked by [Suno](https://suno.com/).
 - `wan.png` is resized from the [Wan official website favicon](https://g.alicdn.com/sail-web/wan-static-resources/0.0.30/images/favicon.ico).
 - `magi.png` is resized from the logo in the [Sand AI Magi repository](https://github.com/SandAI-org/Magi-1/blob/main/figures/logo_black.png).
 - `hailuo-official.png` is the [official Hailuo favicon](https://cdn.hailuoai.video/open-hailuo-video-web/public_assets/favicon.png), announced on the [MiniMax H3 product site](https://hailuoai.video/).

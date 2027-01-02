@@ -4,6 +4,8 @@ import "testing"
 
 func TestForModel(t *testing.T) {
 	for _, tc := range []struct{ raw, model, want string }{
+		{"", "suno-add-instrumental", "suno"},
+		{"suno", "unknown", "suno"},
 		{"", "GPT-6.1-terra", "openai"},
 		{"", "gpt-image-mj-v7", "midjourney"},
 		{"", "seedance2.0-480p", "jimeng"},

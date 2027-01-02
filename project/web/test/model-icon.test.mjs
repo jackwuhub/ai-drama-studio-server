@@ -21,6 +21,7 @@ test('model IDs resolve to downloaded assets without adding any model', () => {
 test('Xiaoxiao directory aliases use verified local family marks without guessing unknown brands', () => {
   const icons = new URL('../src/assets/model-icons/', import.meta.url)
   const entries = {
+    'suno-add-instrumental': 'suno-official.png',
     'Gemini Omni 1.2 Flash': 'gemini-color.svg', 'H3满血版': 'hailuo-official.png', 'h3-video-prism': 'hailuo-official.png',
     'achernar-seedream-5.0-pro': 'dreamina-official.png', 'denebola-seedream-5-5': 'dreamina-official.png',
     'sd2.0-fast满血': 'dreamina-official.png', 'sd2.0满血稳定版': 'dreamina-official.png',
@@ -37,6 +38,7 @@ test('Xiaoxiao directory aliases use verified local family marks without guessin
 })
 
 test('directory icons only use explicitly mapped local tokens', () => {
+  assert.equal(catalogModelIcon('Suno'), 'suno-official')
   assert.equal(catalogModelIcon('Moonshot'), 'moonshot')
   assert.equal(catalogModelIcon('DeepSeek.Color'), 'deepseek-color')
   assert.equal(catalogModelIcon('hailuo'), 'hailuo-official')
@@ -52,7 +54,7 @@ test('directory icons only use explicitly mapped local tokens', () => {
 test('compact icons use a local decorative image without exposing model identifiers as URLs', async () => {
   const source = readFileSync(new URL('../src/components/ModelIcon.vue', import.meta.url), 'utf8')
   const { content } = compileScript(parse(source, { filename: 'ModelIcon.vue' }).descriptor, { id: 'model-icon', inlineTemplate: true })
-  const assets = Object.fromEntries(['openai.svg', 'model-generic.svg', 'model-video.svg', 'dreamina-official.png', 'wan.png', 'meta-color.svg'].map(file => [`../assets/model-icons/${file}`, `/assets/${file}`]))
+  const assets = Object.fromEntries(['suno-official.png', 'openai.svg', 'model-generic.svg', 'model-video.svg', 'dreamina-official.png', 'wan.png', 'meta-color.svg'].map(file => [`../assets/model-icons/${file}`, `/assets/${file}`]))
   const shared = new URL('../src/shared/model-icon.ts', import.meta.url).href
   const linked = content.replace(/from ['"]vue['"]/g, `from ${JSON.stringify(import.meta.resolve('vue'))}`)
     .replace(/from ['"]\.\.\/shared\/model-icon['"]/, `from ${JSON.stringify(shared)}`)
@@ -64,7 +66,7 @@ test('compact icons use a local decorative image without exposing model identifi
   assert.match(compact, /class="model-icon model-icon-small" aria-hidden="true"/)
   assert.match(compact, /<img src="\/assets\/openai\.svg" alt(?:="")? width="14" height="14"/)
   assert.doesNotMatch(compact, /gpt-image-2|untrusted/)
-  for (const [modelId, asset] of [['sd2.0-fast满血', 'dreamina-official.png'], ['sd2.0满血稳定版', 'dreamina-official.png'], ['happywan-pro', 'wan.png'], ['happywan-seconds', 'wan.png'], ['Muse Video 2.0', 'meta-color.svg']]) {
+  for (const [modelId, asset] of [['suno-add-instrumental', 'suno-official.png'], ['sd2.0-fast满血', 'dreamina-official.png'], ['sd2.0满血稳定版', 'dreamina-official.png'], ['happywan-pro', 'wan.png'], ['happywan-seconds', 'wan.png'], ['Muse Video 2.0', 'meta-color.svg']]) {
     const html = await render({ modelId })
     assert.ok(html.includes(`<img src="/assets/${asset}"`), `${modelId}: ${html}`)
   }

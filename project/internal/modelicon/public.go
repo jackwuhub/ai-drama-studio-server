@@ -7,12 +7,13 @@ import (
 	"strings"
 )
 
-var publicIconToken = regexp.MustCompile(`(?i)^(openai|claude|deepseek|gemini|glm|zhipu|moonshot|kimi|grok|xai|kling|minimax|hailuo|jimeng|volcengine|midjourney|wan|magi|meta|pixverse|qwen|hunyuan|seedance|seedream|dreamina)(\.color)?$`)
+var publicIconToken = regexp.MustCompile(`(?i)^(openai|claude|deepseek|gemini|glm|zhipu|moonshot|kimi|grok|xai|kling|minimax|hailuo|jimeng|volcengine|midjourney|wan|magi|meta|pixverse|qwen|hunyuan|seedance|seedream|dreamina|suno)(\.color)?$`)
 
 var brandIcons = []struct {
 	pattern *regexp.Regexp
 	icon    string
 }{
+	{regexp.MustCompile(`^suno([-.]|$)`), "suno"},
 	{regexp.MustCompile(`^(gpt-image-mj|midjourney)([-.\s]|$)`), "midjourney"},
 	{regexp.MustCompile(`^(gpt([-.]|[0-9])|openai[-.]|o[134]([-.]|$))`), "openai"},
 	{regexp.MustCompile(`^(claude|anthropic)([-.]|$)`), "claude"},

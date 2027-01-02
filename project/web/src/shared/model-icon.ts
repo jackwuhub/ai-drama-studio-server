@@ -1,4 +1,5 @@
 const brands: [RegExp, string][] = [
+  [/^suno(?:[-.]|$)/i, 'suno-official'],
   [/^gpt-image-mj(?:[-.]|$)|^(?:castor-)?midjourney(?:[-.\s]|$)/i, 'midjourney'],
   [/^(gpt(?:[-.]|\d)|openai[-.]|o[134](?:[-.]|$))/i, 'openai'],
   [/^(claude|anthropic)(?:[-.]|$)/i, 'claude-color'],
@@ -22,6 +23,7 @@ const brands: [RegExp, string][] = [
 ]
 
 const knownIcons: Readonly<Record<string, string>> = {
+  suno: 'suno-official',
   openai: 'openai', claude: 'claude-color', deepseek: 'deepseek-color', gemini: 'gemini-color',
   glm: 'zhipu-color', zhipu: 'zhipu-color', moonshot: 'moonshot', kimi: 'kimi-color', grok: 'grok', xai: 'xai',
   kling: 'kling-color', minimax: 'minimax-color', hailuo: 'hailuo-official', jimeng: 'dreamina-official', volcengine: 'volcengine-color',
