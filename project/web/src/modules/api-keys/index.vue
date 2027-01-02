@@ -124,8 +124,8 @@ function remaining(key: KeySummary) {
       </a-table-column>
     </a-table>
   </a-card>
-  <a-modal v-model:open="createOpen" title="创建 API Key" :footer="null" width="960px" :mask-closable="false" :closable="!state.busy" :keyboard="!state.busy">
-    <a-form layout="vertical" :disabled="state.busy" @submit.prevent="createKey">
+  <a-modal v-model:open="createOpen" title="创建 API Key" width="960px" :mask-closable="false" :closable="!state.busy" :keyboard="!state.busy">
+    <a-form id="key-create" layout="vertical" :disabled="state.busy" @submit.prevent="createKey">
       <div class="key-settings">
         <a-form-item label="别名" html-for="new-key-alias" required><a-input id="new-key-alias" v-model:value="state.keyAlias" maxlength="80" placeholder="例如：桌面端" /></a-form-item>
         <a-form-item label="累计积分上限（选填）" html-for="new-key-limit" extra="留空则此 Key 不限额，仍从账号钱包扣费。"><a-input id="new-key-limit" v-model:value="state.keyLimit" inputmode="decimal" placeholder="留空不限额" /></a-form-item>
@@ -141,13 +141,15 @@ function remaining(key: KeySummary) {
       <KeyModelPicker v-else-if="createOpen" v-model="state.selectedModels" :models="state.models" :disabled="state.busy" />
       <a-alert v-if="state.modelCatalogLoaded && !state.models.length" type="info" show-icon message="当前暂无上架模型，仍可创建授权全部模型的 Key。" />
       <a-alert v-if="state.modelCatalogLoaded && missingSelections" type="warning" show-icon message="部分已选模型不可用。请检查并移除不可用选项后再创建。" />
+    </a-form>
+    <template #footer>
       <div class="create-footer">
         <span class="picker-hint">创建成功后将显示完整密钥，请及时复制。</span>
-        <a-space><a-button :disabled="state.busy" @click="createOpen = false">取消</a-button><a-button type="primary" html-type="submit" :loading="state.busy" :disabled="!canCreate">创建 Key</a-button></a-space>
+        <a-space><a-button :disabled="state.busy" @click="createOpen = false">取消</a-button><a-button type="primary" html-type="submit" form="key-create" :loading="state.busy" :disabled="!canCreate">创建 Key</a-button></a-space>
       </div>
-    </a-form>
+    </template>
   </a-modal>
-  <a-modal v-model:open="secretOpen" title="API Key 已创建" :footer="null" :mask-closable="false" width="620px" @after-close="state.freshKey = null">
+  <a-modal v-model:open="secretOpen" title="API Key 已创建" :mask-closable="false" width="620px" @after-close="state.freshKey = null">
     <template v-if="state.freshKey">
       <CredentialValue :value="state.freshKey.secret" label="完整 API Key" />
       <a-descriptions class="created-key" size="small" bordered :column="{ xs: 1, sm: 2 }">
@@ -157,8 +159,8 @@ function remaining(key: KeySummary) {
         <a-descriptions-item label="到期">{{ state.freshKey.expires_at ? state.formatTime(state.freshKey.expires_at) : '永久' }}</a-descriptions-item>
         <a-descriptions-item label="创建时间">{{ state.formatTime(state.freshKey.created_at) }}</a-descriptions-item>
       </a-descriptions>
-      <div class="create-footer"><span class="picker-hint">请复制并妥善保存，不要分享给他人。</span><a-button type="primary" @click="secretOpen = false">完成</a-button></div>
     </template>
+    <template #footer><div class="create-footer"><span class="picker-hint">请复制并妥善保存，不要分享给他人。</span><a-button type="primary" @click="secretOpen = false">完成</a-button></div></template>
   </a-modal>
   <a-drawer :open="!!state.selectedKey" title="API Key 详情" width="min(720px, 100vw)" @close="state.closeKey">
     <template #extra><a-button v-if="state.selectedKey && state.selectedKey.status !== 'revoked'" type="primary" :disabled="!keyModelsPanel?.editable || state.busy" @click="keyModelsPanel?.openEdit()">编辑 Key</a-button></template>

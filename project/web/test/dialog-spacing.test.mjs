@@ -12,8 +12,9 @@ test('refund dialog keeps the explanation and validation alert in a spaced stack
 
 test('package form reserves space between conditional validation feedback and actions', () => {
   const dialog = read('../src/modules/recharges/Packages.vue')
-  assert.match(dialog, /<div class="package-form-ending">\s*<a-alert v-if="error"[^>]*\/\>\s*<a-space wrap>[\s\S]*保存套餐/)
-  assert.match(dialog, /\.package-form-ending\s*\{[^}]*display:\s*grid;[^}]*gap:\s*14px/)
+  assert.match(dialog, /<a-alert v-if="error"[^>]*\/\>/)
+  assert.match(dialog, /<template #footer>[\s\S]*form="package-edit"[\s\S]*保存套餐/)
+  assert.match(dialog, /<a-form id="package-edit"[\s\S]*@submit.prevent="saveEditor"/)
 })
 
 test('model pricing places validation beside fields and separates wrapped save actions', () => {
@@ -50,4 +51,20 @@ test('modal content stays within the viewport and its body scrolls', () => {
   assert.match(css, /\.ant-modal-wrap \.ant-modal\s*\{[^}]*max-height:\s*calc\(100dvh - 32px\)/)
   assert.match(css, /\.ant-modal-wrap \.ant-modal-content\s*\{[^}]*max-height:\s*calc\(100dvh - 32px\)/)
   assert.match(css, /\.ant-modal-wrap \.ant-modal-body\s*\{[^}]*min-height:\s*0;[^}]*overflow-y:\s*auto/)
+})
+
+test('modal actions stay in the footer and submit their associated forms', () => {
+  const files = [
+    ['account/index.vue', 'account-rename'], ['account/index.vue', 'account-password'],
+    ['users/index.vue', 'user-recharge'], ['recharges/index.vue', 'recharge-reverse'],
+    ['recharges/Packages.vue', 'package-edit'], ['admin-activations/index.vue', 'activation-create'],
+    ['api-keys/index.vue', 'key-create'], ['api-keys/KeyModels.vue', 'key-edit'],
+    ['client-releases/index.vue', 'client-release-upload'],
+  ]
+  for (const [path, id] of files) {
+    const source = read('../src/modules/' + path)
+    assert.match(source, new RegExp('<a-form[^>]* id="' + id + '"[^>]*@submit.prevent='))
+    assert.match(source, new RegExp('<template #footer>[\\s\\S]*?html-type="submit" form="' + id + '"'))
+  }
+  assert.match(read('../src/styles/modal-viewport.css'), /\.ant-modal-footer:empty\s*\{\s*display:\s*none/)
 })

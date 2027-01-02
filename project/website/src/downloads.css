@@ -21,3 +21,19 @@
 .install-guide ol{padding:20px 24px 20px 46px;color:var(--muted)}
 .download-grid:empty{display:none}
 @media(max-width:700px){.architecture-guide,.download-grid{grid-template-columns:1fr}.downloads-page .resource-intro{margin-bottom:25px}}
+
+/* Keep each independently published package's notes with its own download. */
+.architecture-status{color:var(--muted);font-size:14px;margin:0 0 14px}
+.download-grid{align-items:stretch}
+.download-card{gap:12px;padding:22px}
+.download-card-heading{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.download-card-heading h3{font-size:20px;line-height:1.35}
+.architecture-badge{border:1px solid var(--glass-edge);color:var(--muted);border-radius:20px;padding:2px 10px;font-size:12px}
+.download-card-meta{display:grid;gap:2px}
+.download-card .release-notes{width:100%;border-block:1px solid var(--glass-edge);padding:10px 0;font-size:14px}
+.download-card .release-notes summary{font-weight:600;color:var(--text)}
+.download-card .release-notes p{white-space:pre-wrap;overflow-wrap:anywhere;color:var(--muted);font-size:14px;margin:8px 0 0}
+.download-card-actions{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;width:100%;margin-top:auto}
+.download-card-actions details{width:auto;min-width:0;max-width:100%}
+.download-card-actions code{max-width:100%}
+.download-card-actions .primary{margin:0}

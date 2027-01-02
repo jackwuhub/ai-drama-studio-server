@@ -148,8 +148,8 @@ async function save() {
       <p v-else class="hint">无已授权模型。</p>
     </template>
   </section>
-  <a-modal :open="editOpen" title="编辑 API Key" :footer="null" width="960px" :z-index="1100" :mask-closable="false" :closable="!saving" :keyboard="!saving" @cancel="closeEdit">
-    <a-form v-if="editOpen" layout="vertical" :disabled="saving" @submit.prevent="save">
+  <a-modal :open="editOpen" title="编辑 API Key" width="960px" :z-index="1100" :mask-closable="false" :closable="!saving" :keyboard="!saving" @cancel="closeEdit">
+    <a-form id="key-edit" v-if="editOpen" layout="vertical" :disabled="saving" @submit.prevent="save">
       <div class="key-settings">
         <a-form-item label="别名" :html-for="`${limitId}-alias`"><a-input :id="`${limitId}-alias`" :value="alias" readonly /></a-form-item>
         <a-form-item label="累计积分上限（选填）" :html-for="limitId" :validate-status="limitError ? 'error' : undefined" :help="limitError || undefined" extra="留空则此 Key 不限额，仍从账号钱包扣费。">
@@ -166,11 +166,13 @@ async function save() {
       <a-button v-if="accessMode === 'allowlist' && !saved.length && !draft.length" class="feedback" :disabled="saving || catalogBusy" @click="requestAll = !requestAll">{{ requestAll ? '保留空白名单' : '改为全部模型' }}</a-button>
       <a-alert v-if="missingDraftModels.length" class="feedback" type="warning" show-icon message="部分待新增模型已经不可用，请移除后再保存。" />
       <a-alert v-if="saveError" class="feedback" type="error" show-icon :message="saveError" />
+    </a-form>
+    <template #footer>
       <div class="edit-footer">
         <span class="hint">保存后，原 Key、历史任务和用量均保留。</span>
-        <a-space><a-button :disabled="saving" @click="closeEdit">取消</a-button><a-button type="primary" html-type="submit" :loading="saving" :disabled="!canSave">保存修改</a-button></a-space>
+        <a-space><a-button :disabled="saving" @click="closeEdit">取消</a-button><a-button type="primary" html-type="submit" form="key-edit" :loading="saving" :disabled="!canSave">保存修改</a-button></a-space>
       </div>
-    </a-form>
+    </template>
   </a-modal>
 </template>
 

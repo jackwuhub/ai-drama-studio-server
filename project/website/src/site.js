@@ -35,8 +35,10 @@ async function loadReleases() {
     const response = await fetch('/api/v1/public/client-releases', { cache: 'no-cache' })
     if (!response.ok) throw new Error('unavailable')
     const data = await response.json()
-    const items = Array.isArray(data.items) ? data.items : []
-    if (version && items.length) version.textContent = 'Windows 桌面客户端 · 最新发布 ' + items[0].version
+    const published = Array.isArray(data.items) ? data.items : []
+    if (version && published.length) version.textContent = 'Windows 桌面客户端 · 最新发布 ' + published[0].version
+    const order = { amd64: 0, arm64: 1 }
+    const items = published.slice().sort((a, b) => (order[a.architecture] ?? 2) - (order[b.architecture] ?? 2))
     if (!list) return
     list.replaceChildren()
     if (!items.length) {
@@ -45,17 +47,31 @@ async function loadReleases() {
     }
     const detected = await windowsArchitecture()
     const recommended = detected && items.find(item => item.architecture === detected)
+    const status = document.querySelector('[data-architecture-status]')
+    if (status && recommended) {
+      status.textContent = '已识别你的电脑为 ' + architectureName(detected) + '。'
+      status.hidden = false
+    }
     for (const item of items) {
       const panel = document.createElement('article')
       panel.className = 'panel download-card'
       const title = document.createElement('h3')
       title.textContent = 'Windows ' + architectureName(item.architecture)
-      panel.append(title)
+      const heading = document.createElement('div')
+      heading.className = 'download-card-heading'
+      heading.append(title)
+      panel.append(heading)
       if (recommended && recommended.id === item.id) {
         const badge = document.createElement('span')
         badge.className = 'download-badge'
         badge.textContent = '推荐下载'
-        panel.append(badge)
+        heading.append(badge)
+      }
+      if (item.architecture === 'arm64') {
+        const label = document.createElement('span')
+        label.className = 'architecture-badge'
+        label.textContent = '仅 ARM 电脑'
+        heading.append(label)
       }
       const info = document.createElement('p')
       info.className = 'release-meta'
@@ -72,9 +88,13 @@ async function loadReleases() {
       const compatibility = document.createElement('p')
       compatibility.className = 'release-meta'
       compatibility.textContent = architectureDescription(item.architecture)
-      const notes = document.createElement('p')
+      const notes = document.createElement('details')
       notes.className = 'release-notes'
-      notes.textContent = item.notes || '暂无更新说明'
+      const notesSummary = document.createElement('summary')
+      notesSummary.textContent = '更新说明'
+      const notesText = document.createElement('p')
+      notesText.textContent = item.notes || '暂无更新说明'
+      notes.append(notesSummary, notesText)
       const checksum = document.createElement('details')
       const summary = document.createElement('summary')
       summary.textContent = '查看 SHA-256 校验值'
@@ -85,7 +105,13 @@ async function loadReleases() {
       link.className = 'primary'
       link.textContent = '下载 ' + architectureName(item.architecture)
       link.href = item.download_url || '/api/v1/public/client-releases/' + encodeURIComponent(item.id) + '/download'
-      panel.append(compatibility, info, updated, notes, checksum, link)
+      const meta = document.createElement('div')
+      meta.className = 'download-card-meta'
+      meta.append(info, updated)
+      const actions = document.createElement('div')
+      actions.className = 'download-card-actions'
+      actions.append(checksum, link)
+      panel.append(compatibility, meta, notes, actions)
       list.append(panel)
     }
   } catch {

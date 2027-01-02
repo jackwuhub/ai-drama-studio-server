@@ -96,8 +96,11 @@ onMounted(refresh)
                 <a-descriptions-item label="发布时间">{{ releaseFor(arch.id)?.published_at ? state.formatTime(releaseFor(arch.id)!.published_at!) : '—' }}</a-descriptions-item>
                 <a-descriptions-item label="安装包">{{ releaseFor(arch.id)?.filename }}</a-descriptions-item>
                 <a-descriptions-item label="文件大小">{{ (releaseFor(arch.id)!.size_bytes / 1048576).toFixed(1) }} MiB</a-descriptions-item>
-                <a-descriptions-item v-if="releaseFor(arch.id)?.notes" label="更新说明"><span class="release-notes">{{ releaseFor(arch.id)?.notes }}</span></a-descriptions-item>
               </a-descriptions>
+              <details v-if="releaseFor(arch.id)?.notes" class="release-notes">
+                <summary>更新说明</summary>
+                <p>{{ releaseFor(arch.id)?.notes }}</p>
+              </details>
             </template>
             <p v-else class="muted">暂无已发布安装包</p>
             <a-space wrap class="release-actions">
@@ -112,8 +115,8 @@ onMounted(refresh)
     </a-spin>
   </a-card>
   <a-modal v-model:open="open" :title="(current ? '替换' : '上传') + (architecture === 'amd64' ? ' Windows x64' : ' Windows ARM64') + ' 安装包'"
-    :footer="null" :mask-closable="!uploading" :closable="!uploading" :keyboard="!uploading">
-    <a-form v-if="open" layout="vertical" @submit.prevent="upload">
+    :mask-closable="!uploading" :closable="!uploading" :keyboard="!uploading">
+    <a-form id="client-release-upload" v-if="open" layout="vertical" @submit.prevent="upload">
       <a-alert v-if="current" type="warning" show-icon message="上传成功后将覆盖该架构的当前包，旧版本将无法下载。" class="upload-notice" />
       <a-form-item label="版本号" required>
         <a-input v-model:value="version" :maxlength="64" placeholder="例如 1.2.3" :disabled="uploading" />
@@ -125,16 +128,20 @@ onMounted(refresh)
       </a-form-item>
       <a-form-item label="更新说明"><a-textarea v-model:value="notes" :maxlength="16000" :rows="4" :disabled="uploading" /></a-form-item>
       <a-alert v-if="uploadError" type="error" show-icon :message="uploadError" class="upload-notice" />
-      <a-space wrap class="release-actions">
-        <a-button type="primary" html-type="submit" :loading="uploading" :disabled="!selected || !version.trim()">{{ current ? '确认替换' : '上传并上架' }}</a-button>
-        <a-button :disabled="uploading" @click="open = false">取消</a-button>
-      </a-space>
     </a-form>
+    <template #footer>
+      <a-space wrap>
+        <a-button :disabled="uploading" @click="open = false">取消</a-button>
+        <a-button type="primary" html-type="submit" form="client-release-upload" :loading="uploading" :disabled="!selected || !version.trim()">{{ current ? '确认替换' : '上传并上架' }}</a-button>
+      </a-space>
+    </template>
   </a-modal>
 </template>
 
 <style scoped>
 .release-actions, .load-error { margin-top: 14px; }
 .upload-notice { margin-bottom: 14px; }
-.release-notes { white-space: pre-wrap; overflow-wrap: anywhere; }
+.release-notes { overflow-wrap: anywhere; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--pro-line); }
+.release-notes summary { cursor: pointer; color: var(--pro-primary); }
+.release-notes p { white-space: pre-wrap; margin: 8px 0 0; }
 </style>

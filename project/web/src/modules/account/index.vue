@@ -43,20 +43,20 @@ function closePassword() {
     <p v-if="!state.admin" class="muted">用户端只能修改密码，不能修改昵称或用户名。</p>
     <p class="muted">浏览器会自动保持登录；连续 30 天未成功续期、退出登录、修改密码或账号停用后，需要重新登录。</p>
   </a-card>
-  <a-modal :open="!!state.admin && renameOpen" title="修改用户名" :footer="null" :mask-closable="!state.busy" :closable="!state.busy" @cancel="closeRename">
+  <a-modal :open="!!state.admin && renameOpen" title="修改用户名" :mask-closable="!state.busy" :closable="!state.busy" @cancel="closeRename">
     <p class="muted">仅修改当前管理员的用户名。</p>
-    <a-form layout="vertical" @submit.prevent="submitRename">
+    <a-form id="account-rename" layout="vertical" @submit.prevent="submitRename">
       <a-form-item label="新用户名"><a-input v-model:value="state.newAccount" :placeholder="ACCOUNT_REQUIREMENTS" autocomplete="off" /></a-form-item>
-      <a-button type="primary" html-type="submit" :loading="state.busy">保存用户名</a-button>
     </a-form>
+    <template #footer><a-button type="primary" html-type="submit" form="account-rename" :loading="state.busy">保存用户名</a-button></template>
   </a-modal>
-  <a-modal :open="passwordOpen" title="修改密码" :footer="null" :mask-closable="!state.busy" :closable="!state.busy" @cancel="closePassword">
+  <a-modal :open="passwordOpen" title="修改密码" :mask-closable="!state.busy" :closable="!state.busy" @cancel="closePassword">
     <p class="muted">需验证当前密码；修改成功后请重新登录。</p>
-    <a-form layout="vertical" @submit.prevent="state.changePassword">
+    <a-form id="account-password" layout="vertical" @submit.prevent="state.changePassword">
       <a-form-item label="当前密码"><a-input-password v-model:value="state.currentPassword" autocomplete="current-password" /></a-form-item>
       <a-form-item label="新密码"><a-input-password v-model:value="state.newPassword" autocomplete="new-password" placeholder="6–16 个字符" /></a-form-item>
       <a-form-item label="确认新密码"><a-input-password v-model:value="state.newPasswordAgain" autocomplete="new-password" /></a-form-item>
-      <a-button type="primary" html-type="submit" :loading="state.busy">{{ state.busy ? '提交中…' : '修改密码' }}</a-button>
     </a-form>
+    <template #footer><a-button type="primary" html-type="submit" form="account-password" :loading="state.busy">{{ state.busy ? '提交中…' : '修改密码' }}</a-button></template>
   </a-modal>
 </template>

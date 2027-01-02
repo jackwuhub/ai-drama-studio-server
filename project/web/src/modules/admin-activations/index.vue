@@ -79,16 +79,18 @@ onUnmounted(() => { exportRequest?.abort(); props.state.freshActivation = '' })
     </a-table>
     <a-button v-if="state.operatorCodeHasMore" class="more" :disabled="state.busy" @click="state.moreOperatorCodes">加载更多激活码</a-button>
   </a-card>
-  <a-modal :open="createOpen" title="生成激活码" :footer="null"  :mask-closable="false" :closable="!creating" :keyboard="!creating" @cancel="closeCreate">
+  <a-modal :open="createOpen" title="生成激活码"  :mask-closable="false" :closable="!creating" :keyboard="!creating" @cancel="closeCreate">
     <template v-if="state.freshActivation">
       <a-alert type="success" show-icon message="激活码已生成"><template #description><CredentialValue :value="state.freshActivation" label="完整激活码" /></template></a-alert>
-      <a-button type="primary" class="more" @click="closeCreate">完成</a-button>
     </template>
-    <a-form v-else layout="vertical" @submit.prevent="createBatch">
+    <a-form v-else id="activation-create" layout="vertical" @submit.prevent="createBatch">
       <p>选择会员有效期和生成数量。</p>
       <a-form-item label="有效期"><a-select :dropdown-match-select-width="false" v-model:value="state.activationDuration" :disabled="state.busy"><a-select-option v-for="(label, duration) in durationLabel" :key="duration" :value="duration">{{ label }}</a-select-option></a-select></a-form-item>
       <a-form-item label="生成数量" :validate-status="countError ? 'error' : undefined" :help="countError || undefined"><a-input-number v-model:value="count" :min="1" :max="1000" :precision="0" /></a-form-item>
-      <a-space><a-button :disabled="creating" @click="closeCreate">取消</a-button><a-button type="primary" html-type="submit" :loading="creating">生成激活码</a-button></a-space>
     </a-form>
+    <template #footer>
+      <a-button v-if="state.freshActivation" type="primary" @click="closeCreate">完成</a-button>
+      <a-space v-else><a-button :disabled="creating" @click="closeCreate">取消</a-button><a-button type="primary" html-type="submit" form="activation-create" :loading="creating">生成激活码</a-button></a-space>
+    </template>
   </a-modal>
 </template>

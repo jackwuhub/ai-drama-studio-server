@@ -181,7 +181,7 @@ onScopeDispose(clearPreview)
       <a-button v-if="state.generationCursor" class="more" :disabled="state.busy" @click="state.nextGenerations">加载更多</a-button>
     </a-card>
 
-    <a-modal :open="!!state.selectedGeneration" title="任务详情" :footer="null" :width="640" @cancel="state.selectedGeneration = null">
+    <a-modal :open="!!state.selectedGeneration" title="任务详情" :width="640" @cancel="state.selectedGeneration = null">
       <template v-if="state.selectedGeneration">
         <section class="result-panel" aria-labelledby="generation-result-title">
           <div class="result-heading">
@@ -210,8 +210,7 @@ onScopeDispose(clearPreview)
           <div v-if="(state.selectedGeneration.result?.outputs.length ?? 0) > 1" class="detail-actions">
             <a v-for="(output, index) in state.selectedGeneration.result?.outputs" :key="output.url" :href="output.url" target="_blank" rel="noopener noreferrer">查看结果 {{ index + 1 }}</a>
           </div>
-          <div v-if="canSave(state.selectedGeneration) || canRefresh(state.selectedGeneration)" class="detail-actions">
-            <a-button v-if="canSave(state.selectedGeneration)" type="primary" :disabled="state.busy || previewState === 'loading'" @click="state.downloadGeneration(state.selectedGeneration)"><template #icon><DownloadOutlined /></template>下载结果</a-button>
+          <div v-if="(canSave(state.selectedGeneration) && (previewState === 'error' || (state.selectedGeneration.type === 'video' && previewState === 'idle'))) || canRefresh(state.selectedGeneration)" class="detail-actions">
             <a-button v-if="canSave(state.selectedGeneration) && (previewState === 'error' || (state.selectedGeneration.type === 'video' && previewState === 'idle'))" @click="loadPreview"><template #icon><EyeOutlined /></template>{{ previewState === 'error' ? '重试预览' : '加载视频预览' }}</a-button>
             <a-button v-if="canRefresh(state.selectedGeneration)" :disabled="state.busy" @click="state.refreshGenerationProgress(state.selectedGeneration)"><template #icon><ReloadOutlined /></template>刷新状态</a-button>
           </div>
@@ -240,6 +239,9 @@ onScopeDispose(clearPreview)
              <a-descriptions-item v-if="showPendingCharge(state.selectedGeneration)" label="待扣积分">{{ state.formatPoints(state.selectedGeneration.due_points) }}</a-descriptions-item>
           </a-descriptions>
         </details>
+      </template>
+      <template #footer>
+        <a-button v-if="state.selectedGeneration && canSave(state.selectedGeneration)" type="primary" :disabled="state.busy || previewState === 'loading'" @click="state.downloadGeneration(state.selectedGeneration)"><template #icon><DownloadOutlined /></template>下载结果</a-button>
       </template>
     </a-modal>
   </div>

@@ -244,7 +244,7 @@ function closeReverse() {
   <DialogHost :open="!!(state.paymentHistoryAvailable && !!wechatOrderId)">
     <WechatOrderDetails v-if="state.paymentHistoryAvailable && wechatOrderId" :key="wechatOrderId" :order-id="wechatOrderId" :state="state" :open-refund="wechatOpenRefund" @update="updateWechat" @close="wechatOrderId = ''" />
     </DialogHost>
-  <a-modal :open="!!detail" title="充值记录详情" :footer="null" @cancel="closeDetail">
+  <a-modal :open="!!detail" title="充值记录详情" @cancel="closeDetail">
     <a-descriptions v-if="detail" :column="1" bordered size="small">
       <a-descriptions-item label="记录 ID">{{ detail.id }}</a-descriptions-item>
       <a-descriptions-item label="用户">{{ detail.username }}</a-descriptions-item>
@@ -266,9 +266,11 @@ function closeReverse() {
       </template>
       <a-descriptions-item v-if="'reversal_reason' in detail && detail.reversal_reason" label="冲正原因">{{ detail.reversal_reason }}</a-descriptions-item>
     </a-descriptions>
-    <a-button v-if="detail && !detail.reversal && detail.source === 'manual_recharge'" type="primary" danger class="more" @click="openReverse(detail)">冲正此笔</a-button>
+    <template #footer>
+      <a-button v-if="detail && !detail.reversal && detail.source === 'manual_recharge'" type="primary" danger @click="openReverse(detail)">冲正此笔</a-button>
+    </template>
   </a-modal>
-  <a-modal :open="!!state.reverseId" title="冲正充值记录" :footer="null" :mask-closable="!state.busy" :closable="!state.busy" @cancel="closeReverse">
+  <a-modal :open="!!state.reverseId" title="冲正充值记录" :mask-closable="!state.busy" :closable="!state.busy" @cancel="closeReverse">
     <a-descriptions v-if="reverseRecord" :column="1" bordered size="small" class="wallet-note">
       <a-descriptions-item label="记录 ID">{{ reverseRecord.id }}</a-descriptions-item>
       <a-descriptions-item label="用户">{{ reverseRecord.username }}</a-descriptions-item>
@@ -277,7 +279,8 @@ function closeReverse() {
       <a-descriptions-item label="时间">{{ state.formatTime(reverseRecord.created_at) }}</a-descriptions-item>
     </a-descriptions>
     <a-alert message="冲正将扣回该用户积分；保留原充值记录，最多扣回当前可用积分，未追回部分不再追扣。请核对记录及原因。" type="warning" show-icon class="wallet-note" />
-    <a-form layout="vertical" @submit.prevent="submitReverse"><a-form-item label="冲正原因" required><a-input v-model:value="state.reverseReason" maxlength="500" /></a-form-item><a-button type="primary" danger html-type="submit" :disabled="!state.reverseReason.trim()" :loading="state.busy">确认冲正</a-button></a-form>
+    <a-form id="recharge-reverse" layout="vertical" @submit.prevent="submitReverse"><a-form-item label="冲正原因" required><a-input v-model:value="state.reverseReason" maxlength="500" /></a-form-item></a-form>
+      <template #footer><a-button type="primary" danger html-type="submit" form="recharge-reverse" :disabled="!state.reverseReason.trim()" :loading="state.busy">确认冲正</a-button></template>
   </a-modal>
 </template>
 

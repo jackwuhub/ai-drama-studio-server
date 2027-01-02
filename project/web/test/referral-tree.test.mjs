@@ -182,7 +182,7 @@ test('canvas interactions keep account detail recharge reads scoped and cancella
     readRechargedPoints: (id, signal) => new Promise((resolve, reject) => recharges.push({ id, signal, resolve, reject })),
     onToggle: node => { node.expanded = !node.expanded }, onOpenUser: id => opened.push(id) }) })
   for (const name of ['card', 'button', 'space', 'modal', 'descriptions', 'descriptions-item', 'spin', 'empty']) {
-    app.component(`a-${name}`, { render() { return h(name, this.$slots.default?.()) } })
+    app.component(`a-${name}`, { render() { return h(name, [this.$slots.default?.(), ...(name === 'modal' ? [this.$slots.footer?.()] : [])]) } })
   }
   const root = element('root')
   const search = (node, predicate) => predicate(node) ? node : node.children.map(child => search(child, predicate)).find(Boolean)

@@ -45,3 +45,8 @@
   overflow-x: hidden;
   overscroll-behavior: contain;
 }
+
+/* A conditional action slot may contain only a Vue comment. */
+:root[data-workspace-glass] .ant-modal-wrap .ant-modal-footer:empty {
+  display: none;
+}

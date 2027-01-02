@@ -65,14 +65,14 @@ defineProps<{ state: WorkspaceState }>()
       <a-button v-if="state.userActivationHasMore" class="more" :disabled="state.busy" @click="state.moreUserActivations">加载更多激活记录</a-button>
     </template>
   </a-drawer>
-  <a-modal :open="state.rechargeOpen" title="手动充值" :footer="null" :closable="!state.busy" :mask-closable="!state.busy" :keyboard="!state.busy" @cancel="state.closeRecharge">
+  <a-modal :open="state.rechargeOpen" title="手动充值" :closable="!state.busy" :mask-closable="!state.busy" :keyboard="!state.busy" @cancel="state.closeRecharge">
     <p>充值账户：<strong>{{ state.selectedUser?.username }}</strong></p>
     <p class="muted">人工积分充值不代表实际付款。</p>
-    <a-form layout="vertical" @submit.prevent="state.recharge">
+    <a-form id="user-recharge" layout="vertical" @submit.prevent="state.recharge">
       <a-form-item label="充值积分" required><a-input v-model:value="state.rechargePoints" inputmode="decimal" :disabled="state.busy" /></a-form-item>
       <a-form-item label="备注" required><a-textarea v-model:value="state.rechargeReason" :rows="3" :disabled="state.busy" /></a-form-item>
-      <a-button type="primary" html-type="submit" :loading="state.busy">确认充值</a-button>
     </a-form>
+    <template #footer><a-button type="primary" html-type="submit" form="user-recharge" :loading="state.busy">确认充值</a-button></template>
   </a-modal>
 </template>
 

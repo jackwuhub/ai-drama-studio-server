@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="../../../plugin-sdk.css">
+<style>
+body{margin:0;padding:12px;font:14px system-ui,sans-serif;color:inherit}
+form{display:grid;gap:14px;max-width:640px}label{display:grid;gap:6px}
+input,button,select{font:inherit;padding:7px 9px;border:1px solid #8888;border-radius:6px;min-width:0}
+input,select{color:inherit;background:transparent}option{color:#222;background:#fff}
+button{cursor:pointer}button:disabled{opacity:.6;cursor:wait}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+#status{min-height:1.4em;overflow-wrap:anywhere}
+</style></head><body>
+<form id="settings">
+<label>禹创接口地址<input id="base_url" type="url" required></label>
+<label>平台 API Key<input id="api_key" type="password" autocomplete="off"></label>
+<div class="row"><button id="refresh" type="button">刷新可用模型</button></div>
+<label>模型调用名<input id="model" list="models" autocomplete="off"><datalist id="models"></datalist></label>
+__OPTIONS__
+<div id="status" role="status" aria-live="polite"></div>
+</form>
+<script src="../../../plugin-sdk.js"></script>
+<script>
+const fields = [...document.querySelectorAll('input,select')];
+document.getElementById('settings').addEventListener('submit', e=>e.preventDefault());
+fields.forEach(el=>el.addEventListener('change',()=>PluginSDK.saveParam(el.id,el.value.trim())));
+PluginSDK.onReady(params=>fields.forEach(el=>{el.value=params[el.id] ?? (el.id==='base_url'?'https://api.yuchuangworks.com':'')}));
+document.getElementById('refresh').addEventListener('click',async()=>{
+ const button=document.getElementById('refresh'), status=document.getElementById('status');
+ button.disabled=true;status.textContent='正在读取模型…';
+ try{
+  const r=await PluginSDK.sendAction('list_models',{base_url:document.getElementById('base_url').value,api_key:document.getElementById('api_key').value},{timeoutMs:45000});
+  if(!r.ok) throw Error(r.error||'读取失败');
+  const list=document.getElementById('models');list.replaceChildren();
+  (r.models||[]).forEach(m=>{const option=document.createElement('option');option.value=m.id;option.label=m.name;list.append(option)});
+  status.textContent='可用模型 '+(r.models||[]).length+' 个，请在模型框中选择。';
+ }catch(e){status.textContent=e.message||'读取失败';}finally{button.disabled=false}
+});
+</script></body></html>

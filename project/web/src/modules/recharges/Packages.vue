@@ -129,10 +129,10 @@ async function deletePackage(item: PaymentPackage) {
     </a-table>
     <a-button v-if="cursor" class="more" :loading="loading" :disabled="actionsDisabled" @click="loadPackages(true)">加载更多</a-button>
   </a-card>
-  <a-modal :open="!!editing" :width="860" :title="editing?.id ? '编辑套餐' : '新增套餐'" :footer="null" :mask-closable="!saving" :closable="!saving" :keyboard="!saving" @cancel="!saving && (editing = null)">
+  <a-modal :open="!!editing" :width="860" :title="editing?.id ? '编辑套餐' : '新增套餐'" :mask-closable="!saving" :closable="!saving" :keyboard="!saving" @cancel="!saving && (editing = null)">
     <template v-if="editing">
     <div class="package-editor">
-    <a-form layout="vertical" :disabled="saving" @submit.prevent="saveEditor" @input="error = ''">
+    <a-form id="package-edit" layout="vertical" :disabled="saving" @submit.prevent="saveEditor" @input="error = ''">
       <a-form-item label="套餐名称" required><a-input v-model:value="editing.name" maxlength="60" /></a-form-item>
       <a-form-item label="基础售价（元）" required><a-input v-model:value="editing.yuan" inputmode="decimal" /></a-form-item>
        <a-form-item label="手续费率"><a-input v-model:value="editing.markup" inputmode="decimal" suffix="%" placeholder="0" /></a-form-item>
@@ -140,13 +140,7 @@ async function deletePackage(item: PaymentPackage) {
       <a-form-item label="到账积分" required><a-input v-model:value="editing.points" inputmode="numeric" /></a-form-item>
       <a-form-item label="展示顺序" required extra="数值越小越靠前。"><a-input v-model:value="editing.sort" inputmode="numeric" /></a-form-item>
       <a-form-item label="套餐状态"><a-switch v-model:checked="editing.enabled" aria-label="套餐状态" checked-children="启用" un-checked-children="停用" /></a-form-item>
-      <div class="package-form-ending">
-        <a-alert v-if="error" type="error" :message="error" show-icon />
-        <a-space wrap>
-            <a-button type="primary" html-type="submit" :loading="saving">保存套餐</a-button>
-           <a-button :disabled="saving" @click="editing = null">取消</a-button>
-        </a-space>
-      </div>
+      <a-alert v-if="error" type="error" :message="error" show-icon />
     </a-form>
     <section class="package-preview" aria-label="用户端套餐卡片预览">
       <h3>用户端卡片预览</h3>
@@ -156,6 +150,12 @@ async function deletePackage(item: PaymentPackage) {
     </section>
     </div>
     </template>
+    <template #footer>
+      <a-space wrap>
+        <a-button :disabled="saving" @click="editing = null">取消</a-button>
+        <a-button type="primary" html-type="submit" form="package-edit" :loading="saving">保存套餐</a-button>
+      </a-space>
+    </template>
   </a-modal>
 </template>
 
@@ -163,8 +163,7 @@ async function deletePackage(item: PaymentPackage) {
 .package-editor { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; align-items: start; }
 .editor-price { margin: 0 0 16px; color: var(--pro-muted); }
 .editor-price strong { color: var(--pro-text); }
-.package-form-ending { display: grid; gap: 14px; }
-.package-form-ending :deep(.ant-alert-message) { overflow-wrap: anywhere; }
+.package-editor :deep(.ant-alert-message) { overflow-wrap: anywhere; }
 .package-preview { min-width: 0; display: grid; gap: 14px; padding: 16px; border: 1px solid var(--pro-line); border-radius: 10px; }
 .package-preview > p, .package-preview > h3 { margin: 0; }
 @media (max-width: 640px) { .package-editor { grid-template-columns: minmax(0, 1fr); } }

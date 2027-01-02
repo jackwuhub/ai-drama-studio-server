@@ -209,7 +209,7 @@ function hasBranchAction(node: ReferralTreeNode) {
     </div>
   </a-card>
 
-  <a-modal :open="!!selected" title="账号详情" :footer="null" @cancel="selectedId = ''">
+  <a-modal :open="!!selected" title="账号详情" @cancel="selectedId = ''">
       <div v-if="selected" class="map-detail">
         <a-descriptions bordered :column="1">
           <a-descriptions-item label="账号">{{ selected.account }}</a-descriptions-item>
@@ -222,8 +222,8 @@ function hasBranchAction(node: ReferralTreeNode) {
             <span v-else>{{ recharge.points ?? '—' }}</span>
           </a-descriptions-item>
         </a-descriptions>
-        <a-button :disabled="busy" @click="emit('open-user', selected.id)">在用户管理中查看</a-button>
       </div>
+      <template #footer><a-button v-if="selected" :disabled="busy" @click="emit('open-user', selected.id)">在用户管理中查看</a-button></template>
   </a-modal>
 </template>
 
